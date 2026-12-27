@@ -41,7 +41,7 @@ fn dovyc(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 const PROGRAM: &str = r#"import fs
-import sync.{Atomic}
+import sync.*
 
 @Foreign("abs", writes = false)
 unsafe fun cAbs(n: c.Int): c.Int
@@ -77,7 +77,7 @@ fun work(n: Int): Int {
 fun main() {
     print(fs.readText("in.txt").ok() ?? "none")
     let watcher = Watcher()
-    let turns = Atomic(0)
+    let turns = Atomic<Int>(0)
     for round in 0..<10 {
         var tasks: List<Task<Unit>> = []
         if round >= 0 {

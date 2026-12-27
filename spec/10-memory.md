@@ -62,7 +62,7 @@ Reference counting alone leaks cycles.
 - **`weak var`** breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.
 - **Acyclic by type.** From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more. An object cannot be passed anywhere until its construction ends (4.2), so a reference stored by a constructor always points to an older object, and a cycle needs at least one reference stored later: in a `var` field, a list element, or something the compiler cannot see into (a trait value, a closure, an instance of an open class's subclass). A class reaches itself in a cycle only along a path through one of those, so a tree node whose children are `let` fields is acyclic even though its type refers to itself. *Status: implemented; open classes count as unknown.*
 - **Backup collector.** For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.
-- **Shared objects.** References among instances of `shared class` must not form a cycle unless one link is `weak`, and the compiler checks it ([Q5](decisions.md#q5)). Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.
+- **Shared objects.** References among instances of `shared class` must not form a cycle unless one link is `weak`, and the compiler checks it ([Q5](decisions.md#q5)). The check is the one of *Acyclic by type*, made on the shared classes of the program: a `shared class` that can reach itself along fields that count, through a `var` field, an element of a collection, a trait value, a closure or a subclass of an open class, is a compile error that names the path of fields and suggests the link to make `weak`. It is made on types, so it also refuses a program whose objects would never form the cycle its types allow. *Status: not built ([25.10](25-semantics.md#2510-conformance-suite)).* Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.
 
 A lint points to class fields that make a type potentially cyclic and suggests `weak` where the field looks like a back-pointer.
 
@@ -241,6 +241,50 @@ The rules, which the compiler checks over each function body:
 - Paths that leave by a failure or by `?` with an error are exempt. Cleanup on those paths is what `use` and `close` are for ([9.7](09-errors.md#97-deterministic-cleanup)): a type can be both `@MustConsume` and `Closeable`, the second covering the failure paths. A local bound by `use` is held as one bound by `let` is: its implicit `close` at the end of the block does not consume it, unless the type's `close` is itself `@Consumes`.
 
 `@MustConsume` is a compile-time rule only: it changes neither the layout nor the destruction of the type (`errors/must_consume.dovy`, `errors/must_consume_use.dovy`).
+
+## 10.15 `@NoCount`: no reference counting, proved
+
+*Status: a design, not in the compilers yet.* Marked `@NoCount`, a function must not raise a reference count, through any call it may make. Where one is needed, the compiler refuses the function and names the reference that needs it. Nothing else is written: no lifetime, no kind of reference, no kind of parameter.
+
+```kotlin dovy design
+class Tree(pub let value: Int, pub let left: Tree?, pub let right: Tree?)
+
+@NoCount
+fun sum(t: Tree?): Int {
+    if t == null { return 0 }
+    return t.value + sum(t.left) + sum(t.right)     // lent, all the way down
+}
+
+@NoCount
+fun build(depth: Int): Tree? =
+    if depth == 0 then null else Tree(depth, build(depth - 1), build(depth - 1))    // made here, and moved
+
+@NoCount
+fun first(trees: List<Tree>): Tree = trees[0]
+```
+
+```text
+error: `first` is `@NoCount`, but must count a reference: it gives `trees[0]`, which something else still holds (forest.dovy:13)
+```
+
+**Which references need a count.** Every reference is either *owned* here or *lent* to the function, and only one thing raises a count: keeping what is lent.
+
+| A reference | Is |
+|---|---|
+| The result of a constructor, of a call or of an operation that makes a string or a collection | Owned: nothing else holds it |
+| A local that was given an owned reference | Owned, by the local |
+| A parameter, `self`, the variable of a `for`, what is read from a field or an element | Lent |
+
+- **To keep** is to store in a field, an element or a top-level binding, to give to a constructor that stores it, to return, or to capture in a lambda or a task.
+- **Keeping what is owned moves it**, when the local that has it is not read again on any path from there. Read again, it needs a count, and the error says where it is read.
+- **Keeping what is lent needs a count.** A function that must keep an argument cannot be `@NoCount`; the caller makes the object where it is kept, or calls a function that is not marked.
+- **Reading needs none.** An argument is lent to a call. A local that is only given what is lent borrows it, a `var` that walks a list or a tree included, as long as what it was read from cannot be replaced meanwhile: the way there starts at a parameter that is not reassigned, and goes through `let` fields, and through `var` fields that neither the function nor anything it calls assigns. A `var` field of a `shared class` is always counted, since another fiber may assign it.
+- **A copy of a buffer counts its elements**, when they are references. `@NoCopy` ([33.1](33-costs-states-compatibility.md#331-costs-made-visible)) refuses that copy where it is not written, and `xs.copy()` counts them.
+- **Letting go is not refused.** An owned reference that ends is given up where it ends, which frees the object when nothing else holds it. That is how memory is reclaimed, and the point is the same with or without the annotation.
+
+**How it is proved.** As `@NoAlloc` is ([11.6](11-concurrency.md#116-shared-class)): on the lowered program, over every function it may call, with generic functions taken at the types they are called with, so that a `List<Int>` counts nothing where a `List<Tree>` would. A call through a function value or a method table that is not known is refused. The rules above are what every compiler must accept; the moves and the loans they describe are made in every function, marked or not, in every build mode. The annotation changes no code. It only asks for the proof.
+
+**Why not on a class.** A class whose instances have a single reference would need a move to end the variable it moves from, containers that cannot be read without emptying them, and a second set of rules for generic code. That is ownership as other languages have it, which this chapter does without. The annotation on functions gives the guarantee where time is spent, and leaves every type usable everywhere.
 
 ---
 

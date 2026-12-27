@@ -23,6 +23,8 @@ mod collect;
 pub mod comptime;
 mod constraints;
 mod consume;
+pub mod costs;
+pub mod costs_report;
 mod declared;
 mod derive;
 mod diff;
@@ -476,6 +478,9 @@ pub struct Hir {
     /// Methods marked `@ParksLocked`: they may park holding their object's
     /// lock, by the author's choice (chapter 11.6).
     pub parks_locked: Vec<FuncId>,
+    /// The functions held to `@NoCopy` (chapter 33.1): a call makes their
+    /// `inout` arguments held once before it.
+    pub no_copy: std::collections::HashSet<FuncId>,
     /// Declared annotations, the prelude's built-ins included (chapter 13.3).
     pub annotation_defs: Vec<AnnotationDef>,
     /// Where the name of an annotation is written, and the one it names:
@@ -2367,7 +2372,7 @@ pub fn evaluated(files: &[Parse]) -> String {
     check::check_bodies(&mut cx);
     // As `check_parses`, a single file being a library: it needs no `main`.
     let mut found = std::mem::take(&mut cx.diags);
-    after_bodies(&mut cx, &mut found, false);
+    after_bodies(&mut cx, &all, &mut found, false);
     // As `bodies`: the first pass is compared on its own.
     let mut errors: Vec<(usize, String)> = found[collected..]
         .iter()
@@ -2404,7 +2409,7 @@ pub fn project_bodies(
     let collected = cx.diags.len();
     check::check_bodies(&mut cx);
     let mut found = std::mem::take(&mut cx.diags);
-    after_bodies(&mut cx, &mut found, !library);
+    after_bodies(&mut cx, &all, &mut found, !library);
     let shown = |file: usize| file < packages.len() && !packages[file].starts_with("std.") && packages[file] != "std";
     let mut errors: Vec<(usize, usize, String)> = found[collected..]
         .iter()
@@ -2458,7 +2463,7 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
-    after_bodies(&mut cx, &mut diags, !layout.library);
+    after_bodies(&mut cx, all, &mut diags, !layout.library);
     let unused = packages::unused_imports(&cx);
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
@@ -2664,7 +2669,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
 /// known only at compile time, initialization cycles, constants, and the
 /// proofs about object locks. `check_parses`, `evaluated` and
 /// `project_bodies` share them, so the dumps compare what `dovy check` runs.
-fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
+fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>, needs_main: bool) {
     cx.hir.file_packages = cx.pkgs.file_pkg.iter().map(|p| cx.pkgs.names[*p].clone()).collect();
     if let Some(last) = cx.hir.file_packages.last_mut() {
         last.clear();
@@ -2702,6 +2707,13 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
         let parking = effects::check(&cx.hir, &mut cx.incr, diags);
         mark_pure_stages(cx, &parking);
     }
+    // Copies of buffers (chapter 33.1), and the report of `--costs`.
+    cx.hir.no_copy = costs::no_copy(&cx.hir);
+    if diags.is_empty() && (!cx.hir.no_copy.is_empty() || costs_report::asked()) {
+        let files = costs::Files::new(all);
+        costs::check(&cx.hir, &files, diags);
+        costs_report::make(&cx.hir, &files);
+    }
     // What generic code hands to other fibers (chapter 11.5).
     if diags.is_empty() {
         sharing::check(&cx.hir, diags);
@@ -2726,7 +2738,7 @@ pub(crate) fn check_parses(
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
-    after_bodies(&mut cx, &mut diags, !layout.library);
+    after_bodies(&mut cx, all, &mut diags, !layout.library);
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
     cx.hir.warnings.extend(unused);

@@ -134,7 +134,11 @@ fun Badge(count: Int) {
     Text("$count", modifier = Modifier.scale(scale.value).background(Tokens.primary))
 }</code></pre></div>
 <h2 id="playing-over-time">Playing over time</h2>
-<p><code>animate</code> settles at a target. For what plays instead (a 3D animation, a simulation, a clock on screen), <code>frameClock(running)</code> gives the time that has run while <code>running</code> since the component first asked, on the window's clock. While it runs, the component runs again on every frame and the shells keep drawing; paused, it holds its time and asks for no frames. Put it in a small component, so that only that component runs each frame, and tests move it with <code>screen.advance(...)</code> as they move <code>animate</code>.</p>
+<p><code>animate</code> settles at a target. For what plays instead (a 3D animation, a simulation, a clock on screen), <code>frameClock(running)</code> gives the time that has run while <code>running</code> since the component first asked, on the window's clock.</p>
+<details class="more"><summary>Read more</summary>
+<p>While it runs, the component runs again on every frame and the shells keep drawing; paused, it holds its time and asks for no frames.</p>
+<p>Put it in a small component, so that only that component runs each frame, and tests move it with <code>screen.advance(...)</code> as they move <code>animate</code>.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@View
 fun Player(scene: Scene, playing: Bool, camera: State&lt;OrbitCamera&gt;) {
     let t = frameClock(playing)

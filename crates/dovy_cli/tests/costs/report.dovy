@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `dovy check --costs` says of it is in report.txt (chapter 33.1).
+
+value Record(pub name: String, pub n: Int)
+
+trait Shape {
+    fun area(): Int
+}
+
+value Sq(pub side: Int) : Shape {
+    pub fun area(): Int = side * side
+}
+
+open class Base(pub var hits: Int = 0) {
+    pub open fun go(): Int = 1
+}
+
+class More : Base() {
+    pub override fun go(): Int = 2
+}
+
+shared class Counter(var n: Int = 0) {
+    pub fun add() {
+        n += 1
+    }
+
+    pub fun twice() {
+        add()
+        add()
+    }
+}
+
+fun loadRecords(): List<Record> = [Record("a", 1)]
+
+fun save(a: List<Record>, b: List<Record>) {
+    print("${a.count} ${b.count}")
+}
+
+fun append(record: Record) {
+    var data = loadRecords()
+    let backup = data
+    data.add(record)
+    save(data, backup)
+}
+
+@NoCopy
+fun fill(xs: inout List<Int>) {
+    xs.add(1)
+}
+
+fun total(shapes: List<any Shape>, f: (Int) -> Int): Int {
+    var n = 0
+    for s in shapes {
+        n += f(s.area())
+    }
+    return n
+}
+
+fun even(n: Int): Bool = if n == 0 then true else odd(n - 1)
+
+fun odd(n: Int): Bool = if n == 0 then false else "$n" != "" and even(n - 1)
+
+fun all(b: Base, c: Counter, k: Int) {
+    var xs = [1, 2]
+    let ys = xs
+    fill(&xs)
+    let shape: any Shape = Sq(2)
+    print(total([shape, Sq(3)], { it + k }))
+    c.add()
+    c.twice()
+    let t = async { c.twice() }
+    await t
+    while xs.count < 10 {
+        xs.add(1)
+        var s = ""
+        s += "abc"
+        _ = ys.map { it + 1 }
+    }
+    _ = xs.removeAt(0)
+    _ = even(3)
+    let m = More()
+    sleep(1ms)
+    print(m.go() + b.go())
+}
+
+fun plain(a: Int): Int = a + 1
+
+fun main() {
+    append(Record("b", 2))
+    all(Base(), Counter(), plain(1))
+}
+
+// Of a change that may write nothing, the copy is not certain; nor is the
+// change after it.
+fun trims() {
+    var data = [1, 2, 3]
+    let backup = data
+    _ = data.removeAt(0)
+    data.add(3)
+    print(backup)
+}
+
+// The holder is never read again, or is a `var`: not certain either.
+fun unread(keep: Bool): List<Int> {
+    var data = [1, 2, 3]
+    let gone = data
+    data.add(4)
+    var other = data
+    data.add(5)
+    if keep {
+        other = [0]
+    }
+    print(other)
+    return data
+}
+
+fun tell(name: String): String {
+    var out = name
+    out += "!"
+    var fresh = "$name"
+    for i in 0..<3 {
+        fresh += "$i"
+    }
+    return "$out $fresh"
+}
+
+fun bottom(): String = "a" + tell("b")
+
+fun left(): String = bottom()
+
+fun right(): String = bottom()
+
+fun diamond() {
+    print(left() + right())
+}
+
+fun keyed() {
+    var m = ["a": 1, "b": 2]
+    var names = m.keys
+    names.add("c")
+    m["d"] = names.count
+    let none: Map<String, Int> = [:]
+    print("$m $none")
+}

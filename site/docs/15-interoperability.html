@@ -128,7 +128,10 @@
 <h1>Interoperability: Python, Rust, Go and C</h1>
 <p class="hero-lead">Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one <code>import</code> uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone; Go packages are imported by their path and compiled into the program by the Go toolchain. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or <code>learn</code> for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.</p>
 </header>
-<p>This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.</p>
+<p>This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs.</p>
+<details class="more"><summary>Read more</summary>
+<p>The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.</p>
+</details>
 <h2 id="choosing-a-bridge">Choosing a bridge</h2>
 <div class="table"><table>
 <tr><th>You have</th><th>Use</th><th>Cost per call</th></tr>
@@ -215,10 +218,14 @@ ValueError: 7 is odd</code></pre></div>
 <li>Fibers take turns on the interpreter (it has one lock), so Python calls from many fibers are safe; with a free-threaded Python build, they run in parallel.</li>
 </ul>
 <h3 id="typed-numpy">Typed NumPy</h3>
-<p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>. The <code>python.numpy</code> package types NumPy instead: import it by its name, or add NumPy with <code>dovy add --python numpy --typed</code>, which writes <code>typed = true</code> on its line, and <code>import py "numpy" as np</code> gives that package, with the names it lacks still taken from Python (<code>np.median(a.py)</code>). The compiler then checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see <a href="23-data-science-libraries.html">Data science libraries</a>):</p>
+<p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>.</p>
+<p>The <code>python.numpy</code> package types NumPy instead: import it by its name, or add NumPy with <code>dovy add --python numpy --typed</code>, which writes <code>typed = true</code> on its line, and <code>import py "numpy" as np</code> gives that package, with the names it lacks still taken from Python (<code>np.median(a.py)</code>).</p>
+<p>The compiler then checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see <a href="23-data-science-libraries.html">Data science libraries</a>):</p>
 <ul>
 <li><code>NdArray</code> wraps a <code>numpy.ndarray</code>. It has <code>shape</code>, <code>dtype</code>, <code>reshaped</code>, <code>t</code>, <code>astype</code>, <code>rows</code>, <code>at</code>, <code>item</code>, the reductions <code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>std</code> and <code>argmax</code> (whole array or along an <code>axis</code>), the element-wise <code>sqrt</code>, <code>exp</code>, <code>log</code>, <code>abs</code>, <code>tanh</code> and <code>clip</code>, and the operators <code>+ - * /</code> (with arrays or numbers), unary <code>-</code> and <code>@</code>.</li>
-<li><code>numpy.array(values, shape)</code> and <code>numpy.fromTensor(t)</code> lend Dovy's own buffer to NumPy without a copy. The array is read-only, and a later change on the Dovy side copies first, so NumPy never sees it change (<code>copy()</code> gives a writable array). <code>numpy.toTensor&lt;T&gt;(a)</code> brings an array back as a <code>Tensor</code> of <code>f64</code>, <code>f32</code> or <code>Int</code>, with one copy.</li>
+<li><code>numpy.array(values, shape)</code> and <code>numpy.fromTensor(t)</code> lend Dovy's own buffer to NumPy without a copy.<details class="more"><summary>Read more</summary>
+<p>The array is read-only, and a later change on the Dovy side copies first, so NumPy never sees it change (<code>copy()</code> gives a writable array). <code>numpy.toTensor&lt;T&gt;(a)</code> brings an array back as a <code>Tensor</code> of <code>f64</code>, <code>f32</code> or <code>Int</code>, with one copy.</p>
+</details></li>
 <li><code>zeros</code>, <code>ones</code>, <code>full</code>, <code>eye</code>, <code>arange</code>, <code>linspace</code>, <code>random</code> and <code>randn</code> (seeded), <code>concatenate</code>, <code>stack</code>, <code>select</code> (NumPy's <code>where</code>, a Dovy keyword), <code>einsum</code> and <code>load</code>.</li>
 <li>From <code>numpy.linalg</code>: <code>inv</code>, <code>solve</code>, <code>det</code> and <code>svd</code> return a <code>Result</code>, since a singular matrix is an ordinary outcome. <code>norm</code> returns a plain number.</li>
 <li>Any other NumPy error, such as shapes that do not broadcast, fails the program with NumPy's own message (<code>numpy.add: ValueError: operands could not be broadcast together...</code>), as a <code>Tensor</code> does. <code>numpy.ready()</code> checks that NumPy can be imported, and <code>a.py</code> gives the array as a <code>dyn</code> for the rest of NumPy.</li>
@@ -266,14 +273,22 @@ Added python python-dateutil &gt;=2.9
   install  target/python/3.13 (2 wheels)
   use      import py "dateutil"
   types    types-python-dateutil, from typeshed</code></pre></div>
-<p>It writes the manifest entry, pins an interpreter when the project has none, resolves and installs with <a href="https://docs.astral.sh/uv/">uv</a>, which <code>dovy</code> fetches once, locks each wheel with its hash, and takes the package's types. The environment is the project's own: the system's Python, an activated virtual environment and <code>PYTHONPATH</code> play no part in it. A requirement (<code>pandas@2.2</code>, <code>"pandas&gt;=2.2,&lt;3"</code>), <code>--extras sql,excel</code> and <code>--index URL</code> go with it, and <code>dovy remove --python pandas</code> undoes it. <code>installer = "pip"</code> in <code>[python]</code> uses pip instead. The resulting <code>dovy.toml</code>:</p>
+<p>It writes the manifest entry, pins an interpreter when the project has none, resolves and installs with <a href="https://docs.astral.sh/uv/">uv</a>, which <code>dovy</code> fetches once, locks each wheel with its hash, and takes the package's types.</p>
+<p>The environment is the project's own: the system's Python, an activated virtual environment and <code>PYTHONPATH</code> play no part in it.</p>
+<p>A requirement (<code>pandas@2.2</code>, <code>"pandas&gt;=2.2,&lt;3"</code>), <code>--extras sql,excel</code> and <code>--index URL</code> go with it, and <code>dovy remove --python pandas</code> undoes it. <code>installer = "pip"</code> in <code>[python]</code> uses pip instead. The resulting <code>dovy.toml</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python]
 version = "3.13"               # a pinned interpreter that dovy downloads; "system" uses the installed one
 
 [python-dependencies]
 numpy = "&gt;=2.0"</code></pre></div>
 <p>Packages are installed into a private environment of the project, pinned with their hashes in <code>dovy.lock</code>, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed. <code>dovy python</code> runs the project's interpreter in that environment.</p>
-<p>Imports are typed whenever a source of types exists. A stub in the project's <code>stubs/</code> directory comes first, then the package's own stubs, typeshed's <code>types-*</code> package, which <code>dovy add</code> takes by itself, and last the package's source, which <code>dovy</code> reads without running it: annotations, <code>bool</code> and <code>str</code> defaults, docstrings, and the signatures that compiled functions hold as text. What none of them types is <code>dyn</code>, as is a function whose source gives no type at all. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: <code>generate-stubs = false</code> on the dependency leaves that package untyped. The bindings under <code>python.</code> (<code>import python.numpy</code>) are typed by hand and go further.</p>
+<p>Imports are typed whenever a source of types exists.</p>
+<details class="more"><summary>Read more</summary>
+<p>A stub in the project's <code>stubs/</code> directory comes first, then the package's own stubs, typeshed's <code>types-*</code> package, which <code>dovy add</code> takes by itself, and last the package's source, which <code>dovy</code> reads without running it: annotations, <code>bool</code> and <code>str</code> defaults, docstrings, and the signatures that compiled functions hold as text.</p>
+<p>What none of them types is <code>dyn</code>, as is a function whose source gives no type at all.</p>
+<p>A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: <code>generate-stubs = false</code> on the dependency leaves that package untyped.</p>
+<p>The bindings under <code>python.</code> (<code>import python.numpy</code>) are typed by hand and go further.</p>
+</details>
 <h2 id="writing-python-modules-in-dovy">Writing Python modules in Dovy</h2>
 <p>A library with <code>[lib] type = "python"</code> builds a Python extension module. <code>@Export</code> makes a function, with its default and keyword arguments, or a value type, visible to Python; errors and failures are raised as exceptions, and the interpreter lock is released while the Dovy code runs.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Export
@@ -286,7 +301,11 @@ pub value Span(start: Int, end: Int)
 pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)</code></pre></div>
 <p>Build it with <code>dovy build --release</code>: the result is a <code>.so</code>, <code>.dylib</code> or <code>.pyd</code> that Python imports by name, for each target, Windows included. A Dovy function exported this way runs at native speed with the interpreter lock released, so Python threads calling it run in parallel.</p>
 <h2 id="moving-python-code-to-dovy">Moving Python code to Dovy</h2>
-<p><code>dovy migrate --from python</code> translates Python files into Dovy, with a language model you choose as an external command, and checks each translation: the types recorded by <code>dovy migrate profile</code> while the original's tests run, the facts the analyses find (which values are shared, which may be <code>None</code>, what raises), and the original tests run against the result. Functions that cannot be translated yet stay in Python behind typed stubs, so a program can move one function at a time. <code>dovy migrate kit</code> writes the guidance a model needs, and the report compares coverage, run time and memory before and after. The <a href="05-dovy-for-python-developers.html">guide for Python developers</a> maps Python's idioms to Dovy's.</p>
+<p><code>dovy migrate --from python</code> translates Python files into Dovy, with a language model you choose as an external command, and checks each translation: the types recorded by <code>dovy migrate profile</code> while the original's tests run, the facts the analyses find (which values are shared, which may be <code>None</code>, what raises), and the original tests run against the result.</p>
+<details class="more"><summary>Read more</summary>
+<p>Functions that cannot be translated yet stay in Python behind typed stubs, so a program can move one function at a time. <code>dovy migrate kit</code> writes the guidance a model needs, and the report compares coverage, run time and memory before and after.</p>
+<p>The <a href="05-dovy-for-python-developers.html">guide for Python developers</a> maps Python's idioms to Dovy's.</p>
+</details>
 <h2 id="calling-c">Calling C</h2>
 <p>A <code>@Foreign</code> function is a C function, called directly. Calls are <code>unsafe</code>, so a safe wrapper is written once, and the rest of the program calls the wrapper.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Foreign
@@ -560,13 +579,21 @@ line 1: key must be a string at line 1 column 2</code></pre></div>
 <li><strong>Borrows are checked.</strong> What Rust borrows stays alive as long as what borrows it. Changing an object while a view of it is held fails with a message, as does using one that was given away to Rust.</li>
 <li><strong>Threads.</strong> A type that is <code>Send</code> and <code>Sync</code> is a <code>shared</code> class. One that is not <code>Send</code> stays on the thread that made it.</li>
 <li><strong>serde.</strong> A function over <code>T: Serialize</code> or <code>T: Deserialize</code> takes any Dovy type that JSON writes and reads: <code>serde_json.to_string(order)</code>, <code>toml.from_str&lt;Settings&gt;(text)</code>. <code>@Name</code>, <code>@Skip</code>, <code>@Naming</code>, <code>@Strict</code> and the constraints hold, and an error is the crate's own, with its line and column.</li>
-<li><strong>Generic functions and methods</strong> are generic in Dovy too: <code>kit.largest([3, 9])</code>, <code>kit.parsed&lt;Int&gt;("41")</code>. The build makes them for the types you use: numbers, text, collections of them and the crate's own types. A new type runs Cargo once, for a few seconds. Bounds such as <code>AsRef&lt;str&gt;</code>, <code>Into&lt;T&gt;</code>, <code>IntoIterator</code> and <code>Fn</code> become the Dovy type that fits.</li>
-<li><strong>Generic types</strong> are generic classes: <code>indexmap.IndexMap&lt;String, Int&gt;.new()</code>, <code>kit.Stack&lt;Float&gt;.new()</code>. A Rust alias, <code>pub type Names = Stack&lt;String&gt;</code>, is that same type under another name. A type whose parameter needs a trait of its own crate, such as <code>DateTime&lt;Tz&gt;</code> of <code>chrono</code>, has a class for each instance instead: <code>DateTime_Utc</code>.</li>
+<li><strong>Generic functions and methods</strong> are generic in Dovy too: <code>kit.largest([3, 9])</code>, <code>kit.parsed&lt;Int&gt;("41")</code>.<details class="more"><summary>Read more</summary>
+<p>The build makes them for the types you use: numbers, text, collections of them and the crate's own types. A new type runs Cargo once, for a few seconds. Bounds such as <code>AsRef&lt;str&gt;</code>, <code>Into&lt;T&gt;</code>, <code>IntoIterator</code> and <code>Fn</code> become the Dovy type that fits.</p>
+</details></li>
+<li><strong>Generic types</strong> are generic classes: <code>indexmap.IndexMap&lt;String, Int&gt;.new()</code>, <code>kit.Stack&lt;Float&gt;.new()</code>. A Rust alias, <code>pub type Names = Stack&lt;String&gt;</code>, is that same type under another name.<details class="more"><summary>Read more</summary>
+<p>A type whose parameter needs a trait of its own crate, such as <code>DateTime&lt;Tz&gt;</code> of <code>chrono</code>, has a class for each instance instead: <code>DateTime_Utc</code>.</p>
+</details></li>
 <li><strong>Names of your own</strong> go in <code>[rust-instances]</code>: <code>"Floats = Stack&lt;f64&gt;"</code> names a type <code>Floats</code>. A function listed there, <code>"largest&lt;i64&gt;"</code>, gets a name of its own, <code>largest_i64</code>.</li>
 </ul>
 <p>The generated package, in <code>target/&lt;profile&gt;/rust/</code>, ends with the list of what it leaves out, with the reason for each item; <code>dovy bind rust regex::bytes</code> writes it to <code>bindings/bytes/</code>, to read it or to start a wrapper from.</p>
 <h3 id="the-rust-toolchain">The Rust toolchain</h3>
-<p>Rust does not have to be installed. <code>[rust] version = "1.100"</code> asks for a release: the installed Rust is used when it is that one, else <code>dovy</code> downloads it from Rust's own server, once, into <code>~/.dovy/cache/rust</code>, with the standard library of the target. Every archive is checked, and <code>dovy.lock</code> pins the exact release for every machine. Nothing else on the machine changes. <code>"system"</code> uses the installed Rust, and with no <code>[rust]</code> table the installed one is used when there is one. <code>RUSTUP_DIST_SERVER</code> names a mirror, as for rustup.</p>
+<p>Rust does not have to be installed. <code>[rust] version = "1.100"</code> asks for a release: the installed Rust is used when it is that one, else <code>dovy</code> downloads it from Rust's own server, once, into <code>~/.dovy/cache/rust</code>, with the standard library of the target.</p>
+<details class="more"><summary>Read more</summary>
+<p>Every archive is checked, and <code>dovy.lock</code> pins the exact release for every machine. Nothing else on the machine changes. <code>"system"</code> uses the installed Rust, and with no <code>[rust]</code> table the installed one is used when there is one.</p>
+<p><code>RUSTUP_DIST_SERVER</code> names a mirror, as for rustup.</p>
+</details>
 <p><code>dovy build --target linux-x64-musl</code> builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.</p>
 <h3 id="rust-dependencies">Rust dependencies</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[rust]
@@ -578,7 +605,11 @@ tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }</code></pre></div>
 <p>Every crate of the graph is pinned in <code>dovy.lock</code>, those whose code the program holds are in its bill of materials with their licences, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.</p>
 <h2 id="calling-go">Calling Go</h2>
-<p><code>import go "path"</code> binds a Go package. Go's standard library needs nothing more; any other module goes in <code>[go-dependencies]</code>, added with <code>dovy add --go</code>. <code>dovy</code> drives the installed Go toolchain (1.21 or newer): it compiles every Go package the program imports into one cgo archive linked into the executable, reads each package's API from Go's export data, and writes typed bindings into <code>target/</code>, so there is no cgo, C or header to write. <a href="../tutorials/15-calling-go.html">Calling Go</a> is the tutorial, with programs its test runs.</p>
+<p><code>import go "path"</code> binds a Go package. Go's standard library needs nothing more; any other module goes in <code>[go-dependencies]</code>, added with <code>dovy add --go</code>.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>dovy</code> drives the installed Go toolchain (1.21 or newer): it compiles every Go package the program imports into one cgo archive linked into the executable, reads each package's API from Go's export data, and writes typed bindings into <code>target/</code>, so there is no cgo, C or header to write.</p>
+<p><a href="../tutorials/15-calling-go.html">Calling Go</a> is the tutorial, with programs its test runs.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "strings"
 import go "strconv"
 import go "net/url"
@@ -614,7 +645,9 @@ dovy.cc 2</div></div>
 <tr><td>Structs, pointers, interfaces, other values</td><td>A <code>shared</code> class holding the Go value (<code>url.URL</code>, <code>strings.Builder</code>), nullable where Go allows <code>nil</code></td></tr>
 </table></div>
 <ul>
-<li><strong>Go values stay in Go.</strong> A handle class holds a <code>cgo.Handle</code>, so Go's collector keeps the value while Dovy holds it, and frees it when the Dovy object goes away or <code>close()</code> is called. Methods are methods, struct fields have getters and setters (<code>u.Host()</code>, <code>u.setHost("x")</code>), <code>T.zero()</code> makes a zero value, and printing one prints what <code>fmt.Print</code> prints.</li>
+<li><strong>Go values stay in Go.</strong> A handle class holds a <code>cgo.Handle</code>, so Go's collector keeps the value while Dovy holds it, and frees it when the Dovy object goes away or <code>close()</code> is called.<details class="more"><summary>Read more</summary>
+<p>Methods are methods, struct fields have getters and setters (<code>u.Host()</code>, <code>u.setHost("x")</code>), <code>T.zero()</code> makes a zero value, and printing one prints what <code>fmt.Print</code> prints.</p>
+</details></li>
 <li><strong>Errors and panics.</strong> An <code>error</code> result is a <code>Result</code>, so <code>?</code> passes it on and <code>errors.Is(e.value, io.EOF())</code> works. A panic, a nil dereference included, fails the calling fiber with <code>Go panic: ...</code> and Go's stack; <code>catchFailure</code> catches it.</li>
 <li><strong>Fibers.</strong> A Go call is a foreign call: it pins its fiber for the call and runs on the carrier's C stack, and a long call gets a replacement carrier, so many fibers call Go in parallel. All Go code of a program shares one Go runtime.</li>
 <li><strong>Buffers.</strong> A <code>[]byte</code> parameter that Go writes into is <code>inout Bytes</code> (<code>r.Read(&amp;buf)</code>); one Go only reads is a plain <code>Bytes</code> (<code>bytes.NewReader(data)</code>). The bridge decides by reading Go's source, through the functions it calls, and keeps <code>inout</code> when unsure.</li>
@@ -743,8 +776,12 @@ fun main() {
 <li><strong>Python is single-threaded by default.</strong> Heavy work in Python serializes your fibers on its lock; move hot loops to Dovy, or use a free-threaded build.</li>
 <li><strong>Versions.</strong> Pin the Python version and the packages in <code>dovy.toml</code>; error messages and behaviour change between versions (<code>math.sqrt(-1.0)</code> says "math domain error" before 3.14 and "expected a nonnegative input" since).</li>
 <li><strong>Rust types that are not <code>Send</code></strong> stay on the thread that made them: the compiler refuses to store one in a <code>shared</code> object or pass it to another fiber, and a call from another thread fails with a message.</li>
-<li><strong>Go values are handles.</strong> A Go struct you get is a handle to Go's copy: setting a field changes Go's value, and two handles to one pointer see the same struct. Strings, slices and maps are copies, and a Go function that fills a <code>[]byte</code> you pass fills a copy, which comes back only through an <code>inout Bytes</code>. Handle classes cross fibers like Go values cross goroutines: a Go type that is not safe for concurrent use stays so.</li>
-<li><strong>Go needs a C toolchain.</strong> cgo compiles with the C compiler <code>dovy</code> links with, and for another target with <code>clang --target</code>: <code>linux-arm64</code> and <code>windows-x64-gnu</code> build from Linux. Windows with the MSVC tools cannot link Go's archives, so use a <code>windows-gnu</code> target there; musl targets refuse <code>import go</code>, since musl does not pass <code>argc</code> and <code>argv</code> to the initializer that starts Go.</li>
+<li><strong>Go values are handles.</strong> A Go struct you get is a handle to Go's copy: setting a field changes Go's value, and two handles to one pointer see the same struct.<details class="more"><summary>Read more</summary>
+<p>Strings, slices and maps are copies, and a Go function that fills a <code>[]byte</code> you pass fills a copy, which comes back only through an <code>inout Bytes</code>. Handle classes cross fibers like Go values cross goroutines: a Go type that is not safe for concurrent use stays so.</p>
+</details></li>
+<li><strong>Go needs a C toolchain.</strong> cgo compiles with the C compiler <code>dovy</code> links with, and for another target with <code>clang --target</code>: <code>linux-arm64</code> and <code>windows-x64-gnu</code> build from Linux.<details class="more"><summary>Read more</summary>
+<p>Windows with the MSVC tools cannot link Go's archives, so use a <code>windows-gnu</code> target there; musl targets refuse <code>import go</code>, since musl does not pass <code>argc</code> and <code>argv</code> to the initializer that starts Go.</p>
+</details></li>
 <li><strong>Shipping.</strong> A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.</li>
 </ul>
 <aside class="licence" aria-label="Licence">

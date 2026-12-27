@@ -164,9 +164,16 @@ fun Editor(doc: Document) {
         }
     }
 }</code></pre></div>
-<p>Every handle has the same core (<code>focus</code>, <code>scrollIntoView</code>, <code>show</code>, <code>hide</code>, <code>enable</code>, <code>disable</code>, <code>click</code>, <code>bounds</code>, <code>style</code>), and each kind of element adds its own typed actions. Writing through a handle to a value bound to state writes the state, so code and screen never disagree. A handle is <code>null</code> once its element is gone, so a stale handle never crashes, and nothing needs disposing. <code>Modifier.onLayout { bounds -&gt; }</code> lets you measure, then adjust, before the frame is drawn.</p>
+<p>Every handle has the same core (<code>focus</code>, <code>scrollIntoView</code>, <code>show</code>, <code>hide</code>, <code>enable</code>, <code>disable</code>, <code>click</code>, <code>bounds</code>, <code>style</code>), and each kind of element adds its own typed actions. Writing through a handle to a value bound to state writes the state, so code and screen never disagree.</p>
+<details class="more"><summary>Read more</summary>
+<p>A handle is <code>null</code> once its element is gone, so a stale handle never crashes, and nothing needs disposing. <code>Modifier.onLayout { bounds -&gt; }</code> lets you measure, then adjust, before the frame is drawn.</p>
+</details>
 <h2 id="layout-errors-become-compile-errors">Layout errors become compile errors</h2>
-<p>Flutter reports "RenderFlex overflowed", "Vertical viewport was given unbounded height" and "Incorrect use of ParentDataWidget" at run time. In Dovy-UI a child's layout modifiers are typed by its parent, so <code>weight</code> outside a <code>Row</code> or <code>Column</code> does not compile, and an unbounded child in a scroll is a compile error where the types show it. What only shows at run time is a diagnostic naming your component and the fix, while the frame still draws.</p>
+<p>Flutter reports "RenderFlex overflowed", "Vertical viewport was given unbounded height" and "Incorrect use of ParentDataWidget" at run time.</p>
+<details class="more"><summary>Read more</summary>
+<p>In Dovy-UI a child's layout modifiers are typed by its parent, so <code>weight</code> outside a <code>Row</code> or <code>Column</code> does not compile, and an unbounded child in a scroll is a compile error where the types show it.</p>
+<p>What only shows at run time is a diagnostic naming your component and the fix, while the frame still draws.</p>
+</details>
 <h2 id="things-that-stay-the-same-everywhere">Things that stay the same everywhere</h2>
 <ul>
 <li>Golden images are identical on every machine: one CPU rasterizer and bundled fonts.</li>

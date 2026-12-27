@@ -94,15 +94,15 @@ A task belongs to the call that started it, and lives inside the block that hold
 
 ### Who owns a task
 
-- `async { }` starts a task owned by the **call** running the expression, and held by the **block** holding the `Task` value: the variable's block, or the expression's statement when the value is not kept.
+- `async { }` starts a task owned by the **call** running the expression, and held by the **block** holding the `Task` value: the variable's block, or, when the value is not kept, the block the expression's statement stands in. A task started as a statement runs beside the statements after it and is awaited where that block ends, not where its own statement does.
 - A `Task` cannot be stored in a field, returned or sent to another fiber, so it cannot outlive its call. The compiler checks this (`errors/tasks.dovy`); Java checks the same thing at run time with `StructureViolationException`.
 - A task may be kept in a local collection, such as `List<Task<T>>`: the collection then holds it, and its end is the task's end.
 - Long-lived background work uses `spawn`, which needs an explicit owner:
 
 ```kotlin dovy
-shared class Mailer(scope: TaskScope) {
+shared class Mailer(scope: TaskScope, queue: Channel<Mail>) {
     pub fun start() {
-        scope.spawn { while true { deliver(queue.receive()) } }
+        scope.spawn { for mail in queue { deliver(mail) } }     // ends when the queue is closed and empty
     }
 }
 ```
@@ -255,7 +255,8 @@ What the compiler checks:
 - A lambda given where a `shared (A) -> R` is expected captures only shareable values and no `var`. A `shared` function can be used where a plain one is expected, not the reverse. This is how a value that holds functions, such as a router's handlers, is shared between fibers.
 - A top-level `lazy let` and a `static lazy let` must be shareable ([3.2](03-bindings-and-functions.md#32-constants-and-top-level-bindings)).
 - Generic code needs no annotation. The compiler works out which type parameters a function hands to another fiber, through the calls it makes, the values it stores and the traits it goes through, and each call that gives one of them a type that is not shareable is an error: "`later` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not". `parMap`, `parEach` and the concurrent stages of `Seq` follow the same rule for their elements (`errors/shared_handed.dovy`).
-- What a task makes and gives up may be of any type: the result of an `async` block or of a `parMap` belongs to the fiber that receives it. The compiler takes this on trust: a task that keeps another reference to the object it returns, in a function it started for example, is not reported.
+- **A task's result may be of any type**, shareable or not: `async { buildTree() }` gives its tree to the fiber that awaits it, and `parMap` gives each block's result to its caller. This is the one way an object changes owner ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)), and nothing in it is taken on trust. A task can leave a reference behind only in something that outlives it: a task or a thread it started, a `shared` function it handed over, a shared object, a channel, a global or a context value. Each of these holds only shareable values, by the rules above, which are checked inside a task's body as everywhere else. So once the task has ended, a plain object it made can be reached through its result and through nothing else. The `Task` stays with the fiber that started it ([11.3](#113-structured-concurrency)), so one fiber receives the result and becomes its only owner. `unsafe` code and foreign code are outside this argument, as they are outside every guarantee of [10.7](10-memory.md#107-safety-guarantees).
+- **Status.** The result of a task has no check of its own: its safety is the checks above. No conformance program yet tries to keep a reference to a result by each of those ways; `errors/task_result_kept.dovy` is to be written, one case for each.
 - What crosses machines must also be **transferable**, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock ([29.3](29-distributed-execution.md#293-what-may-cross-machines)).
 
 The result: no data races in safe code, and no ownership annotations in ordinary code.
@@ -370,6 +371,8 @@ for job in jobs {              // ends when the channel is closed and empty
 }
 ```
 
+The producer is started as a statement, so the block around these lines holds it ([11.3](#113-structured-concurrency)): it fills the channel while the loop below empties it, and is awaited where that block ends.
+
 | Operation | Behaviour |
 |---|---|
 | `send(x)` | Parks while the channel is full |
@@ -421,10 +424,16 @@ shared class Inventory {
     pub fun available(sku: Sku): Int = stock.read { it[sku] ?? 0 }
 
     pub fun restock(sku: Sku, n: Int) {
-        stock.write { map -> map[sku] = (map[sku] ?? 0) + n }
+        stock.write { map ->                       // one writer; the block gives the new map
+            var next = map
+            next[sku] = (next[sku] ?? 0) + n
+            next
+        }
     }
 }
 ```
+
+The block of `read` receives the value. The block of `write` receives it and gives the new one, as `update` does on an `Atomic`: a block's parameter is not a variable, so nothing is assigned through it ([3.4](03-bindings-and-functions.md#34-parameters-and-arguments)). The lock hands its value to the block for the call and keeps no reference of its own meanwhile, so `var next = map` is a move and the change is made in place.
 
 `Inventory` has no `var` fields, so it has no object lock of its own. Its methods lock exactly what they touch, for as long as they need. This is the fine-grained alternative to the automatic lock of 11.6.
 
@@ -445,7 +454,7 @@ shared class Inventory {
 ### Waiting for a condition
 
 ```kotlin dovy
-shared class BoundedQueue<T: Share>(capacity: Int) {
+shared class BoundedQueue<T>(capacity: Int) {
     var items: Deque<T> = Deque()
 
     pub fun put(item: T) {
@@ -460,7 +469,7 @@ shared class BoundedQueue<T: Share>(capacity: Int) {
 }
 ```
 
-Inside a `shared class`, `waitUntil { condition }` releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered `send` does once its item is in place, so there is no `notify` to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. Fibers waiting at the same `waitUntil` of an object, on a condition that reads only the object (its fields, with literals, operators on numbers, booleans, characters and strings, `if`, and `count` or `isEmpty` of a list, map or set), would all find the same answer: the runtime wakes the first of them, in the order they came, and the next one when that fiber's method returns or waits, so the cost of a change is one wake-up for each such `waitUntil`, however many fibers wait there. A condition that reads a parameter or a local, or calls anything else, is a condition of the fiber's own, checked by each. A method that starts with such a `waitUntil` has changed nothing when it waits, and wakes no one. `Condition` with explicit `wait`, `signal` and `signalAll` is available for use with a `Lock`.
+Inside a `shared class`, `waitUntil { condition }` releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered `send` does once its item is in place, so there is no `notify` to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. Fibers waiting at the same `waitUntil` of an object, on a condition that reads only the object (its fields, with literals, operators on numbers, booleans, characters and strings, `if`, and `count` or `isEmpty` of a list, map or set), would all find the same answer: the runtime wakes the first of them, in the order they came, and the next one when that fiber's method returns or waits, so the cost of a change is one wake-up for each such `waitUntil`, however many fibers wait there. A condition that reads a parameter or a local, or calls anything else, is a condition of the fiber's own, checked by each. A method that starts with such a `waitUntil` has changed nothing when it waits, and wakes no one. `Condition` with explicit `wait`, `signal` and `signalAll` is available for use with a `Lock`. `BoundedQueue<T>` writes no bound on `T`: a queue of plain objects stays with the fiber that made it, and one that is shared holds shareable items, which the compiler checks where `T` is given ([11.6](#116-shared-class)).
 
 ### Concurrent collections
 
@@ -546,7 +555,7 @@ locale.with(Locale.French) { render(page) }   // rebinding for an inner block
 - **Only what is safe to share is shared.** A value, or an instance of a `shared class`, reaches every task started in the block. A plain object, or a value holding one, stays with the fiber that bound it: a task started there reads the key as unbound, and may bind an object of its own. So two fibers never hold one plain object, and a library may still keep its fiber's window or connection in a key. A counter that tasks update together is an `Atomic` or a `shared class`, bound like any value (`run/context_own_fiber.dovy`).
 - **`@Requires(key)` on a function** states that it must run where the key is bound, and `@Requires(a, b)` names up to three. The compiler checks every call: it stands in a function with the same `@Requires`, or inside `key.with(...) { }` or `with(key.to(...)) { }`, or it is an error (`errors/context_requires.dovy`). A function that binds a key around the blocks it is given says so with `@Binds(key)`, and its blocks count. Calls the compiler cannot see (function values, `any Trait`, code the compiler writes, such as a route's) are checked as the function starts, and fail. A key here is any top-level `lazy let` of a type implementing `ContextBound`, whose `isBound` answers for it.
 - **The caller and the transaction are such keys.** `@Requires(security.signedIn)` is a function called only for a caller who has signed in: inside `@Auth` or `actingAs { }` (24.12). `@Requires(sql.openTransaction)` is one called only inside `db.transaction { }` or a `@Transactional` method, and `sql.openTransaction.require()` is the database whose transaction is open, without passing it through every call (`run/context_transaction.dovy`). A `Database` stays with its fiber, so a task started inside is not in the transaction.
-- **Unstructured escapes keep the value.** A task started with `detached` or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; `clearingContext { ... }` runs code with no values bound, for a job that must not inherit a request's identity.
+- **Unstructured escapes keep the value.** A task given to a scope that outlives the block (`scope.spawn`, [11.3](#113-structured-concurrency)) or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; `clearingContext { ... }` runs code with no values bound, for a job that must not inherit a request's identity.
 - **Across nodes.** Keys made with `cluster.travelling` go with remote tasks (29.4), and a key with a default does when it is given one: `DefaultKey(Locale.English, cluster.travelling<Locale>("locale"))`; others stay on their node and read as unbound there.
 - **Tests** bind values the same way, and `testContext(key.to(v)) { ... }` is `with` under a name that reads well in a test.
 
@@ -593,7 +602,7 @@ The model of this chapter extends to a cluster of machines running the same prog
 | `scope.spawn { }` | `scope.spawn(on = placement) { }`, owned by the same local scope and cancelled with it |
 | A `shared class` instance | `Remote<T>`: the object stays on its home machine, other machines send it calls |
 | `Channel<T>` | The same `Channel<T>`, with ends on two machines and backpressure across the network |
-| Shareable (`Share`) | Transferable (`Transfer`) |
+| Shareable: derived, with no bound to write ([11.5](#115-what-may-cross-fibers)) | Transferable: derived the same way, and written as the bound `Transfer` in generic code ([29.3](29-distributed-execution.md#293-what-may-cross-machines)) |
 | Object locks, proved free of parking and lock-order cycles | Unchanged and local: a remote call parks, so the parking proof already forbids one under a lock |
 | `Supervisor` | `Supervisor(on = placement)` |
 

@@ -154,6 +154,9 @@ for d in docs tutorials spec; do
     mkdir -p "$stage/$d"
     cp "$d"/*.md "$stage/$d/"
 done
+# The decision log and the work roadmap are for the people who build Dovy:
+# they stay in the repository.
+rm -f "$stage/spec/decisions.md" "$stage/spec/roadmap.md"
 # Each Ecosystem product's documentation, beside its pages.
 for pair in db:dovy-db cache:dovy-cache stream:dovy-stream ai:dovy-ai ui:dovy-ui; do
     src="${pair%%:*}/docs"

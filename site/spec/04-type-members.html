@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -161,7 +159,9 @@ class User(pub id: Int, pub var name: String, pub var email: String? = null)</co
 <li>A value type declares all its fields in the header, so that its layout and its generated <code>copy</code> and equality are visible in one place.</li>
 <li><code>lazy let</code> runs its initializer on first access and stores the result.</li>
 <li><code>weak var</code> holds a reference that does not count. It reads as null once the object is gone. Its type must be a nullable class type.</li>
-<li>Status: <code>lazy let</code> fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a <code>pub</code> one writes its type, and one with a setter is an error (<code>run/setters_lazy_fields.dovy</code>, <code>errors/setters_lazy_fields.dovy</code>). The value is computed by the fiber that reads it first, as any method of the class runs; a <code>shared class</code> serializes it like its other members.</li>
+<li>Status: <code>lazy let</code> fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a <code>pub</code> one writes its type, and one with a setter is an error (<code>run/setters_lazy_fields.dovy</code>, <code>errors/setters_lazy_fields.dovy</code>).<details class="more"><summary>Read more</summary>
+<p>The value is computed by the fiber that reads it first, as any method of the class runs; a <code>shared class</code> serializes it like its other members.</p>
+</details></li>
 </ul>
 <h2 id="42-construction">4.2 Construction</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let m = Money(Decimal("9.99"))
@@ -214,7 +214,11 @@ value Vec(x: f64, y: f64) {
 <ul>
 <li><code>self</code> is implicit. Members are used by name; write <code>self.x</code> only to disambiguate from a local.</li>
 <li>A method of a value that changes it is declared <code>mut fun</code>, and can be called only on a <code>var</code>. The call site needs no marker: <code>v.normalize()</code>.</li>
-<li>A list that is an element of a list is changed where it is: <code>grid[i][j] = v</code> and <code>next[u].add(v)</code> call the <code>mut fun</code> on the element itself, at any depth (<code>cube[i][j][k] = v</code>), when the outermost list is a <code>var</code> or a field that can be assigned. The arguments are evaluated first, then each list on the way is checked for its index and, if another list shares its block, copied, exactly as <code>grid[i] = row</code> would: lists that shared the rows keep what they had. A <code>mut fun</code> that takes a function (<code>removeWhere</code>, <code>sort</code> with a comparison) cannot be called this way, because the function could change the list around the element while it runs; take the element out into a <code>var</code>, change it and store it back. An element of a list that a call returned cannot be changed, since the change would be lost (<code>run/element_lists.dovy</code>, <code>errors/element_lists.dovy</code>).</li>
+<li>A list that is an element of a list is changed where it is: <code>grid[i][j] = v</code> and <code>next[u].add(v)</code> call the <code>mut fun</code> on the element itself, at any depth (<code>cube[i][j][k] = v</code>), when the outermost list is a <code>var</code> or a field that can be assigned.<details class="more"><summary>Read more</summary>
+<p>The arguments are evaluated first, then each list on the way is checked for its index and, if another list shares its block, copied, exactly as <code>grid[i] = row</code> would: lists that shared the rows keep what they had.</p>
+<p>A <code>mut fun</code> that takes a function (<code>removeWhere</code>, <code>sort</code> with a comparison) cannot be called this way, because the function could change the list around the element while it runs; take the element out into a <code>var</code>, change it and store it back.</p>
+<p>An element of a list that a call returned cannot be changed, since the change would be lost (<code>run/element_lists.dovy</code>, <code>errors/element_lists.dovy</code>).</p>
+</details></li>
 </ul>
 <ul>
 <li>Methods of a class may change <code>var</code> fields freely.</li>
@@ -263,7 +267,10 @@ let p = Person("Ada", 36)
 p.age = 37                // runs the guard</code></pre></div>
 <p>The guard runs on every write, including the value passed to the constructor. Callers still write <code>p.age = 37</code>, so a guard can be added later without changing them.</p>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> setters and guards are implemented in classes (<code>run/setters_lazy_fields.dovy</code>, <code>errors/setters_lazy_fields.dovy</code>). A setter is a method <code>Type.name$set</code> taking the new value, with the type of its property or field, which must be written. <code>x.name = v</code> calls it, and <code>x.name op= v</code> reads the property once, on <code>x</code> evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (<code>field</code>, or the field by name on <code>self</code>); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. <code>x.name ??= v</code> evaluates <code>x</code> once and calls the setter only when the property is null (<code>run/setter_null_assign.dovy</code>). Not yet: modifiers (<code>override</code>, <code>open</code>) on a setter.</p>
+<p><strong>Status:</strong> setters and guards are implemented in classes (<code>run/setters_lazy_fields.dovy</code>, <code>errors/setters_lazy_fields.dovy</code>). A setter is a method <code>Type.name$set</code> taking the new value, with the type of its property or field, which must be written.</p>
+<p><code>x.name = v</code> calls it, and <code>x.name op= v</code> reads the property once, on <code>x</code> evaluated once, then calls it.</p>
+<p>Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (<code>field</code>, or the field by name on <code>self</code>); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order.</p>
+<p><code>x.name ??= v</code> evaluates <code>x</code> once and calls the setter only when the property is null (<code>run/setter_null_assign.dovy</code>). Not yet: modifiers (<code>override</code>, <code>open</code>) on a setter.</p>
 <p>A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.</p>
 </details>
 <h2 id="45-static-members">4.5 Static members</h2>
@@ -276,9 +283,13 @@ p.age = 37                // runs the guard</code></pre></div>
 Color.BLACK
 Color.hex("#ff8800")</code></pre></div>
 <p><code>static</code> members belong to the type, not to an instance. <code>static const</code> is computed by the compiler and <code>static lazy let</code> follows the rules of a top-level <code>lazy let</code> (<a href="03-bindings-and-functions.html#32-constants-and-top-level-bindings">3.2</a>). There are no companion objects and no static initializer blocks.</p>
-<p>A type has no <code>static var</code> and no <code>static let</code>: what a type holds is fixed (<code>static const</code>) or computed once (<code>static lazy let</code>); state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>. A constant in a type is always written <code>static const</code>. Like a top-level declaration, a <code>pub</code> static member writes its type. A static member without <code>pub</code> is private to its type. Inside the type, static members are named by their short name (<code>BLACK</code>); outside, through the type (<code>Color.BLACK</code>).</p>
+<p>A type has no <code>static var</code> and no <code>static let</code>: what a type holds is fixed (<code>static const</code>) or computed once (<code>static lazy let</code>); state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>. A constant in a type is always written <code>static const</code>.</p>
+<details class="more"><summary>Read more</summary>
+<p>Like a top-level declaration, a <code>pub</code> static member writes its type. A static member without <code>pub</code> is private to its type. Inside the type, static members are named by their short name (<code>BLACK</code>); outside, through the type (<code>Color.BLACK</code>).</p>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> implemented in classes, value types and enums (<code>run/static_members.dovy</code>, <code>errors/static_members.dovy</code>): <code>static const</code> is evaluated at compile time like a top-level <code>const</code>, <code>static lazy let</code> is initialized on first read, once, as a top-level <code>lazy let</code>. Assigning either is an error.</p>
+<p><strong>Status:</strong> implemented in classes, value types and enums (<code>run/static_members.dovy</code>, <code>errors/static_members.dovy</code>): <code>static const</code> is evaluated at compile time like a top-level <code>const</code>, <code>static lazy let</code> is initialized on first read, once, as a top-level <code>lazy let</code>.</p>
+<p>Assigning either is an error.</p>
 </details>
 <h2 id="46-nested-types">4.6 Nested types</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Parser(source: String) {
@@ -289,7 +300,9 @@ Color.hex("#ff8800")</code></pre></div>
 let t: Parser.Token = Plus</code></pre></div>
 <p>A type declared inside another is namespaced by it. It has no hidden reference to an instance of the outer type; if it needs one, it takes it as a field.</p>
 <ul>
-<li>Inside the outer type (its members and the other types nested in it), a nested type is named by its short name: <code>Token.Plus</code>, <code>Position(1, 1)</code>. Elsewhere it is <code>Parser.Token</code>, in types, constructor calls (<code>Graph.Edge(7, 8)</code>), variants and patterns (<code>Parser.Token.Number(n)</code>). Nesting goes to any depth, and an enum or a value can hold types too.</li>
+<li>Inside the outer type (its members and the other types nested in it), a nested type is named by its short name: <code>Token.Plus</code>, <code>Position(1, 1)</code>.<details class="more"><summary>Read more</summary>
+<p>Elsewhere it is <code>Parser.Token</code>, in types, constructor calls (<code>Graph.Edge(7, 8)</code>), variants and patterns (<code>Parser.Token.Number(n)</code>). Nesting goes to any depth, and an enum or a value can hold types too.</p>
+</details></li>
 <li>A nested type without a modifier is private to its outer type: <code>Parser.Position</code> outside <code>Parser</code> is an error. A <code>pub</code> one is seen wherever the outer type is, and an import of the outer type brings it along.</li>
 <li>Its name is <code>Outer.Inner</code> in messages and in generated <code>show()</code>: <code>Graph.Edge(from=1, to=2)</code>.</li>
 <li>A trait may be declared inside a type the same way, and is named by the same rules: <code>Visitor</code> inside <code>Parser</code>, <code>Parser.Visitor</code> elsewhere, as a parent, a bound or <code>any Parser.Visitor</code>. Its own members see the types around it by their short names.</li>
@@ -306,12 +319,17 @@ extend List&lt;Int&gt; {
 <p><code>extend</code> adds methods, properties, static members and trait implementations to an existing type, including types from other packages and built-in types. It cannot add fields and cannot see private members.</p>
 <p>To keep behaviour predictable, a trait can be implemented for a type only in the package that declares the trait, the package that declares the type, or a package that declares one of the trait's type arguments. The last case is what lets a matrix library write <code>extend f64 : Mul&lt;Matrix, Matrix&gt;</code>, so that <code>2.0 * m</code> works.</p>
 <p><strong>Where an implementation may be written is not enough on its own.</strong> Two packages can each be allowed to write the same implementation: a geometry package and a units package that both write <code>extend Vector : Mul&lt;Meters&gt;</code>. So the rule has two parts.</p>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Permission</strong>, above, checked in the package that writes the implementation.</li>
-<li><strong>Overlap</strong>, checked over the whole build. Two implementations overlap when one type and one list of trait arguments (all but <code>Out</code>) satisfy both, after substituting each one's type parameters and bounds: <code>extend&lt;T: Num&gt; List&lt;T&gt; : Show</code> and <code>extend List&lt;Int&gt; : Show</code> overlap, <code>List&lt;Int&gt;</code> and <code>List&lt;String&gt;</code> do not. Overlapping implementations are a compile error, <code>overlapping-implementations</code>, which names both packages. A blanket implementation (<code>extend&lt;T: Hash&gt; T : Fingerprint</code>) may only be written in the trait's own package, so two packages cannot both write one. <code>Out</code> is not part of an implementation's identity: two implementations that differ only in <code>Out</code> overlap.</li>
+<li><strong>Overlap</strong>, checked over the whole build.<details class="more"><summary>Read more</summary>
+<p>Two implementations overlap when one type and one list of trait arguments (all but <code>Out</code>) satisfy both, after substituting each one's type parameters and bounds: <code>extend&lt;T: Num&gt; List&lt;T&gt; : Show</code> and <code>extend List&lt;Int&gt; : Show</code> overlap, <code>List&lt;Int&gt;</code> and <code>List&lt;String&gt;</code> do not.</p>
+<p>Overlapping implementations are a compile error, <code>overlapping-implementations</code>, which names both packages. A blanket implementation (<code>extend&lt;T: Hash&gt; T : Fingerprint</code>) may only be written in the trait's own package, so two packages cannot both write one.</p>
+<p><code>Out</code> is not part of an implementation's identity: two implementations that differ only in <code>Out</code> overlap.</p>
+</details></li>
 </ul>
-<p><strong>Several implementations of one operator trait</strong> with different right operands are allowed, <code>Mul&lt;Vector&gt;</code> and <code>Mul&lt;f64&gt;</code> on one type, and do not break the rule that names are not overloaded (<a href="03-bindings-and-functions.html#35-overloading">3.5</a>): an operator is dispatched on the static types of both operands, picking the one implementation whose arguments match exactly. Calling such a member by name needs the trait: <code>Mul&lt;f64&gt;.mul(v, 2.0)</code> or <code>v.mul&lt;f64&gt;(2.0)</code>; <code>v.mul(2.0)</code> alone is ambiguous and an error with both forms as fixes.</p>
+<p><strong>Several implementations of one operator trait</strong> with different right operands are allowed, <code>Mul&lt;Vector&gt;</code> and <code>Mul&lt;f64&gt;</code> on one type, and do not break the rule that names are not overloaded (<a href="03-bindings-and-functions.html#35-overloading">3.5</a>): an operator is dispatched on the static types of both operands, picking the one implementation whose arguments match exactly.</p>
+<p>Calling such a member by name needs the trait: <code>Mul&lt;f64&gt;.mul(v, 2.0)</code> or <code>v.mul&lt;f64&gt;(2.0)</code>; <code>v.mul(2.0)</code> alone is ambiguous and an error with both forms as fixes.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (operators and <code>extend</code>).</strong></p>
@@ -330,13 +348,18 @@ extend List&lt;Int&gt; {
 <tr><td><code>hash()</code> (<code>Hash</code>)</td><td>Generated</td><td>Generated</td><td>Always together with <code>Eq</code>, over the same fields</td></tr>
 <tr><td><code>show()</code> (<code>Show</code>)</td><td>Generated: <code>Point(x=1, y=2)</code></td><td>Generated</td><td>Generated: type name and identity. With <code>@Data</code>: <code>Customer(id=1, name=Ada)</code></td></tr>
 <tr><td><code>copy(field = ...)</code></td><td>Generated</td><td>With <code>@Data</code></td></tr>
-<tr><td>Destructuring <code>let Point(x, y) = p</code></td><td>Generated</td><td>In patterns</td><td>With <code>@Data</code></td></tr>
+<tr><td>Destructuring <code>let Point(x, y) = p</code></td><td>Generated</td><td>In patterns</td><td>By the header fields the code can see (<a href="08-control-flow.html#82-match">8.2</a>); the tuple form <code>let (x, y) = p</code> with <code>@Data</code> (<a href="02-types.html#27-tuples">2.7</a>)</td></tr>
 <tr><td><code>T.default()</code> (<code>Default</code>)</td><td>With <code>@Derive(Default)</code></td><td>With <code>@Derive(Default)</code></td></tr>
 <tr><td><code>T.builder()</code></td><td>With <code>@Builder</code></td><td>With <code>@Builder</code></td></tr>
 <tr><td>Ordering (<code>Ord</code>)</td><td>With <code>@Derive(Ord)</code></td><td>With <code>@Derive(Ord)</code></td><td>Only if implemented</td></tr>
 </table></div>
 <p>Any generated member can be replaced by writing it.</p>
-<p><strong>Generated members never bypass the constructor.</strong> <code>copy</code>, <code>T.default()</code>, a builder's <code>build()</code> and every derived decoder (<code>Json</code>, <code>Row</code>, <code>Config</code>, <code>Args</code> and the rest) create the instance by calling the constructor, so <code>init</code> blocks, <code>require</code>, <code>check</code> and field guards run every time. Each of them also has the constructor's visibility: for <code>pub(read) value Email(raw: String)</code> (4.2), the constructor is private and so is <code>copy</code>, so <code>email.copy(raw = "not an address")</code> does not compile outside <code>Email</code>. Rules that every instance must satisfy belong in <code>init</code>, which every one of these paths runs, rather than only in a <code>static fun parse</code>. A generated <code>copy</code> that skipped validation, or that stayed public while the constructor was private, would let any caller forge an instance that <code>parse</code> would have refused.</p>
+<p><strong>Generated members never bypass the constructor.</strong> <code>copy</code>, <code>T.default()</code>, a builder's <code>build()</code> and every derived decoder (<code>Json</code>, <code>Row</code>, <code>Config</code>, <code>Args</code> and the rest) create the instance by calling the constructor, so <code>init</code> blocks, <code>require</code>, <code>check</code> and field guards run every time.</p>
+<details class="more"><summary>Read more</summary>
+<p>Each of them also has the constructor's visibility: for <code>pub(read) value Email(raw: String)</code> (4.2), the constructor is private and so is <code>copy</code>, so <code>email.copy(raw = "not an address")</code> does not compile outside <code>Email</code>.</p>
+<p>Rules that every instance must satisfy belong in <code>init</code>, which every one of these paths runs, rather than only in a <code>static fun parse</code>.</p>
+<p>A generated <code>copy</code> that skipped validation, or that stayed public while the constructor was private, would let any caller forge an instance that <code>parse</code> would have refused.</p>
+</details>
 <h3 id="data-classes-data">Data classes: <code>@Data</code></h3>
 <p>A class keeps its identity and can be shared and mutated in place, but often it should still compare, hash and print by content. <code>@Data</code> gives a class everything a value type gets for free:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Data
@@ -375,7 +398,10 @@ let seen: Set&lt;Order&gt; = [a, b]   // one element</code></pre></div>
 <h3 id="controlling-show">Controlling <code>show()</code></h3>
 <ul>
 <li><code>@Hidden</code> on a field leaves it out of the generated <code>show()</code>, so passwords, tokens and keys never reach logs. The debugger still shows the field.</li>
-<li>The generated forms: a value <code>Point(x=1, y=2)</code>; a variant <code>Circle(r=1.5)</code> with named fields, <code>Square(2)</code> with positional ones, <code>Empty</code> without fields; <code>Ok(3)</code> and <code>Err(...)</code> for <code>Result</code>; a list <code>[1, 2, 3]</code>; a map <code>[a: 1, b: 2]</code>, or <code>[:]</code> when empty; a set like a list; <code>null</code>; a class <code>Customer@7f3a2c10</code>, its name and identity, unless it has <code>@Data</code> or <code>@Derive(Show)</code>. Text and characters inside are shown as they are, without quotes. An <code>any Error</code> shows its <code>message</code>.</li>
+<li>The generated forms: a value <code>Point(x=1, y=2)</code>; a variant <code>Circle(r=1.5)</code> with named fields, <code>Square(2)</code> with positional ones, <code>Empty</code> without fields; <code>Ok(3)</code> and <code>Err(...)</code> for <code>Result</code>…<details class="more"><summary>Read more</summary>
+<p>…a list <code>[1, 2, 3]</code>; a map <code>[a: 1, b: 2]</code>, or <code>[:]</code> when empty; a set like a list; <code>null</code>; a class <code>Customer@7f3a2c10</code>, its name and identity, unless it has <code>@Data</code> or <code>@Derive(Show)</code>. Text and characters inside are shown as they are, without quotes.</p>
+<p>An <code>any Error</code> shows its <code>message</code>.</p>
+</details></li>
 <li>A type's <code>show()</code> is used everywhere it is shown: interpolation, <code>print</code>, inside the generated <code>show()</code> of other types, and in generic code, which can show any type.</li>
 <li>For any other format, write <code>show()</code> yourself.</li>
 </ul>
@@ -400,7 +426,7 @@ let request = b.build()?            // Err(MissingField("url")) if url was never
 <li>Status: the current compiler names the builder <code>HttpRequestBuilder</code> until nested types can be named from outside; <code>@Builder</code> on a <code>pub(read)</code> type and on function-typed fields is not yet supported.</li>
 </ul>
 <h3 id="columns-soa">Columns: <code>@Soa</code></h3>
-<p>A list of values stores each value whole, one after another. A loop that reads one field of every element then loads the other fields too, and cannot use vector instructions on the field it wants. <code>@Soa</code> on a value type declares a companion list that keeps one list per field, a *structure of arrays*:</p>
+<p>A list of values stores each value whole, one after another. A loop that reads one field of every element then loads the other fields too, and cannot use vector instructions on the field it wants. <code>@Soa</code> on a value type declares a companion list that keeps one list per field, a <em>structure of arrays</em>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Soa
 value Particle(x: f64, y: f64, vx: f64, vy: f64)
 
@@ -419,7 +445,10 @@ fun main() {
 <ul>
 <li><code>@Soa value P(...)</code> declares <code>PSoa</code>, a value type with one public <code>List</code> per header field, named as the field: <code>ps.x</code> is a <code>List&lt;f64&gt;</code>.</li>
 <li><code>PSoa</code> implements <code>Growable&lt;P&gt;</code>: <code>ps[i]</code> makes a <code>P</code> from the columns, <code>ps[i] = p</code> writes each field to its column, and <code>add</code>, <code>removeLast</code>, <code>insert</code>, <code>removeAt</code>, <code>clear</code>, <code>count</code>, <code>first</code>, <code>last</code> and <code>for p in ps</code> work as on a <code>List&lt;P&gt;</code>. <code>PSoa.of(list)</code> and <code>ps.toList()</code> convert, and <code>show()</code> prints the elements as a list does.</li>
-<li>The columns always have the same length; change their lengths only through <code>PSoa</code>'s own members. Writing an element of a column, <code>ps.x[i] = v</code>, is the point.</li>
+<li>The columns have the same length as long as their lengths change only through <code>PSoa</code>'s own members, which is what those members assume.<details class="more"><summary>Read more</summary>
+<p>Writing an element of a column, <code>ps.x[i] = v</code>, is the point.</p>
+<p>Growing or shrinking one column on its own, <code>ps.x.add(v)</code>, is not refused by the compiler: <code>count</code> is then the first column's, and reading an element that a shorter column lacks fails as any index out of range does (<a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>).</p>
+</details></li>
 <li>Generic value types work: <code>@Soa value Tagged&lt;T&gt;(tag: T, weight: Int)</code> declares <code>TaggedSoa&lt;T&gt;</code>.</li>
 <li><code>@Soa</code> on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.</li>
 <li>Status: the companion is named <code>PSoa</code> until nested types can be named from outside (then <code>P.Soa</code>).</li>
@@ -427,6 +456,7 @@ fun main() {
 <h3 id="ordering-deriveord">Ordering: <code>@Derive(Ord)</code></h3>
 <ul>
 <li><code>@Derive(Ord)</code> generates <code>compare(other)</code>, returning a negative number, <code>0</code> or a positive number. <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> on the type call it.</li>
+<li>A float field is compared by its <code>compare</code>, the total order of <a href="25-semantics.html#259-floating-point">25.9</a>, not by its IEEE operators. So <code>&lt;</code> on a derived type orders <code>-0.0</code> before <code>0.0</code> and gives <code>NaN</code> a place, where <code>&lt;</code> on the two floats alone would not; <code>==</code> on the type stays its generated equality, which follows IEEE.</li>
 <li>A value or class compares its header fields in order, the first difference deciding. <code>null</code> comes before any other value, and <code>false</code> before <code>true</code>.</li>
 <li>An enum compares by variant first, in declaration order, then by the variant's fields.</li>
 <li>Every field's type must itself have an order. If one has none, <code>@Derive(Ord)</code> does not compile and names the field.</li>

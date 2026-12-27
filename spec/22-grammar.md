@@ -118,7 +118,7 @@ Levels are listed loosest first; each refers to the next tighter one.
 Expr          = OrExpr ;
 OrExpr        = AndExpr { "or" AndExpr } ;
 AndExpr       = NotExpr { "and" NotExpr } ;
-NotExpr       = [ "not" ] Equality ;
+NotExpr       = "not" NotExpr | Equality ;
 Equality      = Comparison [ ( "==" | "!=" | "===" | "!==" ) Comparison ] ;
 Comparison    = RangeExpr [ ( "<" | "<=" | ">" | ">=" | "in" | "not" "in" ) RangeExpr
                           | ( "is" | "is" "not" ) Pattern ] ;

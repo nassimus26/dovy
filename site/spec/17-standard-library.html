@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -152,21 +150,21 @@
 <tr><td><code>math</code></td><td>Functions, constants, <code>BigInt</code>, <code>Decimal</code>, <code>Rational</code>, <code>Complex</code>, <code>random</code>, <code>simd</code> (portable vectors, stable from the first release), <code>diff</code> (automatic differentiation)</td></tr>
 <tr><td><code>time</code></td><td><code>Instant</code>, <code>Duration</code>, <code>Date</code>, <code>Time</code>, <code>DateTime</code>, <code>ZonedDateTime</code>, <code>TimeZone</code>, formatting</td></tr>
 <tr><td><code>io</code></td><td><code>Reader</code>, <code>Writer</code>, buffering, <code>stdin</code>, <code>stdout</code>, <code>stderr</code></td></tr>
-<tr><td><code>fs</code></td><td><code>Path</code> (a path taken apart and put together by its text: <code>dir / "app.toml"</code>, <code>name</code>, <code>stem</code>, <code>extension</code>, <code>parent</code>, <code>normalized()</code>; the functions take <code>path.text</code>), <code>File</code>, symbolic links and permission bits, the standard streams as files (<code>fs.stdin()</code>, <code>fs.stdout()</code>, <code>fs.stderr()</code>), directories, <code>walk</code> over a tree, watching, temporary files, positional and direct I/O, durability (17.10)</td></tr>
+<tr><td><code>fs</code></td><td><code>Path</code> (a path taken apart and put together by its text: <code>dir / "app.toml"</code>, <code>name</code>, <code>stem</code>, <code>extension</code>, <code>parent</code>, <code>normalized()</code><details class="more"><summary>Read more</summary><ul><li>the functions take <code>path.text</code>), <code>File</code>, symbolic links and permission bits, the standard streams as files (<code>fs.stdin()</code>, <code>fs.stdout()</code>, <code>fs.stderr()</code>), directories, <code>walk</code> over a tree, watching, temporary files, positional and direct I/O, durability (17.10)</li></ul></details></td></tr>
 <tr><td><code>net</code></td><td>TCP, UDP, Unix sockets; DNS with record queries (<code>net.dns</code>); TLS 1.3 and 1.2 with session inspection and X.509 validation (<code>net.tls</code>); QUIC (<code>net.quic</code>) (17.11). Each is a package of its own, compiled only when imported</td></tr>
 <tr><td><code>http</code></td><td>Client, server, routing, middleware, HTTP/1.1, HTTP/2 and HTTP/3, WebSocket, server-sent events</td></tr>
 <tr><td><code>json</code>, <code>toml</code>, <code>yaml</code>, <code>csv</code>, <code>xml</code></td><td>Parsing and writing; <code>@Derive</code> support</td></tr>
-<tr><td><code>sql</code>, <code>data</code></td><td>The vendor-neutral database APIs: <code>sql.Database</code> and the <code>sql.Driver</code> trait, queries, transactions, row mapping, migrations, the database in memory; <code>data</code>'s repository traits shared by every kind of store (24.6). The drivers of other vendors' databases are not in the standard library: see below</td></tr>
-<tr><td><code>sync</code></td><td><code>Channel</code>, <code>Lock</code>, <code>Mutex</code>, <code>RwLock</code>, <code>Condition</code>, <code>Semaphore</code>, <code>Atomic</code>, <code>Once</code>, <code>Latch</code>, <code>Barrier</code>, <code>Promise</code>, <code>Counter</code>, <code>AtomicArray</code>, the thread-safe collections (<code>ConcurrentMap</code>, <code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>), <code>Thread</code>, <code>TaskScope</code>, <code>Supervisor</code></td></tr>
+<tr><td><code>sql</code>, <code>data</code></td><td>The vendor-neutral database APIs: <code>sql.Database</code> and the <code>sql.Driver</code> trait, queries, transactions, row mapping, migrations, the database in memory; <code>data</code>'s repository traits shared by every kind of store (24.6).<details class="more"><summary>Read more</summary><ul><li>The drivers of other vendors' databases are not in the standard library: see below</li></ul></details></td></tr>
+<tr><td><code>sync</code></td><td><code>Channel</code>, <code>Lock</code>, <code>Mutex</code>, <code>RwLock</code>, <code>Condition</code>, <code>Semaphore</code>, <code>Atomic</code>, <code>Once</code>, <code>Latch</code>, <code>Barrier</code>, <code>Promise</code>, <code>Counter</code>, <code>AtomicArray</code>, the thread-safe collections (<code>ConcurrentMap</code><details class="more"><summary>Read more</summary><ul><li><code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>), <code>Thread</code>, <code>TaskScope</code>, <code>Supervisor</code></li></ul></details></td></tr>
 <tr><td><code>cluster</code></td><td>Nodes, membership, <code>Remote&lt;T&gt;</code>, remote tasks and channels, placement, sharded objects, <code>Replicated</code>, leases and leaders (<code>cluster.consensus</code>), distributed datasets, the simulated cluster for tests; <a href="29-distributed-execution.html">chapter 29</a></td></tr>
-<tr><td><code>crypto</code></td><td>Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry <code>crypto.algorithms</code>, key stores (17.11); <code>crypto.records.RecordCipher</code> seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate)</td></tr>
+<tr><td><code>crypto</code></td><td>Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry <code>crypto.algorithms</code>, key stores (17.11)<details class="more"><summary>Read more</summary><ul><li><code>crypto.records.RecordCipher</code> seals records before they are sent to a broker or a store (a key per record by HKDF, AES-256-GCM or ChaCha20-Poly1305, named keys that rotate)</li></ul></details></td></tr>
 <tr><td><code>encoding</code></td><td>Base64, hex, URL, Dovy's binary format (<code>encoding.binary</code>, 29.3), ASN.1 DER (<code>encoding.der</code>)</td></tr>
-<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; <code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>), zip archives read and written (<code>compress.zip</code>, <a href="#1713-archives">17.13</a>)</td></tr>
+<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked<details class="more"><summary>Read more</summary><ul><li><code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>), zip archives read and written (<code>compress.zip</code>, <a href="#1713-archives">17.13</a>)</li></ul></details></td></tr>
 <tr><td><code>archive</code></td><td>tar archives read, written and unpacked in memory and onto disk, with no external program (<a href="#1713-archives">17.13</a>)</td></tr>
 <tr><td><code>image</code>, <code>audio</code>, <code>video</code></td><td>PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg (<a href="#1714-images-sound-and-video">17.14</a>)</td></tr>
 <tr><td><code>log</code></td><td>Structured logging with levels and context</td></tr>
 <tr><td><code>metrics</code>, <code>trace</code>, <code>otel</code></td><td>Counters, histograms, spans; <code>otel</code> sends them, with <code>log</code>'s records, to an OpenTelemetry collector</td></tr>
-<tr><td><code>os</code></td><td>Environment, the directory for temporary files (<code>os.tempDir()</code>: <code>TMPDIR</code>, or <code>TEMP</code> on Windows), the working directory (<code>os.currentDir()</code>), arguments, the target the program was built for (<code>os.target()</code>), the number of processors (<code>os.cpuCount()</code>), running programs (<a href="#1712-running-programs">17.12</a>), signals</td></tr>
+<tr><td><code>os</code></td><td>Environment, the directory for temporary files (<code>os.tempDir()</code><details class="more"><summary>Read more</summary><ul><li><code>TMPDIR</code>, or <code>TEMP</code> on Windows), the working directory (<code>os.currentDir()</code>), arguments, the target the program was built for (<code>os.target()</code>), the number of processors (<code>os.cpuCount()</code>), running programs (<a href="#1712-running-programs">17.12</a>), signals</li></ul></details></td></tr>
 <tr><td><code>memory</code></td><td><code>Budget</code>, aligned and huge-page buffers, allocator statistics (17.10)</td></tr>
 <tr><td><code>runtime</code></td><td><code>runtime.stats()</code>: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); <a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a></td></tr>
 <tr><td><code>perf</code></td><td>What a block costs, for tests and benchmarks: <code>measure</code>, <code>consume</code>, <code>costOf</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code>, and the checks <code>allocatesNothing</code> and <code>allocatesAtMost</code> of <code>assertThat { }</code>; <a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a></td></tr>
@@ -183,8 +181,8 @@
 <tr><td><code>graphql</code></td><td>GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; <a href="24-conveniences.html#graphql">chapter 24</a></td></tr>
 <tr><td><code>mail</code></td><td>SMTP sending, MIME messages</td></tr>
 <tr><td><code>objectstore</code></td><td>Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4</td></tr>
-<tr><td><code>parquet</code></td><td>Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (<code>parquet.decode&lt;T&gt;</code>, <code>parquet.encode</code>)</td></tr>
-<tr><td><code>avro</code></td><td>Apache Avro: the schema of any type by reflection (<code>avro.schemaOf&lt;T&gt;</code>), its values written and read directly (<code>avro.encode</code>, <code>avro.decode&lt;T&gt;</code>), schemas read from JSON, data of any shape as <code>AvroValue</code>, a reader's schema resolved against the writer's (<code>avro.decodeAs&lt;T&gt;</code>: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding<details class="more"><summary>Details</summary><ul><li>messages framed with a schema id for Kafka (<code>avro.serialize</code>, <code>avro.deserialize&lt;T&gt;</code>) through <code>avro.registry.SchemaRegistry</code>, a client of the Confluent Schema Registry API.</li><li>Not yet: logical types (read as the types under them), object container files</li></ul></details></td></tr>
+<tr><td><code>parquet</code></td><td>Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd<details class="more"><summary>Read more</summary><ul><li>rows as values by field name (<code>parquet.decode&lt;T&gt;</code>, <code>parquet.encode</code>)</li></ul></details></td></tr>
+<tr><td><code>avro</code></td><td>Apache Avro: the schema of any type by reflection (<code>avro.schemaOf&lt;T&gt;</code>), its values written and read directly (<code>avro.encode</code>, <code>avro.decode&lt;T&gt;</code>), schemas read from JSON, data of any shape as <code>AvroValue</code>, a reader's schema resolved against the writer's (<code>avro.decodeAs&lt;T&gt;</code>: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding<details class="more"><summary>Read more</summary><ul><li>messages framed with a schema id for Kafka (<code>avro.serialize</code>, <code>avro.deserialize&lt;T&gt;</code>) through <code>avro.registry.SchemaRegistry</code>, a client of the Confluent Schema Registry API.</li><li>Not yet: logical types (read as the types under them), object container files</li></ul></details></td></tr>
 <tr><td><code>browser</code></td><td>The page of a <code>wasm32-web</code> program: its JavaScript values and functions, promises, events, modules and <code>fetch</code>; <a href="23-targets-and-execution.html#235-webassembly">chapter 23</a></td></tr>
 <tr><td><code>uuid</code></td><td>UUID versions 4 and 7, parsing and formatting</td></tr>
 <tr><td><code>i18n</code></td><td>Message catalogues, plural rules, locale-aware formatting of numbers, dates and money</td></tr>
@@ -192,12 +190,13 @@
 <tr><td><code>tensor</code></td><td>N-dimensional arrays on CPU and GPU, fusion, linear algebra; <a href="27-performance.html#276-tensors">27.6</a></td></tr>
 <tr><td><code>gpu</code></td><td>Devices, <code>@Kernel</code>, memory, streams, collectives, bindings to vendor GPU libraries; <a href="27-performance.html#277-gpu-programming">27.7</a></td></tr>
 <tr><td><code>ml</code></td><td>Layers, losses, optimizers, data loading, mixed precision, distributed training, safetensors and ONNX; <a href="27-performance.html#278-automatic-differentiation">27.8</a></td></tr>
-<tr><td><code>learn</code></td><td>Classical machine learning for scikit-learn users, written in Dovy over <code>tensor</code>: <code>Estimator</code> and <code>Transformer</code>, <code>Pipeline</code>, linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, train/test splits and cross-validation; <a href="15-interop.html#1510-native-dovy-libraries-first">15.10</a></td></tr>
+<tr><td><code>learn</code></td><td>Classical machine learning for scikit-learn users, written in Dovy over <code>tensor</code>: <code>Estimator</code> and <code>Transformer</code>, <code>Pipeline</code>, linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, train/test splits and cross-validation<details class="more"><summary>Read more</summary><ul><li><a href="15-interop.html#1510-native-dovy-libraries-first">15.10</a></li></ul></details></td></tr>
 <tr><td><code>ffi</code>, <code>python</code></td><td><code>Ptr</code>, C types; <code>python</code>, CPython embedded (15.3)</td></tr>
 <tr><td><code>compat.java</code>, <code>compat.py</code>, <code>compat.php</code></td><td>Types for migrated code</td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
-<p><strong>Database drivers live outside the standard library.</strong> The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's. The drivers are packages of the repository's <code>db-drivers</code> group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against <code>sql.Database</code> or <code>data.Crud</code> changes database by changing a dependency:</p>
+<details class="deep"><summary>Read more</summary>
+<p><strong>Database drivers live outside the standard library.</strong> The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's.</p>
+<p>The drivers are packages of the repository's <code>db-drivers</code> group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against <code>sql.Database</code> or <code>data.Crud</code> changes database by changing a dependency:</p>
 <div class="table"><table>
 <tr><th>Package</th><th>Directory</th><th>Contents</th></tr>
 <tr><td><code>postgres</code></td><td><code>db-drivers/postgres</code></td><td>PostgreSQL over its wire protocol, a <code>sql.Driver</code></td></tr>
@@ -232,7 +231,8 @@
 </table></div>
 <p>How each type is built, the cost of every operation, fusion of pipelines and the streaming API are specified in <a href="28-collections-and-streams.html">chapter 28</a>.</p>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are in the prelude; the other collections of 28.3 are in the <code>collections</code> package and the thread-safe ones and atomics in the <code>sync</code> package, both written in Dovy under <code>std/</code>. What each has, and what is still to come, is in the status of <a href="28-collections-and-streams.html#283-the-collections">28.3</a> and <a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a>.</p>
+<p><strong>Status:</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are in the prelude; the other collections of 28.3 are in the <code>collections</code> package and the thread-safe ones and atomics in the <code>sync</code> package, both written in Dovy under <code>std/</code>.</p>
+<p>What each has, and what is still to come, is in the status of <a href="28-collections-and-streams.html#283-the-collections">28.3</a> and <a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a>.</p>
 <p>Common operations, available on every <code>Iterable</code>:</p>
 <div class="table"><table>
 <tr><th>Group</th><th>Methods</th></tr>
@@ -247,32 +247,51 @@
 <p><code>sumOf</code> adds <code>Int</code>s: <code>orders.sumOf { it.quantity }</code>. A sum of floats is <code>map</code> then <code>sum</code>, which adds them in order (<code>List&lt;f64&gt;.sum()</code>): <code>orders.map { it.price }.sum()</code>; the chain is one loop, with no list in between (28.5).</p>
 <p><code>results.collect()</code> turns a <code>List&lt;Result&lt;T, E&gt;&gt;</code> into a <code>Result&lt;List&lt;T&gt;, E&gt;</code> that holds the first error, and <code>results.partitionResults()</code> returns the successes and the errors separately.</p>
 <p>Methods that return an element return <code>T?</code> when the collection may be empty: <code>list.first</code>, <code>list.max()</code>, <code>list.find { ... }</code>.</p>
-<p>Properties are O(1) and have no effects; anything else is a method (<a href="04-type-members.html#44-properties">4.4</a>). So <code>count</code> is a property of every <code>Collection</code> (28.2), and a <code>Seq</code> has none, because counting it runs it to the end and consumes it: <code>seq.countAll()</code> says so. <code>countWhere { ... }</code> counts matching elements on any <code>Iterable</code>.</p>
+<p>Properties are O(1) and have no effects; anything else is a method (<a href="04-type-members.html#44-properties">4.4</a>). So <code>count</code> is a property of every <code>Collection</code> (28.2), and a <code>Seq</code> has none, because counting it runs it to the end and consumes it: <code>seq.countAll()</code> says so.</p>
+<p><code>countWhere { ... }</code> counts matching elements on any <code>Iterable</code>.</p>
 <p>In-place operations on a <code>var</code> collection: <code>add</code>, <code>addAll</code>, <code>insert</code>, <code>remove</code>, <code>removeAt</code>, <code>removeWhere</code>, <code>clear</code>, <code>sort</code>, <code>sortBy</code>, <code>reverse</code>.</p>
-<p><strong>Comparing two values.</strong> <code>min(a, b)</code> and <code>max(a, b)</code> take any <code>Ord</code> and return <code>a</code> when the two are equal; <code>clamp(x, low, high)</code> brings <code>x</code> into <code>low...high</code> and fails when <code>low &gt; high</code>. On numbers each is a compare and a conditional move, with no branch, so they cost nothing in a hot loop. More than two values: <code>min(a, min(b, c))</code>; a collection: <code>list.min()</code>. Taken from Zig's <code>@min</code>, Rust's <code>Ord::min</code> and Kotlin's <code>minOf</code> and <code>coerceIn</code> (survey in <code>docs/research/language-survey.md</code>).</p>
+<p><strong>Comparing two values.</strong> <code>min(a, b)</code> and <code>max(a, b)</code> take any <code>Ord</code> and return <code>a</code> when the two are equal; <code>clamp(x, low, high)</code> brings <code>x</code> into <code>low...high</code> and fails when <code>low &gt; high</code>.</p>
+<p>On numbers each is a compare and a conditional move, with no branch, so they cost nothing in a hot loop. More than two values: <code>min(a, min(b, c))</code>; a collection: <code>list.min()</code>.</p>
+<p>Taken from Zig's <code>@min</code>, Rust's <code>Ord::min</code> and Kotlin's <code>minOf</code> and <code>coerceIn</code> (survey in <code>docs/research/language-survey.md</code>).</p>
 </details>
 <h2 id="174-strings">17.4 Strings</h2>
 <p><code>byteCount</code>, <code>charCount()</code>, <code>graphemeCount()</code>, <code>isEmpty</code>, <code>isBlank</code>, <code>upper</code>, <code>lower</code>, <code>trim</code>, <code>split</code>, <code>lines</code>, <code>chars</code>, <code>graphemes</code>, <code>bytes</code>, <code>contains</code>, <code>startsWith</code>, <code>endsWith</code>, <code>indexOf</code>, <code>indexOfAny</code>, <code>find</code>, <code>replace</code>, <code>take</code>, <code>drop</code>, <code>padStart</code>, <code>padEnd</code>, <code>repeat</code>, <code>reversed</code>, <code>normalized</code>, <code>equalsIgnoringCase</code>, <code>toInt</code>, <code>toFloat</code>, <code>toDecimal</code>, <code>matches(regex)</code>. Lengths always name their unit, and slicing takes the <code>StrIndex</code> positions that searching returns (<a href="02-types.html#23-strings">2.3</a>).</p>
 <p><code>s.byteAt(i)</code> reads one byte of the UTF-8 encoding without copying the string.</p>
 <p><code>s.chars()</code> is a cursor over the characters: <code>toList()</code>, <code>indexed()</code> (each with its position counted in characters), <code>take(n)</code> (a list of the next <code>n</code>) and <code>drop(n)</code> (the cursor past them).</p>
 <p>A <code>Char</code> answers the Unicode properties of its code point from the tables of the Unicode version the toolchain carries (<code>unicodeVersion()</code>): <code>isLetter</code> (General_Category <code>L</code>), <code>isNumeric</code> (<code>N</code>, so <code>'٣'</code> and <code>'½'</code> too), <code>isAlphanumeric</code>, <code>isUpperCase</code> (<code>Lu</code>), <code>isLowerCase</code> (<code>Ll</code>), <code>isWhitespace</code>, <code>generalCategory</code> (the two-letter abbreviation, <code>"Lu"</code>, <code>"Nd"</code>, <code>"Cn"</code> for an unassigned code point) and <code>combiningClass</code> (the Canonical_Combining_Class). <code>isDigit</code> is ASCII <code>0</code> to <code>9</code> only (<code>run/char_unicode.dovy</code>).</p>
-<details class="deep"><summary>More details</summary>
-<p><code>a.editDistance(b)</code> is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn <code>a</code> into <code>b</code>. It is what "did you mean" suggestions and fuzzy search call. ASCII strings use the bit-parallel algorithm of Myers and Hyyrö, 64 cells of the table per word operation. Other strings use the two-row Wagner-Fischer algorithm.</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>a.editDistance(b)</code> is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn <code>a</code> into <code>b</code>. It is what "did you mean" suggestions and fuzzy search call.</p>
+<p>ASCII strings use the bit-parallel algorithm of Myers and Hyyrö, 64 cells of the table per word operation. Other strings use the two-row Wagner-Fischer algorithm.</p>
 <p>Searching reads sixteen bytes at a time (SSE2 on x86-64, NEON on Arm). This holds for <code>indexOf</code>, <code>contains</code>, <code>split</code>, <code>s.indexOfAny(chars)</code>, <code>Bytes.indexOf(byte)</code> and <code>Bytes.indexOfAny(set)</code>. A text is read about once whatever the needle.</p>
 <p><code>upper</code> and <code>lower</code> follow the Unicode case mappings, special cases included. Text that is ASCII takes a short way: it is returned as it is when it already has that case, and is mapped eight bytes at a time otherwise, with the same result as the tables give.</p>
-<p><code>split(separator)</code> gives the pieces between each separator, each search starting after the last one found, so <code>"a,,b".split(",")</code> is <code>["a", "", "b"]</code> and a text without the separator is its only piece. It counts the pieces first, makes its list once and puts each piece in it as it is made; a one-byte separator is looked for eight bytes of the text at a time (<code>run/split_pieces.dovy</code>).</p>
+<p><code>split(separator)</code> gives the pieces between each separator, each search starting after the last one found, so <code>"a,,b".split(",")</code> is <code>["a", "", "b"]</code> and a text without the separator is its only piece.</p>
+<p>It counts the pieces first, makes its list once and puts each piece in it as it is made; a one-byte separator is looked for eight bytes of the text at a time (<code>run/split_pieces.dovy</code>).</p>
 <p><code>toInt</code>, <code>toFloat</code> and <code>toDecimal</code> accept exactly one syntax, the one Dovy literals use, and never depend on the locale; parsing text written for people is <code>i18n.parseNumber(text, locale)</code>.</p>
 <p><code>Regex</code> literals are checked at compile time: <code>Regex(r"\d{4}-\d{2}")</code> with an invalid pattern is a build error.</p>
 <ul>
-<li><strong>Syntax and time.</strong> Patterns use the RE2 syntax: literals, <code>.</code>, classes <code>[a-z]</code>, <code>[^...]</code> and <code>[[:alpha:]]</code>, <code>\d</code>, <code>\w</code>, <code>\s</code> and their negations (ASCII, as in RE2), <code>*</code>, <code>+</code>, <code>?</code>, <code>{n}</code>, <code>{n,}</code>, <code>{n,m}</code> (at most 1000) and their lazy forms with <code>?</code>, groups <code>(...)</code>, <code>(?:...)</code>, <code>(?&lt;name&gt;...)</code> and <code>(?P&lt;name&gt;...)</code>, <code>|</code>, the anchors <code>^</code>, <code>$</code>, <code>\A</code>, <code>\z</code>, <code>\b</code> and <code>\B</code>, the flags <code>(?i)</code>, <code>(?m)</code> and <code>(?s)</code>, alone or as <code>(?i:...)</code>, and the escapes <code>\t</code>, <code>\n</code>, <code>\x41</code> and <code>\u{1F600}</code>, and the Unicode classes <code>\p{L}</code>, <code>\pL</code>, <code>\p{Lu}</code>, <code>\p{N}</code>... (a General_Category, a group of them by its first letter, <code>LC</code> for cased letters, <code>Any</code>) with their negations <code>\P{L}</code> and <code>\p{^L}</code>, inside or outside a bracket class. Look-ahead <code>(?=...)</code> and <code>(?!...)</code> and look-behind <code>(?&lt;=...)</code> and <code>(?&lt;!...)</code> test the text at a position without taking it; a look-behind must have one width (<code>(?&lt;=ab|cd)</code> is allowed, <code>(?&lt;=a+)</code> and <code>(?&lt;=ab|c)</code> are errors), and the groups inside a look-around do not capture. There are no back-references. A pattern without look-around takes time linear in the text, so no input can make a match run away; each look-around runs at most once at each position of the text, so a look-ahead that reads to the end can make the time grow with the square of the text.</li>
+<li><strong>Syntax and time.</strong> Patterns use the RE2 syntax…<details class="more"><summary>Read more</summary>
+<p>…literals, <code>.</code>, classes <code>[a-z]</code>, <code>[^...]</code> and <code>[[:alpha:]]</code>, <code>\d</code>, <code>\w</code>, <code>\s</code> and their negations (ASCII, as in RE2), <code>*</code>, <code>+</code>, <code>?</code>, <code>{n}</code>, <code>{n,}</code>, <code>{n,m}</code> (at most 1000) and their lazy forms with <code>?</code>, groups <code>(...)</code>, <code>(?:...)</code>, <code>(?&lt;name&gt;...)</code> and <code>(?P&lt;name&gt;...)</code>, <code>|</code>, the anchors <code>^</code>, <code>$</code>, <code>\A</code>, <code>\z</code>, <code>\b</code> and <code>\B</code>, the flags <code>(?i)</code>, <code>(?m)</code> and <code>(?s)</code>, alone or as <code>(?i:...)</code>, and the escapes <code>\t</code>, <code>\n</code>, <code>\x41</code> and <code>\u{1F600}</code>, and the Unicode classes <code>\p{L}</code>, <code>\pL</code>, <code>\p{Lu}</code>, <code>\p{N}</code>...</p>
+<p>(a General_Category, a group of them by its first letter, <code>LC</code> for cased letters, <code>Any</code>) with their negations <code>\P{L}</code> and <code>\p{^L}</code>, inside or outside a bracket class.</p>
+<p>Look-ahead <code>(?=...)</code> and <code>(?!...)</code> and look-behind <code>(?&lt;=...)</code> and <code>(?&lt;!...)</code> test the text at a position without taking it; a look-behind must have one width (<code>(?&lt;=ab|cd)</code> is allowed, <code>(?&lt;=a+)</code> and <code>(?&lt;=ab|c)</code> are errors), and the groups inside a look-around do not capture.</p>
+<p>There are no back-references.</p>
+<p>A pattern without look-around takes time linear in the text, so no input can make a match run away; each look-around runs at most once at each position of the text, so a look-ahead that reads to the end can make the time grow with the square of the text.</p>
+</details></li>
 <li><strong>How a search runs.</strong> A fast automaton built on the fly finds where a match may end, then a step-by-step matcher decides what matched and where each group is. Patterns that grow past 512 automaton states, or that can match the empty text, use the step-by-step matcher alone. Both give the same match.</li>
-<li><strong>Matching.</strong> A match is the leftmost one, and among those the one the pattern prefers: alternatives in order, greedy repetitions as long as they can be. <code>regex.matches(text)</code> asks for the whole text; <code>find</code>, <code>findAll</code>, <code>containsMatchIn</code>, <code>replace</code> (with <code>$1</code>, <code>${name}</code> and <code>$$</code> in the replacement) and <code>split</code> search. A <code>RegexMatch</code> gives its <code>start</code> and <code>end</code> as <code>StrIndex</code>, its <code>value</code>, and each group by number or name, null for a group that took no part. On <code>String</code>, <code>s.matches(regex)</code> and <code>s.find(regex)</code> (a <code>StrIndex</code>) read the same.</li>
+<li><strong>Matching.</strong> A match is the leftmost one, and among those the one the pattern prefers: alternatives in order, greedy repetitions as long as they can be.<details class="more"><summary>Read more</summary>
+<p><code>regex.matches(text)</code> asks for the whole text; <code>find</code>, <code>findAll</code>, <code>containsMatchIn</code>, <code>replace</code> (with <code>$1</code>, <code>${name}</code> and <code>$$</code> in the replacement) and <code>split</code> search.</p>
+<p>A <code>RegexMatch</code> gives its <code>start</code> and <code>end</code> as <code>StrIndex</code>, its <code>value</code>, and each group by number or name, null for a group that took no part. On <code>String</code>, <code>s.matches(regex)</code> and <code>s.find(regex)</code> (a <code>StrIndex</code>) read the same.</p>
+</details></li>
 <li><strong>Patterns made at run time.</strong> <code>Regex.parse(text)</code> is a <code>Result&lt;Regex, RegexError&gt;</code>. <code>Regex(text)</code> with text that is not a literal is checked the first time it is used, and a pattern that is not valid fails there.</li>
-<li><strong>Sharing.</strong> A <code>Regex</code> is a <code>shared class</code> with no <code>var</code> field: its pattern is compiled once, when it is made, and each search keeps its own working state, so one <code>Regex</code> serves every fiber at once without a lock. A pattern used across a program is a <code>lazy let WORD = Regex(r"\w+")</code>, compiled at its first use; it cannot be a <code>const</code>, which holds data and no class instance.</li>
+<li><strong>Sharing.</strong> A <code>Regex</code> is a <code>shared class</code> with no <code>var</code> field: its pattern is compiled once, when it is made, and each search keeps its own working state, so one <code>Regex</code> serves every fiber at once without a lock.<details class="more"><summary>Read more</summary>
+<p>A pattern used across a program is a <code>lazy let WORD = Regex(r"\w+")</code>, compiled at its first use; it cannot be a <code>const</code>, which holds data and no class instance.</p>
+</details></li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> implemented in Dovy in the prelude, a parser, a compiler to instructions and a Pike VM, in every build and the reference interpreter (<code>run/regex.dovy</code>, <code>run/regex_runtime_pattern.dovy</code>, look-around and sharing in <code>run/regex_lookaround.dovy</code>). A literal pattern is checked by running the prelude's own parser at compile time (<code>errors/regex_literal.dovy</code>). Match positions agree with a backtracking engine on every pattern of the test set; a group inside a repetition whose body can match nothing may report the last non-empty iteration where a backtracking engine reports an empty one. Unicode classes are read from the General_Category table (<code>run/char_unicode.dovy</code>). Not yet: a literal prefix scan and a DFA for speed.</p>
+<p><strong>Status:</strong> implemented in Dovy in the prelude, a parser, a compiler to instructions and a Pike VM, in every build and the reference interpreter (<code>run/regex.dovy</code>, <code>run/regex_runtime_pattern.dovy</code>, look-around and sharing in <code>run/regex_lookaround.dovy</code>).</p>
+<p>A literal pattern is checked by running the prelude's own parser at compile time (<code>errors/regex_literal.dovy</code>).</p>
+<p>Match positions agree with a backtracking engine on every pattern of the test set; a group inside a repetition whose body can match nothing may report the last non-empty iteration where a backtracking engine reports an empty one.</p>
+<p>Unicode classes are read from the General_Category table (<code>run/char_unicode.dovy</code>). Not yet: a literal prefix scan and a DFA for speed.</p>
 </details>
 <h2 id="175-a-web-service">17.5 A web service</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Request, Response, Router}
@@ -305,11 +324,13 @@ fun main(): Result&lt;Unit&gt; {
     let db = Pool.connect(os.env("DATABASE_URL") ?? "postgres://localhost/todos")?
     Server(port = 8080).serve(routes(TodoRepo(db)))
 }</code></pre></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>Each request runs on its own fiber. The handler is ordinary blocking code.</li>
 <li>A handler may return a <code>Response</code> or a <code>Result&lt;Response&gt;</code>; an <code>Err</code> becomes a 500 with the error logged.</li>
-<li>A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body <code>internal server error</code>, the failure and its trace go to the standard error, and the server goes on. A failure in a WebSocket or event-stream handler ends that connection only, and one in a streamed route ends its response; each is written to the standard error.</li>
+<li>A failure in a handler or a middleware (chapter 9.6) is caught by the router: the request is answered 500 with the body <code>internal server error</code>, the failure and its trace go to the standard error, and the server goes on.<details class="more"><summary>Read more</summary>
+<p>A failure in a WebSocket or event-stream handler ends that connection only, and one in a streamed route ends its response; each is written to the standard error.</p>
+</details></li>
 </ul>
 <ul>
 <li>A header's name and value hold no carriage return, line feed or NUL: <code>Headers.with</code>, <code>Headers.set</code> and <code>Response.withHeader</code> fail on one, and a <code>Header</code> built by hand is written with a space in its place.</li>
@@ -322,8 +343,15 @@ fun main(): Result&lt;Unit&gt; {
 <p>Server:</p>
 <ul>
 <li><code>Router</code> matches methods and paths with <code>{name}</code> and <code>{name...}</code> segments, answers <code>HEAD</code> from <code>GET</code>, and gives 404 and 405.</li>
-<li><code>Server(host, port, workers).bind().serve(router)</code> serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. <code>close()</code> lets the requests in flight finish. A client has <code>requestTimeout</code> (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside <code>Transfer-Encoding</code>, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code> and <code>run/http_slow_client.dovy</code>.</li>
-<li><code>Router.use(m)</code> adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling <code>next</code> refuses it. <code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies, over HTTP/2 and HTTP/1.1; <code>Exchange.abort</code> breaks a response off.</li>
+<li><code>Server(host, port, workers).bind().serve(router)</code> serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit.<details class="more"><summary>Read more</summary>
+<p><code>close()</code> lets the requests in flight finish.</p>
+<p>A client has <code>requestTimeout</code> (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it.</p>
+<p>A request whose body could end in two places (two lengths, a length beside <code>Transfer-Encoding</code>, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers.</p>
+<p>Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code> and <code>run/http_slow_client.dovy</code>.</p>
+</details></li>
+<li><code>Router.use(m)</code> adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling <code>next</code> refuses it.<details class="more"><summary>Read more</summary>
+<p><code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies, over HTTP/2 and HTTP/1.1; <code>Exchange.abort</code> breaks a response off.</p>
+</details></li>
 <li><code>Server(tls = ...)</code> serves HTTPS. HTTP/2 is offered by default over TLS. <code>http.serveHttp3(router, tls)</code> serves HTTP/3 over QUIC, with bodies of <code>maxBody</code> bytes at most.</li>
 </ul>
 <p>Client:</p>
@@ -333,7 +361,12 @@ fun main(): Result&lt;Unit&gt; {
 <li><code>http.Pool</code> shares HTTP/1.1 connections between fibers: <code>send</code> for whole messages, <code>open</code> for streamed ones. A request that may be sent twice is sent again when a kept connection had been closed.</li>
 <li><code>http.tunnel</code> passes a WebSocket on to another server. Tested by <code>run/http_shared_pool.dovy</code> and <code>run/http_shared_pool_tls.dovy</code>. Not yet: HTTP/2 in a <code>Pool</code>, and a tunnel over TLS 1.2.</li>
 <li><code>WebSocket.connect</code>, <code>EventSource.open</code> and <code>Client.stream</code>.</li>
-<li>Proxies, read from the environment as curl and Go read them: <code>HTTPS_PROXY</code> for <code>https</code> URLs, <code>HTTP_PROXY</code> for <code>http</code> ones (ignored in a CGI program, where a request's <code>Proxy:</code> header lands), <code>ALL_PROXY</code> for both, each also in lower case, and <code>NO_PROXY</code> (host names covering their subdomains, <code>.domain</code>, <code>host:port</code>, addresses, IPv4 ranges such as <code>10.0.0.0/8</code>, <code>*</code>). <code>localhost</code> and loopback addresses always go direct. A plain <code>http</code> request goes to the proxy with its whole URL; <code>https</code>, WebSockets and HTTP/2 with prior knowledge go through a <code>CONNECT</code> tunnel, so TLS runs end to end. <code>user:password@</code> in the proxy's URL sends basic credentials. <code>Client(proxy = Proxy(https = "http://proxy:3128"))</code>, <code>Proxy.none()</code>, and the <code>proxy</code> parameter of <code>WebSocket.connect</code> and <code>EventSource.open</code> choose otherwise; <code>proxy.forUrl(url)</code> tells which proxy a URL would use. Tested by <code>run/http_proxy.dovy</code> against a proxy written in the test. Not yet: <code>https://</code> and SOCKS proxies.</li>
+<li>Proxies, read from the environment as curl and Go read them…<details class="more"><summary>Read more</summary>
+<p>…<code>HTTPS_PROXY</code> for <code>https</code> URLs, <code>HTTP_PROXY</code> for <code>http</code> ones (ignored in a CGI program, where a request's <code>Proxy:</code> header lands), <code>ALL_PROXY</code> for both, each also in lower case, and <code>NO_PROXY</code> (host names covering their subdomains, <code>.domain</code>, <code>host:port</code>, addresses, IPv4 ranges such as <code>10.0.0.0/8</code>, <code>*</code>).</p>
+<p><code>localhost</code> and loopback addresses always go direct. A plain <code>http</code> request goes to the proxy with its whole URL; <code>https</code>, WebSockets and HTTP/2 with prior knowledge go through a <code>CONNECT</code> tunnel, so TLS runs end to end.</p>
+<p><code>user:password@</code> in the proxy's URL sends basic credentials. <code>Client(proxy = Proxy(https = "http://proxy:3128"))</code>, <code>Proxy.none()</code>, and the <code>proxy</code> parameter of <code>WebSocket.connect</code> and <code>EventSource.open</code> choose otherwise; <code>proxy.forUrl(url)</code> tells which proxy a URL would use.</p>
+<p>Tested by <code>run/http_proxy.dovy</code> against a proxy written in the test. Not yet: <code>https://</code> and SOCKS proxies.</p>
+</details></li>
 </ul>
 <p><code>Request</code> has <code>header</code>, <code>param</code>, <code>queryParam</code>, <code>bodyText</code> and <code>json&lt;T&gt;()</code>. <code>Response</code> has <code>text</code>, <code>html</code>, <code>json(value)</code>, <code>bytes</code>, <code>empty</code>, <code>notFound</code>, <code>badRequest</code> and <code>redirect</code>.</p>
 <p>Not yet:</p>
@@ -356,7 +389,7 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>ZonedDateTime</code></td><td>A date and time in a time zone</td><td><code>dt.atZone("Europe/Paris")</code></td></tr>
 <tr><td><code>TimeZone</code></td><td>A zone from the IANA time-zone database</td><td><code>TimeZone("America/New_York")</code></td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>Duration</code> is exact and <code>Period</code> follows the calendar: adding <code>Period(months = 1)</code> to 31 January gives 28 or 29 February, and adding <code>24h</code> across a daylight-saving change is not the same as adding <code>Period(days = 1)</code>. The types keep the two apart.</li>
 <li>A time-zone name written as a literal, <code>"Europe/Paris"</code>, is checked against the embedded database at compile time.</li>
@@ -364,7 +397,10 @@ fun main(): Result&lt;Unit&gt; {
 <li>Parsing and formatting use ISO 8601 by default and patterns checked at compile time otherwise: <code>date.format("dd MMM yyyy", locale = fr)</code>.</li>
 <li>The current time comes from the <code>Clock</code> in context (<a href="11-concurrency.html#119-context-values">chapter 11</a>), so tests replace it with <code>test.clock</code>.</li>
 </ul>
-<p><strong>The implementation is Dovy's own</strong>, written in Dovy, not a binding to a platform library. Only the current time and the monotonic clock come from the operating system. This gives the same results on every target, WebAssembly included, with no dependency on what the machine has installed. The IANA time-zone database is embedded in the binary by default, compressed and including only the zones a program can reach when they are known at compile time. <code>[time] tzdata = "system"</code> in <code>dovy.toml</code> uses the operating system's copy instead. The embedded copy is updated with each release of the <code>dovy</code> tool.</p>
+<p><strong>The implementation is Dovy's own</strong>, written in Dovy, not a binding to a platform library. Only the current time and the monotonic clock come from the operating system.</p>
+<p>This gives the same results on every target, WebAssembly included, with no dependency on what the machine has installed.</p>
+<p>The IANA time-zone database is embedded in the binary by default, compressed and including only the zones a program can reach when they are known at compile time. <code>[time] tzdata = "system"</code> in <code>dovy.toml</code> uses the operating system's copy instead.</p>
+<p>The embedded copy is updated with each release of the <code>dovy</code> tool.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>time</code>).</strong> <code>Duration</code> is in the prelude, and the <code>time</code> package is written in Dovy under <code>std/time/</code>.</p>
@@ -392,7 +428,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><strong>Host</strong>: provided by the operating system, or by the WebAssembly host through WASI or browser APIs.</li>
 </ul>
 <p>The rule: <strong>Dovy writes its own code wherever behaviour must be identical everywhere and correctness can be tested exhaustively. It binds where an independent implementation would add risk, above all in cryptography. It uses the host only for what only the host can do</strong>: clocks, entropy, files, sockets and the time-zone data when asked to.</p>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Area</th><th>Kind</th><th>What is in it</th><th>Why</th></tr>
 <tr><td>Collections</td><td>Native</td><td><code>List</code>, <code>Map</code>, <code>Set</code>, <code>Deque</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>LinkedList</code>, <code>Seq</code>, concurrent collections</td><td>They depend on value types, copy-on-write and reference counting, which no foreign library knows about</td></tr>
@@ -408,7 +444,7 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>I/O and files</td><td>Native over host</td><td><code>Reader</code>, <code>Writer</code>, buffering, <code>Path</code>, <code>File</code>, directories, watching</td><td>Calls to the operating system or to WASI, integrated with the fiber scheduler</td></tr>
 <tr><td>Networking</td><td>Native over host</td><td>TCP, UDP, DNS resolution, Unix sockets</td><td>Sockets are host; the event loop, timeouts and cancellation are Dovy's</td></tr>
 <tr><td>HTTP</td><td>Native</td><td>HTTP/1.1, HTTP/2, HTTP/3 over QUIC, WebSocket, server-sent events</td><td>Protocol code is parsing and state machines that Dovy writes safely and tests with fuzzing. In the browser, <code>http</code> uses <code>fetch</code> and the browser's WebSocket</td></tr>
-<tr><td>TLS</td><td>Audited binding for the primitives, native protocol</td><td>TLS 1.3 and 1.2, certificate validation, ALPN, hybrid post-quantum key exchange</td><td>The state machine is written in Dovy, which removes the memory-safety bugs that have dominated TLS vulnerabilities; every cryptographic operation goes to the audited library. Root certificates come from the operating system, or from an embedded bundle where there is none</td></tr>
+<tr><td>TLS</td><td>Audited binding for the primitives, native protocol</td><td>TLS 1.3 and 1.2, certificate validation, ALPN, hybrid post-quantum key exchange</td><td>The state machine is written in Dovy, which removes the memory-safety bugs that have dominated TLS vulnerabilities; every cryptographic operation goes to the audited library.<details class="more"><summary>Read more</summary><ul><li>Root certificates come from the operating system, or from an embedded bundle where there is none</li></ul></details></td></tr>
 <tr><td>Data formats</td><td>Native</td><td>JSON, TOML, YAML, CSV, XML, MessagePack, Protocol Buffers, Base64, hex, URL encoding</td><td>Generated per type at compile time (chapter 24); a foreign library could not use the derived code</td></tr>
 <tr><td>Compression</td><td>Audited binding</td><td>gzip and deflate, zstd, brotli</td><td>Mature implementations, tuned and fuzzed for years. Rewriting them adds risk for no gain</td></tr>
 <tr><td>Cryptography</td><td>Audited binding</td><td>Below</td><td>Below</td></tr>
@@ -418,7 +454,10 @@ fun main(): Result&lt;Unit&gt; {
 </table></div>
 </details>
 <h3 id="cryptography">Cryptography</h3>
-<p><strong>Dovy does not implement cryptographic primitives itself.</strong> Writing them correctly is not enough: they must run in constant time, resist side channels and be validated, and an independent implementation is a source of exactly the bugs users can least afford. The <code>crypto</code> module is a Dovy API over one audited library compiled into every binary: <strong>AWS-LC</strong>. It is maintained, fuzzed and formally verified in parts, it includes ML-KEM in a FIPS 140-3 validated module, and it implements ML-DSA.</p>
+<p><strong>Dovy does not implement cryptographic primitives itself.</strong> Writing them correctly is not enough: they must run in constant time, resist side channels and be validated, and an independent implementation is a source of exactly the bugs users can least afford.</p>
+<details class="more"><summary>Read more</summary>
+<p>The <code>crypto</code> module is a Dovy API over one audited library compiled into every binary: <strong>AWS-LC</strong>. It is maintained, fuzzed and formally verified in parts, it includes ML-KEM in a FIPS 140-3 validated module, and it implements ML-DSA.</p>
+</details>
 <div class="table"><table>
 <tr><th>Group</th><th>Algorithms</th></tr>
 <tr><td>Hashes</td><td>SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-512, BLAKE2b; SHAKE128 and SHAKE256</td></tr>
@@ -427,38 +466,48 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>Classical signatures and key exchange</td><td>Ed25519, ECDSA P-256 and P-384, RSA-PSS for verification and legacy use, X25519, ECDH P-256</td></tr>
 <tr><td>Post-quantum</td><td>ML-KEM-768 and ML-KEM-1024 (FIPS 203) for key encapsulation; ML-DSA-65 and ML-DSA-87 (FIPS 204) for signatures</td></tr>
 <tr><td>Hybrid key exchange</td><td>X25519 + ML-KEM-768, used by default in TLS 1.3</td></tr>
-<tr><td>Passwords</td><td>Argon2id by default, scrypt and bcrypt for verification of migrated hashes</td></tr>
+<tr><td>Passwords</td><td>Target default: Argon2id. Until available, <code>security.Passwords</code> and hosted pages use PBKDF2-HMAC-SHA-256 with 600,000 iterations for new hashes. Each verifier must continue to read its own historical formats.</td></tr>
 <tr><td>Randomness</td><td><code>crypto.random</code>, from the operating system's secure source</td></tr>
 <tr><td>Certificates</td><td>X.509 parsing, and chain validation as a separate step, PEM and DER; PKCS#8, PKCS#12 and PKCS#7 key stores (17.11)</td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>Safe by construction.</strong> The API takes and returns typed keys, nonces and tags, not byte arrays: a 256-bit AES key cannot be passed where an Ed25519 key is expected. Nonces for AEAD are generated by default. Comparing secrets is constant-time, and secret types are <code>@Hidden</code> and wiped when freed.</li>
-<li><strong>No obsolete algorithms by default.</strong> MD5, SHA-1, DES, RC4 and unauthenticated modes are absent from <code>crypto</code>. They exist only in <code>crypto.legacy</code>, for reading old data and migrated code, and every use draws a lint. Naming them is another matter: <code>crypto.algorithms</code> identifies every algorithm, obsolete ones included, without implementing any (17.11).</li>
+<li><strong>No obsolete algorithms by default.</strong> MD5, SHA-1, DES, RC4 and unauthenticated modes are absent from <code>crypto</code>.<details class="more"><summary>Read more</summary>
+<p>They exist only in <code>crypto.legacy</code>, for reading old data and migrated code, and every use draws a lint. Naming them is another matter: <code>crypto.algorithms</code> identifies every algorithm, obsolete ones included, without implementing any (17.11).</p>
+</details></li>
 <li><strong>Post-quantum by default where it matters.</strong> TLS negotiates the hybrid X25519 + ML-KEM exchange first. <code>crypto.sign</code> and <code>crypto.seal</code> take an algorithm parameter whose default can move to post-quantum algorithms in a new edition without changing call sites.</li>
 <li><strong>On WebAssembly</strong>, the same library is compiled into the module and draws entropy from the host, so the same algorithms are available in the browser and at the edge.</li>
 <li><strong>FIPS mode.</strong> <code>[crypto] fips = true</code> in <code>dovy.toml</code> restricts the module to validated algorithms and the validated build of the library.</li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>*Status (<code>crypto</code>): the package calls AWS-LC 0.47, linked statically into programs that import <code>crypto</code> or <code>net.tls</code> and into no other. It has <code>digest</code> with SHA-256, SHA-384, SHA-512, SHA3-256 and SHA3-512, <code>hmac</code>, <code>hkdfExtract</code> and <code>hkdfExpand</code>, <code>random</code>, constant-time <code>equal</code>, <code>AeadKey</code> for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 with generated nonces by default (<code>seal</code>, <code>open</code>) and caller-chosen ones (<code>sealWith</code>), <code>X25519Key</code> and <code>P256Key</code> for agreement, <code>MlKemKey</code> and <code>encapsulate</code> for ML-KEM-768 and ML-KEM-1024, <code>SigningKey</code> for Ed25519 (generated or from a seed), ML-DSA-65 (<code>generateMlDsa65</code>, kept as PKCS #8 with <code>toDer</code> and <code>fromDer</code>), ECDSA and RSA (PKCS #8 DER) with <code>sign</code> and <code>publicKeyInfo</code>, <code>rsaEncrypt</code> and <code>rsaDecrypt</code> with RSA-OAEP over SHA-256 (or SHA-1, <code>RsaOaep.Sha1</code>, for protocols that require it), and <code>verify</code> for ECDSA, RSA-PSS, RSA PKCS #1 v1.5, Ed25519 and ML-DSA-65 against a SubjectPublicKeyInfo, which refuses a key of another algorithm. Secrets are <code>@Hidden</code>. Tested by <code>run/crypto.dovy</code> against the published vectors of FIPS 180-4, FIPS 202, RFC 4231, RFC 5869 and RFC 8439. <code>crypto.bcrypt</code> is written in Dovy: <code>bcrypt.verify(password, hash)</code> checks the <code>$2y$</code>, <code>$2b$</code> and <code>$2a$</code> hashes of PHP's <code>password_hash</code>, Python's and Ruby's bcrypt and OpenBSD (refusing <code>$2x$</code>, in constant time), and <code>bcrypt.hash(password, cost = 10)</code> makes <code>$2y$</code> hashes with a random salt (cost 10 takes about 65 ms in a release build); tested by <code>run/crypto_bcrypt.dovy</code> against hashes made by Python's bcrypt.</p>
+<p>*Status (<code>crypto</code>): the package calls AWS-LC 0.47, linked statically into programs that import <code>crypto</code> or <code>net.tls</code> and into no other.</p>
+<p>It has <code>digest</code> with SHA-256, SHA-384, SHA-512, SHA3-256 and SHA3-512, <code>hmac</code>, <code>hkdfExtract</code> and <code>hkdfExpand</code>, <code>random</code>, constant-time <code>equal</code>, <code>AeadKey</code> for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 with generated nonces by default (<code>seal</code>, <code>open</code>) and caller-chosen ones (<code>sealWith</code>), <code>X25519Key</code> and <code>P256Key</code> for agreement, <code>MlKemKey</code> and <code>encapsulate</code> for ML-KEM-768 and ML-KEM-1024, <code>SigningKey</code> for Ed25519 (generated or from a seed), ML-DSA-65 (<code>generateMlDsa65</code>, kept as PKCS #8 with <code>toDer</code> and <code>fromDer</code>), ECDSA and RSA (PKCS #8 DER) with <code>sign</code> and <code>publicKeyInfo</code>, <code>rsaEncrypt</code> and <code>rsaDecrypt</code> with RSA-OAEP over SHA-256 (or SHA-1, <code>RsaOaep.Sha1</code>, for protocols that require it), and <code>verify</code> for ECDSA, RSA-PSS, RSA PKCS #1 v1.5, Ed25519 and ML-DSA-65 against a SubjectPublicKeyInfo, which refuses a key of another algorithm.</p>
+<p>Secrets are <code>@Hidden</code>. Tested by <code>run/crypto.dovy</code> against the published vectors of FIPS 180-4, FIPS 202, RFC 4231, RFC 5869 and RFC 8439.</p>
+<p><code>crypto.bcrypt</code> is written in Dovy: <code>bcrypt.verify(password, hash)</code> checks the <code>$2y$</code>, <code>$2b$</code> and <code>$2a$</code> hashes of PHP's <code>password_hash</code>, Python's and Ruby's bcrypt and OpenBSD (refusing <code>$2x$</code>, in constant time), and <code>bcrypt.hash(password, cost = 10)</code> makes <code>$2y$</code> hashes with a random salt (cost 10 takes about 65 ms in a release build); tested by <code>run/crypto_bcrypt.dovy</code> against hashes made by Python's bcrypt.</p>
 <p><strong>Status (<code>net.tls</code>).</strong> TLS 1.3 is written in Dovy over the <code>net</code> sockets.</p>
 <ul>
 <li>Client and server, with key updates, ALPN, server names and alerts.</li>
 <li>Key exchange: hybrid X25519MLKEM768 (post-quantum), X25519 and P-256.</li>
 <li>Suites: AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305.</li>
-<li><code>TlsStream.connect(host, port)</code> checks the server's chain with <code>x509.verify</code> against the system's roots or given ones, and checks its name. On Windows those are the roots of its certificate store trusted for servers, without the certificates it refuses; a root Windows has not fetched yet is asked of it when a chain needs it.</li>
+<li><code>TlsStream.connect(host, port)</code> checks the server's chain with <code>x509.verify</code> against the system's roots or given ones, and checks its name.<details class="more"><summary>Read more</summary>
+<p>On Windows those are the roots of its certificate store trusted for servers, without the certificates it refuses; a root Windows has not fetched yet is asked of it when a chain needs it.</p>
+</details></li>
 <li><code>TlsStream.accept(tcp, TlsServerConfig(chain, key))</code> serves with an ECDSA, RSA-PSS or Ed25519 key.</li>
 <li>The client also speaks TLS 1.2 to older servers, and refuses downgrades.</li>
 <li>Tested against OpenSSL, PostgreSQL and public servers.</li>
 </ul>
 <p>Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.</p>
-<p>Not yet in <code>crypto</code>: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt, X.509 parsing, <code>crypto.legacy</code>, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine <code>dovy</code> runs on.*</p>
+<p>X.509 parsing is available in <code>crypto.x509</code>. Not yet in <code>crypto</code>: SHAKE and BLAKE2b, Argon2id, scrypt, <code>crypto.legacy</code>, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine <code>dovy</code> runs on.*</p>
 </details>
 <h2 id="179-stability">17.9 Stability</h2>
 <p>Every public API carries a stability level: stable, <code>@Experimental</code>, or <code>@Deprecated</code>. Stable APIs change only with a new edition. An API with no mark is stable, except in the packages listed here, whose public API may still change in a minor release:</p>
 <p><strong>May still change:</strong> <code>tensor</code>, <code>gpu</code>, <code>ml</code>, <code>learn</code>, <code>jupyter</code>, <code>cluster</code>, <code>fencing</code>, <code>data</code>, <code>video</code>, <code>audio</code>, <code>python</code>, <code>golang</code>, <code>javalib</code>, <code>rustbridge</code>, <code>cppbridge</code>, <code>board</code>, <code>browser</code>.</p>
-<p>The API of every other package, the prelude included, is recorded declaration by declaration in <code>crates/dovy_cli/tests/stable-api.txt</code>, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose. New APIs may be added at any time; one that is not settled is marked <code>@Experimental("feature")</code>, and using it is an error until the package that does lists the feature (<a href="26-evolution.html#265-changing-the-language">26.5</a>).</p>
+<p>The API of every other package, the prelude included, is recorded declaration by declaration in <code>crates/dovy_cli/tests/stable-api.txt</code>, and a test compares the library with it: removing a declaration or changing its signature fails until the change is recorded on purpose.</p>
+<details class="more"><summary>Read more</summary>
+<p>New APIs may be added at any time; one that is not settled is marked <code>@Experimental("feature")</code>, and using it is an error until the package that does lists the feature (<a href="26-evolution.html#265-changing-the-language">26.5</a>).</p>
+</details>
 <p>The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.</p>
 <h2 id="1710-files-bytes-and-memory-for-systems-software">17.10 Files, bytes and memory for systems software</h2>
 <p>Databases, storage engines, data loaders and caches need control that ordinary services do not. It is in the standard library, in safe code.</p>
@@ -472,9 +521,11 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>file.allocate(offset, length)</code></td><td>Reserve space ahead of writes</td></tr>
 <tr><td><code>File.open(path, direct = true)</code></td><td>Direct I/O around the page cache, where the system has it; buffers and offsets must be aligned, which <code>Bytes.aligned</code> gives and the call checks</td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <p>On Linux these go through <code>io_uring</code> and park only the fiber (<a href="11-concurrency.html#111-fibers">11.1</a>); elsewhere they use the I/O thread pool. In tests, the simulated file system of <a href="19-testing.html#199-concurrency-in-tests">19.9</a> replaces them.</p>
-<p><strong>Views of bytes.</strong> A <code>value</code> whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>). For exactly those types, <code>bytes.view&lt;T&gt;(at = offset)</code> reads a <code>T</code> in place and <code>bytes.viewList&lt;T&gt;(at = offset, count = n)</code> gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and <code>bytes.write(at = offset, value)</code> writes one back into a mutable buffer. No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.</p>
+<p><strong>Views of bytes.</strong> A <code>value</code> whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>).</p>
+<p>For exactly those types, <code>bytes.view&lt;T&gt;(at = offset)</code> reads a <code>T</code> in place and <code>bytes.viewList&lt;T&gt;(at = offset, count = n)</code> gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and <code>bytes.write(at = offset, value)</code> writes one back into a mutable buffer.</p>
+<p>No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
 
 fun rebuilt(out: String): Result&lt;Unit, fs.IoError&gt; {
@@ -482,7 +533,9 @@ fun rebuilt(out: String): Result&lt;Unit, fs.IoError&gt; {
     fs.createDir(out, parents = true)?
     return fs.writeText(fs.join(out, "index.html"), "&lt;p&gt;fresh&lt;/p&gt;")
 }</code></pre></div>
-<p><strong>Links and permissions.</strong> <code>fs.symlink(target, path)</code> makes a symbolic link at <code>path</code> that leads to <code>target</code>, kept as written (a relative target is read from the link's directory), and fails with <code>AlreadyExists</code> when something is at <code>path</code>. <code>fs.readLink(path)</code> gives the target as it was written, also of a link that leads nowhere; <code>fs.isLink(path)</code> tells a link from what it leads to, which <code>fs.exists</code>, <code>fs.info</code> and the reading functions follow. <code>fs.remove</code> removes the link and leaves its target. <code>fs.mode(path)</code> gives the permission bits as Unix writes them and <code>fs.setMode(path, 0o755)</code> sets them:</p>
+<p><strong>Links and permissions.</strong> <code>fs.symlink(target, path)</code> makes a symbolic link at <code>path</code> that leads to <code>target</code>, kept as written (a relative target is read from the link's directory), and fails with <code>AlreadyExists</code> when something is at <code>path</code>.</p>
+<p><code>fs.readLink(path)</code> gives the target as it was written, also of a link that leads nowhere; <code>fs.isLink(path)</code> tells a link from what it leads to, which <code>fs.exists</code>, <code>fs.info</code> and the reading functions follow. <code>fs.remove</code> removes the link and leaves its target.</p>
+<p><code>fs.mode(path)</code> gives the permission bits as Unix writes them and <code>fs.setMode(path, 0o755)</code> sets them:</p>
 <div class="table"><table>
 <tr><th></th><th>Unix</th><th>Windows</th></tr>
 <tr><td><code>fs.symlink</code></td><td>Any user</td><td>Administrators, and every user in developer mode; otherwise <code>PermissionDenied</code></td></tr>
@@ -500,10 +553,16 @@ fun rewrite(state: String): Result&lt;Unit, fs.IoError&gt; {
     fs.writeText("state.json", state)?
     return Ok(Unit)                      // closing the file gives the lock back
 }</code></pre></div>
-<p><code>file.lock()</code> takes the lock alone and <code>file.lock(shared = true)</code> with every other holder that shares it, as readers do while a writer waits. Both park the fiber until the lock is free, can be cancelled, and can be bounded with <code>timeout</code>. <code>file.tryLock()</code> takes it only if it is free now and says whether it did. <code>file.unlock()</code> gives it back, and so does closing the file; when a program ends, however it ends, the system gives back what it held, so a crash never leaves a lock behind. The lock belongs to the open file, not to the path or the program: two <code>File</code> values opened on one path exclude each other inside one program as they do between two. It is advice, on every system: it stops only those who ask for it, and reading or writing the file needs no lock. Lock a file beside the data (<code>state.lock</code>) when the data is replaced by renaming, since a lock stays with the file that was opened. Network file systems may not keep locks; the simulated disk does.</p>
-<p>Asking again in the other way, shared after alone or alone after shared, gives up the lock held and then takes the new one: another program may take it in between, and nothing is held if the new one is not free. On Unix the lock is <code>flock</code>'s; on Windows it is <code>LockFileEx</code> on one byte far past the end of the file, so that the file can still be read and written by those who hold no lock.</p>
+<p><code>file.lock()</code> takes the lock alone and <code>file.lock(shared = true)</code> with every other holder that shares it, as readers do while a writer waits. Both park the fiber until the lock is free, can be cancelled, and can be bounded with <code>timeout</code>.</p>
+<p><code>file.tryLock()</code> takes it only if it is free now and says whether it did. <code>file.unlock()</code> gives it back, and so does closing the file; when a program ends, however it ends, the system gives back what it held, so a crash never leaves a lock behind.</p>
+<p>The lock belongs to the open file, not to the path or the program: two <code>File</code> values opened on one path exclude each other inside one program as they do between two.</p>
+<p>It is advice, on every system: it stops only those who ask for it, and reading or writing the file needs no lock. Lock a file beside the data (<code>state.lock</code>) when the data is replaced by renaming, since a lock stays with the file that was opened.</p>
+<p>Network file systems may not keep locks; the simulated disk does.</p>
+<p>Asking again in the other way, shared after alone or alone after shared, gives up the lock held and then takes the new one: another program may take it in between, and nothing is held if the new one is not free.</p>
+<p>On Unix the lock is <code>flock</code>'s; on Windows it is <code>LockFileEx</code> on one byte far past the end of the file, so that the file can still be read and written by those who hold no lock.</p>
 <p><strong>Status (file locks):</strong> compiled on Unix and in the reference interpreter, and kept by the simulated disk; tested by <code>run/fs_lock.dovy</code>, and between programs by the build tool's own lock (<a href="18-tooling.html#1810-build-cache">18.10</a>). The Windows side compiles and has not been run.</p>
-<p><strong>The standard streams.</strong> <code>fs.stdin()</code>, <code>fs.stdout()</code> and <code>fs.stderr()</code> are the program's standard input, output and error as files, the same on every system (a program does not open <code>/dev/stdin</code>, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:</p>
+<p><strong>The standard streams.</strong> <code>fs.stdin()</code>, <code>fs.stdout()</code> and <code>fs.stderr()</code> are the program's standard input, output and error as files, the same on every system (a program does not open <code>/dev/stdin</code>, which only Unix has).</p>
+<p>They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
 
 fun main() {
@@ -529,10 +588,21 @@ fun main() {
     }
     out.write("Content-Length: ${body.byteCount}\r\n\r\n$body").ok()
 }</code></pre></div>
-<p>On the standard input <code>read(max)</code> and <code>readBytes(max)</code> give what has arrived, at most <code>max</code> bytes, without waiting for more, and nothing at the end of the input; text is never cut inside a character. <code>readLine</code>, <code>readAll</code>, <code>lines()</code> and <code>chunks()</code> work as on any file. A file keeps what its <code>readLine</code> read ahead and gives it to its next <code>read</code> or <code>readBytes</code>, so a program reads its input through one file, or through the prelude's <code>readLine()</code>, not through several. What is written to <code>fs.stdout()</code> appears at once, after everything <code>print</code> wrote. Closing one of the three files, by <code>use</code>, <code>finish()</code> or the end of its owner, leaves the stream open.</p>
-<p><strong>Status (standard streams):</strong> compiled, on Unix and Windows (the runtime maps the files to the process's standard handles), and in the reference interpreter. Tested by <code>run/fs_stdin.dovy</code>; the language server of the compiler written in Dovy reads its messages through <code>fs.stdin()</code>.</p>
-<p><strong>Walking a tree.</strong> <code>fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)</code> is a lazy <code>Seq</code> over everything under <code>root</code>, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is <code>Entry(path, kind, depth)</code> or <code>Failed(path, error)</code>: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with <code>followLinks = true</code> a directory already on the current path, known by its device and file number, is reported as <code>Failed</code> with <code>LinkLoop</code> instead of being entered again. <code>skip = { entry -&gt; ... }</code> prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.</p>
-<p><strong>Memory.</strong> <code>memory.Budget(limit = 8.gib)</code> bounds the memory of one part of a program (<a href="10-memory.html#1010-allocation">10.10</a>); <code>Bytes.aligned(size, alignment = 4096)</code> and <code>Bytes.allocate(size, hugePages = true)</code> give buffers for direct I/O and large caches; <code>memory.stats()</code> reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's <code>pressure</code>, which the caches charged to it give back as they work, then <code>relieve</code> (<a href="28-collections-and-streams.html#283-the-collections">28.3</a>).</p>
+<p>On the standard input <code>read(max)</code> and <code>readBytes(max)</code> give what has arrived, at most <code>max</code> bytes, without waiting for more, and nothing at the end of the input; text is never cut inside a character. <code>readLine</code>, <code>readAll</code>, <code>lines()</code> and <code>chunks()</code> work as on any file.</p>
+<p>A file keeps what its <code>readLine</code> read ahead and gives it to its next <code>read</code> or <code>readBytes</code>, so a program reads its input through one file, or through the prelude's <code>readLine()</code>, not through several.</p>
+<p>What is written to <code>fs.stdout()</code> appears at once, after everything <code>print</code> wrote. Closing one of the three files, by <code>use</code>, <code>finish()</code> or the end of its owner, leaves the stream open.</p>
+<p><strong>Status (standard streams):</strong> compiled, on Unix and Windows (the runtime maps the files to the process's standard handles), and in the reference interpreter.</p>
+<p>Tested by <code>run/fs_stdin.dovy</code>; the language server of the compiler written in Dovy reads its messages through <code>fs.stdin()</code>.</p>
+<p><strong>Walking a tree.</strong> <code>fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)</code> is a lazy <code>Seq</code> over everything under <code>root</code>, parents before their contents and names in sorted order, so two runs give the same sequence.</p>
+<p>Each element is <code>Entry(path, kind, depth)</code> or <code>Failed(path, error)</code>: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on.</p>
+<p>Symbolic links are reported and not followed; with <code>followLinks = true</code> a directory already on the current path, known by its device and file number, is reported as <code>Failed</code> with <code>LinkLoop</code> instead of being entered again.</p>
+<p><code>skip = { entry -&gt; ... }</code> prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.</p>
+<ul>
+<li><strong>Memory.</strong> <code>memory.Budget(limit = 8 * 1024 * 1024 * 1024)</code> bounds the memory of one part of a program (<a href="10-memory.html#1010-allocation">10.10</a>);</li>
+<li><code>Bytes.aligned(size, alignment = 4096)</code> and <code>Bytes.allocate(size, hugePages = true)</code> give buffers for direct I/O and large caches;</li>
+<li><code>memory.stats()</code> reports the allocator's use per size class, per budget and per fiber.</li>
+</ul>
+<p>A refused reservation is kept as the budget's <code>pressure</code>, which the caches charged to it give back as they work, then <code>relieve</code> (<a href="28-collections-and-streams.html#283-the-collections">28.3</a>).</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (bytes and memory).</strong></p>
@@ -546,7 +616,9 @@ fun main() {
 <li><code>fs.walk</code> and <code>fs.modified</code> are in.</li>
 </ul>
 <p>Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, and slices that do not copy.</p>
-<p><strong>Deleting.</strong> <code>fs.remove(path)</code> deletes a file or a symbolic link, <code>fs.removeDir(path)</code> an empty directory, and <code>fs.removeAll(path)</code> whatever is at <code>path</code>: a file, or a directory with everything in it, however deep. <code>removeAll</code> never follows a symbolic link: a link, given or found inside, is deleted itself and what it leads to stays. Nothing at <code>path</code> is not an error, so a cleanup may run twice; when something cannot be deleted the error says so, and what was deleted before it stays deleted.</p>
+<p><strong>Deleting.</strong> <code>fs.remove(path)</code> deletes a file or a symbolic link, <code>fs.removeDir(path)</code> an empty directory, and <code>fs.removeAll(path)</code> whatever is at <code>path</code>: a file, or a directory with everything in it, however deep.</p>
+<p><code>removeAll</code> never follows a symbolic link: a link, given or found inside, is deleted itself and what it leads to stays.</p>
+<p>Nothing at <code>path</code> is not an error, so a cleanup may run twice; when something cannot be deleted the error says so, and what was deleted before it stays deleted.</p>
 </details>
 <h2 id="1711-reading-what-is-not-trusted">17.11 Reading what is not trusted</h2>
 <p>Scanners, monitoring agents, proxies and certificate managers read certificates, keys, sessions and records that they must not trust. Reading and trusting are separate operations, with separate types, so one cannot be mistaken for the other.</p>
@@ -563,7 +635,7 @@ fun isWeak(der: Bytes): Result&lt;Bool&gt; {
     Ok(old or small or not cert.publicKey.algorithm.quantumSafe)
 }</code></pre></div>
 <p><strong>Certificates and keys, parsed without validation.</strong> <code>Certificate.parse</code> takes DER or PEM and checks only that the structure is well formed. An expired, self-signed, MD5-signed certificate with a 512-bit key and extensions nobody knows parses like any other.</p>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Member</th><th>Gives</th></tr>
 <tr><td><code>version</code>, <code>serial</code></td><td>The serial as a <code>BigInt</code></td></tr>
@@ -575,7 +647,10 @@ fun isWeak(der: Bytes): Result&lt;Bool&gt; {
 <tr><td><code>raw</code>, <code>tbsBytes</code>, <code>signature</code></td><td>The exact bytes, for fingerprints and for checking the signature elsewhere</td></tr>
 </table></div>
 <ul>
-<li>A <code>Certificate</code> is a description. It is not accepted where trust is needed: TLS and signature checks take a <code>VerifiedChain</code>, which only <code>x509.verify(chain, roots, at = now)</code> produces, or a key the program built itself. <code>PublicKeyInfo.toVerifyKey()</code> exists for the algorithms <code>crypto</code> implements, and nothing converts a description into trust without that call being written.</li>
+<li>A <code>Certificate</code> is a description.<details class="more"><summary>Read more</summary>
+<p>It is not accepted where trust is needed: TLS and signature checks take a <code>VerifiedChain</code>, which only <code>x509.verify(chain, roots, at = now)</code> produces, or a key the program built itself.</p>
+<p><code>PublicKeyInfo.toVerifyKey()</code> exists for the algorithms <code>crypto</code> implements, and nothing converts a description into trust without that call being written.</p>
+</details></li>
 <li>Requests (<code>CertificateRequest</code>), revocation lists and OCSP responses parse the same way.</li>
 <li>Limits on size and nesting are fixed, so hostile input costs bounded time and memory, and an error gives the byte offset.</li>
 </ul>
@@ -614,7 +689,10 @@ fun isWeak(der: Bytes): Result&lt;Bool&gt; {
 <tr><td><code>ocspStaple</code>, <code>certificateTimestamps</code></td><td>What the peer attached</td></tr>
 </table></div>
 <ul>
-<li><code>tls.observe(host, port)</code> connects with validation off and returns an <code>ObservedTlsStream</code>. It is a different type from <code>TlsStream</code>, with a <code>session</code> and a <code>close</code> and no way to send application data, so an unvalidated connection cannot reach an HTTP client or any code written for trusted streams. The check a scanner wants is <code>x509.verify</code> on <code>session.peerCertificates</code>, whose failure says why.</li>
+<li><code>tls.observe(host, port)</code> connects with validation off and returns an <code>ObservedTlsStream</code>.<details class="more"><summary>Read more</summary>
+<p>It is a different type from <code>TlsStream</code>, with a <code>session</code> and a <code>close</code> and no way to send application data, so an unvalidated connection cannot reach an HTTP client or any code written for trusted streams.</p>
+<p>The check a scanner wants is <code>x509.verify</code> on <code>session.peerCertificates</code>, whose failure says why.</p>
+</details></li>
 <li><code>tls.observe(..., offer = TlsOffer(versions, suites, groups))</code> restricts what the client offers, among what the library implements. A handshake with versions or suites it does not implement is the tool's own code, over <code>TcpStream</code>.</li>
 </ul>
 <p><strong>DNS records.</strong> <code>net.resolve</code> gives addresses. <code>net.dns</code> gives records:</p>
@@ -655,20 +733,22 @@ fun compiles(source: String): Result&lt;Bool, IoError&gt; {
 }</code></pre></div>
 <div class="table"><table>
 <tr><th>Parameter</th><th>Meaning</th></tr>
-<tr><td><code>program</code>, <code>args</code></td><td>The program, found on <code>PATH</code> when its name holds no path separator, and its arguments.<details class="more"><summary>Details</summary><ul><li>No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded.</li><li>On Windows such a name is looked for beside the running program, in the system's directory and on <code>PATH</code>, never in the current directory; a batch file (<code>.bat</code>, <code>.cmd</code>), which Windows runs with <code>cmd.exe</code>, gets each argument quoted so that nothing in it is a command</li></ul></details></td></tr>
+<tr><td><code>program</code>, <code>args</code></td><td>The program, found on <code>PATH</code> when its name holds no path separator, and its arguments.<details class="more"><summary>Read more</summary><ul><li>No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded.</li><li>On Windows such a name is looked for beside the running program, in the system's directory and on <code>PATH</code>, never in the current directory; a batch file (<code>.bat</code>, <code>.cmd</code>), which Windows runs with <code>cmd.exe</code>, gets each argument quoted so that nothing in it is a command</li></ul></details></td></tr>
 <tr><td><code>dir</code></td><td>The working directory; the caller's when empty</td></tr>
 <tr><td><code>env</code>, <code>clearEnv</code></td><td>Changes to the environment the program starts with, which is the caller's, or empty with <code>clearEnv</code>: a value sets a variable, <code>null</code> removes it. On Windows names compare without case</td></tr>
 <tr><td><code>stdin</code></td><td>Written to the program's standard input, which then ends; the program reads end of input at once when it is empty</td></tr>
 <tr><td><code>timeout</code></td><td>Past it the program is killed (<code>SIGKILL</code> on Unix, <code>TerminateProcess</code> on Windows). Output written until then is kept, and read for at most two more seconds when a program it started still holds the pipes</td></tr>
 <tr><td><code>inherit</code></td><td>The program writes to the caller's standard output and error instead of having them collected</td></tr>
 <tr><td><code>group</code></td><td>The program starts a group of its own, and the deadline ends every program in it: those the program started as well. See below</td></tr>
-<tr><td><code>out</code>, <code>err</code></td><td>Where the standard output and the standard error go, each by itself and over <code>inherit</code>: <code>Redirect.Collect</code> (the default), <code>Redirect.Inherit</code>, the caller's own stream, or <code>Redirect.File(path)</code>, a file made or emptied when the program starts. What is not collected is empty in the result</td></tr>
+<tr><td><code>out</code>, <code>err</code></td><td>Where the standard output and the standard error go, each by itself and over <code>inherit</code>: <code>Redirect.Collect</code> (the default), <code>Redirect.Inherit</code>, the caller's own stream, or <code>Redirect.File(path)</code>, a file made or emptied when the program starts.<details class="more"><summary>Read more</summary><ul><li>What is not collected is empty in the result</li></ul></details></td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>The result is an <code>Output</code>: <code>status</code>, <code>stdout</code>, <code>stderr</code>, <code>timedOut</code>, <code>success</code> (status 0 and not timed out) and <code>signal</code>, the signal that ended the program on Unix, whose <code>status</code> is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.</li>
 <li>The error is an <code>IoError</code> naming the program: <code>NotFound</code> when the program or the directory does not exist, <code>PermissionDenied</code> when it may not run, <code>InvalidData</code> for a NUL character in an argument, the directory or a variable, or a variable without a name, and on Windows for a line break in an argument of a batch file.</li>
-<li>A stream sent to a file is written by the program itself, as it runs: another fiber can read the file while the caller waits, which is how a program follows the output of one it started. The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an <code>IoError</code> and nothing starts; an empty path is <code>InvalidData</code>.</li>
+<li>A stream sent to a file is written by the program itself, as it runs: another fiber can read the file while the caller waits, which is how a program follows the output of one it started.<details class="more"><summary>Read more</summary>
+<p>The file is opened for writing only, with the permissions of a new file, and on Windows others may read and replace it meanwhile. A file that cannot be made is an <code>IoError</code> and nothing starts; an empty path is <code>InvalidData</code>.</p>
+</details></li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import os
 import fs
@@ -681,7 +761,10 @@ fun build(log: String): Result&lt;Bool, IoError&gt; {
 }</code></pre></div>
 <ul>
 <li>Input and output move together, so a program that writes more than a pipe holds while its input is still being written does not deadlock. The call parks its fiber and the wait runs on the runtime's I/O threads.</li>
-<li>The program gets no descriptor or handle of the caller's besides its three standard streams: on Linux and FreeBSD the pipes are made close-on-exec atomically, Apple systems start it with <code>POSIX_SPAWN_CLOEXEC_DEFAULT</code>, and Windows makes the handles inheritable only while one program at a time is started. It starts with no signal blocked and <code>SIGPIPE</code> at its default.</li>
+<li>The program gets no descriptor or handle of the caller's besides its three standard streams…<details class="more"><summary>Read more</summary>
+<p>…on Linux and FreeBSD the pipes are made close-on-exec atomically, Apple systems start it with <code>POSIX_SPAWN_CLOEXEC_DEFAULT</code>, and Windows makes the handles inheritable only while one program at a time is started.</p>
+<p>It starts with no signal blocked and <code>SIGPIPE</code> at its default.</p>
+</details></li>
 <li>On Unix it is started with <code>posix_spawnp</code>; on Windows with <code>CreateProcessW</code>, its command line quoted as the C runtime reads it back.</li>
 </ul>
 </details>
@@ -711,7 +794,7 @@ fun sorted(lines: List&lt;String&gt;): Result&lt;List&lt;String&gt;, IoError&gt;
     }
     return out
 }</code></pre></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <p><code>os.start(program, args, dir, env, clearEnv, stdin, stdout, stderr, group)</code> takes the program, arguments, directory and environment as <code>os.run</code> does, and fails with the same errors. Each of the three streams is a <code>Stdio</code>:</p>
 <div class="table"><table>
 <tr><th><code>Stdio</code></th><th>The program's stream is</th></tr>
@@ -720,7 +803,8 @@ fun sorted(lines: List&lt;String&gt;): Result&lt;List&lt;String&gt;, IoError&gt;
 <tr><td><code>Null</code></td><td>Nothing: an input at its end, an output that is dropped</td></tr>
 <tr><td><code>File(path)</code></td><td>A file: read as the input, made or emptied as an output</td></tr>
 </table></div>
-<p>A <code>Process</code> is a value holding the program's <code>id</code> (its process number) and a handle the runtime checks: it is copied freely and <strong>every fiber may use it</strong>, which is the point. One fiber reads the output while another writes the input and a third waits or ends the program.</p>
+<p>A <code>Process</code> is a value holding the program's <code>id</code> (its process number) and a handle the runtime checks: it is copied freely and <strong>every fiber may use it</strong>, which is the point.</p>
+<p>One fiber reads the output while another writes the input and a third waits or ends the program.</p>
 <div class="table"><table>
 <tr><th>Member</th><th>What it does</th></tr>
 <tr><td><code>stdin.write(text)</code>, <code>writeLine(text)</code>, <code>writeBytes(bytes)</code></td><td>Write all of it to the program's input, waiting while the program does not read. <code>BrokenPipe</code> once the program has closed its input or ended</td></tr>
@@ -739,10 +823,20 @@ fun sorted(lines: List&lt;String&gt;): Result&lt;List&lt;String&gt;, IoError&gt;
 <tr><td><code>detach()</code></td><td>Give it up and let it run on: the pipes are closed and it is no longer waited for</td></tr>
 </table></div>
 <ul>
-<li><strong>Every started program is given up once</strong>, with <code>close()</code> or <code>detach()</code>. Until then the runtime keeps its pipes and its exit status, and on Unix the system keeps a record of a program that has ended. After it every use of the <code>Process</code>, from any fiber or copy, is an <code>IoError</code> of kind <code>Closed</code>, and never touches another program that got the same process number: the handle counts the programs started. Closing again does nothing.</li>
+<li><strong>Every started program is given up once</strong>, with <code>close()</code> or <code>detach()</code>.<details class="more"><summary>Read more</summary>
+<p>Until then the runtime keeps its pipes and its exit status, and on Unix the system keeps a record of a program that has ended.</p>
+<p>After it every use of the <code>Process</code>, from any fiber or copy, is an <code>IoError</code> of kind <code>Closed</code>, and never touches another program that got the same process number: the handle counts the programs started. Closing again does nothing.</p>
+</details></li>
 <li>A stream that is not a pipe answers <code>Closed</code>.</li>
-<li><strong>Read what you asked for.</strong> A pipe holds some tens of kilobytes. A program that writes more to an output nobody reads waits, and never ends: read each piped output in a fiber of its own while another waits or writes, as above, or send the output to <code>Stdio.Null</code>, <code>Stdio.Inherit</code> or a file. <code>os.run</code> does this by itself and is the simpler call when the program only has to run to its end.</li>
-<li><code>kill()</code> and <code>close()</code> end the program that was started, not the programs it started itself: those keep running and keep the pipes open, so a read of the output ends only when they do. <strong><code>group = true</code> ends them together.</strong> The program then starts a group of its own, which holds every program it starts and those they start: a process group on Unix, a job on Windows. <code>kill()</code>, <code>signal(n)</code> and <code>close()</code> reach the whole group, also after the first program has ended, and so does the deadline of <code>os.run(..., timeout = t, group = true)</code>, which then gives back at once instead of reading for two more seconds. <code>detach()</code> lets the whole group run on.</li>
+<li><strong>Read what you asked for.</strong> A pipe holds some tens of kilobytes.<details class="more"><summary>Read more</summary>
+<p>A program that writes more to an output nobody reads waits, and never ends: read each piped output in a fiber of its own while another waits or writes, as above, or send the output to <code>Stdio.Null</code>, <code>Stdio.Inherit</code> or a file.</p>
+<p><code>os.run</code> does this by itself and is the simpler call when the program only has to run to its end.</p>
+</details></li>
+<li><code>kill()</code> and <code>close()</code> end the program that was started, not the programs it started itself: those keep running and keep the pipes open, so a read of the output ends only when they do.<details class="more"><summary>Read more</summary>
+<p><strong><code>group = true</code> ends them together.</strong> The program then starts a group of its own, which holds every program it starts and those they start: a process group on Unix, a job on Windows.</p>
+<p><code>kill()</code>, <code>signal(n)</code> and <code>close()</code> reach the whole group, also after the first program has ended, and so does the deadline of <code>os.run(..., timeout = t, group = true)</code>, which then gives back at once instead of reading for two more seconds.</p>
+<p><code>detach()</code> lets the whole group run on.</p>
+</details></li>
 <li>A group is not the default because a terminal sends Ctrl-C and its other signals to the programs of the caller's group only: a build tool that should stop with its caller stays in it. A program that makes a group or a session of its own (a daemon) leaves the group on Unix; on Windows a job holds it.</li>
 <li>A wait or a read parks the calling fiber and holds one of the runtime's I/O threads (at most 1,024) for as long as it takes.</li>
 <li>A wait, a read or a write is not interrupted when its fiber is cancelled or its <code>timeout</code> block ends (<a href="11-concurrency.html">11.4</a>): the cancellation shows when the call returns. Use <code>waitFor</code>, or end the program from another fiber, which makes every call on it return.</li>
@@ -768,7 +862,7 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 <tr><td><code>Shutdown.Interrupt</code></td><td>The user asked: Ctrl-C in the program's terminal (<code>SIGINT</code>); Ctrl-C and Ctrl-Break on Windows</td></tr>
 <tr><td><code>Shutdown.Terminate</code></td><td>The system asked: <code>SIGTERM</code>; on Windows the console closing, logoff and shutdown</td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>A program listens from its first call</strong> of either function, and not before: a program that never calls them ends on the first request, as every program does. Once it listens, the first request no longer ends it: ending is the program's to do, by returning from <code>main</code>.</li>
 <li><strong>A second request ends the program at once</strong>, as if it had never listened, with the status a program killed by that signal has (130 after two Ctrl-C in a shell, 143 after two <code>SIGTERM</code>). A program that hangs while it ends can always be stopped, and nothing needs <code>SIGKILL</code> to get there.</li>
@@ -781,7 +875,10 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>*Status: implemented in the runtime for Unix (handlers for <code>SIGINT</code> and <code>SIGTERM</code> on the thread's signal stack, system calls restarted) and Windows (a console control handler), in both compilers. A fiber in <code>awaitShutdown</code> is parked and the request wakes it (on Unix the handler writes to a pipe that a thread of the runtime reads; on Windows the handler's own thread wakes it), so a program that waits does not run at all meanwhile. Tested by <code>run/os_shutdown.dovy</code> (nothing asked) in every build and the interpreter, and by the <code>selfhost_unit</code> test <code>programs_end_in_order_when_asked</code>, which builds a program and an HTTP server with both compilers and sends them <code>SIGTERM</code> and <code>SIGINT</code>: each ends in order with status 0, a request being answered is answered, a second request ends a program that hangs with the signal's status, a program that does not listen ends at the first, one request wakes every fiber that waits, a time limit and a cancellation end the wait, and on Linux the threads of a waiting program are seen not to run. Not yet: a Windows service's stop request.*</p>
+<p>*Status: implemented in the runtime for Unix (handlers for <code>SIGINT</code> and <code>SIGTERM</code> on the thread's signal stack, system calls restarted) and Windows (a console control handler), in both compilers.</p>
+<p>A fiber in <code>awaitShutdown</code> is parked and the request wakes it (on Unix the handler writes to a pipe that a thread of the runtime reads; on Windows the handler's own thread wakes it), so a program that waits does not run at all meanwhile.</p>
+<p>Tested by <code>run/os_shutdown.dovy</code> (nothing asked) in every build and the interpreter, and by the <code>selfhost_unit</code> test <code>programs_end_in_order_when_asked</code>, which builds a program and an HTTP server with both compilers and sends them <code>SIGTERM</code> and <code>SIGINT</code>: each ends in order with status 0, a request being answered is answered, a second request ends a program that hangs with the signal's status, a program that does not listen ends at the first, one request wakes every fiber that waits, a time limit and a cancellation end the wait, and on Linux the threads of a waiting program are seen not to run.</p>
+<p>Not yet: a Windows service's stop request.*</p>
 </details>
 <h3 id="signals-as-events">Signals as events</h3>
 <p>A service that keeps running is told things without being stopped: by convention <code>SIGHUP</code> means "read the configuration again", and <code>SIGUSR1</code> and <code>SIGUSR2</code> are left to each program (reopen the log files after a rotation, print the state). <code>os.signals</code> gives the arrivals of one of them.</p>
@@ -807,7 +904,7 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 <tr><td><code>SignalEvents.arrived(): Bool</code></td><td>The same without waiting: whether it arrived since the last arrival told</td></tr>
 <tr><td><code>Signal.Hangup</code>, <code>Signal.User1</code>, <code>Signal.User2</code></td><td><code>SIGHUP</code>, <code>SIGUSR1</code>, <code>SIGUSR2</code></td></tr>
 </table></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li><strong>A program listens for a signal from its first <code>os.signals</code> of it</strong>, for as long as it runs, and not before: until then the signal ends the program, as the system has it.</li>
 <li><strong>No arrival is lost, and arrivals are not counted.</strong> One that comes while the program is busy with the last is told by the next <code>next()</code>, at once. Several that come in between are told as one, which is how the system itself delivers signals: a signal says "look again", not how many times.</li>
@@ -819,8 +916,11 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>*Status: implemented in the runtime for Unix, with the handler, the pipe and the thread of "Ending in order", in both compilers. Tested by <code>run/os_signals.dovy</code> (nothing arrives) in every build and the interpreter, and by the <code>selfhost_unit</code> test <code>programs_end_in_order_when_asked</code>, which sends <code>SIGHUP</code> and <code>SIGUSR1</code> to a program built by each compiler: each arrival is told to the fiber that waits for that signal, one that comes while the program is busy is told next, a second object has its own arrivals, a time limit ends a wait, and the program ends in order when asked.*</p>
-<p><code>os.target()</code> names the target the program was built for as LLVM and Rust spell it (<code>x86_64-unknown-linux-gnu</code>, <code>aarch64-apple-darwin</code>, <code>x86_64-pc-windows-msvc</code>), when it runs; <code>Target.os()</code> and <code>Target.arch()</code> give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. <code>os.cpuCount()</code> is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by <code>run/os_target.dovy</code>.</p>
+<p>*Status: implemented in the runtime for Unix, with the handler, the pipe and the thread of "Ending in order", in both compilers.</p>
+<p>Tested by <code>run/os_signals.dovy</code> (nothing arrives) in every build and the interpreter, and by the <code>selfhost_unit</code> test <code>programs_end_in_order_when_asked</code>, which sends <code>SIGHUP</code> and <code>SIGUSR1</code> to a program built by each compiler: each arrival is told to the fiber that waits for that signal, one that comes while the program is busy is told next, a second object has its own arrivals, a time limit ends a wait, and the program ends in order when asked.*</p>
+<p><code>os.target()</code> names the target the program was built for as LLVM and Rust spell it (<code>x86_64-unknown-linux-gnu</code>, <code>aarch64-apple-darwin</code>, <code>x86_64-pc-windows-msvc</code>), when it runs; <code>Target.os()</code> and <code>Target.arch()</code> give the system and architecture at compile time.</p>
+<p>A program run by the reference interpreter is on the interpreter's machine. <code>os.cpuCount()</code> is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it).</p>
+<p>Tested by <code>run/os_target.dovy</code>.</p>
 <p><strong>Status (17.12).</strong> Running programs works on Linux, macOS, FreeBSD and Windows, and in the reference interpreter.</p>
 <ul>
 <li><code>os.run</code> gives the status and both outputs, with arguments, environment, working directory, a deadline and redirections.</li>
@@ -847,7 +947,7 @@ fun pack(): Bytes = archive.writeTar([
     TarEntry("app/run.sh", data = "#!/bin/sh\n".bytes(), mode = 0o755),
     TarEntry("app/current", TarKind.Link, linkTarget = "run.sh"),
 ])</code></pre></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Function</th><th>What it does</th></tr>
 <tr><td><code>archive.readTar(bytes)</code></td><td>The entries of an archive, in order: <code>Result&lt;List&lt;TarEntry&gt;, ArchiveError&gt;</code></td></tr>
@@ -856,7 +956,8 @@ fun pack(): Bytes = archive.writeTar([
 <tr><td><code>archive.unpack(entries, dest, strip = 0)</code></td><td>The same for entries already read, for a caller that leaves some out first</td></tr>
 </table></div>
 <p>A <code>TarEntry</code> has a <code>path</code>, a <code>kind</code> (<code>File</code>, <code>Directory</code>, <code>Link</code> for a symbolic link, <code>HardLink</code>, <code>Other</code> for devices and pipes), its <code>data</code>, its permission bits in <code>mode</code>, the <code>linkTarget</code> of a link, and <code>modified</code> in seconds since 1970.</p>
-<p><strong>What is read.</strong> The ustar format with its name prefix, the long names and long link targets of GNU tar, and the <code>path</code>, <code>linkpath</code>, <code>size</code> and <code>mtime</code> records of pax headers, numbers in octal or in GNU's binary form. The checksum of every header is checked. An archive that stops inside a header or inside an entry is an error, never a shorter list. An empty input is an archive with no entry.</p>
+<p><strong>What is read.</strong> The ustar format with its name prefix, the long names and long link targets of GNU tar, and the <code>path</code>, <code>linkpath</code>, <code>size</code> and <code>mtime</code> records of pax headers, numbers in octal or in GNU's binary form. The checksum of every header is checked.</p>
+<p>An archive that stops inside a header or inside an entry is an error, never a shorter list. An empty input is an archive with no entry.</p>
 <p><strong>What is written.</strong> ustar, with a pax header before an entry whose path or link target does not fit, so every tar program reads the result. Owners are written as 0, and the bytes written depend only on the entries.</p>
 <p><strong>Unpacking does not trust the archive.</strong> <code>unpackTar</code> writes nothing outside <code>dest</code>:</p>
 <ul>
@@ -868,11 +969,14 @@ fun pack(): Bytes = archive.writeTar([
 <li>the set-user and set-group bits are dropped, and the owner always keeps the right to read and write what was unpacked</li>
 </ul>
 <p><code>linksOutside = true</code>, on both functions, lifts the second rule alone, for an archive trusted to name files of the machine (a toolchain made of links to the installed one): its links are made as written, and still nothing is written through them.</p>
-<p>The entries before the refused one stay on disk: unpack into a directory of its own and remove it on an error. Where the system refuses symbolic links (Windows without the right to create them), a link to a file of the archive becomes a copy of it and any other link is skipped.</p>
+<p>The entries before the refused one stay on disk: unpack into a directory of its own and remove it on an error.</p>
+<p>Where the system refuses symbolic links (Windows without the right to create them), a link to a file of the archive becomes a copy of it and any other link is skipped.</p>
 <p>The whole archive is in memory, twice with its unpacked files while they are written: <code>archive</code> is for packages, toolchains and bundles, not for backups of many gigabytes.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>*Status (17.13): implemented in Dovy (<code>std/archive/tar.dovy</code>) over <code>fs</code>. Tested by <code>run/archive_tar.dovy</code> in every build and the interpreter (round trip with long names, unpacking with <code>strip</code>, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*</p>
+<p>*Status (17.13): implemented in Dovy (<code>std/archive/tar.dovy</code>) over <code>fs</code>.</p>
+<p>Tested by <code>run/archive_tar.dovy</code> in every build and the interpreter (round trip with long names, unpacking with <code>strip</code>, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it.</p>
+<p>Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*</p>
 </details>
 <h3 id="zip-archives">Zip archives</h3>
 <p><code>compress.zip</code> reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.</p>
@@ -890,7 +994,7 @@ fun load(): Result&lt;Unit&gt; {
     let small = unzip(fs.readBytes("labels.zip")?)?  // Map&lt;String, Bytes&gt;
     unpackZip(fs.readBytes("model.zip")?, "model")?
     fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
-    return Ok(())
+    return Ok(Unit)
 }</code></pre></div>
 <div class="table"><table>
 <tr><th>Function</th><th>What it does</th></tr>
@@ -903,7 +1007,9 @@ fun load(): Result&lt;Unit&gt; {
 <p>A <code>ZipEntry</code> has its <code>name</code>, <code>size</code>, <code>compressedSize</code>, <code>method</code>, <code>crc32</code>, <code>modified</code> (seconds since 1970), Unix <code>mode</code>, and <code>isDirectory</code>, <code>isLink</code> and <code>encrypted</code>.</p>
 <p><strong>What is read.</strong> Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a <code>CompressError</code> naming them.</p>
 <details class="deep status"><summary>Implementation status</summary>
-<p>*Status: implemented in Dovy (<code>std/compress/zip/zip.dovy</code>). Tested by <code>run/zip_archives.dovy</code> (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*</p>
+<p>*Status: implemented in Dovy (<code>std/compress/zip/zip.dovy</code>).</p>
+<p>Tested by <code>run/zip_archives.dovy</code> (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter.</p>
+<p>Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*</p>
 </details>
 <h2 id="1714-images-sound-and-video">17.14 Images, sound and video</h2>
 <p>Three packages read what models are trained on, written in Dovy with no system library: <code>image</code> and <code>audio</code> decode and encode the files themselves, and <code>video</code> drives the <code>ffmpeg</code> and <code>ffprobe</code> programs.</p>
@@ -927,22 +1033,28 @@ fun prepare(): Result&lt;Unit&gt; {
     print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
     let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
     ff.write("small.mp4", frames, fps = 2.5)?
-    return Ok(())
+    return Ok(Unit)
 }</code></pre></div>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <p><strong><code>image</code>.</strong> An <code>Image</code> is a value: <code>width</code>, <code>height</code>, <code>channels</code> (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA) and its bytes row by row, channels interleaved. <code>image.decode(bytes)</code> and <code>image.read(path)</code> tell PNG from JPEG by their first bytes.</p>
 <ul>
 <li>PNG: every color type and bit depth (1 to 16, palettes, <code>tRNS</code> transparency as an alpha channel, 16-bit samples kept as their high byte), interlaced (Adam7) or not, read; <code>encodePng</code> writes 8-bit gray, gray and alpha, RGB or RGBA, choosing each row's filter.</li>
-<li>JPEG: baseline and extended Huffman files, gray, YCbCr at every sampling (4:4:4, 4:2:2, 4:2:0) and Adobe RGB, with restart markers; chroma is upsampled as libjpeg does, and pixels come within two steps of libjpeg's. Progressive, arithmetic-coded, lossless and CMYK files are refused with an <code>ImageError</code> naming what they are.</li>
+<li>JPEG: baseline and extended Huffman files, gray, YCbCr at every sampling (4:4:4, 4:2:2, 4:2:0) and Adobe RGB, with restart markers; chroma is upsampled as libjpeg does, and pixels come within two steps of libjpeg's.<details class="more"><summary>Read more</summary>
+<p>Progressive, arithmetic-coded, lossless and CMYK files are refused with an <code>ImageError</code> naming what they are.</p>
+</details></li>
 <li><code>at</code>, <code>put</code>, <code>converted(channels)</code> (gray by BT.601 weights), <code>cropped</code>, <code>flippedHorizontally</code>, <code>Image.blank</code>; <code>toTensor(channelsFirst)</code> gives <code>f32</code> from 0 to 1 and <code>Image.fromTensor</code> takes them back.</li>
 <li><code>resize(image, width, height, filter)</code>: <code>Nearest</code>, <code>Bilinear</code> (the default; centers aligned as OpenCV and PIL do) or <code>Area</code> (the mean of the pixels covered, for shrinking).</li>
 </ul>
 <p><strong><code>audio</code>.</strong> An <code>Audio</code> is a value: <code>rate</code>, <code>channels</code> and its <code>samples</code> as <code>f32</code> from -1 to 1, channels interleaved; <code>frames</code>, <code>seconds</code>, <code>channel(c)</code>, <code>mono()</code>, <code>toTensor()</code> (<code>[channels, frames]</code>), <code>Audio.fromTensor</code> and <code>Audio.ofChannels</code>.</p>
 <ul>
 <li>WAV: 8, 16, 24 and 32-bit integers and 32 and 64-bit floats read (also in the extensible header); <code>writeWav(path, audio, bits, float)</code> writes 16, 24 or 32-bit integers or 32-bit floats.</li>
-<li>FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); <code>writeFlac(path, audio, bits)</code> writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly. <code>audio.decode(bytes, limit)</code> refuses a file of more samples than <code>limit</code>, for files from outside: silence takes a few bytes however long it lasts. <code>parquet.read</code> and <code>parquet.decode</code> take a <code>limit</code> in bytes for the same reason.</li>
+<li>FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); <code>writeFlac(path, audio, bits)</code> writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly.<details class="more"><summary>Read more</summary>
+<p><code>audio.decode(bytes, limit)</code> refuses a file of more samples than <code>limit</code>, for files from outside: silence takes a few bytes however long it lasts. <code>parquet.read</code> and <code>parquet.decode</code> take a <code>limit</code> in bytes for the same reason.</p>
+</details></li>
 <li><code>resample(audio, rate)</code> and <code>resampled(signal, from, to)</code>: band-limited sinc interpolation with a Hann window (torchaudio's default kernel, <code>width</code> zero crossings, <code>rolloff</code>).</li>
-<li><code>stft(signal, nFft, hop, window)</code> gives a <code>Spectrum</code> (<code>real</code> and <code>imag</code> as <code>[bins, frames]</code> tensors, <code>magnitude(power)</code>), centered with reflected padding as torch and librosa do; <code>istft</code> inverts it. <code>hannWindow</code>, <code>melFilters(bins, rate, mels, low, high)</code> (HTK mel scale, <code>[bins, mels]</code>) and <code>melSpectrogram(signal, rate, nFft = 400, hop, mels = 128, power = 2)</code>.</li>
+<li><code>stft(signal, nFft, hop, window)</code> gives a <code>Spectrum</code> (<code>real</code> and <code>imag</code> as <code>[bins, frames]</code> tensors, <code>magnitude(power)</code>), centered with reflected padding as torch and librosa do; <code>istft</code> inverts it.<details class="more"><summary>Read more</summary>
+<p><code>hannWindow</code>, <code>melFilters(bins, rate, mels, low, high)</code> (HTK mel scale, <code>[bins, mels]</code>) and <code>melSpectrogram(signal, rate, nFft = 400, hop, mels = 128, power = 2)</code>.</p>
+</details></li>
 </ul>
 <p><strong><code>video</code>.</strong> <code>Ffmpeg(program = "ffmpeg", probe = "ffprobe")</code> runs the programs it names, which the machine must have; each method gives a <code>VideoError</code> with the program's own message when one fails or is missing.</p>
 <ul>
@@ -953,7 +1065,9 @@ fun prepare(): Result&lt;Unit&gt; {
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>*Status (17.14): implemented in Dovy under <code>std/image/</code>, <code>std/audio/</code> and <code>std/video/</code>. Tested by <code>run/image_codecs.dovy</code> (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), <code>run/audio_codecs.dovy</code> (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and <code>run/video_ffmpeg.dovy</code> (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, <code>ffmpeg</code> as a library rather than a program.*</p>
+<p>*Status (17.14): implemented in Dovy under <code>std/image/</code>, <code>std/audio/</code> and <code>std/video/</code>.</p>
+<p>Tested by <code>run/image_codecs.dovy</code> (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), <code>run/audio_codecs.dovy</code> (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and <code>run/video_ffmpeg.dovy</code> (errors without ffmpeg) in every build and the interpreter.</p>
+<p>Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, <code>ffmpeg</code> as a library rather than a program.*</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

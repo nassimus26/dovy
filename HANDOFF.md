@@ -47,6 +47,13 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
+- **The site, the README and the spec are for a reader learning Dovy** (owner,
+  2026-12-27). No history of how the design was made or reviewed, no process
+  notes, and no mention of the AI tools used. That holds for the text of the
+  spec, `spec/roadmap.md` and `spec/decisions.md` too. The decision log and the
+  detailed roadmap are not pages of the site (`work_page` in
+  `crates/dovy_cli/tests/tutorials.rs`).
+
 ## The design rule every lane applies (27 Dec)
 
 The owner's positioning is **power without unnecessary complexity**. A
@@ -75,7 +82,7 @@ the language already does.
 
 The agreed additions and their order are in `spec/roadmap.md`, "In 0.6:
 the design of the language": facts about values (chapter 32, lane
-`claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
+`claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
 Chapter 32 was revised the same day after an outside review (GPT, on
@@ -95,7 +102,9 @@ regenerated. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a design frozen the same way on 27 Dec;
-only recorded runs are built, in part (33.4 says how far), and its 24 review
+only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
+`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
+and recorded runs (33.4, but for `--record-key`, `--secrets` and `@Secret`) are built, and its 24 review
 cases are the conformance programs to write as the rest is.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
 and replay rules; its ninth, which found no design problem left, asked which are
@@ -119,6 +128,18 @@ covered in full. By case number:
 
 5 to 9 are with the lane of the lints and the test runner. Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
+
+Recorded runs, where things are: the format and the replay in
+`crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
+and `compiler/src/replay.dovy`; what a program built for recording does
+otherwise under `recorded_build()` (Rust) and `Program.recorded` (Dovy,
+`lower/seen.dovy`). The tests are `tests/recorded_*.rs` and
+`selfhost_recorded.rs`; built with `DOVY_RECORDER=/path/to/dovyc` in the
+environment (with `DOVY_RUNTIME_DIR`, `DOVY_STD` and `DOVY_PRELUDE`), the first
+run on the compiler written in Dovy. A new operation that takes something from
+outside goes through `record::` as an input, or marks the recording. The cost in
+33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
+still to be measured on a quiet machine.
 
 ## Where progress is recorded
 
@@ -5257,6 +5278,38 @@ compiles and is always null (`is` likewise).
     - The spec no longer promises a lint on star imports: the guide, the
       databases and the examples use them (`import ui.*`, `import dovydb.*`),
       so it would warn on what the documentation teaches.
+
+### Review of the whole specification (27 Dec)
+
+A review of `SPEC.md` and chapters 0 to 33 at commit 839f6947 listed more than
+100 points (report: https://claude.ai/artifact/5rS8by9iwPwdnzHg6JDddb; it is a
+review, and two of its findings were withdrawn). State:
+
+- **Fixed on main:** broken links, wrong references and stale statements
+  (987c7363); five deviations moved into 25.10 (394d4d3a); chapter 11 (a
+  task's result, the holder of an unkept task, `RwLock.write`, `Share`,
+  `detached`), chapters 2 to 10, 22, 27 and 28, and chapter 24 from 24.3 to
+  its end, which the review had not read (thread "project-thread-t1514u").
+  One row of `spec/decisions.md` sums the rules these state.
+- **Waiting for the owner**, six choices between two rules: tensors on a
+  device (14.7, 27.6 against 27.7), Go handles (15.11), C++ operators (15.6),
+  password hashing (17.8, 24.12, 31.11), `@Id` (24.2, 24.6), and the `5s`
+  against `200.ms` literals (also `90.days` in 24.6).
+- **With the threads that own them:** chapters 19, 32 and 33, 29.11, the
+  inferred summaries (11.6, 21.3, and the escape checks of 9.7 and 10.10).
+- **Left:** chapters 12 to 18, 20, 21, 23, 26 and 29 to 31 of the report's
+  tables; `Config.load` in 19.4; 29.3 still says generic code writes the
+  shareable property as a bound, which 11.5 no longer has; the rows of
+  `spec/decisions.md` after its licence line (from line 701) belong in the
+  table above it; most "Not yet" lists of chapter 24 are not in 25.10.
+- **To build, now listed in 25.10:** the check that shared objects form no
+  cycle (10.5), `@Component` as a `shared class` without the keyword, `wire`
+  closing its components, `@Header` and `@Cookie`. To write:
+  `errors/task_result_kept.dovy` (11.5).
+- **The site pages were not regenerated** (`site/spec/*.html`,
+  `site/llms-full.txt`): that needs
+  `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
+  compiler, which is not run on the owner's Mac. A cloud lane does it.
 
 ## Deploying dovy.cc
 
