@@ -15,6 +15,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, 
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM, CHECKS, namesSwapped}
+import hir.{NumSet, UNCHECKED, article}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -991,7 +992,9 @@ class Scopes {
 }
 
 // A local known to have a narrower type here: not null, or a subtype.
-internal value Fact(internal local: Int, internal ty: Type)
+// What is known about a local from here on: its narrower type, or, when
+// `set` is given, the numbers it can be (`count`: its count can be) (32.3).
+internal value Fact(internal local: Int, internal ty: Type, internal count: Bool = false, internal set: NumSet? = null)
 
 internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal let program: Program = ck.program
@@ -1026,6 +1029,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var body: Body = Body()
     internal var scopes: Scopes = Scopes()
     internal var narrow: List<Fact> = []
+    // The block about to be checked is the function's body: its last
+    // value is the function's result.
+    internal var resultBlock = false
+    // The statement of a block being checked, when it is an expression
+    // (where it starts and ends): an `if` that is that statement teaches
+    // the rest of the block what its early exit proves. An `if` anywhere
+    // else, such as the right side of `or`, may not run, and teaches
+    // nothing after it (32.3).
+    internal var teachStart = -1
+    internal var teachEnd = -1
     // The type parameters in scope, and the types bound to them in an
     // expansion (chapter 13.5).
     internal var scope: List<Int> = ck.scopeOf(func)
@@ -1349,16 +1362,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return cf >= 0 and types.adtOf(t) == cf
     }
 
-    internal fun resolve(node: Int): Type {
+    internal fun resolve(node: Int, held: Bool = false): Type {
         if metaTypes.count > 0 or bindings.count > 0 {
             let m = self.metaType(node)
             if m != null {
+                ck.cx.clearCond()
                 return m
             }
-            let t = ck.cx.resolveType(file, tree, node, scope, selfAdt, self.metaHook())
+            let t = ck.cx.resolveType(file, tree, node, scope, selfAdt, self.metaHook(), held)
             return if bindings.count > 0 then types.subst(t, bindings) else t
         }
-        let t = ck.cx.resolveType(file, tree, node, scope, selfAdt)
+        let t = ck.cx.resolveType(file, tree, node, scope, selfAdt, null, held)
         return if bindings.count > 0 then types.subst(t, bindings) else t
     }
 
@@ -1416,7 +1430,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 body.params.add(l)
             }
             let node = source.node
-            let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
+            let given = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
+            // The default of a parameter whose type has a condition.
+            let root = self.holdResult(given)
             finishInferred(root)
             body.root = root
         } else if source.kind == SOURCE_LAZY {
@@ -1650,6 +1666,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun funBody(decl: Int) {
         declNode = decl
+        var position = 0
         for p in def.params {
             let l = addLocal(p.name, p.ty, p.isInout, false)
             body.locals[l].isInout = p.isInout
@@ -1657,6 +1674,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if p.isLazy {
                 lazyLocals.add(l)
             }
+            // A parameter whose type has a condition meets it (32.3).
+            let c = program.paramConds[func * 4096 + position]
+            if c != null {
+                self.meets(l, c)
+            }
+            position += 1
         }
         self.loadedParams(decl)
         let fb = tree.child(decl, Kind.FUN_BODY)
@@ -1679,7 +1702,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let blk = tree.child(fb, Kind.BLOCK)
         if blk >= 0 and tree.token(fb, Kind.EQ) < 0 {
             let r = ret ?? ERROR
+            resultBlock = true
             body.root = block(blk, if r == UNIT then DISCARD else want(r))
+            resultBlock = false
             return
         }
         let e = tree.firstNode(fb)
@@ -1687,7 +1712,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         let r = ret
-        let root = if r == null then expr(e, INFER) else if r == UNIT then expr(e, DISCARD) else expr(e, want(r))
+        let given = if r == null then expr(e, INFER) else if r == UNIT then expr(e, DISCARD) else expr(e, want(r))
+        let root = self.holdResult(given)
         finishInferred(root)
         if r == null and isMain() {
             let got = program.funcs[func].ret
@@ -2380,6 +2406,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         okTail = false
         scopes.push()
         let narrowed = narrow.count
+        let isResult = resultBlock
+        resultBlock = false
         var children: List<Int> = []
         for n in tree.nodes(node) {
             if tree.kinds[n] != Kind.ERROR and tree.kinds[n] != Kind.LAMBDA_PARAMS {
@@ -2394,6 +2422,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let s = children[i]
             let last = i + 1 == children.count
             i += 1
+            let taught = if tree.kinds[s] == Kind.EXPR_STMT then tree.firstNode(s) else -1
+            teachStart = if taught >= 0 then tree.starts[taught] else -1
+            teachEnd = if taught >= 0 then tree.ends[taught] else -1
             if last and tree.kinds[s] == Kind.EXPR_STMT and expect.kind != X_DISCARD {
                 let e = tree.firstNode(s)
                 if e >= 0 {
@@ -2424,6 +2455,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 stmts.add(p)
             }
             pending = []
+        }
+        if isResult and tail >= 0 {
+            tail = self.holdResult(tail)
         }
         scopes.pop()
         while narrow.count > narrowed {
@@ -2581,12 +2615,25 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.destructuringLet(node, pat, mutable)
         }
         let tn = ck.cx.writtenTypeOf(tree, node)
-        let declared: Type? = if tn >= 0 then resolve(tn) else null
         let i = initializer(tree, node)
+        // `let p: Port = e`: a `let` that is given its value keeps the
+        // condition of its type (32.2).
+        let held = tn >= 0 and not mutable and i >= 0
+        let declared: Type? = if tn >= 0 then resolve(tn, held) else null
+        let cond = if held then ck.cx.condFound() else -1
         if i < 0 {
             return self.deferredLet(node, name, nameAt, declared, mutable)
         }
-        let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
+        let first = if declared != null then expr(i, want(declared)) else expr(i, INFER)
+        var init = first
+        var given = -1
+        if cond >= 0 {
+            init = self.hold(first, cond)
+            given = cond
+        } else if not mutable and body.exprs[first].kind == E_CALL {
+            // `let p = defaultPort()`: what the call ensures.
+            given = program.retConds[body.exprs[first].a] ?? -1
+        }
         var t = declared ?? ty(init)
         if t == NULL {
             error(body.exprs[init].start, "the type of `null` alone is unknown", body.exprs[init].end, "write the type: `let x: Type? = null`")
@@ -2601,6 +2648,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let local = addLocal(n, t, mutable, false)
         defineAt(local, nameNode(pat))
+        if given >= 0 {
+            self.meets(local, given)
+        }
         if mutable and body.exprs[init].kind == E_FIELD {
             let adt = types.adtOf(ty(body.exprs[init].a))
             if adt >= 0 and program.adts[adt].name == "Kept" and ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.jupyter.live" {
@@ -3831,7 +3881,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             var i = narrow.count - 1
             while i >= 0 {
-                if narrow[i].local == l {
+                if narrow[i].local == l and narrow[i].set == null {
                     let t = narrow[i].ty
                     let inner = types.inner(lt)
                     let wrapped = alloc(if inner != null and inner == t then E_NON_NULL else E_DOWNCAST, t, start, end)
@@ -3936,6 +3986,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return variantValue(program.result, item.id, start, end, expect)
         }
         if item.kind == ITEM_FUNC {
+            // Nothing checks what a function value is called with (32.6).
+            var position = 0
+            for p in program.funcs[item.id].params {
+                let c = program.paramConds[item.id * 4096 + position]
+                if c != null {
+                    error(start, "`$name` takes ${article(program.conds[c].name)} `${program.conds[c].name}`, `${p.name}`, whose condition a call through a function value does not check yet", end, "call it in a lambda: `{ ... -> $name(...) }`")
+                    return errorExpr(start, end)
+                }
+                position += 1
+            }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
                 return cb
@@ -4312,6 +4372,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if v.kind == E_LOCAL and not body.locals[v.a].mutable {
                 out.add(Fact(v.a, c.target))
             }
+        }
+        if c.kind == E_BINARY {
+            self.setFacts(c, positive, &out)
         }
         return out
     }
@@ -4912,6 +4975,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // --------------------------------------------------- if and return
 
     internal fun ifExpr(node: Int, expect: Expect): Int {
+        let teaches = teachStart == tree.starts[node] and teachEnd == tree.ends[node]
+        teachStart = -1
+        teachEnd = -1
         // In an annotation's check (13.9), the compiler takes the branch.
         if self.inCheck() {
             return self.comptimeIf(node, expect)
@@ -4988,7 +5054,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let thenNever = ty(th) == NEVER
         let elseNever = el >= 0 and ty(el) == NEVER
-        if thenNever and not elseNever {
+        if not teaches {
+            // Not a statement of a block: what follows may run without it.
+        } else if thenNever and not elseNever {
             for f in ff {
                 narrow.add(f)
             }
@@ -5032,6 +5100,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if value >= 0 {
             // Unknown yet while `learning`, checked when it ends.
             v = expr(value, if learning then INFER else want(r))
+            if not learning and lambdaStarts.count == 0 {
+                v = self.holdResult(v)
+            }
         } else if r != UNIT and r.kind != TypeKind.Error {
             errorAt(node, "this function returns `${show(r)}`; give `return` a value")
         }
@@ -6514,6 +6585,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun aliasCall(id: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
         let t = ck.cx.aliasType(id)
         if t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        // `Port(x)` and `Pair(...)` would make a value nothing checked.
+        if ck.cx.aliasCond(id) >= 0 {
+            error(nameAt, "`$name` has a condition, which is not checked here yet", nameAt + name.byteCount, UNCHECKED)
             return errorExpr(start, end)
         }
         let adt = types.adtOf(t)
@@ -8460,10 +8536,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
+        let heldItems = if callee == f then self.holdArguments(f, written.items, written.places) else written.items
         let e = alloc(E_CALL, t, start, end)
         e.a = callee
         e.b = receiver
-        e.items = written.items
+        e.items = heldItems
         e.places = written.places
         e.more = defaults
         e.tys = callTargs

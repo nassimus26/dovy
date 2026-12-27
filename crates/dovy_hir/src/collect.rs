@@ -45,6 +45,8 @@ pub(crate) struct Alias {
     pub ty: Option<Ty>,
     /// Being resolved: met again, the alias names itself.
     pub busy: bool,
+    /// Its condition (32.2), among [`Hir::conds`].
+    pub cond: Option<u32>,
 }
 
 /// A name inside a type.
@@ -263,6 +265,11 @@ pub(crate) struct Cx {
     /// While a function's parameter types are resolved: the type
     /// parameters each `some Trait` stands for (chapter 2.14).
     some_params: Option<Vec<ParamId>>,
+    /// The written type that may name an alias with a condition (32.2):
+    /// the whole type of a parameter, of a `let` or of a result.
+    pub cond_at: Option<(usize, TextRange)>,
+    /// The condition of the alias that type named.
+    pub cond_found: Option<u32>,
     /// Packages already warned about `dyn` (chapter 2.15).
     pub(crate) dyn_warned: std::collections::HashSet<usize>,
     /// Traits used as types, with where: checked once members are known.
@@ -869,15 +876,93 @@ impl Cx {
         self.aliases[id].busy = true;
         // The aliased type sees the alias's own type parameters only.
         let outer = std::mem::replace(&mut self.scope, self.aliases[id].generics.clone());
-        let t = match node.children().find(|n| is_type_node(n.kind())) {
-            Some(target) => self.resolve_type(file, &target, None),
-            None => Ty::Error,
+        let (t, inherited) = match node.children().find(|n| is_type_node(n.kind())) {
+            Some(target) => self.resolve_with_cond(file, &target, None),
+            None => (Ty::Error, None),
         };
+        self.aliases[id].cond = self.alias_cond(id, t, inherited);
         self.scope = outer;
         self.aliases[id].busy = false;
         let t = self.aliases[id].ty.unwrap_or(t);
         self.aliases[id].ty = Some(t);
         t
+    }
+
+    /// Resolve a written type that may be an alias with a condition (32.2),
+    /// and give that condition.
+    pub fn resolve_with_cond(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> (Ty, Option<u32>) {
+        let outer = (self.cond_at.replace((file, node.text_range())), self.cond_found.take());
+        let t = self.resolve_type(file, node, self_adt);
+        let found = self.cond_found.take();
+        (self.cond_at, self.cond_found) = outer;
+        (t, found)
+    }
+
+    /// The condition of the alias `id` of the type `t`: what it writes
+    /// after `where`, with the condition of the alias it names.
+    fn alias_cond(&mut self, id: usize, t: Ty, inherited: Option<u32>) -> Option<u32> {
+        use crate::conds::{Cond, Subject, UNREAD, one_line, read};
+        let (file, node, name) = (self.aliases[id].file, self.aliases[id].node.clone(), self.aliases[id].name.clone());
+        let Some(clause) = child(&node, WHERE_CLAUSE) else { return inherited };
+        let Some(expr) = clause.children().next() else { return inherited };
+        let (subject, set) = match read(&expr) {
+            Ok(found) => found,
+            Err(range) => {
+                self.error(
+                    file,
+                    range,
+                    format!("this part of the condition of `{name}` is not read yet"),
+                    Some(UNREAD.into()),
+                );
+                return inherited;
+            }
+        };
+        let fits = match subject {
+            _ if t == Ty::Error => return inherited,
+            Subject::It => matches!(t, Ty::Int(_)),
+            // Read from the prelude: an alias can be resolved before `Hir::list` is set.
+            Subject::Count => {
+                let list = self.prelude_item("List");
+                self.hir.adt_of(t).is_some_and(|(a, _)| matches!(list, Some(Item::Adt(l)) if l == a))
+            }
+        };
+        if !fits {
+            let (what, needs) = match subject {
+                Subject::It => ("`it`", "an integer type"),
+                Subject::Count => ("`it.count`", "a `List`"),
+            };
+            let shown = self.show(t);
+            self.error(
+                file,
+                expr.text_range(),
+                format!("the condition of `{name}` compares {what} with numbers, and `{shown}` is not {needs}"),
+                Some(UNREAD.into()),
+            );
+            return inherited;
+        }
+        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set };
+        if let Some(i) = inherited {
+            let first = self.hir.conds[i as usize].clone();
+            if first.subject == subject {
+                cond.set = cond.set.intersect(&first.set);
+                cond.text = format!("{} and {}", first.text, cond.text);
+            }
+        }
+        // What the base type can hold: `i8 where it > 200` has no value either.
+        let reach = match (subject, t) {
+            (Subject::It, Ty::Int(int)) => crate::conds::Set::between(int.min(), int.max()),
+            _ => crate::conds::Set::between(0, crate::conds::MOST),
+        };
+        if cond.set.intersect(&reach).is_empty() {
+            self.error(
+                file,
+                expr.text_range(),
+                format!("no value meets the condition of `{}`", cond.name),
+                Some("a type nothing can have is not useful; check the bounds".into()),
+            );
+        }
+        self.hir.conds.push(cond);
+        Some(self.hir.conds.len() as u32 - 1)
     }
 
     /// Resolve a written type. `self_adt` is what `Self` means.
@@ -1047,6 +1132,18 @@ impl Cx {
                     Some(Item::Alias(id)) => {
                         let id = *id;
                         let t = self.alias_type(id);
+                        if let Some(c) = self.aliases[id].cond {
+                            if self.cond_at == Some((file, node.text_range())) {
+                                self.cond_found = Some(c);
+                            } else {
+                                self.error(
+                                    file,
+                                    node.text_range(),
+                                    format!("`{name}` has a condition, which is not checked here yet"),
+                                    Some(crate::conds::UNCHECKED.into()),
+                                );
+                            }
+                        }
                         let generics = self.aliases[id].generics.clone();
                         let given = targs.unwrap_or_default();
                         if given.len() != generics.len() {
@@ -1882,6 +1979,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         resolving_defaults: Vec::new(),
         bound_self: None,
         some_params: None,
+        cond_at: None,
+        cond_found: None,
         dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
         extensions: HashMap::new(),
@@ -2124,7 +2223,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             }
             let generics = type_params(&mut cx, file, &decl);
             let id = cx.aliases.len();
-            cx.aliases.push(Alias { name: name.clone(), file, node: decl.clone(), generics, ty: None, busy: false });
+            cx.aliases.push(Alias {
+                name: name.clone(),
+                file,
+                node: decl.clone(),
+                generics,
+                ty: None,
+                busy: false,
+                cond: None,
+            });
             cx.insert_item(file, name, Item::Alias(id));
         }
     }
@@ -3897,6 +4004,16 @@ pub(crate) fn fun_signature(
     };
     let mut generics = cx.scope.clone();
     let mut params = Vec::new();
+    let (mut param_conds, mut ret_cond) = (Vec::new(), None);
+    // A condition is checked at the calls of a function the caller names:
+    // a top-level function with a body. A method, an operator, a member of
+    // a trait or a `@Foreign` function is reached in other ways, and so is
+    // `main` and a function with an annotation, which the compiler may
+    // call itself: a route, a test, an export to C (32.16).
+    let conditioned = kind == FuncKind::Free
+        && fun.body().is_some()
+        && name != "main"
+        && !decl.children().any(|n| n.kind() == ANNOTATION);
     let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
@@ -3971,7 +4088,14 @@ pub(crate) fn fun_signature(
             cx.error(file, prange, format!("there are two parameters named `{pname}`"), None);
         }
         let ty = match written_type(&p) {
-            Some(t) => cx.resolve_type(file, &t, self_adt),
+            Some(t) if inout || lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
+            Some(t) => {
+                let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
+                if let Some(c) = cond {
+                    param_conds.push((params.len(), c));
+                }
+                ty
+            }
             None => {
                 cx.error(file, prange, format!("the parameter `{pname}` needs a type: `{pname}: Type`"), None);
                 Ty::Error
@@ -3999,6 +4123,12 @@ pub(crate) fn fun_signature(
                     let earlier = earlier_params(&expr, &params);
                     let id = add_default(cx, file, &name, &pname, ty, expr);
                     cx.hir.funcs[id.0 as usize].params = earlier;
+                    // The default of a parameter whose type has a condition
+                    // gives a value that meets it (32.2): proved, refused or
+                    // checked where the default is computed.
+                    if let Some(&(_, c)) = param_conds.last().filter(|(i, _)| *i == params.len()) {
+                        cx.hir.ret_conds.insert(id, c);
+                    }
                     id
                 })
             })
@@ -4010,7 +4140,12 @@ pub(crate) fn fun_signature(
     let body = fun.body();
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let (ret, state) = match fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind()))) {
-        Some(t) => (cx.resolve_type(file, &t, self_adt), RetState::Known),
+        Some(t) if !conditioned => (cx.resolve_type(file, &t, self_adt), RetState::Known),
+        Some(t) => {
+            let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
+            ret_cond = cond;
+            (ty, RetState::Known)
+        }
         None if expression_body => {
             if matches!(vis_of(fun.syntax()), Vis::Pub | Vis::PubRead) {
                 let short = name.rsplit('.').next().unwrap_or(&name).to_string();
@@ -4033,6 +4168,12 @@ pub(crate) fn fun_signature(
     cx.scope.truncate(outer);
     let def = FuncDef { name, kind, params, ret, body: None, span: Span { file, range }, generics };
     let id = cx.add_func(def, Source::Fun { file, node: decl.clone() }, state);
+    for (i, c) in param_conds {
+        cx.hir.param_conds.insert((id, i), c);
+    }
+    if let Some(c) = ret_cond {
+        cx.hir.ret_conds.insert(id, c);
+    }
     if foreign || modifiers(decl).iter().any(|t| t.kind() == UNSAFE_KW) {
         cx.hir.unsafe_funcs.insert(id);
     }

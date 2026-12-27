@@ -132,6 +132,68 @@ extend Collector {
         return -1
     }
 
+    // The type written at `node`, which may be an alias with a condition
+    // (32.2): `condFound` is that condition afterwards, or -1.
+    internal fun resolveWithCond(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        let outerFile = condFile
+        let outerNode = condNode
+        condFile = file
+        condNode = node
+        condFound = -1
+        let t = resolveType(file, tree, node, selfAdt)
+        condFile = outerFile
+        condNode = outerNode
+        return t
+    }
+
+    // The condition of the alias `id` of the type `t`: what it writes
+    // after `where`, with the condition of the alias it names.
+    fun aliasCond(id: Int, t: Type, inherited: Int): Int {
+        let a = aliases[id]
+        let clause = a.tree.child(a.node, Kind.WHERE_CLAUSE)
+        if clause < 0 {
+            return inherited
+        }
+        let expr = a.tree.firstNode(clause)
+        if expr < 0 {
+            return inherited
+        }
+        let reader = CondReader(a.tree)
+        var set = reader.read(expr)
+        if reader.failed >= 0 {
+            problem(a.file, a.tree, reader.failed, "this part of the condition of `${a.name}` is not read yet", UNREAD)
+            return inherited
+        }
+        if t.kind == TypeKind.Error {
+            return inherited
+        }
+        let count = reader.subject == 1
+        let adt = program.types.adtOf(t)
+        let fits = if count then adt >= 0 and adt == preludeAdt("List") else t.kind == TypeKind.Int
+        if not fits {
+            let what = if count then "`it.count`" else "`it`"
+            let needs = if count then "a `List`" else "an integer type"
+            let shown = program.types.show(t, program.names())
+            problem(a.file, a.tree, expr, "the condition of `${a.name}` compares $what with numbers, and `$shown` is not $needs", UNREAD)
+            return inherited
+        }
+        var text = oneLine(a.tree.textOf(expr))
+        if inherited >= 0 {
+            let first = program.conds[inherited]
+            if first.count == count {
+                set = set.intersect(first.set)
+                text = "${first.text} and $text"
+            }
+        }
+        // What the base type can hold: `i8 where it > 200` has no value either.
+        let reach = if not count and t.kind == TypeKind.Int then between(leastOf(t), mostOf(t)) else between(0, MOST)
+        if set.intersect(reach).isEmpty() {
+            problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
+        }
+        program.conds.add(TypeCond(a.name, text, count, set))
+        return program.conds.count - 1
+    }
+
     // The type written at `node`. `selfAdt` is what `Self` means, or -1.
     internal fun resolveType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
         let kind = tree.kinds[node]
@@ -486,7 +548,15 @@ extend Collector {
         let outer = scope
         scope = a.generics
         let target = typeNode(a.tree, a.node)
-        let t = if target >= 0 then resolveType(a.file, a.tree, target, -1) else ERROR
+        var t = ERROR
+        var inherited = -1
+        if target >= 0 {
+            t = resolveWithCond(a.file, a.tree, target, -1)
+            inherited = condFound
+            // Not the condition of the type that named this alias.
+            condFound = -1
+        }
+        a.cond = aliasCond(id, t, inherited)
         scope = outer
         a.busy = false
         let done = a.ty ?? t
@@ -497,6 +567,13 @@ extend Collector {
     // A written use of the alias `id`, with its type arguments.
     fun aliasOf(file: Int, tree: Tree, node: Int, name: String, id: Int, given: TypeArgs, selfAdt: Int): Type {
         let t = aliasType(id)
+        if aliases[id].cond >= 0 {
+            if condFile == file and condNode == node {
+                condFound = aliases[id].cond
+            } else {
+                problem(file, tree, node, "`$name` has a condition, which is not checked here yet", UNCHECKED)
+            }
+        }
         let generics = aliases[id].generics
         if given.nodes.count != generics.count {
             let want = generics.count
