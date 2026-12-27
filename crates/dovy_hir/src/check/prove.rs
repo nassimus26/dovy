@@ -757,7 +757,7 @@ mod tests {
         let (mut a, mut b) = (base.clone(), base.clone());
         a.add(&Form::All(vec![at_most(0, 1), at_least(0, 1)]));
         b.add(&Form::All(vec![at_most(0, 2), at_least(0, 2)]));
-        let both = a.meet(&b);
+        let both = a.meet(&b, false);
         assert_eq!(both.list.len(), 3);
         assert!(both.prove(&Form::All(vec![at_least(0, 1), at_most(0, 2), at_least(1, 0)])).proved);
         assert!(!both.prove(&at_most(0, 1)).proved && !both.prove(&at_least(0, 2)).proved);
