@@ -182,7 +182,8 @@ seq     blocking    field    any    some    dyn    out     read</code></pre></di
 <p>A float literal is <code>Float</code> unless the context asks for another float type, such as <code>f32</code>. A digit is required on both sides of the point.</p>
 <h3 id="durations">Durations</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">250ms     5s     2min     1h     7d     1h + 30min</code></pre></div>
-<p>An integer followed by <code>ns</code>, <code>us</code>, <code>ms</code>, <code>s</code>, <code>min</code>, <code>h</code> or <code>d</code> is a <code>Duration</code>.</p>
+<p>An integer followed by <code>ns</code>, <code>us</code>, <code>ms</code>, <code>s</code>, <code>min</code>, <code>h</code> or <code>d</code> is a <code>Duration</code>. Write <code>200ms</code> for two hundred milliseconds and <code>8300us</code> for 8.3 milliseconds.</p>
+<p>For a parameter of type <code>ByteSize</code>, import <code>memory.ByteSize</code> and write <code>ByteSize.kib(16)</code>. For an <code>Int</code> byte count, use <code>16 * 1024</code>. Size units are not numeric literal suffixes.</p>
 <h3 id="booleans-and-null">Booleans and null</h3>
 <p><code>true</code>, <code>false</code>, <code>null</code>.</p>
 <h3 id="characters">Characters</h3>

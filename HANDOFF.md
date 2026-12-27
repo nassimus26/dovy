@@ -75,7 +75,7 @@ the language already does.
 
 The agreed additions and their order are in `spec/roadmap.md`, "In 0.6:
 the design of the language": facts about values (chapter 32, lane
-`claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
+`claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
 Chapter 32 was revised the same day after an outside review (GPT, on

@@ -308,7 +308,7 @@ The comparison reads the two versions' package metadata (signatures, conditions,
 | Typestate in types (`File<Open>`, `File<Closed>`) | It needs a type per state and ownership of the object to change its type. 33.2 gets the certain cases from one annotation on the type's methods |
 | Refusing every use of a finished object | Reading it, comparing it and closing it again are correct and common. Only what its author marks is refused |
 | Counts and copies of large values as rules | They depend on each compiler's optimizations; they are shown, and decide nothing |
-| Removing the run-time state check of a resource | It would need proof that no alias finished the object; that is ownership ([roadmap](roadmap.md): `@Owned`) |
+| Removing the run-time state check of a resource | It would need proof that no alias finished the object; that is ownership, which `@NoCount` ([10.15](10-memory.md#1015-nocount-no-reference-counting-proved)) proves of a function and not of an object |
 | An estimate in bytes or nanoseconds in `--costs` | It depends on the run. The report says what happens and what it grows with |
 | `@NoCopy` refusing growth | Growth is an allocation; one annotation per thing refused |
 | Deadlock and starvation detection in `check-then-act` | Lock-order cycles are already errors (11.6); the rest needs the meaning of the program |

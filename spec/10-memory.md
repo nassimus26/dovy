@@ -242,6 +242,52 @@ The rules, which the compiler checks over each function body:
 
 `@MustConsume` is a compile-time rule only: it changes neither the layout nor the destruction of the type (`errors/must_consume.dovy`, `errors/must_consume_use.dovy`).
 
+## 10.15 `@NoCount`: no reference counting, proved
+
+Everything in this section is a **design**, being built. Marked `@NoCount`, a function must not raise a reference count, through any call it may make. Where one is needed, the compiler refuses the function and names the reference that needs it. Nothing else is written: no lifetime, no kind of reference, no kind of parameter.
+
+```kotlin dovy design
+class Tree(pub let value: Int, pub let left: Tree?, pub let right: Tree?)
+
+@NoCount
+fun sum(t: Tree?): Int {
+    if t == null { return 0 }
+    return t.value + sum(t.left) + sum(t.right)     // lent, all the way down
+}
+
+@NoCount
+fun build(depth: Int): Tree? =
+    if depth == 0 then null else Tree(depth, build(depth - 1), build(depth - 1))    // made here, and moved
+
+@NoCount
+fun first(trees: List<Tree>): Tree = trees[0]
+```
+
+```text
+error: `first` is `@NoCount`, but must count a reference: it gives `trees[0]`, which something else still holds (forest.dovy:13)
+```
+
+**Which references need a count.** Every reference is either *owned* here or *lent* to the function, and only one thing raises a count: keeping what is lent.
+
+| A reference | Is |
+|---|---|
+| The result of a constructor, of a call or of an operation that makes a string or a collection | Owned: nothing else holds it |
+| A local that was given an owned reference | Owned, by the local |
+| A parameter, `self`, the variable of a `for`, what is read from a field or an element | Lent |
+
+- **To keep** is to store in a field, an element or a top-level binding, to give to a constructor that stores it, to return, or to capture in a lambda or a task.
+- **Keeping what is owned moves it**, when the local that has it is not read again on any path from there. Read again, it needs a count, and the error says where it is read.
+- **Keeping what is lent needs a count.** A function that must keep an argument cannot be `@NoCount`; the caller makes the object where it is kept, or calls a function that is not marked.
+- **Reading needs none.** An argument is lent to a call. A local that is only given what is lent borrows it, a `var` that walks a list or a tree included, as long as what it was read from cannot be replaced meanwhile: the way there starts at a parameter that is not reassigned, and goes through `let` fields, and through `var` fields that neither the function nor anything it calls assigns. A `var` field of a `shared class` is always counted, since another fiber may assign it.
+- **A copy of a buffer counts its elements**, when they are references. `@NoCopy` ([33.1](33-costs-states-compatibility.md#331-costs-made-visible)) refuses that copy where it is not written, and `xs.copy()` counts them.
+- **Letting go is not refused.** An owned reference that ends is given up where it ends, which frees the object when nothing else holds it. That is how memory is reclaimed, and the point is the same with or without the annotation.
+
+**How it is proved.** As `@NoAlloc` is ([11.6](11-concurrency.md#116-shared-class)): on the lowered program, over every function it may call, with generic functions taken at the types they are called with, so that a `List<Int>` counts nothing where a `List<Tree>` would. A call through a function value or a method table that is not known is refused. The rules above are what every compiler must accept; the moves and the loans they describe are made in every function, marked or not, in every build mode. The annotation changes no code. It only asks for the proof.
+
+**Why not on a class.** A class whose instances have a single reference would need a move to end the variable it moves from, containers that cannot be read without emptying them, and a second set of rules for generic code. That is ownership as other languages have it, which this chapter does without. The annotation on functions gives the guarantee where time is spent, and leaves every type usable everywhere.
+
+**The name.** The plan called this `@Owned`. That name belongs to `security`, where `@Owned(by = "field")` filters rows by who asks ([24.12](24-conveniences.md)). `@NoCount` says what is refused, as `@NoAlloc`, `@NoCopy`, `@NoSuspend` and `@NoFail` do.
+
 ---
 
 This document is licensed under [CC BY-NC-ND 4.0](../LICENSE-DOCS), like the documentation.
