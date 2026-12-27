@@ -3995,7 +3995,7 @@ that compares their dumps.
    `Checker`, and the call becomes the prelude's
    `__compileAssertion(ok, message)`. Tested by the `compiles` project of
    `selfhost_test` (both compilers, same report).
-   Aspects (13.6, Phase 7 row at 90% on 26 Dec): a use of a wrapping annotation
+   Aspects (13.6, Phase 7 row at 95% on 27 Dec): a use of a wrapping annotation
    (declared `on Function`, with a Wrap apply) on a class or value is
    allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
    off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
@@ -4008,8 +4008,10 @@ that compares their dumps.
    function kind, composed annotations (`annotation Service = [A, B]`),
    `call.receiver`/`call.proceedWith`/`target.declaringType`, and the
    wrappers in the editor (`run/wrapping_everywhere`,
-   `run/composed_annotations`, `errors/wrapping_refused`). Left: static
-   functions of generic types, some built-in annotations in a composed one.
+   `run/composed_annotations`, `errors/wrapping_refused`). 27 Dec: static
+   functions of generic types, and routes, providers and GraphQL operations
+   in a composed one (`BROUGHT`, `run/composed_routes`). Left:
+   `@Repository`, `@Query` and `@Derive` there, read from the syntax.
    Spec examples of syntax designed but not parsed yet (composed
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged
