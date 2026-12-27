@@ -22,6 +22,7 @@ internal value Pledge(
     internal locals: List<Int>,
     internal values: List<Int>,
     internal held: List<Int>,
+    internal now: List<Int>,
 )
 
 // What an `inout` parameter, or its count, held on entry, kept in `local`.
@@ -109,10 +110,22 @@ extend BodyCk {
         var locals = params.map { _ -> -1 }
         var values = params.map { _ -> -1 }
         var held = params.map { _ -> -1 }
+        // What an `inout` place holds, or its count, where a clause names
+        // it: made with the call, among the variables of the lambda the
+        // call stands in.
+        var now = params.map { _ -> -1 }
+        let clauses = clausesOf(f, false)
         for k in 0..<items.count {
             let i = places[k]
             if params[i].isInout {
                 held[i] = items[k]
+                for c in clauses {
+                    for n in c.named {
+                        if n.param == i and now[i] < 0 {
+                            now[i] = temp(if n.count then INT else ty(items[k]))
+                        }
+                    }
+                }
                 continue
             }
             let t = ty(items[k])
@@ -127,7 +140,7 @@ extend BodyCk {
         alloc(E_BLOCK, UNIT, start, end)
         let at = body.exprs.count - 1
         inoutPre.add(exprStmt(at))
-        pledges[at] = Pledge(f, start, end, locals, values, held)
+        pledges[at] = Pledge(f, start, end, locals, values, held, now)
         return Written(items, places)
     }
 
@@ -138,7 +151,8 @@ extend BodyCk {
         pledgedCalls.add((f, x.start, x.end))
         alloc(E_BLOCK, UNIT, x.start, x.end)
         let at = body.exprs.count - 1
-        pledges[at] = Pledge(f, x.start, x.end, locals, args, args.map { _ -> -1 })
+        let none = args.map { _ -> -1 }
+        pledges[at] = Pledge(f, x.start, x.end, locals, args, none, none)
         let whole = alloc(E_BLOCK, x.ty, x.start, x.end)
         whole.stmts = [exprStmt(at)]
         whole.a = call
@@ -149,6 +163,7 @@ extend BodyCk {
     internal fun checkPledge(at: Int, clauses: List<Clause>, p: Pledge) {
         let x = body.exprs[at]
         var stmts: List<Stmt> = []
+        var kept: List<Int> = []
         for c in clauses {
             var reads: List<NamedRead> = []
             for n in c.named {
@@ -159,11 +174,20 @@ extend BodyCk {
                     reads.add(NamedRead(p.locals[n.param], n.count))
                 } else if p.held[n.param] >= 0 {
                     // An `inout` parameter begins with what its place holds.
-                    let place = copiedPlace(p.held[n.param])
-                    let read =
-                        if n.count then memberOf(place, "count", x.start, x.start, x.end) else place
-                    let local = temp(ty(read))
-                    stmts.add(Stmt(S_LET, local, read, -1))
+                    let local = p.now[n.param]
+                    if not kept.contains(local) {
+                        let place = copiedPlace(p.held[n.param])
+                        let read =
+                            if n.count then memberOf(
+                                place,
+                                "count",
+                                x.start,
+                                x.start,
+                                x.end,
+                            ) else place
+                        stmts.add(Stmt(S_LET, local, read, -1))
+                        kept.add(local)
+                    }
                     reads.add(NamedRead(local, false))
                 }
             }

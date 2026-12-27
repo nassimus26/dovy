@@ -30,12 +30,12 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.15 The `dyn` type *(Locked as a feature)* | none |
 | 2.16 Type tests and casts | none |
 | 2.17 Type inference | none |
-| 3.1 Local bindings | none |
+| 3.1 Local bindings | run/function_values.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
 | 3.4 Parameters and arguments | none |
 | 3.5 Overloading | none |
-| 3.6 Lambdas | none |
+| 3.6 Lambdas | run/function_values.dovy, run/lambda_inferred_exits.dovy |
 | 3.7 Closures | none |
 | 3.8 Extension functions | none |
 | 3.9 Program entry | none |
@@ -87,7 +87,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
 | 9.3 `Result` | none |
-| 9.4 Postfix `?` | none |
+| 9.4 Postfix `?` | run/lambda_inferred_exits.dovy |
 | 9.5 Error types | none |
 | 9.6 Bugs: `fail`, `require`, `assert` | none |
 | 9.7 Deterministic cleanup | none |
@@ -135,7 +135,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | none |
 | 13.3 Declaring an annotation | none |
 | 13.4 Compile-time evaluation | none |
-| 13.5 Reflection | errors/type_condition_reflection.dovy |
+| 13.5 Reflection | none |
 | 13.6 Annotations that act | none |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
@@ -343,14 +343,14 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | none |
 | 31.11 Shared hosting: `dovy serve` | none |
-| 32.1 Conditions | run/field_facts.dovy |
-| 32.2 Types with a condition | run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_generic_test.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_condition_var.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_tests.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
+| 32.1 Conditions | none |
+| 32.2 Types with a condition | run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_tests.dovy, errors/type_conditions.dovy |
 | 32.3 Where facts come from | run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
 | 32.4 Loops | none |
-| 32.5 When a fact is lost | run/field_facts.dovy, run/type_condition_loops.dovy |
+| 32.5 When a fact is lost | run/type_condition_loops.dovy |
 | 32.6 Across functions: `requires` and `ensures` | none |
 | 32.7 Opaque conditions | none |
-| 32.8 When a condition is not proved | run/facts_dead_arm.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/type_condition_sums.dovy |
+| 32.8 When a condition is not proved | run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/type_condition_sums.dovy |
 | 32.9 What is proved | run/type_condition_sums.dovy |
 | 32.10 Using proofs | none |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | none |
 
-9 of 379 sections named; 1 programs name no section.
+10 of 379 sections named; 19 programs name no section.

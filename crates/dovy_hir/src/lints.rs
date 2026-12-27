@@ -22,8 +22,7 @@ use dovy_syntax::{Parse, TextRange};
 
 use crate::effects::children;
 use crate::{
-    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, Logic,
-    Stmt, Ty,
+    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, Logic, Stmt, Ty,
 };
 
 const CHECK: &str = "check-then-act";
@@ -1265,7 +1264,8 @@ impl Meets<'_> {
                     }
                 }
                 let to = targets(self.hir, *func, receiver.map(|r| body.expr(bare(body, r)).ty));
-                next = next && !to.is_empty() && to.iter().all(|t| self.function(*t, gives));
+                // Through a trait, one implementation that meets none is enough.
+                next = next && to.iter().any(|t| self.function(*t, gives));
                 Ways { next, ..w }
             }
             _ => {

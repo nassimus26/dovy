@@ -6,7 +6,7 @@
 // crates/dovy_mir/src/lower.rs.
 
 import check.{Body, Expr, Pat, Lit}
-import check.{E_LOCAL, E_BLOCK, E_CALL}
+import check.{E_LOCAL, E_FIELD, E_BLOCK, E_CALL}
 import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{B_EQ, B_GE, B_LE, B_LT}
@@ -273,12 +273,31 @@ extend FnLower {
         return payload(v, vt)
     }
 
+    // The target of the weak field `e` reads, or null, not counted: for a
+    // read that comes next, before any code that could let go of it. Only
+    // for an object that no other fiber can reach (chapter 10.12).
+    internal fun peek(e: Int): Val? {
+        let x = body.exprs[e]
+        if x.kind != E_FIELD or not l.isWeak(ty(x.a), x.b) or l.shareable(ty(e)) {
+            return null
+        }
+        let p = place(e) ?? return null
+        let out = temp(MTy.Ptr)
+        push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.WeakPeek)), [Operand.Copy(p)]))
+        return Val.Op(Operand.Copy(out))
+    }
+
     // `base?.access`.
     internal fun safeAccess(t: Type, base: Int, tmp: Int, access: Int): Val {
         let bt = ty(base)
         let rm = l.mty(t)
         let result = if rm != null then temp(rm) else null
-        let v = subject(base, access)
+        // One field read through a weak reference, and nothing else.
+        let read = body.exprs[access]
+        let direct = read.kind == E_FIELD and body.exprs[read.a].kind == E_LOCAL and body.exprs[read.a].a == tmp
+        let one = direct and (l.isWeak(ty(read.a), read.b) or not l.managed(ty(access)))
+        let seen = if one then peek(base) else null
+        let v = seen ?? subject(base, access)
         let some = someFlag(v, bt)
         let yes = newBlock()
         let no = newBlock()

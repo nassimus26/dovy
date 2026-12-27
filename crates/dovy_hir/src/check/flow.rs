@@ -8,6 +8,10 @@
 //! meet keep what both prove. Each value that must meet a type's condition
 //! is settled on the way (`known.rs`).
 
+mod stated;
+
+use stated::Counted;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -534,7 +538,7 @@ impl Flow<'_, '_> {
         }
         match ty {
             Ty::Int(_) => Some(Linear::place(self.place_typed(Key::Local(l), ty))),
-            _ if self.is_list(ty) => Some(Linear::place(self.place(Key::Count(l), 0, i64::MAX.into()))),
+            _ if self.is_counted(ty) => Some(Linear::place(self.place(Key::Count(l), 0, i64::MAX.into()))),
             _ => None,
         }
     }
@@ -548,8 +552,8 @@ impl Flow<'_, '_> {
     /// The field `e`, when it is a place here: any field of a value, a
     /// `let` field of a class.
     fn read_field(&mut self, e: ExprId, ty: Ty) -> Option<Linear> {
-        let list = self.is_list(ty);
-        if !list && !matches!(ty, Ty::Int(_)) {
+        let counted = self.is_counted(ty);
+        if !counted && !matches!(ty, Ty::Int(_)) {
             return None;
         }
         let mut path = Vec::new();
@@ -570,7 +574,7 @@ impl Flow<'_, '_> {
             }
         };
         path.reverse();
-        let p = if list {
+        let p = if counted {
             self.place(Key::FieldCount(l, path), 0, i64::MAX.into())
         } else {
             self.place_typed(Key::Field(l, path), ty)
@@ -808,17 +812,17 @@ impl Flow<'_, '_> {
                 compared(op, &a, &b)
             }
             ExprKind::Call { func, receiver: Some(r), ref args, .. } if args.is_empty() => {
-                let list = self.is_list(self.ck.ty(r));
+                let counted = self.is_counted(self.ck.ty(r));
                 let count = self.values(&[r]).pop()?;
-                if !list {
-                    self.after_call(e);
+                if !counted {
+                    self.after_call(e, &[]);
                     return None;
                 }
                 let count = count?;
                 match self.member(func) {
                     "isEmpty" => count.equals(&Linear::default()),
                     _ => {
-                        self.after_call(e);
+                        self.after_call(e, &[]);
                         None
                     }
                 }
@@ -918,7 +922,7 @@ impl Flow<'_, '_> {
                 let olds =
                     if ensures { self.before(func, &args, &mut v, parts.len() - args.len()) } else { Vec::new() };
                 let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
-                self.after_call(e);
+                self.after_call(e, &v[usize::from(receiver.is_some())..]);
                 if ensures {
                     // An argument is the value it had: one whose place the
                     // call changed is known no more.
@@ -926,7 +930,17 @@ impl Flow<'_, '_> {
                     let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
                     return self.promised(e, func, &args, &v[usize::from(receiver.is_some())..], &olds);
                 }
-                (on_list && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
+                if matches!(ty, Ty::Int(_)) && self.is_bound(func) {
+                    let mut given = vec![None; args.len()];
+                    for (&(i, _), v) in args.iter().zip(v) {
+                        given[i] = v;
+                    }
+                    let result = self.unnamed(e, ty);
+                    self.bounded(func, &result, &given);
+                    return Some(result);
+                }
+                let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
+                (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
             }
             ExprKind::ListLit(items) => {
                 self.values(&items);
@@ -1186,32 +1200,31 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// What the call `e` changed in place.
-    fn after_call(&mut self, e: ExprId) {
+    /// What the call `e`, given the arguments `v`, changed in place.
+    fn after_call(&mut self, e: ExprId, v: &[Option<Linear>]) {
         let changed = changed_places(self.ck, e);
         if changed.is_empty() {
             return;
         }
         let ExprKind::Call { func, receiver, .. } = *self.ck.kind(e) else { return };
-        // The operations of a list that say what its count is after them.
-        let member = self.member(func).to_string();
-        let moved = match member.as_str() {
-            _ if !receiver.is_some_and(|r| self.is_list(self.ck.ty(r))) => None,
-            "add" | "insert" => Some(1),
-            "set" | "swap" | "reserve" => Some(0),
-            // It fails where there is no such element.
-            "removeAt" => Some(-1),
-            // An empty list stays as it is.
-            "removeLast" => receiver.is_some_and(|r| self.has_one(r)).then_some(-1),
-            _ => None,
+        // The operations of a collection say what its count is after them.
+        let how = match self.counted_after(func) {
+            // It leaves an empty list as it is.
+            Some(Counted::LastGone) if receiver.is_some_and(|r| self.has_one(r)) => Some(Counted::By(-1)),
+            how => how,
         };
         let turn = if self.trying == 0 { self.turns.remove(&e) } else { None };
         if let Some(c) = turn {
-            self.keeps(e, c, moved, member == "clear");
+            let moved = if let Some(Counted::By(n)) = how { Some(n) } else { None };
+            self.keeps(e, c, moved, matches!(how, Some(Counted::Zero)));
         }
         for x in changed {
-            if let Some((l, path)) = part_of(self.ck, x) {
-                self.changed((l, &path), moved.filter(|_| Some(x) == receiver));
+            let Some((l, path)) = part_of(self.ck, x) else { continue };
+            match &how {
+                Some(how) if Some(x) == receiver => {
+                    self.recount(x, (l, &path), how, v.first().and_then(Option::as_ref));
+                }
+                _ => self.changed((l, &path), None),
             }
         }
     }
@@ -1509,13 +1522,18 @@ impl Flow<'_, '_> {
 
     /// Whether the list `e` is known to have an element.
     fn has_one(&mut self, e: ExprId) -> bool {
+        let at = self.count_of(e);
+        at.and_then(|at| Linear::constant(1).at_most(&at, 0)).is_some_and(|f| self.st.facts.prove(&f).proved)
+    }
+
+    /// The count of the collection `e`, a variable or a field, as it is now.
+    fn count_of(&mut self, e: ExprId) -> Option<Linear> {
         let ty = self.ck.ty(e);
-        let at = match *self.ck.kind(e) {
+        match *self.ck.kind(e) {
             ExprKind::Local(l) => self.read(l, ty),
             ExprKind::Field { .. } => self.read_field(e, ty),
             _ => None,
-        };
-        at.and_then(|at| Linear::constant(1).at_most(&at, 0)).is_some_and(|f| self.st.facts.prove(&f).proved)
+        }
     }
 
     /// The call `e` changes a list whose type has the condition `c`, whose
@@ -1729,7 +1747,7 @@ impl Flow<'_, '_> {
     /// function ensures.
     fn ensured(&mut self, e: ExprId, tmp: Option<LocalId>, v: Option<Linear>) -> Option<Linear> {
         let ty = self.ck.ty(e);
-        let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
+        let numeric = matches!(ty, Ty::Int(_)) || self.is_counted(ty);
         let what = if numeric { Some(v.unwrap_or_else(|| self.unnamed(e, ty))) } else { None };
         // The end of a body that no path reaches keeps every word.
         let reached = self.st.live || tmp.is_some();
@@ -1836,7 +1854,7 @@ impl Flow<'_, '_> {
         olds: &[(usize, Linear)],
     ) -> Option<Linear> {
         let ty = self.ck.ty(e);
-        let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
+        let numeric = matches!(ty, Ty::Int(_)) || self.is_counted(ty);
         let result = numeric.then(|| self.unnamed(e, ty));
         for c in self.ck.clauses(func, true) {
             let mut each = Vec::new();
@@ -1992,7 +2010,8 @@ impl Flow<'_, '_> {
             Key::Quotient(a, _, k) => of(a, "/", *k),
             Key::Remainder(a, _, k) => of(a, "%", *k),
             Key::Old(l, count) => {
-                let name = &self.ck.body.locals[l.0 as usize].name;
+                let field = self.places[p].seen.map(|_| self.field_text(p));
+                let name = field.unwrap_or_else(|| self.ck.body.locals[l.0 as usize].name.to_string());
                 if *count { format!("old({name}.count)") } else { format!("old({name})") }
             }
             Key::Value(Unnamed::Start) => "the start".into(),

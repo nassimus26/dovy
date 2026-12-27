@@ -12,7 +12,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, INT, NEVER, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
-import hir.{AdtKind, Clause, SOURCE_GENERATED}
+import hir.{AdtKind, Clause, FuncKind, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm, normalForm}
 import hir.{Linear, constantSum, placeSum, saidOf, saidWith, small, nearest, quotientOf}
 
@@ -666,7 +666,7 @@ class FactFlow(ck: BodyCk) {
         if t.kind == TypeKind.Int {
             return placeSum(placeTyped(PlaceKey(K_LOCAL, l), t))
         }
-        return if isListType(t) then placeSum(
+        return if isCounted(t) then placeSum(
             place(PlaceKey(K_COUNT, l), exact(0), exact(9223372036854775807)),
         ) else null
     }
@@ -682,8 +682,8 @@ class FactFlow(ck: BodyCk) {
     // The field `e`, when it is a place here: any field of a value, a `let`
     // field of a class.
     fun readField(e: Int, t: Type): Linear? {
-        let list = isListType(t)
-        if not list and t.kind != TypeKind.Int {
+        let counted = isCounted(t)
+        if not counted and t.kind != TypeKind.Int {
             return null
         }
         var path: List<Int> = []
@@ -706,7 +706,7 @@ class FactFlow(ck: BodyCk) {
             return null
         }
         path = path.reversed()
-        let p = if list then place(
+        let p = if counted then place(
             PlaceKey(K_COUNT, l, path = path),
             exact(0),
             exact(9223372036854775807),
@@ -721,6 +721,16 @@ class FactFlow(ck: BodyCk) {
         let adt = ck.types.adtOf(t)
         return adt >= 0 and adt == ck.preludeAdt("List")
     }
+
+    // Whether the count of a value of this type is a place.
+    fun isCounted(t: Type): Bool = isCollection(ck.types.adtOf(t))
+
+    fun isCollection(adt: Int): Bool =
+        adt >= 0 and (
+            adt == ck.preludeAdt(
+                "List",
+            ) or adt == ck.preludeAdt("Map") or adt == ck.preludeAdt("Set")
+        )
 
     fun stamped(v: Linear): StampedSum {
         var stamps: List<Int> = []
@@ -984,10 +994,10 @@ class FactFlow(ck: BodyCk) {
             return compared(x.c, v[0] ?? return null, v[1] ?? return null)
         }
         if x.kind == E_CALL and x.b >= 0 and x.items.isEmpty {
-            let onList = isListType(body.exprs[x.b].ty)
+            let counted = isCounted(body.exprs[x.b].ty)
             let v = values([x.b])
-            if not onList {
-                afterCall(e)
+            if not counted {
+                afterCall(e, [])
                 return null
             }
             let count = v[0] ?? return null
@@ -995,7 +1005,7 @@ class FactFlow(ck: BodyCk) {
             if member == "isEmpty" {
                 return count.equals(constantSum(exact(0)))
             }
-            afterCall(e)
+            afterCall(e, [])
             return null
         }
         valueOf(e)
@@ -1147,16 +1157,30 @@ class FactFlow(ck: BodyCk) {
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1])
         }
-        if ck.hasClause(x.a, true) {
-            let olds = before(x, parts.count - x.items.count, &v)
+        let ensures = ck.hasClause(x.a, true)
+        let olds = if ensures then before(x, parts.count - x.items.count, &v) else []
+        let given = v.drop(parts.count - x.items.count)
+        if ensures {
             // An argument is the value it had: one whose place the call
             // changed is known no more.
             let had = v.map { n -> if n == null then null else stamped(n) }
-            afterCall(e)
+            afterCall(e, given)
             return promised(e, x, had.map { h -> if h != null and still(h) then h.sum else null }, olds)
         }
-        afterCall(e)
-        return if onList and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
+        afterCall(e, given)
+        if x.ty.kind == TypeKind.Int and ["min", "max", "clamp"].contains(ck.program.funcs[x.a].name) and x.a == ck.preludeFunc(ck.program.funcs[x.a].name) {
+            var ordered: List<Linear?> = x.items.map { null }
+            for k in 0..<given.count {
+                ordered[x.places[k]] = given[k]
+            }
+            let result = unnamed(e, x.ty)
+            for f in boundedSays(ck.program.funcs[x.a].name, result, ordered) {
+                learn(f)
+            }
+            return result
+        }
+        let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
+        return if counted and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
     }
 
     fun converted(e: Int, x: Expr): Linear? {
@@ -1406,13 +1430,16 @@ class FactFlow(ck: BodyCk) {
         }
     }
 
-    // What the call `e` changed in place.
     // Whether the list `e` is known to have an element.
     fun hasOne(e: Int): Bool {
-        let x = body.exprs[e]
-        let at = if x.kind == E_LOCAL then read(x.a, x.ty) else if x.kind == E_FIELD then readField(e, x.ty) else null
-        let f = constantSum(exact(1)).atMost(at ?? return false, 0) ?? return false
+        let f = constantSum(exact(1)).atMost(countOf(e) ?? return false, 0) ?? return false
         return st.facts.prove(f).proved
+    }
+
+    // The count of the collection `e`, a variable or a field, as it is now.
+    fun countOf(e: Int): Linear? {
+        let x = body.exprs[e]
+        return if x.kind == E_LOCAL then read(x.a, x.ty) else if x.kind == E_FIELD then readField(e, x.ty) else null
     }
 
     // The call `e` changes a list whose type has the condition `c`, whose
@@ -1441,35 +1468,55 @@ class FactFlow(ck: BodyCk) {
         }
     }
 
-    fun afterCall(e: Int) {
+    // What the call `e`, given the arguments `v`, changed in place.
+    fun afterCall(e: Int, v: List<Linear?>) {
         let parts = changedPlaces(e)
         if parts.isEmpty {
             return
         }
         let x = body.exprs[e]
-        // The operations of a list that say what its count is after them.
-        var moved: Exact? = null
-        if x.b >= 0 and isListType(body.exprs[x.b].ty) {
-            let member = memberName(x.a)
-            if member == "add" or member == "insert" {
-                moved = exact(1)
-            } else if member == "set" or member == "swap" or member == "reserve" {
-                moved = exact(0)
-            } else if member == "removeAt" or (member == "removeLast" and hasOne(x.b)) {
-                // The first fails where there is no such element, and the
-                // second leaves an empty list as it is.
-                moved = exact(-1)
-            }
-        }
+        // The operations of a collection say what its count is after them:
+        // its own members, and no extension of the same name.
+        let def = ck.program.funcs[x.a]
+        let isMember = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        let name = memberName(x.a)
+        let said = if x.b >= 0 and isMember and isCollection(def.owner) then countedAfter(name, def.owner == ck.preludeAdt("List")) else null
+        // `removeLast` leaves an empty list as it is.
+        let how = if said != null and name == "removeLast" and hasOne(x.b) then Counted.By(-1) else said
         let turn = if trying == 0 then inPlace[e] else null
         if turn != null {
             inPlace.remove(e)
-            keeps(e, turn, moved, memberName(x.a) == "clear")
+            keeps(e, turn, if how == null then null else countedBy(how), how != null and name == "clear")
         }
         for part in parts {
             let of = partOf(part) ?? continue
-            changed(of.local, of.path, if part == x.b then moved else null)
+            if how != null and part == x.b {
+                recount(part, of.local, of.path, how, if v.isEmpty then null else v[0])
+            } else {
+                changed(of.local, of.path, null)
+            }
         }
+    }
+
+    // The collection `e`, at `path` of `l`, was changed by an operation
+    // that says `how` its count moved.
+    fun recount(e: Int, l: Int, path: List<Int>, how: Counted, given: Linear?) {
+        let by = countedBy(how)
+        if by != null {
+            changed(l, path, by)
+            return
+        }
+        let now = countOf(e)
+        if now == null {
+            changed(l, path, null)
+            return
+        }
+        let old = keptAsOld(l, body.exprs[e].ty, now)
+        places[old.places[0]].seen = places[now.places[0]].seen
+        // `xs.addAll(xs)`: the argument is what `xs` was.
+        let more = if given == null then null else saidOfOld(given, now.places[0], old, now)
+        changed(l, path, null)
+        learn(countedSays(how, countOf(e) ?? return, old, more))
     }
 
     fun stmt(s: Stmt) {
@@ -2020,7 +2067,7 @@ class FactFlow(ck: BodyCk) {
     fun ensured(e: Int, tmp: Int, v: Linear?): Linear? {
         let x = body.exprs[e]
         var what = v
-        if x.ty.kind != TypeKind.Int and not isListType(x.ty) {
+        if x.ty.kind != TypeKind.Int and not isCounted(x.ty) {
             what = null
         } else if v == null {
             what = unnamed(e, x.ty)
@@ -2122,7 +2169,7 @@ class FactFlow(ck: BodyCk) {
     // are the values of its arguments, and `olds` what the places given
     // `inout` held before it.
     fun promised(e: Int, x: Expr, v: List<Linear?>, olds: List<EntryOld>): Linear? {
-        let result = if x.ty.kind == TypeKind.Int or isListType(x.ty) then unnamed(e, x.ty) else null
+        let result = if x.ty.kind == TypeKind.Int or isCounted(x.ty) then unnamed(e, x.ty) else null
         for c in ck.clausesOf(x.a, true) {
             var each: List<Linear> = []
             for n in c.named {
@@ -2311,7 +2358,7 @@ class FactFlow(ck: BodyCk) {
     // A variable's name, or a field of one as it was first written.
     fun variableText(p: Int): String {
         let place = places[p]
-        if place.key.path.isEmpty or place.seen < 0 {
+        if place.seen < 0 {
             return body.locals[place.key.local].name
         }
         let e = body.exprs[place.seen]
@@ -2333,7 +2380,7 @@ class FactFlow(ck: BodyCk) {
             return "${variableText(p)}.count"
         }
         if key.kind == K_OLD {
-            let name = body.locals[key.local].name
+            let name = variableText(p)
             return if key.by == 1 then "old($name.count)" else "old($name)"
         }
         if key.local < 0 {

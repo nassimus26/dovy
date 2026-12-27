@@ -18,6 +18,42 @@ shared class Flag {
     pub fun raise() { up = true }
 }
 
+trait Stepper {
+    fun step(): Int
+}
+
+class Quick(var n: Int): Stepper {
+    fun step(): Int {
+        n += 1
+        return n
+    }
+}
+
+class Slow: Stepper {
+    fun step(): Int {
+        checkCancelled()
+        return 100
+    }
+}
+
+trait Waiter {
+    fun wait(): Int
+}
+
+class Short: Waiter {
+    fun wait(): Int {
+        sleep(1ms)
+        return 1
+    }
+}
+
+class Long: Waiter {
+    fun wait(): Int {
+        checkCancelled()
+        return 100
+    }
+}
+
 fun compute(n: Int): Int = n * 3 % 7
 
 // Parks on one branch only: it may return without a cancellation point.
@@ -71,6 +107,18 @@ fun warned(work: Work, flag: Flag) {
         }
     }
     await task
+}
+
+// `Quick.step` meets no cancellation point; both of `Waiter` meet one.
+fun through(s: any Stepper, w: any Waiter) {
+    let _ = timeout(1s) {
+        while true { // warned
+            if s.step() > 9 then break
+        }
+        while true {
+            if w.wait() > 9 then break
+        }
+    }
 }
 
 fun quiet(work: Work) {
@@ -127,6 +175,8 @@ fun intended() {
 
 fun main() {
     warned(Work(3), Flag())
+    through(Slow(), Long())
+    through(Quick(1), Long())
     quiet(Work(3))
     intended()
     print("done")

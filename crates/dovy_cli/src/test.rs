@@ -577,6 +577,9 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         if args.update_snapshots {
             command.env("DOVY_UPDATE_SNAPSHOTS", "1");
         }
+        if through.is_empty() {
+            command.env(testrun::QUIT_ENDS, "1");
+        }
         command.env(testrun::DONE, done.iter().map(usize::to_string).collect::<Vec<_>>().join(" "));
         command
             .current_dir(&root)
