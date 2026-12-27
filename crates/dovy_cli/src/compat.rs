@@ -265,18 +265,39 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
     Some(change(Breaking, path, what, effect))
 }
 
+/// The type and the trait of an implementation in an `extend` block, which
+/// the surface names `json/Point: Show`.
+fn implements(path: &str) -> Option<(&str, &str)> {
+    path.split_once(": ")
+}
+
 /// The differences of the signatures.
 pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
     use Verdict::{Breaking, Compatible, Note};
     let mut out = Vec::new();
-    let owner_gone = |path: &str, of: &Surface, from: &Surface| {
-        path.rsplit_once('.').is_some_and(|(o, _)| from.contains_key(o) && !of.contains_key(o))
+    let gone = |o: &str, of: &Surface, from: &Surface| from.contains_key(o) && !of.contains_key(o);
+    let owner_gone = |path: &str, of: &Surface, from: &Surface| match implements(path) {
+        // An implementation goes with its type and with its trait.
+        Some((ty, tr)) => {
+            let package = ty.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
+            let head = |t: &str| t.split('<').next().unwrap_or_default().to_string();
+            gone(&head(ty), of, from) || gone(&format!("{package}{}", head(tr)), of, from)
+        }
+        None => path.rsplit_once('.').is_some_and(|(o, _)| gone(o, of, from)),
     };
     for (path, decls) in old {
         let Some(now) = new.get(path) else {
             // The members of a removed type go with it.
             if !owner_gone(path, new, old) {
-                out.push(change(Breaking, path, "removed", ""));
+                out.push(match implements(path) {
+                    Some((ty, tr)) => change(
+                        Breaking,
+                        ty,
+                        format!("no longer implements `{tr}`"),
+                        format!("what uses one as `{tr}` stops compiling"),
+                    ),
+                    None => change(Breaking, path, "removed", ""),
+                });
             }
             continue;
         };
@@ -309,7 +330,9 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
             continue;
         }
         for d in decls.iter().filter(|d| !known.iter().any(|k| std::ptr::eq(*k, *d))) {
-            out.push(if d.required {
+            out.push(if let Some((ty, tr)) = implements(path) {
+                change(Compatible, ty, format!("now implements `{tr}`"), "")
+            } else if d.required {
                 change(Breaking, path, "added to a trait, with no body", "what implements the trait must now have it")
             } else if inside(new, path, "enum") && !has_word(&d.signature, "fun") {
                 change(Note, path, "added", "a `match` that names every case, with no `else`, stops compiling")
@@ -631,6 +654,30 @@ mod tests {
         assert_eq!(effect(&port("it > 0"), "pub type Port = Int"), relied);
         let unknown = ["not decided: whether the two mean the same is not decided"];
         assert_eq!(effect("pub type P = Other where it > 0", "pub type P = Other where it > 1"), unknown);
+    }
+
+    #[test]
+    fn an_implementation_that_is_gone_breaks() {
+        let point = "pub class Point(pub let x: Int)\npub trait Show {\n    fun show(): String\n}\npub trait Area {}\n";
+        let ext = |head: &str| format!("{point}extend{head} {{\n    fun show(): String = \"\"\n}}\n");
+        let lost = ["breaking json/Point: no longer implements `Show`"];
+        assert_eq!(told(&ext(" Point: Show"), point), lost);
+        assert_eq!(told(&ext(" Point: Area, Show"), &ext(" Point: Area")), lost);
+        assert_eq!(told(point, &ext(" Point: Show")), ["compatible json/Point: now implements `Show`"]);
+        assert!(told(&ext(" Point: Area, Show"), &ext(" Point: Show, Area")).is_empty());
+        assert!(told(&ext(" Point: Show by a"), &ext(" Point: Show by b")).is_empty());
+        assert_eq!(told(&ext(" List<Int>: Show"), point), ["breaking json/List<Int>: no longer implements `Show`"]);
+        let held = "breaking json/List<T>: Show: `extend < T > List < T > : Show` is now `extend < T : Ord > List < T > : Show`";
+        assert_eq!(told(&ext("<T> List<T>: Show"), &ext("<T: Ord> List<T>: Show")), [held]);
+        // It goes with its type and its trait, and counts only for callers
+        // who can name both.
+        assert_eq!(
+            told(&ext(" Point: Show"), &point.replace("pub class Point(pub let x: Int)\n", "")),
+            ["breaking json/Point: removed"]
+        );
+        let private = point.replace("pub trait Area", "trait Area");
+        assert!(told(&format!("{private}extend Point: Area {{}}\n"), &private).is_empty());
+        assert_eq!(told(&format!("{private}extend Point: geo.Area {{}}\n"), &private).len(), 1);
     }
 
     /// The table of 33.5, row by row.
