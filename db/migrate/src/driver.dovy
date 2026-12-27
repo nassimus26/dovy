@@ -31,14 +31,15 @@ pub class EmbeddedDriver(pub session: Session) : Driver {
     override fun dialect(): String = "dovydb"
 
     // The engine has the three levels of SQL from `read committed` up,
-    // which is also the least a session starts at; it refuses another.
+    // which is also the one a session starts at. It never shows a row that
+    // is not committed: `read uncommitted` runs as `read committed`.
     override fun begin(isolation: Isolation): Result<Isolation, DbError> {
         if isolation == Isolation.Default {
             execute("begin", [])?
             return Ok(Isolation.ReadCommitted)
         }
         execute("begin isolation level ${levelText(isolation)}", [])?
-        return Ok(isolation)
+        return Ok(if isolation == Isolation.ReadUncommitted { Isolation.ReadCommitted } else { isolation })
     }
 
     fun run(text: String, params: List<SqlValue>): Result<ResultSet, DbError> {

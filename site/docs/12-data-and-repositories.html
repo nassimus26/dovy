@@ -814,6 +814,7 @@ call first</div></div>
 <h2 id="transactions">Transactions</h2>
 <p><code>@Transactional</code> on a method commits when it returns <code>Ok</code> and rolls back on <code>Err</code>. A transactional method called inside another joins it; <code>Propagation.Nested</code> makes a savepoint, <code>readOnly = true</code> refuses writes, and <code>Propagation.Mandatory</code> requires a transaction around it.</p>
 <p><code>isolation</code> asks for a level: <code>@Transactional(isolation = Isolation.Serializable)</code>. The method runs at that level or a stronger one, or the call is an error: a database that lacks the level refuses it, and so does a transaction already open at a weaker one, since a level is chosen when a transaction begins. Put it on the method that starts the transaction, and add <code>@Retry</code>, because a serializable transaction may be asked to run again.</p>
+<details class="deep"><summary>Read more</summary>
 <p><code>timeout</code> limits the time of the method: with <code>@Transactional(timeout = 5s)</code>, once five seconds have passed the running statement is stopped, everything is rolled back, and the call gives an error of the kind <code>TimedOut</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
 import sql.{Migration, DbError, DbErrorKind}
@@ -895,6 +896,7 @@ Ok(())
 Err(a write in a read-only transaction: update accounts set balance = 0)
 Err(a `Mandatory` transactional method was called outside a transaction)
 false</div></div>
+</details>
 <h2 id="migrations">Migrations</h2>
 <p>Schema changes are SQL files under <code>migrations/</code>, applied in order and recorded in a history table. The model is Flyway's: a file is never edited once applied, and the next change is a new file. Like Hibernate, Dovy writes those files from the mapped types, but only for you to review, never straight into a live database. Like Liquibase, it has rollback, preconditions and contexts, written as comments in plain SQL.</p>
 <div class="table"><table>

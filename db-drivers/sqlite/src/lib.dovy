@@ -335,7 +335,8 @@ pub class SqliteDriver(pub connection: Connection) : Driver {
     // unless connections share a cache and this one was told to read what
     // the others have not committed.
     override fun begin(isolation: Isolation): Result<Isolation, DbError> {
-        let dirty = query("pragma read_uncommitted", [])?.rows == [[SqlValue.Integer(1)]]
+        let flag = query("pragma read_uncommitted", [])?
+        let dirty = flag.rows == [[SqlValue.Integer(1)]]
         if dirty and isolation != Isolation.Default and isolation != Isolation.ReadUncommitted {
             return Err(DbError(DbErrorKind.Driver, "this connection reads uncommitted rows (`pragma read_uncommitted`): it cannot start a transaction at `$isolation`"))
         }

@@ -43,7 +43,11 @@ class Rota(db: sql.Database) {
     pub fun usual(meanwhile: () -> Unit): Result<(Int, Int)> = twice(meanwhile)
 
     @Transactional(isolation = Isolation.ReadUncommitted)
-    pub fun dirty(): Result<Unit> = Ok(())
+    pub fun dirty(meanwhile: () -> Unit): Result<(Int, Int)> = twice(meanwhile)
+
+    // Joins the transaction of `outer`, at a level it has.
+    @Transactional(isolation = Isolation.ReadUncommitted)
+    pub fun outer(): Result<(Int, Int)> = moving { }
 
     @Transactional
     pub fun joins(): Result<Unit> = serializable(1) { }
@@ -87,10 +91,19 @@ test "a row read again keeps its value from repeatable read up" {
     assert need(Rota(a).usual { change(0) }) == (1, 0)
 }
 
-test "a level the database lacks, or the open transaction has not, is an error" {
-    let (a, _) = two("lacks")
-    assert Rota(a).dirty().ok() == null
-    assert not a.inTransaction
+test "read uncommitted runs as read committed: a row not committed is not seen" {
+    let (a, b) = two("dirty")
+    let seen = Rota(a).dirty {
+        need(b.execute("begin"))
+        need(b.execute("update doctors set oncall = 0 where id = 1"))
+    }
+    assert need(seen) == (1, 1)
+    need(b.execute("rollback"))
+    assert need(Rota(a).outer()) == (1, 1)
+}
+
+test "a level the open transaction has not is an error" {
+    let (a, _) = two("weaker")
     match Rota(a).joins() {
         Ok(_) -> fail("joined a transaction at a weaker level")
         Err(e) -> { assert e.message.contains("needs `Serializable`"), e.message }
