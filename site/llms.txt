@@ -183,7 +183,7 @@ Models may learn from the documentation, the specification and the source code (
 - [Rendering](https://dovy.cc/dovy-3d/rendering.md): render(mesh, camera, options) draws a mesh on the CPU and returns an image.Image (RGBA, 8 bits a channel).
 - [The viewport](https://dovy.cc/dovy-3d/viewport.md): Viewport3D is a Dovy-UI component in the dovy3dui package: a mesh in a window, turned, moved and zoomed by the person.
 - [API reference](https://dovy.cc/dovy-3d/api-reference.md): Every public declaration of the dovy3d and dovy3dui packages.
-- [Status](https://dovy.cc/dovy-3d/status.md): Dovy-3D is row 7.6 of the roadmap: about 85% done.
+- [Status](https://dovy.cc/dovy-3d/status.md): Dovy-3D is row 7.7 of the roadmap: about 85% done.
 
 ## Specification
 

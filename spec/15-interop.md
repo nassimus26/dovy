@@ -342,7 +342,7 @@ A Java library runs in one of two ways, chosen per dependency:
 
 Either way the program sees the same typed package, and a dependency moves from one mode to the other with no change to the code. Calls are made from a fiber like any foreign call (15.8): a long Java call holds its carrier, as a long C call does. Java objects held by Dovy are released with their last Dovy reference. A Java exception that the member declares is a `Result` error with its class, message and Java stack; any other fails the calling fiber. Migrated code keeps using the Java libraries that have no Dovy equivalent yet this way, and the migration report lists every remaining use (16.7).
 
-- Status: not implemented yet. The bridge is built with the migration demo (Phase 6), which needs it to keep unmapped Java libraries working and to run a service's original tests against its migrated program; `dovy add --java` comes with the other one-step commands (Phase 7).
+- Status: not implemented yet. The bridge is built with the migration demo, planned for later, which needs it to keep unmapped Java libraries working and to run a service's original tests against its migrated program; `dovy add --java` comes with the other one-step commands (Phase 7).
 
 ### Exposing Dovy to Java
 

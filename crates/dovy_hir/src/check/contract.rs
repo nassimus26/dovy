@@ -15,7 +15,9 @@ use super::infer::Infer;
 use super::known::Linear;
 use crate::collect::Item;
 use crate::contracts::{Clause, Said};
-use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, IntTy, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
+use crate::{
+    BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, IntTy, InterpPart, Lit, LocalId, Logic, PatKind, Stmt, Ty,
+};
 
 /// The clauses a call must meet, settled where its statement stands.
 #[derive(Debug, Clone)]
@@ -24,9 +26,22 @@ pub(super) struct Pledge {
     pub call: TextRange,
     /// The temporary of each parameter, and the argument it holds.
     pub args: Vec<Option<(LocalId, ExprId)>>,
+    /// The place given to each `inout` parameter.
+    pub places: Vec<Option<ExprId>>,
 }
 
 impl BodyCk<'_> {
+    /// The clauses of a function expanded for its types are not checked.
+    pub(super) fn refuse_reflective(&mut self, func: FuncId, name: &str, range: TextRange) {
+        if self.cx.hir.contracts.contains_key(&func) {
+            self.error_help(
+                range,
+                format!("`{name}` reads its types while compiling, and its `requires` or `ensures` is not checked yet"),
+                "leave the clauses out, and write `require(...)` in the body (32.16)",
+            );
+        }
+    }
+
     /// Whether `func` has a clause of this kind.
     pub(super) fn has_clause(&self, func: FuncId, ensures: bool) -> bool {
         self.cx.hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
@@ -53,12 +68,29 @@ impl BodyCk<'_> {
         for (value, tmp) in ends {
             self.check_ensured(value, tmp, &clauses);
         }
+        let mut tries: Vec<_> = std::mem::take(&mut self.tries).into_iter().collect();
+        tries.sort_by_key(|e| e.0);
+        for e in tries {
+            self.check_early(e, &clauses);
+        }
+        self.keep_olds();
     }
 
     /// The arguments of a call of `func`, which has a `requires`: each is
     /// computed into a temporary, those left out too, and the statement
     /// that checks the clauses comes after them.
-    pub(super) fn pledge(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, inf: &Infer, range: TextRange) {
+    pub(super) fn pledge(
+        &mut self,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        written: &mut Vec<(usize, ExprId)>,
+        inf: &Infer,
+        range: TextRange,
+    ) {
+        self.pledged.insert((func, range));
+        if let Some(r) = receiver {
+            self.hold_receiver(func, r);
+        }
         let params = self.cx.hir.funcs[func.0 as usize].params.clone();
         for (i, p) in params.iter().enumerate() {
             if let Some(d) = p.default
@@ -71,9 +103,10 @@ impl BodyCk<'_> {
                 written.push((i, value));
             }
         }
-        let mut args = vec![None; params.len()];
+        let (mut args, mut places) = (vec![None; params.len()], vec![None; params.len()]);
         for (i, e) in written.iter_mut() {
             if params[*i].inout {
+                places[*i] = Some(*e);
                 continue;
             }
             let ty = self.ty(*e);
@@ -84,57 +117,239 @@ impl BodyCk<'_> {
         }
         let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
         self.inout_copies.0.push(Stmt::Expr(at));
-        self.pledges.insert(at, Pledge { func, call: range, args });
+        self.pledges.insert(at, Pledge { func, call: range, args, places });
+    }
+
+    /// The receiver of the call is computed before the arguments, and so
+    /// before the temporaries that hold them.
+    fn hold_receiver(&mut self, func: FuncId, receiver: ExprId) {
+        let mut at = receiver;
+        while let ExprKind::Upcast(x) = *self.kind(at) {
+            at = x;
+        }
+        if let ExprKind::Local(l) = *self.kind(at)
+            && !self.body.locals[l.0 as usize].mutable
+        {
+            return;
+        }
+        let mut pre = Vec::new();
+        if self.changes_receiver(func) {
+            // It is changed where it is: only what it is reached through
+            // is computed first.
+            self.settle_base(at, &mut pre);
+        } else {
+            let (ty, range) = (self.ty(at), self.range(at));
+            let local = self.temp(ty);
+            let init = self.alloc(self.kind(at).clone(), ty, range);
+            self.moved(at, init);
+            pre.push(Stmt::Let { local, init: Some(init) });
+            self.body.exprs[at.0 as usize].kind = ExprKind::Local(local);
+        }
+        self.inout_copies.0.extend(pre);
     }
 
     /// Checks the clauses at `at`, the statement before the call.
     pub(super) fn check_pledge(&mut self, at: ExprId, clauses: &[Clause], pledge: &Pledge) {
         let range = self.range(at);
-        let locals: Vec<Option<LocalId>> = pledge.args.iter().map(|a| a.map(|a| a.0)).collect();
-        let stmts = clauses.iter().filter_map(|c| self.clause_check(pledge.func, c, &locals, None, range)).collect();
+        let mut stmts = Vec::new();
+        for c in clauses {
+            let mut reads = Vec::new();
+            for n in &c.named {
+                let Some(i) = n.param else { continue };
+                if let Some((l, _)) = pledge.args[i] {
+                    reads.push((l, n.count));
+                } else if let Some(at) = pledge.places[i] {
+                    // An `inout` parameter begins with what its place holds.
+                    let read = self.copied_place(at);
+                    let read = if n.count { self.member_of(read, "count", range, range) } else { read };
+                    let local = self.temp(self.ty(read));
+                    stmts.push(Stmt::Let { local, init: Some(read) });
+                    reads.push((local, false));
+                }
+            }
+            stmts.extend(self.clause_check(pledge.func, c, &reads, range));
+        }
         self.body.exprs[at.0 as usize].kind = ExprKind::Block { stmts, tail: None };
     }
 
-    /// Checks the clauses of the function on its result, where `value` is
-    /// computed, keeping its id.
-    pub(super) fn check_ensured(&mut self, value: ExprId, tmp: LocalId, clauses: &[Clause]) {
-        let (ty, range) = (self.ty(value), self.range(value));
-        let locals: Vec<Option<LocalId>> = self.body.params.iter().map(|p| Some(*p)).collect();
-        let checks: Vec<Stmt> =
-            clauses.iter().filter_map(|c| self.clause_check(self.func, c, &locals, Some(tmp), range)).collect();
-        let tail = self.alloc(ExprKind::Local(tmp), ty, range);
-        let moved = ExprId(self.body.exprs.len() as u32);
-        let mut stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }];
-        stmts.extend(checks);
-        let whole = Expr { kind: ExprKind::Block { stmts, tail: Some(tail) }, ty, span: self.body.expr(value).span };
-        let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
-        self.body.exprs.push(old);
+    /// The place `e` read again: a variable, or a field reached from one.
+    fn copied_place(&mut self, e: ExprId) -> ExprId {
+        let kind = match self.kind(e).clone() {
+            ExprKind::Field { base, index } => ExprKind::Field { base: self.copied_place(base), index },
+            ExprKind::NonNull(x) => ExprKind::NonNull(self.copied_place(x)),
+            ExprKind::Downcast(x) => ExprKind::Downcast(self.copied_place(x)),
+            ExprKind::Upcast(x) => ExprKind::Upcast(self.copied_place(x)),
+            kind => kind,
+        };
+        self.alloc(kind, self.ty(e), self.range(e))
     }
 
-    /// `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
-    fn clause_check(
-        &mut self,
-        func: FuncId,
-        c: &Clause,
-        params: &[Option<LocalId>],
-        result: Option<LocalId>,
-        range: TextRange,
-    ) -> Option<Stmt> {
-        let mut reads = Vec::new();
-        for n in &c.named {
-            let local = match n.param {
-                Some(i) => params.get(i).copied().flatten()?,
-                None => result?,
-            };
-            reads.push((local, n.count));
+    /// Where the function's word is said to be kept for `value`: at the
+    /// `}` of a body that gives nothing.
+    pub(super) fn end_range(&self, value: ExprId) -> TextRange {
+        let range = self.range(value);
+        match self.kind(value) {
+            ExprKind::Block { tail: None, .. } if !range.is_empty() => {
+                TextRange::new(range.end() - dovy_syntax::TextSize::from(1), range.end())
+            }
+            _ => range,
         }
-        let test = self.said_test(&c.said, &reads, range);
+    }
+
+    /// The checks of the function's clauses on its result, `tmp`.
+    fn own_checks(&mut self, clauses: &[Clause], tmp: Option<LocalId>, range: TextRange) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        for c in clauses {
+            let mut reads = Vec::new();
+            for n in &c.named {
+                match (n.param, tmp) {
+                    (Some(i), _) if n.old => reads.push((self.old_local(i, n.count), false)),
+                    (Some(i), _) => reads.push((self.own_params()[i], n.count)),
+                    (None, Some(tmp)) => reads.push((tmp, n.count)),
+                    (None, None) => {}
+                }
+            }
+            out.extend(self.clause_check(self.func, c, &reads, range));
+        }
+        out
+    }
+
+    /// Checks the clauses of the function on its result, where `value` is
+    /// computed, keeping its id. `tmp` holds it, unless it is `()`.
+    pub(super) fn check_ensured(&mut self, value: ExprId, tmp: Option<LocalId>, clauses: &[Clause]) {
+        let (ty, range) = (self.ty(value), self.end_range(value));
+        let checks = self.own_checks(clauses, tmp, range);
+        let tail = tmp.map(|tmp| self.alloc(ExprKind::Local(tmp), ty, range));
+        let moved = ExprId(self.body.exprs.len() as u32);
+        let mut stmts = vec![match tmp {
+            Some(local) => Stmt::Let { local, init: Some(moved) },
+            None => Stmt::Expr(moved),
+        }];
+        stmts.extend(checks);
+        self.replace(value, moved, ExprKind::Block { stmts, tail });
+    }
+
+    /// `value` is now `kind`, and what it was is `moved`, the next id.
+    fn replace(&mut self, value: ExprId, moved: ExprId, kind: ExprKind) {
+        let old = self.body.expr(value);
+        let whole = Expr { kind, ty: old.ty, span: old.span };
+        let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
+        self.body.exprs.push(old);
+        self.moved(value, moved);
+    }
+
+    /// Checks the clauses where the `?` at `e` ends the function: what it
+    /// tests is computed first, and they are checked when it is an `Err`
+    /// or null.
+    pub(super) fn check_early(&mut self, e: ExprId, clauses: &[Clause]) {
+        let ExprKind::Try(value) = *self.kind(e) else { return };
+        let (ty, range) = (self.ty(value), self.range(e));
+        let local = self.temp(ty);
+        let read = self.alloc(ExprKind::Local(local), ty, range);
+        let cond = match (self.cx.hir.result_of(ty), self.cx.hir.result) {
+            (Some(_), Some(adt)) => {
+                let pat = self.alloc_pat(PatKind::Variant { adt, variant: 1, fields: Vec::new() }, ty, range);
+                ExprKind::Matches { value: read, pat }
+            }
+            _ => ExprKind::IsNull { value: read, negated: false },
+        };
+        let cond = self.alloc(cond, Ty::Bool, range);
+        let stmts = self.own_checks(clauses, None, range);
+        let then = self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range);
+        let test = self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range);
+        let again = self.alloc(ExprKind::Local(local), ty, range);
+        self.body.exprs[e.0 as usize].kind = ExprKind::Try(again);
+        let moved = ExprId(self.body.exprs.len() as u32);
+        let stmts = vec![Stmt::Let { local, init: Some(value) }, Stmt::Expr(test)];
+        self.replace(e, moved, ExprKind::Block { stmts, tail: Some(moved) });
+    }
+
+    /// The temporary that holds what the parameter `i` held on entry.
+    fn old_local(&mut self, i: usize, count: bool) -> LocalId {
+        if let Some(o) = self.olds.iter().find(|o| (o.0, o.1) == (i, count)) {
+            return o.2;
+        }
+        let ty = if count { Ty::INT } else { self.body.locals[self.own_params()[i].0 as usize].ty };
+        let local = self.temp(ty);
+        self.olds.push((i, count, local));
+        local
+    }
+
+    /// The body begins by keeping what its checks read on entry.
+    fn keep_olds(&mut self) {
+        let Some(root) = self.body.root.filter(|_| !self.olds.is_empty()) else { return };
+        let (ty, range) = (self.ty(root), self.range(root));
+        let mut stmts = Vec::new();
+        for (i, count, local) in std::mem::take(&mut self.olds) {
+            let read = self.read_named((self.own_params()[i], count), range);
+            stmts.push(Stmt::Let { local, init: Some(read) });
+        }
+        let gives = !matches!(ty, Ty::Unit | Ty::Never);
+        if !gives {
+            stmts.push(Stmt::Expr(root));
+        }
+        self.body.root = Some(self.alloc(ExprKind::Block { stmts, tail: gives.then_some(root) }, ty, range));
+    }
+
+    /// The expression `from` is now `to`: a `super.m()` still runs the
+    /// member it names.
+    pub(super) fn moved(&mut self, from: ExprId, to: ExprId) {
+        for e in self.body.direct.iter_mut().filter(|e| **e == from) {
+            *e = to;
+        }
+    }
+
+    /// The parameters written in the signature: a method has `self` before
+    /// them.
+    pub(super) fn own_params(&self) -> Vec<LocalId> {
+        let written = self.cx.hir.funcs[self.func.0 as usize].params.len();
+        let first = self.body.params.len().saturating_sub(written);
+        self.body.params[first..].to_vec()
+    }
+
+    /// Reports the calls of a function with a `requires` that were not made
+    /// by naming it, such as an operator: nothing checks the clauses there.
+    pub(super) fn unpledged(&mut self) {
+        if self.cx.hir.contracts.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        for e in &self.body.exprs {
+            if let ExprKind::Call { func, .. } = e.kind
+                && self.has_clause(func, false)
+                && !self.pledged.contains(&(func, e.span.range))
+                && !found.contains(&(func, e.span.range))
+            {
+                found.push((func, e.span.range));
+            }
+        }
+        for (func, range) in found {
+            let name = self.short_name(func);
+            self.error_help(
+                range,
+                format!("`{name}` has a `requires`, which is not checked yet where it is called in this way"),
+                format!("call it by its name: `{name}(...)`"),
+            );
+        }
+    }
+
+    /// What a clause names is read from `reads`, a local or its count:
+    /// `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
+    fn clause_check(&mut self, func: FuncId, c: &Clause, reads: &[(LocalId, bool)], range: TextRange) -> Option<Stmt> {
+        if reads.len() != c.named.len() {
+            return None;
+        }
+        let test = self.said_test(&c.said, reads, range);
         let word = if c.ensures { "ensures" } else { "requires" };
-        let mut parts = vec![InterpPart::Text(format!("`{}` {word} `{}`", self.short_name(func), c.text))];
+        let mut parts = Vec::new();
+        let mut before = format!("`{}` {word} `{}`", self.short_name(func), c.text);
         for (k, n) in c.named.iter().enumerate() {
-            let name = self.named_text(func, n);
-            parts.push(InterpPart::Text(format!("{} {name} is ", if k == 0 { ":" } else { "," })));
+            before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
+            parts.push(InterpPart::Text(std::mem::take(&mut before)));
             parts.push(InterpPart::Expr(self.read_named(reads[k], range)));
+        }
+        if !before.is_empty() {
+            parts.push(InterpPart::Text(before));
         }
         let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
         Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))
@@ -143,12 +358,6 @@ impl BodyCk<'_> {
     pub(super) fn short_name(&self, func: FuncId) -> String {
         let name = &self.cx.hir.funcs[func.0 as usize].name;
         name.rsplit('.').next().unwrap_or(name).to_string()
-    }
-
-    /// `to`, `xs.count` or `result`.
-    pub(super) fn named_text(&self, func: FuncId, n: &crate::contracts::Named) -> String {
-        let name = n.param.map_or("result", |i| self.cx.hir.funcs[func.0 as usize].params[i].name.as_str());
-        if n.count { format!("{name}.count") } else { name.to_string() }
     }
 
     fn read_named(&mut self, (local, count): (LocalId, bool), range: TextRange) -> ExprId {

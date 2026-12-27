@@ -7,13 +7,18 @@
 //! parameters it names, or their counts, and `result`. `check/contract.rs`
 //! says it of the arguments of a call and of what a `return` gives.
 
+pub mod compat;
+
+use std::collections::{BTreeMap, HashSet};
+
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
 use crate::check::known::{Linear, compared};
 use crate::check::prove::{Form, MOST_PLACES};
+use crate::collect::{Cx, Source};
 use crate::conds::{number, one_line};
-use crate::{AdtId, BinOp, Hir, Param, Ty};
+use crate::{AdtId, BinOp, FuncId, Hir, Param, Ty};
 
 /// The coefficients of a comparison add up to less than this, so that a
 /// check adds two halves of 32 bits in an `Int` each.
@@ -28,10 +33,14 @@ pub(crate) struct Named {
     pub param: Option<usize>,
     /// Its count, for a list.
     pub count: bool,
+    /// What it held on entry, for an `inout` parameter: `old(xs.count)`.
+    pub old: bool,
+    /// As a message writes it: `to`, `xs.count`, `old(n)` or `result`.
+    pub name: String,
 }
 
 /// A clause as written, over the places of its `Clause`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Said {
     All(Vec<Said>),
     Any(Vec<Said>),
@@ -59,7 +68,18 @@ struct Reader<'a> {
     params: &'a [Param],
     /// The type of the result, in an `ensures`.
     result: Option<Ty>,
+    ensures: bool,
+    /// Inside `old(...)`.
+    old: bool,
+    /// An `inout` parameter is what it held on entry, with no `old`.
+    entry: bool,
     named: Vec<Named>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(hir: &'a Hir, list: Option<AdtId>, params: &'a [Param], result: Option<Ty>, ensures: bool) -> Self {
+        Reader { hir, list, params, result, ensures, old: false, entry: false, named: Vec::new() }
+    }
 }
 
 /// The clause `node` of a function with these parameters. `ret` is its
@@ -86,7 +106,7 @@ pub(crate) fn read(
         (true, ret) => ret,
         (false, _) => None,
     };
-    let mut r = Reader { hir, list, params, result, named: Vec::new() };
+    let mut r = Reader::new(hir, list, params, result, ensures);
     let said = r.condition(&cond)?;
     if r.named.len() > MOST_PLACES {
         return Err((cond.text_range(), format!("a clause names at most {MOST_PLACES} places"), HELP.into()));
@@ -222,15 +242,35 @@ impl Reader<'_> {
                         if !a.sum.terms.is_empty() && self.names_both(&l, &r) {
                             return refuse(format!("`{}` multiplies two places", text()));
                         }
-                        let size = a.size.checked_mul(by.checked_abs().filter(|n| *n <= i64::MAX as i128).ok_or_else(large)?).filter(|s| *s < COEFF_END).ok_or_else(large)?;
+                        let size = a
+                            .size
+                            .checked_mul(by.checked_abs().filter(|n| *n <= i64::MAX as i128).ok_or_else(large)?)
+                            .filter(|s| *s < COEFF_END)
+                            .ok_or_else(large)?;
                         return Ok(Sum { sum: a.sum.times(by).ok_or_else(large)?, size });
                     }
                 };
                 Ok(Sum { sum: sum.ok_or_else(large)?, size: a.size + b.size })
             }
+            CALL_EXPR if let Some(inner) = old_of(node) => self.on_entry(node, &inner),
             CALL_EXPR => refuse(format!("`{}` is a call, which a clause cannot make", text())),
             _ => refuse(format!("`{}` is not a sum a clause can state", text())),
         }
+    }
+
+    /// `old(inner)`: each place of `inner` is what it held on entry.
+    fn on_entry(&mut self, node: &SyntaxNode, inner: &SyntaxNode) -> Result<Sum, Refused> {
+        if !self.ensures {
+            let what = "a `requires` is read on entry, where `old` says nothing more";
+            return Err((node.text_range(), what.into(), format!("write `{}`", one_line(&inner.text().to_string()))));
+        }
+        if self.old {
+            return Err((node.text_range(), "`old` inside `old` says nothing more".into(), "write it once".into()));
+        }
+        self.old = true;
+        let sum = self.sum(inner);
+        self.old = false;
+        sum
     }
 
     /// Whether neither side of a product is a constant.
@@ -261,11 +301,14 @@ impl Reader<'_> {
                     let what = format!("`{name}` is `lazy`: a clause that names it would evaluate it");
                     return refuse(what, "name a parameter that is not `lazy`");
                 }
-                if p.inout {
-                    let what = format!("a clause does not name an `inout` parameter yet, and `{name}` is one");
-                    return refuse(what, HELP);
+                if self.old && !p.inout {
+                    let what = format!("`{name}` never changes, so `old` says nothing of it");
+                    return refuse(what, "`old` is for an `inout` parameter: write the name alone");
                 }
                 (Some(i), p.ty)
+            }
+            None if name == "result" && self.old => {
+                return refuse("`result` has no value on entry".into(), "write it outside `old(...)`");
             }
             None if name == "result" => match self.result {
                 Some(t) => (None, t),
@@ -288,13 +331,25 @@ impl Reader<'_> {
             _ if list => return refuse(format!("`{name}` is a list"), "compare its count: `xs.count`"),
             _ => return refuse(format!("`{name}` is not an integer"), HELP),
         }
-        let named = Named { param, count };
+        let name = if count { format!("{name}.count") } else { name };
+        let old = self.old || self.entry && param.is_some_and(|i| self.params[i].inout);
+        let named = Named { param, count, old, name: if old { format!("old({name})") } else { name } };
         let at = self.named.iter().position(|n| *n == named).unwrap_or_else(|| {
             self.named.push(named);
             self.named.len() - 1
         });
         Ok(Sum { sum: Linear::place(at), size: 1 })
     }
+}
+
+/// What `old(...)` holds, when the call `node` is one.
+fn old_of(node: &SyntaxNode) -> Option<SyntaxNode> {
+    let mut parts = node.children();
+    let callee = parts.next().filter(|c| c.kind() == PATH_EXPR && c.text().to_string() == "old");
+    let (_, args) = (callee?, parts.next().filter(|a| a.kind() == ARG_LIST)?);
+    let mut args = args.children();
+    let arg = args.next().filter(|a| a.kind() == ARG && a.children().count() == 1)?;
+    if parts.next().is_some() || args.next().is_some() { None } else { arg.children().next() }
 }
 
 /// `a op b`, where a check adds up `a - b`, whose constant is an `Int`.
@@ -309,4 +364,97 @@ fn compare(node: &SyntaxNode, op: BinOp, a: Linear, b: Linear) -> Result<Said, R
 /// The member a `FIELD_EXPR` reads.
 fn member(node: &SyntaxNode) -> String {
     node.children().nth(1).filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).unwrap_or_default()
+}
+
+/// Gives each function that implements a member of a trait, or replaces a
+/// method of a superclass, the contract stated there (32.6): the same
+/// `requires`, and its `ensures` before those the function adds.
+pub(crate) fn inherit(cx: &mut Cx) {
+    if cx.hir.contracts.is_empty() {
+        return;
+    }
+    let mut stated: BTreeMap<FuncId, Vec<FuncId>> = BTreeMap::new();
+    let mut says = |f: FuncId, of: FuncId| {
+        let all = stated.entry(f).or_default();
+        if f != of && !all.contains(&of) {
+            all.push(of);
+        }
+    };
+    for (&f, &g) in &cx.hir.overrides {
+        says(f, g);
+    }
+    let impls = cx.hir.adts.iter().flat_map(|a| &a.impls).chain(cx.hir.builtin_impls.iter().map(|b| &b.1));
+    for i in impls {
+        for (&f, m) in i.funcs.iter().zip(&cx.hir.traits[i.trait_ref.trait_.0 as usize].members) {
+            says(f, m.func);
+        }
+    }
+    for (_, tr, f, _) in &cx.primitive_impls {
+        if let Some(m) = cx.hir.traits[tr.trait_.0 as usize].members.first() {
+            says(*f, m.func);
+        }
+    }
+    let mut done = HashSet::new();
+    for f in stated.keys() {
+        take(cx, &stated, &mut done, *f);
+    }
+}
+
+/// The contract of `f` with what `stated` says it takes, once.
+fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<FuncId>, f: FuncId) {
+    if !done.insert(f) {
+        return;
+    }
+    let Some(of) = stated.get(&f).filter(|of| !of.is_empty()) else { return };
+    for g in of {
+        take(cx, stated, done, *g);
+    }
+    let clauses = |cx: &Cx, f: FuncId, ensures: bool| -> Vec<Clause> {
+        cx.hir.contracts.get(&f).into_iter().flatten().filter(|c| c.ensures == ensures).cloned().collect()
+    };
+    let name = |cx: &Cx, f: FuncId| cx.hir.funcs[f.0 as usize].name.clone();
+    let span = cx.hir.funcs[f.0 as usize].span;
+    let needs = clauses(cx, of[0], false);
+    if let Some(own) = clauses(cx, f, false).first() {
+        let (me, up) = (name(cx, f), name(cx, of[0]));
+        let help = if needs.is_empty() {
+            format!("write it on `{up}`, so that every caller meets it")
+        } else {
+            format!("remove it: the `requires` of `{up}` holds here")
+        };
+        let what = format!("`{me}` takes the `requires` of `{up}`, and cannot write one");
+        cx.error(span.file, own.range, what, Some(help));
+    }
+    let same = |a: &Clause, b: &Clause| {
+        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count, n.old)).collect::<Vec<_>>();
+        a.said == b.said && places(a) == places(b)
+    };
+    for g in &of[1..] {
+        let others = clauses(cx, *g, false);
+        if others.len() != needs.len() || !needs.iter().zip(&others).all(|(a, b)| same(a, b)) {
+            let what = format!(
+                "`{}` stands for both `{}` and `{}`, which do not have the same `requires`",
+                name(cx, f),
+                name(cx, of[0]),
+                name(cx, *g)
+            );
+            cx.error(span.file, span.range, what, Some("write the same clauses on both".into()));
+        }
+    }
+    let mut all = needs;
+    for c in of.iter().flat_map(|g| clauses(cx, *g, true)).chain(clauses(cx, f, true)) {
+        if !all.iter().any(|a| a.ensures && same(a, &c)) {
+            all.push(c);
+        }
+    }
+    if all.is_empty() {
+        cx.hir.contracts.remove(&f);
+        return;
+    }
+    // Code the compiler writes without a source has no place for a check.
+    if !matches!(cx.sources[f.0 as usize], Source::Fun { .. } | Source::Generated { .. }) {
+        let what = format!("the contract of `{}` is not checked yet in what stands for it here", name(cx, of[0]));
+        cx.error(span.file, span.range, what, Some("write the member as a function (32.16)".into()));
+    }
+    cx.hir.contracts.insert(f, all);
 }

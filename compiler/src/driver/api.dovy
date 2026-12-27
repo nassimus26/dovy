@@ -21,7 +21,58 @@ internal value Decl(
     internal start: Int,
     // The condition of a type (32.2) as it is written, or nothing.
     internal cond: String = "",
+    internal contract: Contract = Contract(),
 )
+
+// What a function's contract (32.6) speaks of, as it is written.
+internal value Contract(
+    // Its parameters with their types, `inout` and `lazy` ones left out.
+    internal params: List<(String, String)> = [],
+    internal ret: String = "",
+    internal requires: List<String> = [],
+    internal ensures: List<String> = [],
+    // The end of the signature that is its contract.
+    internal written: String = "",
+)
+
+fun oneLineOf(text: String): String =
+    text.replace("\n", " ").split(" ").filter({ it != "" }).join(" ")
+
+fun contractOf(tree: Tree, n: Int): Contract {
+    var params: List<(String, String)> = []
+    var ret = ""
+    var requires: List<String> = []
+    var ensures: List<String> = []
+    var written = ""
+    for c in tree.nodes(n) {
+        let kind = tree.kinds[c]
+        if kind == Kind.PARAM_LIST {
+            for p in tree.nodes(c) {
+                let parts = tree.nodes(p).filter { tree.kinds[it] != Kind.ANNOTATION }
+                let isPlain = tree.token(p, Kind.LAZY_KW) < 0
+                if tree.kinds[p] == Kind.PARAM and parts.count > 1 and isPlain {
+                    let ty = nodeWords(tree, parts[1]).join(" ")
+                    let isMany = tree.token(p, Kind.DOT3) >= 0
+                    let whole = if isMany then "List < $ty >" else ty
+                    let isInout = tree.token(p, Kind.INOUT_KW) >= 0
+                    params.add((tree.textOf(parts[0]), if isInout then "inout $whole" else whole))
+                }
+            }
+        } else if kind == Kind.RET_TYPE and tree.firstNode(c) >= 0 {
+            ret = nodeWords(tree, tree.firstNode(c)).join(" ")
+        } else if kind == Kind.CONTRACT {
+            written += " ${nodeWords(tree, c).join(" ")}"
+            let first = tree.firstNode(c)
+            let text = if first >= 0 then oneLineOf(tree.textOf(first)) else ""
+            if tree.token(c, Kind.ENSURES_KW) >= 0 {
+                ensures.add(text)
+            } else {
+                requires.add(text)
+            }
+        }
+    }
+    return Contract(params, ret, requires, ensures, written)
+}
 
 // Each public declaration, by its path (`json/Parser.parse`): several for
 // overloads, in the order of the paths.
@@ -262,7 +313,7 @@ fun surfaceWalk(tree: Tree, node: Int, file: String, prefix: String, of: Kind?, 
         }
         let name = tree.textOf(at)
         let required = of == Kind.TRAIT_DECL and (kind == Kind.FUN_DECL or kind == Kind.PROPERTY) and tree.child(c, Kind.FUN_BODY) < 0
-        out.add("$prefix$name", Decl(signatureOf(tree, c), required, file, tree.starts[at], conditionOf(tree, c)))
+        out.add("$prefix$name", Decl(signatureOf(tree, c), required, file, tree.starts[at], conditionOf(tree, c), if kind == Kind.FUN_DECL then contractOf(tree, c) else Contract()))
         let body = tree.child(c, Kind.BODY)
         if body >= 0 {
             surfaceWalk(tree, body, file, "$prefix$name.", kind, out)

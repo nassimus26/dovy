@@ -26,8 +26,13 @@ extend BodyCk {
         let recv = localExpr(me, tree.starts[base], tree.ends[base])
         body.exprs[recv].ty = selfT
         let e = finishCall(g, recv, if call then args else [], start, end, expect)
-        if body.exprs[e].kind == E_CALL {
-            body.direct.add(e)
+        // The call itself, inside the block that computes what it needs
+        // first when it has an `inout` element or a `requires`.
+        for at in (0..<body.exprs.count).toList().reversed() {
+            if body.exprs[at].kind == E_CALL and body.exprs[at].b == recv {
+                body.direct.add(at)
+                break
+            }
         }
         return e
     }

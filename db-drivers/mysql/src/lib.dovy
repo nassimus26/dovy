@@ -936,7 +936,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
             return Err(driverError("the connection was given up when a statement on it was cancelled"))
         }
         let reply = Channel<Result<Outcome, DbError>>(capacity = 1)
-        let waiting = Waiting(self, n, reply, stops)
+        use waiting = Waiting(self, n, reply, stops)
         lines.get(n).send(Job(text, params, reply))
         waiting.sent = true
         let answer = reply.receive()
@@ -978,8 +978,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
     }
 }
 
-// The wait for a pooled connection's answer, held with `let` (not `use`), so
-// that its `close` is not interrupted by the cancellation it runs for. When the caller is cancelled,
+// The wait for a pooled connection's answer. When the caller is cancelled,
 // the server is asked to stop the statement and its answer is awaited, so
 // that the connection is ready for the next one; a connection that does not
 // answer is given up, which rolls its transaction back.
@@ -1049,7 +1048,7 @@ class PooledDriver(internal pool: Pool) : Driver {
         let begins = word == "begin" or word.startsWith("start transaction")
         let h = held
         let n = h ?? pool.acquire()?
-        let lease = Lease(self, n)
+        use lease = Lease(self, n)
         if ends {
             held = null
         } else if h == null and begins {

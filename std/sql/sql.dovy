@@ -202,8 +202,7 @@ fun succeeded<R>(r: Result<R>): Bool = match r {
 
 // The end of a transaction that a failure or a cancellation leaves: it is
 // rolled back, or the next call on the connection would join it and commit
-// it. It is held with `let`, not `use`: the `close` of an object let go is
-// not interrupted by the cancellation it runs for.
+// it.
 class Unsettled(db: Database, held: events.Held) : Closeable {
     // Set once the transaction ends another way.
     internal var settled = false
@@ -686,7 +685,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         // goes on failing. Events published inside wait for the commit
         // (24.9).
         let held = events.Held()
-        let end = Unsettled(self, held)
+        use end = Unsettled(self, held)
         match started(isolation) {
             Ok(l) -> { level = l }
             Err(e) -> {
@@ -769,10 +768,16 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     fun within<R>(limit: Duration?, body: () -> Result<R>): Result<R>? {
         let d = limit ?? return body()
         let at = depth
-        let got = timeout(d) {
+        let from = __monotonicNanos()
+        var got = timeout(d) {
             let r = body()
             checkCancelled()
             r
+        }
+        // The clock decides, not whether the timer ran in time: on a busy
+        // machine it may be late for a body that never waits.
+        if __monotonicNanos() - from >= d.nanos {
+            got = null
         }
         // The savepoints it was in are gone with it.
         depth = at

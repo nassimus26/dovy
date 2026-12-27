@@ -22,10 +22,6 @@ fun named(result: Int): Int ensures result > 0 = result
 
 fun later(a: lazy Int): Int requires a > 0 = 1
 
-fun change(a: inout Int) requires a > 0 {
-    a += 1
-}
-
 fun divided(a: Int): Int requires a / 2 > 0 = a
 
 fun large(a: Int): Int requires a * 2000000000 > 0 = a
@@ -37,8 +33,11 @@ fun plain(a: Int): Int requires a = a
 fun one(a: Int): Int requires a > 0 = a
 
 value Point(x: Int) {
-    fun up(by: Int): Int requires by > 0 = x + by
+    fun up(by: Int): Int requires by > x = x + by
 }
+
+@Deprecated("use `one`")
+fun marked(a: Int): Int requires a > 0 = a
 
 fun main() {
     let f = one

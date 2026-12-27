@@ -13,7 +13,7 @@
 // the old one in a temporary directory. As crates/dovy_cli/src/compat.rs.
 
 import fs
-import hir.{NumSet, allNumbers, between, writtenCond}
+import hir.{Answer, NumSet, Question, Whole, allNumbers, between, implied, writtenCond}
 import os
 
 // The verdicts, the worst first.
@@ -266,11 +266,9 @@ fun becameOf(old: List<Decl>, new: List<Decl>): List<Int> {
     }
     for k in 0..<old.count {
         if out[k] < 0 {
-            let rest = annotationsOf(old[k].signature).1
+            let rest = bareOf(old[k]).1
             for i in 0..<new.count {
-                if out[k] < 0 and not taken.contains(i) and annotationsOf(
-                    new[i].signature,
-                ).1 == rest {
+                if out[k] < 0 and not taken.contains(i) and bareOf(new[i]).1 == rest {
                     out[k] = i
                     taken.add(i)
                 }
@@ -419,6 +417,102 @@ fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: De
     return Change(COMPATIBLE, path, what, "the two hold the same values")
 }
 
+// The annotations of a declaration, and its signature without them and
+// without its contract.
+fun bareOf(d: Decl): (List<String>, String) {
+    let (found, rest) = annotationsOf(d.signature)
+    let end = rest.byteCount - d.contract.written.byteCount
+    return (found, if rest.endsWith(d.contract.written) then rest.__slice(0, end) else rest)
+}
+
+// The type written `ty` as a clause compares it: what it is made of, and
+// the conditions on the way there.
+fun wholeOf(of: Surface, path: String, name: String, ty: String): Whole {
+    let cut = rsplitOnce(path, "/")
+    let prefix = if cut != null then "${cut.0}/" else ""
+    let isInout = ty.startsWith("inout ")
+    var base = if isInout then ty.replace("inout ", "") else ty
+    var conds: List<String> = []
+    for _ in 0..<20 {
+        let head = base.split(" <")[0]
+        let alias = of.of("$prefix$head") ?? []
+        if alias.count != 1 or not hasWord(alias[0].signature, "type") {
+            return Whole(name, head, conds, isInout)
+        }
+        if alias[0].cond != "" {
+            conds.add(alias[0].cond)
+        }
+        let parts = unconditioned(alias[0].signature).split(" = ")
+        base = if parts.count > 1 then parts[1] else ""
+    }
+    return Whole(name, base, conds, isInout)
+}
+
+fun clausesShown(all: List<String>): String = all.map({ "`$it`" }).join(", ")
+
+fun placesAt(found: List<(String, String)>): String =
+    if found.isEmpty then "any values" else found.map({ "`${it.0}` = ${it.1}" }).join(" and ")
+
+// What a changed `requires` or `ensures` means (33.5).
+fun contractChanges(old: Surface, new: Surface, path: String, was: Decl, now: Decl): List<Change> {
+    var out: List<Change> = []
+    // Those who implement or replace it must meet it as well.
+    let isHeld = hasWord(bareOf(was).1, "open") or isInside(old, path, "trait")
+    for ensures in [false, true] {
+        let before = if ensures then was.contract.ensures else was.contract.requires
+        let after = if ensures then now.contract.ensures else now.contract.requires
+        if before == after {
+            continue
+        }
+        let verb = if ensures then "ensures" else "requires"
+        let what = match {
+            before.isEmpty -> "now $verb ${clausesShown(after)}"
+            after.isEmpty  -> "no longer $verb ${clausesShown(before)}"
+            else           -> "what it $verb changed from ${clausesShown(before)} to ${clausesShown(after)}"
+        }
+        let question = Question(
+            before,
+            after,
+            if ensures then was.contract.requires else [],
+            was.contract.params.map { wholeOf(old, path, it.0, it.1) },
+            if ensures then wholeOf(new, path, "result", now.contract.ret) else null,
+            ensures,
+        )
+        // Callers rely on the old `requires` and `ensures`.
+        let callers = implied(question, ensures)
+        let others = if isHeld then implied(question, not ensures) else Answer.Implied
+        out.add(
+            match (callers, others) {
+                (Answer.Witness(v), _)           -> Change(
+                    BREAKING,
+                    path,
+                    what,
+                    if ensures then "a caller can now see ${placesAt(v)}, which it ruled out" else "a call with ${placesAt(v)} was accepted and is now refused",
+                )
+                (_, Answer.Witness(v))           -> Change(
+                    BREAKING,
+                    path,
+                    what,
+                    if ensures then "what implements or replaces it could give ${placesAt(v)}, and no longer can" else "what implements or replaces it can now be called with ${placesAt(v)}",
+                )
+                (Answer.Implied, Answer.Implied) -> Change(
+                    COMPATIBLE,
+                    path,
+                    what,
+                    if ensures then "everything it promised still holds" else "every call it accepted is still accepted",
+                )
+                else                             -> Change(
+                    NOT_DECIDED,
+                    path,
+                    what,
+                    if ensures then "whether everything it promised still holds is not decided" else "whether every call it accepted is still accepted is not decided",
+                )
+            },
+        )
+    }
+    return out
+}
+
 // The differences of the signatures.
 internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
     var out: List<Change> = []
@@ -459,8 +553,8 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
                 out.add(one ?? changed)
                 continue
             }
-            let a = annotationsOf(was)
-            let b = annotationsOf(now[to[k]].signature)
+            let a = bareOf(old.decls[i][k])
+            let b = bareOf(now[to[k]])
             var found: List<Change> = []
             var known = true
             for x in a.0 {
@@ -484,6 +578,7 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
                 }
             }
             out.addAll(if known then found else [changed])
+            out.addAll(contractChanges(old, new, path, old.decls[i][k], now[to[k]]))
         }
     }
     for i in 0..<new.paths.count {
@@ -837,7 +932,7 @@ fun reportOf(changes: List<Change>, tag: String, last: Version?): String {
             "what is not decided counts as breaking, unless `dovy release` is given `--compatible NAME`\n",
         )
     }
-    out.append("compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n")
+    out.append("compared: signatures, annotations, contracts, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n")
     return out.build()
 }
 

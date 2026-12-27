@@ -1,0 +1,240 @@
+// Contracts that change from one version to the next (chapter 33.5), and
+// what `dovy check --compatibility` says of each. Both compilers read this
+// file. A line that starts with two spaces is in both versions, `-` in the
+// old one, `+` in the new one, and `=` gives the report.
+
+# a weaker requires
+- pub fun f(x: Int): Int requires x > 0 = 1
++ pub fun f(x: Int): Int requires x >= 0 = 1
+= compatible json/f: what it requires changed from `x > 0` to `x >= 0`
+=     every call it accepted is still accepted
+
+# a stronger one
+- pub fun f(x: Int): Int requires x >= 0 = 1
++ pub fun f(x: Int): Int requires x > 0 = 1
+= breaking json/f: what it requires changed from `x >= 0` to `x > 0`
+=     a call with `x` = 0 was accepted and is now refused
+
+# a first one
+- pub fun f(x: Int): Int = 1
++ pub fun f(x: Int): Int requires x > 0 = 1
+= breaking json/f: now requires `x > 0`
+=     a call with `x` = -9223372036854775808 was accepted and is now refused
+
+# one that is gone
+- pub fun f(x: Int): Int requires x > 0 = 1
++ pub fun f(x: Int): Int = 1
+= compatible json/f: no longer requires `x > 0`
+=     every call it accepted is still accepted
+
+# a clause the others imply
+- pub fun f(x: Int, y: Int): Int requires 0 < x and x < y = 1
++ pub fun f(x: Int, y: Int): Int requires 0 < x and x < y requires y > 1 = 1
+= compatible json/f: what it requires changed from `0 < x and x < y` to `0 < x and x < y`, `y > 1`
+=     every call it accepted is still accepted
+
+# the same, written otherwise
+- pub fun f(x: Int): Int requires x in 1..9 = 1
++ pub fun f(x: Int): Int requires 1 <= x and not (x >= 10) = 1
+= compatible json/f: what it requires changed from `x in 1..9` to `1 <= x and not (x >= 10)`
+=     every call it accepted is still accepted
+
+# a stronger ensures
+- pub fun f(x: Int): Int ensures result >= 0 = 1
++ pub fun f(x: Int): Int ensures result > 3 = 1
+= compatible json/f: what it ensures changed from `result >= 0` to `result > 3`
+=     everything it promised still holds
+
+# a weaker one
+- pub fun f(x: Int): Int ensures result > 0 = 1
++ pub fun f(x: Int): Int ensures result >= 0 = 1
+= breaking json/f: what it ensures changed from `result > 0` to `result >= 0`
+=     a caller can now see `result` = 0, which it ruled out
+
+# an ensures that is gone
+- pub fun f(x: Int): Int ensures result == x = 1
++ pub fun f(x: Int): Int = 1
+= breaking json/f: no longer ensures `result == x`
+=     a caller can now see `result` = -9223372036854775808 and `x` = -1, which it ruled out
+
+# a first ensures
+- pub fun f(x: Int): Int = 1
++ pub fun f(x: Int): Int ensures result == x = 1
+= compatible json/f: now ensures `result == x`
+=     everything it promised still holds
+
+# the old requires is assumed of an ensures
+- pub fun f(x: Int): Int requires x >= 0 ensures result >= 0 = 1
++ pub fun f(x: Int): Int requires x >= 0 ensures result >= x = 1
+= compatible json/f: what it ensures changed from `result >= 0` to `result >= x`
+=     everything it promised still holds
+
+# without it
+- pub fun f(x: Int): Int ensures result >= 0 = 1
++ pub fun f(x: Int): Int ensures result >= x = 1
+= breaking json/f: what it ensures changed from `result >= 0` to `result >= x`
+=     a caller can now see `result` = -9223372036854775808 and `x` = -9223372036854775808, which it ruled out
+
+# both change
+- pub fun f(x: Int): Int requires x > 5 ensures result > 5 = 1
++ pub fun f(x: Int): Int requires x > 0 ensures result > 0 = 1
+= breaking json/f: what it ensures changed from `result > 5` to `result > 0`
+=     a caller can now see `result` = 1 and `x` = 6, which it ruled out
+= compatible json/f: what it requires changed from `x > 5` to `x > 0`
+=     every call it accepted is still accepted
+
+# the count of a list is never below zero
+- pub fun f(xs: List<Int>): Int = 1
++ pub fun f(xs: List<Int>): Int requires xs.count >= 0 = 1
+= compatible json/f: now requires `xs.count >= 0`
+=     every call it accepted is still accepted
+
+# a list that must hold one
+- pub fun f(xs: List<Int>): Int = 1
++ pub fun f(xs: List<Int>): Int requires xs.isNotEmpty = 1
+= breaking json/f: now requires `xs.isNotEmpty`
+=     a call with `xs.count` = 0 was accepted and is now refused
+
+# the last parameter takes any number of values
+- pub fun f(xs: Int...): Int = 1
++ pub fun f(xs: Int...): Int requires xs.count > 0 = 1
+= breaking json/f: now requires `xs.count > 0`
+=     a call with `xs.count` = 0 was accepted and is now refused
+
+# several places
+- pub fun f<T>(xs: List<T>, from: Int, to: Int): Int requires 0 <= from and from <= to and to <= xs.count = 1
++ pub fun f<T>(xs: List<T>, from: Int, to: Int): Int requires 0 <= from and from < to and to <= xs.count = 1
+= breaking json/f: what it requires changed from `0 <= from and from <= to and to <= xs.count` to `0 <= from and from < to and to <= xs.count`
+=     a call with `from` = 0 and `to` = 0 and `xs.count` = 0 was accepted and is now refused
+
+# the ends of a small type
+- pub fun f(n: u8): Int = 1
++ pub fun f(n: u8): Int requires n <= 255 = 1
+= compatible json/f: now requires `n <= 255`
+=     every call it accepted is still accepted
+
+# the end of u64
+- pub fun f(n: u64): Int = 1
++ pub fun f(n: u64): Int requires n < 4611686018427387900 = 1
+= breaking json/f: now requires `n < 4611686018427387900`
+=     a call with `n` = 4611686018427387900 was accepted and is now refused
+
+# the condition of a parameter's type
+  pub type Port = Int where it in 1..65535
+- pub fun f(p: Port): Int = 1
++ pub fun f(p: Port): Int requires p > 0 = 1
+= compatible json/f: now requires `p > 0`
+=     every call it accepted is still accepted
+
+# one of its ends
+  pub type Port = Int where it in 1..65535
+- pub fun f(p: Port): Int = 1
++ pub fun f(p: Port): Int requires p > 1 = 1
+= breaking json/f: now requires `p > 1`
+=     a call with `p` = 1 was accepted and is now refused
+
+# a type made of another
+  pub type Some<T> = List<T> where it.count > 0
+  pub type Few = Some<Int> where it.count < 5
+- pub fun f(xs: Few): Int = 1
++ pub fun f(xs: Few): Int requires xs.count in 1..4 = 1
+= compatible json/f: now requires `xs.count in 1..4`
+=     every call it accepted is still accepted
+
+# the condition of the result's type
+  pub type Port = Int where it in 1..65535
+- pub fun f(): Port ensures result > 0 = 1
++ pub fun f(): Port = 1
+= compatible json/f: no longer ensures `result > 0`
+=     everything it promised still holds
+
+# a factor, which the search divides by
+- pub fun f(x: Int): Int = 1
++ pub fun f(x: Int): Int requires 3 * x != 21 = 1
+= breaking json/f: now requires `3 * x != 21`
+=     a call with `x` = 7 was accepted and is now refused
+
+# a sum the search does not find
+- pub fun f(x: Int, y: Int): Int requires x > 100 = 1
++ pub fun f(x: Int, y: Int): Int requires x > 100 and 2 * x + 3 * y != 1001 = 1
+= not decided json/f: what it requires changed from `x > 100` to `x > 100 and 2 * x + 3 * y != 1001`
+=     whether every call it accepted is still accepted is not decided
+
+# a clause that is not read yet
+- pub fun f(x: Int): Int requires isGood(x) = 1
++ pub fun f(x: Int): Int requires isGood(x) and x > 0 = 1
+= not decided json/f: what it requires changed from `isGood(x)` to `isGood(x) and x > 0`
+=     whether every call it accepted is still accepted is not decided
+
+# a parameter whose type is not known
+- pub fun f(x: net.Port): Int = 1
++ pub fun f(x: net.Port): Int requires x > 0 = 1
+= not decided json/f: now requires `x > 0`
+=     whether every call it accepted is still accepted is not decided
+
+# an annotation and a contract together
+- @NoFail pub fun f(x: Int): Int = 1
++ pub fun f(x: Int): Int requires x != 0 = 1
+= breaking json/f: is no longer `@NoFail`
+=     a caller marked `@NoFail` stops compiling
+= breaking json/f: now requires `x != 0`
+=     a call with `x` = 0 was accepted and is now refused
+
+# a signature that changed is told as one
+- pub fun f(x: Int): Int requires x > 0 = 1
++ pub fun f(x: i32): Int requires x > 1 = 1
+= breaking json/f: `pub fun f ( x : Int ) : Int requires x > 0` is now `pub fun f ( x : i32 ) : Int requires x > 1`
+
+# a trait's method: its implementations meet it too
+  pub trait Shape {
+-     fun side(n: Int): Int requires n > 0
++     fun side(n: Int): Int requires n >= 0
+  }
+= breaking json/Shape.side: what it requires changed from `n > 0` to `n >= 0`
+=     what implements or replaces it can now be called with `n` = 0
+
+# and what they may give
+  pub trait Shape {
+-     fun side(n: Int): Int ensures result >= 0
++     fun side(n: Int): Int ensures result > 0
+  }
+= breaking json/Shape.side: what it ensures changed from `result >= 0` to `result > 0`
+=     what implements or replaces it could give `result` = 0, and no longer can
+
+# the same meaning
+  pub trait Shape {
+-     fun side(n: Int): Int requires n > 0
++     fun side(n: Int): Int requires n >= 1
+  }
+= compatible json/Shape.side: what it requires changed from `n > 0` to `n >= 1`
+=     every call it accepted is still accepted
+
+# what an inout parameter holds at the end
+- pub fun f(n: inout Int) ensures n > old(n) {}
++ pub fun f(n: inout Int) ensures n >= old(n) {}
+= breaking json/f: what it ensures changed from `n > old(n)` to `n >= old(n)`
+=     a caller can now see `n` = -9223372036854775808 and `old(n)` = -9223372036854775808, which it ruled out
+
+# the same, said otherwise
+- pub fun f(xs: inout List<Int>) ensures xs.count == old(xs.count) + 1 {}
++ pub fun f(xs: inout List<Int>) ensures xs.count - 1 == old(xs.count) {}
+= compatible json/f: what it ensures changed from `xs.count == old(xs.count) + 1` to `xs.count - 1 == old(xs.count)`
+=     everything it promised still holds
+
+# an ensures that the requires makes certain on entry
+- pub fun f(n: inout Int) requires n > 0 ensures n > old(n) {}
++ pub fun f(n: inout Int) requires n > 0 ensures n > old(n) and old(n) > 0 {}
+= compatible json/f: what it ensures changed from `n > old(n)` to `n > old(n) and old(n) > 0`
+=     everything it promised still holds
+
+# but not at the end
+- pub fun f(n: inout Int) requires n > 0 ensures n < old(n) and n > 0 {}
++ pub fun f(n: inout Int) requires n > 0 ensures n < old(n) {}
+= breaking json/f: what it ensures changed from `n < old(n) and n > 0` to `n < old(n)`
+=     a caller can now see `n` = -9223372036854775808 and `old(n)` = 1, which it ruled out
+
+# a stronger requires of an inout parameter
+- pub fun f(n: inout Int) requires n > 0 {}
++ pub fun f(n: inout Int) requires n > 1 {}
+= breaking json/f: what it requires changed from `n > 0` to `n > 1`
+=     a call with `n` = 1 was accepted and is now refused

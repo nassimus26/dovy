@@ -26,6 +26,45 @@ pub struct Decl {
     pub start: usize,
     /// The condition of a type (32.2) as it is written, or nothing.
     pub cond: String,
+    pub fun: Fun,
+}
+
+/// What a function's contract (32.6) speaks of, as it is written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Fun {
+    /// Its parameters with their types, `lazy` ones left out: `inout List
+    /// < Int >` for one that is `inout`.
+    pub params: Vec<(String, String)>,
+    pub ret: String,
+    pub requires: Vec<String>,
+    pub ensures: Vec<String>,
+    /// The end of the signature that is its contract.
+    pub written: String,
+}
+
+fn fun(n: &SyntaxNode) -> Fun {
+    let mut out = Fun::default();
+    let kids = |n: &SyntaxNode, k: SyntaxKind| n.children().filter(move |c| c.kind() == k).collect::<Vec<_>>();
+    for p in kids(n, SyntaxKind::PARAM_LIST).iter().flat_map(|l| kids(l, SyntaxKind::PARAM)) {
+        let has = |k: SyntaxKind| p.children_with_tokens().any(|t| t.kind() == k);
+        let mut parts = p.children().filter(|c| c.kind() != SyntaxKind::ANNOTATION);
+        if let (Some(name), Some(ty), false) = (parts.next(), parts.next(), has(SyntaxKind::LAZY_KW)) {
+            let ty = words(&ty).join(" ");
+            let ty = if has(SyntaxKind::DOT3) { format!("List < {ty} >") } else { ty };
+            let ty = if has(SyntaxKind::INOUT_KW) { format!("inout {ty}") } else { ty };
+            out.params.push((name.text().to_string(), ty));
+        }
+    }
+    out.ret =
+        kids(n, SyntaxKind::RET_TYPE).iter().flat_map(|r| r.children().next()).map(|t| words(&t).join(" ")).collect();
+    for c in kids(n, SyntaxKind::CONTRACT) {
+        out.written += &format!(" {}", words(&c).join(" "));
+        let ensures = c.first_token().is_some_and(|t| t.kind() == SyntaxKind::ENSURES_KW);
+        let text = c.children().next().map(|e| e.text().to_string()).unwrap_or_default();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if ensures { out.ensures.push(text) } else { out.requires.push(text) }
+    }
+    out
 }
 
 /// The surface of a package's source files, given as paths relative to
@@ -140,6 +179,7 @@ fn implementations(n: &SyntaxNode, file: &str, prefix: &str) -> Vec<(String, Vec
             file: file.to_string(),
             start: t.text_range().start().into(),
             cond: String::new(),
+            fun: Fun::default(),
         };
         let both = words(ty).into_iter().chain([":".to_string()]).chain(words(&t)).collect();
         out.push((format!("{prefix}{}: {}", words(ty).concat(), words(&t).concat()), both, decl));
@@ -191,6 +231,7 @@ fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, out: &mut
             file: file.to_string(),
             start,
             cond: condition(&c),
+            fun: if kind == "FUN_DECL" { fun(&c) } else { Fun::default() },
         });
         if let Some(body) = c.children().find(|b| kind_name(b) == "BODY") {
             walk(&body, file, &format!("{prefix}{name}."), Some(&kind), out);
@@ -346,6 +387,7 @@ pub let LIMIT: Int = 3
                     file: String::new(),
                     start: 0,
                     cond: String::new(),
+                    fun: Fun::default(),
                 });
             }
         }

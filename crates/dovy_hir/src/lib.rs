@@ -24,7 +24,7 @@ pub mod comptime;
 pub mod conds;
 mod constraints;
 mod consume;
-mod contracts;
+pub mod contracts;
 pub mod costs;
 pub mod costs_report;
 mod declared;
@@ -494,6 +494,10 @@ pub struct Hir {
     /// Methods marked `@ParksLocked`: they may park holding their object's
     /// lock, by the author's choice (chapter 11.6).
     pub parks_locked: Vec<FuncId>,
+    /// Methods made by the compiler that only call the object's own methods
+    /// (`__dynCall`, chapter 2.15): each of those takes the lock, so these
+    /// hold none, while they convert the arguments and the result.
+    pub unlocked: std::collections::HashSet<FuncId>,
     /// The functions held to `@NoCopy` (chapter 33.1): a call makes their
     /// `inout` arguments held once before it.
     pub no_copy: std::collections::HashSet<FuncId>,
