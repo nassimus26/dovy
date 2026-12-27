@@ -375,6 +375,13 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
         return lineAt(textAt(f), if made >= 0 then made else start)
     }
 
+    // The line `f` is said to be on: a wrapped function is where its name
+    // is, though its code is at the annotation.
+    internal fun lineNamed(f: Int): Int {
+        let named = cx.wrapName(f)
+        return if named >= 0 and cx.writtenFor(f) >= 0 then lineAt(textAt(f), named) else self.lineIn(f, self.nameStart(f))
+    }
+
     // A member is marked only where a call through the trait knows it.
     internal fun unmarked(out: inout List<BodyError>) {
         for a in program.adts {

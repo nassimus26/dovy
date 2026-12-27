@@ -230,6 +230,12 @@ impl Files {
         text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count() + 1
     }
 
+    /// Whether a place is in the text of the program: what an annotation
+    /// makes stands after it.
+    pub fn written(&self, span: Span) -> bool {
+        self.0.get(span.file).is_some_and(|t| (u32::from(span.range.start()) as usize) < t.len())
+    }
+
     /// The text of a line, without the space around it.
     pub fn text(&self, file: usize, line: usize) -> &str {
         self.0.get(file).and_then(|t| t.lines().nth(line - 1)).map_or("", str::trim)

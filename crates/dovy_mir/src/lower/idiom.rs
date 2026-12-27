@@ -102,6 +102,8 @@ fn call_body(body: &hir::Body, root: ExprId, target: hir::FuncId) -> hir::Body {
         live_lanes: Vec::new(),
         tested: Vec::new(),
         proved: Vec::new(),
+        settled: Vec::new(),
+        never_taken: Vec::new(),
         may_break: Vec::new(),
         facts: Vec::new(),
     }

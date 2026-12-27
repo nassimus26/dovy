@@ -716,6 +716,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The `Bool` `e`, with the temporaries made for it released before
     // the code that depends on it.
     internal fun condition(e: Int): Operand {
+        let known = knownBool(e)
+        if known >= 0 {
+            return intOp(known, MTy.I8)
+        }
         openTemps()
         let v = expr(e)
         return op(settle(v, BOOL), MTy.I8)
@@ -2369,7 +2373,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun logic(x: Expr): Val {
+        // A side whose answer is known, and that does nothing else.
+        let neutral = if x.c == 1 then 0 else 1
+        if knownBool(x.b) == neutral {
+            return expr(x.a)
+        }
+        let first = self.decided(x.a)
+        if first == 1 - neutral {
+            return Val.Op(intOp(first, MTy.I8))
+        }
         let result = temp(MTy.I8)
+        if first >= 0 {
+            branchInto(result, BOOL, x.b)
+            return Val.Op(Operand.Copy(result))
+        }
         let ca = condition(x.a)
         let rhs = newBlock()
         let short = newBlock()
@@ -2387,7 +2404,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // 1 or 0, and -1 when it is not known. A literal, a comparison of size
     // parameters and numbers, a constant, the prelude's `__sameType`, and
     // those joined by `and`, `or` and `not`.
-    fun knownBool(e: Int): Int {
+    internal fun knownBool(e: Int): Int {
+        let settled = self.quietAnswer(e)
+        if settled >= 0 {
+            return settled
+        }
         let x = body.exprs[e]
         let k = x.kind
         if k == E_LIT {
@@ -2474,7 +2495,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // A condition known for this instance: only the branch taken is
         // lowered, so that what the other one calls is not made an
         // instance of.
-        let known = knownBool(cond)
+        let known = self.decided(cond)
         if known >= 0 {
             let km = l.mty(t)
             var kr: Place? = null
@@ -2518,6 +2539,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun whileLoop(x: Expr): Val {
+        if self.always(x.a, 0) {
+            return Val.None
+        }
         let plan = self.smallLoop(x.a, x.b)
         if plan != null {
             self.smallWhile(plan, x.a, x.b)
