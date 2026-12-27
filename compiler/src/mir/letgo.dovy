@@ -27,7 +27,8 @@ value Given(internal at: Int, internal whole: Bool, internal kind: Int, internal
 // A local, or what it points to, at an offset, as one number.
 const SLOT_BASE: Int = 1099511627776
 
-internal fun slotOf(deref: Bool, local: Int, offset: Int): Int = (local * 2 + (if deref then 1 else 0)) * SLOT_BASE + offset
+internal fun slotOf(deref: Bool, local: Int, offset: Int): Int =
+    (local * 2 + (if deref then 1 else 0)) * SLOT_BASE + offset
 
 internal fun slotAt(p: Place): Int = slotOf(p.deref, p.local, p.offset)
 
@@ -134,6 +135,33 @@ internal class LetGo(program: Program) {
     var gives: List<Bool> = []
     // The program has no heap (`freestanding`).
     internal var bare = false
+    // What each function runs as it lets go of a lambda, by `statementKey`,
+    // and the functions that let go of what it gives them (lambdas.dovy).
+    internal var lambdas: List<Map<Int, List<Int>>> = []
+    internal var takers: List<List<Int>> = []
+
+    // Adds to `out` the functions that what those in it let go of with a
+    // lambda depends on.
+    internal fun addTakers(out: inout List<Bool>) {
+        if takers.isEmpty {
+            return
+        }
+        var todo: List<Int> = []
+        for i in 0..<out.count {
+            if out[i] {
+                todo.add(i)
+            }
+        }
+        while true {
+            let f = todo.removeLast() ?? return
+            for g in takers[f] {
+                if not out[g] {
+                    out[g] = true
+                    todo.add(g)
+                }
+            }
+        }
+    }
     // Those asked about already, while a local is looked at.
     var seen: Set<Int> = Set()
 
@@ -210,6 +238,16 @@ internal class LetGo(program: Program) {
         let from = body.from ?? cameFrom(func, body.failing)
         body.from = from
         return not isEmptyAt(func, from, b, k, slotAt(p)) and not givenBack(func, body, from, b, k, slotAt(p))
+    }
+
+    // Whether what `f` reads at `p` is held by something else too: it is
+    // that one's end that may end an object.
+    internal fun heldElsewhere(f: Int, p: Place): Bool {
+        if bodies.isEmpty {
+            return false
+        }
+        let body = bodies[f] ?? return false
+        return body.kept.contains(slotAt(p)) or (not p.deref and borrowed(f, p.local, p.offset))
     }
 
     // Whether what the local `l` of the function `f` holds at `offset` is
@@ -534,7 +572,7 @@ fun givenBack(f: Function, body: LetGoBody, from: List<List<Int>>, block: Int, a
                 Stmt.Assign(to, rv) if test >= 0 and not to.deref and to.local == test and to.offset == 0 -> {
                     test = -1
                     match rv {
-                        Rvalue.Use(Operand.Copy(p))                                              -> {
+                        Rvalue.Use(Operand.Copy(p))                                           -> {
                             test = scalarLocal(p)
                         }
                         Rvalue.Bin(op, _, Operand.Copy(p), Operand.Const(Const.Int(n, _)), _) -> {
@@ -550,7 +588,7 @@ fun givenBack(f: Function, body: LetGoBody, from: List<List<Int>>, block: Int, a
                                 }
                             }
                         }
-                        else                                                                     -> {}
+                        else                                                                  -> {}
                     }
                 }
                 else                                                                                      -> {}
