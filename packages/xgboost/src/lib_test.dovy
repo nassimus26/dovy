@@ -101,4 +101,7 @@ test "rows of numbers make a matrix and classes come back as probabilities" {
     let p = t.toList()
     assert p[0] > p[1] and p[0] > p[2]
     assert p[4] > p[3] and p[4] > p[5]
+    let named = Params(objective = "multi:softprob", extra = ["num_class": "3"])
+    assert named.toList().count { it.0 == "num_class" } == 1
+    assert train(named, data, 2).mustOk().predictTensor(data).mustOk().shape == [90, 3]
 }
