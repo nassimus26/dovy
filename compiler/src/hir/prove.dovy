@@ -1,0 +1,742 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The proof procedure of chapter 32.9: whether a condition on integers
+// follows from the facts in force. It knows nothing of the program: a
+// place is a number, given in the order places first appear, and a fact
+// is a `Form` over places. The steps, their order and their limits are
+// those of the chapter and of crates/dovy_hir/src/check/prove.rs, so that
+// both compilers prove the same programs.
+
+// The limits of a query (32.9, 9).
+pub const MOST_PLACES: Int = 12
+pub const MOST_CASES: Int = 8
+pub const MOST_INEQS: Int = 64
+// A coefficient is below 2^31 in size.
+const COEFF_END: Int = 2147483648
+const LIMB: Int = 4294967296
+
+// The quotient rounded down, and what it leaves, for `b > 0`.
+fun floorDiv(a: Int, b: Int): Int {
+    let q = a / b
+    return if a % b < 0 then q - 1 else q
+}
+
+fun floorMod(a: Int, b: Int): Int {
+    let r = a % b
+    return if r < 0 then r + b else r
+}
+
+// An exact integer, a*2^96 + b*2^64 + c*2^32 + d, with `b`, `c` and `d`
+// in 0..<2^32. A constant is below 2^100 and a coefficient below 2^31,
+// so the sum of two products made by an elimination is below 2^132: more
+// than 128 bits hold, and well inside what this does.
+pub value Exact(pub a: Int, pub b: Int, pub c: Int, pub d: Int) {
+    pub fun plus(o: Exact): Exact = carried(a + o.a, b + o.b, c + o.c, d + o.d)
+
+    // By a number of 0..<2^31.
+    pub fun times(n: Int): Exact = carried(a * n, b * n, c * n, d * n)
+
+    pub fun negated(): Exact = carried(-a, -b, -c, -d)
+
+    pub fun isNegative(): Bool = a < 0
+
+    // Divided by `n > 0`, rounded down.
+    pub fun over(n: Int): Exact {
+        if n == 1 {
+            return self
+        }
+        let top = floorDiv(a, n)
+        var rest = floorMod(a, n)
+        var limbs = [b, c, d]
+        for i in 0..<3 {
+            if n < COEFF_END {
+                let whole = rest * LIMB + limbs[i]
+                limbs[i] = whole / n
+                rest = whole % n
+            } else {
+                // Bit by bit: `rest` twice can pass 63 bits, not 64.
+                var q = 0
+                var bit = LIMB / 2
+                let by = u64(n)
+                var left = u64(rest)
+                while bit > 0 {
+                    left = left * 2 + (if limbs[i] / bit % 2 == 1 then 1 else 0)
+                    q *= 2
+                    if left >= by {
+                        left -= by
+                        q += 1
+                    }
+                    bit /= 2
+                }
+                limbs[i] = q
+                rest = Int(left)
+            }
+        }
+        return Exact(top, limbs[0], limbs[1], limbs[2])
+    }
+
+    // At most `o`.
+    pub fun atMost(o: Exact): Bool {
+        if a != o.a {
+            return a < o.a
+        }
+        if b != o.b {
+            return b < o.b
+        }
+        if c != o.c {
+            return c < o.c
+        }
+        return d <= o.d
+    }
+
+    // Below 2^100 in size.
+    pub fun inBounds(): Bool =
+        a < 16 and (a > -16 or (a == -16 and (b != 0 or c != 0 or d != 0)))
+}
+
+fun carried(a: Int, b: Int, c: Int, d: Int): Exact {
+    let c2 = c + floorDiv(d, LIMB)
+    let b2 = b + floorDiv(c2, LIMB)
+    return Exact(a + floorDiv(b2, LIMB), floorMod(b2, LIMB), floorMod(c2, LIMB), floorMod(d, LIMB))
+}
+
+pub fun exact(n: Int): Exact = carried(0, 0, 0, n)
+
+// c1*p1 + ... + cn*pn <= k, the places in order and no coefficient zero.
+// With no place left it says 0 <= k.
+pub value Ineq(pub places: List<Int>, pub coeffs: List<Int>, pub k: Exact) {
+    pub fun sameLeft(o: Ineq): Bool = places == o.places and coeffs == o.coeffs
+
+    // Whether it is `0 <= k` with a negative `k`: it never holds.
+    pub fun isFalse(): Bool = places.isEmpty and k.isNegative()
+
+    pub fun isTrue(): Bool = places.isEmpty and not k.isNegative()
+
+    // Divided by the greatest common divisor of the coefficients.
+    pub fun normal(): Ineq {
+        var g = 0
+        for c in coeffs {
+            g = gcd(if c < 0 then -c else c, g)
+        }
+        if g <= 1 {
+            return self
+        }
+        return Ineq(places, coeffs.map { c -> c / g }, k.over(g))
+    }
+
+    // Whether the numbers of a normal form are ones the procedure holds.
+    pub fun inBounds(): Bool {
+        for c in coeffs {
+            if c >= COEFF_END or c <= -COEFF_END {
+                return false
+            }
+        }
+        return k.inBounds()
+    }
+
+    // Its contrary: the sum is at least k + 1.
+    pub fun contrary(): Ineq =
+        Ineq(places, coeffs.map { c -> -c }, k.negated().plus(exact(-1)))
+}
+
+fun gcd(a: Int, b: Int): Int {
+    var x = a
+    var y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    return x
+}
+
+// A condition: inequalities joined by `and` and `or`. `x == y` is an
+// `All` of `<=` and then `>=`; `x != y` an `Any` of `<` and then `>`.
+pub enum Form {
+    One(ineq: Ineq)
+    All(parts: List<Form>)
+    Any(parts: List<Form>)
+}
+
+pub fun contraryOf(f: Form): Form = match f {
+    Form.One(i)     -> Form.One(i.contrary())
+    Form.All(parts) -> Form.Any(parts.map { p -> contraryOf(p) })
+    Form.Any(parts) -> Form.All(parts.map { p -> contraryOf(p) })
+}
+
+// `f` in normal form: what always holds is an `All` of nothing, and with
+// `drop`, so is an inequality whose numbers pass the bounds.
+fun normalForm(f: Form, drop: Bool): Form {
+    match f {
+        Form.One(i)     -> {
+            let n = i.normal()
+            if n.isTrue() or (drop and not n.inBounds()) {
+                return Form.All([])
+            }
+            return Form.One(n)
+        }
+        Form.All(parts) -> {
+            var out: List<Form> = []
+            for p in parts {
+                match normalForm(p, drop) {
+                    Form.All(inner) -> {
+                        for q in inner {
+                            out.add(q)
+                        }
+                    }
+                    other           -> out.add(other)
+                }
+            }
+            return if out.count == 1 then out[0] else Form.All(out)
+        }
+        Form.Any(parts) -> {
+            var out: List<Form> = []
+            for p in parts {
+                match normalForm(p, drop) {
+                    Form.Any(inner) -> {
+                        for q in inner {
+                            out.add(q)
+                        }
+                    }
+                    other           -> out.add(other)
+                }
+            }
+            return if out.count == 1 then out[0] else Form.Any(out)
+        }
+    }
+}
+
+fun formInBounds(f: Form): Bool = match f {
+    Form.One(i)     -> i.inBounds()
+    Form.All(parts) -> parts.all { p -> formInBounds(p) }
+    Form.Any(parts) -> parts.all { p -> formInBounds(p) }
+}
+
+// The cases `f` splits into, counted up to one past `MOST_CASES`.
+fun casesOf(f: Form): Int {
+    var n = 1
+    match f {
+        Form.One(_)     -> {}
+        Form.All(parts) -> {
+            for p in parts {
+                n = min(n * casesOf(p), MOST_CASES + 1)
+            }
+        }
+        Form.Any(parts) -> {
+            n = 0
+            for p in parts {
+                n = min(n + casesOf(p), MOST_CASES + 1)
+            }
+        }
+    }
+    return n
+}
+
+// The inequalities of `f`, whatever joins them.
+fun ineqsOf(f: Form, out: inout List<Ineq>) {
+    match f {
+        Form.One(i)     -> { out.add(i) }
+        Form.All(parts) -> {
+            for p in parts {
+                ineqsOf(p, &out)
+            }
+        }
+        Form.Any(parts) -> {
+            for p in parts {
+                ineqsOf(p, &out)
+            }
+        }
+    }
+}
+
+pub fun sameForm(a: Form, b: Form): Bool {
+    match (a, b) {
+        (Form.One(x), Form.One(y)) -> { return x == y }
+        (Form.All(x), Form.All(y)) -> { return sameForms(x, y) }
+        (Form.Any(x), Form.Any(y)) -> { return sameForms(x, y) }
+        else                       -> { return false }
+    }
+}
+
+fun sameForms(a: List<Form>, b: List<Form>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for i in 0..<a.count {
+        if not sameForm(a[i], b[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+// What a query answers. `limit` is "" or the limit that stopped it:
+// `cases`, `places`, `inequalities`, `numbers`. `used` holds the positions
+// of the facts a proof leaned on, in order.
+pub value Proof(
+    pub proved: Bool,
+    pub limit: String = "",
+    pub used: List<Int> = [],
+)
+
+// An inequality held by a query, with the facts it comes from: bit `i`
+// for the `i`th fact collected.
+value HeldIneq(ineq: Ineq, from: u64)
+
+// Adds `h` in normal form: dropped when it always holds or passes the
+// number bounds, and one with the same left side keeps the smaller `k`.
+fun hold(h: HeldIneq, held: inout List<HeldIneq>) {
+    let n = h.ineq.normal()
+    if n.isTrue() or not n.inBounds() {
+        return
+    }
+    for i in 0..<held.count {
+        if held[i].ineq.sameLeft(n) {
+            if not held[i].ineq.k.atMost(n.k) {
+                held[i] = HeldIneq(n, h.from)
+            }
+            return
+        }
+    }
+    held.add(HeldIneq(n, h.from))
+}
+
+// The facts a contradiction in `held` comes from, or null without one.
+fun contradiction(held: List<HeldIneq>): u64? {
+    for h in held {
+        if h.ineq.isFalse() {
+            return h.from
+        }
+    }
+    return null
+}
+
+// `a` and `b` joined so that the place at `i` of `a` and `j` of `b`,
+// with coefficients of opposite signs, is gone.
+fun joinedAt(a: Ineq, b: Ineq, i: Int, j: Int): Ineq {
+    let p = if a.coeffs[i] < 0 then -a.coeffs[i] else a.coeffs[i]
+    let q = if b.coeffs[j] < 0 then -b.coeffs[j] else b.coeffs[j]
+    let g = gcd(p, q)
+    let ta = q / g
+    let tb = p / g
+    var places: List<Int> = []
+    var coeffs: List<Int> = []
+    var x = 0
+    var y = 0
+    while x < a.places.count or y < b.places.count {
+        if y >= b.places.count or (x < a.places.count and a.places[x] < b.places[y]) {
+            places.add(a.places[x])
+            coeffs.add(a.coeffs[x] * ta)
+            x += 1
+        } else if x >= a.places.count or b.places[y] < a.places[x] {
+            places.add(b.places[y])
+            coeffs.add(b.coeffs[y] * tb)
+            y += 1
+        } else {
+            let c = a.coeffs[x] * ta + b.coeffs[y] * tb
+            if c != 0 {
+                places.add(a.places[x])
+                coeffs.add(c)
+            }
+            x += 1
+            y += 1
+        }
+    }
+    return Ineq(places, coeffs, a.k.times(ta).plus(b.k.times(tb)))
+}
+
+// `held` without the place `p` (Fourier and Motzkin).
+fun withoutPlace(held: List<HeldIneq>, p: Int): List<HeldIneq> {
+    var out: List<HeldIneq> = []
+    var above: List<Int> = []
+    var below: List<Int> = []
+    var ats: List<Int> = []
+    for i in 0..<held.count {
+        let at = held[i].ineq.places.indexOf(p) ?? -1
+        ats.add(at)
+        if at < 0 {
+            out.add(held[i])
+        } else if held[i].ineq.coeffs[at] > 0 {
+            above.add(i)
+        } else {
+            below.add(i)
+        }
+    }
+    for i in above {
+        for j in below {
+            hold(
+                HeldIneq(
+                    joinedAt(held[i].ineq, held[j].ineq, ats[i], ats[j]),
+                    held[i].from | held[j].from,
+                ),
+                &out,
+            )
+        }
+    }
+    return out
+}
+
+// The search of one query: the forms to split, each with its facts.
+class ProofSearch(forms: List<Form>, froms: List<u64>) {
+    pub var limit = ""
+    pub var used: u64 = 0
+
+    // Whether every case from the forms still to split, `held` being
+    // what the choices so far hold, ends in a contradiction.
+    fun closed(todo: List<Form>, marks: List<u64>, held: List<HeldIneq>): Bool {
+        var next = todo
+        var nextMarks = marks
+        var now = held
+        while next.count > 0 {
+            let f = next.removeLast() ?? Form.All([])
+            let mark = nextMarks.removeLast() ?? 0
+            match f {
+                Form.One(i)     -> hold(HeldIneq(i, mark), &now)
+                Form.All(parts) -> {
+                    var k = parts.count - 1
+                    while k >= 0 {
+                        next.add(parts[k])
+                        nextMarks.add(mark)
+                        k -= 1
+                    }
+                }
+                Form.Any(parts) -> {
+                    for p in parts {
+                        var inner = next
+                        var innerMarks = nextMarks
+                        inner.add(p)
+                        innerMarks.add(mark)
+                        if not closed(inner, innerMarks, now) {
+                            return false
+                        }
+                    }
+                    // The choice itself was needed.
+                    used = used | mark
+                    return true
+                }
+            }
+        }
+        return leaf(now)
+    }
+
+    fun leaf(start: List<HeldIneq>): Bool {
+        var held = start
+        let first = contradiction(held)
+        if first != null {
+            used = used | first
+            return true
+        }
+        while true {
+            var p = -1
+            for h in held {
+                if h.ineq.places.count > 0 {
+                    p = max(p, h.ineq.places[h.ineq.places.count - 1])
+                }
+            }
+            if p < 0 {
+                return false
+            }
+            held = withoutPlace(held, p)
+            let found = contradiction(held)
+            if found != null {
+                used = used | found
+                return true
+            }
+            if held.count > MOST_INEQS {
+                limit = "inequalities"
+                return false
+            }
+        }
+    }
+
+    pub fun run(): Bool {
+        // The last is taken first: the negated goal, then the facts in
+        // the order they were collected.
+        return closed(forms.reversed(), froms.reversed(), [])
+    }
+}
+
+// What a query holds while its facts are collected: the contrary of the
+// goal first, then facts for as long as they pass no limit.
+class ProofQuery(against: Form) {
+    var cases = casesOf(against)
+    var size = 0
+    var places: List<Int> = []
+    // The limit the contrary of the goal passes on its own, or "".
+    pub var limit = ""
+
+    init {
+        let own = ineqsIn(against)
+        places = placesOf(own, [])
+        size = own.count
+        if cases > MOST_CASES {
+            limit = "cases"
+        } else if places.count > MOST_PLACES {
+            limit = "places"
+        } else if size > MOST_INEQS {
+            limit = "inequalities"
+        }
+    }
+
+    // The positions of the facts taken, outward from the goal: those that
+    // name a place of it, then those that name a place of these, and so
+    // on. The first that passes a limit is left out with all after it.
+    pub fun collect(facts: List<Form>): List<Int> {
+        var taken: List<Int> = []
+        var isTaken = facts.map { _ -> false }
+        while true {
+            let reach = places
+            let before = taken.count
+            for k in 0..<facts.count {
+                if isTaken[k] {
+                    continue
+                }
+                let own = ineqsIn(facts[k])
+                if not own.any({ i -> i.places.any({ p -> reach.contains(p) }) }) {
+                    continue
+                }
+                if not take(facts[k], own) {
+                    return taken
+                }
+                isTaken[k] = true
+                taken.add(k)
+            }
+            if taken.count == before {
+                return taken
+            }
+        }
+    }
+
+    fun take(f: Form, own: List<Ineq>): Bool {
+        let more = placesOf(own, places)
+        let split = cases * casesOf(f)
+        if more.count > MOST_PLACES or size + own.count > MOST_INEQS or split > MOST_CASES {
+            return false
+        }
+        places = more
+        size += own.count
+        cases = split
+        return true
+    }
+}
+
+// `known`, and the places of `lines` it does not have.
+fun placesOf(lines: List<Ineq>, known: List<Int>): List<Int> {
+    var out = known
+    for i in lines {
+        for p in i.places {
+            if not out.contains(p) {
+                out.add(p)
+            }
+        }
+    }
+    return out
+}
+
+fun ineqsIn(f: Form): List<Ineq> {
+    var out: List<Ineq> = []
+    ineqsOf(f, &out)
+    return out
+}
+
+pub fun namesPlace(f: Form, place: Int): Bool = match f {
+    Form.One(i)     -> i.places.contains(place)
+    Form.All(parts) -> parts.any({ p -> namesPlace(p, place) })
+    Form.Any(parts) -> parts.any({ p -> namesPlace(p, place) })
+}
+
+// The places it names, each once.
+pub fun placesIn(f: Form): List<Int> = placesOf(ineqsIn(f), [])
+
+// What `f` says once `place` holds its old value plus `by`, or null when
+// the numbers pass those a fact holds.
+fun shifted(f: Form, place: Int, by: Exact): Form? {
+    match f {
+        Form.One(i)     -> {
+            var c = 0
+            for n in 0..<i.places.count {
+                if i.places[n] == place {
+                    c = i.coeffs[n]
+                }
+            }
+            let k = i.k.plus(scaled(by, c) ?? return null)
+            return if k.inBounds() then Form.One(Ineq(i.places, i.coeffs, k)) else null
+        }
+        Form.All(parts) -> { return Form.All(allShifted(parts, place, by) ?? return null) }
+        Form.Any(parts) -> { return Form.Any(allShifted(parts, place, by) ?? return null) }
+    }
+}
+
+fun allShifted(parts: List<Form>, place: Int, by: Exact): List<Form>? {
+    var out: List<Form> = []
+    for p in parts {
+        out.add(shifted(p, place, by) ?? return null)
+    }
+    return out
+}
+
+// The facts in force, in the order they were established. A second bound
+// on the same sum takes the first one's position, with the smaller
+// constant.
+pub value Known(pub facts: List<Form> = []) {
+    // Records `f`; each part of an `and` is a fact of its own.
+    pub mut fun add(f: Form) {
+        match normalForm(f, true) {
+            Form.All(parts) -> {
+                for p in parts {
+                    addOne(p)
+                }
+            }
+            other           -> addOne(other)
+        }
+    }
+
+    // Records `f`, one inequality or one choice in normal form.
+    pub mut fun addOne(f: Form) {
+        for k in 0..<facts.count {
+            match (f, facts[k]) {
+                (Form.One(i), Form.One(old)) -> {
+                    if old.sameLeft(i) {
+                        if not old.k.atMost(i.k) {
+                            facts[k] = f
+                        }
+                        return
+                    }
+                }
+                // The same choice twice would only double the cases.
+                (Form.Any(a), Form.Any(b))   -> {
+                    if sameForms(a, b) {
+                        return
+                    }
+                }
+                else                         -> {}
+            }
+        }
+        facts.add(f)
+    }
+
+    // `place` now holds its old value plus `by`, or with null another
+    // value: each fact that names it is rewritten where it stands, or
+    // dropped.
+    pub mut fun change(place: Int, by: Exact?) {
+        var out: List<Form> = []
+        for f in facts {
+            if not namesPlace(f, place) {
+                out.add(f)
+            } else if by != null {
+                let moved = shifted(f, place, by)
+                if moved != null {
+                    out.add(moved)
+                }
+            }
+        }
+        facts = out
+    }
+
+    // The facts of two branches that meet (32.5): those of each that the
+    // other proves, the first's and then the second's.
+    pub fun meet(other: Known): Known {
+        var same = 0
+        while same < facts.count and same < other.facts.count and sameForm(
+            facts[same],
+            other.facts[same],
+        ) {
+            same += 1
+        }
+        var out = Known(facts.take(same))
+        for k in same..<facts.count {
+            if other.prove(facts[k]).proved {
+                out.addOne(facts[k])
+            }
+        }
+        for k in same..<other.facts.count {
+            if prove(other.facts[k]).proved {
+                out.addOne(other.facts[k])
+            }
+        }
+        return out
+    }
+
+    // Whether `goal`, an inequality or a choice, is settled by lookup alone.
+    pub fun states(goal: Form): Bool = stated(normalForm(goal, false)) >= 0
+
+    // The position of the fact that is `g`, or a smaller bound of the same
+    // sum; -1 without one.
+    fun stated(g: Form): Int {
+        for k in 0..<facts.count {
+            match (facts[k], g) {
+                (Form.One(j), Form.One(i)) -> {
+                    if j.sameLeft(i) and j.k.atMost(i.k) {
+                        return k
+                    }
+                }
+                (f, _)                     -> {
+                    if sameForm(f, g) {
+                        return k
+                    }
+                }
+            }
+        }
+        return -1
+    }
+
+    // Whether `goal` holds wherever the facts do: each part of an `and`
+    // is a query of its own, and all must be proved.
+    pub fun prove(goal: Form): Proof {
+        let g = normalForm(goal, false)
+        match g {
+            Form.All(parts) -> {
+                var used = Set<Int>()
+                for p in parts {
+                    let r = provePart(p)
+                    if not r.proved {
+                        return r
+                    }
+                    for u in r.used {
+                        used.add(u)
+                    }
+                }
+                return Proof(true, "", used.toList().sorted())
+            }
+            other           -> { return provePart(other) }
+        }
+    }
+
+    fun provePart(g: Form): Proof {
+        if not formInBounds(g) {
+            return Proof(false, "numbers")
+        }
+        // Lookup first.
+        let at = stated(g)
+        if at >= 0 {
+            return Proof(true, "", [at])
+        }
+        let against = normalForm(contraryOf(g), false)
+        if not formInBounds(against) {
+            return Proof(false, "numbers")
+        }
+        let query = ProofQuery(against)
+        if query.limit != "" {
+            return Proof(false, query.limit)
+        }
+        let taken = query.collect(facts)
+        var forms = [against]
+        var froms: List<u64> = [0]
+        for n in 0..<taken.count {
+            forms.add(facts[taken[n]])
+            froms.add(u64(1) << u64(n))
+        }
+        let search = ProofSearch(forms, froms)
+        if not search.run() {
+            return Proof(false, search.limit)
+        }
+        var used: List<Int> = []
+        for n in 0..<taken.count {
+            if (search.used >> u64(n)) & 1 == 1 {
+                used.add(taken[n])
+            }
+        }
+        return Proof(true, "", used.sorted())
+    }
+}

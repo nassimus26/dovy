@@ -15,7 +15,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, 
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM, CHECKS, namesSwapped}
-import hir.{NumSet, UNCHECKED, article}
+import hir.{UNCHECKED, article}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -992,9 +992,7 @@ class Scopes {
 }
 
 // A local known to have a narrower type here: not null, or a subtype.
-// What is known about a local from here on: its narrower type, or, when
-// `set` is given, the numbers it can be (`count`: its count can be) (32.3).
-internal value Fact(internal local: Int, internal ty: Type, internal count: Bool = false, internal set: NumSet? = null)
+internal value Fact(internal local: Int, internal ty: Type)
 
 internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal let program: Program = ck.program
@@ -1029,6 +1027,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var body: Body = Body()
     internal var scopes: Scopes = Scopes()
     internal var narrow: List<Fact> = []
+    // The values that must meet a type's condition, and the locals that
+    // do (32.8): `flow.dovy` settles them once the body is checked.
+    internal var asks: List<Ask> = []
+    internal var met: List<Met> = []
     // The block about to be checked is the function's body: its last
     // value is the function's result.
     internal var resultBlock = false
@@ -1430,9 +1432,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 body.params.add(l)
             }
             let node = source.node
-            let given = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
+            let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
             // The default of a parameter whose type has a condition.
-            let root = self.holdResult(given)
+            self.holdResult(root)
             finishInferred(root)
             body.root = root
         } else if source.kind == SOURCE_LAZY {
@@ -1488,6 +1490,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if deferred.count > 0 {
             self.checkAssigned()
         }
+        self.settleAsks()
         var r = 0
         while r < inoutRoots.count {
             let local = body.locals[inoutRoots[r]]
@@ -1712,8 +1715,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         let r = ret
-        let given = if r == null then expr(e, INFER) else if r == UNIT then expr(e, DISCARD) else expr(e, want(r))
-        let root = self.holdResult(given)
+        let root = if r == null then expr(e, INFER) else if r == UNIT then expr(e, DISCARD) else expr(e, want(r))
+        self.holdResult(root)
         finishInferred(root)
         if r == null and isMain() {
             let got = program.funcs[func].ret
@@ -2457,7 +2460,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             pending = []
         }
         if isResult and tail >= 0 {
-            tail = self.holdResult(tail)
+            self.holdResult(tail)
         }
         scopes.pop()
         while narrow.count > narrowed {
@@ -2624,15 +2627,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if i < 0 {
             return self.deferredLet(node, name, nameAt, declared, mutable)
         }
-        let first = if declared != null then expr(i, want(declared)) else expr(i, INFER)
-        var init = first
+        let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
         var given = -1
         if cond >= 0 {
-            init = self.hold(first, cond)
+            self.hold(init, cond)
             given = cond
-        } else if not mutable and body.exprs[first].kind == E_CALL {
+        } else if not mutable and body.exprs[init].kind == E_CALL {
             // `let p = defaultPort()`: what the call ensures.
-            given = program.retConds[body.exprs[first].a] ?? -1
+            given = program.retConds[body.exprs[init].a] ?? -1
         }
         var t = declared ?? ty(init)
         if t == NULL {
@@ -3881,7 +3883,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             var i = narrow.count - 1
             while i >= 0 {
-                if narrow[i].local == l and narrow[i].set == null {
+                if narrow[i].local == l {
                     let t = narrow[i].ty
                     let inner = types.inner(lt)
                     let wrapped = alloc(if inner != null and inner == t then E_NON_NULL else E_DOWNCAST, t, start, end)
@@ -4372,9 +4374,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if v.kind == E_LOCAL and not body.locals[v.a].mutable {
                 out.add(Fact(v.a, c.target))
             }
-        }
-        if c.kind == E_BINARY {
-            self.setFacts(c, positive, &out)
         }
         return out
     }
@@ -5101,7 +5100,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             // Unknown yet while `learning`, checked when it ends.
             v = expr(value, if learning then INFER else want(r))
             if not learning and lambdaStarts.count == 0 {
-                v = self.holdResult(v)
+                self.holdResult(v)
             }
         } else if r != UNIT and r.kind != TypeKind.Error {
             errorAt(node, "this function returns `${show(r)}`; give `return` a value")
@@ -8536,11 +8535,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
-        let heldItems = if callee == f then self.holdArguments(f, written.items, written.places) else written.items
+        if callee == f {
+            self.holdArguments(f, written.items, written.places)
+        }
         let e = alloc(E_CALL, t, start, end)
         e.a = callee
         e.b = receiver
-        e.items = heldItems
+        e.items = written.items
         e.places = written.places
         e.more = defaults
         e.tys = callTargs

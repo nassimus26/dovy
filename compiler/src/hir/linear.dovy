@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sums of places (chapter 32.1): what the arithmetic of a condition, and
+// of the values given to it, comes to before the proof procedure takes it.
+
+// A sum of places, each with its coefficient, and a constant: the places
+// in order, no coefficient zero.
+pub value Linear(pub places: List<Int>, pub coeffs: List<Int>, pub k: Exact) {
+    pub fun isConstant(): Bool = places.isEmpty
+
+    // By `n`; null when a number passes what the procedure holds.
+    pub fun times(n: Int): Linear? {
+        if n == 0 {
+            return constantSum(exact(0))
+        }
+        var out: List<Int> = []
+        for c in coeffs {
+            out.add(c.checkedMul(n) ?? return null)
+        }
+        return Linear(places, out, scaled(k, n) ?? return null)
+    }
+
+    pub fun plus(o: Linear): Linear? {
+        var outPlaces: List<Int> = []
+        var outCoeffs: List<Int> = []
+        var i = 0
+        var j = 0
+        while i < places.count or j < o.places.count {
+            if j >= o.places.count or (i < places.count and places[i] < o.places[j]) {
+                outPlaces.add(places[i])
+                outCoeffs.add(coeffs[i])
+                i += 1
+            } else if i >= places.count or o.places[j] < places[i] {
+                outPlaces.add(o.places[j])
+                outCoeffs.add(o.coeffs[j])
+                j += 1
+            } else {
+                let c = coeffs[i].checkedAdd(o.coeffs[j]) ?? return null
+                if c != 0 {
+                    outPlaces.add(places[i])
+                    outCoeffs.add(c)
+                }
+                i += 1
+                j += 1
+            }
+        }
+        let sum = k.plus(o.k)
+        return if held(sum) then Linear(outPlaces, outCoeffs, sum) else null
+    }
+
+    pub fun minus(o: Linear): Linear? = plus(o.times(-1) ?? return null)
+
+    // `self <= o + n`.
+    pub fun atMost(o: Linear, n: Int): Form? {
+        let d = minus(o) ?? return null
+        let all = d.plus(constantSum(exact(-n))) ?? return null
+        return Form.One(Ineq(all.places, all.coeffs, all.k.negated()))
+    }
+
+    // `self <= o` and then `self >= o`.
+    pub fun equals(o: Linear): Form? =
+        Form.All([atMost(o, 0) ?? return null, o.atMost(self, 0) ?? return null])
+}
+
+pub fun constantSum(k: Exact): Linear {
+    let none: List<Int> = []
+    return Linear(none, none, k)
+}
+
+pub fun placeSum(p: Int): Linear = Linear([p], [1], exact(0))
+
+// Whether `k` is below 2^127 in size.
+fun held(k: Exact): Bool = k.a >= -2147483648 and k.a < 2147483648
+
+// `k * n`, or null past 2^127: `n` is taken 31 bits at a time.
+pub fun scaled(k: Exact, n: Int): Exact? {
+    let by = u64.wrapping(if n < 0 then 0.wrappingSub(n) else n)
+    var out = exact(0)
+    for shift in [62, 31, 0] {
+        let part = Int((by >> u64(shift)) & 2147483647)
+        out = out.times(1073741824).times(2).plus(k.times(part))
+        if not held(out) {
+            return null
+        }
+    }
+    return if n < 0 then out.negated() else out
+}
+
+// `k` as an `Int`, or null when it is not one.
+pub fun small(k: Exact): Int? {
+    let n = nearest(k)
+    return if exact(n) == k then n else null
+}
+
+// The `Int` closest to `k`.
+pub fun nearest(k: Exact): Int {
+    if not k.atMost(exact(9223372036854775807)) {
+        return 9223372036854775807
+    }
+    if k.isNegative() and k.atMost(exact(-9223372036854775807)) {
+        return if k == exact(
+            -9223372036854775807,
+        ) then -9223372036854775807 else -9223372036854775807 - 1
+    }
+    return if k.isNegative() then -nearest(k.negated()) else k.c * 4294967296 + k.d
+}
+
+// What `a / by` and `a % by` give for `by > 0`: rounded towards zero.
+pub fun quotientOf(a: Exact, by: Exact): (Exact, Exact) {
+    var left = if a.isNegative() then a.negated() else a
+    // `by`, twice that, four times that, up to the size of `a`.
+    var steps = [by]
+    while steps[steps.count - 1].atMost(left) {
+        steps.add(steps[steps.count - 1].times(2))
+    }
+    var q = exact(0)
+    var i = steps.count - 1
+    while i >= 0 {
+        q = q.times(2)
+        if steps[i].atMost(left) {
+            left = left.plus(steps[i].negated())
+            q = q.plus(exact(1))
+        }
+        i -= 1
+    }
+    return if a.isNegative() then (q.negated(), left.negated()) else (q, left)
+}
+
+// `form`, a condition over place 0, said of `it`.
+pub fun saidOf(form: Form, it: Linear): Form? {
+    match form {
+        Form.One(i)     -> {
+            let c = if i.coeffs.isEmpty then 0 else i.coeffs[0]
+            let sum = it.times(c) ?? return null
+            return sum.atMost(constantSum(i.k), 0)
+        }
+        Form.All(parts) -> { return Form.All(allSaid(parts, it) ?? return null) }
+        Form.Any(parts) -> { return Form.Any(allSaid(parts, it) ?? return null) }
+    }
+}
+
+fun allSaid(parts: List<Form>, it: Linear): List<Form>? {
+    var out: List<Form> = []
+    for p in parts {
+        out.add(saidOf(p, it) ?? return null)
+    }
+    return out
+}
