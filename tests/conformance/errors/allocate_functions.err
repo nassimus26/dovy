@@ -1,0 +1,30 @@
+error: only a top-level function written in Dovy, with an `Int` as parameter and as result, can be `@Allocate`
+ --> allocate_functions.dovy:8:5
+  |
+8 | fun nothing(size: Int) {}
+  |     ^^^^^^^
+error: `unproved` is `@Allocate`, so it must be `@NoAlloc` and `@NoSuspend`
+  --> allocate_functions.dovy:11:5
+   |
+11 | fun unproved(size: Int): Int = 0
+   |     ^^^^^^^^
+   |
+help: it runs each time the program allocates: write both, and the compiler proves them
+error: only a top-level function written in Dovy, with two `Int`s as parameters and no result, can be `@Deallocate`
+  --> allocate_functions.dovy:14:5
+   |
+14 | fun unsized(address: Int) {}
+   |     ^^^^^^^
+error: `take` is `@Allocate`, and the program has no `@Deallocate` function
+  --> allocate_functions.dovy:17:5
+   |
+17 | fun take(size: Int): Int = 0
+   |     ^^^^
+   |
+help: a program that gives its own memory also takes it back
+error: `take` is the `@Allocate` of the program already
+  --> allocate_functions.dovy:20:5
+   |
+20 | fun again(size: Int): Int = 0
+   |     ^^^^^
+error: could not compile `allocate_functions`: 5 errors

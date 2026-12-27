@@ -28,6 +28,8 @@
 
 extern crate alloc;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod blocks;
 mod fail;
 mod fiber;
 #[path = "../../dovy_runtime/src/half.rs"]
@@ -42,6 +44,8 @@ mod text;
 #[cfg(target_os = "wasi")]
 mod wasi;
 
+#[cfg(target_arch = "wasm32")]
+use heap as blocks;
 use rc::{ATOMIC, BUFFERED, Header, IMMORTAL, STRONG, WEAK};
 use text::copy_short;
 
@@ -186,12 +190,12 @@ fn counted(b: usize) -> W {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_alloc(size: W, _align: W) -> W {
-    counted(if size > u32::MAX as W { 0 } else { heap::alloc(size as usize) })
+    counted(if size > u32::MAX as W { 0 } else { blocks::alloc(size as usize) })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_alloc_class(class: i64) -> W {
-    counted(heap::alloc_class(class as usize))
+    counted(blocks::alloc_class(class as usize))
 }
 
 fn bytes_at<'a>(at: W, len: i64) -> &'a [u8] {
@@ -328,7 +332,7 @@ fn grown(out: W, parts: &[W]) {
         let h = rc::head(s.word - 16);
         h.count & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 && h.info == 0
     };
-    let p = if alone && 16 + len <= heap::room(s.word as usize - 16) {
+    let p = if alone && 16 + len <= blocks::room(s.word as usize - 16) {
         rc::dovy_rt_retain_str(s.word);
         s.word
     } else {
@@ -655,7 +659,7 @@ pub extern "C" fn dovy_rt_list_reserve(at: W, size: W, extra: W, retain: W, info
     let cap = if need > l.cap { need.max(l.cap + l.cap / 2).max(4) } else { l.cap };
     let new = if unique {
         let bytes = LIST_HEAD as u64 + cap * size;
-        let b = if bytes > u32::MAX as u64 { 0 } else { heap::realloc(old as usize, bytes as usize) };
+        let b = if bytes > u32::MAX as u64 { 0 } else { blocks::realloc(old as usize, bytes as usize) };
         if b == 0 {
             out_of_memory();
         }
@@ -938,7 +942,7 @@ pub extern "C" fn dovy_rt_run_foreign(entry: W, slots: W) {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_to_c(s: W) -> W {
     let b = Str::at(s).bytes();
-    let p = heap::alloc(b.len() + 1);
+    let p = blocks::alloc(b.len() + 1);
     if p == 0 {
         out_of_memory();
     }
@@ -960,7 +964,7 @@ pub extern "C" fn dovy_rt_c_mark() -> i64 {
 pub extern "C" fn dovy_rt_c_release(mark: i64) {
     let list = &mut fiber::current().c_strings;
     while list.len() > mark as usize {
-        heap::free(list.pop().unwrap_or(0) as usize);
+        blocks::free(list.pop().unwrap_or(0) as usize);
     }
 }
 
@@ -1008,7 +1012,7 @@ pub extern "C" fn dovy_web_free(p: usize) {
 /// memory that no block counts.
 #[unsafe(no_mangle)]
 pub extern "C" fn malloc(size: usize) -> usize {
-    heap::alloc(size.max(1))
+    blocks::alloc(size.max(1))
 }
 
 #[unsafe(no_mangle)]
@@ -1024,13 +1028,13 @@ pub extern "C" fn calloc(count: usize, size: usize) -> usize {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn realloc(p: usize, size: usize) -> usize {
-    if p == 0 { malloc(size) } else { heap::realloc(p, size.max(1)) }
+    if p == 0 { malloc(size) } else { blocks::realloc(p, size.max(1)) }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn free(p: usize) {
     if p != 0 {
-        heap::free(p)
+        blocks::free(p)
     }
 }
 

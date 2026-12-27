@@ -619,6 +619,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             Err(e) -> {
                 if e.code >= 0 {
                     goAway(e.code, e.message)
+                    conn.drain()
                 }
             }
         }

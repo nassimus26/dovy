@@ -636,6 +636,26 @@ fun stackSize(name: String, key: String, t: List<JsonMember>, step: Int, most: I
     return Ok(Unit)
 }
 
+// `pools` of `[target.NAME]`: how many blocks there are of each size.
+fun checkPools(name: String, t: List<JsonMember>): Result<Unit, String> {
+    let v = memberOf(t, "pools") ?? return Ok(Unit)
+    let wrong = "[target.$name] pools: write how many blocks there are of each size, a multiple of 16 bytes up to 32768, like `pools = { 32 = 64, 128 = 8 }`, 8 sizes at most"
+    let all = tableOf(v) ?? return Err(wrong)
+    var sizes: List<Int> = []
+    for each in all {
+        let size = each.key.toInt() ?? 0
+        let count = match each.value {
+            JsonValue.Integer(n) -> n
+            _                -> 0
+        }
+        if size < 16 or size > 32768 or size % 16 != 0 or "$size" != each.key or count < 1 or count > 65535 or sizes.contains(size) {
+            return Err(wrong)
+        }
+        sizes.add(size)
+    }
+    return if sizes.count > 8 then Err(wrong) else Ok(Unit)
+}
+
 // Only `keys` may be in table `t`, which is named `name` in messages.
 fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: String): Result<Unit, String> {
     for m in sortedMembers(t) {
@@ -1095,8 +1115,8 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             // The chip, the stacks and the heap are read by the compiler that builds for
             // a microcontroller (23.8), and checked here.
             for k in sortedMembers(t) {
-                if not ["runner", "chip", "stack", "task-stack", "heap"].contains(k.key) {
-                    return Err("[target.$name]: unknown key `${k.key}`; [target.$name] takes `runner`, and for a microcontroller `chip`, `stack`, `task-stack` and `heap`")
+                if not ["runner", "chip", "stack", "task-stack", "heap", "pools"].contains(k.key) {
+                    return Err("[target.$name]: unknown key `${k.key}`; [target.$name] takes `runner`, and for a microcontroller `chip`, `stack`, `task-stack`, `heap` and `pools`")
                 }
             }
             let chip = memberOf(t, "chip")
@@ -1106,6 +1126,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             stackSize(name, "stack", t, 1024, 1024 * 1024)?
             stackSize(name, "task-stack", t, 2048, 64 * 1024)?
             stackSize(name, "heap", t, 1024, 16 * 1024 * 1024)?
+            checkPools(name, t)?
             let runner = memberOf(t, "runner") ?? continue
             var words: List<String> = []
             var good = true

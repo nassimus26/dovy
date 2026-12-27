@@ -142,7 +142,7 @@
 <tr><td>iOS, Android</td><td>Mobile, with Dovy-UI</td><td>🎯 Planned</td></tr>
 <tr><td><code>thumbv6m-none</code>, <code>thumbv7m-none</code>, <code>thumbv7em-none</code>, <code>thumbv8m-none</code></td><td>Cortex-M0, M3, M4 and M33 microcontrollers, with no operating system</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>riscv32imac-none</code></td><td>RISC-V microcontrollers such as SiFive's FE310</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
-<tr><td>Other embedded targets</td><td>The ESP32-C3 and C6</td><td>🎯 Planned</td></tr>
+<tr><td><code>riscv32imc-none</code></td><td>The ESP32-C3, with no operating system</td><td>🔄 Runs in its maker's version of QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 </table></div>
 <h2 id="building-for-another-platform">Building for another platform</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release                          # for this machine
@@ -158,7 +158,7 @@ windows-x64         this dovy does not carry its runtime
 ...</code></pre></div>
 <p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
 <h2 id="a-program-for-a-microcontroller">A program for a microcontroller</h2>
-<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: <code>thumbv6m-none</code> for a Cortex-M0 (<code>stm32g071</code>), <code>thumbv7m-none</code> for an M3 (<code>stm32f103</code>), <code>thumbv7em-none</code> for an M4, <code>thumbv8m-none</code> for an M33 (<code>stm32u575</code>), and <code>riscv32imac-none</code> for a RISC-V (<code>fe310</code>). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
+<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: <code>thumbv6m-none</code> for a Cortex-M0 (<code>stm32g071</code>), <code>thumbv7m-none</code> for an M3 (<code>stm32f103</code>), <code>thumbv7em-none</code> for an M4, <code>thumbv8m-none</code> for an M33 (<code>stm32u575</code>), <code>riscv32imac-none</code> for a RISC-V (<code>fe310</code>), and <code>riscv32imc-none</code> for the ESP32-C3 (<code>esp32c3</code>). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
 <p>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register: each <code>read</code> and <code>write</code> reaches the device once, in order, and is <code>unsafe</code>, since only the chip's manual says what an address does. <code>Interrupt(line).wait()</code> parks a task until the device asks, while the others go on:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, Volatile}
 
@@ -202,7 +202,9 @@ runtime = "embedded"
 chip = "stm32f405"
 stack = "8 KB"        # of `main`
 task-stack = "4 KB"   # of each task, a multiple of 2 KB
-heap = "32 KB"        # what the program may allocate, all the memory left otherwise</code></pre></div>
+heap = "32 KB"        # what the program may allocate, all the memory left otherwise
+pools = { 32 = 64 }   # 64 blocks of 32 bytes for small objects, before the heap</code></pre></div>
+<p>A block of a pool is found and given back in the same few steps each time, and small objects no longer break up the heap. A program can also give its own memory, with one function marked <code>@Allocate</code> and one marked <code>@Deallocate</code>; <code>board.spare()</code> is the memory its <code>heap</code> leaves to it.</p>
 <p><code>dovy run --target thumbv7em-none</code> starts the program, and <code>dovy test --target thumbv7em-none</code> runs the project's tests on the chip. A real chip needs a debug probe and <code>probe-rs</code>, or the program you name as <code>runner</code> in the same table. With the chip <code>mps2-an386</code>, a board QEMU emulates, you need no hardware.</p>
 <p>The same project builds and runs its tests on your computer. A package says what it can run on with <code>runtime = ["embedded", "hosted"]</code> under <code>[package]</code>, and a build stops at one that does not run on its target. It also stops at a function that needs files, the network or other programs, and shows how the program gets there; keep such a function for the computer with <code>@When(os != "none")</code>.</p>
 <p>The smallest programs need no heap and no tasks. With <code>runtime = "freestanding"</code>, the compiler proves that <code>main</code> neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program. <code>main</code> waits for its interrupt functions with <code>rest()</code>:</p>

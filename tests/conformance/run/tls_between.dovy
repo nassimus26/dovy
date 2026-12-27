@@ -45,9 +45,14 @@ fun between(listener: TcpListener, server: Int, last: Bytes) {
 }
 
 // A server that sends `text` on a connection and leaves it open until the
-// other side ends it; `ends` when it closes it as TLS asks.
-fun say(listener: TcpListener, config: TlsServerConfig, text: String, ends: Bool) {
+// other side ends it; `ends` when it closes it as TLS asks. When the client
+// sends a request first (`asked`), it is read before the answer: closing on
+// bytes unread would reset the connection, and lose the answer on Windows.
+fun say(listener: TcpListener, config: TlsServerConfig, text: String, ends: Bool, asked: Bool) {
     let conn = TlsStream.accept(listener.accept().orFail("accept"), config).orFail("handshake")
+    if asked {
+        _ = conn.read().orFail("request")
+    }
     conn.writeText(text).orFail("write")
     if ends {
         conn.close()
@@ -70,8 +75,8 @@ fun main() {
         let port = proxy.localAddress().orFail("port").port
         let to = origin.localAddress().orFail("port").port
         let served = async {
-            say(origin, config, answer, ends)
-            say(origin, config, answer, ends)
+            say(origin, config, answer, ends, false)
+            say(origin, config, answer, ends, true)
         }
         let passed = async {
             between(proxy, to, last)
