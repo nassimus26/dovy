@@ -34,7 +34,8 @@ internal fun writtenType(tree: Tree, node: Int): Int {
 }
 
 // A constraint on a type argument where nothing checks it.
-const STRAY: String = "a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks"
+const STRAY: String =
+    "a constraint on a type argument is written in the type of a field, a parameter or a result, whose value it checks"
 
 // The type arguments written on a path type, `<A, B>`; `written` tells
 // whether there are any brackets.
@@ -159,7 +160,9 @@ extend Collector {
             return inherited
         }
         let reader = CondReader(a.tree)
-        var set = reader.read(expr)
+        let read = reader.read(expr)
+        var set = read.set
+        var form = read.form
         if reader.failed >= 0 {
             problem(a.file, a.tree, reader.failed, "this part of the condition of `${a.name}` is not read yet", UNREAD)
             return inherited
@@ -182,6 +185,7 @@ extend Collector {
             let first = program.conds[inherited]
             if first.count == count {
                 set = set.intersect(first.set)
+                form = Form.All([first.form, form])
                 text = "${first.text} and $text"
             }
         }
@@ -190,7 +194,7 @@ extend Collector {
         if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(TypeCond(a.name, text, count, set))
+        program.conds.add(TypeCond(a.name, text, count, set, form))
         return program.conds.count - 1
     }
 

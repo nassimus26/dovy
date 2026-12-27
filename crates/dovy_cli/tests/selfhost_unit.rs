@@ -4035,6 +4035,14 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for name in ["append", "all", "trims", "tell", "keyed", "List.map", "String.split"] {
         assert_eq!(same(&["costly.dovy", "--counts", "--costs", name]).0, Some(0), "{name}");
     }
+    // And which conditions are proved, and by what (32.12).
+    let listing = include_str!("facts/listing.dovy");
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "listing.dovy", listing);
+    }
+    for args in [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]] {
+        assert_eq!(same(args).0, Some(0), "{args:?}");
+    }
     // Each says in its own words how the command is used.
     assert_eq!(run("rust", &["--costs"]).0, Some(2));
     assert_eq!(run("dovyc", &["--costs"]).0, Some(2));

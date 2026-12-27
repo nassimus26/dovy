@@ -1,0 +1,71 @@
+error: `Port` is a condition on `Int`, and this is a `String`
+  --> type_condition_tests.dovy:13:16
+   |
+13 |     print(s is Port)
+   |                ^^^^
+   |
+help: test a value of the type `Int`
+error: this is never a `Port`: it is 0
+  --> type_condition_tests.dovy:14:11
+   |
+14 |     print(0 as Port)
+   |           ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 70000
+  --> type_condition_tests.dovy:15:16
+   |
+15 |     print(Port(70000))
+   |                ^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `Port(...)` takes the one value that must meet the condition
+  --> type_condition_tests.dovy:16:11
+   |
+16 |     print(Port())
+   |           ^^^^^^
+   |
+help: write `Port(x)`
+error: `Port(...)` takes the one value that must meet the condition
+  --> type_condition_tests.dovy:17:11
+   |
+17 |     print(Port(1, 2))
+   |           ^^^^^^^^^^
+   |
+help: write `Port(x)`
+error: `Port` is a condition on `Int`, and this is a `String`
+  --> type_condition_tests.dovy:18:27
+   |
+18 |     print(n.toString() as Port)
+   |                           ^^^^
+   |
+help: test a value of the type `Int`
+error: `Port` is a condition on `Int`, and this is a `u8`
+  --> type_condition_tests.dovy:19:20
+   |
+19 |     print(u8(3) is Port)
+   |                    ^^^^
+   |
+help: test a value of the type `Int`
+error: `Port` is a condition on `Int`, and this is a `String`
+  --> type_condition_tests.dovy:21:9
+   |
+21 |         Port -> print("a")
+   |         ^^^^
+   |
+help: test a value of the type `Int`
+error: `NonEmpty` has a condition, which is not checked here yet
+  --> type_condition_tests.dovy:25:9
+   |
+25 |         NonEmpty -> print("a")
+   |         ^^^^^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: `match` does not handle every case: `0` is missing
+  --> type_condition_tests.dovy:28:11
+   |
+28 |     match n {
+   |           ^
+   |
+help: add an arm for it, or end with `else -> ...`
+error: could not compile `type_condition_tests`: 10 errors

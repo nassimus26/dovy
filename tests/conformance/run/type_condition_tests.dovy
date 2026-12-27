@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tests of a type with a condition (32.2): `x is Port` gives the fact where
+// it holds, `x as Port` and `Port(x)` fail where it does not, `x as? Port`
+// is null, and `Port ->` is an arm of a `match`.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Small = u8 where it < 100
+type Other = Int where it < 0 or it in 10..19
+type NonEmpty = List<Int> where it.count > 0
+type Pair = List<Int> where it.count == 2
+
+fun num(s: String): Int = s.toInt() ?? 0
+fun port(p: Port): Int = p
+fun small(s: Small): u8 = s
+fun head(xs: NonEmpty): Int = xs[0]
+fun both(p: Pair): Int = p[0] + p[1]
+
+// Proved in the branch where the test holds.
+fun bind(n: Int): String {
+    if n is Low then return "low ${port(n)}"
+    if n is not Port then return "no port"
+    return "port ${port(n)}"
+}
+
+fun ones(n: Int): List<Int> = if n == 1 then [1] else [1, 1]
+fun first(xs: List<Int>): Int = if xs is NonEmpty then head(xs) else -1
+fun sum(xs: List<Int>): Int = if xs is Pair then both(xs) + head(xs) else 0
+
+fun kind(n: Int): String = match n {
+    Low -> "low ${port(n)}"
+    Port -> "port ${port(n)}"
+    Other -> "other"
+    else -> "none"
+}
+
+fun attempt(what: String, body: () -> Int) {
+    match catchFailure(body) {
+        Ok(n) -> print("$what: $n")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+fun main() {
+    for n in [-5, 0, 80, 1024, 65536] {
+        print("$n: ${bind(n)}, ${kind(n)}, ${n as? Port}, ${n is Other}")
+    }
+    print(first([]) + first([4, 5]))
+    print(sum([1, 2]) + sum([1, 2, 3]))
+    attempt("80 as Port") {
+        let p = num("80") as Port
+        port(p)
+    }
+    attempt("0 as Port") { num("0") as Port }
+    attempt("Port(8080)") { port(Port(num("8080"))) }
+    attempt("Port(70000)") { Port(num("70000")) }
+    // `Low` is checked, and then nothing is left of `Port` to check.
+    attempt("Low(1024)") { port(Low(num("1024"))) }
+    attempt("Small(99)") { Int(small(Small(num("99")))) }
+    attempt("Small(200)") { Int(Small(num("200"))) }
+    attempt("Small(300)") { Int(Small(num("300"))) }
+    attempt("Pair([1])") { both(Pair(ones(num("1")))) }
+}

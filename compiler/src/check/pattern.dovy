@@ -7,7 +7,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
 import hir.{AdtKind, isTypeNode, closestName}
-import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED}
+import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED, leastOf, mostOf}
 
 // The names a pattern binds. Inside the second and later alternatives of
 // `a | b`, `first` holds what the first alternative bound, and each name
@@ -606,6 +606,10 @@ extend BodyCk {
                 return patId()
             }
         } else if found != null and found.kind == ITEM_ALIAS and ck.cx.aliasCond(found.id) >= 0 {
+            let p = conditionPattern(found.id, t, node, nameAt, nameEnd)
+            if p >= 0 {
+                return p
+            }
             error(nameAt, "`$name` has a condition, which is not checked here yet", nameEnd, UNCHECKED)
         } else if found != null and found.kind == ITEM_TRAIT {
             error(nameAt, "`$name` is a trait: a value is tested for a type, not for a trait", nameEnd, "test for the types that implement it")
@@ -614,6 +618,71 @@ extend BodyCk {
             error(nameAt, "`$name` is not a variant, constant or type of `${show(t)}`", nameEnd, "a name that binds the value starts with a lowercase letter")
         }
         return simplePat(P_WILD, t, node)
+    }
+
+    // `Port ->` in a `match` of an integer: the ranges of its condition; -1
+    // for a condition on a count.
+    fun conditionPattern(alias: Int, t: Type, node: Int, at: Int, atEnd: Int): Int {
+        let c = ck.cx.aliasCond(alias)
+        let to = ck.cx.aliasType(alias)
+        if to.kind != TypeKind.Int {
+            return -1
+        }
+        if not self.conditionFits(t, to, c, at, atEnd) {
+            return simplePat(P_WILD, t, node)
+        }
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        var parts: List<Int> = []
+        for s in program.conds[c].set.spans {
+            let lo = max(s.lo, leastOf(to))
+            let hi = min(s.hi, mostOf(to))
+            if lo > hi {
+                continue
+            }
+            let p = allocPat(if lo == hi then P_LIT else P_RANGE, t, at, atEnd)
+            p.lit = Lit(L_INT, lo, "")
+            if lo < hi {
+                p.hi = Lit(L_INT, hi, "")
+                p.flag = true
+            }
+            parts.add(patId())
+        }
+        if parts.count == 1 {
+            let one = body.pats[parts[0]]
+            let p = allocPat(one.kind, t, start, end)
+            p.lit = one.lit
+            p.hi = one.hi
+            p.flag = one.flag
+            return patId()
+        }
+        let p = allocPat(P_OR, t, start, end)
+        p.items = parts
+        return patId()
+    }
+
+    // The type a pattern names and its condition, when it has one: `x is
+    // Port`, `x is NonEmpty<Int>`. The condition is -1 without one.
+    fun conditionNamed(node: Int): (Type, Int) {
+        if tree.kinds[node] == Kind.TYPE_PAT {
+            for n in tree.nodes(node) {
+                if self.isTypeKind(tree.kinds[n]) {
+                    let to = self.resolve(n, true)
+                    return (to, ck.cx.condFound())
+                }
+            }
+            return (ERROR, -1)
+        }
+        if tree.kinds[node] != Kind.BIND_PAT or tree.token(node, Kind.IS_KW) >= 0 {
+            return (ERROR, -1)
+        }
+        let name = nameOf(node) ?? return (ERROR, -1)
+        let found = ck.cx.lookup(file, name) ?? return (ERROR, -1)
+        if found.kind != ITEM_ALIAS {
+            return (ERROR, -1)
+        }
+        let to = ck.cx.aliasType(found.id)
+        return (to, if ck.cx.aliasIsGeneric(found.id) then -1 else ck.cx.aliasCond(found.id))
     }
 
     // The type a pattern names without type arguments, `is Admin`.
@@ -691,6 +760,20 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         let pnode = parts[1]
+        let (to, condition) = conditionNamed(pnode)
+        if condition >= 0 {
+            if not self.conditionFits(t, to, condition, tree.starts[pnode], tree.ends[pnode]) {
+                return errorExpr(start, end)
+            }
+            let met = self.meetsTest(value, condition, start, end)
+            if not negated {
+                return met
+            }
+            let turned = alloc(E_UNARY, BOOL, start, end)
+            turned.a = met
+            turned.b = U_NOT
+            return body.exprs.count - 1
+        }
         let binds = Binds()
         let pat = self.pattern(pnode, t, binds)
         if binds.names.count > 0 {
@@ -741,11 +824,17 @@ extend BodyCk {
         let checked = expr(subject, INFER)
         let from = ty(checked)
         let to = self.resolve(tnode, true)
-        // `x as Port`, `x as? Port`: the test of 32.2, not built yet.
+        // `x as Port` fails where the condition does; `x as? Port` is null.
         let conditionOf = ck.cx.condFound()
         if conditionOf >= 0 {
-            error(tree.starts[tnode], "`${program.conds[conditionOf].name}` has a condition, which is not checked here yet", tree.ends[tnode], UNCHECKED)
-            return errorExpr(start, end)
+            if not self.conditionFits(from, to, conditionOf, tree.starts[tnode], tree.ends[tnode]) {
+                return errorExpr(start, end)
+            }
+            if optional {
+                return self.metOrNull(checked, conditionOf, start, end)
+            }
+            self.hold(checked, conditionOf)
+            return checked
         }
         if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
             return errorExpr(start, end)
