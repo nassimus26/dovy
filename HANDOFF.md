@@ -5401,6 +5401,23 @@ Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
 the ESP32-C3, a real board.
 
+### Replacement carriers (27 Dec), spec 11.11, 15.8
+
+`fiber.rs`, "replacement carriers": a carrier inside a foreign call, or whose
+fiber parked in a callback, is *away* (`away`); its fibers that can move go
+to `stand_in`'s choice, at most 64 `SPARES`. The ticker finds the long calls
+(`look_at_call`: the same `ffi_since` at two looks), so `ffi_enter` does
+nothing for it. A carrier with `ffi_depth > 0` runs only fibers that cannot
+move (`pop_staying`). `RUNNING` counts the pool and the pinned workers,
+`SPARES_RUNNING` the replacements: the deadlock check needs both at zero.
+Any new loop over carriers uses `carriers()` or `every_worker()`, not
+`0..STARTED`. Not covered: the dedicated Python thread, simulations.
+A fiber that cannot move (`main`) and is ready behind a long call keeps the
+ticker at one look every 2 ms until the call returns, as before.
+Seen on unchanged main too: `run/runtime_stats` prints `cpu time: false` on
+Windows in about 4 runs of 10 (its clock moves by 15.6 ms), and `run/scopes`
+fails about half the time on GitHub's Arm Macs (3 ticks of 5 ms in 30 ms).
+
 ### homebrew-core
 
 `dovy` is free in homebrew-core, but Homebrew's audit rejects repositories
