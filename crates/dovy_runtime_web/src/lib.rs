@@ -1087,6 +1087,7 @@ const ENV: i64 = 21;
 const TERMINAL: i64 = 27;
 const TARGET: i64 = 29;
 const CPU_COUNT: i64 = 30;
+#[cfg(target_arch = "wasm32")]
 const ENTROPY: i64 = 56;
 const NOT_FOUND: i64 = 1;
 const UNSUPPORTED: i64 = 8;

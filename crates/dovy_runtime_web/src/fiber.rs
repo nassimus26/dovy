@@ -617,13 +617,13 @@ pub fn free_spares() -> bool {
 unsafe fn free(f: *mut Fiber) {
     // SAFETY: guaranteed by the caller: made by `Box`, and done.
     unsafe {
-        give_back((*f).stack);
+        put_back((*f).stack);
         drop(Box::from_raw(f));
     }
 }
 
 /// Keep a stack no fiber uses any more for the next task, or free it.
-fn give_back(stack: usize) {
+fn put_back(stack: usize) {
     if stack != 0 {
         // SAFETY: one thread.
         match unsafe { &mut *(&raw mut SPARE) }.iter_mut().find(|s| **s == 0) {
@@ -650,7 +650,7 @@ pub fn leave_stack(f: usize) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn stack_left() {
     // SAFETY: one thread.
-    give_back(unsafe { (&raw mut LEFT).replace(0) });
+    put_back(unsafe { (&raw mut LEFT).replace(0) });
 }
 
 /// Release what the running fiber's scope holds (chapter 24.4).
