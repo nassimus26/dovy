@@ -74,8 +74,9 @@ fn parks() -> bool {
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const WAIT: [&str; 15] = [
+const WAIT: [&str; 16] = [
     "lazy_let",
+    "test_clock",
     "fibers",
     "channels",
     "cancellation",

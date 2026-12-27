@@ -354,20 +354,21 @@ internal class Metal(table: Ptr<u8>) {
         return low
     }
 
-    // The most threads of a block of the kernel `name`, asked once.
-    internal fun mostOf(name: String, state: MtId): Int {
-        let known = mosts[name]
+    // The most threads of a block of the kernel kept as `key`, asked once.
+    internal fun mostOf(key: String, state: MtId): Int {
+        let known = mosts[key]
         if known != null {
             return known
         }
         let most = Int(number(state, "maxTotalThreadsPerThreadgroup"))
-        mosts[name] = most
+        mosts[key] = most
         return most
     }
 
     // The pipeline of `code`, its Metal source compiled once.
     internal fun pipeline(code: KernelCode): Result<MtId, GpuError> {
-        let known = pipelines[code.name]
+        let key = code.key()
+        let known = pipelines[key]
         if known != null {
             return Ok(known)
         }
@@ -401,7 +402,7 @@ internal class Metal(table: Ptr<u8>) {
         if state == null {
             return Err(GpuError("kernel `${code.name}` has no pipeline on Metal ($name): $why${kept(code)}"))
         }
-        pipelines[code.name] = state
+        pipelines[key] = state
         return Ok(state)
     }
 
@@ -451,7 +452,7 @@ internal class Metal(table: Ptr<u8>) {
     internal fun encode(code: KernelCode, threads: Int, block: Int, given: Args, failed: Int): Result<Unit, GpuError> {
         let state = pipeline(code)?
         // A block of a SIMD group or less fits any kernel.
-        let most = if block > 0 and block <= 32 { 32 } else { mostOf(code.name, state) }
+        let most = if block > 0 and block <= 32 { 32 } else { mostOf(code.key(), state) }
         if block > most {
             return Err(GpuError("blocks of $block threads are more than Metal runs for kernel `${code.name}` ($most)"))
         }

@@ -59,6 +59,7 @@ mod scriptapi;
 mod security;
 mod sharing;
 mod signatures;
+mod swaps;
 pub mod switches;
 pub mod testing;
 mod tx;
@@ -377,8 +378,10 @@ pub struct Hir {
     pub show_trait: Option<TraitId>,
     /// The prelude's `CLayout`, which the types that cross to C have.
     pub c_layout_trait: Option<TraitId>,
-    /// The functions marked `@Kernel` (chapter 27.7), in declaration order.
-    pub kernels: Vec<FuncId>,
+    /// The `@Kernel` function (chapter 27.7) whose code each
+    /// `__kernelPtx_name` gives: what reaches one needs the other, which
+    /// no code may call.
+    pub kernels: std::collections::HashMap<FuncId, FuncId>,
     pub ord_trait: Option<TraitId>,
     /// The prelude's `TypeKind`, what `T.kind` gives (chapter 13.5).
     pub type_kind: Option<AdtId>,

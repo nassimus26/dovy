@@ -34,31 +34,46 @@ fn short(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
-/// Replace the text the stub function `stub` gives with `text`.
-fn patch(program: &mut Program, stub: FuncId, placeholder: &str, text: &str) {
+/// Replace the text the stub function `stub` gives with `text`; whether it
+/// gave a placeholder of `what`.
+fn patch(program: &mut Program, stub: FuncId, what: &str, name: &str, text: &str) -> bool {
     let header = 16usize;
-    let f = &mut program.functions[stub.0 as usize];
-    let mut data = None;
-    for b in &mut f.blocks {
+    let placeholder = dovy_hir::kernel::placeholder(what, name);
+    // The text's address stays inside the constant, not one past its
+    // end, which a linker may take for the start of its neighbour.
+    let bytes: &[u8] = if text.is_empty() { &[0] } else { text.as_bytes() };
+    let next = dovy_mir::DataId(program.data.len() as u32);
+    let (mut data, mut sized) = (None, false);
+    for b in &mut program.functions[stub.0 as usize].blocks {
         for s in &mut b.stmts {
             let Stmt::Assign(_, Rvalue::Use(Operand::Const(c))) = &mut s.kind else { continue };
             match c {
-                Const::DataAt(d, _) => data = Some(*d),
-                Const::Int(n, MTy::Ptr) if *n == placeholder.len() as i64 => *n = text.len() as i64,
+                Const::DataAt(d, _) => {
+                    data = Some(*d);
+                    // Kernels of one name in two packages give one
+                    // placeholder: the first has replaced it.
+                    if program.data[d.0 as usize].get(header..) != Some(placeholder.as_bytes()) {
+                        *d = next;
+                    }
+                }
+                Const::Int(n, MTy::Ptr) if *n == placeholder.len() as i64 => {
+                    *n = text.len() as i64;
+                    sized = true;
+                }
                 _ => {}
             }
         }
     }
-    if let Some(d) = data {
-        let blob = &mut program.data[d.0 as usize];
+    let Some(d) = data else { return false };
+    let blob = &mut program.data[d.0 as usize];
+    if blob.get(header..) == Some(placeholder.as_bytes()) {
         blob.truncate(header);
-        blob.extend_from_slice(text.as_bytes());
-        // The text's address stays inside the constant, not one past its
-        // end, which a linker may take for the start of its neighbour.
-        if text.is_empty() {
-            blob.push(0);
-        }
+        blob.extend_from_slice(bytes);
+    } else {
+        let made = [&blob[..header], bytes].concat();
+        program.data.push(made);
     }
+    sized
 }
 
 /// A kernel's code, as the stubs of its program give it.
@@ -234,20 +249,23 @@ pub fn embed(program: &mut Program) -> Vec<Refused> {
         return Vec::new();
     }
     let emit = std::env::var_os("DOVY_EMIT_KERNELS").map(std::path::PathBuf::from);
-    let find = |program: &Program, wanted: &str| {
-        program.functions.iter().position(|f| short(&f.name) == wanted).map(|i| FuncId(i as u32))
+    let mut refused = Vec::new();
+    // A stub that keeps its placeholder would have a driver read that as a
+    // kernel's code.
+    let unmade = |program: &Program, stub: FuncId, name: &str| Refused {
+        message: format!("internal compiler error: no code was made for kernel `{name}`"),
+        loc: program.functions[stub.0 as usize].loc,
     };
     // Each stub of PTX, and its kernel.
-    let kernels: Vec<(FuncId, FuncId, String)> = program
-        .functions
-        .iter()
-        .enumerate()
-        .filter_map(|(i, f)| short(&f.name).strip_prefix("__kernelPtx_").map(|k| (FuncId(i as u32), k.to_string())))
-        .filter_map(|(stub, name)| {
-            let launcher = find(program, &dovy_hir::kernel::launcher_name(&name))?;
-            Some((stub, dovy_codegen_gpu::kernel_of(program, launcher)?, name))
-        })
-        .collect();
+    let mut kernels: Vec<(FuncId, FuncId, String)> = Vec::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let Some(name) = short(&f.name).strip_prefix("__kernelPtx_") else { continue };
+        let stub = FuncId(i as u32);
+        match dovy_codegen_gpu::kernel_of(program, stub, name) {
+            Some(id) => kernels.push((stub, id, name.to_string())),
+            None => refused.push(unmade(program, stub, name)),
+        }
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let made: Vec<std::sync::OnceLock<Result<Code, Refused>>> = kernels.iter().map(|_| Default::default()).collect();
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(kernels.len());
@@ -263,7 +281,6 @@ pub fn embed(program: &mut Program) -> Vec<Refused> {
             });
         }
     });
-    let mut refused = Vec::new();
     for ((ptx_stub, _, name), code) in kernels.iter().zip(made) {
         let code = match code.into_inner().expect("every kernel was compiled") {
             Ok(c) => c,
@@ -272,12 +289,18 @@ pub fn embed(program: &mut Program) -> Vec<Refused> {
                 continue;
             }
         };
-        patch(program, *ptx_stub, &dovy_hir::kernel::placeholder("ptx", name), &code.ptx);
-        for (stub, what, text) in
-            [("Msl", "msl", &code.msl), ("Hsaco", "hsaco", &code.hsaco), ("Spirv", "spirv", &code.spirv)]
-        {
-            if let Some(f) = find(program, &format!("__kernel{stub}_{name}")) {
-                patch(program, f, &dovy_hir::kernel::placeholder(what, name), text);
+        let file = program.functions[ptx_stub.0 as usize].loc.file;
+        for (stub, what, text) in [
+            ("Ptx", "ptx", &code.ptx),
+            ("Msl", "msl", &code.msl),
+            ("Hsaco", "hsaco", &code.hsaco),
+            ("Spirv", "spirv", &code.spirv),
+        ] {
+            let wanted = format!("__kernel{stub}_{name}");
+            let found = program.functions.iter().position(|f| f.loc.file == file && short(&f.name) == wanted);
+            let Some(f) = found.map(|i| FuncId(i as u32)) else { continue };
+            if !patch(program, f, what, name, text) {
+                refused.push(unmade(program, f, name));
             }
         }
     }

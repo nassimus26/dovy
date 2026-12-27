@@ -979,6 +979,9 @@ pub enum RuntimeFn {
     SimEnter,
     /// `()`: move it back from the simulation's carrier.
     SimLeave,
+    /// `(op: i64, group: i64) -> i64`: the fibers of a test clock (19.7),
+    /// see the prelude's `__clockGroup`.
+    ClockGroup,
     /// `(mark: i64)`: free the C strings made since the mark.
     CRelease,
     /// `() -> I8`: C calls a Dovy function. 1 on a thread of Dovy's: it
@@ -1325,6 +1328,7 @@ impl RuntimeFn {
             RuntimeFn::DedicatedLeave => "dovy_rt_dedicated_leave",
             RuntimeFn::SimEnter => "dovy_rt_sim_enter",
             RuntimeFn::SimLeave => "dovy_rt_sim_leave",
+            RuntimeFn::ClockGroup => "dovy_rt_clock_group",
             RuntimeFn::CRelease => "dovy_rt_c_release",
             RuntimeFn::CallbackEnter => "dovy_rt_callback_enter",
             RuntimeFn::RunForeign => "dovy_rt_run_foreign",
@@ -1476,6 +1480,7 @@ impl RuntimeFn {
             RuntimeFn::DedicatedLeave => (&[], None),
             RuntimeFn::SimEnter => (&[I64, I64], Some(I8)),
             RuntimeFn::SimLeave => (&[], None),
+            RuntimeFn::ClockGroup => (&[I64, I64], Some(I64)),
             RuntimeFn::CRelease => (&[I64], None),
             RuntimeFn::CallbackEnter => (&[], Some(I8)),
             RuntimeFn::CallbackLeave => (&[], None),
