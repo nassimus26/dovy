@@ -13,21 +13,297 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 
 | # | Bug | How serious | Area |
 |---|---|---|---|
-| 1 | An object lock is held while `show()`, a `lazy let` or `close()` parks | High | effects and locks (11.6, 34) |
-| 2 | `@NoSuspend` accepts a function whose `show()` parks | High | effects (11.6, 34) |
-| 3 | `@NoSuspend` accepts reading a `lazy let` whose initializer parks | High | effects (11.6, 34) |
-| 4 | `@NoSuspend` accepts letting go of an object whose `close()` parks | High | effects (11.6, 34) |
-| 5 | `@NoAlloc` accepts letting go of an object whose `close()` allocates | High | effects (11.6, 34) |
-| 6 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
-| 7 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
-| 8 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
-| 9 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
-| 10 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
-| 11 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
+| 1 | In a loop, a call with a `requires` and an `ensures` proves a false fact | Critical | facts (32.6, 32.9) |
+| 2 | An `ensures` of a function that gives no value is never checked, and callers believe it | Critical | facts (32.6) |
+| 3 | An `ensures` is not checked where `?` leaves the function, and callers believe it | Critical | facts (32.6) |
+| 4 | A recorded run holds the hidden settings of the `.env` file in clear | High | recorded runs (33.4) |
+| 5 | `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording | High | recorded runs and configuration (33.4, 24.3) |
+| 6 | A recorded run holds a `${env:...}` in an entry of a `@Hidden` map | High | recorded runs (33.4) |
+| 7 | An object lock is held while `show()`, a `lazy let` or `close()` parks | High | effects and locks (11.6, 34) |
+| 8 | `@NoSuspend` accepts a function whose `show()` parks | High | effects (11.6, 34) |
+| 9 | `@NoSuspend` accepts reading a `lazy let` whose initializer parks | High | effects (11.6, 34) |
+| 10 | `@NoSuspend` accepts letting go of an object whose `close()` parks | High | effects (11.6, 34) |
+| 11 | `@NoAlloc` accepts letting go of an object whose `close()` allocates | High | effects (11.6, 34) |
+| 12 | `dovy check --compatibility` accepts a trait method that lost its default body | High | compatibility (33.5) |
+| 13 | The error of a hidden setting shows its value | Medium | configuration (24.3) |
+| 14 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) |
+| 15 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
+| 16 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
+| 17 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
+| 18 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
+| 19 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
+| 20 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
 
-## 1. An object lock is held while `show()`, a `lazy let` or `close()` parks
+## 1. In a loop, a call with a `requires` and an `ensures` proves a false fact
 
-**How serious:** High. The proof that rules out this kind of deadlock at compile time has three holes. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** Critical. A condition is reported as proved, its check is gone, and a value that breaks it runs through the program. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/requires_in_loop.dovy](bughunt/requires_in_loop.dovy):
+
+```kotlin
+// 32.6: in a loop, the argument of a call with a `requires` is taken for
+// another value of the body, and a false fact is proved from it.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun number(text: String): Int = text.toInt() ?? 0
+
+fun difference(a: Int, b: Int): Int
+    requires a != b
+    ensures a + result == b
+{
+    return b - a
+}
+
+fun main() {
+    var i = 0
+    while i < 1 {
+        i += 1
+        let d = difference(number("7"), 6)
+        print("a Positive: ${positive(d)}")
+    }
+}
+```
+
+**Command:** `dovy run bughunt/requires_in_loop.dovy` and `dovy check bughunt/requires_in_loop.dovy --facts`
+
+**Expected:** the failure ``` this is not a `Positive`, which meets `it > 0`: it is -1 ```, which the same program gives with `if i < 1` in place of `while i < 1`. 32.9: "The procedure never proves a condition that can fail."
+
+**Real:** it prints `a Positive: -1`. The listing says `proved   d: Positive`, from facts such as `3 <= difference(number("7"), 6)`: it took `a + result == 6` for `result + result == 6`.
+
+**Where:** `crates/dovy_hir/src/check/flow.rs`, `pledged`. The body of a loop is read more than once, and the numbers of its places are given again each time. The argument `number("7")` is no sum of places, so the first reading gives its temporary a place in `temps`; the last reading finds the temporary there (`if !self.temps.contains_key(&l)`) and keeps the old number, which is now the number of the result.
+
+## 2. An `ensures` of a function that gives no value is never checked, and callers believe it
+
+**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/ensures_unit.dovy](bughunt/ensures_unit.dovy):
+
+```kotlin
+// 32.6: an `ensures` "is proved at each `return`, or checked there". In a
+// function without a result it is neither, and the caller takes it as a fact.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun check(n: Int)
+    ensures n > 0
+{
+    print("checking $n")
+}
+
+fun main() {
+    let n = "0".toInt() ?? 1
+    check(n)
+    print("a Positive: ${positive(n)}")
+}
+```
+
+**Command:** `dovy run bughunt/ensures_unit.dovy` and `dovy check bughunt/ensures_unit.dovy --facts`
+
+**Expected:** a failure in `check`: 32.6 says that an `ensures` "is proved at each `return`, or checked there, in every build mode".
+
+**Real:** it prints `checking 0` and `a Positive: 0`. The listing has one line, `proved   n: Positive  1 <= n (line 15)`, and none for the `ensures`. The same with `: Unit` written and with a `return` in the body.
+
+**Where:** `hold_result` (`check/known.rs`) notes the check on the value of the body or of a `return`, and there is none here.
+
+## 3. An `ensures` is not checked where `?` leaves the function, and callers believe it
+
+**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/ensures_try.dovy](bughunt/ensures_try.dovy):
+
+```kotlin
+// 32.6: `?` returns from the function, and the `ensures` is not checked
+// there, but the caller takes it as a fact.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun read(text: String): Result<Int, String> = Err("no number in $text")
+
+fun check(n: Int): Result<Int, String>
+    ensures n > 0
+{
+    let x = read("a")?
+    return Ok(x)
+}
+
+fun main() {
+    let n = "0".toInt() ?? 1
+    print(check(n))
+    print("a Positive: ${positive(n)}")
+}
+```
+
+**Command:** `dovy run bughunt/ensures_try.dovy`
+
+**Expected:** a failure in `check`, at the `?` that returns the `Err`.
+
+**Real:** it prints `Err(no number in a)` and `a Positive: 0`.
+
+## 4. A recorded run holds the hidden settings of the `.env` file in clear
+
+**How serious:** High. A secret that the chapter promises to leave out is in the recording, in a program as the guide writes them, with one configuration type for each part. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/recorded_dotenv/t.dovy](bughunt/recorded_dotenv/t.dovy):
+
+```kotlin
+// 33.4: the `.env` file is not in the recording, as a whole, when it can hold
+// hidden settings. `Server` has none, so its load records the file as it is.
+import config
+
+@Derive(Config)
+@ConfigRoot("server")
+value Server(port: Int = 80)
+
+@Derive(Config)
+@ConfigRoot("db")
+value Database(@Hidden password: String)
+
+fun main(): Result<Unit> {
+    let server = config.load<Server>()?
+    let database = config.load<Database>()?
+    print("${server.port} ${database.password.byteCount}")
+    return Ok(())
+}
+```
+
+[bughunt/recorded_dotenv/run.sh](bughunt/recorded_dotenv/run.sh):
+
+```sh
+#!/bin/sh
+# run.sh DOVY: records the program, then looks for the password.
+cd "$(dirname "$0")" || exit 2
+echo 'APP_DB_PASSWORD=hunter-two' > .env
+DOVY_PROFILE=dev "$1" run --record t.dovytrace t.dovy
+if grep -a -q hunter-two t.dovytrace; then echo "the recording holds the password"; else echo "clean"; fi
+rm -f .env t.dovytrace t.dovytrace.key
+```
+
+**Command:** `sh bughunt/recorded_dotenv/run.sh dovy`
+
+**Expected:** `clean`. 33.4: the settings marked `@Hidden` "are not in the recording", which "covers each place the configuration reads them from", among them "the `.env` file, as a whole".
+
+**Real:** `the recording holds the password`.
+
+**Where:** `gatherKeys` in `std/config/config.dovy` reads `.env` as a secret only when the type being loaded has a hidden setting itself. The load of `Server` has none.
+
+## 5. `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording
+
+**How serious:** High. A password is printed by `--config-explain`, which programs run in production. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/hidden_group/t.dovy](bughunt/hidden_group/t.dovy):
+
+```kotlin
+// 24.3: `@Hidden` marks a setting as a secret: `config.explain` masks it. On a
+// group of settings it does not, and a recorded run (33.4) holds the secrets
+// that the group takes from the environment.
+import config
+
+@Derive(Config)
+value Login(user: String, password: String)
+
+@Derive(Config)
+value Settings(port: Int, @Hidden login: Login)
+
+fun main(): Result<Unit> {
+    let s = config.load<Settings>()?
+    print(s)
+    print(config.explain<Settings>()?)
+    return Ok(())
+}
+```
+
+[bughunt/hidden_group/config/app.toml](bughunt/hidden_group/config/app.toml):
+
+```toml
+port = 80
+
+[login]
+user = "ana"
+password = "${env:LOGIN_PASSWORD}"
+```
+
+[bughunt/hidden_group/run.sh](bughunt/hidden_group/run.sh):
+
+```sh
+#!/bin/sh
+# run.sh DOVY: records the program, then looks for the password.
+cd "$(dirname "$0")" || exit 2
+LOGIN_PASSWORD=hunter-two "$1" run --record t.dovytrace t.dovy
+if grep -a -q hunter-two t.dovytrace; then echo "the recording holds the password"; else echo "clean"; fi
+rm -f t.dovytrace t.dovytrace.key
+```
+
+**Command:** `sh bughunt/hidden_group/run.sh dovy`
+
+**Expected:** `login.user = ****`, `login.password = ****`, and `clean`.
+
+**Real:** `login.password = "hunter-two"  (config/app.toml)`, and `the recording holds the password`. `print(s)` does leave the group out.
+
+**Where:** `keys` in `std/config/config.dovy` does not hand `hidden` on to the settings inside.
+
+## 6. A recorded run holds a `${env:...}` in an entry of a `@Hidden` map
+
+**How serious:** High. A secret that the chapter promises to leave out is in the recording. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/recorded_hidden_map/t.dovy](bughunt/recorded_hidden_map/t.dovy):
+
+```kotlin
+// 33.4: a `${env:...}` in a hidden setting is not in the recording. In an
+// entry of a hidden map, and in an item of a hidden list, it is.
+import config
+
+@Derive(Config)
+value Settings(
+    @Hidden token: String,
+    @Hidden keys: Map<String, String>,
+    @Hidden words: List<String>,
+)
+
+fun main(): Result<Unit> {
+    let s = config.load<Settings>()?
+    print("${s.token.byteCount} ${s.keys.count} ${s.words.count}")
+    return Ok(())
+}
+```
+
+[bughunt/recorded_hidden_map/config/app.toml](bughunt/recorded_hidden_map/config/app.toml):
+
+```toml
+token = "${env:ONE}"
+words = ["${env:THREE}"]
+
+[keys]
+a = "${env:TWO}"
+```
+
+[bughunt/recorded_hidden_map/run.sh](bughunt/recorded_hidden_map/run.sh):
+
+```sh
+#!/bin/sh
+# run.sh DOVY: records the program, then looks for the three secrets.
+cd "$(dirname "$0")" || exit 2
+ONE=secret-one TWO=secret-two THREE=secret-three "$1" run --record t.dovytrace t.dovy
+for s in secret-one secret-two secret-three; do
+    if grep -a -q "$s" t.dovytrace; then echo "the recording holds $s"; else echo "$s: clean"; fi
+done
+rm -f t.dovytrace t.dovytrace.key
+```
+
+**Command:** `sh bughunt/recorded_hidden_map/run.sh dovy`
+
+**Expected:** `clean` three times: 33.4 names "a `${env:...}` or `${file:...}` in a hidden setting".
+
+**Real:** `the recording holds secret-two`, the one in the map. The hidden text and the hidden list are clean.
+
+**Where:** `hides` in `std/config/config.dovy` looks for the exact path, `keys.a`, among the hidden ones, where only `keys` is.
+
+## 7. An object lock is held while `show()`, a `lazy let` or `close()` parks
+
+**How serious:** High. The proof that rules out this kind of deadlock at compile time has three holes. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/lock_hidden_calls.dovy](bughunt/lock_hidden_calls.dovy):
 
@@ -79,9 +355,9 @@ fun main() {
 
 **Where:** the parking analysis (`crates/dovy_hir/src/effects.rs`, `compiler/src/check/effects.dovy`) walks the checked program, where these three calls are not written. `@NoAlloc` and `@NoFail` read the lowered program and do see `show()` and the `lazy let`.
 
-## 2. `@NoSuspend` accepts a function whose `show()` parks
+## 8. `@NoSuspend` accepts a function whose `show()` parks
 
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/effects_show.dovy](bughunt/effects_show.dovy):
 
@@ -109,9 +385,9 @@ fun main() {
 
 **Real:** accepted; it prints `slow` after parking. `dovy check --effects text` says `never parks`, and two lines below `may fail: text → Slow.show → sleep → ...`. The same with `print(q)`, `xs.join(",")`, `xs.show()` on a `List<Slow>`, a `value` with a `Slow` field, `any Show`, and a lambda given to a `@NoSuspend () -> String`.
 
-## 3. `@NoSuspend` accepts reading a `lazy let` whose initializer parks
+## 9. `@NoSuspend` accepts reading a `lazy let` whose initializer parks
 
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/effects_lazy_let.dovy](bughunt/effects_lazy_let.dovy):
 
@@ -139,9 +415,9 @@ fun main() {
 
 **Real:** accepted; it prints `3` after parking. `dovy check --effects limit` says `never parks`.
 
-## 4. `@NoSuspend` accepts letting go of an object whose `close()` parks
+## 10. `@NoSuspend` accepts letting go of an object whose `close()` parks
 
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/effects_close.dovy](bughunt/effects_close.dovy):
 
@@ -179,9 +455,9 @@ fun main() {
 
 **Real:** accepted; both functions park in `close()`.
 
-## 5. `@NoAlloc` accepts letting go of an object whose `close()` allocates
+## 11. `@NoAlloc` accepts letting go of an object whose `close()` allocates
 
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/no_alloc_close.dovy](bughunt/no_alloc_close.dovy):
 
@@ -220,9 +496,117 @@ fun main() {
 
 **Real:** accepted. The program prints `closed 1 400` and `allocated true`: the runtime counted new blocks during `drop`. `dovy check --effects drop` says `never allocates`.
 
-## 6. A program with a `compare` or a `hash` that parks does not compile
+## 12. `dovy check --compatibility` accepts a trait method that lost its default body
 
-**How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** High. A breaking change is reported as none, so `dovy release` lets it out in a minor version. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/compatibility_default/run.sh](bughunt/compatibility_default/run.sh):
+
+```sh
+#!/bin/sh
+# run.sh DOVY: a package whose trait method loses its default body.
+set -e
+D=$(mktemp -d)
+cd "$D"
+mkdir src
+printf '[package]\nname = "shapes"\nversion = "1.0.0"\n' > dovy.toml
+cat > src/lib.dovy <<'END'
+pub trait Shape {
+    fun sides(): Int = 4
+}
+END
+git init -q
+git add .
+git -c user.name=a -c user.email=a@b commit -qm 1.0.0
+git tag v1.0.0
+sed -i.old 's/ = 4//' src/lib.dovy
+rm src/lib.dovy.old
+cat src/lib.dovy
+"$1" check --compatibility 1.0.0
+```
+
+**Command:** `sh bughunt/compatibility_default/run.sh dovy`
+
+**Expected:** `breaking     Shape.sides`: a type of another package that relies on the default stops compiling, as with "a method added to a `pub` trait with no default body".
+
+**Real:** `no breaking change since v1.0.0`.
+
+## 13. The error of a hidden setting shows its value
+
+**How serious:** Medium. Found while testing recordings. The value goes to the log of any program that prints the error. **Commit:** `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/hidden_error.dovy](bughunt/hidden_error.dovy):
+
+```kotlin
+// 24.3: a `@Hidden` setting is "never written to logs". The error of a value
+// that cannot be read shows it. Run with APP_PIN=hunter-two.
+import config
+
+@Derive(Config)
+value Settings(@Hidden pin: Int)
+
+fun main() {
+    print(config.load<Settings>())
+}
+```
+
+**Command:** `APP_PIN=hunter-two dovy run bughunt/hidden_error.dovy`
+
+**Expected:** the name of the setting without its value: a `@Hidden` setting is "never written to logs", and "`rejected` is left out for `@Hidden` fields".
+
+**Real:** ``` Err(env APP_PIN: `hunter-two` is not a whole number) ```
+
+## 14. The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point
+
+**How serious:** Medium. The warning is missing in the case the chapter names. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** `dovy`, dev and release.
+
+[bughunt/unresponsive_trait.dovy](bughunt/unresponsive_trait.dovy):
+
+```kotlin
+// The lint `unresponsive-cancellation` (11.4): "A call through a trait
+// meets one unless some implementation may not." `Quick.step` meets none.
+trait Stepper {
+    fun step(): Int
+}
+
+class Quick(var n: Int) : Stepper {
+    fun step(): Int {
+        n += 1
+        return n
+    }
+}
+
+class Slow : Stepper {
+    fun step(): Int {
+        checkCancelled()
+        return 100
+    }
+}
+
+fun run(s: any Stepper): Int? = timeout(1s) {
+    while true {
+        if s.step() > 9 then break
+    }
+    1
+}
+
+fun main() {
+    print(run(Slow()))
+    print(run(Quick(1)))
+}
+```
+
+**Command:** `dovy check bughunt/unresponsive_trait.dovy`
+
+**Expected:** the warning at `while true`: "A call through a trait meets one unless some implementation may not", and `Quick.step` does not.
+
+**Real:** no warning. When `Slow.step` does not call `checkCancelled()` either, the warning is given.
+
+**Where:** `crates/dovy_hir/src/lints.rs`, in the calls of `Meets::ways`: `to.iter().all(...)`, where one implementation is enough.
+
+## 15. A program with a `compare` or a `hash` that parks does not compile
+
+**How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/parking_compare.dovy](bughunt/parking_compare.dovy):
 
@@ -266,9 +650,9 @@ fun main() {
 
 **Where:** a call of a bound's method counts every implementation in the program, also in the prelude's own shared classes, whose type arguments are known.
 
-## 7. `f(a < b)` does not parse when the next statement has a `>` before a `(`
+## 16. `f(a < b)` does not parse when the next statement has a `>` before a `(`
 
-**How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/less_than_then_greater.dovy](bughunt/less_than_then_greater.dovy):
 
@@ -291,9 +675,9 @@ fun main() {
 
 **Where:** the search for the matching `>` goes past the closing `)` and the end of the statement.
 
-## 8. A condition in code that cannot run is refused as "never", with an empty reason
+## 17. A condition in code that cannot run is refused as "never", with an empty reason
 
-**How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/facts_dead_arm.dovy](bughunt/facts_dead_arm.dovy):
 
@@ -327,9 +711,9 @@ fun main() {
 
 **Where:** the goal has 4 cases and the pattern 3, which passes the limit of 8 cases, so the goal is "not proved"; then its contrary, asked in two parts, is proved from the same contradiction. The contradiction should be looked for before a value is called impossible.
 
-## 9. `@NoCount` refuses `xs[i] = v` of an object made there
+## 18. `@NoCount` refuses `xs[i] = v` of an object made there
 
-**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/no_count_set.dovy](bughunt/no_count_set.dovy):
 
@@ -357,9 +741,9 @@ fun main() {
 
 **Real:** ``` `put` is `@NoCount`, but must count a reference: put → List.set<Node> → it keeps a reference that something else still holds (<prelude>:170) ```. `dovy check --costs put --counts` lists no count for `put`.
 
-## 10. `@NoCount` refuses `?` on a `Result` that a call gave
+## 19. `@NoCount` refuses `?` on a `Result` that a call gave
 
-**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/no_count_try.dovy](bughunt/no_count_try.dovy):
 
@@ -393,9 +777,9 @@ fun main() {
 
 **Real:** ``` `read` is `@NoCount`, but must count a reference: it keeps `this value`, which something else still holds ```. Nothing else holds it, and the name is not one of the program.
 
-## 11. `@NoCount` refuses to read through an element of a map
+## 20. `@NoCount` refuses to read through an element of a map
 
-**How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6`. **Compilers:** both, dev and release.
+**How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6` and `5daf64ca2`. **Compilers:** both, dev and release.
 
 [bughunt/no_count_map_read.dovy](bughunt/no_count_map_read.dovy):
 

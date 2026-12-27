@@ -1,0 +1,23 @@
+// 32.6: in a loop, the argument of a call with a `requires` is taken for
+// another value of the body, and a false fact is proved from it.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun number(text: String): Int = text.toInt() ?? 0
+
+fun difference(a: Int, b: Int): Int
+    requires a != b
+    ensures a + result == b
+{
+    return b - a
+}
+
+fun main() {
+    var i = 0
+    while i < 1 {
+        i += 1
+        let d = difference(number("7"), 6)
+        print("a Positive: ${positive(d)}")
+    }
+}

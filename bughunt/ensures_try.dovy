@@ -1,0 +1,20 @@
+// 32.6: `?` returns from the function, and the `ensures` is not checked
+// there, but the caller takes it as a fact.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun read(text: String): Result<Int, String> = Err("no number in $text")
+
+fun check(n: Int): Result<Int, String>
+    ensures n > 0
+{
+    let x = read("a")?
+    return Ok(x)
+}
+
+fun main() {
+    let n = "0".toInt() ?? 1
+    print(check(n))
+    print("a Positive: ${positive(n)}")
+}

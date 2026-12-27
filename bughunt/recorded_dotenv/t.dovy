@@ -1,0 +1,18 @@
+// 33.4: the `.env` file is not in the recording, as a whole, when it can hold
+// hidden settings. `Server` has none, so its load records the file as it is.
+import config
+
+@Derive(Config)
+@ConfigRoot("server")
+value Server(port: Int = 80)
+
+@Derive(Config)
+@ConfigRoot("db")
+value Database(@Hidden password: String)
+
+fun main(): Result<Unit> {
+    let server = config.load<Server>()?
+    let database = config.load<Database>()?
+    print("${server.port} ${database.password.byteCount}")
+    return Ok(())
+}

@@ -1,0 +1,5 @@
+token = "${env:ONE}"
+words = ["${env:THREE}"]
+
+[keys]
+a = "${env:TWO}"

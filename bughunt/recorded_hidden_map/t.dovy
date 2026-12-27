@@ -1,0 +1,16 @@
+// 33.4: a `${env:...}` in a hidden setting is not in the recording. In an
+// entry of a hidden map, and in an item of a hidden list, it is.
+import config
+
+@Derive(Config)
+value Settings(
+    @Hidden token: String,
+    @Hidden keys: Map<String, String>,
+    @Hidden words: List<String>,
+)
+
+fun main(): Result<Unit> {
+    let s = config.load<Settings>()?
+    print("${s.token.byteCount} ${s.keys.count} ${s.words.count}")
+    return Ok(())
+}

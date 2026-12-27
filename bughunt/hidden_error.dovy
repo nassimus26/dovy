@@ -1,0 +1,10 @@
+// 24.3: a `@Hidden` setting is "never written to logs". The error of a value
+// that cannot be read shows it. Run with APP_PIN=hunter-two.
+import config
+
+@Derive(Config)
+value Settings(@Hidden pin: Int)
+
+fun main() {
+    print(config.load<Settings>())
+}

@@ -1,0 +1,31 @@
+// The lint `unresponsive-cancellation` (11.4): "A call through a trait
+// meets one unless some implementation may not." `Quick.step` meets none.
+trait Stepper {
+    fun step(): Int
+}
+
+class Quick(var n: Int) : Stepper {
+    fun step(): Int {
+        n += 1
+        return n
+    }
+}
+
+class Slow : Stepper {
+    fun step(): Int {
+        checkCancelled()
+        return 100
+    }
+}
+
+fun run(s: any Stepper): Int? = timeout(1s) {
+    while true {
+        if s.step() > 9 then break
+    }
+    1
+}
+
+fun main() {
+    print(run(Slow()))
+    print(run(Quick(1)))
+}

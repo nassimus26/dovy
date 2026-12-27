@@ -1,0 +1,17 @@
+// 32.6: an `ensures` "is proved at each `return`, or checked there". In a
+// function without a result it is neither, and the caller takes it as a fact.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun check(n: Int)
+    ensures n > 0
+{
+    print("checking $n")
+}
+
+fun main() {
+    let n = "0".toInt() ?? 1
+    check(n)
+    print("a Positive: ${positive(n)}")
+}

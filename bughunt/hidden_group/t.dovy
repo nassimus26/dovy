@@ -1,0 +1,17 @@
+// 24.3: `@Hidden` marks a setting as a secret: `config.explain` masks it. On a
+// group of settings it does not, and a recorded run (33.4) holds the secrets
+// that the group takes from the environment.
+import config
+
+@Derive(Config)
+value Login(user: String, password: String)
+
+@Derive(Config)
+value Settings(port: Int, @Hidden login: Login)
+
+fun main(): Result<Unit> {
+    let s = config.load<Settings>()?
+    print(s)
+    print(config.explain<Settings>()?)
+    return Ok(())
+}
