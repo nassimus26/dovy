@@ -554,6 +554,22 @@ test "every failed check is reported" {
     ),
 ];
 
+/// A project whose tests turn wrapping annotations off and replace them
+/// (13.6), and one with what is refused there.
+const SWAPS: &[(&str, &str)] = &[
+    ("swaps/dovy.toml", "[package]\nname = \"sp\"\nversion = \"0.1.0\"\n"),
+    ("swaps/src/main.dovy", include_str!("swaps/main.dovy")),
+    ("swaps/src/main_test.dovy", include_str!("swaps/main_test.dovy")),
+    ("swaps/src/marks/marks.dovy", include_str!("swaps/marks.dovy")),
+    ("refused/dovy.toml", "[package]\nname = \"rf\"\nversion = \"0.1.0\"\n"),
+    ("refused/src/main.dovy", include_str!("swaps/refused.dovy")),
+    ("refused/src/main_test.dovy", include_str!("swaps/refused_test.dovy")),
+    (
+        "program/main.dovy",
+        "annotation Quiet on Function {\n    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }\n}\n\nfun main() {\n    disabling(Quiet) { print(1) }\n}\n",
+    ),
+];
+
 /// A project with tests and benchmarks (19.11, 19.14).
 const BENCH: &[(&str, &str)] = &[
     ("dovy.toml", "[package]\nname = \"bp\"\nversion = \"0.1.0\"\n"),
@@ -883,6 +899,30 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         assert_eq!(read(&sides.rust).expect(name), read(&sides.dovy).expect(name), "{name}");
     }
     assert!(sides.same("compiles", &[]).contains("5 passed, 3 failed;"));
+
+    // `disabling` and `replacing` (13.6), and what they refuse.
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in SWAPS {
+            let at = side.join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+    let report = sides.same("swaps", &[]);
+    assert!(report.contains("4 passed, 0 failed;") && !report.contains("warning"), "{report}");
+    let report = sides.same("refused", &[]);
+    for expected in [
+        "`@Mark` does not wrap functions, so a test cannot change it",
+        "`one` is not an annotation",
+        "`@Needs` cannot take the place of `@Plus`: nothing gives its parameter `tag`",
+        "`Plus` is an annotation",
+    ] {
+        assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+    }
+    let (want, got) = sides.command("check", "program", &["main.dovy"]);
+    let report = plain(&want.stderr, &sides.rust);
+    assert_eq!(report, plain(&got.stderr, &sides.dovy), "`disabling` in a program");
+    assert!(report.contains("an annotation is turned off or replaced in a test only"), "{report}");
 
     // `expand` (13.9): the file, then the members its annotations generated.
     for side in [&sides.rust, &sides.dovy] {

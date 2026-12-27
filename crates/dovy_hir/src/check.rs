@@ -3170,6 +3170,10 @@ impl<'a> BodyCk<'a> {
     /// `let x = 100 + 20`: a line that starts with an operator begins a new
     /// statement (1.7), so the warning says how to continue the line before.
     fn unused_value(&mut self, node: &SyntaxNode, e: ExprId) {
+        // Not of code the compiler writes, such as a wrap's.
+        if self.cx.in_generated_code {
+            return;
+        }
         let text = node.text().to_string();
         let first = text.trim_start().chars().next().unwrap_or(' ');
         let (file, range) = (self.file, self.range(e));
@@ -5065,7 +5069,38 @@ impl<'a> BodyCk<'a> {
         id
     }
 
+    /// An annotation named by an argument of `disabling` or `replacing`
+    /// (13.6): the prelude's `AnnotationName` of it.
+    fn annotation_value(&mut self, node: &SyntaxNode, expect: Expect) -> Option<ExprId> {
+        let Some(Ty::Adt(adt)) = expect.hint() else { return None };
+        if self.cx.hir.adts[adt.0 as usize].name != "AnnotationName" || !crate::swaps::is_argument(node) {
+            return None;
+        }
+        let range = node.text_range();
+        let Some(ann) = crate::swaps::named(self.cx, self.file, node) else {
+            self.error(range, format!("`{}` is not an annotation", node.text()));
+            return Some(self.error_expr(range));
+        };
+        if !self.cx.test_access(self.file) {
+            self.error_help(
+                range,
+                "an annotation is turned off or replaced in a test only".to_string(),
+                "in the program, `@Unwrapped` on a method exempts it, and `@Switchable` lets the configuration choose"
+                    .to_string(),
+            );
+            return Some(self.error_expr(range));
+        }
+        let text = crate::swaps::key(self.cx, ann);
+        let lit = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+        Some(self.alloc(ExprKind::New { adt, fields: vec![lit] }, Ty::Adt(adt), range))
+    }
+
     fn expr_inner(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        if matches!(node.kind(), PATH_EXPR | FIELD_EXPR)
+            && let Some(e) = self.annotation_value(node, expect)
+        {
+            return e;
+        }
         let range = node.text_range();
         match node.kind() {
             LITERAL => self.literal(node, expect, false),

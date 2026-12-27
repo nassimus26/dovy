@@ -283,6 +283,9 @@ pub(crate) struct Cx {
     /// A test block's body is being checked: it sees every declaration of
     /// its project.
     pub in_test_body: bool,
+    /// What the tests of this build turn off (`None`) or replace, by
+    /// annotation (13.6).
+    pub swaps: HashMap<crate::AnnId, Vec<Option<crate::AnnId>>>,
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
@@ -1886,6 +1889,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         public_only: files.iter().map(|p| public_api_only(&p.tree())).collect(),
         in_test_body: false,
+        swaps: HashMap::new(),
         in_generated_body: false,
         in_generated_code: false,
         written,
@@ -2467,6 +2471,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::graphql::schemas(&mut cx);
     crate::tx::transactional(&mut cx);
     crate::inject::wire(&mut cx, files);
+    crate::swaps::read(&mut cx, files);
     crate::wrap::generate(&mut cx);
     crate::quote::finish(&mut cx);
     crate::reflect::detect(&mut cx);
