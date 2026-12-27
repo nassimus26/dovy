@@ -275,6 +275,7 @@ pub(crate) struct Cx {
     pub(crate) facts_at: Option<(usize, TextRange)>,
     pub(crate) fact_decls: Vec<(u32, usize, SyntaxNode)>,
     pub(crate) fact_uses: Vec<crate::named::Use>,
+    pub(crate) fact_gives: Vec<crate::named::Gives>,
     /// The condition of the alias that type named.
     pub cond_found: Option<u32>,
     /// Packages already warned about `dyn` (chapter 2.15).
@@ -917,6 +918,9 @@ impl Cx {
         if t == Ty::Error {
             return inherited;
         }
+        if expr.descendants().any(|n| n.kind() == CALL_EXPR) {
+            return self.opaque_cond(name, file, &expr, t, inherited);
+        }
         let is_counted = self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a)));
         let base = base_of(t, is_counted);
         let Read { subject, set, form, bounds } = match read(&expr, base) {
@@ -946,13 +950,18 @@ impl Cx {
             );
             return inherited;
         }
-        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set, form, bounds };
+        let text = one_line(&expr.text().to_string());
+        let mut cond = Cond { name, text, subject, set, form, bounds, ty: t, opaque: Vec::new() };
         if let Some(i) = inherited {
             let first = self.hir.conds[i as usize].clone();
+            cond.opaque = first.opaque;
             if first.subject == subject {
                 cond.set = cond.set.intersect(&first.set);
                 cond.form = crate::check::prove::Form::All(vec![first.form, cond.form]);
-                cond.bounds = first.bounds.zip(cond.bounds).map(|(a, b)| Bounds::All(vec![a, b]));
+                cond.bounds = match (first.bounds, cond.bounds) {
+                    (Some(a), Some(b)) => Some(Bounds::All(vec![a, b])),
+                    (a, b) => a.or(b),
+                };
                 cond.text = format!("{} and {}", first.text, cond.text);
             }
         }
@@ -974,20 +983,66 @@ impl Cx {
         Some(self.hir.conds.len() as u32 - 1)
     }
 
+    /// The condition of an alias that calls a predicate (32.7).
+    fn opaque_cond(
+        &mut self,
+        name: String,
+        file: usize,
+        expr: &SyntaxNode,
+        t: Ty,
+        inherited: Option<u32>,
+    ) -> Option<u32> {
+        use crate::check::prove::Form;
+        use crate::conds::{Cond, NOT_BOUNDS, Set, Subject, UNREAD};
+        let it = [Param { name: "it".into(), ty: t, default: None, inout: false, lazy: false, variadic: false }];
+        let mut clause = match crate::contracts::read_condition(&self.hir, &self.counted(), expr, &it, None, false) {
+            Ok(clause) => clause,
+            Err((range, _, help)) => {
+                let (what, help) = if help == crate::contracts::NOT_BOUNDS {
+                    ("is not a bound on a float", NOT_BOUNDS)
+                } else {
+                    ("is not read yet", UNREAD)
+                };
+                self.error(file, range, format!("this part of the condition of `{name}` {what}"), Some(help.into()));
+                return inherited;
+            }
+        };
+        clause.calls.iter_mut().for_each(|c| c.file = file);
+        let subject = match t {
+            Ty::Int(_) => Subject::It,
+            Ty::Float(_) => Subject::Float,
+            Ty::Str => Subject::Bytes,
+            _ => Subject::Count,
+        };
+        let text = clause.text.clone();
+        let (set, form, opaque) = (Set::all(), Form::All(Vec::new()), Vec::new());
+        let mut cond = Cond { name, text, subject, set, form, bounds: None, ty: t, opaque };
+        if let Some(i) = inherited {
+            let first = self.hir.conds[i as usize].clone();
+            cond.text = format!("{} and {}", first.text, cond.text);
+            (cond.set, cond.form, cond.bounds, cond.opaque) = (first.set, first.form, first.bounds, first.opaque);
+        }
+        cond.opaque.push(clause);
+        self.hir.conds.push(cond);
+        Some(self.hir.conds.len() as u32 - 1)
+    }
+
+    /// The facts of a type written where it names none (13.6).
+    fn stray_facts(&mut self, file: usize, node: &SyntaxNode) {
+        if let Some(list) = child(node, FACT_LIST)
+            && !self.facts_at.is_some_and(|(f, r)| f == file && r.contains_range(node.text_range()))
+        {
+            let what = "a type names facts only in the parameters, the result and the bounds of a function";
+            let help = "leave them out: a `let` keeps the facts of its value (13.6)";
+            self.error(file, list.text_range(), what, Some(help.into()));
+        }
+    }
+
     /// Resolve a written type. `self_adt` is what `Self` means.
     pub fn resolve_type(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Ty {
         match node.kind() {
             PATH_TYPE => {
-                if let Some(list) = child(node, FACT_LIST)
-                    && !self.facts_at.is_some_and(|(f, r)| f == file && r.contains_range(node.text_range()))
-                {
-                    self.error(
-                        file,
-                        list.text_range(),
-                        "a type names facts only in the parameters and the result of a function",
-                        Some("leave them out: a `let` keeps the facts of its value (13.6)".into()),
-                    );
-                }
+                self.stray_facts(file, node);
                 let names: Vec<SyntaxNode> = node
                     .children()
                     .find(|n| n.kind() == PATH)
@@ -1435,6 +1490,7 @@ impl Cx {
     /// `Repository<User, Int>`. `None` after reporting a problem.
     pub fn resolve_trait_ref(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> Option<TraitRef> {
         let range = node.text_range();
+        self.stray_facts(file, node);
         let names: Vec<SyntaxNode> = match node.kind() {
             PATH_TYPE => child(node, PATH).map(|p| p.children().filter(|n| n.kind() == NAME_REF).collect()),
             _ => None,
@@ -2010,6 +2066,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         facts_at: None,
         fact_decls: Vec::new(),
         fact_uses: Vec::new(),
+        fact_gives: Vec::new(),
         cond_found: None,
         dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
@@ -2453,9 +2510,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         extend_builtin(&mut cx, file, &decl, recv, own);
     }
     crate::inherit::finish(&mut cx, &adts);
+    crate::check::opaque::resolve(&mut cx);
     crate::contracts::inherit(&mut cx);
     resolve_bounds(&mut cx);
-    crate::named::check(&mut cx);
     // Defaults no reference needed are still checked.
     let mut left: Vec<ParamId> = cx.pending_defaults.keys().copied().collect();
     left.sort();
@@ -2478,6 +2535,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         m.required = true;
     }
     annotations::resolve(&mut cx);
+    crate::named::vouch(&mut cx);
+    crate::named::check(&mut cx);
     crate::formats::check(&mut cx);
     crate::packages::check_imports(&mut cx);
     check_extensions(&mut cx);
@@ -2942,8 +3001,14 @@ fn resolve_bounds(cx: &mut Cx) {
         cx.scope = scope;
         for t in bound.children().filter(|n| is_type_node(n.kind())) {
             cx.bound_self = Some(Ty::Param(id));
+            let of_function = bound.ancestors().nth(3).is_some_and(|d| d.kind() == FUN_DECL);
+            cx.facts_at = of_function.then(|| (file, t.text_range()));
             let tr = cx.resolve_trait_ref(file, &t, None);
+            cx.facts_at = None;
             cx.bound_self = None;
+            if of_function {
+                crate::named::bound(cx, file, &t, id);
+            }
             if let Some(tr) = tr {
                 let p = &mut cx.hir.params[id.0 as usize];
                 if p.bounds.iter().any(|b| b.trait_ == tr.trait_) {

@@ -17,6 +17,7 @@ pub(crate) mod known;
 mod lanes;
 mod late;
 mod named;
+pub(crate) mod opaque;
 mod pattern;
 pub(crate) mod prove;
 mod reflect;
@@ -4918,6 +4919,7 @@ impl<'a> BodyCk<'a> {
             range,
         );
         let tmp = self.temp(ty);
+        let facts = self.map_facts(&pairs);
         let mut stmts = vec![Stmt::Let { local: tmp, init: Some(make) }];
         for (k, v) in pairs {
             let recv = self.alloc(ExprKind::Local(tmp), ty, range);
@@ -4931,7 +4933,9 @@ impl<'a> BodyCk<'a> {
             stmts.push(Stmt::Expr(self.alloc(call, Ty::Unit, range)));
         }
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
-        self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
+        let whole = self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range);
+        self.expr_tags.insert(whole, facts);
+        whole
     }
 
     /// `a[i]`: `a.get(i)`.
@@ -5823,7 +5827,7 @@ impl<'a> BodyCk<'a> {
                 self.expr(&node, Expect::Ty(t))
             };
             if self.ty(made) == t {
-                self.hold(made, c);
+                self.hold_written(made, c);
             }
             return made;
         }
@@ -6174,6 +6178,17 @@ impl<'a> BodyCk<'a> {
                             known::article(&cname)
                         ),
                         format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+                    );
+                    return self.error_expr(range);
+                }
+                if let Some(c) = self.clauses(f, false).into_iter().find(|c| !c.calls.is_empty()) {
+                    self.error_help(
+                        range,
+                        format!(
+                            "`{name}` requires `{}`, which only the program tests, so `{name}` is not used as a value",
+                            c.text
+                        ),
+                        format!("call it in a lambda, where the test is known: `{{ ... -> {name}(...) }}`"),
                     );
                     return self.error_expr(range);
                 }

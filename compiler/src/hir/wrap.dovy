@@ -292,6 +292,14 @@ extend Collector {
             }
             at += 1
         }
+        var given = false
+        for c in calls {
+            let callee = tree.firstNode(c)
+            if callee >= 0 and tree.textOf(callee) == "$target.gives" {
+                factGives.add(FactGives(ann, file, tree, c, names))
+                given = true
+            }
+        }
         for c in calls {
             let callee = tree.firstNode(c)
             if callee < 0 or tree.textOf(callee) != "$target.wrap" {
@@ -346,6 +354,9 @@ extend Collector {
                 continue
             }
             applies.add(Apply(ann, file, tree, target, names, types, false, "", -1, tree.textOf(base), entry))
+            return
+        }
+        if given {
             return
         }
         problem(file, tree, applyFun, "an `apply` that neither wraps the function (`target.wrap { }`) nor adds it to a registry is not compiled yet")

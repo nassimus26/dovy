@@ -19,6 +19,13 @@ fn a_check_that_every_call_proves_is_listed_as_proved() {
     listed("callers", &[&[]]);
 }
 
+/// The named facts that the calls ask for, with the package that gives each
+/// (13.6).
+#[test]
+fn a_named_fact_is_listed_with_who_gives_it() {
+    listed("given", &[&[], &["again"]]);
+}
+
 /// What `--facts` says of `name`.dovy, with each of `all` after it.
 fn listed(name: &str, all: &[&[&str]]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");

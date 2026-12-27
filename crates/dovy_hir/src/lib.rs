@@ -217,12 +217,13 @@ pub enum Target {
     Constant,
     Import,
     TypeArgument,
+    Fact,
     /// An `extend` block; no annotation names it as its target.
     Extend,
 }
 
 impl Target {
-    pub const ALL: [Target; 9] = [
+    pub const ALL: [Target; 10] = [
         Target::Type,
         Target::Function,
         Target::Field,
@@ -232,6 +233,7 @@ impl Target {
         Target::Constant,
         Target::Import,
         Target::TypeArgument,
+        Target::Fact,
     ];
 
     pub fn name(self) -> &'static str {
@@ -245,6 +247,7 @@ impl Target {
             Target::Constant => "Constant",
             Target::Import => "Import",
             Target::TypeArgument => "TypeArgument",
+            Target::Fact => "Fact",
             Target::Extend => "Extend",
         }
     }
@@ -262,6 +265,7 @@ impl Target {
             Target::Constant => "a constant",
             Target::Import => "an import",
             Target::TypeArgument => "a type argument",
+            Target::Fact => "a fact",
         }
     }
 }
@@ -368,12 +372,17 @@ pub struct Hir {
     pub ret_conds: std::collections::HashMap<FuncId, u32>,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
+    /// The functions a clause calls (32.7).
+    pub(crate) predicates: std::collections::HashSet<FuncId>,
     /// The facts that packages declare (13.6), those the parameters and
     /// results of functions name, and the functions marked `@Gives`.
     pub named_facts: Vec<named::FactDef>,
     pub(crate) param_facts: std::collections::HashMap<(FuncId, usize), named::Tags>,
     pub(crate) ret_facts: std::collections::HashMap<FuncId, named::Tags>,
     pub(crate) givers: std::collections::HashSet<FuncId>,
+    /// The facts that an annotation of their package gives the result of a
+    /// function, with `target.gives(...)`.
+    pub(crate) vouched: std::collections::HashMap<FuncId, Vec<u32>>,
     /// `sql.Loaded`, the fact of a loaded relation (24.6).
     pub(crate) loaded_fact: Option<u32>,
     pub adts: Vec<AdtDef>,
@@ -1664,6 +1673,9 @@ pub struct Body {
     /// check: `xs[i]`, read or written, integer arithmetic, conversions,
     /// and `x += 1` by its `x`. In order.
     pub proved: Vec<ExprId>,
+    /// The named facts (13.6) of the variables that have any, for the
+    /// language server.
+    pub facts: Vec<(LocalId, named::Tags)>,
 }
 
 impl Body {
@@ -2787,6 +2799,7 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     consume::check(&cx.hir, diags);
     finished::check(&cx.hir, all, diags);
     requires::check(cx, diags);
+    check::opaque::check_pure(&cx.hir, diags);
     kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {

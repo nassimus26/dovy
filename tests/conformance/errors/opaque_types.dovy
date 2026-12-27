@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type whose condition calls a predicate is entered only by a test the
+// program writes (32.7).
+
+fun isOrdered(xs: List<Int>): Bool = true
+
+fun isWord(s: String): Bool = s.byteCount > 0
+
+fun isOdd(n: Int): Bool = n % 2 != 0
+
+type Sorted = List<Int> where isOrdered(it)
+
+type Some = List<Int> where isOrdered(it) and it.count > 0
+
+type Word = String where isWord(it)
+
+type Odd = Int where isOdd(it)
+
+type Bad = Int where isWord(it)
+
+type Lost = Int where isLost(it)
+
+type Other = Int where isOdd(n)
+
+fun has(xs: Sorted): Int = xs.count
+
+fun least(xs: Some): Int = xs[0]
+
+fun greet(w: Word): Int = w.byteCount
+
+fun half(n: Odd): Int = n / 2
+
+// The whole condition is asked for, the count too.
+fun both(xs: Sorted, sure: Bool): Int {
+    if xs.count > 0 and sure { return least(xs) }
+    return least(xs)
+}
+
+fun made(xs: List<Int>): Sorted = xs
+
+fun kind(n: Int): Int = match n {
+    Odd -> 1
+    _   -> 2
+}
+
+fun main() {
+    let raw = [2, 1]
+    print(has(raw))
+    print(has([1, 2]))
+    let xs: Sorted = raw
+    print(greet("a"))
+    print(half(3))
+    let f = has
+}

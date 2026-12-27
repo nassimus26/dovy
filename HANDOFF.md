@@ -87,8 +87,8 @@ machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
 Named facts (13.6: `fact`, `T[f]`, `@Gives`) are in `named.rs` and `check/named.rs` of
 `dovy_hir`, `hir/named.dovy` and `check/named.dovy` of the other compiler: a tree `Tags`
-beside each type, found when asked for, checked once the body is whole. Left: facts in a
-bound, a fact a member needs, `target.gives`, `dovy audit` and the editor, map literals.
+beside each type, found when asked for, checked once the body is whole. Left:
+`dovy audit`.
 What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
@@ -5801,3 +5801,12 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   `whole_projects`, which copies a project with a `../dovy/...` path
   dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
   as tutorials.rs does (no link in the repo).
+
+### Opaque conditions (32.7), 27 Dec 2026
+
+- Built in both compilers: `check/opaque.rs`, and `hir/opaque.dovy` with
+  `check/opaque.dovy`. Programs: `opaque_*` in `run` and `errors`. To compare
+  the two compilers on them, build `dovyc` and run `check` and `check --facts`
+  with both; `DOVY_LOWER_ONLY=opaque_` limits `selfhost_lower`.
+- Left: `xs is Sorted` inside a clause, a predicate on an `inout` parameter,
+  and the arm `Sorted ->`.

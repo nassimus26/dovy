@@ -7366,6 +7366,10 @@ pub annotation Loaded(first: String, second: String = "", third: String = "", fo
 /// names, `Order[Paid]`: the package answers for them (13.6).
 pub annotation Gives on Function
 
+/// On a `fact`: what the compiler suggests where a value lacks it (13.6).
+/// `{path}` stands for what the fact is given as `path`.
+pub annotation WhenMissing(help: String) on Fact
+
 /// Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function
@@ -7435,6 +7439,8 @@ pub annotation NoSuspend on Function
 /// A function that must run where the context key `key` is bound, and
 /// `second` and `third` when they are given (chapter 11.9). The compiler checks every call written in the program, and the
 /// function checks again as it starts, for the calls it cannot see.
+/// On a member, `@Requires(Paid)` names a fact that what it is called on
+/// has, checked by the compiler alone (chapter 13.6).
 pub annotation Requires(
     key: any ContextBound,
     second: (any ContextBound)? = null,

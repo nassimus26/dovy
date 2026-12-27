@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types whose condition calls a predicate (32.7): entered by a test the
+// program writes, and a fact wherever the type is.
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] then return false
+    }
+    return true
+}
+
+fun isWord(s: String): Bool = s.byteCount > 0 and not s.contains(" ")
+
+fun isOdd(n: Int): Bool = n % 2 != 0
+
+type Sorted = List<Int> where isOrdered(it)
+
+type Range = Sorted where it.count > 1
+
+type Some = List<Int> where isOrdered(it) and it.count > 0
+
+type Word = String where isWord(it)
+
+type Odd = Int where it > 0 and isOdd(it)
+
+fun search(xs: List<Int>, target: Int): Int? requires isOrdered(xs) {
+    for i in 0..<xs.count {
+        if xs[i] == target then return i
+    }
+    return null
+}
+
+fun sorted(xs: List<Int>): Sorted {
+    var out: List<Int> = []
+    for x in xs {
+        var at = out.count
+        while at > 0 and out[at - 1] > x { at -= 1 }
+        out.insert(at, x)
+    }
+    return Sorted(out)
+}
+
+// The type of the parameter gives the fact `search` asks for.
+fun has(xs: Sorted, target: Int): Bool = search(xs, target) != null
+
+fun least(xs: Some): Int = xs[0]
+
+fun wide(xs: Range): Int = xs[xs.count - 1] - xs[0]
+
+fun greet(w: Word): String = "hello $w"
+
+fun half(n: Odd): Int = n / 2
+
+fun kept(xs: List<Int>): List<Int>? {
+    return xs as? Sorted
+}
+
+fun failed(block: () -> Unit) {
+    match catchFailure(block) {
+        Ok(_)  -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let raw = [4, 2, 6]
+    let xs = sorted(raw)
+    print(has(xs, 4))
+    print(has(sorted([1]), 4))
+    let ys: Sorted = xs
+    print(search(ys, 6) ?? -1)
+    print(raw is Sorted)
+    let more = [1, 5]
+    if more is Sorted {
+        print(has(more, 5))
+    }
+    if more is Some { print(least(more)) }
+    if more is Range and more.count < 9 { print(wide(more)) }
+    if raw is not Sorted { print("not sorted") }
+    print(kept(raw) == null)
+    print(kept(more) == null)
+    if isOrdered(more) and more.count > 1 {
+        print(wide(more))
+    }
+    let w = "dovy"
+    require(w is Word)
+    print(greet(w))
+    print(greet("you" as Word))
+    let n = 7
+    print(half(Odd(n)))
+    failed { print(has(Sorted(raw), 1)) }
+    failed { print(greet("a b" as Word)) }
+    failed { print(half(Odd(n + 1))) }
+    failed { print(least(Some([]))) }
+}
