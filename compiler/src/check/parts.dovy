@@ -81,7 +81,7 @@ extend BodyCk {
         for e in 0..<body.exprs.count {
             let x = body.exprs[e]
             if x.kind == E_FIELD {
-                let count = x.ty.kind != TypeKind.Int
+                let count = x.ty.kind != TypeKind.Int and x.ty.kind != TypeKind.Float
                 let of = placePath(e) ?? continue
                 out.ask(of.local, AskedPart(of.path, count, if count then INT else x.ty))
             } else if x.kind == E_CALL {
@@ -113,6 +113,13 @@ extend BodyCk {
             }
         }
         let own = clausesOf(func, true)
+        for c in own {
+            for n in c.named {
+                if n.param >= 0 {
+                    out.ask(ownParams()[n.param], partBelow([], n))
+                }
+            }
+        }
         for e in ends.keys.sorted() {
             let of = placePath(e) ?? continue
             for c in own {
@@ -199,7 +206,7 @@ extend FactFlow {
             exact(9223372036854775807),
         ) else placeTyped(PlaceKey(K_LOCAL, l, path = a.path), a.ty)
         if places[p].seen < 0 and places[p].named == "" {
-            places[p].named = pathText(body.locals[l].name, body.locals[l].ty, a.path)
+            places[p].named = partText(body.locals[l].name, body.locals[l].ty, a.path, a.count)
         }
         return placeSum(p)
     }
@@ -233,8 +240,7 @@ extend FactFlow {
         let p = placeTyped(PlaceKey(K_VALUE, e), if n.count then UNIT else n.ty)
         if not path.isEmpty or n.count {
             let x = body.exprs[e]
-            let text = pathText(textBetween(x.start, x.end), x.ty, path)
-            places[p].named = if n.count then "$text.count" else text
+            places[p].named = partText(textBetween(x.start, x.end), x.ty, path, n.count)
         }
         let sum = placeSum(p)
         learnPart(e, path, n.count, sum)
@@ -248,8 +254,9 @@ extend FactFlow {
         parts.made[e] = all
     }
 
-    // `base`, of the type `t`, then the fields of `path`.
-    fun pathText(base: String, t: Type, path: List<Int>): String {
+    // `base`, of the type `t`, then the fields of `path`, or its
+    // count.
+    fun partText(base: String, t: Type, path: List<Int>, count: Bool): String {
         var out = base
         var ty = t
         for i in path {
@@ -261,7 +268,7 @@ extend FactFlow {
             out = "$out.${f.name}"
             ty = f.ty
         }
-        return out
+        return if count then "$out.${countName(ck.strip(ty))}" else out
     }
 
     // `l` begins with the value of `init`, just computed.
@@ -298,6 +305,9 @@ extend FactFlow {
                     let at = fieldPlace(l, a)
                     if at != null {
                         learn(at.equals(k.held.sum))
+                        if keepsFloat(a.ty) {
+                            learn(lowOf(at).equals(lowOf(k.held.sum)))
+                        }
                     }
                 }
                 break
@@ -332,7 +342,7 @@ extend FactFlow {
             let a = x.items[k]
             let given = v[k]
             if given != null {
-                learnPart(e, [at], body.exprs[a].ty.kind != TypeKind.Int, given)
+                learnPart(e, [at], hasCount(body.exprs[a].ty), given)
                 continue
             }
             for p in parts.made[a] ?? [] {

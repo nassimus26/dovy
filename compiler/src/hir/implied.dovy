@@ -9,15 +9,15 @@
 // It follows crates/dovy_hir/src/contracts/compat.rs.
 
 import syntax.{Kind, Tree, parse}
-import types.{Type, TypeKind, I8, I16, I32, I64, U8, U16, U32, U64}
+import types.{Type, TypeKind, STR, I8, I16, I32, I64, U8, U16, U32, U64}
 
 // How many assignments the search tries.
 const MOST_TRIED: Int = 4096
 
 // A parameter or the result, as the public surface gives it. `base` is
-// `Int`, another integer type, or one of `COUNTED`; anything else is a type no clause
-// compares. `conds` are the conditions of its type, as written, and an
-// `inout` parameter can end with another value.
+// `Int`, another integer type, `String` or one of `COUNTED`; anything else is
+// a type whose clauses are not decided here. `conds` are the conditions of
+// its type, as written, and an `inout` parameter can end with another value.
 pub value Whole(
     pub name: String,
     pub base: String,
@@ -74,6 +74,9 @@ fun typeNamed(base: String): Type? {
             return Type(TypeKind.Adt, i)
         }
     }
+    if base == "String" {
+        return STR
+    }
     let n = wholeNumbers(base) ?? return null
     return Type(TypeKind.Int, n.id)
 }
@@ -121,10 +124,10 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
     }
 }
 
-fun formsOf(all: List<ClauseSaid>): List<Form>? {
+fun formsOf(all: List<ClauseSaid>, count: Int): List<Form>? {
     var out: List<Form> = []
     for s in all {
-        out.add(clauseForm(s) ?? return null)
+        out.add(clauseForm(s, count) ?? return null)
     }
     return out
 }
@@ -147,6 +150,8 @@ fun differences(said: ClauseSaid, out: inout List<Linear>) {
                 out.add(d)
             }
         }
+        // No type of a float is read here.
+        ClauseSaid.Bound(_, _, _)   -> {}
     }
 }
 
@@ -193,9 +198,9 @@ fun askImplied(q: Question, back: Bool): Answer? {
     texts.entry = q.ensures
     let assumed = texts.readAll(q.assumed) ?? return null
     let named = texts.named
-    let from = formsOf(if back then new else old) ?? return null
-    let to = formsOf(if back then old else new) ?? return null
-    var given = formsOf(assumed) ?? return null
+    let from = formsOf(if back then new else old, named.count) ?? return null
+    let to = formsOf(if back then old else new, named.count) ?? return null
+    var given = formsOf(assumed, named.count) ?? return null
     var lines: List<Linear> = []
     for all in [old, new, assumed] {
         for s in all {
@@ -217,7 +222,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
             // A place that changes meets it on entry and at the end.
             for p in 0..<named.count {
                 if named[p].param == of and named[p].count == own.named[0].count and named[p].by == 0 {
-                    given.add(saidOf(clauseForm(said) ?? return null, placeSum(p)) ?? return null)
+                    given.add(saidOf(clauseForm(said, 1) ?? return null, placeSum(p)) ?? return null)
                     var its: List<Linear> = []
                     differences(said, &its)
                     for l in its {

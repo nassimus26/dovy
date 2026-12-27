@@ -59,7 +59,7 @@ impl Parts {
             match ck.kind(e) {
                 ExprKind::Field { .. } => {
                     let ty = ck.ty(e);
-                    let count = !matches!(ty, Ty::Int(_));
+                    let count = !matches!(ty, Ty::Int(_) | Ty::Float(_));
                     if let Some((l, path)) = path_of(ck, e) {
                         ask(l, Asked { path, count, ty: if count { Ty::INT } else { ty } });
                     }
@@ -85,6 +85,11 @@ impl Parts {
             }
         }
         let own = ck.clauses(ck.func, true);
+        for n in own.iter().flat_map(|c| &c.named) {
+            if let Some(i) = n.param {
+                ask(ck.own_params()[i], below(&[], n));
+            }
+        }
         for e in ck.ends.keys() {
             let Some((l, path)) = path_of(ck, *e) else { continue };
             for n in own.iter().flat_map(|c| &c.named).filter(|n| n.param.is_none()) {
@@ -149,7 +154,7 @@ impl Flow<'_, '_> {
         };
         if self.places[p].seen.is_none() && self.places[p].named.is_empty() {
             let local = &self.ck.body.locals[l.0 as usize];
-            self.places[p].named = self.path_text(local.name.to_string(), local.ty, &a.path);
+            self.places[p].named = self.part_text(local.name.to_string(), local.ty, &a.path, a.count);
         }
         Some(Linear::place(p))
     }
@@ -185,8 +190,7 @@ impl Flow<'_, '_> {
         let p = self.place_typed(Key::Value(Unnamed::At(e)), if n.count { Ty::Unit } else { n.ty });
         if !path.is_empty() || n.count {
             let text = facts_report::text_at(self.ck.range(e));
-            let text = self.path_text(text, self.ck.ty(e), path);
-            self.places[p].named = if n.count { format!("{text}.count") } else { text };
+            self.places[p].named = self.part_text(text, self.ck.ty(e), path, n.count);
         }
         let value = Linear::place(p);
         self.learn_part(e, path.to_vec(), n.count, value.clone());
@@ -201,8 +205,8 @@ impl Flow<'_, '_> {
         all.push(Known { path, count, value, stamps });
     }
 
-    /// `base`, of the type `ty`, then the fields of `path`.
-    fn path_text(&self, base: String, ty: Ty, path: &[usize]) -> String {
+    /// `base`, of the type `ty`, then the fields of `path`, or its count.
+    fn part_text(&self, base: String, ty: Ty, path: &[usize], count: bool) -> String {
         let (mut out, mut ty) = (base, ty);
         for &i in path {
             let Some((adt, _)) = self.ck.cx.hir.adt_of(ty) else { break };
@@ -210,7 +214,7 @@ impl Flow<'_, '_> {
             out = format!("{out}.{}", f.name);
             ty = f.ty;
         }
-        out
+        if count { format!("{out}.{}", self.count_name(ty)) } else { out }
     }
 
     /// `l` begins with the value of `init`, just computed.
@@ -242,9 +246,12 @@ impl Flow<'_, '_> {
             let Some(a) = all.iter().find(|a| a.path == full && a.count == k.count) else { continue };
             if self.still(&k.value, &k.stamps)
                 && let Some(at) = self.field_place(l, a)
-                && let Some(f) = at.equals(&k.value)
             {
-                self.st.facts.add(&f);
+                let float = self.float(a.ty).is_some();
+                let low = float.then(|| Self::low(&at).equals(&Self::low(&k.value))).flatten();
+                for f in at.equals(&k.value).into_iter().chain(low) {
+                    self.st.facts.add(&f);
+                }
             }
         }
     }
@@ -267,7 +274,7 @@ impl Flow<'_, '_> {
         for ((&(_, a), v), at) in args.iter().zip(v).zip(fields) {
             let Some(at) = at else { continue };
             if let Some(v) = v {
-                let count = !matches!(self.ck.ty(a), Ty::Int(_));
+                let count = self.has_count(self.ck.ty(a));
                 self.learn_part(e, vec![at], count, v.clone());
                 continue;
             }

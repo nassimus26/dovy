@@ -519,7 +519,7 @@ extend BodyCk {
             field.b = index
             read = body.exprs.count - 1
         }
-        return if count then memberOf(read, "count", start, start, end) else read
+        return if count then memberOf(read, countName(body.exprs[read].ty), start, start, end) else read
     }
 
     fun saidTest(
@@ -539,6 +539,12 @@ extend BodyCk {
                 body.exprs.count - 1
             }
             ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, reads, start, end)
+            ClauseSaid.Bound(op, at, than) -> {
+                let read = readNamed(reads[at], start, end)
+                let lit = alloc(E_LIT, body.locals[reads[at].local].ty, start, end)
+                lit.lit = Lit(L_FLOAT, 0, "$than")
+                comparedBy(op, read, body.exprs.count - 1, start, end)
+            }
         }
 
     fun bothTests(

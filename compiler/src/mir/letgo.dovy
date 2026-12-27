@@ -371,7 +371,7 @@ fun cameFrom(f: Function, failing: List<Bool>): List<List<Int>> {
 // Whether `slot` holds null at statement `at` of the block `block`: on
 // every path there it was written null, or its reference was moved.
 fun isEmptyAt(f: Function, from: List<List<Int>>, block: Int, at: Int, slot: Int): Bool {
-    var seen: Set<Int> = Set()
+    var seen: Set<(Int, Int)> = Set()
     // Each a block, the statements of it that come first, and the slot.
     var todo = [(block, at, slot)]
     while true {
@@ -398,7 +398,7 @@ fun isEmptyAt(f: Function, from: List<List<Int>>, block: Int, at: Int, slot: Int
             return false
         }
         for p in from[b] {
-            if seen.add(want * f.blocks.count + p) {
+            if seen.add((want, p)) {
                 todo.add((p, f.blocks[p].stmts.count, want))
             }
         }

@@ -412,6 +412,12 @@ impl BodyCk<'_> {
         name.rsplit('.').next().unwrap_or(name).to_string()
     }
 
+    /// The count of the collection `read`, or the `byteCount` of a string.
+    fn count_member(&mut self, read: ExprId, range: TextRange) -> ExprId {
+        let member = if self.ty(read) == Ty::Str { "byteCount" } else { "count" };
+        self.member_of(read, member, range, range)
+    }
+
     fn read_named(&mut self, r: &Read, range: TextRange) -> ExprId {
         let ty = self.body.locals[r.local.0 as usize].ty;
         let read = self.alloc(ExprKind::Local(r.local), ty, range);
@@ -433,7 +439,7 @@ impl BodyCk<'_> {
             let ty = self.cx.hir.subst(raw, &s);
             read = self.alloc(ExprKind::Field { base: read, index }, ty, range);
         }
-        if count { self.member_of(read, "count", range, range) } else { read }
+        if count { self.count_member(read, range) } else { read }
     }
 
     fn said_test(&mut self, said: &Said, reads: &[Read], range: TextRange) -> ExprId {
@@ -449,6 +455,11 @@ impl BodyCk<'_> {
                 self.alloc(ExprKind::Unary(crate::UnOp::Not, a), Ty::Bool, range)
             }
             Said::Compare(op, a, b) => self.compare(*op, a, b, reads, range),
+            Said::Bound(op, at, x) => {
+                let read = self.read_named(&reads[*at], range);
+                let x = self.alloc(ExprKind::Lit(Lit::Float(*x)), self.ty(read), range);
+                self.alloc(ExprKind::Binary(*op, read, x), Ty::Bool, range)
+            }
         }
     }
 

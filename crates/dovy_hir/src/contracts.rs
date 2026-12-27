@@ -4,7 +4,8 @@
 //! The contract of a function (chapter 32.6): `requires from <= to` and
 //! `ensures result.count == to - from`, as written after its signature. A
 //! clause is read here into comparisons of sums, whose places are the
-//! parameters it names, or their counts, and `result`. `check/contract.rs`
+//! parameters it names, or their counts, and `result`, and into bounds of
+//! its floats, which `conds.rs` makes integers of. `check/contract.rs`
 //! says it of the arguments of a call and of what a `return` gives.
 
 pub mod compat;
@@ -18,15 +19,19 @@ use dovy_syntax::{SyntaxNode, TextRange};
 use crate::check::known::{Linear, compared};
 use crate::check::prove::{Form, MOST_PLACES};
 use crate::collect::{Cx, Source};
-use crate::conds::{number, one_line};
-use crate::{AdtId, BinOp, FuncId, Hir, Param, Ty};
+use crate::conds::{at_least, at_most, float, number, one_line, rank, turned};
+use crate::{AdtId, BinOp, FloatTy, FuncId, Hir, Param, Ty};
 
 /// The coefficients of a comparison add up to less than this, so that a
 /// check adds two halves of 32 bits in an `Int` each.
 const COEFF_END: i128 = 1 << 30;
 
-const HELP: &str = "for now a clause compares sums of the function's integers and of the counts of its collections, \
-                    joined by `and`, `or` and `not` (32.16)";
+const HELP: &str = "for now a clause compares sums of the function's integers, of the counts of its collections and of the \
+                    `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)";
+
+/// What a comparison of a float that is not a bound is told (32.1).
+const NOT_BOUNDS: &str = "a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and \
+                          `or`: each is false for NaN, so NaN never meets it (32.1)";
 
 /// What a clause names: a parameter, by its index, or the result, or a
 /// field of it.
@@ -35,7 +40,7 @@ pub(crate) struct Named {
     pub param: Option<usize>,
     /// The fields that lead to it, by their numbers.
     pub path: Vec<usize>,
-    /// Its count, for a list.
+    /// Its count, for a list, or its `byteCount`, for a string.
     pub count: bool,
     /// What it held on entry, for an `inout` parameter: `old(xs.count)`.
     pub old: bool,
@@ -54,6 +59,11 @@ impl Named {
     pub fn same(&self, o: &Named) -> bool {
         (self.param, &self.path, self.count) == (o.param, &o.path, o.count)
     }
+
+    /// The type of the float it is.
+    pub fn float(&self) -> Option<FloatTy> {
+        if let Ty::Float(t) = self.ty { Some(t) } else { None }
+    }
 }
 
 /// A clause as written, over the places of its `Clause`.
@@ -63,6 +73,8 @@ pub(crate) enum Said {
     Any(Vec<Said>),
     Not(Box<Said>),
     Compare(BinOp, Linear, Linear),
+    /// A float and a constant.
+    Bound(BinOp, usize, f64),
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +85,8 @@ pub(crate) struct Clause {
     pub range: TextRange,
     pub named: Vec<Named>,
     pub said: Said,
+    /// Its places are those of `named`; then, in the same order, the rank
+    /// from below of each that is a float (32.9).
     pub form: Form,
 }
 
@@ -149,22 +163,31 @@ fn read(
     };
     let mut r = Reader::new(hir, field, counted, params, result, ensures);
     let said = r.condition(&cond)?;
-    if r.named.len() > MOST_PLACES {
+    // A float counts for two.
+    let floats = r.named.iter().filter(|n| n.float().is_some()).count();
+    if r.named.len() + floats > MOST_PLACES {
         return Err((cond.text_range(), format!("a clause names at most {MOST_PLACES} places"), HELP.into()));
     }
-    let form = form_of(&said)
+    let form = form_of(&said, r.named.len())
         .ok_or_else(|| (cond.text_range(), "a number of this clause is too large".to_string(), HELP.to_string()))?;
     let text = one_line(&cond.text().to_string());
     Ok(Clause { ensures, text, range: cond.text_range(), named: r.named, said, form })
 }
 
-fn form_of(said: &Said) -> Option<Form> {
-    let all = |parts: &[Said]| parts.iter().map(form_of).collect::<Option<Vec<_>>>();
+/// What `said`, which names this many places, says of them.
+fn form_of(said: &Said, named: usize) -> Option<Form> {
+    let all = |parts: &[Said]| parts.iter().map(|p| form_of(p, named)).collect::<Option<Vec<_>>>();
     Some(match said {
         Said::All(parts) => Form::All(all(parts)?),
         Said::Any(parts) => Form::Any(all(parts)?),
-        Said::Not(a) => form_of(a)?.contrary(),
+        Said::Not(a) => form_of(a, named)?.contrary(),
         Said::Compare(op, a, b) => compared(*op, a, b)?,
+        Said::Bound(op, at, x) => match op {
+            BinOp::Lt => at_most(*at, rank(*x) - 1),
+            BinOp::Le => at_most(*at, rank(*x)),
+            BinOp::Gt => at_least(named + at, rank(*x) + 1),
+            _ => at_least(named + at, rank(*x)),
+        },
     })
 }
 
@@ -172,6 +195,17 @@ fn form_of(said: &Said) -> Option<Form> {
 struct Sum {
     sum: Linear,
     size: i128,
+}
+
+impl Said {
+    fn has_bound(&self) -> bool {
+        match self {
+            Said::All(parts) | Said::Any(parts) => parts.iter().any(Said::has_bound),
+            Said::Not(a) => a.has_bound(),
+            Said::Compare(..) => false,
+            Said::Bound(..) => true,
+        }
+    }
 }
 
 impl Reader<'_> {
@@ -183,7 +217,14 @@ impl Reader<'_> {
                 None => refuse("this is not a condition".into()),
             },
             PREFIX_EXPR if node.first_token().is_some_and(|t| t.kind() == NOT_KW) => match node.children().next() {
-                Some(inner) => Ok(Said::Not(Box::new(self.condition(&inner)?))),
+                Some(inner) => {
+                    let a = self.condition(&inner)?;
+                    if a.has_bound() {
+                        let what = "`not` over a comparison of floats is not a condition: NaN would meet it";
+                        return Err((node.text_range(), what.into(), NOT_BOUNDS.into()));
+                    }
+                    Ok(Said::Not(Box::new(a)))
+                }
                 None => refuse("this is not a condition".into()),
             },
             FIELD_EXPR if matches!(member(node).as_str(), "isEmpty" | "isNotEmpty") => {
@@ -205,6 +246,7 @@ impl Reader<'_> {
                 match op {
                     AND_KW => Ok(Said::All(vec![self.condition(&l)?, self.condition(&r)?])),
                     OR_KW => Ok(Said::Any(vec![self.condition(&l)?, self.condition(&r)?])),
+                    _ if self.float(&l).is_some() || self.float(&r).is_some() => self.bound(node, &l, op, &r),
                     IN_KW if r.kind() == RANGE_EXPR && r.children().count() == 2 => {
                         let open = r.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == DOT2_LT);
                         let mut ends = r.children();
@@ -236,6 +278,57 @@ impl Reader<'_> {
         }
     }
 
+    /// The float the parameter, the result or the field `node` is.
+    fn float(&self, node: &SyntaxNode) -> Option<FloatTy> {
+        match node.kind() {
+            PAREN_EXPR => self.float(&node.children().next()?),
+            CALL_EXPR => self.float(&old_of(node)?),
+            _ if is_path(node) => match self.reached(node, node).ok()?.ty {
+                Ty::Float(t) => Some(t),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `l op r`, one of which is a float.
+    fn bound(
+        &mut self,
+        node: &SyntaxNode,
+        l: &SyntaxNode,
+        op: dovy_syntax::SyntaxKind,
+        r: &SyntaxNode,
+    ) -> Result<Said, Refused> {
+        let (it, op, n, ty) = match (self.float(l), self.float(r)) {
+            (Some(t), _) => (l, op, r, t),
+            (None, t) => (r, turned(op), l, t.unwrap_or(FloatTy::F64)),
+        };
+        let op = match op {
+            LT => Some(BinOp::Lt),
+            LTEQ => Some(BinOp::Le),
+            GT => Some(BinOp::Gt),
+            GTEQ => Some(BinOp::Ge),
+            _ => None,
+        };
+        let (Some(op), Some(x)) = (op, float(n, ty)) else {
+            let what = format!("`{}` is not a bound on a float", one_line(&node.text().to_string()));
+            return Err((node.text_range(), what, NOT_BOUNDS.into()));
+        };
+        Ok(Said::Bound(op, self.bounded(it)?, x))
+    }
+
+    /// The float `node` names, in parentheses, in `old(...)` or alone.
+    fn bounded(&mut self, node: &SyntaxNode) -> Result<usize, Refused> {
+        match (node.kind(), node.children().next(), old_of(node)) {
+            (PAREN_EXPR, Some(inner), _) => self.bounded(&inner),
+            (CALL_EXPR, _, Some(inner)) => self.on_entry(node, &inner, Self::bounded),
+            _ => {
+                let at = self.reached(node, node)?;
+                Ok(self.numbered_at(at, None))
+            }
+        }
+    }
+
     /// A side of a comparison.
     fn whole(&mut self, node: &SyntaxNode) -> Result<Linear, Refused> {
         let s = self.sum(node)?;
@@ -263,8 +356,7 @@ impl Reader<'_> {
                 let a = self.sum(&inner)?;
                 Ok(Sum { sum: a.sum.times(-1).ok_or_else(large)?, size: a.size })
             }
-            PATH_EXPR => self.place(node),
-            FIELD_EXPR if is_path(node) => self.place(node),
+            _ if is_path(node) => self.place(node),
             BIN_EXPR => {
                 let op = node.children_with_tokens().filter_map(|e| e.into_token()).find(|t| !t.kind().is_trivia());
                 let mut sides = node.children();
@@ -299,7 +391,7 @@ impl Reader<'_> {
                 };
                 Ok(Sum { sum: sum.ok_or_else(large)?, size: a.size + b.size })
             }
-            CALL_EXPR if let Some(inner) = old_of(node) => self.on_entry(node, &inner),
+            CALL_EXPR if let Some(inner) = old_of(node) => self.on_entry(node, &inner, Self::sum),
             CALL_EXPR => refuse(format!("`{}` is a call, which a clause cannot make", text())),
             _ => refuse(format!("`{}` is not a sum a clause can state", text())),
         }
@@ -342,7 +434,12 @@ impl Reader<'_> {
     }
 
     /// `old(inner)`: each place of `inner` is what it held on entry.
-    fn on_entry(&mut self, node: &SyntaxNode, inner: &SyntaxNode) -> Result<Sum, Refused> {
+    fn on_entry<T>(
+        &mut self,
+        node: &SyntaxNode,
+        inner: &SyntaxNode,
+        read: impl Fn(&mut Self, &SyntaxNode) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
         if !self.ensures {
             let what = "a `requires` is read on entry, where `old` says nothing more";
             return Err((node.text_range(), what.into(), format!("write `{}`", one_line(&inner.text().to_string()))));
@@ -351,7 +448,7 @@ impl Reader<'_> {
             return Err((node.text_range(), "`old` inside `old` says nothing more".into(), "write it once".into()));
         }
         self.old = true;
-        let sum = self.sum(inner);
+        let sum = read(self, inner);
         self.old = false;
         sum
     }
@@ -362,18 +459,23 @@ impl Reader<'_> {
         names(l) && names(r)
     }
 
-    /// The count of the list `node` reads a member of.
+    /// The count of the list, or of the string, `node` reads a member of.
     fn count(&mut self, node: &SyntaxNode) -> Result<Linear, Refused> {
         match node.children().next() {
             Some(base) if is_path(&base) => {
                 let at = self.reached(&base, node)?;
-                Ok(self.counted(at, node)?.sum)
+                Ok(self.counted(at, node, &member(node))?.sum)
             }
             _ => {
                 let what = format!("`{}` is not a sum a clause can state", one_line(&node.text().to_string()));
                 Err((node.text_range(), what, HELP.into()))
             }
         }
+    }
+
+    /// The member that is the count of a value of the type `ty`.
+    fn count_name(&self, ty: Ty) -> Option<&'static str> {
+        if ty == Ty::Str { Some("byteCount") } else { self.kind(ty).map(|_| "count") }
     }
 
     /// Which of [`COUNTED`] a type is.
@@ -384,46 +486,50 @@ impl Reader<'_> {
     /// The number `node` names: a parameter, the result, a field of one of
     /// them, or a count.
     fn place(&mut self, node: &SyntaxNode) -> Result<Sum, Refused> {
+        let what = member(node);
         if node.kind() == FIELD_EXPR
-            && member(node) == "count"
+            && matches!(what.as_str(), "count" | "byteCount")
             && let Some(base) = node.children().next()
         {
             let of = self.reached(&base, node)?;
             // A field may be named `count` too.
-            if self.kind(of.ty).is_some() || (self.field)(of.ty, "count").is_err() {
-                return self.counted(of, node);
+            if self.count_name(of.ty).is_some() || (self.field)(of.ty, &what).is_err() {
+                return self.counted(of, node, &what);
             }
         }
         let at = self.reached(node, node)?;
         let refuse = |what: String, help: &str| Err((node.text_range(), what, help.to_string()));
         let name = &at.name;
-        match at.ty {
-            Ty::Error | Ty::Int(_) => Ok(self.numbered_at(at, false)),
-            ty if let Some(k) = self.kind(ty) => {
-                let what = format!("`{name}` is a {}", COUNTED[k].to_lowercase());
-                refuse(what, &format!("compare its count: `{name}.count`"))
+        match (at.ty, self.count_name(at.ty)) {
+            (Ty::Error | Ty::Int(_), _) => Ok(Sum { sum: Linear::place(self.numbered_at(at, None)), size: 1 }),
+            (Ty::Float(_), _) => refuse(format!("`{name}` is a float"), NOT_BOUNDS),
+            (ty, Some(count)) => {
+                let what = self.kind(ty).map_or("string".into(), |k| COUNTED[k].to_lowercase());
+                refuse(format!("`{name}` is a {what}"), &format!("compare its count: `{name}.{count}`"))
             }
             _ => refuse(format!("`{name}` is not an integer"), HELP),
         }
     }
 
-    /// The count of `of`, which `whole` reads.
-    fn counted(&mut self, of: Reached, whole: &SyntaxNode) -> Result<Sum, Refused> {
-        if of.ty != Ty::Error && self.kind(of.ty).is_none() {
-            let what = format!("`{}` is not a list, a map or a set", of.name);
-            return Err((whole.text_range(), what, HELP.into()));
+    /// The count of `of`, which `whole` reads as its `member`: `isEmpty`
+    /// compares the count.
+    fn counted(&mut self, of: Reached, whole: &SyntaxNode, member: &str) -> Result<Sum, Refused> {
+        let its = self.count_name(of.ty);
+        let member = if matches!(member, "count" | "byteCount") { member } else { its.unwrap_or("count") };
+        if of.ty != Ty::Error && Some(member) != its {
+            let kind = if member == "count" { "a list, a map or a set" } else { "a string" };
+            return Err((whole.text_range(), format!("`{}` is not {kind}", of.name), HELP.into()));
         }
-        Ok(self.numbered_at(of, true))
+        Ok(Sum { sum: Linear::place(self.numbered_at(of, Some(member))), size: 1 })
     }
 
-    fn numbered_at(&mut self, at: Reached, count: bool) -> Sum {
+    fn numbered_at(&mut self, at: Reached, count: Option<&str>) -> usize {
         let Reached { param, path, ty, name } = at;
-        let name = if count { format!("{name}.count") } else { name };
+        let name = count.map_or(name.clone(), |m| format!("{name}.{m}"));
         let old = self.old || self.entry && param.is_some_and(|i| self.params[i].inout);
         let name = if old { format!("old({name})") } else { name };
-        let ty = if count { Ty::INT } else { ty };
-        let named = Named { param, path, count, old, part: None, ty, name };
-        Sum { sum: Linear::place(self.numbered(named)), size: 1 }
+        let ty = if count.is_some() { Ty::INT } else { ty };
+        self.numbered(Named { param, path, count: count.is_some(), old, part: None, ty, name })
     }
 
     /// The parameter or the result `node` names, or the field it reads, in
@@ -439,7 +545,7 @@ impl Reader<'_> {
                 return Ok(of);
             }
             let name = format!("{}.{field}", of.name);
-            if self.kind(of.ty).is_some() {
+            if self.count_name(of.ty).is_some() {
                 return refuse(format!("`{name}` is not a sum a clause can state"), HELP);
             }
             return match (self.field)(of.ty, &field) {

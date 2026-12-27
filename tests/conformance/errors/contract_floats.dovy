@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause cannot say of a float or of a string (32.1, 32.6), and
+// calls that never meet one.
+
+fun a(x: f64) requires x == 1.0 {}
+
+fun b(x: f64) requires x != 1.0 {}
+
+fun c(x: f64) requires not (x > 1.0) {}
+
+fun d(x: f64) requires x + 1.0 <= 2.0 {}
+
+fun e(x: f64, y: f64) requires x <= y {}
+
+fun f(x: f64) requires x in 0..1 {}
+
+fun g(x: f64, n: Int) requires x <= n {}
+
+fun h(x: f64) requires n <= x {}
+
+fun i(s: String) requires s.count > 0 {}
+
+fun j(s: String) requires s <= 3 {}
+
+fun k(xs: List<Int>) requires xs.byteCount > 0 {}
+
+fun l(x: f64) requires x.isEmpty {}
+
+fun m(x: f64): f64 ensures result == 1.0 = 1.0
+
+fun n(x: f64) requires not (x > 1.0 or x < 0.0) and x < 2.0 {}
+
+fun o(x: f64) requires x <= 1.0e999 {}
+
+fun share(x: f64) requires x >= 0.0 and x <= 1.0 {}
+
+fun word(s: String) requires s.byteCount in 2..4 {}
+
+fun low(x: f64): f64
+    ensures result < 0.0
+{
+    if x < -1.0 {
+        return x
+    }
+    return 0.0
+}
+
+fun main() {
+    share(1.5)
+    share(-0.25)
+    share(0.0)
+    word("\u{20AC}\u{20AC}")
+    word("ab")
+    let x = low(1.0)
+    share(x)
+}

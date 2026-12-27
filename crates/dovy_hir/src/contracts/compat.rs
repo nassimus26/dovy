@@ -27,8 +27,8 @@ const MOST_TRIED: usize = 4096;
 #[derive(Debug, Clone, Default)]
 pub struct Whole {
     pub name: String,
-    /// `Int`, another integer type, or one of [`COUNTED`]; anything else is a type no
-    /// clause compares.
+    /// `Int`, another integer type, `String` or one of [`COUNTED`]; anything
+    /// else is a type whose clauses are not decided here.
     pub base: String,
     /// The conditions of its type, as written.
     pub conds: Vec<String>,
@@ -79,6 +79,9 @@ fn int_of(base: &str) -> Option<(IntTy, i128, i128)> {
 const TYPES: [Option<AdtId>; 3] = [Some(AdtId(0)), Some(AdtId(1)), Some(AdtId(2))];
 
 fn type_of(base: &str) -> Option<Ty> {
+    if base == "String" {
+        return Some(Ty::Str);
+    }
     match COUNTED.iter().position(|c| *c == base) {
         Some(i) => TYPES[i].map(Ty::Adt),
         None => int_of(base).map(|(t, ..)| Ty::Int(t)),
@@ -103,6 +106,8 @@ fn compared(said: &Said, out: &mut Vec<Linear>) {
         Said::All(parts) | Said::Any(parts) => parts.iter().for_each(|p| compared(p, out)),
         Said::Not(a) => compared(a, out),
         Said::Compare(_, a, b) => out.extend(a.minus(b)),
+        // No type of a float is read here.
+        Said::Bound(..) => {}
     }
 }
 
@@ -150,7 +155,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     r.entry = q.ensures;
     let assumed = all(&mut r, &q.assumed)?;
     let named = r.named;
-    let forms = |said: &[Said]| said.iter().map(form_of).collect::<Option<Vec<Form>>>();
+    let forms = |said: &[Said]| said.iter().map(|s| form_of(s, named.len())).collect::<Option<Vec<Form>>>();
     let (from, to) = if back { (forms(&new)?, forms(&old)?) } else { (forms(&old)?, forms(&new)?) };
     let mut given = forms(&assumed)?;
     let mut lines = Vec::new();
@@ -168,7 +173,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
             for (p, _) in
                 named.iter().enumerate().filter(|(_, n)| n.param == param_at && n.count == of.count && n.part.is_none())
             {
-                given.push(moved(form_of(&said)?, p));
+                given.push(moved(form_of(&said, 1)?, p));
                 let mut own = Vec::new();
                 compared(&said, &mut own);
                 let at = |l: Linear| Linear { terms: l.terms.iter().map(|t| (p, t.1)).collect(), k: l.k };

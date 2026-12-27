@@ -157,8 +157,15 @@ leaves the proofs of arithmetic out (`facts_report::only_check`) unless a progra
 `unproved-condition`. Not built: the messages of 32.13. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
-32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
+32.16 lists what is left of 32.6. A clause names fields too (`Named.path`,
+`ClauseName.path`): `check/flow/parts.rs` and `check/parts.dovy` hold what is known of the
+fields of a value an expression gave. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A float is known by its *rank*, its bits as a signed ordinal, and is two places, one for
+`<` and `<=` and the next for `>` and `>=` (32.9, rule 11; `check/flow/measured.rs`,
+`check/measured.dovy`): NaN is above every rank in the first and below every one in the
+second, so no test that is false for NaN proves anything of it. They are kept only in a
+program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in
