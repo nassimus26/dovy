@@ -12,7 +12,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, INT, NEVER, STR, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
-import hir.{AdtKind, Clause, FuncKind, OF_FLOAT, SOURCE_GENERATED}
+import hir.{AdtKind, Clause, ClauseName, FuncKind, OF_FLOAT, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm, normalForm}
 import hir.{Linear, constantSum, placeSum, saidWith, small, nearest, quotientOf, CALLED, isOpaque}
 
@@ -29,11 +29,11 @@ const MOST_DEPTH = 3
 // stamps the places of the sum had; a value written once that is none of
 // these; or the rank from below of a float, which follows the place that is
 // its rank from above.
-const K_LOCAL = 0
-const K_COUNT = 1
+internal const K_LOCAL: Int = 0
+internal const K_COUNT: Int = 1
 const K_QUOTIENT = 2
 const K_REMAINDER = 3
-const K_VALUE = 4
+internal const K_VALUE: Int = 4
 // What a variable, or with `by` its count, held before a call that was
 // given it `inout`, or on entry for an `inout` parameter.
 const K_OLD = 5
@@ -64,8 +64,10 @@ internal value PlaceKey(
 // A `let` or a `var` is numbered after its value, where its scope begins.
 // `fixed`: nothing changes it once it has its value, and a lambda keeps
 // its facts. `seen`: where a field was first read, as the listing writes
-// it. `float`: the type of the float it is a rank of, or -1; `low` is
-// whether that is the rank from below.
+// it. `named`: what the listing calls it, when only a clause names it: a
+// field of it, or the count of one. `float`: the type of the float it is a
+// rank of, or -1; `low` is whether that is the rank from below. `cond`: the
+// condition of the type of a field, or -1.
 internal value PlaceDef(
     internal key: PlaceKey,
     internal least: Exact,
@@ -74,6 +76,8 @@ internal value PlaceDef(
     internal seen: Int = -1,
     internal float: Int = -1,
     internal low: Bool = false,
+    internal cond: Int = -1,
+    internal named: String = "",
 )
 
 // A variable, and the fields that lead to a part of it.
@@ -174,11 +178,11 @@ internal value TestSplit(
 // A state, and what is said there.
 value Said(at: Point, form: Form?)
 
-// What an `inout` parameter, or its count, held on entry.
-value EntryOld(param: Int, count: Bool, sum: Linear)
+// What a name of a clause was, on entry or before a call.
+value OldSum(name: ClauseName, sum: Linear)
 
 // A sum, with the stamps its places had.
-value StampedSum(sum: Linear, stamps: List<Int>)
+internal value StampedSum(internal sum: Linear, stamps: List<Int>)
 
 // What a pattern asks of the value: `whole` when that is all it asks.
 value PatternSays(form: Form?, whole: Bool)
@@ -268,9 +272,9 @@ const COUNTED: List<String> = [
 ]
 
 // A change in place that a condition does not allow: the call, the function,
-// the place it changes, its variable, the condition of that and the one the
+// the place it changes, the condition of that and the one the
 // parameter asks for.
-value Broken(call: Int, func: Int, place: Int, root: Int, held: Int, asked: Int)
+value Broken(call: Int, func: Int, place: Int, held: Int, asked: Int)
 
 extend BodyCk {
     // Settles every value of the body that must meet a condition.
@@ -284,7 +288,7 @@ extend BodyCk {
         // With nothing else to prove, only what a test could be settled by
         // is followed.
         var near: Near? = null
-        let asked = not settled or isListed() or provesChecks()
+        let asked = not settled or reports() or provesChecks()
         if wanted and not asked and not hasClause(func, false) and not hasClause(func, true) {
             let groups = self.nearTests()
             near = groups
@@ -323,7 +327,7 @@ extend BodyCk {
             for b in left {
                 let e = body.exprs[b.target]
                 let c = program.conds[b.cond]
-                let _ = listed(e, c.name, c.text, false, [])
+                let _ = listed("type", e, c.name, c.text, false, [], "")
                 if not b.isWritten and not c.opaque.isEmpty {
                     self.notMet(b.target, b.cond)
                 } else {
@@ -334,7 +338,7 @@ extend BodyCk {
         // So is a change in place, which cannot be checked once it is made.
         for e in flow.inPlace.keys.sorted() {
             let x = body.exprs[e]
-            self.mayBreak(e, x.a, body.exprs[x.b].a, flow.inPlace[e] ?? continue, true)
+            self.mayBreak(e, x.a, x.b, flow.inPlace[e] ?? continue, true)
         }
         asks = []
         checkTheRest()
@@ -357,16 +361,16 @@ extend BodyCk {
         flow.keepAnswers()
     }
 
-    // The changes in place of the variables whose types have a condition
-    // (32.2). An `inout` parameter of the same type checks each write
+    // The changes in place of the variables and fields whose types have a
+    // condition (32.2). An `inout` parameter of the same type checks each write
     // itself. An operation of a list is to be proved, and is given back with
     // the condition. Every other one is an error.
     fun changesInPlace(): Map<Int, Int> {
         var turns: Map<Int, Int> = [:]
-        if program.paramConds.count == 0 and not met.any({ m -> body.locals[m.local].mutable }) {
+        let none = program.paramConds.count == 0 and not program.fieldConds
+        if none and not met.any({ m -> body.locals[m.local].mutable }) {
             return turns
         }
-        let flow = FactFlow(self)
         var broken: List<Broken> = []
         for e in 0..<body.exprs.count {
             let x = body.exprs[e]
@@ -378,23 +382,20 @@ extend BodyCk {
                         continue
                     }
                     let asked = program.paramConds[x.a * 4096 + p] ?? -1
-                    let root = flow.rootOf(x.items[i])
-                    let held = if root >= 0 then self.keptCond(root) else -1
-                    let whole = body.exprs[x.items[i]].kind == E_LOCAL
-                    if (asked >= 0 or held >= 0) and not (whole and asked == held) {
-                        broken.add(Broken(e, x.a, x.items[i], root, held, asked))
+                    let held = self.assignedCond(x.items[i])
+                    if asked != held {
+                        broken.add(Broken(e, x.a, x.items[i], held, asked))
                     }
                 }
-                let l = if x.b >= 0 then flow.rootOf(x.b) else -1
-                let c = if l >= 0 then self.keptCond(l) else -1
+                let c = if x.b >= 0 then self.assignedCond(x.b) else -1
                 if c >= 0 and self.changesReceiver(x.a) {
                     let isDecided = program.conds[c].opaque.isEmpty
-                    if isDecided and body.exprs[x.b].kind == E_LOCAL and COUNTED.contains(
+                    if isDecided and COUNTED.contains(
                         program.funcs[x.a].name,
                     ) {
                         turns[e] = c
                     } else {
-                        broken.add(Broken(e, x.a, x.b, l, c, -1))
+                        broken.add(Broken(e, x.a, x.b, c, -1))
                     }
                 }
             } else if x.kind == E_BLOCK {
@@ -402,8 +403,7 @@ extend BodyCk {
                     if s.kind != S_ASSIGN and s.kind != S_COMPOUND {
                         continue
                     }
-                    let l = flow.rootOf(s.a)
-                    let c = if l >= 0 then self.keptCond(l) else -1
+                    let c = self.assignedCond(s.a)
                     if c < 0 {
                         continue
                     }
@@ -411,9 +411,19 @@ extend BodyCk {
                     let never = s.kind == S_ASSIGN and (t.kind == TypeKind.Error or t == NEVER)
                     let asked =
                         s.kind == S_ASSIGN and asks.any { a -> a.target == s.b and a.cond == c }
-                    if not never and not asked {
-                        broken.add(Broken(e, -1, s.a, l, c, -1))
+                    if not never and not asked and not (
+                        s.kind == S_ASSIGN and self.meetsAlready(s.b, c)
+                    ) {
+                        broken.add(Broken(e, -1, s.a, c, -1))
                     }
+                }
+            }
+        }
+        for e in 0..<body.exprs.count {
+            for p in self.askedParts(e) {
+                let t = body.exprs[p.local].ty
+                if t.kind != TypeKind.Error and t != NEVER and not self.asked(p.local, p.cond) {
+                    broken.add(Broken(e, -1, p.local, p.cond, -1))
                 }
             }
         }
@@ -425,7 +435,7 @@ extend BodyCk {
         }
         for b in broken {
             if b.func >= 0 and b.held >= 0 {
-                self.mayBreak(b.call, b.func, b.root, b.held, false)
+                self.mayBreak(b.call, b.func, b.place, b.held, false)
             } else if b.func >= 0 {
                 self.notDeclared(b.place, b.asked)
             }
@@ -483,51 +493,53 @@ extend BodyCk {
         return asked != null and listsFunction(asked, def.name)
     }
 
+    // Whether what is proved and what is not is listed, or what is not is
+    // reported (32.8).
+    internal fun reports(): Bool = ck.cx.unproved != "allow" or isListed()
+
     // Adds a line to the listing: the code of `e`, with the type `name` it
-    // must be, if it is one, and the facts that decide it. Gives where it
-    // stands there, or -1.
+    // must be, if it is one, and the facts that decide it. `kind` and
+    // `limit` are those of `FactEntry`. Gives where it stands there.
     internal fun listed(
+        kind: String,
         e: Expr,
         name: String,
         needs: String,
         proved: Bool,
         facts: List<(String, Int)>,
-        limit: String = "",
-    ): Int = listedAt(
-        e.start,
-        e.end,
-        name,
-        needs,
-        proved,
-        facts,
-        "",
-        if name == "" then "index" else "type",
-        limit,
-    )
+        limit: String,
+    ): Listed = listedAt(kind, e.start, e.end, name, needs, proved, facts, limit, "")
 
     // The same of `start..end` of the file, shown as `label` if it is one.
     internal fun listedAt(
+        kind: String,
         start: Int,
         end: Int,
         name: String,
         needs: String,
         proved: Bool,
         facts: List<(String, Int)>,
-        label: String,
-        kind: String,
         limit: String,
-    ): Int {
+        label: String,
+    ): Listed {
         // Code the compiler writes has no line of its own to show.
         let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
             selfAdt >= 0 and program.lambdaClasses.contains(selfAdt)
         )
-        if isListed() and not made {
-            ck.factsListed.add(
-                FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit),
-            )
-            return ck.factsListed.count - 1
+        if made {
+            return Listed()
         }
-        return -1
+        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit)
+        var at = Listed()
+        if isListed() {
+            at.report = ck.factsListed.count
+            ck.factsListed.add(entry)
+        }
+        if not proved and ck.cx.unproved != "allow" {
+            at.unproved = ck.unproved.count
+            ck.unproved.add((func, entry))
+        }
+        return at
     }
 }
 
@@ -551,7 +563,9 @@ internal class FactFlow(internal ck: BodyCk) {
     internal var lambda = 0
     var loops: List<LoopRead> = []
     // What the `ensures` name of `inout` parameters on entry.
-    var entryOlds: List<EntryOld> = []
+    var entryOlds: List<OldSum> = []
+    // What is known of the fields of values.
+    internal let parts: FactParts = ck.partsRead()
     // What the ends read so far all say of the result, when that is
     // inferred.
     var results: Known? = null
@@ -574,7 +588,7 @@ internal class FactFlow(internal ck: BodyCk) {
     let asksCallers: Bool = ck.ck.asksCallers(ck.func)
     pub var waiting: Map<Int, WaitingCheck> = [:]
     // Where the last condition stands in the listing.
-    var lastListed = -1
+    var lastListed = Listed()
 
     // ------------------------------------------------------------ changes
 
@@ -699,9 +713,10 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // The number of the place `key`, a new one with what its type says when
     // it was not seen before.
-    internal fun place(key: PlaceKey, least: Exact, most: Exact): Int {
+    // `cond` is the condition of the type of a field, or -1.
+    internal fun place(key: PlaceKey, least: Exact, most: Exact, cond: Int = -1): Int {
         let known = if key.kind == K_VALUE or key.kind == K_OLD then -1 else placeOf(key)
-        return if known >= 0 then known else addPlace(key, least, most, -1)
+        return if known >= 0 then known else addPlace(key, least, most, -1, false, cond)
     }
 
     fun placeOf(key: PlaceKey): Int {
@@ -714,22 +729,22 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // The float `key`, of the type `t`: the number of its rank from above.
-    fun floatPlace(key: PlaceKey, t: Int): Int {
+    fun floatPlace(key: PlaceKey, t: Int, cond: Int): Int {
         let known = if key.kind == K_VALUE or key.kind == K_OLD then -1 else placeOf(key)
         if known >= 0 {
             return known
         }
-        let above = addPlace(key, exact(0), exact(0), t)
+        let above = addPlace(key, exact(0), exact(0), t, false, cond)
         var low = key
         if key.kind != K_VALUE and key.kind != K_OLD {
             low.kind = K_LOW
         }
-        addPlace(low, exact(0), exact(0), t, true)
+        addPlace(low, exact(0), exact(0), t, true, cond)
         return above
     }
 
     // A new place, with what its type says of it.
-    fun addPlace(key: PlaceKey, least: Exact, most: Exact, float: Int, low: Bool = false): Int {
+    fun addPlace(key: PlaceKey, least: Exact, most: Exact, float: Int, low: Bool, cond: Int): Int {
         var fixed = true
         if key.kind != K_VALUE and key.kind != K_OLD {
             let of = key.of
@@ -742,22 +757,22 @@ internal class FactFlow(internal ck: BodyCk) {
             }
         }
         catchUp()
-        places.add(PlaceDef(key, least, most, fixed, float = float, low = low))
+        places.add(PlaceDef(key, least, most, fixed, float = float, low = low, cond = cond))
         catchUp()
         return places.count - 1
     }
 
-    fun placeTyped(key: PlaceKey, t: Type): Int = match {
-        t.kind == TypeKind.Int -> place(key, typeLeast(t), typeMost(t))
-        keepsFloat(t)          -> floatPlace(key, t.id)
-        else                   -> place(key, exact(0), exact(9223372036854775807))
+    internal fun placeTyped(key: PlaceKey, t: Type, cond: Int = -1): Int = match {
+        t.kind == TypeKind.Int -> place(key, typeLeast(t), typeMost(t), cond)
+        keepsFloat(t)          -> floatPlace(key, t.id, cond)
+        else                   -> place(key, exact(0), exact(9223372036854775807), cond)
     }
 
     // Whether facts are kept of the floats of the type `t`.
-    fun keepsFloat(t: Type): Bool = floats and isKeptFloat(t)
+    internal fun keepsFloat(t: Type): Bool = floats and isKeptFloat(t)
 
     // Whether what is known of a value of this type is its count.
-    fun hasCount(t: Type): Bool = t == STR or isCounted(t)
+    internal fun hasCount(t: Type): Bool = t == STR or isCounted(t)
 
     // Whether a value of this type is known by a number: an integer, a
     // float, or the count of what it holds.
@@ -799,11 +814,11 @@ internal class FactFlow(internal ck: BodyCk) {
         return out
     }
 
-    // What the condition of the type of the variable `place` belongs to says
-    // of `at`, which is the variable, or its count.
+    // What the condition of the type of the variable or field `place` belongs
+    // to says of `at`, which is that, or its count.
     fun addHeld(place: Int, at: Linear, out: inout List<Form>) {
         let key = places[place].key
-        let held = if key.path.isEmpty then ck.keptCond(key.local) else -1
+        let held = if key.path.isEmpty then ck.keptCond(key.local) else places[place].cond
         if held < 0 or ck.program.conds[held].counts != (key.kind == K_COUNT) {
             return
         }
@@ -885,11 +900,8 @@ internal class FactFlow(internal ck: BodyCk) {
             return null
         }
         let of = fieldPath(e) ?? return null
-        let p = if count then place(
-            PlaceKey(K_COUNT, l, path = of.path),
-            exact(0),
-            exact(9223372036854775807),
-        ) else placeTyped(PlaceKey(K_LOCAL, l, path = of.path), t)
+        let kind = if count then K_COUNT else K_LOCAL
+        let p = placeTyped(PlaceKey(kind, l, path = of.path), t, ck.assignedCond(e))
         if places[p].seen < 0 {
             places[p].seen = e
         }
@@ -926,7 +938,7 @@ internal class FactFlow(internal ck: BodyCk) {
             ) or adt == ck.preludeAdt("Map") or adt == ck.preludeAdt("Set")
         )
 
-    fun stamped(v: Linear): StampedSum {
+    internal fun stamped(v: Linear): StampedSum {
         var stamps: List<Int> = []
         for p in v.places {
             stamps.add(st.stamp(p))
@@ -935,7 +947,7 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // Whether the places of `v` still hold what they did.
-    fun still(v: StampedSum): Bool {
+    internal fun still(v: StampedSum): Bool {
         for i in 0..<v.stamps.count {
             if st.stamp(v.sum.places[i]) != v.stamps[i] {
                 return false
@@ -1291,7 +1303,7 @@ internal class FactFlow(internal ck: BodyCk) {
         opaque.given.remove(e)
         var v = computed(e)
         self.noteValue(e)
-        if body.exprs[e].kind == E_CALL {
+        if body.exprs[e].kind == E_CALL or body.exprs[e].kind == E_FIELD {
             v = resultMeets(e, v)
         }
         here(start)
@@ -1326,11 +1338,12 @@ internal class FactFlow(internal ck: BodyCk) {
         return v
     }
 
-    // The call `e` was made: what the predicates of its result's type say.
+    // The call `e` was made, or the field read: what the predicates of its
+    // type say.
     fun resultMeets(e: Int, v: Linear?): Linear? {
         let x = body.exprs[e]
-        let c = ck.program.retConds[x.a] ?? return v
-        if ck.program.conds[c].opaque.isEmpty {
+        let c = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
+        if c < 0 or ck.program.conds[c].opaque.isEmpty {
             return v
         }
         var what = v
@@ -1429,13 +1442,18 @@ internal class FactFlow(internal ck: BodyCk) {
         for a in x.items {
             parts.add(a)
         }
+        let ensures = ck.hasClause(x.a, true)
+        let fields = if ensures then self.fieldsGiven(x) else []
         var v = values(parts)
+        self.constructed(e, x, v.drop(parts.count - x.items.count))
         let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
+        if onList and v[0] == null and ["get", "set", "count"].contains(memberName(x.a)) {
+            v[0] = countAt(x.b)
+        }
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1])
         }
         calledWith(e, x, v.drop(parts.count - x.items.count))
-        let ensures = ck.hasClause(x.a, true)
         let olds = if ensures then before(x, parts.count - x.items.count, &v) else []
         let first = parts.count - x.items.count
         let given = v.drop(first)
@@ -1445,7 +1463,7 @@ internal class FactFlow(internal ck: BodyCk) {
         afterCall(e, given)
         let kept: List<Linear?> = had.map { h -> if h != null and still(h) then h.sum else null }
         if ensures {
-            return promised(e, x, kept, olds)
+            return promised(e, x, kept, olds, fields)
         }
         let result = told(e, x, kept.drop(first))
         if result != null {
@@ -1702,11 +1720,10 @@ internal class FactFlow(internal ck: BodyCk) {
         let proved = proof != null and proof.proved
         proofs[e] = proved and (proofs[e] ?? true)
         // What needs no fact, as `n / 2`, is not listed.
-        if ck.isListed() and not (proof != null and proof.proved and proof.used.isEmpty) {
-            let (_, facts) = reasons(goal)
+        if ck.reports() and not (proof != null and proof.proved and proof.used.isEmpty) {
+            let (_, facts, limit) = reasons(goal)
             let needs = if goal == null then words else if proved then shown(goal) else missing(goal, body.exprs[e])
-            let x = body.exprs[e]
-            lastListed = ck.listedAt(x.start, x.end, "", needs, proved, facts, "", kind, limitOf(goal))
+            lastListed = ck.listed(kind, body.exprs[e], "", needs, proved, facts, limit)
         }
         if not proved {
             wait(e, leftOver(goal), lastListed)
@@ -1758,7 +1775,7 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // The check `e` is made unless every call proves what is `left`.
-    fun wait(e: Int, left: List<Form>?, at: Int) {
+    fun wait(e: Int, left: List<Form>?, at: Listed) {
         if not asksCallers or trying > 0 {
             return
         }
@@ -1800,9 +1817,16 @@ internal class FactFlow(internal ck: BodyCk) {
         }
     }
 
+    // The count of the list `e` as it is now, or a place of its own for a
+    // `var` field of a class: what its type says, and nothing more.
+    fun countAt(e: Int): Linear? {
+        let at = countOf(e)
+        return if at == null and ck.assignedCond(e) >= 0 then unnamed(e, body.exprs[e].ty) else at
+    }
+
     // Whether the list `e` is known to have an element.
     fun hasOne(e: Int): Bool {
-        let f = constantSum(exact(1)).atMost(countOf(e) ?? return false, 0) ?? return false
+        let f = constantSum(exact(1)).atMost(countAt(e) ?? return false, 0) ?? return false
         return st.facts.prove(f).proved
     }
 
@@ -1817,24 +1841,23 @@ internal class FactFlow(internal ck: BodyCk) {
     // error, since a check would come after the change.
     fun keeps(e: Int, c: Int, moved: Exact?, cleared: Bool) {
         let x = body.exprs[e]
-        let l = body.exprs[x.b].a
         var after: Linear? = null
         if cleared {
             after = constantSum(exact(0))
         } else if moved != null {
-            let at = read(l, body.locals[l].ty)
+            let at = countAt(x.b)
             after = if at == null then null else at.plus(constantSum(moved))
         }
         let counted = after
         let goal = if counted == null then null else asked(c, counted)
         let proved = not st.live or (goal != null and st.facts.prove(goal).proved)
-        if ck.isListed() {
-            let (_, facts) = reasons(goal)
+        if ck.reports() {
+            let (_, facts, limit) = reasons(goal)
             let cond = ck.program.conds[c]
-            let _ = ck.listed(x, cond.name, cond.text, proved, facts, limitOf(goal))
+            let _ = ck.listed("type", x, cond.name, cond.text, proved, facts, limit)
         }
         if not proved {
-            ck.mayBreak(e, x.a, l, c, true)
+            ck.mayBreak(e, x.a, x.b, c, true)
         }
     }
 
@@ -1894,6 +1917,9 @@ internal class FactFlow(internal ck: BodyCk) {
             declare(s.a, if s.b >= 0 then valueOf(s.b) else null)
             self.holdsValue(s.a, [], s.b)
             self.begun(s.a)
+            if s.b >= 0 {
+                self.began(s.a, s.b)
+            }
             self.begins(s.a, s.b)
         } else if s.kind == S_EXPR {
             valueOf(s.a)
@@ -1903,6 +1929,10 @@ internal class FactFlow(internal ck: BodyCk) {
         } else if s.kind == S_ASSIGN {
             let v = valueOf(s.b)
             stored(s.a, v)
+            let of = ck.placePath(s.a)
+            if of != null {
+                self.keepParts(of.local, of.path, s.b)
+            }
             self.assigned(s.a, s.b)
             if body.exprs[s.a].kind == E_LOCAL {
                 self.holdsValue(body.exprs[s.a].a, [], s.b)
@@ -2127,6 +2157,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let entry = leave()
         let first = places.count
         let had = temps
+        let made = self.parts.made
         var moved: List<Int> = []
         var ofType: List<Form> = []
         for p in 0..<first {
@@ -2152,6 +2183,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 break
             }
             round += 1
+            self.parts.made = made
             atHead(entry, first, had, moved, roots, standing)
             trying += 1
             loops.add(LoopRead(candidatesOf(standing)))
@@ -2171,6 +2203,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 break
             }
         }
+        self.parts.made = made
         atHead(entry, first, had, moved, roots, standing)
         loops.add(LoopRead(candidatesOf(standing)))
         var end = turn(x, ends)
@@ -2282,15 +2315,16 @@ internal class FactFlow(internal ck: BodyCk) {
         let hasNumber = isMeasured(whole)
         let what = v ?? (if hasNumber then ownPlace(ask.target, cond.counts, t) else null)
         let goal = if what == null then null else asked(ask.cond, what)
-        let decided = not cond.isNumeric() or (goal != null and st.facts.prove(goal).proved)
+        // Code that no path reaches breaks nothing.
+        let decided = not cond.isNumeric() or not st.live or (goal != null and st.facts.prove(goal).proved)
         let said = self.opaqueAsked(ask.cond, opaque.given[ask.target], what)
         var known = true
         for g in said {
             known = known and (not st.live or (g != null and st.knows(g)))
         }
         let proved = decided and known
-        if trying == 0 and ck.isListed() {
-            list(ask, if cond.isNumeric() then goal else null, said, proved)
+        if trying == 0 and ck.reports() {
+            list(ask, if cond.isNumeric() and st.live then goal else null, said, proved)
         }
         let never = goal != null and not decided and st.facts.refutes(goal)
         if trying == 0 {
@@ -2327,7 +2361,7 @@ internal class FactFlow(internal ck: BodyCk) {
     fun ownPlace(e: Int, count: Bool, t: Type): Linear {
         let at = placeSum(placeTyped(PlaceKey(K_VALUE, e), t))
         let x = body.exprs[e]
-        let c = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else if x.kind == E_LOCAL then ck.keptCond(x.a) else -1
+        let c = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
         if c >= 0 and ck.program.conds[c].counts == count {
             learn(asked(c, at))
         }
@@ -2346,7 +2380,7 @@ internal class FactFlow(internal ck: BodyCk) {
         for c in ck.clausesOf(ck.func, false) {
             here(c.start)
             let calls = self.callsOf(c, { n -> self.ownValue(n) }) ?? continue
-            learn(saidOfAll(c, parameters(c, null) ?? continue, calls))
+            learn(saidOfAll(c, parameters(c, null, -1) ?? continue, calls))
         }
     }
 
@@ -2354,25 +2388,24 @@ internal class FactFlow(internal ck: BodyCk) {
     pub fun onEntry(at: Int) {
         for c in ck.clausesOf(ck.func, true) {
             for n in c.named {
-                if not n.old or n.param < 0 or oldSum(n.param, n.count) != null {
+                if not n.old or n.param < 0 or oldSum(entryOlds, n) != null {
                     continue
                 }
                 let l = ck.ownParams()[n.param]
-                let t = body.locals[l].ty
-                let now = read(l, t)
-                let old = keptAsOld(l, t, now)
+                let now = self.part(l, [], n)
+                let old = keptAsOld(l, if n.count then UNIT else n.ty, now)
                 here(at)
                 if now != null {
                     learn(old.equals(now))
                 }
-                entryOlds.add(EntryOld(n.param, n.count, old))
+                entryOlds.add(OldSum(n, old))
             }
         }
     }
 
-    fun oldSum(param: Int, count: Bool): Linear? {
-        for o in entryOlds {
-            if o.param == param and o.count == count {
+    fun oldSum(all: List<OldSum>, n: ClauseName): Linear? {
+        for o in all {
+            if o.name.same(n) {
                 return o.sum
             }
         }
@@ -2387,6 +2420,9 @@ internal class FactFlow(internal ck: BodyCk) {
         let new = placeTyped(key, t)
         if now != null {
             let place = now.places[0]
+            if not places[place].key.path.isEmpty {
+                places[new].named = shownPlace(place)
+            }
             let each = List.generate(places.count) { p -> placeSum(if p == place then new else if float and p == place + 1 then new + 1 else p) }
             let at = st.facts.now
             let facts = st.facts
@@ -2405,33 +2441,52 @@ internal class FactFlow(internal ck: BodyCk) {
     // Before the call `x` of a function with an `ensures`: what each place
     // given `inout` holds is kept, where a clause or another argument
     // names it, and the arguments `v` are said of what is kept.
-    fun before(x: Expr, first: Int, v: inout List<Linear?>): List<EntryOld> {
+    fun before(x: Expr, first: Int, v: inout List<Linear?>): List<OldSum> {
         let clauses = ck.clausesOf(x.a, true)
-        var out: List<EntryOld> = []
+        var out: List<OldSum> = []
         for k in 0..<x.items.count {
             let i = x.places[k]
-            let a = body.exprs[x.items[k]]
-            if a.kind != E_LOCAL or not ck.program.funcs[x.a].params[i].isInout {
+            if not ck.program.funcs[x.a].params[i].isInout {
                 continue
             }
-            let now = read(a.a, a.ty) ?? continue
-            let place = now.places[0]
-            var isNamed = clauses.any { c -> c.named.any { n -> n.old and n.param == i } }
-            for j in 0..<v.count {
-                let w = v[j]
-                isNamed = isNamed or (j != first + k and w != null and w.places.contains(place))
-            }
-            if not isNamed {
-                continue
-            }
-            let old = keptAsOld(a.a, a.ty, now)
-            for j in 0..<v.count {
-                let w = v[j]
-                if w != null {
-                    v[j] = saidOfOld(w, place, old, now)
+            let root = (ck.placePath(x.items[k]) ?? continue).local
+            var said: List<ClauseName> = []
+            for c in clauses {
+                for n in c.named {
+                    if n.old and n.param == i and not said.any({ s -> s.same(n) }) {
+                        said.add(n)
+                    }
                 }
             }
-            out.add(EntryOld(i, false, old))
+            let named = said.count
+            let t = body.exprs[x.items[k]].ty
+            let count = hasCount(t)
+            let whole = ClauseName(i, count, true, "", if count then INT else t)
+            if isMeasured(t) and not said.any({ s -> s.same(whole) }) {
+                said.add(whole)
+            }
+            for s in 0..<said.count {
+                let n = said[s]
+                let now = self.partIn(x.items[k], n) ?? continue
+                let place = now.places[0]
+                // Unless a clause names it, only for another argument.
+                var isNamed = s < named
+                for j in 0..<v.count {
+                    let w = v[j]
+                    isNamed = isNamed or (j != first + k and w != null and w.places.contains(place))
+                }
+                if not isNamed {
+                    continue
+                }
+                let old = keptAsOld(root, if n.count then UNIT else n.ty, now)
+                for j in 0..<v.count {
+                    let w = v[j]
+                    if w != null {
+                        v[j] = saidOfOld(w, place, old, now)
+                    }
+                }
+                out.add(OldSum(n, old))
+            }
         }
         return out
     }
@@ -2447,39 +2502,42 @@ internal class FactFlow(internal ck: BodyCk) {
         return v
     }
 
-    // What the clause `c` of `f` names, given what each name holds before
+    // What the clause `c` names, given what each name holds before
     // it is divided.
-    fun parted(f: Int, c: Clause, each: List<Linear>): List<Linear>? {
+    fun parted(c: Clause, each: List<Linear>): List<Linear>? {
         if each.count != c.named.count {
             return null
         }
-        let def = ck.program.funcs[f]
         var out = each
         for k in 0..<each.count {
             let n = c.named[k]
             if n.by > 0 {
-                let t = if n.count then INT else if n.param < 0 then def.ret else def.params[n.param].ty
                 let op = if n.isRest then B_REM else B_DIV
-                out[k] = divided(each[k], exact(n.by), op, t) ?? return null
+                out[k] = divided(each[k], exact(n.by), op, n.ty) ?? return null
             }
         }
         return out
     }
 
-    // What a clause of the function names, read in its body.
-    fun parameters(c: Clause, result: Linear?): List<Linear>? {
+    // What a clause of the function names, read in its body, which gives
+    // `result`, the value of `e`, or -1.
+    fun parameters(c: Clause, result: Linear?, e: Int): List<Linear>? {
         var each: List<Linear> = []
         for n in c.named {
-            if n.param < 0 {
+            if n.param < 0 and n.path.isEmpty {
                 each.add(result ?? return null)
+            } else if n.param < 0 {
+                if e < 0 {
+                    return null
+                }
+                each.add(self.partOrNew(e, n))
             } else if n.old {
-                each.add(oldSum(n.param, n.count) ?? return null)
+                each.add(oldSum(entryOlds, n) ?? return null)
             } else {
-                let l = ck.ownParams()[n.param]
-                each.add(read(l, body.locals[l].ty) ?? return null)
+                each.add(self.part(ck.ownParams()[n.param], [], n) ?? return null)
             }
         }
-        return parted(ck.func, c, each)
+        return parted(c, each)
     }
 
     // The statement `at`, before a call whose arguments are computed: the
@@ -2492,19 +2550,21 @@ internal class FactFlow(internal ck: BodyCk) {
             for n in c.named {
                 let held = p.held[n.param]
                 if held >= 0 {
-                    let a = body.exprs[held]
-                    let now = if a.kind == E_LOCAL then read(a.a, a.ty) else null
-                    each.add(now ?? placeSum(placeTyped(PlaceKey(K_VALUE, held), a.ty)))
+                    each.add(self.partOrNew(held, n))
                     continue
                 }
                 let l = p.locals[n.param]
+                if not n.path.isEmpty {
+                    each.add(self.part(l, [], n) ?? continue)
+                    continue
+                }
                 let t = body.locals[l].ty
                 if isMeasured(t) and isTemp(l) and temps[l] == null {
                     temps[l] = stamped(unnamed(p.values[n.param], t))
                 }
                 each.add(read(l, t) ?? continue)
             }
-            let all = parted(p.func, c, each)
+            let all = parted(c, each)
             if not c.calls.isEmpty {
                 self.pledgedOpaque(c, p, all)
                 continue
@@ -2538,7 +2598,7 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         // The end of a body that no path reaches keeps every word.
         let isReached = st.live or tmp >= 0
-        let unproved = if isReached then notProved(what, opaque.given[e], ck.endStart(e), x.end) else []
+        let unproved = if isReached then notProved(what, e, ck.endStart(e), x.end) else []
         if trying == 0 {
             if not unproved.isEmpty {
                 ck.checkEnsured(e, tmp, unproved)
@@ -2549,11 +2609,12 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // The clauses the function ensures that need a check where it ends at
-    // `start..end`, giving `result`, which is the value `given`.
-    fun notProved(result: Linear?, given: PredicateArg?, start: Int, end: Int): List<Clause> {
+    // `start..end`, giving `result`, the value of `e`, or -1.
+    fun notProved(result: Linear?, e: Int, start: Int, end: Int): List<Clause> {
+        let given = if e < 0 then null else opaque.given[e]
         var out: List<Clause> = []
         for c in ck.clausesOf(ck.func, true) {
-            let each = parameters(c, result)
+            let each = parameters(c, result, e)
             let calls = self.callsOf(c, { n -> if n < 0 then given else self.ownValue(n) })
             let goal =
                 if each == null or calls == null then null else saidOfAll(c, each, calls)
@@ -2569,7 +2630,7 @@ internal class FactFlow(internal ck: BodyCk) {
     fun early(e: Int) {
         let after = st
         let x = body.exprs[e]
-        let unproved = if st.live then notProved(null, null, x.start, x.end) else []
+        let unproved = if st.live then notProved(null, -1, x.start, x.end) else []
         goTo(after)
         if trying == 0 {
             if not unproved.isEmpty {
@@ -2590,10 +2651,16 @@ internal class FactFlow(internal ck: BodyCk) {
         end: Int,
         label: String,
     ): Bool {
-        if trying == 0 and ck.isListed() {
-            let (proved, facts) =
-                if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal)) else reasons(goal)
-            lastListed = ck.listedAt(start, end, "", c.text, proved, facts, label, if label == "" then "requires" else "ensures", limitOf(goal))
+        // Code that no path reaches breaks nothing.
+        if trying == 0 and ck.reports() {
+            let none: List<(String, Int)> = []
+            let (proved, facts, limit) =
+                if not st.live then (true, none, "") else if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal), "") else reasons(goal)
+            let kind = if label == "" then "requires" else "ensures"
+            lastListed = ck.listedAt(kind, start, end, "", c.text, proved, facts, limit, label)
+        }
+        if not st.live {
+            return true
         }
         if goal == null {
             return false
@@ -2641,9 +2708,15 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // The result of the call `e`, with what the callee ensures of it; `v`
-    // are the values of its arguments, and `olds` what the places given
-    // `inout` held before it.
-    fun promised(e: Int, x: Expr, v: List<Linear?>, olds: List<EntryOld>): Linear? {
+    // are the values of its arguments, `olds` what the places given `inout`
+    // held before it, and `fields` what the fields of the others hold.
+    fun promised(
+        e: Int,
+        x: Expr,
+        v: List<Linear?>,
+        olds: List<OldSum>,
+        fields: List<NamedSum>,
+    ): Linear? {
         let result = if isMeasured(x.ty) then unnamed(e, x.ty) else null
         self.noteValue(e)
         let value = { n: Int ->
@@ -2662,31 +2735,29 @@ internal class FactFlow(internal ck: BodyCk) {
             for n in c.named {
                 var found: Linear? = null
                 if n.param < 0 {
-                    found = result
+                    found = if n.path.isEmpty then result else self.partOrNew(e, n)
+                }
+                if n.param >= 0 and n.old {
+                    found = oldSum(olds, n)
                 }
                 for k in 0..<x.places.count {
                     if x.places[k] != n.param or n.old {
                         continue
                     }
-                    let a = body.exprs[x.items[k]]
-                    if not ck.program.funcs[x.a].params[n.param].isInout {
+                    // An `inout` parameter is what its place holds now.
+                    let isInout = ck.program.funcs[x.a].params[n.param].isInout
+                    if isInout or not n.path.isEmpty {
+                        found = self.fieldAfter(x.items[k], n, isInout, fields)
+                    } else {
                         found = v[if x.b >= 0 then k + 1 else k]
-                    } else if a.kind == E_LOCAL {
-                        // It is what its place holds now.
-                        found = read(a.a, a.ty)
-                    }
-                }
-                for o in olds {
-                    if n.old and o.param == n.param {
-                        found = o.sum
                     }
                 }
                 // An argument that is no place: a place no fact names.
-                let t = if n.param < 0 then x.ty else ck.program.funcs[x.a].params[n.param].ty
+                let t = if n.count then UNIT else n.ty
                 each.add(found ?? placeSum(placeTyped(PlaceKey(K_VALUE, e), t)))
             }
             let calls = self.callsOf(c, value) ?? continue
-            learn(saidOfAll(c, parted(x.a, c, each) ?? continue, calls))
+            learn(saidOfAll(c, parted(c, each) ?? continue, calls))
         }
         return result
     }
@@ -2762,9 +2833,11 @@ internal class FactFlow(internal ck: BodyCk) {
     // The entry of `ask` in `dovy check --facts` (32.12).
     fun list(ask: Ask, goal: Form?, said: List<Form?>, proved: Bool) {
         var facts: List<(String, Int)> = []
+        var limit = ""
         if goal != null {
-            let (_, own) = reasons(goal)
+            let (_, own, by) = reasons(goal)
             facts = own
+            limit = by
         }
         for g in said {
             if g != null {
@@ -2772,20 +2845,20 @@ internal class FactFlow(internal ck: BodyCk) {
             }
         }
         let c = ck.program.conds[ask.cond]
-        lastListed = ck.listed(body.exprs[ask.target], c.name, c.text, proved, facts, limitOf(goal))
+        lastListed = ck.listed("type", body.exprs[ask.target], c.name, c.text, proved, facts, limit)
     }
 
-    // The limit that stopped the proof of `goal`, or empty.
-    fun limitOf(goal: Form?): String = if goal == null then "" else st.facts.prove(goal).limit
-
     // Whether `goal` is proved, with the facts of the proof, or those that
-    // are known where there is none, and where each was learned.
-    internal fun reasons(goal: Form?): (Bool, List<(String, Int)>) {
+    // are known where there is none, and where each was learned; then the
+    // limit that stopped the proof, empty when none did.
+    internal fun reasons(goal: Form?): (Bool, List<(String, Int)>, String) {
         let facts = st.facts.facts
         var shownAt: List<Int> = []
         var proved = false
+        var limit = ""
         if goal != null {
             let proof = st.facts.prove(goal)
+            limit = proof.limit
             proved = proof.proved
             if proved {
                 shownAt = proof.used
@@ -2822,7 +2895,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 said.add(line)
             }
         }
-        return (proved, said)
+        return (proved, said, limit)
     }
 
     // `a` and `b` as one `==`, when each is the other the other way round.
@@ -2964,6 +3037,9 @@ internal class FactFlow(internal ck: BodyCk) {
         if key.kind == K_NULL or key.kind == K_FLAG {
             return body.locals[key.local].name
         }
+        if key.kind != K_OLD and places[p].named != "" and places[p].seen < 0 {
+            return places[p].named
+        }
         if key.kind == K_LOCAL {
             return variableText(p)
         }
@@ -2976,6 +3052,9 @@ internal class FactFlow(internal ck: BodyCk) {
             return shownPlace(p - 1)
         }
         if key.kind == K_OLD {
+            if places[p].named != "" {
+                return "old(${places[p].named})"
+            }
             let name = variableText(p)
             return if key.by == 1 then "old($name.${countName(ck.strip(body.locals[key.local].ty))})" else "old($name)"
         }
@@ -2983,7 +3062,8 @@ internal class FactFlow(internal ck: BodyCk) {
             return if key.local == THE_START then "the start" else "the end"
         }
         let e = body.exprs[key.local]
-        return textBetween(e.start, e.end)
+        let text = textBetween(e.start, e.end)
+        return if isListType(e.ty) then "$text.count" else text
     }
 
     // What a message says is known of `what`, which cannot meet `c`.

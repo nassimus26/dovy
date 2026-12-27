@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A clause that names a field knows the condition of its type (32.2, 32.6),
+// whether the body reads the field or only the clause does.
+
+type Port = Int where it in 1..65535
+
+type Names = List<String> where it.count > 0
+
+value Address(port: Port, names: Names)
+
+value Box<T>(inner: T)
+
+value Span(low: Int, high: Int)
+
+fun gap(a: Address, n: Int): Int requires n <= a.port { return a.port - n }
+
+fun after(a: Address): Span
+    ensures result.low >= 1
+    ensures result.high >= result.low
+{
+    return Span(a.port, a.port + 1)
+}
+
+fun first(a: Address): Int
+    ensures result <= a.names.count
+{
+    return 1
+}
+
+fun asked(a: Address, b: Box<Address>): Int = gap(a, 1) + gap(b.inner, 1)
+
+fun main() {
+    let a = Address(80, ["x"])
+    print(asked(a, Box(a)))
+    print(after(a).high)
+    print(first(a))
+}

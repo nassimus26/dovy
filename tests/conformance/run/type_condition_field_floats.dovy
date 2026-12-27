@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fields whose type is a float or a string with a condition: what they
+// hold is checked before it is written, and known where they are read
+// (32.1, 32.2, 32.5).
+
+type Share = f64 where 0.0 <= it and it <= 1.0
+type Part = f32 where 0.0 <= it and it < 1.0
+type Name = String where it.byteCount > 0 and it.byteCount <= 8
+
+value Slice(share: Share, name: Name)
+
+class Meter(pub var level: Share, pub var part: Part, pub let label: Name) {
+    pub fun raise(by: f64) {
+        let next = level + by
+        level = if next <= 1.0 and next >= 0.0 { next } else { 1.0 }
+    }
+}
+
+fun half(s: Share): f64 = s / 2.0
+
+fun long(n: Name): Int = 8 - n.byteCount
+
+fun sum(all: List<Slice>): f64 {
+    var out = 0.0
+    for s in all {
+        out += half(s.share)
+    }
+    return out
+}
+
+fun parsed(text: String): f64 = text.toFloat() ?? 0.0
+
+fun main() {
+    var s = Slice(0.5, "tea")
+    print("${half(s.share)} ${long(s.name)}")
+    s.share = 0.25
+    s = s.copy(name = "coffee")
+    print(sum([s, Slice(1.0, "x")]))
+    let m = Meter(0.5, 0.25, "tank")
+    m.raise(0.25)
+    print("${m.level} ${half(m.level)} ${m.part} ${long(m.label)}")
+    m.raise(3.0)
+    print(m.level)
+    let given = parsed("0.75")
+    if given >= 0.0 and given <= 1.0 {
+        m.level = given
+    }
+    print(m.level)
+    m.level = parsed("0.125")
+    print(half(m.level))
+    // Not a number meets no condition.
+    let zero = parsed("0")
+    m.level = zero / zero
+    print("not reached")
+}

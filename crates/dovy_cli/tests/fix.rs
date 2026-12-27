@@ -97,3 +97,38 @@ fn fix_removes_the_tests_whose_answer_is_known() {
     let after = dovy(dir.path(), &["run", "main.dovy"]);
     assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
 }
+
+/// Without the test of `n > 2`, `digit(y)` surely fails and the program is
+/// refused: that test stays, and the others go.
+#[test]
+fn fix_keeps_a_test_that_hides_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = r#"type Digit = Int where it >= 0 and it <= 9
+
+fun digit(d: Digit): Int = d
+
+fun last(n: Int): Int {
+    var y = 3
+    if n > 5 {
+        if n > 1 { print("one") }
+        if n > 2 { y = 20 }
+        if n > 3 { print("three") }
+        return digit(y)
+    }
+    return y
+}
+
+fun main() {
+    print(last(1))
+}
+"#;
+    std::fs::write(dir.path().join("main.dovy"), program).unwrap();
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("kept: without this test, the compiler finds an error"), "{said}");
+    let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+    let want = program.replace("if n > 1 { print(\"one\") }", "print(\"one\")");
+    assert_eq!(fixed, want.replace("if n > 3 { print(\"three\") }", "print(\"three\")"));
+    let run = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n");
+}
