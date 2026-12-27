@@ -216,6 +216,7 @@ dev = "run --watch"
 | `[features]` | Optional parts of the package and what each enables |
 | `[patch]` | Replaces a package everywhere in the graph, for example with a local checkout |
 | `[profile.release]` | Release build settings |
+| `[profile] flight-recorder` | `false` turns the flight recorder off in this program; `{ rate = 50, size = "8 MB" }` sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB). A program that never waits and starts no task has no recorder |
 | `[workspace]` | Several projects built together, with one `dovy.lock` at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; `[workspace.groups]` names sets of members |
 | `[c-dependencies]` | C and C++ libraries from vcpkg, Conan, Git or the system |
 | `[python-dependencies]`, `[python]` | PyPI packages, and the pinned Python they run on |

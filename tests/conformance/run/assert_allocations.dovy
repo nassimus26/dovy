@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `assertThat { ... }` on what a block allocates (19.3, 19.14).
+
+import memory.ByteSize
+import perf.{allocatesNothing, allocatesAtMost}
+
+class Point(pub x: Int, pub y: Int)
+
+fun sum(xs: List<Int>): Int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+fun points(n: Int): List<Point> {
+    var out: List<Point> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(Point(i, i))
+    }
+    return out
+}
+
+fun broken(): Int = fail("no")
+
+fun main() {
+    let xs = [1, 2, 3]
+
+    // The subject of what the block gave follows.
+    assertThat { sum(xs) }.allocatesNothing().isEqualTo(6)
+    assertThat { points(10) }.allocatesAtMost(ByteSize.kib(4)).hasSize(10)
+    assertThat { sum(xs) }.allocatesAtMost(ByteSize(0)).isEqualTo(6)
+    print("passed")
+
+    let one = assertFails { assertThat { Point(1, 2) }.allocatesNothing() }
+    print(one.message.contains("to allocate nothing, but it allocated 1 heap block ("))
+    let many = assertFails { assertThat { points(1000) }.describedAs("points").allocatesAtMost(ByteSize.kib(1)) }
+    print(many.message.startsWith("[points] expected the block to allocate at most 1KiB, but it allocated 1001 heap blocks ("))
+
+    // A block that fails is reported with its own failure.
+    print(assertFails { assertThat { broken() }.allocatesNothing() }.message)
+
+    // Inside `softly`, both failures are told.
+    let soft = assertFails {
+        softly {
+            assertThat { Point(1, 2) }.allocatesNothing()
+            assertThat { Point(3, 4) }.allocatesAtMost(ByteSize(1))
+        }
+    }
+    print(soft.message.contains("allocate nothing") and soft.message.contains("at most 1B"))
+}

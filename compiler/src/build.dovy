@@ -826,6 +826,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         i += 1
     }
     program.hosted = live != null
+    program.recorder = unit.recorder
     optimize(program)
     // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in the
     // program, as the compiler written in Rust does: after the passes
@@ -919,7 +920,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let ir = emitIr(program, triple, dot)?
     times.mark("LLVM IR")
-    let key = if cache.on then cacheKey(["whole", triple, request.cpu, ir]) else ""
+    let key = if cache.on then cacheKey(["whole", triple, request.cpu, "recorder ${program.recorder}", ir]) else ""
     let cached = cache.find(key)
     var object = Bytes.empty()
     if cached != null {
@@ -1271,7 +1272,7 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
 // embedded files) and every file's path and text. The environment
 // variables that change what is built are part of it.
 fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
-    var parts: List<String> = ["dovyc build cache 1", triple, "cpu ${request.cpu}", "${request.release}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
+    var parts: List<String> = ["dovyc build cache 1", triple, "cpu ${request.cpu}", "${request.release}", "recorder ${unit.recorder}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
     // This compiler: a build by another one is not reused.
     parts.add(cache.salt)
     for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG"] {

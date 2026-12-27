@@ -1809,6 +1809,20 @@ db.transaction {
 // On a connection of its own, in this program or another:
 outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) }).run()</code></pre></div>
 <p>A message can arrive twice, after a crash, with the same <code>m.id</code>: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use <a href="../dovy-db/jobs.html">background jobs</a> instead.</p>
+<h3 id="keys-and-values-in-your-database">Keys and values in your database</h3>
+<p>Sessions, carts and saved answers are often kept in a key-value store beside the database. The <code>kv</code> package (<code>packages/kv</code>) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kv
+
+@Derive(Json)
+value Cart(pub items: List&lt;String&gt;, pub total: Int)
+
+kv.prepare(db)?                           // once, at start-up
+
+let carts = kv.KeyValues&lt;Cart&gt;(db, "carts")
+carts.put("ada", Cart(["pen"], 3), ttl = 30min)?
+let cart = carts.get("ada")?              // null when missing or expired</code></pre></div>
+<p><code>putIfAbsent</code> gives a key to one caller only, <code>compareAndSet</code> changes a value that is still the one you read, and <code>expire</code> gives a key a new end. <code>scan("user:")</code> lists the keys with a prefix in order, a page at a time: pass the last key you got as <code>after</code>. A key that has expired reads as missing at once; call <code>kv.purge(db)</code> now and then to free its row.</p>
+<p>Each read is a query. For values read many times a second, put a <a href="#caches">cache</a> in front.</p>
 <h2 id="events">Events</h2>
 <p>A <code>Topic&lt;T&gt;</code> carries events of one type inside a program. <code>publish</code> returns at once and runs each handler on its own fiber, <code>publishAndWait</code> waits for them, a failing handler does not stop the others, and a subscription can be cancelled.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import events.{Topic}

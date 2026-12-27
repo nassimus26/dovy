@@ -79,6 +79,8 @@ pub class BuildUnit(pub name: String) {
     // `[profile.dev] deps = "release"`: dev builds optimize the
     // dependencies and the standard library.
     pub var releaseDeps: Bool = false
+    // `[profile] flight-recorder`, packed as `Manifest.recorder` says.
+    pub var recorder: Int = 0
     // `[target.NAME] runner` of the manifest (19.12).
     pub var runners: List<(String, List<String>)> = []
     // `[test.recursive-comparison]` of the manifest (19.3).
@@ -420,6 +422,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
     unit.runtime = top.runtime ?? ""
+    unit.recorder = top.recorder
     runsOnTarget(graph)?
     unit.switches = switchesOf(root, top.injectProfile, how.profile)?
     loadMigrations(unit)?

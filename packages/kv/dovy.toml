@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Keys and values in a SQL database (chapter 24): what a program would keep
+# in a key-value store, in the transactions of the database it has.
+[package]
+name = "kv"
+version = "0.1.0"
+description = "Typed keys and values in PostgreSQL, MySQL, SQLite or Dovy-DB: expiry, compare and set, scans by prefix, in the database's own transactions"
+keywords = ["key-value", "cache", "sessions", "postgres", "database"]
+license = "MIT OR Apache-2.0"
