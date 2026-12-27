@@ -352,9 +352,14 @@ fn both_compilers_bind_types_traits_and_functions() {
             }
             let o = compiler(side, &dovyc, &runtime, &app, &args);
             assert!(o.status.success(), "{side} {mode}: {}", stderr(&o));
-            let ran = Command::new(&exe).output().unwrap();
-            assert!(ran.status.success(), "{side} {mode}: {}", stderr(&ran));
-            assert_eq!(stdout(&ran), include_str!("rustkit/expected.txt"), "{side} {mode}: {}", stderr(&ran));
+            // With one carrier too: a thread of Rust's calls Dovy back while
+            // the only carrier waits for that thread (chapter 11.11).
+            for threads in ["", "1"] {
+                let ran = Command::new(&exe).env("DOVY_THREADS", threads).output().unwrap();
+                let what = format!("{side} {mode}, DOVY_THREADS={threads}: {}", stderr(&ran));
+                assert!(ran.status.success(), "{what}");
+                assert_eq!(stdout(&ran), include_str!("rustkit/expected.txt"), "{what}");
+            }
         }
         seen.push(std::fs::read_to_string(app.join("target/dev/rust/__rust_kit.dovy")).unwrap());
     }
