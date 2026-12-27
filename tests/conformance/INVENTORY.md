@@ -349,6 +349,6 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.5 User interfaces: Dovy-UI: 95% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
-| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 82% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
+| 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 83% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
 172 of 344 sections named; 160 programs name no section.
