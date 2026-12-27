@@ -28,6 +28,7 @@ mod diag;
 mod doc;
 mod docexamples;
 mod emitted;
+mod facts_json;
 mod fingerprint;
 mod fix;
 mod fmt;
@@ -226,6 +227,7 @@ enum Command {
         summaries: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
+        /// With `--facts`, print its conditions as JSON instead.
         #[arg(long)]
         json: bool,
     },
@@ -1531,6 +1533,10 @@ fn check_and_lower(
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
+    // `@NoFail` is proved with the operations that cannot fail.
+    if unit.files.iter().any(|f| f.text.contains("NoFail")) {
+        dovy_hir::facts_report::prove_checks();
+    }
     // The code the compiler writes for annotations (`@Data`, `@Builder`,
     // `@Derive`) is written as a file beside the output, and has its
     // positions there: a debugger shows it and steps through it (20.2). A
@@ -1985,7 +1991,7 @@ fn check(
         if watching {
             return watch(path);
         }
-        if json {
+        if json && facts.is_none() {
             return fix::check_json(path);
         }
         if let Some(name) = effects {
@@ -2008,6 +2014,10 @@ fn check(
                 Err(e) => Err(Failure::from(e)),
             };
         }
+        // What `--effects` and `--costs` say of the program depends on them.
+        if effects.is_none() && costs.is_none() {
+            dovy_hir::facts_report::only_check();
+        }
         let checked = frontend(path, &std::env::temp_dir());
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
@@ -2024,6 +2034,9 @@ fn check(
             print!("{text}");
         }
         let named: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+        if json && let Some(found) = dovy_hir::facts_report::take_conditions(&named) {
+            println!("{}", facts_json::text(&found, &named));
+        }
         if let Some(text) = dovy_hir::facts_report::take_report(&named) {
             print!("{text}");
         }

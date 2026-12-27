@@ -237,7 +237,8 @@ pub(crate) fn matching_angle(p: &Parser<'_>) -> Option<usize> {
                     return Some(pos + 1);
                 }
             }
-            IDENT | COMMA | DOT | QUESTION | ARROW | INT_NUMBER | SELF_TYPE_KW | MINUS | COLON | STR_OPEN | STR_TEXT | STR_CLOSE => {}
+            IDENT | COMMA | DOT | QUESTION | ARROW | INT_NUMBER | SELF_TYPE_KW | MINUS | COLON | STR_OPEN
+            | STR_TEXT | STR_CLOSE => {}
             AT => {
                 pos = after_annotation(p, pos)?;
                 continue;

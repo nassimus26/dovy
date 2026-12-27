@@ -6,6 +6,7 @@
 //! that decide it.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dovy_syntax::TextRange;
 
@@ -24,6 +25,25 @@ pub(crate) struct Entry {
     /// The facts of the proof, or those known of the value, with where
     /// each was established.
     pub facts: Vec<(String, u32)>,
+    /// `index`, `type`, `requires` or `ensures`.
+    pub kind: &'static str,
+    /// The limit of the proof that was reached (32.9), or empty.
+    pub limit: &'static str,
+}
+
+/// One condition as data (`--facts --json`), its texts whole.
+pub struct Condition {
+    pub file: usize,
+    pub function: String,
+    pub range: TextRange,
+    pub kind: &'static str,
+    /// The type the value must be, or empty.
+    pub name: String,
+    pub needs: String,
+    pub proved: bool,
+    /// Each with where it was established.
+    pub facts: Vec<(String, usize)>,
+    pub limit: &'static str,
 }
 
 /// The name asked for, empty for every function, and what was found.
@@ -40,6 +60,26 @@ pub(crate) fn text_at(range: TextRange) -> String {
     format!("\u{1}{}-{}\u{1}", u32::from(range.start()), u32::from(range.end()))
 }
 
+/// Whether the bodies are only checked: which operations are proved not to
+/// fail then matters to the listing alone.
+static ONLY_CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// Says that nothing is built from the next check, which then leaves those
+/// proofs out.
+pub fn only_check() {
+    ONLY_CHECKED.store(true, Ordering::Relaxed);
+}
+
+/// Says that the next check needs them after all.
+pub fn prove_checks() {
+    ONLY_CHECKED.store(false, Ordering::Relaxed);
+}
+
+/// Whether the operations that can fail are to be proved.
+pub(crate) fn of_checks() -> bool {
+    asked() || !ONLY_CHECKED.load(Ordering::Relaxed)
+}
+
 pub(crate) fn asked() -> bool {
     REPORT.lock().unwrap().is_some()
 }
@@ -52,10 +92,8 @@ pub(crate) fn record(entry: Entry) {
     }
 }
 
-/// The report the last check made for [`request_report`]. `files` are the
-/// names and the texts of the program's files, by number.
-pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
-    let (name, mut found) = REPORT.lock().unwrap().take()?;
+/// The program's own conditions among `found`, in order and each once.
+fn in_order(mut found: Vec<Entry>, files: &[(&str, &str)]) -> Vec<Entry> {
     // The standard library is not the program's, and the code of a member an
     // annotation makes stands after the text of the file.
     found.retain(|e| {
@@ -63,18 +101,63 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
     });
     found.sort_by_key(|e| (e.file, e.range.start(), e.range.end()));
     found.dedup_by(|a, b| a.file == b.file && a.range == b.range && a.name == b.name && a.needs == b.needs);
+    found
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` with the program's own text, as `show` shows it, where
+/// [`text_at`] stands: every other part is a range of the file.
+fn filled(text: &str, source: &str, show: impl Fn(&str) -> String) -> String {
+    let part = |(n, part): (usize, &str)| match part.split_once('-').filter(|_| n % 2 == 1) {
+        Some((a, b)) => match (a.parse::<usize>(), b.parse::<usize>()) {
+            (Ok(a), Ok(b)) => show(&source[a..b]),
+            _ => part.to_string(),
+        },
+        None => part.to_string(),
+    };
+    text.split('\u{1}').enumerate().map(part).collect()
+}
+
+/// What the last check found for [`request_report`], as data.
+pub fn take_conditions(files: &[(&str, &str)]) -> Option<Vec<Condition>> {
+    let (_, found) = REPORT.lock().unwrap().take()?;
+    let condition = |e: Entry| {
+        let source = files[e.file].1;
+        Condition {
+            file: e.file,
+            range: e.range,
+            kind: e.kind,
+            needs: filled(&e.needs, source, one_line),
+            proved: e.proved,
+            facts: e.facts.iter().map(|(text, at)| (filled(text, source, one_line), *at as usize)).collect(),
+            limit: e.limit,
+            function: e.func,
+            name: e.name,
+        }
+    };
+    Some(in_order(found, files).into_iter().map(condition).collect())
+}
+
+/// The report the last check made for [`request_report`]. `files` are the
+/// names and the texts of the program's files, by number.
+pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
+    let (name, found) = REPORT.lock().unwrap().take()?;
+    let found = in_order(found, files);
     if found.is_empty() {
         return Some(if name.is_empty() {
-            "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n".into()
+            "nothing to prove: no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition\n".into()
         } else {
             format!(
-                "no index, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n"
+                "no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n"
             )
         });
     }
     let line = |e: &Entry, at: usize| files[e.file].1[..at].matches('\n').count() + 1;
     let short = |text: &str| {
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = one_line(text);
         let short: String = text.chars().take(30).collect();
         if short.len() < text.len() { format!("{short}...") } else { text }
     };
@@ -85,17 +168,7 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
         let text = short(&files[e.file].1[e.range]);
         if e.name.is_empty() { text } else { format!("{text}: {}", e.name) }
     };
-    // Every other part is a range of the file.
-    let filled = |e: &Entry, text: &str| -> String {
-        let part = |(n, part): (usize, &str)| match part.split_once('-').filter(|_| n % 2 == 1) {
-            Some((a, b)) => match (a.parse::<usize>(), b.parse::<usize>()) {
-                (Ok(a), Ok(b)) => short(&files[e.file].1[a..b]),
-                _ => part.to_string(),
-            },
-            None => part.to_string(),
-        };
-        text.split('\u{1}').enumerate().map(part).collect()
-    };
+    let filled = |e: &Entry, text: &str| filled(text, files[e.file].1, short);
     let width = found.iter().map(|e| what(e).chars().count()).max().unwrap_or(0);
     let (mut out, mut shown) = (String::new(), (usize::MAX, String::new()));
     let mut in_files = 0;

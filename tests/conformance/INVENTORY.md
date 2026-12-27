@@ -106,7 +106,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/context_plain_values.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
-| 10.15 `@NoCount`: no reference counting, proved | run/given_away.dovy, run/lent_and_moved.dovy, run/moved_together.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
+| 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/moved_out.dovy, run/moved_together.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
 | 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/sleep_beside_work.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/failing_holder_cancels.dovy, run/http_failing_owner.dovy, run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
@@ -135,7 +135,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.2 Built-in annotations | run/cache_invalidate.dovy, run/call_site.dovy, run/wrap_call_site.dovy, errors/cache_invalidate.dovy |
 | 13.3 Declaring an annotation | errors/declaration_mistakes.dovy |
 | 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
-| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_call_block.dovy, run/reflect_defaults.dovy, run/reflect_extensions.dovy, run/reflect_field_info.dovy, run/reflect_generic_members.dovy, run/reflect_generic_types.dovy, run/reflect_members.dovy, run/reflect_run_time.dovy, run/reflect_run_time_classes.dovy, run/reflect_run_time_limits.dovy, run/reflect_run_time_types.dovy, run/reflect_run_time_values.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflect_run_time.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy |
+| 13.5 Reflection | run/annotation_checks.dovy, run/reflect_call_block.dovy, run/reflect_defaults.dovy, run/reflect_extensions.dovy, run/reflect_field_info.dovy, run/reflect_generic_members.dovy, run/reflect_generic_types.dovy, run/reflect_members.dovy, run/reflect_run_time.dovy, run/reflect_run_time_classes.dovy, run/reflect_run_time_limits.dovy, run/reflect_run_time_types.dovy, run/reflect_run_time_values.dovy, run/reflection.dovy, run/reflection_construct.dovy, errors/annotation_checks.dovy, errors/reflect_run_time.dovy, errors/reflection.dovy, errors/reflection_construct.dovy, errors/reflection_members.dovy, errors/reflection_not_yet.dovy, errors/type_condition_reflection.dovy |
 | 13.6 Annotations that act | run/composed_annotations.dovy, run/composed_routes.dovy, run/named_facts.dovy, run/type_wraps.dovy, run/wrap_call_site.dovy, run/wrapping.dovy, run/wrapping_everywhere.dovy, run/wrapping_methods.dovy, errors/named_facts.dovy, errors/type_wraps.dovy, errors/wrapping.dovy, errors/wrapping_refused.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
@@ -343,16 +343,16 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
-| 32.1 Conditions | run/contract_exact.dovy, errors/contract_clause.dovy |
-| 32.2 Types with a condition | run/contract_counts.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_tests.dovy, errors/type_conditions.dovy |
+| 32.1 Conditions | run/contract_exact.dovy, run/field_facts.dovy, errors/contract_clause.dovy |
+| 32.2 Types with a condition | run/contract_counts.dovy, run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_generic_test.dovy, run/type_condition_limits.dovy, run/type_condition_tests.dovy, run/type_condition_var.dovy, run/type_conditions.dovy, errors/type_condition_callers.dovy, errors/type_condition_exits.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_tests.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
 | 32.3 Where facts come from | run/contract_divided.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_select.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
 | 32.4 Loops | none |
-| 32.5 When a fact is lost | run/type_condition_loops.dovy |
-| 32.6 Across functions: `requires` and `ensures` | run/contract_counts.dovy, run/contract_divided.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_requires.dovy, run/contract_std.dovy, errors/contract_clause.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy |
+| 32.5 When a fact is lost | run/field_facts.dovy, run/type_condition_loops.dovy |
+| 32.6 Across functions: `requires` and `ensures` | run/contract_counts.dovy, run/contract_divided.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_requires.dovy, run/contract_std.dovy, run/contract_std_fields.dovy, errors/contract_clause.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy |
 | 32.7 Opaque conditions | none |
-| 32.8 When a condition is not proved | run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/contract_never.dovy, errors/type_condition_sums.dovy |
+| 32.8 When a condition is not proved | run/facts_dead_arm.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/contract_never.dovy, errors/type_condition_sums.dovy |
 | 32.9 What is proved | run/type_condition_sums.dovy |
-| 32.10 Using proofs | none |
+| 32.10 Using proofs | run/proved_checks.dovy, run/proved_indexes.dovy |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
 | 32.12 The listing | none |
 | 32.13 Messages | none |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-190 of 379 sections named; 164 programs name no section.
+191 of 379 sections named; 164 programs name no section.

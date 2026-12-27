@@ -1,0 +1,85 @@
+error: `removeLast` could leave in `names` what is not a `NonEmpty`
+  --> type_condition_var.dovy:13:5
+   |
+13 |     names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: this is never a `Port`: it is 0
+  --> type_condition_var.dovy:17:22
+   |
+17 |     var port: Port = 0
+   |                      ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 70000
+  --> type_condition_var.dovy:18:12
+   |
+18 |     port = 70000
+   |            ^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: what is known here about it rules it out
+  --> type_condition_var.dovy:20:5
+   |
+20 |     port -= 9
+   |     ^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `reset` could leave in `port` what is not a `Port`
+  --> type_condition_var.dovy:21:5
+   |
+21 |     reset(&port)
+   |     ^^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: the parameter is an `inout` of a `Port`, and this is not declared a `Port`
+  --> type_condition_var.dovy:23:11
+   |
+23 |     next(&free)
+   |           ^^^^
+   |
+help: declare the variable with the type `Port`, so that it meets the condition before and after
+error: `removeLast` could leave in `names` what is not a `NonEmpty`
+  --> type_condition_var.dovy:25:5
+   |
+25 |     names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: `clear` could leave in `names` what is not a `NonEmpty`
+  --> type_condition_var.dovy:26:5
+   |
+26 |     names.clear()
+   |     ^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: `sort` could leave in `names` what is not a `NonEmpty`
+  --> type_condition_var.dovy:27:5
+   |
+27 |     names.sort()
+   |     ^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: change a copy and assign it back
+error: `addAll` could leave in `names` what is not a `NonEmpty`
+  --> type_condition_var.dovy:28:5
+   |
+28 |     names.addAll([2])
+   |     ^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: change a copy and assign it back
+error: `removeLast` could leave in `names` what is not a `NonEmpty`
+  --> type_condition_var.dovy:29:21
+   |
+29 |     let drop = { -> names.removeLast() }
+   |                     ^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_var.dovy:34:13
+   |
+34 |     names = []
+   |             ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: could not compile `type_condition_var`: 12 errors

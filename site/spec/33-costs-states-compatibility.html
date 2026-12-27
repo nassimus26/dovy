@@ -252,6 +252,7 @@ append (store.dovy:12)
 <p>A holder that is a <code>var</code>, that took the place inside another value or on one path only, or that nothing reads again, gives <code>if shared</code>. A change to text that is not in a <code>var</code> of the function, and a change to a collection that a <code>for</code> goes over, are <code>always</code> too.</p>
 </details></li>
 <li><strong>Calls are not expanded</strong>: a line that calls a function says <code>see NAME</code>, when something it does, or something it calls, is a cost; a call that costs nothing is not listed.<details class="more"><summary>Read more</summary>
+<p>What the compiler writes for a type, such as its <code>show()</code>, is called by the lines that use it, and costs at the line of the type.</p>
 <p><code>--costs --deep NAME</code> adds, under each call, the lines of the callee, through the call graph: a call through <code>any Trait</code> lists each implementation, and a call the build cannot see says <code>unknown</code>.</p>
 <p>A call to a function that is being expanded higher on the same path says <code>recursive</code> and is not expanded again; a function already expanded on another path (the bottom of a diamond) says <code>see NAME, above</code>.</p>
 <p>The functions of the prelude (<code>List.map</code>) are not expanded: <code>--costs List.map</code> asks for one. A name that both the program and the standard library have means the program's.</p>

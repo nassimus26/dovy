@@ -1701,7 +1701,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
             self.factsIn(file, tree, typeAt)
             var ty = ERROR
-            if typeAt >= 0 and (isInout or isLazy or variadic or not conditioned) {
+            if typeAt >= 0 and (isLazy or variadic or not conditioned) {
                 ty = self.resolveType(file, tree, typeAt, selfAdt)
             } else if typeAt >= 0 {
                 ty = self.resolveWithCond(file, tree, typeAt, selfAdt)
@@ -4293,8 +4293,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
-    // The prelude's types that the compiler itself knows.
-    fun wellKnown() {
+    // The prelude's types that are written with signs, `(Int, Int)`: known
+    // before any code is made, which writes types as they are shown.
+    fun shownBySigns() {
         var n = 2
         while n <= MAX_TUPLE {
             let tuple = preludeAdt("Tuple$n")
@@ -4304,6 +4305,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             n += 1
         }
         program.cfunction = preludeAdt("CFunction")
+    }
+
+    // The prelude's types that the compiler itself knows.
+    fun wellKnown() {
         program.collections = ["List", "Map", "Set", "Array"].map { n -> preludeAdt(n) }
         let dynamic = preludeAdt("Dynamic")
         if dynamic >= 0 {
@@ -4379,6 +4384,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         eqTrait = preludeTrait("Eq")
         hashTrait = preludeTrait("Hash")
         ordTrait = preludeTrait("Ord")
+        shownBySigns()
         self.annotations()
         self.checkFormats()
         self.checkImports()

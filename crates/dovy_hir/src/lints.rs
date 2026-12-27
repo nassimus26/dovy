@@ -22,8 +22,7 @@ use dovy_syntax::{Parse, TextRange};
 
 use crate::effects::children;
 use crate::{
-    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, Logic,
-    Stmt, Ty,
+    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, Logic, Stmt, Ty,
 };
 
 const CHECK: &str = "check-then-act";

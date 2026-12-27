@@ -25,7 +25,7 @@ import hir.{AdtKind, FuncKind, FuncDef, QuotedAt}
 import hir.{SOURCE_LAZY_GETTER}
 import types.{paramType, Type, TypeKind, Bind, INT, UNIT, STR, BOOL, NULL, NEVER, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{BinOp, Block, Callee, Const, DbgTy, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Num, Operand, Place, RcKind, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TrapKind, UnOp, Var}
-import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT, VTABLE_HEADER_WORDS, TYPE_INFO_WORDS}
+import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT, VTABLE_HEADER_WORDS, PROVED, TYPE_INFO_WORDS}
 
 // An expression's result.
 internal enum Val {
@@ -477,6 +477,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let p = writtenAt(body.exprs[e].start, body.exprs[e].end)
         return l.loc(p.0, p.1)
     }
+
+    // Where the operation `e` fails, written at `at`; nowhere when it is
+    // proved not to (32.10).
+    internal fun siteOf(e: Int, at: Int): Int = if body.proved.contains(e) then PROVED else site(at)
 
     internal fun site(e: Int): Int {
         let p = writtenAt(body.exprs[e].start, body.exprs[e].end)
@@ -1222,7 +1226,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < exprs.count {
             let e = exprs[i]
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0]) else expr(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], body.proved.contains(e)) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false
@@ -1330,7 +1334,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_BINARY {
             let vals = evalArgs([x.a, x.b], 0, false)
-            let s = site(e)
+            let s = siteOf(e, e)
             grow = growing == e
             let r = binary(s, x.c, ty(x.a), vals[0], vals[1])
             grow = false
@@ -1838,7 +1842,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let fixed = self.fixedElement(e)
         if fixed >= 0 {
-            return self.lendElement(fixed, x.items[0])
+            return self.lendElement(fixed, x.items[0], body.proved.contains(e))
         }
         if self.rowElement(e) {
             return self.getInRow(e)
@@ -1854,7 +1858,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return fusedValue
         }
         let direct = body.direct.contains(e)
-        return callWith(x.a, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
+        let callee = if body.proved.contains(e) then l.withoutCheck(x.a) else x.a
+        return callWith(callee, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
 
     internal fun callWith(func0: Int, targs0: List<Type>, receiver: Int, args: List<Int>, params: List<Int>, defaults: List<Int>, retTy0: Type, direct: Bool): Val {
@@ -2187,7 +2192,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let num = l.num(ty(x.a))
         let v = expr(x.a)
         let o = op(v, numTy(num))
-        let s = site(e)
+        let s = siteOf(e, e)
         let rv = if x.b == U_NOT then Rvalue.Bin(BinOp.Xor, num, o, intOp(1, MTy.I8), s) else if x.b == U_NEG then Rvalue.Un(UnOp.Neg, num, o, s) else Rvalue.Un(UnOp.Not, num, o, s)
         return Val.Op(compute(numTy(num), rv))
     }
@@ -2703,7 +2708,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return
         }
         let v = expr(s.b)
-        let st = site(s.b)
+        let st = siteOf(s.a, s.b)
         grow = s.c == B_ADD and grows(s.a)
         let target = body.exprs[s.a]
         let counted = target.kind == E_LOCAL and (counters[target.a] ?? false)

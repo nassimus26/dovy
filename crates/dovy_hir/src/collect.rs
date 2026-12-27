@@ -4189,7 +4189,7 @@ pub(crate) fn fun_signature(
         }
         cx.facts_at = written.as_ref().map(|t| (file, t.text_range()));
         let ty = match written.clone() {
-            Some(t) if inout || lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
+            Some(t) if lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
             Some(t) => {
                 let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
                 if let Some(c) = cond {

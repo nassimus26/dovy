@@ -781,6 +781,7 @@ name = "dovy_hir"
 version = "0.5.3"
 dependencies = [
  "dovy_syntax",
+ "smallvec",
 ]
 
 [[package]]

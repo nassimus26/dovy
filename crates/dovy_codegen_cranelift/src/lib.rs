@@ -32,8 +32,8 @@ use cranelift_module::{
 };
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use dovy_mir::{
-    Abi, Base, BinOp, BlockId, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue,
-    Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
+    Abi, Base, BinOp, BlockId, Callee, Const, Function, Loc, MTy, Num, Operand, PROVED, Place, Program, RuntimeFn,
+    Rvalue, Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
 mod codeview;
@@ -1177,6 +1177,9 @@ impl<'c, 'b> FnGen<'c, 'b> {
 
     /// Fail with `kind` at `site` when `cond` is not zero.
     fn check(&mut self, cond: Value, kind: TrapKind, site: Site) -> Result<(), Error> {
+        if site == PROVED {
+            return Ok(());
+        }
         let (bad, ok) = (self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(bad);
         self.b.ins().brif(cond, bad, &[], ok, &[]);

@@ -231,18 +231,20 @@ impl FnLower<'_, '_> {
     /// lent, with no reference of its own (chapter 10.4).
     pub(super) fn get_in_place(&mut self, e: ExprId) -> Option<Val> {
         let (r, idx) = self.fixed_element(e)?;
-        self.lend_element(r, idx)
+        self.lend_element(r, idx, self.proved(e))
     }
 
     /// Element `idx` of the list `r`, checked and read where it is, with
     /// no reference of its own: for a reader that the list outlives.
-    pub(super) fn lend_element(&mut self, r: ExprId, idx: ExprId) -> Option<Val> {
+    pub(super) fn lend_element(&mut self, r: ExprId, idx: ExprId, proved: bool) -> Option<Val> {
         let elem = self.l.list_elem(self.ty(r))?;
         let list = self.expr(r);
         let list = self.op(list, MTy::Ptr);
         let index = self.expr(idx);
         let index = self.op(index, MTy::I64);
-        self.check_index(list, index);
+        if !proved {
+            self.check_index(list, index);
+        }
         let place = self.elem_place(list, index, elem)?;
         // Read once into a temporary: whoever keeps the value counts and
         // stores that one reading.
@@ -334,7 +336,9 @@ impl FnLower<'_, '_> {
         };
         let index = self.expr(idx);
         let index = self.op(index, MTy::I64);
-        self.check_index(list, index);
+        if !self.proved(e) {
+            self.check_index(list, index);
+        }
         let place = self.elem_place(list, index, elem)?;
         let t = self.temp(MTy::Ptr);
         self.store(t, at(place));
@@ -349,7 +353,9 @@ impl FnLower<'_, '_> {
         let row = self.lend_row(r)?;
         let index = self.expr(idx);
         let index = self.op(index, MTy::I64);
-        self.check_index(row, index);
+        if !self.proved(e) {
+            self.check_index(row, index);
+        }
         let Some(place) = self.elem_place(row, index, elem) else { return Some(Val::None) };
         // Read once into a temporary, which owns what it counts.
         let t = self.temp(place.ty);
@@ -494,10 +500,12 @@ impl FnLower<'_, '_> {
                 self.simd_store(name.ends_with("Partial"), slot, lt, (v, vty), &current, start);
                 Val::None
             }
-            "set" => {
+            "set" | "__setUnchecked" => {
                 let index = Operand::Copy(param(self, 0));
                 let p = current(self);
-                self.check_index(p, index);
+                if name.ends_with(".set") {
+                    self.check_index(p, index);
+                }
                 self.reserve(slot, lt, 0);
                 let p = current(self);
                 if let Some(place) = self.elem_place(p, index, elem) {
@@ -957,6 +965,35 @@ impl FnLower<'_, '_> {
     pub(super) fn check_index(&mut self, p: Operand, index: Operand) {
         let n = self.list_len(p);
         self.check_index_against(n, index);
+    }
+
+    /// What a proved `xs[i]` or `xs[i] = v` calls in place of `func`:
+    /// `List.getUnchecked` or `List.__setUnchecked`.
+    pub(super) fn without_check(&mut self, func: hir::FuncId) -> hir::FuncId {
+        let hir = self.l.hir;
+        let place = match hir.func(func).name.as_str() {
+            "List.get" => 0,
+            "List.set" => 1,
+            _ => return func,
+        };
+        let found = self.l.unchecked.get_or_insert_with(|| {
+            ["List.getUnchecked", "List.__setUnchecked"].map(|name| {
+                let at = hir.funcs.iter().position(|f| f.name == name).expect("a member of the prelude");
+                hir::FuncId(at as u32)
+            })
+        });
+        found[place]
+    }
+
+    /// Where the operation `e` fails, written at `at`; nowhere when it is
+    /// proved not to.
+    pub(super) fn site_of(&mut self, e: ExprId, at: ExprId) -> crate::Site {
+        if self.proved(e) { crate::PROVED } else { self.site(at) }
+    }
+
+    /// Whether the operation `e` is proved not to fail (32.10).
+    pub(super) fn proved(&self, e: ExprId) -> bool {
+        self.body.proved.binary_search_by_key(&e.0, |p| p.0).is_ok()
     }
 
     /// Fail unless `0 <= index < n`.

@@ -43,8 +43,8 @@ use std::fmt::Write as _;
 
 use dovy_codegen::{Backend, Capabilities, ENTRY_SYMBOL, Error, Options, PREEMPT_SYMBOL, Triple, cabi};
 use dovy_mir::{
-    Abi, Base, BinOp, BlockId, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, RuntimeFn, Rvalue,
-    Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
+    Abi, Base, BinOp, BlockId, Callee, Const, Function, Loc, MTy, Num, Operand, PROVED, Place, Program, RuntimeFn,
+    Rvalue, Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
 pub use asm::{DotFeatures, cpu_features, dot_features, find_clang};
@@ -1907,6 +1907,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     /// Fail with `kind` at `site` when the `i1` `cond` holds.
     fn check(&mut self, cond: &str, kind: TrapKind, site: Site) {
+        if site == PROVED {
+            return;
+        }
         let (bad, ok) = (self.label(), self.label());
         self.term_line(format!("br i1 {cond}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
         self.start(&bad);
@@ -2524,6 +2527,15 @@ impl<'m, 'p> FnGen<'m, 'p> {
                         format!("sub {wrap} {t} {x}, {}", -c)
                     };
                     V::new(self.ins(r), t)
+                }
+                BinOp::Add | BinOp::Sub | BinOp::Mul if site == PROVED => {
+                    let name = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "sub",
+                        _ => "mul",
+                    };
+                    let wrap = if signed { "nsw" } else { "nuw" };
+                    V::new(self.ins(format!("{name} {wrap} {t} {a}, {b}")), t)
                 }
                 BinOp::Add | BinOp::Sub | BinOp::Mul => {
                     let name = match (op, signed) {
