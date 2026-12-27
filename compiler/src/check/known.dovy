@@ -251,7 +251,11 @@ extend BodyCk {
     // each branch of an `if` and the last value of a block on their own,
     // so a constant is proved where another branch is checked.
     internal fun holdResult(e: Int) {
-        let c = program.retConds[func] ?? return
+        let c = program.retConds[func] ?? -1
+        let ensures = hasClause(func, true)
+        if c < 0 and not ensures {
+            return
+        }
         let x = body.exprs[e]
         if x.kind == E_IF and x.c >= 0 {
             holdResult(x.b)
@@ -259,7 +263,13 @@ extend BodyCk {
         } else if x.kind == E_BLOCK and x.a >= 0 {
             holdResult(x.a)
         } else {
-            hold(e, c)
+            if c >= 0 {
+                hold(e, c)
+            }
+            let t = ty(e)
+            if ensures and t.kind != TypeKind.Error and t != NEVER {
+                ends[e] = temp(t)
+            }
         }
     }
 }

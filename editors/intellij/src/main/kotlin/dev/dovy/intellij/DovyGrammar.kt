@@ -18,9 +18,9 @@ object DovyGrammar {
 
     /** Words that are keywords only where the grammar expects them; the lexer gives them as identifiers. */
     val CONTEXTUAL: Set<String> = setOf(
-        "after", "annotation", "any", "bench", "blocking", "by", "c", "comptime", "cpp", "dyn", "fact",
-        "field", "from", "get", "init", "it", "java", "js", "lazy", "on", "open", "openapi", "out", "proto",
-        "py", "read", "rust", "select", "seq", "set", "shared", "some", "sql", "test", "type", "use", "value",
+        "after", "annotation", "any", "bench", "blocking", "by", "c", "comptime", "cpp", "dyn", "ensures",
+        "fact", "field", "from", "get", "init", "it", "java", "js", "lazy", "on", "open", "openapi", "out", "proto",
+        "py", "read", "requires", "rust", "select", "seq", "set", "shared", "some", "sql", "test", "type", "use", "value",
         "wit",
     )
 

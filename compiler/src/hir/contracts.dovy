@@ -1,0 +1,406 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The contract of a function (chapter 32.6): `requires from <= to` and
+// `ensures result.count == to - from`, as written after its signature. A
+// clause is read here into comparisons of sums, whose places are the
+// parameters it names, or their counts, and `result`. `check/contract.dovy`
+// says it of the arguments of a call and of what a `return` gives. It
+// follows crates/dovy_hir/src/contracts.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind}
+
+// The coefficients of a comparison add up to less than this, so that a
+// check adds two halves of 32 bits in an `Int` each.
+const SIZE_END: Int = 1073741824
+
+const CLAUSE_HELP: String =
+    "for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)"
+
+// How a clause compares two sums.
+pub enum Comparing {
+    Less
+    AtMost
+    More
+    AtLeast
+    Same
+    Differs
+}
+
+// What a clause names: a parameter, by its position, or the result, -1;
+// `count` for the count of a list.
+pub value ClauseName(pub param: Int, pub count: Bool)
+
+// A clause as written, over the places of its `Clause`.
+pub enum ClauseSaid {
+    All(a: ClauseSaid, b: ClauseSaid)
+    Any(a: ClauseSaid, b: ClauseSaid)
+    Not(a: ClauseSaid)
+    Compare(op: Comparing, a: Linear, b: Linear)
+}
+
+// `text` is the condition as written, and `start` where.
+pub class Clause(
+    pub ensures: Bool,
+    pub text: String,
+    pub start: Int,
+    pub named: List<ClauseName>,
+    pub said: ClauseSaid,
+    pub form: Form,
+)
+
+// What `a op b` says.
+pub fun comparedSums(op: Comparing, a: Linear, b: Linear): Form? = match op {
+    Comparing.Less    -> a.atMost(b, -1)
+    Comparing.AtMost  -> a.atMost(b, 0)
+    Comparing.More    -> b.atMost(a, -1)
+    Comparing.AtLeast -> b.atMost(a, 0)
+    Comparing.Same    -> a.equals(b)
+    Comparing.Differs -> apart(a, b)
+}
+
+fun apart(a: Linear, b: Linear): Form? =
+    Form.Any([a.atMost(b, -1) ?? return null, b.atMost(a, -1) ?? return null])
+
+fun formOf(said: ClauseSaid): Form? = match said {
+    ClauseSaid.All(a, b)         -> Form.All([formOf(a) ?? return null, formOf(b) ?? return null])
+    ClauseSaid.Any(a, b)         -> Form.Any([formOf(a) ?? return null, formOf(b) ?? return null])
+    ClauseSaid.Not(a)            -> contraryOf(formOf(a) ?? return null)
+    ClauseSaid.Compare(op, a, b) -> comparedSums(op, a, b)
+}
+
+// A sum, and the size its coefficients have before any cancels another.
+value SizedSum(sum: Linear, size: Int)
+
+fun zeroSum(): Linear = constantSum(exact(0))
+
+// Reads the clauses of a function with these parameters. `list` is the
+// type of lists, and `adtOf` gives the declaration of a type.
+class ClauseReader(
+    tree: Tree,
+    params: List<Param>,
+    list: Int,
+    adtOf: (Type) -> Int,
+) {
+    // Why the clause is refused, and where: the first reason found.
+    pub var at = -1
+    pub var why = ""
+    pub var help = ""
+    // The type of the result, in an `ensures`.
+    var result: Type? = null
+    var named: List<ClauseName> = []
+    let numbers: CondReader = CondReader(tree)
+
+    // The clause `node`. `ret` is the function's result type, when it is
+    // written.
+    pub fun read(node: Int, ensures: Bool, ret: Type?): Clause? {
+        let cond = tree.firstNode(node)
+        if cond < 0 {
+            return none(node, "this clause has no condition")
+        }
+        if ensures and ret == null {
+            refuse(node, "a function with an `ensures` spells out its result type", "write it after the parameters: `(...): Type`")
+            return null
+        }
+        result = if ensures then ret else null
+        named = []
+        let said = condition(cond) ?? return null
+        if named.count > MOST_PLACES {
+            return none(cond, "a clause names at most $MOST_PLACES places")
+        }
+        let form = formOf(said) ?? return none(cond, "a number of this clause is too large")
+        return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], named, said, form)
+    }
+
+    fun none(node: Int, what: String): Clause? {
+        refuse(node, what)
+        return null
+    }
+
+    fun refuse(node: Int, what: String, how: String = CLAUSE_HELP) {
+        if at < 0 {
+            at = node
+            why = what
+            help = how
+        }
+    }
+
+    fun notSaid(node: Int, what: String): ClauseSaid? {
+        refuse(node, what)
+        return null
+    }
+
+    fun notSum(node: Int, what: String): SizedSum? {
+        refuse(node, what)
+        return null
+    }
+
+    fun written(node: Int): String = oneLine(tree.textOf(node))
+
+    // The tokens written directly in `node`.
+    fun tokensOf(node: Int): List<Kind> {
+        var out: List<Kind> = []
+        var t = tree.first(node)
+        while t >= 0 {
+            if tree.isToken(t) and tree.kinds[t].raw > 3 {
+                out.add(tree.kinds[t])
+            }
+            t = tree.next(t)
+        }
+        return out
+    }
+
+    // The member a `FIELD_EXPR` reads.
+    fun member(node: Int): String {
+        let parts = tree.nodes(node)
+        return if parts.count > 1 and tree.kinds[parts[1]] == Kind.NAME_REF then tree.textOf(parts[1]) else ""
+    }
+
+    fun condition(node: Int): ClauseSaid? {
+        let kind = tree.kinds[node]
+        let parts = tree.nodes(node)
+        let ops = tokensOf(node)
+        if kind == Kind.PAREN_EXPR {
+            return if parts.isEmpty then notSaid(node, "this is not a condition") else condition(parts[0])
+        }
+        if kind == Kind.PREFIX_EXPR and ops.contains(Kind.NOT_KW) {
+            if parts.isEmpty {
+                return notSaid(node, "this is not a condition")
+            }
+            return ClauseSaid.Not(condition(parts[0]) ?? return null)
+        }
+        if kind == Kind.FIELD_EXPR and ["isEmpty", "isNotEmpty"].contains(member(node)) {
+            let count = countOf(node) ?? return null
+            let op = if member(node) == "isEmpty" then Comparing.Same else Comparing.More
+            return ClauseSaid.Compare(op, count.sum, zeroSum())
+        }
+        if kind != Kind.BIN_EXPR {
+            return notSaid(node, "`${written(node)}` is not a condition a clause can state")
+        }
+        if parts.count < 2 or ops.isEmpty {
+            return notSaid(node, "this is not a condition")
+        }
+        let l = parts[0]
+        let r = parts[1]
+        let op = ops[ops.count - 1]
+        if op == Kind.AND_KW {
+            return ClauseSaid.All(condition(l) ?? return null, condition(r) ?? return null)
+        }
+        if op == Kind.OR_KW {
+            return ClauseSaid.Any(condition(l) ?? return null, condition(r) ?? return null)
+        }
+        if op == Kind.IN_KW and tree.kinds[r] == Kind.RANGE_EXPR and tree.nodes(r).count == 2 {
+            let ends = tree.nodes(r)
+            let it = whole(l) ?? return null
+            let lo = whole(ends[0]) ?? return null
+            let hi = whole(ends[1]) ?? return null
+            let last = if tree.token(r, Kind.DOT2_LT) >= 0 then Comparing.Less else Comparing.AtMost
+            let within = ClauseSaid.All(
+                compare(node, Comparing.AtMost, lo, it) ?? return null,
+                compare(node, last, it, hi) ?? return null,
+            )
+            return if ops.contains(Kind.NOT_KW) then ClauseSaid.Not(within) else within
+        }
+        let how = comparing(op) ?? return notSaid(node, "`${written(node)}` is not a condition")
+        return compare(node, how, whole(l) ?? return null, whole(r) ?? return null)
+    }
+
+    fun comparing(op: Kind): Comparing? = match {
+        op == Kind.LT   -> Comparing.Less
+        op == Kind.LTEQ -> Comparing.AtMost
+        op == Kind.GT   -> Comparing.More
+        op == Kind.GTEQ -> Comparing.AtLeast
+        op == Kind.EQ2  -> Comparing.Same
+        op == Kind.NEQ  -> Comparing.Differs
+        else            -> null
+    }
+
+    // A check adds up `a - b`, whose constant is an `Int`.
+    fun compare(node: Int, op: Comparing, a: Linear, b: Linear): ClauseSaid? {
+        let diff = a.minus(b)
+        if diff == null or small(diff.k) == null or small(diff.k.negated()) == null {
+            return notSaid(node, "a number of this clause is too large")
+        }
+        return ClauseSaid.Compare(op, a, b)
+    }
+
+    // A side of a comparison.
+    fun whole(node: Int): Linear? {
+        let s = sum(node) ?? return null
+        if s.size >= SIZE_END {
+            refuse(node, "a place of this sum is multiplied by a number that is too large")
+            return null
+        }
+        return s.sum
+    }
+
+    fun tooLarge(node: Int): SizedSum? = notSum(node, "a number of this clause is too large")
+
+    fun sum(node: Int): SizedSum? {
+        let n = numbers.number(node)
+        if n != null {
+            return SizedSum(constantSum(exact(n)), 0)
+        }
+        let kind = tree.kinds[node]
+        let parts = tree.nodes(node)
+        let ops = tokensOf(node)
+        if kind == Kind.PAREN_EXPR {
+            return if parts.isEmpty then notSum(node, "this is not a sum") else sum(parts[0])
+        }
+        if kind == Kind.PREFIX_EXPR and ops.contains(Kind.MINUS) {
+            if parts.isEmpty {
+                return notSum(node, "this is not a sum")
+            }
+            let a = sum(parts[0]) ?? return null
+            return SizedSum(a.sum.times(-1) ?? return tooLarge(node), a.size)
+        }
+        if kind == Kind.PATH_EXPR {
+            return place(node, node, false)
+        }
+        if kind == Kind.FIELD_EXPR and member(node) == "count" {
+            return countOf(node)
+        }
+        if kind == Kind.CALL_EXPR {
+            return notSum(node, "`${written(node)}` is a call, which a clause cannot make")
+        }
+        if kind != Kind.BIN_EXPR {
+            return notSum(node, "`${written(node)}` is not a sum a clause can state")
+        }
+        if parts.count < 2 or ops.isEmpty {
+            return notSum(node, "this is not a sum")
+        }
+        let op = ops[0]
+        if op != Kind.PLUS and op != Kind.MINUS and op != Kind.STAR {
+            return notSum(node, "`${written(node)}` is not a sum a clause can state")
+        }
+        let a = sum(parts[0]) ?? return null
+        let b = sum(parts[1]) ?? return null
+        if op == Kind.STAR {
+            return product(node, a, b, namesPlaces(parts[0]) and namesPlaces(parts[1]))
+        }
+        let both = if op == Kind.PLUS then a.sum.plus(b.sum) else a.sum.minus(b.sum)
+        return SizedSum(both ?? return tooLarge(node), a.size + b.size)
+    }
+
+    // `places`: whether both sides name one.
+    fun product(node: Int, l: SizedSum, r: SizedSum, places: Bool): SizedSum? {
+        let onLeft = r.sum.isConstant()
+        let a = if onLeft then l else r
+        let by = small(if onLeft then r.sum.k else l.sum.k) ?? return tooLarge(node)
+        if places and not a.sum.isConstant() {
+            return notSum(node, "`${written(node)}` multiplies two places")
+        }
+        let size = a.size.checkedMul(if by < 0 then -by else by) ?? return tooLarge(node)
+        if size >= SIZE_END {
+            return tooLarge(node)
+        }
+        return SizedSum(a.sum.times(by) ?? return tooLarge(node), size)
+    }
+
+    fun namesPlaces(node: Int): Bool {
+        for at in node..<tree.afters[node] {
+            if tree.kinds[at] == Kind.PATH_EXPR and not tree.isToken(at) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The count of the list `node` reads a member of.
+    fun countOf(node: Int): SizedSum? {
+        let base = tree.firstNode(node)
+        if base < 0 or tree.kinds[base] != Kind.PATH_EXPR {
+            return notSum(node, "`${written(node)}` is not a sum a clause can state")
+        }
+        return place(base, node, true)
+    }
+
+    // The parameter or the result `node` names, in `whole`.
+    fun place(node: Int, whole: Int, count: Bool): SizedSum? {
+        let name = tree.textOf(node)
+        var param = -1
+        for i in 0..<params.count {
+            if param < 0 and params[i].name == name {
+                param = i
+            }
+        }
+        var ty: Type? = null
+        if param >= 0 {
+            let p = params[param]
+            if p.isLazy {
+                refuse(whole, "`$name` is `lazy`: a clause that names it would evaluate it", "name a parameter that is not `lazy`")
+                return null
+            }
+            if p.isInout {
+                return notSum(whole, "a clause does not name an `inout` parameter yet, and `$name` is one")
+            }
+            ty = p.ty
+        } else if name == "result" {
+            if result == null {
+                refuse(whole, "`result` is what the function gives, which a `requires` cannot name", "state it in an `ensures`")
+                return null
+            }
+            ty = result
+        }
+        let t = ty ?? return notSum(whole, "a clause names the function's parameters, and `$name` is not one")
+        let isList = list >= 0 and adtOf(t) == list
+        if t.kind != TypeKind.Error {
+            if count and not isList {
+                return notSum(whole, "`$name` is not a list")
+            }
+            if not count and isList {
+                refuse(whole, "`$name` is a list", "compare its count: `xs.count`")
+                return null
+            }
+            if not count and t.kind != TypeKind.Int {
+                return notSum(whole, "`$name` is not an integer")
+            }
+        }
+        let one = ClauseName(param, count)
+        for i in 0..<named.count {
+            if named[i] == one {
+                return SizedSum(placeSum(i), 1)
+            }
+        }
+        named.add(one)
+        return SizedSum(placeSum(named.count - 1), 1)
+    }
+}
+
+extend Collector {
+    // The `requires` and `ensures` written after a signature. `checked` is
+    // a function whose calls are checked: a top-level one, with a body and
+    // no annotation. `ret` is its result type, when written.
+    internal fun contractOf(file: Int, tree: Tree, decl: Int, checked: Bool, params: List<Param>, ret: Type?): List<Clause> {
+        var out: List<Clause> = []
+        for node in tree.nodes(decl) {
+            if tree.kinds[node] != Kind.CONTRACT {
+                continue
+            }
+            let ensures = tree.token(node, Kind.ENSURES_KW) >= 0
+            if not checked {
+                let word = if ensures then "ensures" else "requires"
+                problem(file, tree, node, "`$word` is checked for now only on a top-level function with a body and no annotation", "write `require(...)` in the body (32.16)")
+                return []
+            }
+            if ensures {
+                for p in params {
+                    if p.name == "result" or p.name == "old" {
+                        problem(file, tree, node, "a function with an `ensures` has no parameter named `${p.name}`", "give the parameter another name")
+                        return []
+                    }
+                }
+            }
+            let types = program.types
+            let reader = ClauseReader(tree, params, preludeAdt("List"), { t: Type -> types.adtOf(t) })
+            let clause = reader.read(node, ensures, ret)
+            if clause != null {
+                out.add(clause)
+            } else {
+                problem(file, tree, reader.at, reader.why, reader.help)
+            }
+        }
+        return out
+    }
+}

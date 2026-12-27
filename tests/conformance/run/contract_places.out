@@ -1,0 +1,12 @@
+Ada
+Grace
+Edsger
+39
+40 40
+`pick` requires `0 <= at and at < xs.count`: at is 40, xs.count is 3
+2
+Edsger
+`pick` requires `0 <= at and at < xs.count`: at is 3, xs.count is 3
+`pick` requires `0 <= at and at < xs.count`: at is -2, xs.count is 1
+Grace
+AdaGrace

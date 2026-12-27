@@ -103,6 +103,7 @@ syntax_kinds! {
         ANNOTATION_KW = "annotation", ON_KW = "on", SELECT_KW = "select", AFTER_KW = "after",
         FROM_KW = "from", SEQ_KW = "seq", BLOCKING_KW = "blocking", DYN_KW = "dyn",
         READ_KW = "read", ANY_KW = "any", SOME_KW = "some",
+        REQUIRES_KW = "requires", ENSURES_KW = "ensures",
     }
     nodes {
         SOURCE_FILE,
@@ -114,6 +115,7 @@ syntax_kinds! {
         HEADER, FIELD, PARENTS, PARENT, DELEGATE, VARIANT_LIST, VARIANT, VARIANT_FIELD,
         BODY, BODY_FIELD, PROPERTY, SETTER, INIT_BLOCK,
         TYPE_PARAMS, TYPE_PARAM, BOUND, WHERE_CLAUSE, WHERE_PRED,
+        CONTRACT,
         // Types
         PATH_TYPE, TYPE_ARGS, CONST_ARG, NULLABLE_TYPE, TUPLE_TYPE, FUN_TYPE, DYN_TYPE, ANY_TYPE, SOME_TYPE,
         SELF_TYPE,
