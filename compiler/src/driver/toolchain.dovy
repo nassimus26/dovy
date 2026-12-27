@@ -343,7 +343,7 @@ internal fun llvmTool(name: String): String? {
     return null
 }
 
-fun missingTool(tool: String, target: String): String =
+internal fun missingTool(tool: String, target: String): String =
     "building for $target needs LLVM's `$tool`; put LLVM 15 or later in ${joinPath(toolchainHome(), "llvm")} or on PATH (`apt install clang lld llvm`, `brew install llvm`, or the LLVM installer on Windows)"
 
 // The toolchain of `triple` (`for_target`): nothing for this machine's
@@ -356,7 +356,9 @@ pub fun toolchainFor(triple: String): Result<Toolchain, String> {
     tc.cross = true
     let name = targetNameOf(triple)
     if triple.startsWith("wasm32") {
-        return Err("building for $name arrives with the WebAssembly targets (Phase 7 of the roadmap)")
+        // No C library: LLVM's `clang` and its linker for WebAssembly.
+        tc.clang = llvmTool("clang") ?? return Err(missingTool("clang", name))
+        return Ok(tc)
     }
     if isAndroid(triple) {
         // The NDK's clang, which links with its own lld, and its sysroot.

@@ -1,6 +1,6 @@
 # Layers and models
 
-The `ml` package gives the building blocks of a model, on the CPU today: layers with their backward passes, losses, optimizers, schedules and checkpoints. Layers keep PyTorch's weight layouts and parameter names, so a model and its checkpoints move between the two.
+The `ml` package gives the building blocks of a model, on the CPU and on Apple GPUs through Metal: layers with their backward passes, losses, optimizers, schedules and checkpoints. Layers keep PyTorch's weight layouts and parameter names, so a model and its checkpoints move between the two.
 
 ## Layers
 

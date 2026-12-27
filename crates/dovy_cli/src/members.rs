@@ -123,6 +123,7 @@ pub fn each(
     let next = AtomicUsize::new(0);
     let said: Mutex<Vec<Said>> = Mutex::new(members.iter().map(|_| Said::default()).collect());
     let told = Condvar::new();
+    let starting = Mutex::new(());
     let mut ok = true;
     std::thread::scope(|scope| {
         for _ in 0..jobs {
@@ -139,7 +140,15 @@ pub fn each(
                     if colour {
                         cmd.env("CLICOLOR_FORCE", "1");
                     }
-                    let ended = match cmd.spawn() {
+                    // One at a time: macOS makes a pipe, then marks it as not
+                    // for children. A member started in between would hold
+                    // the end of another's pipe open, and wait for its turn
+                    // while this `dovy` waits for that pipe to end.
+                    let started = {
+                        let _one = starting.lock().unwrap_or_else(|e| e.into_inner());
+                        cmd.spawn()
+                    };
+                    let ended = match started {
                         Ok(mut child) => {
                             let (out, err) = (child.stdout.take(), child.stderr.take());
                             // What the member says is kept as it comes, so

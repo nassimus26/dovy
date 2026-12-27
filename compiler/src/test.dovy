@@ -53,6 +53,8 @@ class TestRequest {
     internal var watch = false
     // `dovyc bench`: the `bench` blocks run instead of the tests (19.11).
     internal var bench = false
+    // What it saves and compares with (19.14).
+    internal var against = Against()
     // An option that is not there yet, which stops the run.
     internal var later = ""
     // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
@@ -168,12 +170,31 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
 internal fun benchCommand(args: List<String>): Int {
     var rest: List<String> = []
     var dev = false
-    for a in args {
+    let against = Against()
+    var i = 0
+    while i < args.count {
+        let a = args[i]
         if a == "--dev" {
             dev = true
+        } else if a == "--check" {
+            against.check = true
+        } else if a == "--save" or a == "--compare" or a == "--regress" {
+            if i + 1 >= args.count {
+                printError("error: `$a` needs a value")
+                return 2
+            }
+            i += 1
+            if a == "--save" {
+                against.save = args[i]
+            } else if a == "--compare" {
+                against.compare = args[i]
+            } else {
+                against.regress = args[i]
+            }
         } else {
             rest.add(a)
         }
+        i += 1
     }
     let request = match testRequest(rest) {
         Ok(r)  -> r
@@ -183,6 +204,7 @@ internal fun benchCommand(args: List<String>): Int {
         }
     }
     request.bench = true
+    request.against = against
     request.jobs = 1
     request.release = not dev
     match runTests(request, ".") {
@@ -422,6 +444,10 @@ internal fun knownRunners(host: String, target: String): List<List<String>>? {
     if targetSystem == "macos" and hostOs == "macos" and hostArch == "arm64" {
         return null
     }
+    // A module for WASI: a host that sees the working directory.
+    if target == "wasm32-wasi" {
+        return [["wasmtime", "run", "--dir=."], ["wasmer", "run", "--dir=."]]
+    }
     if targetSystem == "windows" and hostOs != "windows" and arch == hostArch {
         return [["wine64"], ["wine"]]
     }
@@ -462,6 +488,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     let cross = unit.target != os.target()
     let through = if args.noRun or not cross then [] else runnerProgram(unit)?
     let root = unit.root
+    let before = if args.bench { args.against.ready(root)? } else { null }
     // The examples in the documentation of the project's own files are
     // tests too (18.6): one generated file for each file that has some,
     // with the name and the path of its source, so that a failure and an
@@ -600,7 +627,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     // reports stay in `target/test`.
     let buildDir = if args.release then fs.join(outDir, "release") else outDir
     let _ = fs.createDir(buildDir, parents = true)
-    let exe = fs.join(buildDir, "${unit.name}_test${if targetOs(unit.target) == "windows" then ".exe" else ""}")
+    let exe = fs.join(buildDir, "${unit.name}_test${if targetOs(unit.target) == "windows" then ".exe" else if unit.target.startsWith("wasm32") then ".wasm" else ""}")
     request.output = exe
     buildUnit(request, unit, view, times)?
     if args.noRun {
@@ -733,8 +760,12 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         }
         printError("\nthe test runner stopped (${statusOf(status)}) before finishing: ${names.join(", ")}")
     }
+    var checked = true
     if args.bench {
-        let table = benchTable(stdout, tests, unit)
+        let (tables, saved) = benchTable(stdout, tests, unit)
+        let (changes, passes) = args.against.finish(root, before, saved)?
+        checked = passes
+        let table = tables + changes
         if table != "" {
             print(table.__slice(0, table.byteCount - 1))
         }
@@ -761,6 +792,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     let what = if args.bench then "bench" else "test"
     printError("\n$what result: ${if ok then "ok" else "FAILED"}. $summary; ${elapsed:.2} s")
 
+    ok = ok and checked
     let _ = fs.writeText(fs.join(outDir, "junit.xml"), junit(unit, tests, results, ignored, elapsed))
     if coverage {
         let keys = fs.readText(keysFile).ok() ?? ""
@@ -1003,9 +1035,10 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
 
 // The results of `dovyc bench`, from the runner's `\x01bench K` lines and
 // the `\x01measure` lines each `measure` prints after them: one table per
-// benchmark, a row per `measure`.
-fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): String {
+// benchmark, a row per `measure`; and the lines `--save` keeps.
+fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): (String, String) {
     let out = StringBuilder()
+    let saved = StringBuilder()
     var rows: List<List<String>> = []
     var current = -1
     for line in stdout.lines() {
@@ -1020,11 +1053,15 @@ fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): String {
                 continue
             }
             let label = if f[0] == "" then "#${rows.count + 1}" else f[0]
+            if current >= 0 {
+                let t = tests[current]
+                saved.append(resultLine(shown(unit.files[t.file]), t.name, label, f.drop(1)))
+            }
             rows.add([label, f[1], durationText(f[2]), durationText(f[3]), durationText(f[4]), durationText(f[5]), f[6], f[7]])
         }
     }
     flushBench(out, current, rows, tests, unit)
-    return out.build()
+    return (out.build(), saved.build())
 }
 
 // The table of benchmark `k`, when there is one.
@@ -1069,7 +1106,7 @@ fun flushBench(out: StringBuilder, k: Int, rows: List<List<String>>, tests: List
 
 // A time in nanoseconds, given as text, with three significant digits and
 // its unit.
-fun durationText(text: String): String {
+internal fun durationText(text: String): String {
     let nanos = text.toInt(10) ?? return text
     let n = if nanos < 0 then 0.0 else f64(nanos)
     if n < 1000.0 {

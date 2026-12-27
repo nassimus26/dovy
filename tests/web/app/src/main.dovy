@@ -36,11 +36,12 @@ fun main() {
     _ = uiweb.run("Hello") { Hello() }
 }
 
-// Natively: a server of the same page when `SERVE` is set, else the first
+// Natively: a server of the same page when `SERVE` is set, the page's first
+// frame for `dovy build --prerender`, else the first
 // frame's hash, as the page's test computes it over the canvas.
 @When(os != "web")
 fun main() {
-    if os.env("SERVE") != null {
+    if os.env("SERVE") != null or os.env("DOVY_PRERENDER") != null {
         _ = uiweb.run("Hello", port = 0) { Hello() }
         return
     }

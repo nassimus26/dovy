@@ -16,7 +16,8 @@
 //! every thread that was inside an operation when it was retired has left
 //! it. Each thread has a slot with the epoch it entered at, or 0 outside
 //! any operation; the global epoch advances when every busy slot has seen
-//! it. An operation never parks, so a slot is busy for a few steps.
+//! it. An operation never parks, and a preemption poll inside one does not
+//! yield ([`inside`]), so a slot is busy for a few steps.
 
 use crate::{pool, sys};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -213,6 +214,19 @@ pub extern "C" fn dovy_rt_epoch_leave() {
             STATES[i].state.store(0, Ordering::Release);
         }
     }
+}
+
+/// Whether this thread is inside an operation. A fiber does not yield
+/// there: it could go on on another thread, and leave the operation on a
+/// slot it did not enter, while the blocks it still reads are freed.
+pub(crate) fn inside() -> bool {
+    if KEY_STATE.load(Ordering::Acquire) != 2 {
+        return false;
+    }
+    // SAFETY: `KEY` is set once the state is 2.
+    let v = sys::tls_get(unsafe { KEY }) as usize;
+    // SAFETY: this thread's own slot.
+    v != 0 && unsafe { (*local(v - 1)).depth != 0 }
 }
 
 /// Release the word's block once no operation that might hold it is left.

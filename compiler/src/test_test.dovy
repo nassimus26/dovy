@@ -19,6 +19,8 @@ test "qemu and wine are known, and nothing is for the rest" {
     assert x64[0][0] == "qemu-x86_64"
     assert knownRunners("linux-x64", "windows-x64") == [["wine64"], ["wine"]]
     assert knownRunners("linux-x64", "windows-arm64") == []
+    assert (knownRunners("linux-x64", "wasm32-wasi") ?? [])[0][0] == "wasmtime"
+    assert knownRunners("linux-x64", "wasm32-web") == []
     assert knownRunners("linux-x64", "macos-arm64") == []
     assert knownRunners("macos-x64", "macos-arm64") == []
 }

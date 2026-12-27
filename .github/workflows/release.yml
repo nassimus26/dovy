@@ -81,10 +81,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown
+      # `wasm32-wasi` is new and must not hold a release back: without its
+      # runtime the release goes out all the same, with a warning.
+      - name: WASI target
+        continue-on-error: true
+        run: rustup target add wasm32-wasip2
       - name: Build
+        shell: bash
         env:
-          DOVY_RUNTIME_TARGETS: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown
-        run: cargo build --release --locked -p dovy_cli
+          DOVY_RUNTIME_TARGETS: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown,wasm32-wasip2
+        run: |
+          cargo build --release --locked -p dovy_cli || {
+            echo "::warning::the build failed with the wasm32-wasi runtime; building without it"
+            DOVY_RUNTIME_TARGETS="${DOVY_RUNTIME_TARGETS%,wasm32-wasip2}" cargo build --release --locked -p dovy_cli
+          }
       - name: Smoke test
         shell: bash
         run: |
@@ -95,6 +105,7 @@ jobs:
           # wasm-ld may be missing.
           "$dovy" targets > "$RUNNER_TEMP/targets.txt" 2>&1 || true
           if grep -E "^(android-(arm64|x64)|wasm32-web) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
+          if grep -E "^wasm32-wasi .*does not carry" "$RUNNER_TEMP/targets.txt"; then echo "::warning::no wasm32-wasi runtime in this release"; fi
           cd "$RUNNER_TEMP" && "$dovy" new hello && cd hello && "$dovy" check
       - name: Package
         shell: bash
@@ -173,7 +184,16 @@ jobs:
         # A refused token exchange must not keep the extension from Open VSX.
         continue-on-error: true
         working-directory: editors/vscode
-        run: npx --no-install vsce publish --oidc --skip-duplicate --packagePath dovy.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        # With the secret VSCE_PAT (a Marketplace token of the publisher) the
+        # token publishes; without it, trusted publishing is tried.
+        run: |
+          if [ -n "$VSCE_PAT" ]; then
+            npx --no-install vsce publish --skip-duplicate --packagePath dovy.vsix
+          else
+            npx --no-install vsce publish --oidc --skip-duplicate --packagePath dovy.vsix
+          fi
       - name: Publish to Open VSX
         working-directory: editors/vscode
         env:
