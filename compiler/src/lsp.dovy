@@ -1144,7 +1144,20 @@ internal class Server(internal std: String, internal prelude: String) {
                 for c in found.2 {
                     parts.add(c.trimEnd())
                 }
-                let value = "Generated for `${short(a.program.adts[found.0].name)}`:\n\n```dovy\n${parts.join("\n\n")}\n```"
+                var value = "Generated for `${short(a.program.adts[found.0].name)}`:\n\n```dovy\n${parts.join("\n\n")}\n```"
+                let named = a.occAt(fi, offset)
+                if named != null and named.target.kind == T_ANNOTATION {
+                    value = "$value\n\n```dovy\n${a.describe(named.target)}\n```"
+                    let d = a.defOf(named.target)
+                    let docText = if d != null then a.docs(d.file, d.start, d.end) else null
+                    if docText != null {
+                        value = "$value\n\n$docText"
+                    }
+                    let stands = a.standsFor(named.target)
+                    if stands != null {
+                        value = "$value\n\n$stands"
+                    }
+                }
                 let tree = a.files[fi].tree
                 return replied(jobj([("contents", jobj([("kind", jstr("markdown")), ("value", jstr(value))])), ("range", rangeJson(a, fi, tree.starts[found.1], tree.ends[found.1]))]))
             }
@@ -1173,6 +1186,10 @@ internal class Server(internal std: String, internal prelude: String) {
         var value = "```dovy\n$code\n```"
         if docText != null {
             value = "$value\n\n${docText ?? ""}"
+        }
+        let stands = if o != null then a.standsFor(o.target) else null
+        if stands != null {
+            value = "$value\n\n$stands"
         }
         if o != null {
             let occ = o
