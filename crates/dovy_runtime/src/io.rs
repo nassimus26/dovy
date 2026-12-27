@@ -89,6 +89,9 @@ fn read_line_job(arg: *mut u8) {
 /// `out` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_read_line(out: *mut Str) -> u8 {
+    if crate::record::on() {
+        crate::record::outside(b"reading the console (recorded from stage 3)");
+    }
     let mut line = Line { bytes: core::ptr::null_mut(), len: 0, cap: 0, got: false };
     fiber::offload(read_line_job, (&raw mut line).cast(), true);
     if !line.got {

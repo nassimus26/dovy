@@ -48,6 +48,13 @@ pub fn owns(op: i64) -> bool {
     (FIRST..=LAST).contains(&op)
 }
 
+/// Whether `op` takes bytes from the system's random source, so that a
+/// recorded run (33.4) keeps its result: the others compute theirs from
+/// their arguments alone.
+pub fn draws(op: i64) -> bool {
+    matches!(op, RANDOM | X25519_KEYPAIR | ED25519_KEYPAIR | ENCAPSULATE)
+}
+
 /// The fields of `b`. They borrow the job's input, which lives until the
 /// job ends and which writing the output leaves alone.
 fn fields<'a>(job: &Job) -> Option<[&'a [u8]; 4]> {

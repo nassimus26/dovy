@@ -1075,6 +1075,9 @@ const IO_MAX: usize = 1024;
 /// channel (`std/golang`, chapter 15.11).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_external(delta: i64) {
+    if crate::record::on() {
+        crate::record::outside(b"a thread outside Dovy that wakes fibers (a platform thread is not ordered)");
+    }
     lock();
     // SAFETY: `EXTERNAL` changes only with `LOCK` held.
     unsafe {
@@ -1590,6 +1593,9 @@ static mut PINNED: *mut Worker = null_mut();
 /// thread could be started).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
+    if crate::record::on() {
+        crate::record::outside(b"a dedicated thread (a platform thread is not ordered)");
+    }
     if INIT.load(Ordering::Acquire) != 2 {
         return 0;
     }
@@ -1656,6 +1662,9 @@ static mut SIM_FREE: *mut Worker = null_mut();
 /// dedicated thread, or no thread).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_sim_enter(seed: i64, shuffle: i64) -> u8 {
+    if crate::record::on() {
+        crate::record::outside(b"a simulation (recorded from stage 4)");
+    }
     if INIT.load(Ordering::Acquire) != 2 {
         return 0;
     }
@@ -1959,6 +1968,9 @@ fn numbered(w: *mut Worker, job: *const Shared) -> *mut Shared {
 /// number of cores. `ml.dataParallel` starts one worker task each.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_worker_count() -> i64 {
+    if crate::record::on() {
+        return crate::record::carriers(threads_wanted() as i64);
+    }
     threads_wanted() as i64
 }
 
@@ -3787,6 +3799,9 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 /// Start a fiber running `entry(arg)` on the next worker.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
+    if crate::record::on() {
+        crate::record::outside(b"starting a fiber (the order of fibers is recorded from stage 2)");
+    }
     crate::counters::count(C::FibersStarted);
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
@@ -4482,13 +4497,21 @@ pub extern "C" fn dovy_rt_now() -> i64 {
             return (*(*w).sim).now as i64;
         }
     }
-    sys::now() as i64
+    let now = sys::now() as i64;
+    if crate::record::on() {
+        return crate::record::clock(crate::record::MONOTONIC, now);
+    }
+    now
 }
 
 /// Nanoseconds of processor time the process has used, on every thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_cpu_now() -> i64 {
-    sys::cpu_time() as i64
+    let now = sys::cpu_time() as i64;
+    if crate::record::on() {
+        return crate::record::clock(crate::record::CPU, now);
+    }
+    now
 }
 
 /// Nanoseconds since 1970-01-01 UTC on the system's clock (chapter 17.6).
@@ -4502,12 +4525,19 @@ pub extern "C" fn dovy_rt_wall_now() -> i64 {
             return (*sim).wall_base.saturating_add((*sim).now as i64);
         }
     }
-    sys::wall_now()
+    let now = sys::wall_now();
+    if crate::record::on() {
+        return crate::record::clock(crate::record::WALL, now);
+    }
+    now
 }
 
 /// Arm a timeout of `nanos` for the current fiber; its number.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
+    if crate::record::on() {
+        crate::record::outside(b"a timeout (where it cancels is recorded from stage 2)");
+    }
     let me = current();
     let t = crate::raw_alloc(core::mem::size_of::<Timer>()).cast::<Timer>();
     lock();

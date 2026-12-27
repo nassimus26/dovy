@@ -1,0 +1,846 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Recorded runs (chapter 33.4): `dovy run --record` writes what a run
+//! took from outside, and `dovy replay` runs the same build again on those
+//! values.
+//!
+//! The `dovy` tool starts the program with `DOVY_RECORD=FILE` or
+//! `DOVY_REPLAY=FILE` in its environment. A run with neither pays one load
+//! and one branch ([`on`]) at each entry below, and nothing else.
+//!
+//! **Stage 1**, what this holds: the inputs of a program of one fiber. The
+//! arguments, the hash seed, each reading of a clock, each environment
+//! variable read, each value from the system's random source, the number
+//! of cores and what the runtime reports about itself. Everything else
+//! that reaches outside the fiber (a second fiber, a timeout, a file, a
+//! socket, a process, the console's input, a foreign call, a platform
+//! thread) is outside the stage: the recording ends there with a mark, and
+//! the replay stops there and says so ([`outside`]). The program that is
+//! recorded is never stopped.
+//!
+//! **The file.** Little-endian, readable by its owner only:
+//!
+//! ```text
+//! "DOVYTRACE\n"  format: u32  stage: u32
+//! hash keys: 4 x u64       `dovy_rt_hash_keys`
+//! build, target            texts (a length, then the bytes)
+//! arguments                a count, then texts
+//! operations, each:
+//!   kind: u8  fiber  object  digest of the arguments: u64  payload
+//! ```
+//!
+//! Lengths, counts, `fiber` and `object` are LEB128 numbers. The payload
+//! of an input is its value; the last operation says how the recording
+//! ended: [`ENDED`] with the exit status, [`MARK`] with the operation that
+//! is outside the stage and where it was, [`LIMIT`] when `--record-limit`
+//! was reached. A recording without one was cut (the program was killed).
+//! Digests are SipHash-2-4 under the recording's key: 16 random bytes in
+//! `FILE.key` beside the recording, the owner's only too, and never in the
+//! recording itself, so that who holds a recording alone cannot try short
+//! values against its digests. A replay needs the key and stops at the
+//! start without it.
+//!
+//! `crates/dovy_cli/src/replay.rs` reads the same format.
+
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+use crate::diag::Text;
+use crate::{fiber, sys};
+
+const OFF: u8 = 0;
+const RECORDING: u8 = 1;
+const REPLAYING: u8 = 2;
+static MODE: AtomicU8 = AtomicU8::new(OFF);
+
+/// Whether this run is recorded or replayed.
+#[inline(always)]
+pub(crate) fn on() -> bool {
+    MODE.load(Ordering::Relaxed) != OFF
+}
+
+const MAGIC: &[u8] = b"DOVYTRACE\n";
+const FORMAT: u32 = 1;
+const STAGE: u32 = 1;
+
+/// The kinds of operation. Below `0x40`, inputs.
+const CLOCK: u8 = 1;
+const SYSTEM: u8 = 2;
+const CARRIERS: u8 = 3;
+/// How a recording ended.
+const ENDED: u8 = 0xF0;
+const MARK: u8 = 0xF1;
+const LIMIT: u8 = 0xF2;
+
+/// The exit status of a replay that diverged, and of one that stopped
+/// where the recording stops being exact.
+const DIVERGED: i32 = 71;
+const STOPPED: i32 = 72;
+
+/// The clocks, as [`clock`] is told.
+pub(crate) const MONOTONIC: u8 = 0;
+pub(crate) const CPU: u8 = 1;
+pub(crate) const WALL: u8 = 2;
+
+/// What is kept in memory before it goes to the file. A program that is
+/// killed loses at most this much of its recording.
+const ROOM: usize = 16 * 1024;
+/// What the last operation of a recording needs at most: its text is cut
+/// to fit.
+const LAST_ROOM: usize = 2048;
+
+struct State {
+    /// The recording's path, with a final NUL, and its length without.
+    path: *mut u8,
+    path_len: usize,
+    /// Recording: operations not written yet.
+    buf: *mut u8,
+    len: usize,
+    /// Bytes in the file, and the most it may hold (0 for no limit).
+    written: u64,
+    limit: u64,
+    /// Replaying: the whole recording, and where the next operation is.
+    data: *const u8,
+    size: usize,
+    at: usize,
+    /// Replaying: where the arguments start, and how many there are.
+    args_at: usize,
+    args: usize,
+    key: [u64; 2],
+    /// Operations recorded or replayed so far.
+    count: u64,
+}
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+// SAFETY (for every use below): written by `init` before any Dovy code
+// runs, then only with `BUSY` held.
+static mut STATE: State = State {
+    path: core::ptr::null_mut(),
+    path_len: 0,
+    buf: core::ptr::null_mut(),
+    len: 0,
+    written: 0,
+    limit: 0,
+    data: core::ptr::null(),
+    size: 0,
+    at: 0,
+    args_at: 0,
+    args: 0,
+    key: [0; 2],
+    count: 0,
+};
+
+/// The state, for the statement that asks: never kept across a call that
+/// asks for it again.
+fn state() -> &'static mut State {
+    // SAFETY: as documented on `STATE`.
+    unsafe { &mut *(&raw mut STATE) }
+}
+
+fn lock() {
+    fiber::short_lock(&BUSY);
+}
+
+fn unlock() {
+    BUSY.store(false, Ordering::Release);
+}
+
+// ------------------------------------------------------------- digests
+
+/// SipHash-2-4 of the bytes written, under a 128-bit key.
+struct Sip {
+    v: [u64; 4],
+    tail: u64,
+    held: usize,
+    total: usize,
+}
+
+impl Sip {
+    fn new(key: [u64; 2]) -> Sip {
+        Sip {
+            v: [
+                key[0] ^ 0x736f_6d65_7073_6575,
+                key[1] ^ 0x646f_7261_6e64_6f6d,
+                key[0] ^ 0x6c79_6765_6e65_7261,
+                key[1] ^ 0x7465_6462_7974_6573,
+            ],
+            tail: 0,
+            held: 0,
+            total: 0,
+        }
+    }
+
+    fn round(&mut self) {
+        let v = &mut self.v;
+        v[0] = v[0].wrapping_add(v[1]);
+        v[1] = v[1].rotate_left(13) ^ v[0];
+        v[0] = v[0].rotate_left(32);
+        v[2] = v[2].wrapping_add(v[3]);
+        v[3] = v[3].rotate_left(16) ^ v[2];
+        v[0] = v[0].wrapping_add(v[3]);
+        v[3] = v[3].rotate_left(21) ^ v[0];
+        v[2] = v[2].wrapping_add(v[1]);
+        v[1] = v[1].rotate_left(17) ^ v[2];
+        v[2] = v[2].rotate_left(32);
+    }
+
+    fn word(&mut self, m: u64) {
+        self.v[3] ^= m;
+        self.round();
+        self.round();
+        self.v[0] ^= m;
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.total += bytes.len();
+        for b in bytes {
+            self.tail |= u64::from(*b) << (8 * self.held);
+            self.held += 1;
+            if self.held == 8 {
+                let m = core::mem::take(&mut self.tail);
+                self.held = 0;
+                self.word(m);
+            }
+        }
+    }
+
+    /// A number, and a text with its length: so that two texts one after
+    /// the other never read as one.
+    fn number(&mut self, v: u64) {
+        self.write(&v.to_le_bytes());
+    }
+
+    fn text(&mut self, bytes: &[u8]) {
+        self.number(bytes.len() as u64);
+        self.write(bytes);
+    }
+
+    fn finish(mut self) -> u64 {
+        let last = self.tail | ((self.total as u64) << 56);
+        self.word(last);
+        self.v[2] ^= 0xff;
+        for _ in 0..4 {
+            self.round();
+        }
+        self.v[0] ^ self.v[1] ^ self.v[2] ^ self.v[3]
+    }
+}
+
+fn digest_of(parts: impl FnOnce(&mut Sip)) -> u64 {
+    let mut sip = Sip::new(state().key);
+    parts(&mut sip);
+    sip.finish()
+}
+
+// ------------------------------------------------------------- writing
+
+/// Add `bytes` to what goes to the file. `BUSY` held, or in `init`.
+fn put(bytes: &[u8]) {
+    if state().len + bytes.len() > ROOM {
+        flush();
+    }
+    if bytes.len() > ROOM {
+        write_out(bytes);
+        return;
+    }
+    let s = state();
+    // SAFETY: `buf` holds `ROOM` bytes and `len + bytes.len()` fits.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), s.buf.add(s.len), bytes.len()) };
+    s.len += bytes.len();
+}
+
+fn put_number(mut v: u64) {
+    let mut bytes = [0u8; 10];
+    let mut n = 0;
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        bytes[n] = if v == 0 { b } else { b | 0x80 };
+        n += 1;
+        if v == 0 {
+            break;
+        }
+    }
+    put(&bytes[..n]);
+}
+
+fn put_text(bytes: &[u8]) {
+    put_number(bytes.len() as u64);
+    put(bytes);
+}
+
+fn flush() {
+    let s = state();
+    if s.len > 0 {
+        // SAFETY: `len` bytes of `buf` were written.
+        let bytes = unsafe { core::slice::from_raw_parts(s.buf, s.len) };
+        s.len = 0;
+        write_out(bytes);
+    }
+}
+
+/// Append `bytes` to the file. A recording that cannot be written is
+/// given up, and the program goes on.
+fn write_out(bytes: &[u8]) {
+    let s = state();
+    // SAFETY: `path` holds `path_len` bytes.
+    let path = unsafe { core::slice::from_raw_parts(s.path, s.path_len) };
+    if crate::fs::own_file(crate::fs::OWN_APPEND, path, bytes, &mut |_| {}) != 0 {
+        if MODE.swap(OFF, Ordering::Relaxed) == RECORDING {
+            sys::write_stderr(b"dovy: cannot write the recording ");
+            sys::write_stderr(path);
+            sys::write_stderr(b": the run goes on without it\n");
+        }
+        return;
+    }
+    s.written += bytes.len() as u64;
+}
+
+/// Write one operation, whose payload is `head` then `rest`. When the
+/// recording reaches its limit, it ends instead. `BUSY` held.
+fn operation(kind: u8, digest: u64, head: &[u8], rest: &[u8]) {
+    let size = (head.len() + rest.len() + 32) as u64;
+    let s = state();
+    let full = s.limit != 0 && kind < ENDED && s.written + s.len as u64 + size + LAST_ROOM as u64 > s.limit;
+    if full {
+        last(LIMIT, 0, b"");
+        return;
+    }
+    state().count += 1;
+    put(&[kind]);
+    // The fiber and the object: one fiber at this stage, and no object.
+    put_number(0);
+    put_number(0);
+    put(&digest.to_le_bytes());
+    put_number((head.len() + rest.len()) as u64);
+    put(head);
+    put(rest);
+}
+
+/// Write the operation that ends the recording, and stop recording.
+fn last(kind: u8, digest: u64, payload: &[u8]) {
+    MODE.store(OFF, Ordering::Relaxed);
+    operation(kind, digest, &payload[..payload.len().min(LAST_ROOM - 64)], b"");
+    flush();
+}
+
+// ------------------------------------------------------------- reading
+
+struct Operation {
+    kind: u8,
+    digest: u64,
+    payload: &'static [u8],
+}
+
+fn data() -> &'static [u8] {
+    let s = state();
+    if s.data.is_null() {
+        return &[];
+    }
+    // SAFETY: `data` holds `size` bytes, kept for the program's life.
+    unsafe { core::slice::from_raw_parts(s.data, s.size) }
+}
+
+fn number_at(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut v = 0u64;
+    let mut shift = 0;
+    loop {
+        let b = *bytes.get(*at)?;
+        *at += 1;
+        if shift >= 64 {
+            return None;
+        }
+        v |= u64::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            return Some(v);
+        }
+        shift += 7;
+    }
+}
+
+fn text_at<'a>(bytes: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
+    let n = number_at(bytes, at)? as usize;
+    let text = bytes.get(*at..at.checked_add(n)?)?;
+    *at += n;
+    Some(text)
+}
+
+fn word_at(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let v = u64::from_le_bytes(bytes.get(*at..*at + 8)?.try_into().ok()?);
+    *at += 8;
+    Some(v)
+}
+
+/// The next operation of the recording, or `None` where it was cut.
+/// `BUSY` held.
+fn next() -> Option<Operation> {
+    let mut at = state().at;
+    let bytes = data();
+    let kind = *bytes.get(at)?;
+    at += 1;
+    number_at(bytes, &mut at)?;
+    number_at(bytes, &mut at)?;
+    let digest = word_at(bytes, &mut at)?;
+    let payload = text_at(bytes, &mut at)?;
+    state().at = at;
+    Some(Operation { kind, digest, payload })
+}
+
+// ------------------------------------------------------------- start
+
+/// The value of the environment variable `name` (with a final NUL), which
+/// is then removed: a program this one starts is not this run.
+fn taken(name: &[u8]) -> Option<&'static [u8]> {
+    let value = sys::env_value(name)?;
+    let copy = sys::alloc(value.len() + 1);
+    // SAFETY: `copy` has room for the value and a NUL.
+    let kept = unsafe {
+        core::ptr::copy_nonoverlapping(value.as_ptr(), copy, value.len());
+        copy.add(value.len()).write(0);
+        core::slice::from_raw_parts(copy, value.len())
+    };
+    sys::env_remove(name);
+    Some(kept)
+}
+
+/// Start recording or replaying when the environment asks for it. Called
+/// once, after the hash keys and the arguments are set and before any
+/// Dovy code runs.
+pub(crate) fn init() {
+    let replay = taken(b"DOVY_REPLAY\0");
+    let record = taken(b"DOVY_RECORD\0");
+    let build = taken(b"DOVY_RECORD_BUILD\0").unwrap_or(b"");
+    let limit = taken(b"DOVY_RECORD_LIMIT\0")
+        .and_then(|v| core::str::from_utf8(v).ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let s = state();
+    if let Some(path) = replay {
+        s.path = path.as_ptr().cast_mut();
+        s.path_len = path.len();
+        load(path);
+    } else if let Some(path) = record {
+        s.path = path.as_ptr().cast_mut();
+        s.path_len = path.len();
+        s.limit = limit;
+        s.buf = sys::alloc(ROOM);
+        start(path, build);
+    }
+}
+
+/// `path` with `.key` after it: where a recording's key is.
+fn key_path(path: &[u8]) -> Text {
+    let mut out = Text::new();
+    out.push(path);
+    out.push(b".key");
+    out
+}
+
+/// An empty file at `path` that only its owner reads and writes.
+fn owners_file(path: &[u8]) -> bool {
+    use crate::fs::{OWN_MODE, OWN_WRITE, own_file};
+    // 0o600: a recording holds what the program read.
+    own_file(OWN_WRITE, path, b"", &mut |_| {}) == 0 && own_file(OWN_MODE, path, b"384", &mut |_| {}) == 0
+}
+
+/// Begin the recording at `path`: its key in a file beside it, an empty
+/// file of the owner's, then the header.
+fn start(path: &[u8], build: &[u8]) {
+    let mut key = [0u8; 16];
+    if !sys::random_bytes(&mut key) {
+        key[..8].copy_from_slice(&sys::now().to_le_bytes());
+        key[8..].copy_from_slice(&(sys::wall_now() as u64).to_le_bytes());
+    }
+    let beside = key_path(path);
+    if state().buf.is_null()
+        || !owners_file(path)
+        || !owners_file(beside.bytes())
+        || crate::fs::own_file(crate::fs::OWN_APPEND, beside.bytes(), &key, &mut |_| {}) != 0
+    {
+        sys::write_stderr(b"dovy: cannot write the recording ");
+        sys::write_stderr(path);
+        sys::write_stderr(b" and its key\n");
+        sys::exit(crate::FAILURE_STATUS);
+    }
+    let s = state();
+    s.key = [
+        u64::from_le_bytes(key[..8].try_into().unwrap_or([0; 8])),
+        u64::from_le_bytes(key[8..].try_into().unwrap_or([0; 8])),
+    ];
+    MODE.store(RECORDING, Ordering::Relaxed);
+    put(MAGIC);
+    put(&FORMAT.to_le_bytes());
+    put(&STAGE.to_le_bytes());
+    for k in &crate::dovy_rt_hash_keys {
+        put(&k.load(Ordering::Relaxed).to_le_bytes());
+    }
+    put_text(build);
+    put_text(crate::fs::target_triple().as_bytes());
+    let argc = crate::ARGC.load(Ordering::Relaxed);
+    let argv = crate::ARGV.load(Ordering::Relaxed);
+    put_number(argc as u64);
+    for i in 0..argc {
+        // SAFETY: `argv` holds `argc` C strings, by the C start-up code.
+        let arg = unsafe {
+            let p = argv.add(i).read();
+            if p.is_null() { &[][..] } else { core::ffi::CStr::from_ptr(p).to_bytes() }
+        };
+        put_text(arg);
+    }
+    flush();
+}
+
+/// Read the recording at `path` and take its hash keys and arguments.
+fn load(path: &[u8]) {
+    let refuse = |why: &[u8]| -> ! {
+        sys::write_stderr(b"dovy replay: ");
+        sys::write_stderr(path);
+        sys::write_stderr(b": ");
+        sys::write_stderr(why);
+        sys::write_stderr(b"\n");
+        sys::exit(crate::FAILURE_STATUS)
+    };
+    let status = crate::fs::own_file(crate::fs::OWN_READ, path, b"", &mut |bytes| {
+        let copy = sys::alloc(bytes.len().max(1));
+        // SAFETY: `copy` has room for the bytes.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), copy, bytes.len()) };
+        let s = state();
+        s.data = copy;
+        s.size = bytes.len();
+    });
+    if status != 0 || state().data.is_null() {
+        refuse(b"cannot be read");
+    }
+    let bytes = data();
+    if !bytes.starts_with(MAGIC) {
+        refuse(b"is not a recording");
+    }
+    let mut at = MAGIC.len();
+    let header = (|| {
+        let format = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?);
+        let stage = u32::from_le_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?);
+        at += 8;
+        let mut hash = [0u64; 4];
+        for k in &mut hash {
+            *k = word_at(bytes, &mut at)?;
+        }
+        let _build = text_at(bytes, &mut at)?;
+        let target = text_at(bytes, &mut at)?;
+        let args = number_at(bytes, &mut at)? as usize;
+        let args_at = at;
+        for _ in 0..args {
+            text_at(bytes, &mut at)?;
+        }
+        Some((format, stage, hash, target, args, args_at))
+    })();
+    let Some((format, stage, hash, target, args, args_at)) = header else { refuse(b"is cut in its header") };
+    if format != FORMAT || stage > STAGE {
+        refuse(b"was written by a newer dovy");
+    }
+    if target != crate::fs::target_triple().as_bytes() {
+        refuse(b"was recorded on another target");
+    }
+    // The key, which is not in the recording.
+    let beside = key_path(path);
+    let mut key = [0u8; 16];
+    let mut whole = false;
+    let status = crate::fs::own_file(crate::fs::OWN_READ, beside.bytes(), b"", &mut |bytes| {
+        if bytes.len() == key.len() {
+            key.copy_from_slice(bytes);
+            whole = true;
+        }
+    });
+    if status != 0 || !whole {
+        sys::write_stderr(b"dovy replay: the recording's key ");
+        sys::write_stderr(beside.bytes());
+        sys::write_stderr(b" is missing: a recording is replayed with the key written beside it\n");
+        sys::exit(crate::FAILURE_STATUS);
+    }
+    let s = state();
+    s.key = [
+        u64::from_le_bytes(key[..8].try_into().unwrap_or([0; 8])),
+        u64::from_le_bytes(key[8..].try_into().unwrap_or([0; 8])),
+    ];
+    s.args = args;
+    s.args_at = args_at;
+    s.at = at;
+    for (k, v) in crate::dovy_rt_hash_keys.iter().zip(hash) {
+        k.store(v, Ordering::Relaxed);
+    }
+    MODE.store(REPLAYING, Ordering::Relaxed);
+}
+
+// ------------------------------------------------------------- replay
+
+/// Where the running fiber is, as lines of a trace.
+fn place(out: &mut Text) {
+    // Where Dovy code lies, which a walk of the stack needs.
+    crate::trace::find_code();
+    let mut stack = [0usize; crate::diag::DEPTH];
+    let n = fiber::own_frames(&mut stack, 0);
+    // The program's own frames: what it called in the prelude and the
+    // standard library, whose files are named `<...>`, is left out unless
+    // there is nothing else.
+    let mut own = 0;
+    for pc in &stack[..n] {
+        crate::trace::frames_at(*pc, &mut |name, file, _| {
+            own += usize::from(!name.is_empty() && !file.starts_with(b"<"));
+        });
+    }
+    let mut shown = 0;
+    for pc in &stack[..n] {
+        crate::trace::frames_at(*pc, &mut |name, file, line| {
+            if name.is_empty() || shown == 6 || (own != 0 && file.starts_with(b"<")) {
+                return;
+            }
+            shown += 1;
+            out.push(b"\n\tat ");
+            out.push(name);
+            out.push(b" ");
+            out.push(file);
+            if line != 0 {
+                out.push(b":");
+                out.int(line as u64);
+            }
+        });
+    }
+}
+
+fn kind_name(kind: u8) -> &'static [u8] {
+    match kind {
+        CLOCK => b"a reading of the clock",
+        SYSTEM => b"an input from the system",
+        CARRIERS => b"the number of carriers",
+        ENDED => b"the end of the program",
+        MARK => b"an operation outside the recording's stage",
+        LIMIT => b"the recording's size limit",
+        _ => b"an operation this dovy does not know",
+    }
+}
+
+/// End the replay: it is no longer the recorded run.
+fn diverged(recorded: &[u8], asked: &[u8]) -> ! {
+    MODE.store(OFF, Ordering::Relaxed);
+    let mut out = Text::new();
+    out.push(b"dovy replay: diverged at operation ");
+    out.int(state().count + 1);
+    out.push(b": the recording holds ");
+    out.push(recorded);
+    out.push(b", the program ");
+    out.push(asked);
+    place(&mut out);
+    out.push(b"\nthis is another build, or the run used something the recording does not hold\n");
+    sys::write_stderr(out.bytes());
+    sys::exit_now(DIVERGED)
+}
+
+/// End the replay where the recording stops being exact.
+fn stopped(why: &[u8]) -> ! {
+    MODE.store(OFF, Ordering::Relaxed);
+    let mut out = Text::new();
+    out.push(b"dovy replay: stopped at operation ");
+    out.int(state().count + 1);
+    out.push(b": ");
+    out.push(why);
+    place(&mut out);
+    out.push(b"\nreplay is exact up to here\n");
+    sys::write_stderr(out.bytes());
+    sys::exit_now(STOPPED)
+}
+
+/// The value the recording holds for the input the program asks for.
+/// `BUSY` held; released before it returns.
+fn replayed(kind: u8, digest: u64) -> &'static [u8] {
+    let op = next();
+    match op {
+        None => stopped(b"the recording was cut here (the recorded program was stopped)"),
+        Some(op) if op.kind == LIMIT => stopped(b"the recording reached its size limit (--record-limit)"),
+        Some(op) if op.kind == kind && op.digest == digest => {
+            state().count += 1;
+            unlock();
+            op.payload
+        }
+        Some(op) if op.kind == kind => diverged(kind_name(op.kind), b"asked for it with other arguments"),
+        Some(op) => {
+            let mut asked = Text::new();
+            asked.push(b"asked for ");
+            asked.push(kind_name(kind));
+            diverged(kind_name(op.kind), asked.bytes())
+        }
+    }
+}
+
+// ------------------------------------------------------------- inputs
+
+/// A reading of a clock: `real` when recording, the recorded one when
+/// replaying.
+pub(crate) fn clock(which: u8, real: i64) -> i64 {
+    lock();
+    let digest = digest_of(|d| d.number(u64::from(which)));
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            operation(CLOCK, digest, &real.to_le_bytes(), b"");
+            unlock();
+            real
+        }
+        REPLAYING => {
+            let bytes = replayed(CLOCK, digest);
+            i64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]))
+        }
+        _ => {
+            unlock();
+            real
+        }
+    }
+}
+
+/// The number of carriers the program is told.
+pub(crate) fn carriers(real: i64) -> i64 {
+    lock();
+    let digest = digest_of(|_| {});
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            operation(CARRIERS, digest, &real.to_le_bytes(), b"");
+            unlock();
+            real
+        }
+        REPLAYING => {
+            let bytes = replayed(CARRIERS, digest);
+            i64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]))
+        }
+        _ => {
+            unlock();
+            real
+        }
+    }
+}
+
+fn system_digest(op: i64, a: &[u8], b: &[u8], with_arguments: bool) -> u64 {
+    digest_of(|d| {
+        d.number(op as u64);
+        if with_arguments {
+            d.text(a);
+            d.text(b);
+        }
+    })
+}
+
+/// Before an input of `dovy_rt_fs`: when replaying, its recorded status
+/// and result, and the operation is not run. `with_arguments` is false for
+/// an operation whose arguments are addresses.
+pub(crate) fn system_replayed(op: i64, a: &[u8], b: &[u8], with_arguments: bool) -> Option<(i64, &'static [u8])> {
+    if MODE.load(Ordering::Relaxed) != REPLAYING {
+        return None;
+    }
+    lock();
+    let bytes = replayed(SYSTEM, system_digest(op, a, b, with_arguments));
+    if bytes.len() < 8 {
+        lock();
+        diverged(b"an input that is cut", b"asked for it");
+    }
+    let status = i64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
+    Some((status, &bytes[8..]))
+}
+
+/// After an input of `dovy_rt_fs` ran: record its status and result.
+pub(crate) fn system_recorded(op: i64, a: &[u8], b: &[u8], with_arguments: bool, status: i64, result: &[u8]) {
+    if MODE.load(Ordering::Relaxed) != RECORDING {
+        return;
+    }
+    lock();
+    if MODE.load(Ordering::Relaxed) == RECORDING {
+        let digest = system_digest(op, a, b, with_arguments);
+        operation(SYSTEM, digest, &status.to_le_bytes(), result);
+    }
+    unlock();
+}
+
+/// The program's arguments when replaying: how many, and one of them.
+pub(crate) fn arg_count() -> Option<usize> {
+    (MODE.load(Ordering::Relaxed) == REPLAYING).then(|| state().args)
+}
+
+pub(crate) fn arg(index: usize) -> Option<&'static [u8]> {
+    if MODE.load(Ordering::Relaxed) != REPLAYING {
+        return None;
+    }
+    let (mut at, args) = (state().args_at, state().args);
+    let bytes = data();
+    let mut found: &[u8] = &[];
+    for _ in 0..=index.min(args.saturating_sub(1)) {
+        found = text_at(bytes, &mut at).unwrap_or(&[]);
+    }
+    Some(if index < args { found } else { &[] })
+}
+
+// ------------------------------------------------------------- limits
+
+/// The program reaches `what`, which this stage neither records nor
+/// replays. Recording: the recording ends here with a mark, and the
+/// program goes on. Replaying: the replay stops here.
+pub(crate) fn outside(what: &'static [u8]) {
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            lock();
+            if MODE.load(Ordering::Relaxed) == RECORDING {
+                let mut text = Text::new();
+                text.push(what);
+                place(&mut text);
+                let digest = digest_of(|d| d.text(what));
+                last(MARK, digest, text.bytes());
+            }
+            unlock();
+        }
+        REPLAYING => {
+            lock();
+            let digest = digest_of(|d| d.text(what));
+            match next() {
+                Some(op) if op.kind == MARK && op.digest == digest => stopped(what),
+                None => stopped(b"the recording was cut here (the recorded program was stopped)"),
+                Some(op) if op.kind == LIMIT => stopped(b"the recording reached its size limit (--record-limit)"),
+                Some(op) => {
+                    let mut asked = Text::new();
+                    asked.push(b"reached ");
+                    asked.push(what);
+                    diverged(kind_name(op.kind), asked.bytes())
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The program ends with `status`: the recording's last operation, or the
+/// replay's last check.
+pub(crate) fn ended(status: i32) {
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            lock();
+            if MODE.load(Ordering::Relaxed) == RECORDING {
+                last(ENDED, 0, &i64::from(status).to_le_bytes());
+            }
+            unlock();
+        }
+        REPLAYING => {
+            lock();
+            if MODE.load(Ordering::Relaxed) != REPLAYING {
+                unlock();
+                return;
+            }
+            match next() {
+                Some(op) if op.kind == ENDED && op.payload == i64::from(status).to_le_bytes() => {
+                    MODE.store(OFF, Ordering::Relaxed);
+                    unlock();
+                }
+                Some(op) if op.kind == ENDED => diverged(b"the end of the program with another status", b"ended"),
+                // The recording stopped being exact before the program's end.
+                None | Some(Operation { kind: LIMIT, .. }) => {
+                    MODE.store(OFF, Ordering::Relaxed);
+                    unlock();
+                }
+                Some(op) => diverged(kind_name(op.kind), b"ended"),
+            }
+        }
+        _ => {}
+    }
+}
