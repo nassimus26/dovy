@@ -1971,8 +1971,14 @@ class FactFlow(ck: BodyCk) {
             "<",
             1,
         ) else shownLine(i, "<=", 0)
-        Form.All(parts) -> parts.map({ p -> shown(p) }).join(" and ")
+        Form.All(parts) -> parts.map({ p -> shownInAnd(p) }).join(" and ")
         Form.Any(parts) -> parts.map({ p -> shown(p) }).join(" or ")
+    }
+
+    // `f` as a part of an `and`: an `or` stands in parentheses.
+    fun shownInAnd(f: Form): String = match f {
+        Form.Any(parts) if parts.count > 1 -> "(${shown(f)})"
+        else                               -> shown(f)
     }
 
     // `i` as it would be written: what is added on the left, what is taken

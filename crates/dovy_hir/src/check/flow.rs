@@ -1568,7 +1568,11 @@ impl Flow<'_, '_> {
     }
 
     fn shown(&self, f: &Form) -> String {
-        let all = |parts: &[Form], by: &str| parts.iter().map(|p| self.shown(p)).collect::<Vec<_>>().join(by);
+        let part = |p: &Form, inside_and: bool| match p {
+            Form::Any(parts) if inside_and && parts.len() > 1 => format!("({})", self.shown(p)),
+            _ => self.shown(p),
+        };
+        let all = |parts: &[Form], by: &str| parts.iter().map(|p| part(p, by == " and ")).collect::<Vec<_>>().join(by);
         match f {
             Form::One(i) if i.k.number() == Some(-1) && i.terms.iter().any(|t| t.1 > 0) && i.terms.len() > 1 => {
                 self.shown_line(i, "<", 1)

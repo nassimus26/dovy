@@ -144,6 +144,43 @@
       },
       "type": null,
       "value": "oneOf(n)"
+    },
+    {
+      "end": {
+        "column": 21,
+        "line": 32
+      },
+      "evidence": "proved",
+      "facts": [
+        {
+          "line": 31,
+          "text": "0 <= a"
+        },
+        {
+          "line": 31,
+          "text": "a <= 1"
+        },
+        {
+          "line": 31,
+          "text": "a <= 0 and 0 <= a or a <= 1 and 1 <= a and (b <= -1 or 6 <= b)"
+        },
+        {
+          "line": 31,
+          "text": "2 <= xs.count"
+        }
+      ],
+      "file": "data.dovy",
+      "function": "nested",
+      "kind": "index",
+      "limit": null,
+      "needs": "0 <= a and a < xs.count",
+      "outcome": "proved",
+      "start": {
+        "column": 16,
+        "line": 32
+      },
+      "type": null,
+      "value": "xs[a]"
     }
   ]
 }

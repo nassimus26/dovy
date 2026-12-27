@@ -26,6 +26,14 @@ fun use(xs: List<Int>, n: Int): Int {
     return oneOf(n)
 }
 
+// An `or` inside an `and` is given in parentheses.
+fun nested(a: Int, b: Int, xs: List<Int>): Int {
+    if (a == 0 or (a == 1 and (b < 0 or b > 5))) and xs.count > 1 {
+        return xs[a]
+    }
+    return 0
+}
+
 fun main() {
     print(use([1, 2, 3], 1))
 }
