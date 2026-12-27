@@ -21,6 +21,7 @@
 
 use crate::{W, fail, heap, host, rc};
 use alloc::boxed::Box;
+#[cfg(target_arch = "wasm32")]
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
@@ -224,7 +225,7 @@ fn nest(f: *mut Fiber) -> bool {
             if (*f).parked == Park::None {
                 break;
             }
-            if let Some(&next) = fresh().front() {
+            if let Some(&next) = fresh().iter().next() {
                 run_here(next);
                 continue;
             }
@@ -624,10 +625,17 @@ pub extern "C" fn dovy_web_begin(f: *mut Fiber) -> usize {
     dovy_web_enter(f)
 }
 
-/// Tasks that did not start yet.
-static mut FRESH: VecDeque<*mut Fiber> = VecDeque::new();
+/// Tasks in turn. A microcontroller has few, and the code of a `Vec` is a
+/// third of a `VecDeque`'s.
+#[cfg(target_arch = "wasm32")]
+type Queue = VecDeque<*mut Fiber>;
+#[cfg(not(target_arch = "wasm32"))]
+type Queue = Vec<*mut Fiber>;
 
-fn fresh() -> &'static mut VecDeque<*mut Fiber> {
+/// Tasks that did not start yet.
+static mut FRESH: Queue = Queue::new();
+
+fn fresh() -> &'static mut Queue {
     // SAFETY: one thread, and never held across a call that uses it.
     unsafe { &mut *(&raw mut FRESH) }
 }
@@ -725,7 +733,10 @@ pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
     } else {
         Box::into_raw(f)
     };
+    #[cfg(target_arch = "wasm32")]
     fresh().push_back(f);
+    #[cfg(not(target_arch = "wasm32"))]
+    fresh().push(f);
     others_wait();
     host::start(f as usize);
     f as usize as W
@@ -937,7 +948,7 @@ pub extern "C" fn dovy_rt_sleep_value(nanos: i64) -> W {
     if nanos <= 0 {
         if host::can_park() {
             give_way();
-        } else if let Some(&next) = fresh().front() {
+        } else if let Some(&next) = fresh().iter().next() {
             run_here(next);
         }
         return cancelled();

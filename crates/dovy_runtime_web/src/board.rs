@@ -10,7 +10,7 @@
 //! The linker's script (`dovy_cli`: `board.rs`) gives the addresses.
 
 use crate::fiber;
-use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::ptr::null_mut;
 
 #[cfg_attr(target_arch = "arm", path = "cortex.rs")]
@@ -208,14 +208,15 @@ unsafe extern "C" {
     fn dovy_board_switch(from: *mut usize, to: usize, limit: usize);
 }
 
-/// The fibers that may go on, and the tasks to start (`true`), in turn.
-static mut TURNS: VecDeque<(usize, bool)> = VecDeque::new();
+/// The fibers that may go on, and the tasks to start (`true`), in turn: a
+/// `Vec`, whose code is a third of a `VecDeque`'s, for the few there are.
+static mut TURNS: Vec<(usize, bool)> = Vec::new();
 /// When `dovy_web_tick` is to be called; 0 for never.
 static mut ALARM: u64 = 0;
 /// Where the stack pointer of a task that is over goes.
 static mut OVER: usize = 0;
 
-fn turns() -> &'static mut VecDeque<(usize, bool)> {
+fn turns() -> &'static mut Vec<(usize, bool)> {
     // SAFETY: one thread, never held across a call, and no handler uses it.
     unsafe { &mut *(&raw mut TURNS) }
 }
@@ -231,11 +232,11 @@ pub fn park(fiber: usize) {
 }
 
 pub fn wake(fiber: usize, _soon: bool) {
-    turns().push_back((fiber, false));
+    turns().push((fiber, false));
 }
 
 pub fn start(fiber: usize) {
-    turns().push_back((fiber, true));
+    turns().push((fiber, true));
 }
 
 pub fn alarm(at: Option<u64>) {
@@ -259,7 +260,8 @@ fn others(from: usize, kept: *mut usize) {
                 fiber::dovy_web_enter(null_mut());
                 fiber::dovy_web_tick();
             }
-            match turns().pop_front() {
+            let next = if turns().is_empty() { None } else { Some(turns().remove(0)) };
+            match next {
                 Some((f, false)) if f == from => return,
                 Some((f, false)) => {
                     guard(fiber::stack_of(f));

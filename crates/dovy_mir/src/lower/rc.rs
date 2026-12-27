@@ -1051,8 +1051,16 @@ impl Lower<'_> {
         let trace = trace.then(|| self.new_func(Work::EnvGlue(slots.to_vec(), true)));
         let info = (drop.is_some() || trace.is_some()).then(|| {
             let name = if matches!(slots, [Slot::Val(_)]) { "cell" } else { "closure" };
-            // A closure can capture what holds it.
-            let cyclic = trace.is_some();
+            // A closure can capture what holds it: a `var`, or a value that
+            // reaches a function, a trait value or an open class, one of
+            // which every reference to a closure is behind. Nothing else
+            // makes a cycle. No class is `Bool`, so nothing ends the search
+            // but those.
+            let cyclic = trace.is_some()
+                && slots.iter().any(|s| match s {
+                    Slot::Cell => true,
+                    Slot::Val(t) => self.reaches(*t, Ty::Bool, false, &mut Vec::new()),
+                });
             self.program.type_infos.push(TypeInfo {
                 name: name.into(),
                 drop,
