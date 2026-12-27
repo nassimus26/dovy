@@ -501,6 +501,8 @@ pub struct Hir {
     /// (`__dynCall`, chapter 2.15): each of those takes the lock, so these
     /// hold none, while they convert the arguments and the result.
     pub unlocked: std::collections::HashSet<FuncId>,
+    /// What the proof of lock order found in the calls that are written.
+    pub locks: effects::Locks,
     /// The functions held to `@NoCopy` (chapter 33.1): a call makes their
     /// `inout` arguments held once before it.
     pub no_copy: std::collections::HashSet<FuncId>,
@@ -2796,6 +2798,7 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     if diags.is_empty() {
         let parking = effects::check(&cx.hir, &mut cx.incr, &|file| cx.pkgs.own(file), diags);
         mark_pure_stages(cx, &parking);
+        cx.hir.locks = parking.locks;
     }
     // Copies of buffers (chapter 33.1), and the report of `--costs`.
     cx.hir.no_copy = costs::no_copy(&cx.hir);

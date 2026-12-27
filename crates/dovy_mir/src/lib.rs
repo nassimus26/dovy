@@ -17,6 +17,7 @@
 pub mod counts;
 pub mod effects;
 mod letgo;
+mod lockorder;
 pub mod lower;
 pub mod moved;
 pub mod opt;
@@ -168,6 +169,9 @@ pub struct Program {
     /// by the numbers in [`effects::Marks::releases`].
     #[serde(skip)]
     pub let_go: Vec<Vec<FuncId>>,
+    /// The order of the locks taken in calls that are written (chapter 11.6).
+    #[serde(skip)]
+    pub locks: dovy_hir::effects::Locks,
     pub type_infos: Vec<TypeInfo>,
     /// The enum tags the debug information names.
     pub tags: Vec<TagNames>,
@@ -291,6 +295,7 @@ impl Program {
             layouts: vec![s],
             vtables: Vec::new(),
             let_go: Vec::new(),
+            locks: dovy_hir::effects::Locks::default(),
             type_infos: Vec::new(),
             tags: Vec::new(),
             entry: None,
