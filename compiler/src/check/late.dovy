@@ -265,9 +265,11 @@ extend Checker {
 }
 
 // Make every expansion of a reflective member that the program may run,
-// once every body is checked.
+// once every body is checked. The checks that every call proves are then
+// left out.
 pub fun expandLate(ck: Checker) {
     ck.expandMembers()
+    ck.settleCallers()
 }
 
 class LateWalk(ck: Checker) {

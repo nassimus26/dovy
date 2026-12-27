@@ -38,6 +38,11 @@ pub(super) struct Pledge {
 /// what divides it.
 type Read = (LocalId, bool, Option<(BinOp, i64)>);
 
+/// Whether `func` has a clause of this kind.
+pub(super) fn has_clause(hir: &crate::Hir, func: FuncId, ensures: bool) -> bool {
+    hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
+}
+
 impl BodyCk<'_> {
     /// The clauses of a function expanded for its types are not checked.
     pub(super) fn refuse_reflective(&mut self, func: FuncId, name: &str, range: TextRange) {
@@ -52,7 +57,7 @@ impl BodyCk<'_> {
 
     /// Whether `func` has a clause of this kind.
     pub(super) fn has_clause(&self, func: FuncId, ensures: bool) -> bool {
-        self.cx.hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
+        has_clause(&self.cx.hir, func, ensures)
     }
 
     /// The clauses of `func` of one kind, in the order written.
