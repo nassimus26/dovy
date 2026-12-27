@@ -278,20 +278,6 @@ fn batch_arg(arg: &str) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::batch_arg;
-
-    #[test]
-    fn arguments_of_a_batch_file_are_quoted() {
-        assert_eq!(batch_arg("plain"), "\"plain\"");
-        assert_eq!(batch_arg("a\"b"), "\"a\"\"b\"");
-        assert_eq!(batch_arg("50%"), "\"50%%cd:~,%\"");
-        assert_eq!(batch_arg("dir\\"), "\"dir\\\\\"");
-        assert_eq!(batch_arg(""), "\"\"");
-    }
-}
-
 /// `cmd` starts its program in a group of its own (a process group on
 /// Unix; the interpreter has no job for it on Windows, where only the
 /// program itself is ended).
@@ -514,4 +500,18 @@ fn start(a: &str) -> Answer {
         id
     });
     (0, format!("{id} {pid}{flags}").into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::batch_arg;
+
+    #[test]
+    fn arguments_of_a_batch_file_are_quoted() {
+        assert_eq!(batch_arg("plain"), "\"plain\"");
+        assert_eq!(batch_arg("a\"b"), "\"a\"\"b\"");
+        assert_eq!(batch_arg("50%"), "\"50%%cd:~,%\"");
+        assert_eq!(batch_arg("dir\\"), "\"dir\\\\\"");
+        assert_eq!(batch_arg(""), "\"\"");
+    }
 }
