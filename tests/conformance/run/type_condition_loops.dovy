@@ -73,6 +73,16 @@ fun matched(n: Int): Int = match n {
     else -> index(n % 5)
 }
 
+// Checked: the arm with a guard leaves 100000 in `x`.
+fun guarded(n: Int): Int {
+    var x = 80
+    match n {
+        k if k > 3 -> { x = 100000 }
+        else -> { x = 5 }
+    }
+    return port(x)
+}
+
 fun required(n: Int): Int {
     require(n > 0, "n is $n")
     assert n < 10
@@ -140,6 +150,8 @@ fun main() {
     for n in [-3, 0, 4, 12] {
         print(matched(n))
     }
+    attempt("guarded 1") { guarded(1) }
+    attempt("guarded 9") { guarded(9) }
     attempt("required 0") { required(0) }
     attempt("required 9") { required(9) }
     print(left(11))

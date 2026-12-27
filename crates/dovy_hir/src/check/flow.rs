@@ -509,7 +509,6 @@ impl Flow<'_, '_> {
                 let count = count?;
                 match self.member(func) {
                     "isEmpty" => count.equals(&Linear::default()),
-                    "isNotEmpty" => Linear::constant(1).at_most(&count, 0),
                     _ => {
                         self.after_call(e);
                         None
@@ -850,12 +849,9 @@ impl Flow<'_, '_> {
             }
             if let Some(g) = a.guard {
                 let t = self.test(g);
-                self.go_to(t.yes);
                 other = self.meet(other, t.no);
+                self.go_to(t.yes);
             }
-            // `meet` left the state of the arm aside.
-            let arm = std::mem::take(&mut self.st);
-            self.go_to(arm);
             self.value(a.body);
             ends.push(std::mem::take(&mut self.st));
             rest = other;
