@@ -26,6 +26,8 @@ unsafe extern "C" {
     static __dovy_clock: u8;
     static __heap_end: u8;
     static __ram_end: u8;
+    /// How many interrupt lines the table holds, as the address of a symbol.
+    static __dovy_lines: u8;
     fn main(argc: i32, argv: usize) -> i32;
     /// The compiler's `ENTRY_SYMBOL`, which runs `fun main`.
     fn dovy_entry();
@@ -112,7 +114,7 @@ extern "C" fn dovy_board_start() -> ! {
 
 /// The lines the program handles are on from the start.
 fn lines_on() {
-    for n in (0..LINES).filter(|n| served(*n)) {
+    for n in (0..&raw const __dovy_lines as usize).filter(|n| served(*n)) {
         line_on(n);
     }
 }
@@ -361,10 +363,10 @@ fn asked(n: usize) {
 
 /// Whether the program has a function for the line `n`.
 fn served(n: usize) -> bool {
-    if n >= LINES {
+    if n >= &raw const __dovy_lines as usize {
         return false;
     }
-    // SAFETY: a constant table of `LINES` words, read past the optimizer, which
+    // SAFETY: a constant table of that many words, read past the optimizer, which
     // does not know what the linker puts there.
     unsafe {
         (&raw const dovy_board_lines).cast::<usize>().add(n).read_volatile() | 1

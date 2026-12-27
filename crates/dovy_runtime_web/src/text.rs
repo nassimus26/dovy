@@ -81,6 +81,25 @@ pub unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
     }
 }
 
+/// `v / 100` and `v % 100`.
+#[cfg(not(target_arch = "arm"))]
+fn by_hundred(v: u64) -> (u64, u32) {
+    (v / 100, (v % 100) as u32)
+}
+
+/// The same by divisions of 32 bits, as on paper with digits of 16: one of
+/// 64 bits calls a function of 900 bytes.
+#[cfg(target_arch = "arm")]
+fn by_hundred(v: u64) -> (u64, u32) {
+    let (mut more, mut rest) = (0, 0);
+    for shift in [48, 32, 16, 0] {
+        let part = rest << 16 | (v >> shift) as u32 & 0xffff;
+        more = more << 16 | u64::from(part / 100);
+        rest = part % 100;
+    }
+    (more, rest)
+}
+
 pub fn decimal(mut v: u64, negative: bool, buf: &mut [u8; 21]) -> usize {
     const PAIRS: &[u8; 200] = b"0001020304050607080910111213141516171819\
 2021222324252627282930313233343536373839\
@@ -89,8 +108,9 @@ pub fn decimal(mut v: u64, negative: bool, buf: &mut [u8; 21]) -> usize {
 8081828384858687888990919293949596979899";
     let mut at = buf.len();
     while v >= 100 {
-        let pair = (v % 100) as usize * 2;
-        v /= 100;
+        let (more, pair) = by_hundred(v);
+        let pair = pair as usize * 2;
+        v = more;
         at -= 2;
         buf[at..at + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
     }

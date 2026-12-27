@@ -545,7 +545,14 @@ impl<'p> Module<'p> {
     /// information has no `CYCLIC` flag), which would otherwise make it a
     /// candidate for the collector. Everything else calls the runtime,
     /// which decides the same way (chapter 10.4).
+    ///
+    /// A release for a microcontroller calls the runtime for every one: the
+    /// fast path takes 60 bytes of the flash at each place, and has to call
+    /// functions there for the 64-bit count.
     fn counting(&mut self, rt: RuntimeFn) -> Option<&'static str> {
+        if self.small {
+            return None;
+        }
         // A trait type's value: its block starts the table's offset before
         // its data, and is counted as any block is.
         if matches!(rt, RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn) {
@@ -1840,6 +1847,28 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn trap(&mut self, kind: TrapKind, site: Site) {
         self.m.runtime("dovy_rt_trap_value", &["i32", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
+        if self.m.small {
+            // Two arguments in registers, not five of which most go through
+            // the stack: a program has many checks. The length goes above
+            // the kind, and nothing walks a stack.
+            let name = "@\"dovy.trap\"";
+            self.m.declare(
+                name,
+                format!(
+                    "define internal ptr {name}(ptr %site, i32 %what) #6 {{\n\
+                     entry:\n\
+                     \x20 %kind = and i32 %what, 255\n\
+                     \x20 %len = lshr i32 %what, 8\n\
+                     \x20 %long = zext i32 %len to i64\n\
+                     \x20 %f = call ptr @dovy_rt_trap_value(i32 %kind, ptr %site, i64 %long, ptr null, i32 0)\n\
+                     \x20 ret ptr %f\n}}"
+                ),
+            );
+            let len = self.m.program.data[site.0 as usize].len();
+            let what = len << 8 | kind as usize;
+            let f = self.ins(format!("call nonnull ptr {name}(ptr @.d{}, i32 {what}) #2", site.0));
+            return self.raise(&f);
+        }
         let args = self.site_args(site);
         // Never null: knowing it, the optimizer sends the failure path
         // straight to the function's exit instead of back through the
