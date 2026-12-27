@@ -30,3 +30,24 @@ fn facts_are_listed_with_their_lines() {
     let expected = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
     assert!(actual == expected, "it says:\n{actual}\nnot:\n{expected}");
 }
+
+/// `--facts --json` on facts/data.dovy gives facts/data.json, laid out here
+/// for reading.
+#[test]
+fn the_conditions_are_given_as_data() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["check", "data.dovy", "--facts", "--json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let actual = format!("{data:#}\n");
+    let file = dir.join("data.json");
+    if std::env::var_os("DOVY_BLESS").is_some() {
+        std::fs::write(&file, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+    assert!(actual == expected, "it gives:\n{actual}\nnot:\n{expected}");
+}

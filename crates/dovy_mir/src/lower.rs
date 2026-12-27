@@ -533,18 +533,19 @@ impl<'a> Lower<'a> {
     }
 
     /// Which parameters of `f` take the reference of their argument
-    /// (chapter 10.15): in a constructor, and where a `Map` or a `Set`
-    /// stores an entry, those that hold references, whatever their value
+    /// (chapter 10.15): in a constructor, and where a list stores an
+    /// element, or a `Map` or a `Set` an entry, those that hold references, whatever their value
     /// is. Empty when none does.
     fn given(&mut self, f: hir::FuncId, targs: &[Ty]) -> Vec<bool> {
         let hir = self.hir;
         let def = hir.func(f);
+        let method = def.span.file == hir.prelude_file && matches!(def.kind, FuncKind::Method { .. });
+        let list = method && matches!(def.name.as_str(), "List.set" | "List.__setSecond");
         let keeps = matches!(def.kind, FuncKind::Ctor { .. })
-            || (def.span.file == hir.prelude_file
-                && matches!(def.kind, FuncKind::Method { .. })
-                && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add" | "List.__setSecond"));
+            || list
+            || (method && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add"));
         let written = |b: &hir::Body| b.root.is_some_and(|r| !is_intrinsic(b, r));
-        let Some(body) = def.body.as_ref().filter(|b| keeps && (written(b) || def.name == "List.__setSecond")) else {
+        let Some(body) = def.body.as_ref().filter(|b| keeps && (list || written(b))) else {
             return Vec::new();
         };
         if hir.late.contains_key(&(f, targs.to_vec())) {
@@ -3730,10 +3731,65 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(v, ty)
     }
 
-    /// The target of the weak field `e` reads, or null, not counted: for a
-    /// read that comes next, before any code that could let go of it. Only
-    /// for an object that no other fiber can reach (chapter 10.12).
+    /// The object that `m[key]` reads from a map, or null, not counted: for
+    /// a read that comes next. Only for a key whose `hash` and `==` run no
+    /// code of the program, which could change the map.
+    fn entry(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: Some(map), args, targs, .. } = &self.body.expr(e).kind else {
+            return None;
+        };
+        let (map, targs) = (*map, targs.clone());
+        let [(_, key)] = args[..] else { return None };
+        let hir = self.l.hir;
+        let def = hir.func(*func);
+        let plain = |f: &Self, e: ExprId| matches!(f.body.expr(e).kind, ExprKind::Local(_) | ExprKind::Field { .. });
+        if def.name != "Map.get" || def.span.file != hir.prelude_file || !plain(self, map) || self.may_write(key) {
+            return None;
+        }
+        let (kt, mt) = (self.ty(key), self.ty(map));
+        let object = self.l.tys.inner(self.ty(e))?;
+        if !self.l.is_class(object) || (kt != Ty::Str && (self.l.managed(kt) || self.l.tys.adt_of(kt).is_some())) {
+            return None;
+        }
+        let find = hir.funcs.iter().position(|f| f.name == "Map.find" && f.span.file == hir.prelude_file)?;
+        let subst = self.subst.clone();
+        let targs = targs.into_iter().map(|t| self.l.tys.subst(t, &subst)).collect();
+        let (map_mty, key_mty) = (self.l.mty(mt)?, self.l.mty(kt)?);
+        let pairs_ty = self.l.field_ty(mt, 0);
+        let pair = self.l.list_elem(pairs_ty)?;
+        let (pairs, _) = self.l.field(mt, 0)?;
+        let (value, value_mty) = self.l.field(pair, 1)?;
+        let map = self.expr(map);
+        let map = self.mem(map, map_mty);
+        let key = self.expr(key);
+        let key = self.arg(key, key_mty);
+        let at = self.temp(MTy::I64);
+        let callee = Callee::Func(self.l.func_id(hir::FuncId(find as u32), targs));
+        self.push(Stmt::Call { dest: Some(at), callee, args: vec![Operand::Addr(map), key] });
+        let out = self.temp(MTy::Ptr);
+        let null = self.int(0, MTy::Ptr);
+        self.assign(out, Rvalue::Use(null));
+        let num = Num::Int { bits: 64, signed: true };
+        let site = self.l.program.add_data(Vec::new());
+        let zero = self.int(0, MTy::I64);
+        let found = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, Operand::Copy(at), zero, site));
+        let (yes, join) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: found, then: yes, els: join }, yes);
+        let list = Operand::Copy(map.field(pairs, MTy::Ptr));
+        let place = self.elem_place(list, Operand::Copy(at), pair)?;
+        self.assign(out, Rvalue::Use(Operand::Copy(place.field(value, value_mty))));
+        self.term_to(Terminator::Goto(join), join);
+        Some(Val::Op(Operand::Copy(out)))
+    }
+
+    /// The object that `e` reads from a weak field or from an entry of a
+    /// map, or null, not counted: for a read that comes next, before any
+    /// code that could let go of it. The target of a weak field only when
+    /// no other fiber can reach it (chapter 10.12).
     fn peek(&mut self, e: ExprId) -> Option<Val> {
+        if let Some(v) = self.entry(e) {
+            return Some(v);
+        }
         let ExprKind::Field { base, index } = self.body.expr(e).kind else { return None };
         let of = self.ty(base);
         let ty = self.ty(e);
@@ -3750,7 +3806,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
         let bt = self.ty(base);
         let result = self.l.mty(ty).map(|t| self.temp(t));
-        // One field read through a weak reference, and nothing else.
+        // One field read through a weak reference or an entry of a map, and
+        // nothing else.
         let one = matches!(self.body.expr(access).kind, ExprKind::Field { base: b, index }
             if matches!(self.body.expr(b).kind, ExprKind::Local(l) if l == tmp)
                 && (self.l.is_weak(self.ty(b), index) || !self.l.managed(self.ty(access))));

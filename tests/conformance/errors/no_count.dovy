@@ -66,14 +66,11 @@ class Node(pub let v: Int) {
 @NoCount
 fun parent(n: Node): Int = n.up?.twice() ?? 0
 
-fun made(v: Int): Result<Node, String> = if v > 0 then Ok(Node(v)) else Err("none")
+class Box(pub let node: Node)
 
-// The part that a `match` names is counted, the result being let go of.
+// A field of an object is counted, the object being let go of.
 @NoCount
-fun part(v: Int): Node? {
-    let r = made(v)
-    return match r {
-        Ok(n)  -> n
-        Err(_) -> null
-    }
+fun part(v: Int): Node {
+    let b = Box(Node(v))
+    return b.node
 }

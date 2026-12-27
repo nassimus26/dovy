@@ -28,6 +28,7 @@ mod diag;
 mod doc;
 mod docexamples;
 mod emitted;
+mod facts_json;
 mod fingerprint;
 mod fix;
 mod fmt;
@@ -226,6 +227,7 @@ enum Command {
         summaries: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
+        /// With `--facts`, print its conditions as JSON instead.
         #[arg(long)]
         json: bool,
     },
@@ -1993,7 +1995,7 @@ fn check(
         if watching {
             return watch(path);
         }
-        if json {
+        if json && facts.is_none() {
             return fix::check_json(path);
         }
         if let Some(name) = effects {
@@ -2032,6 +2034,9 @@ fn check(
             print!("{text}");
         }
         let named: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+        if json && let Some(found) = dovy_hir::facts_report::take_conditions(&named) {
+            println!("{}", facts_json::text(&found, &named));
+        }
         if let Some(text) = dovy_hir::facts_report::take_report(&named) {
             print!("{text}");
         }

@@ -4067,7 +4067,22 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for who in ["rust", "dovyc"] {
         write(&base.join(format!("by-{who}")), "costly.dovy", costly);
     }
-    for name in ["append", "all", "total", "More", "plain", "trims", "unread", "tell", "keyed", "List.map", "nope"] {
+    let asked = [
+        "append",
+        "all",
+        "total",
+        "More",
+        "plain",
+        "trims",
+        "unread",
+        "tell",
+        "keyed",
+        "spots",
+        "Spot.show",
+        "List.map",
+        "nope",
+    ];
+    for name in asked {
         assert_eq!(same(&["costly.dovy", "--costs", name]).0, Some(0), "{name}");
     }
     for name in ["all", "even", "diamond", "String.split"] {
@@ -4084,6 +4099,13 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for args in
         [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]]
     {
+        assert_eq!(same(args).0, Some(0), "{args:?}");
+    }
+    // The same as data.
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "data.dovy", include_str!("facts/data.dovy"));
+    }
+    for args in [&["data.dovy", "--facts", "--json"][..], &["data.dovy", "--facts=half", "--json"]] {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.

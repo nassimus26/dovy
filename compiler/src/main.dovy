@@ -365,7 +365,7 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "fix" {
         return fixCommand(args)
     }
-    if args.count >= 1 and args[0] == "check" and args.contains("--json") {
+    if args.count >= 1 and args[0] == "check" and args.contains("--json") and not args.any({ a -> a == "--facts" or a.startsWith("--facts=") }) {
         return checkJsonCommand(args)
     }
     if args.count >= 1 and args[0] == "check" {
@@ -724,7 +724,7 @@ fun commandOf(args: List<String>): Int {
     print("       dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW")
     print("       dovyc db new NAME | migrate | status | queries | diff [NAME]")
     print("       dovyc jupyter install [--prefix DIR] | cell --state DIR | host --state DIR | build --state DIR | script --state DIR")
-    print("       dovyc check [PATH] [--json]")
+    print("       dovyc check [PATH] [--facts [NAME]] [--json]")
     print("       dovyc dap")
     print("       dovyc migrate kit --from LANGUAGE [--out DIR]")
     print("       dovyc migrate --from LANGUAGE FILES... [--out DIR] [--model-command COMMAND] [--types FILE] [--tests FILE] [--dry-run] [--retries N] [--compare] [--strict]")

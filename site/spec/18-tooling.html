@@ -242,6 +242,7 @@ help: handle the missing case
 </details></li>
 <li>Output is available as JSON for other tools: <code>dovy check --json</code> prints every problem, the checker's and the lints, with its place, message, help and fixes (title, class, edits)…<details class="more"><summary>Read more</summary>
 <p>…and <code>cause</code>, the index of the first problem with the same message and help, which the same change fixes (a name missing at each of its uses). Agents repair a program in one round from it: apply the <code>proven</code> fixes, choose among the others, once per cause.</p>
+<p><code>dovy check --facts --json</code> prints the conditions of the program instead, each with its place, its kind, whether it is proved or checked, and the facts that decide it (<a href="32-facts.html#3212-the-listing">32.12</a>).</p>
 </details></li>
 </ul>
 </details>

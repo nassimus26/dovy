@@ -636,6 +636,25 @@ pub class Collected(c: Collector) {
     // it, or null.
     pub fun quotedAt(f: Int): QuotedAt? = c.quotedAt[f]
 
+    pub fun fileText(file: Int): String = c.files[file].text
+
+    // Where the type is written that the compiler wrote `f` for, such as
+    // the `show()` of a type that has none, or -1.
+    pub fun writtenFor(f: Int): Int {
+        let src = source(f)
+        let owner = c.program.funcs[f].owner
+        if owner < 0 or src.node < 0 or src.tree === c.files[src.file] {
+            return -1
+        }
+        for a in c.syntax {
+            if a.id == owner and a.file == src.file and a.tree === c.files[a.file] {
+                let n = a.tree.child(a.node, Kind.NAME)
+                return a.tree.starts[if n >= 0 then n else a.node]
+            }
+        }
+        return -1
+    }
+
     // Where the annotation that wrapped `f` is written, or -1.
     pub fun wrapAt(f: Int): Int = wrapAts[f] ?? (c.genAt[f] ?? -1)
 
