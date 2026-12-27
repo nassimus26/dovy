@@ -7,13 +7,18 @@
 //! parameters it names, or their counts, and `result`. `check/contract.rs`
 //! says it of the arguments of a call and of what a `return` gives.
 
+pub mod compat;
+
+use std::collections::{BTreeMap, HashSet};
+
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
 use crate::check::known::{Linear, compared};
 use crate::check::prove::{Form, MOST_PLACES};
+use crate::collect::{Cx, Source};
 use crate::conds::{number, one_line};
-use crate::{AdtId, BinOp, Hir, Param, Ty};
+use crate::{AdtId, BinOp, FuncId, Hir, Param, Ty};
 
 /// The coefficients of a comparison add up to less than this, so that a
 /// check adds two halves of 32 bits in an `Int` each.
@@ -28,10 +33,12 @@ pub(crate) struct Named {
     pub param: Option<usize>,
     /// Its count, for a list.
     pub count: bool,
+    /// As a message writes it: `to`, `xs.count` or `result`.
+    pub name: String,
 }
 
 /// A clause as written, over the places of its `Clause`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Said {
     All(Vec<Said>),
     Any(Vec<Said>),
@@ -222,7 +229,11 @@ impl Reader<'_> {
                         if !a.sum.terms.is_empty() && self.names_both(&l, &r) {
                             return refuse(format!("`{}` multiplies two places", text()));
                         }
-                        let size = a.size.checked_mul(by.checked_abs().filter(|n| *n <= i64::MAX as i128).ok_or_else(large)?).filter(|s| *s < COEFF_END).ok_or_else(large)?;
+                        let size = a
+                            .size
+                            .checked_mul(by.checked_abs().filter(|n| *n <= i64::MAX as i128).ok_or_else(large)?)
+                            .filter(|s| *s < COEFF_END)
+                            .ok_or_else(large)?;
                         return Ok(Sum { sum: a.sum.times(by).ok_or_else(large)?, size });
                     }
                 };
@@ -288,7 +299,7 @@ impl Reader<'_> {
             _ if list => return refuse(format!("`{name}` is a list"), "compare its count: `xs.count`"),
             _ => return refuse(format!("`{name}` is not an integer"), HELP),
         }
-        let named = Named { param, count };
+        let named = Named { param, count, name: if count { format!("{name}.count") } else { name } };
         let at = self.named.iter().position(|n| *n == named).unwrap_or_else(|| {
             self.named.push(named);
             self.named.len() - 1
@@ -309,4 +320,97 @@ fn compare(node: &SyntaxNode, op: BinOp, a: Linear, b: Linear) -> Result<Said, R
 /// The member a `FIELD_EXPR` reads.
 fn member(node: &SyntaxNode) -> String {
     node.children().nth(1).filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).unwrap_or_default()
+}
+
+/// Gives each function that implements a member of a trait, or replaces a
+/// method of a superclass, the contract stated there (32.6): the same
+/// `requires`, and its `ensures` before those the function adds.
+pub(crate) fn inherit(cx: &mut Cx) {
+    if cx.hir.contracts.is_empty() {
+        return;
+    }
+    let mut stated: BTreeMap<FuncId, Vec<FuncId>> = BTreeMap::new();
+    let mut says = |f: FuncId, of: FuncId| {
+        let all = stated.entry(f).or_default();
+        if f != of && !all.contains(&of) {
+            all.push(of);
+        }
+    };
+    for (&f, &g) in &cx.hir.overrides {
+        says(f, g);
+    }
+    let impls = cx.hir.adts.iter().flat_map(|a| &a.impls).chain(cx.hir.builtin_impls.iter().map(|b| &b.1));
+    for i in impls {
+        for (&f, m) in i.funcs.iter().zip(&cx.hir.traits[i.trait_ref.trait_.0 as usize].members) {
+            says(f, m.func);
+        }
+    }
+    for (_, tr, f, _) in &cx.primitive_impls {
+        if let Some(m) = cx.hir.traits[tr.trait_.0 as usize].members.first() {
+            says(*f, m.func);
+        }
+    }
+    let mut done = HashSet::new();
+    for f in stated.keys() {
+        take(cx, &stated, &mut done, *f);
+    }
+}
+
+/// The contract of `f` with what `stated` says it takes, once.
+fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<FuncId>, f: FuncId) {
+    if !done.insert(f) {
+        return;
+    }
+    let Some(of) = stated.get(&f).filter(|of| !of.is_empty()) else { return };
+    for g in of {
+        take(cx, stated, done, *g);
+    }
+    let clauses = |cx: &Cx, f: FuncId, ensures: bool| -> Vec<Clause> {
+        cx.hir.contracts.get(&f).into_iter().flatten().filter(|c| c.ensures == ensures).cloned().collect()
+    };
+    let name = |cx: &Cx, f: FuncId| cx.hir.funcs[f.0 as usize].name.clone();
+    let span = cx.hir.funcs[f.0 as usize].span;
+    let needs = clauses(cx, of[0], false);
+    if let Some(own) = clauses(cx, f, false).first() {
+        let (me, up) = (name(cx, f), name(cx, of[0]));
+        let help = if needs.is_empty() {
+            format!("write it on `{up}`, so that every caller meets it")
+        } else {
+            format!("remove it: the `requires` of `{up}` holds here")
+        };
+        let what = format!("`{me}` takes the `requires` of `{up}`, and cannot write one");
+        cx.error(span.file, own.range, what, Some(help));
+    }
+    let same = |a: &Clause, b: &Clause| {
+        let places = |c: &Clause| c.named.iter().map(|n| (n.param, n.count)).collect::<Vec<_>>();
+        a.said == b.said && places(a) == places(b)
+    };
+    for g in &of[1..] {
+        let others = clauses(cx, *g, false);
+        if others.len() != needs.len() || !needs.iter().zip(&others).all(|(a, b)| same(a, b)) {
+            let what = format!(
+                "`{}` stands for both `{}` and `{}`, which do not have the same `requires`",
+                name(cx, f),
+                name(cx, of[0]),
+                name(cx, *g)
+            );
+            cx.error(span.file, span.range, what, Some("write the same clauses on both".into()));
+        }
+    }
+    let mut all = needs;
+    for c in of.iter().flat_map(|g| clauses(cx, *g, true)).chain(clauses(cx, f, true)) {
+        if !all.iter().any(|a| a.ensures && same(a, &c)) {
+            all.push(c);
+        }
+    }
+    if all.is_empty() {
+        cx.hir.contracts.remove(&f);
+        return;
+    }
+    // Code the compiler writes without a source has no place for a check.
+    if !matches!(cx.sources[f.0 as usize], Source::Fun { .. } | Source::Generated { .. }) {
+        let what = format!("the contract of `{}` is not checked yet in what stands for it here", name(cx, of[0]));
+        cx.error(span.file, span.range, what, Some("write the member as a function (32.16)".into()));
+    }
+    cx.hir.contracts.insert(f, all);
 }

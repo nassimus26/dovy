@@ -24,7 +24,7 @@ pub mod comptime;
 pub mod conds;
 mod constraints;
 mod consume;
-mod contracts;
+pub mod contracts;
 pub mod costs;
 pub mod costs_report;
 mod declared;

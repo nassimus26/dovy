@@ -1,0 +1,132 @@
+// The contracts of methods, of traits and of what implements them (32.6).
+
+trait Shape {
+    // Every caller meets this one, whatever the shape is.
+    fun scaled(by: Int): Int
+        requires by > 0
+        ensures result >= by
+
+    fun twice(n: Int): Int
+        requires n >= 0
+        ensures result >= n
+    {
+        return n + n
+    }
+}
+
+trait Sided {
+    static fun sides(least: Int): Int
+        requires least >= 3
+}
+
+value Square(side: Int) : Shape, Sided {
+    fun scaled(factor: Int): Int = side * factor
+
+    static fun sides(least: Int): Int = max(least, 4)
+}
+
+class Line(var length: Int) : Shape, Sided {
+    fun scaled(by: Int): Int
+        ensures result != 7
+    {
+        length += 1
+        return length * by
+    }
+
+    override fun twice(n: Int): Int = n * 2
+
+    static fun sides(least: Int): Int = least
+}
+
+extend Int : Shape {
+    fun scaled(by: Int): Int = self * by
+}
+
+open class Account(var balance: Int) {
+    pub open fun take(n: Int): Int
+        requires n > 0
+        ensures result <= n
+    {
+        balance -= n
+        return n
+    }
+}
+
+class Capped(balance: Int) : Account(balance) {
+    pub override fun take(n: Int): Int
+        ensures result <= 10
+    {
+        return super.take(min(n, 10))
+    }
+}
+
+class Wrapped(inner: Square) : Shape by inner
+
+value Tally(n: Int) {
+    pub mut fun add(by: Int): Int
+        requires by != 0
+    {
+        n += by
+        return n
+    }
+
+    pub static fun between(lo: Int, hi: Int): Tally
+        requires lo <= hi
+    {
+        return Tally(hi - lo)
+    }
+}
+
+fun Int.above(least: Int): Int
+    requires least >= 0
+    ensures result >= least
+{
+    return max(self, least)
+}
+
+fun said(what: String, n: Int): Int {
+    print(what)
+    return n
+}
+
+fun account(what: String): Account {
+    print(what)
+    return Capped(100)
+}
+
+fun any(s: any Shape, by: Int): Int = s.scaled(by)
+
+fun each<T: Shape + Sided>(s: T, by: Int): Int = s.scaled(by) + T.sides(by)
+
+fun failed(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(n) -> print("gives $n")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    print(Square(2).scaled(3))
+    print(Square(2).twice(4))
+    print(Line(4).twice(4))
+    print(5.scaled(6))
+    print(Wrapped(Square(3)).scaled(5))
+    print(Capped(50).take(30))
+    print(Tally.between(1, 4))
+    print(3.above(8))
+    // The receiver is computed first, then the arguments, then the clauses.
+    failed { account("receiver").take(said("argument", 0)) }
+    failed { Square(2).scaled(said("by", 0)) }
+    failed { any(Square(2), -1) }
+    failed { any(Line(6), 1) }
+    failed { any(5, 0) }
+    failed { any(-5, 1) }
+    failed { any(Wrapped(Square(3)), 0) }
+    failed { each(Line(9), 2) }
+    failed { Tally.between(said("lo", 4), said("hi", 1)).n }
+    failed { 3.above(said("least", -1)) }
+    var t = Tally(5)
+    failed { t.add(said("add", 0)) }
+    print(t.add(2))
+    print(t)
+}
