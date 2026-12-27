@@ -918,6 +918,12 @@ pub extern "C" fn dovy_rt_tasks_failing(v: i64) -> i64 {
     core::mem::replace(&mut f.failing, v)
 }
 
+/// As the native runtime's.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_shield(by: i64) {
+    shield(by > 0);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_catch_enter() -> i64 {
     let f = current();
