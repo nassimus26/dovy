@@ -189,7 +189,9 @@ fn part<'a>(
         && p.base == Base::Local(named)
     {
         let owner = Place { offset: p.offset + from.offset, ..from };
-        gone.push(held.iter().find(|h| h.at.offset == owner.offset)?);
+        // Another variant may hold something else at the same place.
+        let dynamic = matches!(&stmts[end].kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::RetainDyn), .. });
+        gone.push(held.iter().find(|h| h.at.offset == owner.offset && h.table.is_some() == dynamic)?);
         offsets.push(p.offset);
         end += 1;
     }

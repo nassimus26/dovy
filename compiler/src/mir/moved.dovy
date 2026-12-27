@@ -265,7 +265,9 @@ fun partAt(program: Program, f: Function, held: List<HeldRef>, named: Int, from:
         if p.deref or p.local != named {
             break
         }
-        let h = held.find { it.place.offset == p.offset + from.offset } ?? return null
+        // Another variant may hold something else at the same place.
+        let dynamic = countsTrait(stmts[end].kind)
+        let h = held.find { it.place.offset == p.offset + from.offset and (it.table != null) == dynamic } ?? return null
         gone.add(h)
         offsets.add(p.offset)
         end += 1
@@ -431,6 +433,12 @@ fun isReadAgain(f: Function, seen: SeenLocals, b: Int, i: Int, named: Int, l: In
 
 // The place a statement retains.
 fun retainedBy(s: Stmt): Place? = countedBy(s, RETAIN_ONE, RETAIN_TEXT, RETAIN_TRAIT)
+
+// Whether a statement retains a trait value.
+fun countsTrait(s: Stmt): Bool = match s {
+    Stmt.Call(dest, Callee.Runtime(symbol), args) -> symbol == RETAIN_TRAIT
+    else                                          -> false
+}
 
 // The place a statement releases.
 fun releasedBy(s: Stmt): Place? = countedBy(s, RELEASE_ONE, RELEASE_TEXT, RELEASE_TRAIT)

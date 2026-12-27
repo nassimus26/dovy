@@ -125,7 +125,26 @@ fun renewed(a: Int): List<Box> {
     return out
 }
 
+// An error taken out of a result whose `Ok` holds an object at the same
+// place as the error's: both words of the trait value go with it.
+fun askTwice(n: Int): Result<Node, any Error> {
+    let first = ask(n)?
+    return Ok(ask(first.v + 1)?)
+}
+
+fun ask(n: Int): Result<Node, any Error> = if n > 2 then Err(TooBig(n)) else Ok(Node(n))
+
+value TooBig(n: Int) : Error {
+    pub get message: String = "$n is too big"
+}
+
 fun main() {
+    for n in [1, 2, 3] {
+        match askTwice(n) {
+            Ok(node) -> print("twice ${node.v}")
+            Err(e)   -> print("twice: ${e.message}")
+        }
+    }
     print(matched(1)?.v)
     print(matched(-1)?.v)
     print(boxed(2).map { it.t.v })

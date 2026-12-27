@@ -1266,6 +1266,15 @@ impl<'a> Prover<'a> {
         }
     }
 
+    /// Whether `v` is null for sure.
+    fn null(st: &State, v: Av) -> bool {
+        match v {
+            Av::Int(n) => n == 0,
+            Av::Sym(s) => st.facts.get(&s).is_some_and(|f| f.eq == Some(0)),
+            _ => false,
+        }
+    }
+
     fn retain(&self, st: &mut State, v: Av, weak: bool, pos: &Pos) -> Res<()> {
         let Av::Sym(s) = Self::block_of(v) else { return Ok(()) };
         self.use_check(st, s, pos)?;
@@ -1944,6 +1953,13 @@ impl<'a> Prover<'a> {
                 me.make_owned(st, r, off, &me.program.layout(STRING).refs, born);
             }
         };
+        // The runtime goes by the table: with one, it counts the data.
+        if matches!(rt, R::RetainDyn | R::ReleaseDyn)
+            && Self::null(st, vals[0])
+            && !Self::null(st, vals[1])
+        {
+            return self.fail(pos, "counts a trait value whose data is gone and whose table is not".into());
+        }
         match rt {
             R::Retain | R::RetainStr | R::RetainDyn => self.retain(st, vals[0], false, pos)?,
             R::Release | R::ReleaseStr | R::ReleaseDyn | R::ReleaseInto | R::ReleaseExact => {

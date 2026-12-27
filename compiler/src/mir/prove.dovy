@@ -1404,6 +1404,13 @@ class Prover(program: Program, func: Function, pass: String) {
         }
     }
 
+    // Whether `v` is null for sure.
+    fun isNull(st: State, v: Av): Bool = match v {
+        Av.Int(n) -> n == 0
+        Av.Sym(s) -> (st.facts[s]?.eq ?? 1) == 0
+        else      -> false
+    }
+
     fun retain(st: State, v: Av, isWeak: Bool, pos: Pos) {
         let s = symOf(blockOf(v))
         if s == null {
@@ -2088,6 +2095,10 @@ class Prover(program: Program, func: Function, pass: String) {
     }
 
     fun callRuntime(st: State, rt: RuntimeFn, vals: List<Av>, dest: Place?, unwind: Int?, pos: Pos, born: Born, out: inout List<Next>): Bool {
+        // The runtime goes by the table: with one, it counts the data.
+        if (rt == RuntimeFn.RetainDyn or rt == RuntimeFn.ReleaseDyn) and isNull(st, vals[0]) and not isNull(st, vals[1]) {
+            refuse(pos, "counts a trait value whose data is gone and whose table is not")
+        }
         if rt == RuntimeFn.Retain or rt == RuntimeFn.RetainStr or rt == RuntimeFn.RetainDyn {
             retain(st, vals[0], false, pos)
         } else if rt == RuntimeFn.Release or rt == RuntimeFn.ReleaseStr or rt == RuntimeFn.ReleaseDyn or rt == RuntimeFn.ReleaseInto or rt == RuntimeFn.ReleaseExact {
