@@ -32,6 +32,9 @@ pub enum KindTag {
 // or a map holds.
 pub class SettingKind(pub tag: KindTag) {
     pub var names: List<String> = []
+    // The variants that hold values: each is written as a table of one
+    // key, its name.
+    pub var holding: List<String> = []
     pub var elem: SettingKind? = null
 
     pub fun describe(): String = match tag {
@@ -94,6 +97,28 @@ pub fun enumKind(names: List<String>): SettingKind {
     return k
 }
 
+// Whether `path`, from `j`, is what `pattern`, from `i`, names, or a part
+// of it. A `*` stands for one name or more: an entry's may hold dots.
+fun underPattern(pattern: List<String>, path: List<String>, i: Int, j: Int): Bool {
+    if i == pattern.count {
+        return true
+    }
+    if j >= path.count {
+        return false
+    }
+    if pattern[i] == "*" {
+        var k = j + 1
+        while k <= path.count {
+            if underPattern(pattern, path, i + 1, k) {
+                return true
+            }
+            k += 1
+        }
+        return false
+    }
+    return norm(pattern[i]) == norm(path[j]) and underPattern(pattern, path, i + 1, j + 1)
+}
+
 // One setting. `path` holds the keys from the top of the file
 // (`pool.maxSize`), `ty` the type as Dovy writes it, `renamed` the old
 // keys still read with a warning (`@Renamed`), `owner` the type that
@@ -104,6 +129,9 @@ pub class Prop(pub path: List<String>, pub kind: SettingKind, pub ty: String) {
     pub var default: String? = null
     pub var doc: String? = null
     pub var hidden: Bool = false
+    // The hidden fields of the values it holds, by their paths, where `*`
+    // is the name of any entry: `pools.*.password`.
+    pub var hiddenIn: List<List<String>> = []
     pub var required: Bool = false
     pub var min: Int? = null
     pub var max: Int? = null
@@ -121,6 +149,9 @@ pub class Prop(pub path: List<String>, pub kind: SettingKind, pub ty: String) {
     // Declared by the standard library (`sql.DataSourceConfig`), which a
     // program may import without reading its table.
     pub var library: Bool = false
+
+    // Whether what is at `path`, this setting or a part of it, is hidden.
+    pub fun hides(path: List<String>): Bool = hidden or hiddenIn.any { underPattern(it, path, 0, 0) }
 
     // The key as files are recommended to write it: `pool.max-size`.
     pub fun kebab(): String {
@@ -292,25 +323,12 @@ pub class Meta {
         return null
     }
 
-    // A map setting that holds `path`.
-    pub fun mapHolding(path: List<String>): Prop? {
+    // The setting that `path` goes inside: an entry of a map, a part of a
+    // list's items or of a variant.
+    pub fun above(path: List<String>): Prop? {
         let n = normPath(path)
         for p in props {
-            if p.kind.tag == KindTag.Map and n.count > p.path.count and startsWithKeys(
-                n,
-                normPath(p.path),
-            ) {
-                return p
-            }
-        }
-        return null
-    }
-
-    // A setting that is not a table, which `path` goes inside.
-    pub fun scalarAbove(path: List<String>): Prop? {
-        let n = normPath(path)
-        for p in props {
-            if p.kind.tag != KindTag.Map and p.kind.tag != KindTag.Other and n.count > p.path.count and startsWithKeys(n, normPath(p.path)) {
+            if n.count > p.path.count and startsWithKeys(n, normPath(p.path)) {
                 return p
             }
         }

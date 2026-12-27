@@ -125,6 +125,17 @@ error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its bl
 
 Failure paths are exempt; cleanup on them is `use` and `close`. The rules are in [10.14](../spec/10-memory.md#1014-types-that-must-be-consumed).
 
+### Objects used after they were closed
+
+In Rust, a method that takes `self` by value ends the variable, so a file cannot be read after it was given away. In Dovy an object can have several names, and reading its fields or closing it again after `close()` is fine. What cannot work is refused: the author of a type marks with `@Live` the methods that need an open object, and calling one after this function closed the object does not compile. The standard library's files, sockets and HTTP streams are marked.
+
+```text
+error: `readLine` needs a live `File`, and `input` was closed on line 13
+help: call `readLine` before that, or give `input` a new object
+```
+
+When the object is closed on some paths only, it is the warning `maybe-finished`. An object closed elsewhere, by a function it was passed to or under another name, is not seen by the compiler, and the call fails when it runs. The rules are in [33.2](../spec/33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object).
+
 ### `unsafe`
 
 As in Rust, `unsafe` blocks allow raw pointers, foreign calls and reinterpreting memory, for bindings and the lowest layer of the standard library, and [25.7](../spec/25-semantics.md#257-what-unsafe-code-must-not-do) lists exactly what they must not do.

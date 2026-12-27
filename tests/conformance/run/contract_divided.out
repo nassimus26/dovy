@@ -1,0 +1,15 @@
+-3
+half fails: `half` requires `n % 2 == 0`: n is 7
+negative fails: `half` requires `n % 2 == 0`: n is -7
+2
+144
+small fails: `small` requires `b / 16 < 10 and k % 4 != 3`: b is 160, k is 0
+rest fails: `small` requires `b / 16 < 10 and k % 4 != 3`: b is 8, k is 7
+[1, 2]
+wrong fails: `wrong` ensures `result == n / 4`: result is 1, n is 9
+wrong fails: `wrong` ensures `result == n / 4`: result is 4, n is 20
+5
+[2, 4]
+value fails: `half` requires `n % 2 == 0`: n is 3
+note 2
+note fails: `note` requires `n > 0`: n is 0

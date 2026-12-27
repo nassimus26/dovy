@@ -97,7 +97,9 @@ fun typeAtom(p: Parser): Done? {
     } else if k == Kind.SELF_TYPE_KW {
         p.bump(Kind.SELF_TYPE_KW)
         kind = Kind.SELF_TYPE
-    } else if k == Kind.IDENT and (p.atWord(Kind.ANY_KW) or p.atWord(Kind.SOME_KW)) and p.nthAt(1, Kind.IDENT) {
+    } else if k == Kind.IDENT and (
+        p.atWord(Kind.ANY_KW) or p.atWord(Kind.SOME_KW)
+    ) and p.nthAt(1, Kind.IDENT) {
         // `any Shape`, `some Shape`: a word before a type name (22.4).
         let word = if p.atWord(Kind.ANY_KW) then Kind.ANY_KW else Kind.SOME_KW
         p.bumpAs(word)
@@ -189,23 +191,37 @@ fun typeAnnotation(p: Parser) {
 internal fun atTypeArgs(p: Parser): Bool = matchingAngle(p) >= 0
 
 const IN_ANGLES: TokenSet = setOf([
-    Kind.IDENT, Kind.COMMA, Kind.DOT, Kind.QUESTION, Kind.L_PAREN, Kind.R_PAREN, Kind.ARROW, Kind.INT_NUMBER,
-    Kind.L_BRACK, Kind.R_BRACK, Kind.SELF_TYPE_KW, Kind.MINUS, Kind.COLON, Kind.STR_OPEN, Kind.STR_TEXT,
+    Kind.IDENT,
+    Kind.COMMA,
+    Kind.DOT,
+    Kind.QUESTION,
+    Kind.ARROW,
+    Kind.INT_NUMBER,
+    Kind.SELF_TYPE_KW,
+    Kind.MINUS,
+    Kind.COLON,
+    Kind.STR_OPEN,
+    Kind.STR_TEXT,
     Kind.STR_CLOSE,
 ])
 
 // The position just after the `>` matching the `<` at the current
-// position, if the tokens between can form type arguments; else -1.
+// position, if the tokens between can form type arguments; else -1. A
+// bracket that closes one opened before the `<` ends the search, and so
+// does a `>` inside a bracket opened after it.
 internal fun matchingAngle(p: Parser): Int {
-    var depth = 0
+    var open: List<Kind> = []
     var at = p.place()
     while true {
         let k = p.rawKind(at)
-        if k == Kind.LT {
-            depth += 1
-        } else if k == Kind.GT {
-            depth -= 1
-            if depth == 0 {
+        if k == Kind.LT or k == Kind.L_PAREN or k == Kind.L_BRACK {
+            open.add(k)
+        } else if k == Kind.GT or k == Kind.R_PAREN or k == Kind.R_BRACK {
+            let start = if k == Kind.GT then Kind.LT else if k == Kind.R_PAREN then Kind.L_PAREN else Kind.L_BRACK
+            if open.isEmpty or open.removeLast() != start {
+                return -1
+            }
+            if open.isEmpty {
                 return at + 1
             }
         } else if k == Kind.AT {

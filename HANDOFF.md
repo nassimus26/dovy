@@ -100,8 +100,9 @@ runs, compatibility checking) is a frozen design;
 (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
 `dovy check --summaries` prints; contracts in `contracts/compat.rs` of `dovy_hir` and
 `hir/implied.dovy`, with the cases of `tests/facts/contracts.txt`), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
-`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
-and recorded runs (33.4) are built, and its 24
+`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`),
+`@Live` with the lint `maybe-finished` (33.2: `finished.rs` of `dovy_hir`,
+`finished.dovy` of `compiler/src/check`) and recorded runs (33.4) are built, and its 24
 cases are the conformance programs to write as the rest is.
 Chapter 34 (effects in function types) is built in both compilers.
 `crates/dovy_hir/src/marks.rs` and `compiler/src/check/marks.dovy` prove
@@ -173,7 +174,12 @@ digest only: a new source of settings must read with it too. The cost in
 33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
 still to be measured on a quiet machine.
 
-Left on hidden settings (24.3, 33.4), found by reading `std/config/config.dovy` and not yet tested: a `@Hidden` field of a value held in a map or a list (`Map<String, Pool>`) is not masked by `config.explain` nor left out of a recording; `config.explain` shows a visible setting built from a hidden one (`url = "http://me:${token}@host"`); a variable named directly by both a hidden and a visible setting is recorded in clear by the visible one; the error of a placeholder that names nothing quotes a part of a hidden value that holds `${`; the check of configuration files does not warn of plain text in a hidden group (`meta.rs`, `configmeta.dovy`). `@Fixed` on a group is not handed on either.
+Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
+hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
+answers for `explain`, errors and recordings, and `hide` marks a setting made of
+a hidden one. `dovy check`
+knows the same paths (`Prop.hidden_in`, `hiddenIn`); it does not check the names
+of the keys inside a map's, a list's or a variant's values.
 
 ## Where progress is recorded
 

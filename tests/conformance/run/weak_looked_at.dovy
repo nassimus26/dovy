@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One field read through a `weak` reference, or the reference compared
+// with null, counts nothing when the object belongs to one fiber (10.15):
+// no other code runs before the read. Whatever keeps it is counted.
+
+class Node(pub let v: Int, pub let name: String = "n") : Closeable {
+    pub weak var up: Node? = null
+    pub var kids: List<Node> = []
+
+    fun close() {
+        print("close $v")
+    }
+
+    pub fun twice(): Int = v * 2
+}
+
+@NoCount
+fun value(n: Node): Int = n.up?.v ?? -1
+
+@NoCount
+fun isRoot(n: Node): Bool = n.up == null
+
+@NoCount
+fun depth(n: Node): Int = if n.up != null then 1 else 0
+
+// Kept, called or read twice: counted, as the object may be let go of.
+fun name(n: Node): String = n.up?.name ?? "none"
+
+fun called(n: Node): Int = n.up?.twice() ?? -1
+
+fun above(n: Node): Int {
+    let u = n.up
+    if u == null {
+        return -1
+    }
+    n.up = null
+    return u.v
+}
+
+fun grand(n: Node): Int = n.up?.up?.v ?? -1
+
+// Any fiber may let go of it: counted.
+shared class Owner(pub let id: Int)
+
+shared class Held {
+    weak var by: Owner? = null
+
+    pub fun give(o: Owner) {
+        by = o
+    }
+
+    pub fun owner(): Int = by?.id ?? -1
+}
+
+fun main() {
+    let kid = Node(3)
+    print("${value(kid)} ${isRoot(kid)} ${depth(kid)} ${name(kid)} ${called(kid)} ${grand(kid)}")
+    if true {
+        let root = Node(1, "root")
+        let mid = Node(2, "mid")
+        mid.up = root
+        kid.up = mid
+        print(
+            "${value(kid)} ${isRoot(kid)} ${depth(kid)} ${name(kid)} ${called(kid)} ${grand(kid)}",
+        )
+    }
+    // Both are gone, and their memory is kept by nothing but `kid.up`.
+    print("${value(kid)} ${isRoot(kid)} ${depth(kid)} ${name(kid)} ${called(kid)} ${grand(kid)}")
+    let other = Node(4)
+    kid.up = other
+    print("${above(kid)} ${isRoot(kid)}")
+    let h = Held()
+    print(h.owner())
+    let o = Owner(7)
+    h.give(o)
+    print(h.owner())
+    print(o.id)
+}

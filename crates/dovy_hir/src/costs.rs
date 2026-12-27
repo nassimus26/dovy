@@ -265,15 +265,26 @@ pub(crate) struct Costs<'a> {
 /// The functions marked `@NoCopy`, and those that implement or replace a
 /// member that is: they are held to it too.
 pub fn no_copy(hir: &Hir) -> std::collections::HashSet<FuncId> {
-    let mut out: std::collections::HashSet<FuncId> = hir
-        .annotations
-        .iter()
-        .filter(|u| hir.builtin_name_of(u.ann) == Some("NoCopy"))
-        .filter_map(|u| match u.owner {
-            Annotated::Func(f) => Some(f),
-            _ => None,
-        })
-        .collect();
+    held_to(hir, "NoCopy")
+}
+
+/// The functions marked with the prelude's annotation `name`, and those
+/// that implement or replace one.
+pub(crate) fn held_to(hir: &Hir, name: &str) -> std::collections::HashSet<FuncId> {
+    let marked = hir.annotations.iter().filter(|u| hir.builtin_name_of(u.ann) == Some(name));
+    held_from(
+        hir,
+        marked
+            .filter_map(|u| match u.owner {
+                Annotated::Func(f) => Some(f),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// `out`, with the functions that implement or replace one of them.
+pub(crate) fn held_from(hir: &Hir, mut out: std::collections::HashSet<FuncId>) -> std::collections::HashSet<FuncId> {
     if out.is_empty() {
         return out;
     }

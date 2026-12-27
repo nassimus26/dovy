@@ -1,0 +1,120 @@
+error: `read` needs a live `Doc`, and `doc` was closed on line 65
+  --> live.dovy:67:19
+   |
+67 |     return Ok(n + doc.read()?)
+   |                   ^^^^^^^^^^
+   |
+help: call `read` before that, or give `doc` a new object
+error: `send` needs a live `Response`, and `response` was consumed on line 71
+  --> live.dovy:72:5
+   |
+72 |     response.send("b")
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+help: call `send` before that, or give `response` a new object
+error: `note` needs a live `Doc`, and `doc` was consumed on line 76
+  --> live.dovy:77:5
+   |
+77 |     doc.note(1)
+   |     ^^^^^^^^^^^
+   |
+help: call `note` before that, or give `doc` a new object
+error: `note` needs a live `Doc`, and `doc` was closed on line 83
+  --> live.dovy:88:5
+   |
+88 |     doc.note(2)
+   |     ^^^^^^^^^^^
+   |
+help: call `note` before that, or give `doc` a new object
+error: `note` needs a live `Doc`, and `doc` was closed on line 93
+  --> live.dovy:97:5
+   |
+97 |     doc.note(3)
+   |     ^^^^^^^^^^^
+   |
+help: call `note` before that, or give `doc` a new object
+error: `note` needs a live `Doc`, and `doc` was closed on line 102
+   --> live.dovy:103:9
+    |
+103 |         doc.note(4)
+    |         ^^^^^^^^^^^
+    |
+help: call `note` before that, or give `doc` a new object
+error: `push` needs a live `T`, and `channel` was closed on line 108
+   --> live.dovy:109:5
+    |
+109 |     channel.push(1)
+    |     ^^^^^^^^^^^^^^^
+    |
+help: call `push` before that, or give `channel` a new object
+error: `push` needs a live `any Channel`, and `channel` was closed on line 113
+   --> live.dovy:114:5
+    |
+114 |     channel.push(2)
+    |     ^^^^^^^^^^^^^^^
+    |
+help: call `push` before that, or give `channel` a new object
+error: `push` needs a live `Pipe`, and `pipe` was closed on line 115
+   --> live.dovy:116:5
+    |
+116 |     pipe.push(3)
+    |     ^^^^^^^^^^^^
+    |
+help: call `push` before that, or give `pipe` a new object
+error: `step` needs a live `Derived`, and `derived` was closed on line 117
+   --> live.dovy:118:5
+    |
+118 |     derived.step()
+    |     ^^^^^^^^^^^^^^
+    |
+help: call `step` before that, or give `derived` a new object
+error: `note` needs a live `Doc`, and `doc` was closed on line 124
+   --> live.dovy:128:5
+    |
+128 |     doc.note(5)
+    |     ^^^^^^^^^^^
+    |
+help: call `note` before that, or give `doc` a new object
+error: `note` needs a live `Doc`, and `made` was closed on line 131
+   --> live.dovy:132:9
+    |
+132 |         made.note(i)
+    |         ^^^^^^^^^^^^
+    |
+help: call `note` before that, or give `made` a new object
+error: `note` needs a live `Doc`, and `other` was closed on line 134
+   --> live.dovy:136:9
+    |
+136 |         other.note(i)
+    |         ^^^^^^^^^^^^^
+    |
+help: call `note` before that, or give `other` a new object
+error: `note` needs a live `Doc`, and `doc` was closed on line 143
+   --> live.dovy:144:9
+    |
+144 |         doc.note(6)
+    |         ^^^^^^^^^^^
+    |
+help: call `note` before that, or give `doc` a new object
+error: `note` needs a live `Doc`, and `doc` was closed on line 150
+   --> live.dovy:149:5
+    |
+149 |     doc.note({
+    |     ^^^^^^^^^^
+    |
+help: call `note` before that, or give `doc` a new object
+error: `Plain.read` is `@Live`, but nothing finishes a `Plain`: it is not `Closeable` and has no `@Consumes` method
+   --> live.dovy:158:13
+    |
+158 |     pub fun read(): Int = 1
+    |             ^^^^
+    |
+help: remove `@Live`, or mark the method that finishes the object `@Consumes`
+error: `free` is `@Live`, but it is not a method of a class or of a trait
+   --> live.dovy:162:5
+    |
+162 | fun free() {}
+    |     ^^^^
+    |
+help: `@Live` says that a method needs an object that is not finished; remove it here
+error: could not compile `live`: 17 errors

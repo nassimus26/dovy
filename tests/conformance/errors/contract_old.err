@@ -1,77 +1,77 @@
 error: a `requires` is read on entry, where `old` says nothing more
- --> contract_old.dovy:4:34
+ --> contract_old.dovy:7:34
   |
-4 | fun early(n: inout Int) requires old(n) > 0 {
+7 | fun early(n: inout Int) requires old(n) > 0 {
   |                                  ^^^^^^
   |
 help: write `n`
 error: `a` never changes, so `old` says nothing of it
- --> contract_old.dovy:8:45
-  |
-8 | fun fixed(a: Int): Int ensures result > old(a) = a + 1
-  |                                             ^
-  |
+  --> contract_old.dovy:11:45
+   |
+11 | fun fixed(a: Int): Int ensures result > old(a) = a + 1
+   |                                             ^
+   |
 help: `old` is for an `inout` parameter: write the name alone
 error: `result` has no value on entry
-  --> contract_old.dovy:10:42
+  --> contract_old.dovy:13:42
    |
-10 | fun given(n: inout Int): Int ensures old(result) > 0 = n
+13 | fun given(n: inout Int): Int ensures old(result) > 0 = n
    |                                          ^^^^^^
    |
 help: write it outside `old(...)`
 error: `old` inside `old` says nothing more
-  --> contract_old.dovy:12:41
+  --> contract_old.dovy:15:41
    |
-12 | fun twice(n: inout Int) ensures n > old(old(n)) {
+15 | fun twice(n: inout Int) ensures n > old(old(n)) {
    |                                         ^^^^^^
    |
 help: write it once
 error: `old(n, m)` is a call, which a clause cannot make
-  --> contract_old.dovy:16:49
+  --> contract_old.dovy:19:49
    |
-16 | fun two(n: inout Int, m: inout Int) ensures n > old(n, m) {
+19 | fun two(n: inout Int, m: inout Int) ensures n > old(n, m) {
    |                                                 ^^^^^^^^^
    |
 help: for now a clause compares sums of the function's integers and of the counts of its lists, joined by `and`, `or` and `not` (32.16)
 error: a function with an `ensures` has no parameter named `old`
-  --> contract_old.dovy:20:26
+  --> contract_old.dovy:23:26
    |
-20 | fun named(old: Int): Int ensures result > 0 = old
+23 | fun named(old: Int): Int ensures result > 0 = old
    |                          ^^^^^^^^^^^^^^^^^^
    |
 help: give the parameter another name
 error: `lost` ensures `n > old(n)`, which never holds here: what is known here rules it out
-  --> contract_old.dovy:26:9
+  --> contract_old.dovy:29:9
    |
-26 |         return
+29 |         return
    |         ^^^^^^
    |
 help: meet the clause before the function ends here, or change it
 error: `shrunk` ensures `xs.count == old(xs.count) + 1`, which never holds here: `xs.count` is at least 2, `old(xs.count)` is at least 0
-  --> contract_old.dovy:36:1
+  --> contract_old.dovy:39:1
    |
-36 | }
+39 | }
    | ^
    |
 help: meet the clause before the function ends here, or change it
 error: `left` ensures `n > old(n)`, which never holds here: what is known here rules it out
-  --> contract_old.dovy:41:13
+  --> contract_old.dovy:44:13
    |
-41 |     let v = x?
+44 |     let v = x?
    |             ^^
    |
 help: meet the clause before the function ends here, or change it
 error: `bump` requires `n < 10`, which never holds here: what is known here rules it out
-  --> contract_old.dovy:56:5
+  --> contract_old.dovy:59:5
    |
-56 |     bump(&i)
+59 |     bump(&i)
    |     ^^^^^^^^
    |
 help: test the values before the call, or pass others
-error: `bump` has a `requires`, which a call through a function value does not check yet
-  --> contract_old.dovy:57:13
+error: `bump` takes an `inout` parameter, `n`, which a function value cannot pass
+  --> contract_old.dovy:60:13
    |
-57 |     let f = bump
+60 |     let f = bump
    |             ^^^^
    |
 help: call it in a lambda: `{ ... -> bump(...) }`
