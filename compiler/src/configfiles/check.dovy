@@ -751,6 +751,11 @@ fun checkEntry(meta: Meta, e: Entry, ignore: List<String>, out: Found) {
     if e.path.count > 0 and e.path[0] == "annotations" and meta.prop(["annotations"]) == null {
         return
     }
+    // The databases that `@Published(to = [...])` may name, which the compiler
+    // checks too, unless the program has settings there.
+    if e.path.count > 0 and norm(e.path[0]) == "subscribers" and not meta.leadsToSettings(["subscribers"]) and meta.prop(["subscribers"]) == null {
+        return
+    }
     let written = e.path.join(".")
     let p = meta.prop(e.path)
     if p != null {

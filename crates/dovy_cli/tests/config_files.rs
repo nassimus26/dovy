@@ -168,6 +168,14 @@ fn settings_that_hold_tables_are_checked() {
         std::fs::remove_file(&file).unwrap();
     }
 
+    // `[subscribers]` is of the compiler (`@Published(to = [...])`), whatever
+    // configuration types the program has.
+    let file = dir.join("config/app.toml");
+    std::fs::write(&file, "[subscribers.sync]\npassword = \"${env:SYNC}\"\n").unwrap();
+    let (ok, out) = dovy(&dir, &["check"]);
+    assert!(ok && said(&out, "error: ").is_empty(), "{out}");
+    std::fs::remove_file(&file).unwrap();
+
     std::fs::write(
         dir.join("config/app.json"),
         r#"{"store": "Remote", "stores": [{"Local": {}}], "names": [{"a": 1}]}"#,

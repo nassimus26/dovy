@@ -641,6 +641,13 @@ fn check_entry(meta: &Meta, e: &Entry, ignored: &dyn Fn(&[String]) -> bool, out:
     if e.path.first().is_some_and(|k| k == "annotations") && meta.prop(&e.path[..1]).is_none() {
         return;
     }
+    // The databases that `@Published(to = [...])` may name, which the compiler
+    // checks too, unless the program has settings there.
+    if e.path.first().is_some_and(|k| norm(k) == "subscribers")
+        && !meta.props.iter().any(|p| p.path.first().is_some_and(|k| norm(k) == "subscribers"))
+    {
+        return;
+    }
     if let Some(p) = meta.prop(&e.path) {
         let holds = match &p.kind {
             Kind::Map(_) | Kind::Other => true,
