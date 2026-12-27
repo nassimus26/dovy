@@ -1,20 +1,26 @@
 $ dovy check listing.dovy --facts
 listing.dovy
   head
-    10  proved   xs[0]         1 <= xs.count (line 10)
+    10  proved   xs[0]                        1 <= xs.count (line 10)
   bind
-    13  proved   other: Port   port <= 65535 (line 12), 1 <= other (line 13), other <= port and port <= other or 1 <= other and other <= 9 (line 13)
-    14  proved   port: Port    1 <= port (line 12), port <= 65535 (line 12)
-    14  checked  other: Port   needs 1 <= it and it <= 65535; known: port < other or other < port (line 13), other <= 0 or 10 <= other (line 13)
+    13  proved   other: Port                  port <= 65535 (line 12), 1 <= other (line 13), other <= port and port <= other or 1 <= other and other <= 9 (line 13)
+    14  proved   port: Port                   1 <= port (line 12), port <= 65535 (line 12)
+    14  checked  other: Port                  needs 1 <= it and it <= 65535; known: port < other or other < port (line 13), other <= 0 or 10 <= other (line 13)
   sort
-    22  proved   mid: Index    0 <= lo (line 18), hi <= 10 (line 19), lo < hi (line 20), 0 <= (hi - lo) % 2 (line 21), (hi - lo) % 2 <= 1 (line 21), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 21), mid == lo + (hi - lo) / 2 (line 21)
-    26  proved   i * 3: Index  1 <= the start (line 25), the end <= 4 (line 25), the start <= i (line 25), i < the end (line 25)
-    28  proved   xs: NonEmpty  1 <= xs.count or xs.count <= -1 (line 28)
+    22  proved   mid: Index                   0 <= lo (line 18), hi <= 10 (line 19), lo < hi (line 20), 0 <= (hi - lo) % 2 (line 21), (hi - lo) % 2 <= 1 (line 21), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 21), mid == lo + (hi - lo) / 2 (line 21)
+    26  proved   i * 3: Index                 1 <= the start (line 25), the end <= 4 (line 25), the start <= i (line 25), i < the end (line 25)
+    28  proved   xs: NonEmpty                 1 <= xs.count or xs.count <= -1 (line 28)
   main
-    32  proved   80: Port      known while compiling
-    35  checked  given: Low    needs 1 <= it and it <= 65535 and it < 1024
-    36  proved   low: Port     1 <= given (line 35), given <= 1023 (line 35), low == given (line 35)
-1 file: 10 conditions, 8 proved, 2 checked
+    32  proved   80: Port                     known while compiling
+    35  checked  given: Low                   needs 1 <= it and it <= 65535 and it < 1024
+    36  proved   low: Port                    1 <= given (line 35), given <= 1023 (line 35), low == given (line 35)
+  between
+    43  proved   xs[from]                     0 <= from (line 40), from < to (line 40), to <= xs.count (line 40)
+    44  proved   ensures result == to - from  known while compiling
+  spans
+    49  proved   between(xs, 1, 3)            4 <= xs.count (line 48)
+    49  checked  between(xs, 0, n)            needs 0 <= from and from < to and to <= xs.count; known: 1 <= n (line 48), 4 <= xs.count (line 48)
+1 file: 14 conditions, 11 proved, 3 checked
 $ dovy check listing.dovy --facts sort
 listing.dovy
   sort
