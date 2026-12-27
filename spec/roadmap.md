@@ -430,6 +430,22 @@ From the survey of newer languages of 14 December 2026 ([docs/research/language-
 | 🔄 | Build speed: whole-build fingerprint, largest-first jobs, reused backend command lines; in-place patching of dev binaries. Done: the whole-build fingerprint (21.3), over the sources, embedded files, the C side, options, `DOVY_*` variables and the compiler itself; an unchanged `dovy run` skips the build (0.07 s instead of 1.2 s). Largest-first jobs: a release build's parts take the functions largest first, each to the lightest part, and a mixed dev build compiles its LLVM part on its own thread while Cranelift compiles the rest, so it takes the longer of the two; reused command lines: clang is asked its version once a build, not once a part. Left: in-place patching of dev binaries | Mk, Zig | 3 | 70% |
 | ⬜ | Research: content-addressed functions in the build cache and the cluster; one-shot effect handlers on fibers | Unison, Koka, Blood | — | 0% |
 
+## After 0.6: the design of the language
+
+Agreed with the owner on 27 December 2026, after two outside reviews of the 0.5.3 specification: what would make Dovy the best-designed language on its own merits, each addition judged by the seven principles of the [design rules](../SPEC.md#design-rules) ("power without unnecessary complexity"). These rows are not weighted into the phases above, so the figures to 0.6 do not move with them. Only the first stage of facts comes before 0.6; the rest follows it, in this order.
+
+| | Item | When | Done |
+|---|---|---|---|
+| ⬜ | Facts about values, first stage ([chapter 32](32-facts.md)): `where` on a type alias (32.2), facts from `if` conditions on integers and `count` (32.3), a condition proved, disproved or checked where a value takes such a type (32.8), in both compilers, with conformance programs | Before 0.6 | 0% |
+| ⬜ | Facts, second stage: facts from `while`, `match`, `require`, `assert` and loops (32.3, 32.4), on `var` locals and fields that cannot change (32.5), `x is Port`; proofs that remove bounds, conversion, division and overflow checks in every build mode (32.10); `dovy check --facts` and the lint `unproved-condition` (32.8, 32.12); the messages of 32.13 | After 0.6 | 0% |
+| ⬜ | Facts, third stage: `requires` and `ensures`, inferred for private functions (32.6), the standard library's contracts, validation constraints as facts (32.2), opaque conditions (32.7), and the named facts of 13.6 on the same machinery, in place of the checker written for loaded relations | After 0.6 | 0% |
+| ⬜ | Effects in function types: inferred, written only to restrict, with `@NoAlloc`, `@NoFail` and `@NoSuspend` (11.6) as three cases of one rule, and `dovy check --effects` listing all of them | After 0.6 | 0% |
+| ⬜ | Ownership proofs on request: `@Owned` on a declaration means no reference counting, or a compile error that names the reference that needs a count. No lifetime annotations | After 0.6 | 0% |
+| ⬜ | A machine-checked core: the semantics of a stated subset (values, functions, facts, `match`) written in a proof assistant, with type safety and the soundness of 32.9 proved | Once the core language is frozen | 0% |
+| ⬜ | Traits over type constructors (`Functor`-like abstractions) | Considered, not planned: low priority, and they may never pass the readability test | — |
+
+Not wanted, by the same decision: lifetime annotations, macros that rewrite syntax, laziness by default, and a second way to do what the language already does.
+
 ## Main risks
 
 | # | Risk | Mitigation |

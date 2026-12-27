@@ -47,6 +47,33 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   (steps of Phase 5, the Ecosystem) wait for it.
 - Cartocrypt is a separate product and not part of this repository.
 
+## The design rule every lane applies (27 Dec)
+
+The owner's positioning is **power without unnecessary complexity**. A
+feature enters the language, the standard library or a tool only if it
+passes all seven principles, stated in full in
+[SPEC.md, "Design rules"](SPEC.md#design-rules):
+
+1. **Readability**: understood where it is used.
+2. **Writability**: the author writes only what the compiler cannot find out.
+3. **Understandability**: behaviour predictable from the code around it.
+4. **Safety**: fails at compile time or at a stated point, never silently.
+5. **Performance**: free where unused, visible and removable where used.
+6. **Consistency**: reuses rules the developer already knows.
+7. **Verifiability**: a promise the compiler, a test or a report can check.
+
+Before adding anything, say in the decision log (`spec/decisions.md`) how
+it passes, and what was traded if it gains on one by losing on another.
+Refused and not to be reopened without the owner: lifetime annotations,
+macros that rewrite syntax, laziness by default, a second way to do what
+the language already does.
+
+The agreed additions and their order are in `spec/roadmap.md`, "After 0.6:
+the design of the language": facts about values (chapter 32, lane
+`claude/lang-facts-9788cb`), effects in function types, `@Owned`, a
+machine-checked core, and traits over type constructors as considered, not
+planned. What exists today about facts, by compiler, is in spec 32.16.
+
 ## Where progress is recorded
 
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
