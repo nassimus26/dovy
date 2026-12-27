@@ -203,7 +203,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
             return Some(Answer::Witness(named.iter().map(show).zip(values.iter().map(|v| v.to_string())).collect()));
         }
         // The last place changes fastest.
-        let Some(p) = (0..at.len()).rev().find(|&p| at[p] + 1 < tried[p].len()) else { return None };
+        let p = (0..at.len()).rev().find(|&p| at[p] + 1 < tried[p].len())?;
         at[p] += 1;
         at[p + 1..].fill(0);
     }
