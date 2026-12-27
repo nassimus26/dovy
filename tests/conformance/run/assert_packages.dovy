@@ -8,6 +8,7 @@ import fs
 import fs.{exists, doesNotExist, isFile, isDirectory, hasContent, content}
 import json
 import json.{isEqualToJson, member}
+import os
 import tensor
 import tensor.{hasShape, isCloseTo}
 
@@ -28,7 +29,7 @@ fun main(): Result<Unit> {
     assertThat(doc).member("lines").isEqualToJson("[{\"sku\": \"a\", \"qty\": 1}, {\"sku\": \"b\", \"qty\": 2}]")
     show { assertThat(doc).member("total") }
 
-    let dir = fs.join("/tmp", "dovy-assertions-${__wallNanos()}")
+    let dir = fs.join(os.tempDir(), "dovy-assertions-${__wallNanos()}")
     fs.createDir(dir)?
     let path = "$dir/a.txt"
     show { assertThat(path).doesNotExist() }

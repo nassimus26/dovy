@@ -53,6 +53,7 @@ pub(crate) mod semantic {
         "number",
         "operator",
     ];
+    pub const TYPE: u32 = 1;
     pub const CLASS: u32 = 2;
     pub const ENUM: u32 = 3;
     pub const INTERFACE: u32 = 4;
@@ -970,11 +971,20 @@ impl Server {
         if let Some((adt, Some(range), code)) = a.generated_at(fi, offset)
             && !code.is_empty()
         {
-            let value = format!(
+            let mut value = format!(
                 "Generated for `{}`:\n\n```dovy\n{}\n```",
                 analysis::short(&a.hir.adt(adt).name),
                 code.iter().map(|c| c.trim_end()).collect::<Vec<_>>().join("\n\n")
             );
+            if let Some(t @ Target::Annotation(_)) = a.occ_at(fi, offset).map(|o| o.target) {
+                value.push_str(&format!("\n\n```dovy\n{}\n```", a.describe(t)));
+                if let Some(d) = a.def_of(t).and_then(|(f, r)| a.docs(f, r)) {
+                    value.push_str(&format!("\n\n{d}"));
+                }
+                if let Some(s) = a.stands_for(t) {
+                    value.push_str(&format!("\n\n{s}"));
+                }
+            }
             return Ok(
                 json!({ "contents": { "kind": "markdown", "value": value }, "range": self.range_json(a, fi, range) }),
             );
@@ -982,7 +992,8 @@ impl Server {
         let (code, range, docs) = match a.occ_at(fi, offset) {
             Some(o) => {
                 let docs = a.def_of(o.target).and_then(|(f, r)| a.docs(f, r));
-                (a.describe(o.target), o.range, docs)
+                let docs = [docs, a.stands_for(o.target)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+                (a.describe(o.target), o.range, Some(docs).filter(|d| !d.is_empty()))
             }
             None => match a.expr_at(fi, offset) {
                 Some((range, ty)) => (a.hir.show(ty), range, None),

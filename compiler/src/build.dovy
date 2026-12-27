@@ -33,8 +33,8 @@
 // Windows, MSVC's linker is found without a Visual Studio prompt
 // (driver/msvc.dovy).
 
-import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
+import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
+import driver.{linkWasm, prerenderPage, fusedObjects, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked, LiveCell}
@@ -65,6 +65,8 @@ internal class BuildRequest(pub var path: String) {
     pub var target: String = ""
     // `--explain`: what the optimizer did, written beside the executable.
     pub var explain = false
+    // `--prerender[=WIDTHxHEIGHT]`: the first frame in the page (30.7).
+    pub var prerender: String = ""
     // `--pgo record` or `--pgo PATH` (release builds, chapter 27.3).
     pub var pgo: String = ""
     // `--sbom FORMAT` (chapter 18.12): `cyclonedx`, `spdx` or `none`;
@@ -121,6 +123,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     var release = false
     var offline = false
     var explain = false
+    var prerender = ""
     var pgo = ""
     var sbom = ""
     var provenance = false
@@ -146,6 +149,10 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
             offline = true
         } else if a == "--explain" {
             explain = true
+        } else if a == "--prerender" {
+            prerender = "1280x800"
+        } else if a.startsWith("--prerender=") {
+            prerender = a.drop(12)
         } else if a == "--provenance" {
             provenance = true
         } else if a == "--size-report" {
@@ -205,17 +212,21 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
         }
         i += 1
     }
+    if prerender != "" and targetName(target) != "wasm32-web" {
+        return Err("`--prerender` is for a page: add `--target wasm32-web`")
+    }
     // Without a path, the project of the working directory, as `dovy build`.
     let p = path ?? "."
     // The repository around the executable: compiler/... beside std/ and crates/.
     let home = repositoryHome()
     var r = BuildRequest(p)
-    r.output = if output != "" then output else defaultOutput(p)
+    r.output = if output != "" then output else if isWasm(target) then "${defaultOutput(p)}.wasm" else defaultOutput(p)
     r.outputGiven = output != ""
     r.release = release
     r.offline = offline
     r.target = target
     r.explain = explain
+    r.prerender = prerender
     r.pgo = pgo
     r.sbom = sbom
     r.provenance = provenance
@@ -549,7 +560,7 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
         // A single file's program goes into the working directory, a
         // release build into `release` there, as `dovy build` puts them.
         let here = os.currentDir() ?? "."
-        request.output = fs.join(if request.release then fs.join(here, "release") else here, defaultOutput(request.path))
+        request.output = fs.join(if request.release then fs.join(here, "release") else here, if isWasm(request.target) then "${defaultOutput(request.path)}.wasm" else defaultOutput(request.path))
     }
     let unit = loadUnit(request.path, request.std, false, how)?
     times.mark("load")
@@ -568,7 +579,7 @@ internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<St
     // A project's executable goes into its `target` directory, as
     // `dovy build` puts it.
     if not request.outputGiven and unit.root != "" {
-        request.output = fs.join(releaseDir(unit.outDir, request.release), if WINDOWS then "${unit.name}.exe" else unit.name)
+        request.output = fs.join(releaseDir(unit.outDir, request.release), if isWasm(unit.target) then "${unit.name}.wasm" else if WINDOWS then "${unit.name}.exe" else unit.name)
     }
     buildUnit(request, unit, null, times)?
     if request.outputs.isEmpty {
@@ -629,6 +640,11 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let triple = unit.target
     let windows = triple.contains("windows-msvc")
+    let wasm = isWasm(triple)
+    if wasm {
+        // The runtime there answers that they are not supported.
+        crypto = false
+    }
     // A runtime that is missing is said once the program has been
     // checked, as `dovy` finds its own only to link: the program's errors
     // come first. No build is kept under the empty path.
@@ -688,7 +704,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // A build that explains itself or follows a profile is made afresh:
     // the report is written by the build, and the profile is not part of
     // the cache's keys.
-    let cache = if os.env("DOVY_KEEP_LLVM") != null or explain != null or profile.0 != null or profile.1 != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(cacheDir(unit), "dovyc-cache"))
+    let cache = if wasm or os.env("DOVY_KEEP_LLVM") != null or explain != null or profile.0 != null or profile.1 != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(cacheDir(unit), "dovyc-cache"))
     var fingerprint = ""
     var stampPath = ""
     if cache.on {
@@ -839,7 +855,8 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let finishAll = { objects: List<String> ->
         finishRecorded(finish, objects, unit, made, request, base, embed, billed, billOptions, provenance)
     }
-    if not request.release {
+    // Only LLVM writes WebAssembly, in both build modes (21.8).
+    if not request.release and not wasm {
         // Dev builds: the native code generator, and clang without
         // optimization on every core for what it leaves (which asks clang
         // for the processor's dot product instructions, when it is run).
@@ -863,7 +880,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let dot = dotFeatures(cpu, triple)
     // A profile and the report need the program whole, as in `dovy`.
-    let parts = if explain != null or profile.0 != null or profile.1 != null then null else releaseParts(program, os.cpuCount())
+    let parts = if wasm or explain != null or profile.0 != null or profile.1 != null then null else releaseParts(program, os.cpuCount())
     if parts != null {
         // A large program: its parts compiled at once, one per core.
         var irs: List<String> = []
@@ -910,7 +927,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     if object.count == 0 {
         var options = BuildOptions(unit.name)
-        options.release = true
+        options.release = request.release
         options.explain = explain
         options.cpu = cpu
         options.profileRecord = profile.0
@@ -1067,6 +1084,15 @@ fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, ob
         request.outputs = written
         return Ok(Unit)
     }
+    if extension == "" and isWasm(triple) {
+        linkWasm(program, unit.name, objects, runtime, request.output, triple, request.release)?
+        if request.prerender != "" {
+            let build = [request.path, "--std", request.std, "--prelude", request.prelude, "--runtime", hostRuntime(request.runtime, targetName(triple))]
+            prerenderPage(build, request.prerender, if unit.outDir == "" then "." else unit.outDir, request.output)?
+        }
+        request.outputs = [request.output]
+        return Ok(Unit)
+    }
     if extension == "" {
         link(objects, runtime, request.output, triple, libs, debugger = request.debugger)?
         request.outputs = [request.output]
@@ -1110,6 +1136,16 @@ fun optimizedFunctions(unit: BuildUnit, program: Program): List<Bool> {
 
 // Whether file `file` is a dependency's or the standard library's.
 fun isLibrary(file: Int, files: Int, scopes: List<Int>): Bool = file >= files or (file < scopes.count and scopes[file] != 0)
+
+// Where the runtime of this machine is, when `runtime` holds the one of
+// the target `name`: `DOVY_HOST_RUNTIME_DIR`, or the directory above.
+fun hostRuntime(runtime: String, name: String): String {
+    let given = os.env("DOVY_HOST_RUNTIME_DIR")
+    if given != null {
+        return given
+    }
+    return if runtime.endsWith(name) then parentOf(runtime) else runtime
+}
 
 // The runtime library to link: with AWS-LC for programs using `crypto`
 // or `net.tls`.

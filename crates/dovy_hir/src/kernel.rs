@@ -20,7 +20,9 @@
 //! a variant of another kernel of the same file, with the same
 //! parameters: it has no launcher of its own, and `base`'s launcher runs
 //! it on a device of that backend (of that capability or a later one),
-//! the most specific variant first, and `base` on any other.
+//! the most specific variant first, and `base` on any other. The code of
+//! a variant is made as any kernel's, but for one on the CPU, which is
+//! only called.
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
@@ -210,8 +212,8 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         cx.error(file, range, why, (!help.is_empty()).then(|| help.to_string()));
     };
     let root = decl.ancestors().last().unwrap_or_else(|| decl.clone());
-    let base = match variant_of(decl) {
-        Ok(v) => v.0,
+    let (base, on) = match variant_of(decl) {
+        Ok(v) => (v.0, v.1),
         Err(why) => return refuse(cx, at, why, ""),
     };
     if !base.is_empty()
@@ -264,6 +266,7 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
     }
     let g = gpu_prefix(cx, file);
     let launch = launcher_name(&name);
+    let pkg = cx.pkgs.names[cx.pkgs.pkg_of(file)].clone();
     let found = if base.is_empty() { variants(&root, &name) } else { Vec::new() };
     let on_cpu = found.iter().find(|v| v.1 == "Cpu").map(|v| v.0.clone()).unwrap_or_else(|| name.clone());
     let mut choose = String::new();
@@ -275,16 +278,16 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         };
         let head = if choose.is_empty() { "    if" } else { " else if" };
         choose += &format!(
-            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}(), __kernelHsaco_{vname}(), __kernelSpirv_{vname}())\n    }}"
+            "{head} {test} {{\n        __code = {g}KernelCode(\"{vname}\", __kernelPtx_{vname}(), __kernelMsl_{vname}(), __kernelHsaco_{vname}(), __kernelSpirv_{vname}(), \"{pkg}.{vname}\")\n    }}"
         );
     }
     let run = if choose.is_empty() {
         format!(
-            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}()), threads, block, __args)\n"
+            "    return on.run({g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}(), \"{pkg}.{name}\"), threads, block, __args)\n"
         )
     } else {
         format!(
-            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}())\n{choose}\n    return on.run(__code, threads, block, __args)\n"
+            "    var __code = {g}KernelCode(\"{name}\", __kernelPtx_{name}(), __kernelMsl_{name}(), __kernelHsaco_{name}(), __kernelSpirv_{name}(), \"{pkg}.{name}\")\n{choose}\n    return on.run(__code, threads, block, __args)\n"
         )
     };
     let vis = match vis_of(decl) {
@@ -336,6 +339,10 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         (format!("__kernelHsaco_{name}"), hsaco, Vis::Private),
         (format!("__kernelSpirv_{name}"), spirv, Vis::Private),
     ];
+    // No GPU runs a variant for the CPU, which may do what none can.
+    if on == "Cpu" {
+        made.clear();
+    }
     // A variant runs through its base's launcher.
     if base.is_empty() {
         made.insert(0, (launch.clone(), launcher, vis_of(decl)));
@@ -352,9 +359,11 @@ pub(crate) fn expand(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) {
         let Some(f) = fun_signature(cx, file, &node, fname.clone(), FuncKind::Free, None, false) else { continue };
         cx.sources[f.0 as usize] = Source::Generated { file, node: node.clone(), at };
         cx.hir.funcs[f.0 as usize].span.range = at;
+        if fname.starts_with("__kernelPtx_") {
+            cx.hir.kernels.insert(f, id);
+        }
         cx.insert_item(file, fname, crate::collect::Item::Func(f));
     }
-    cx.hir.kernels.push(id);
 }
 
 /// The backend of `@BackendOnly` on the function `decl`, when it names

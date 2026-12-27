@@ -2040,8 +2040,9 @@ that compares their dumps.
      small and announced here first; the D3D12 back end changed none of
      them.
      WEB TARGET (23 Dec, branch claude/ui-web-shell-f09b28): the program
-     runs in the page. `dovy build --target wasm32-web` in the Rust
-     compiler; dovyc has none of it. Pieces: `dovy_codegen_llvm/src/
+     runs in the page. `dovy build --target wasm32-web`, in both
+     compilers since 26 Dec (dovyc: `codegen/wasm.dovy`,
+     `driver/web.dovy`, copies of the loader in `driver/web/`). Pieces: `dovy_codegen_llvm/src/
      wasm.rs`, a text pass over the finished IR: every `ptr` value is an
      i64 (the 64-bit layouts stay), C and the page get i32; a Dovy
      function's or `dovy_rt_*`'s pointer is i64 on both sides, so a new
@@ -2065,6 +2066,25 @@ that compares their dumps.
      CI runs it in the "cross builds from linux-x64" job (main and runs
      started by hand). Releases after 0.5.0 carry the runtime
      (release.yml, build-musl.sh; 24 Dec); 0.5.0's binaries do not.
+     26 Dec: `wasm32-wasi` is the same runtime built for wasip2 but
+     importing WASI preview 1 (`wasi.rs`, `host.rs` `mod system`), one
+     stack, waits nested (`nest` in `fiber.rs`); test `--test wasi`,
+     run by Node (`tests/web/wasi.mjs`); dovyc's is `--test
+     selfhost_wasm`. `std/browser` is the page's JavaScript (`page()` in
+     `loader.js`; an operation's number is its place in the table there
+     and a constant in `browser.dovy`). `--prerender` runs the native
+     program with DOVY_PRERENDER. On main since 27 Dec, both rows
+     tested (`--test web --test wasi --test selfhost_wasm`, `dovy test` in
+     `ui/shell-web`). On WASI a task that never ends starves the one below
+     it on the stack, and `lazy_let` (many tasks waiting for one that
+     sleeps) fails with the message about turns: neither is in the list of
+     `wasi.rs`. The same crate serves the boards: `host.rs` and `board.rs`
+     must offer the same functions (`SLEEPS`, `sleep_until`, `alarm`); no
+     thumb target is installed on the Mac, so CI alone builds that one. A text
+     field of the page holds the program's text and caret (`told`, `sync`
+     in `host.js`, `fieldState` in `web.dovy`): iOS's accents delete and
+     type again, so emptying it loses letters. Left: typed bindings, `import js`,
+     components, taking turns on WASI, traces, C libraries, workers.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
@@ -3198,7 +3218,13 @@ that compares their dumps.
    `compiler/src/check/finish.dovy`): `@Kernel(variantOf = "k", on = "Cuda",
    minCapability = "sm_90")` (no launcher; the base's launcher picks the
    most specific variant with `on.reaches(major, minor)`;
-   `run/gpu_kernel_variants`), `@Op` + `@OpImpl(of, on, minCapability)` +
+   `run/gpu_kernel_variants`; since 27 Dec a variant's code is in the
+   build: `hir.kernels` maps each `__kernelPtx_name` to its kernel, which
+   lowering then reaches, `embed` finds it by file and name, and a stub
+   left with its placeholder is a build error; `Cpu` variants have no
+   stubs; devices keep loaded code by `KernelCode.id`, the package and
+   name the launcher writes, not the bare name; `tests/gpu/variants`, run
+   on Metal, not yet on CUDA or Vulkan), `@Op` + `@OpImpl(of, on, minCapability)` +
    `@OpGrad(of)` declaring `nameOn(..., on)` and `nameOp()`
    (`run/gpu_ops`), `@BackendOnly(on)` with its call error
    (`errors/gpu_kernel_variants`, `errors/gpu_ops`). Arguments are
@@ -3817,7 +3843,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 91% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
@@ -3831,7 +3857,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 82% on 27 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 85% on 27 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3860,6 +3886,10 @@ that compares their dumps.
    `if __annotationSwapped(...)` around the levels they name, and the
    choice is a context key of the prelude (`__annotationSwaps`). Test:
    the projects of `tests/swaps/`, run by `selfhost_test`.
+   Annotations in the editor: the checker keeps where each name is written
+   and what it means (`Hir.annotation_names` / `Program.annotationNames`,
+   filled by `named_at` / `namedAt`); a new place that reads an
+   annotation's name must call it.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
@@ -5365,16 +5395,33 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   buffer, as far as the file went. A first reading of `fs.rs` had missed it.
   `text_end` now ends every such loop within three bytes; the same loop of
   `process.rs` ended the program. Releases before this one have the fault.
-- Left: the runtime's `fiber.rs`; `sys.rs` was read. `fs.rs` and `process.rs` were
-  read, Windows included: a new way to start a program there goes through
-  `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
+- 27 December, a memory-safety fault in the runtime that needs no input from
+  outside: a fiber preempted inside an epoch (`__epochEnter`, which every
+  operation of `ConcurrentMap`, the skip lists, `ConcurrentQueue`, `SpscQueue`
+  and `WorkStealingDeque` goes through) could go on on another carrier. It then
+  left an epoch on a slot it had not entered, and the blocks it still read could
+  be freed. The poll now does not yield inside an epoch (`epoch::inside`), and
+  `run/epoch_preempt` shows the fault without it. Releases before this one have
+  the fault. The rule for new code: nothing inside an epoch may park the fiber
+  (no lock, no call to the user's code), and any new way to move a running fiber
+  must ask `epoch::inside` first.
+- 27 December, sockets (`fiber.rs`, `net.rs`): an operation holds a `Waits`,
+  which counts it on its descriptor and remembers the readiness it has seen;
+  `close` marks the socket, then waits in `unused_fd` for those under way. A
+  new operation takes its descriptor from `fd_of` and drops the `Waits` before
+  it closes the socket itself, or `unused_fd` waits for ever.
+  A loop over a program that connects uses up the Mac's 16,384 ports (30 s
+  each): `connect` then fails, and a program that waits for a client hangs.
+- The runtime was read to its end. Not built on a Windows machine: CI does.
+  `fs.rs` and `process.rs` were read, Windows included: a new way to start a program
+  there goes through `spawn`, which looks for it (`found`) and quotes for `cmd.exe`.
   Stable APIs (17.9): a test in `crates/dovy_cli/src/api.rs`
   compares `std/` with `crates/dovy_cli/tests/stable-api.txt`; when it fails,
   keep the old API or bless with `DOVY_BLESS=1` and note why in
   spec/decisions.md. A new API that is not settled takes
   `@Experimental("feature")`. Read through and
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
-  the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
+  the unchecked loads of `std/tensor` and `std/ml`.
 
 Embedded (23.8), row at 88%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
@@ -5405,6 +5452,23 @@ the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
 Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
 the ESP32-C3, a real board.
+
+### Replacement carriers (27 Dec), spec 11.11, 15.8
+
+`fiber.rs`, "replacement carriers": a carrier inside a foreign call, or whose
+fiber parked in a callback, is *away* (`away`); its fibers that can move go
+to `stand_in`'s choice, at most 64 `SPARES`. The ticker finds the long calls
+(`look_at_call`: the same `ffi_since` at two looks), so `ffi_enter` does
+nothing for it. A carrier with `ffi_depth > 0` runs only fibers that cannot
+move (`pop_staying`). `RUNNING` counts the pool and the pinned workers,
+`SPARES_RUNNING` the replacements: the deadlock check needs both at zero.
+Any new loop over carriers uses `carriers()` or `every_worker()`, not
+`0..STARTED`. Not covered: the dedicated Python thread, simulations.
+A fiber that cannot move (`main`) and is ready behind a long call keeps the
+ticker at one look every 2 ms until the call returns, as before.
+Seen on unchanged main too: `run/runtime_stats` prints `cpu time: false` on
+Windows in about 4 runs of 10 (its clock moves by 15.6 ms), and `run/scopes`
+fails about half the time on GitHub's Arm Macs (3 ticks of 5 ms in 30 ms).
 
 ### homebrew-core
 

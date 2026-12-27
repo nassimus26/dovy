@@ -11,6 +11,7 @@
 // addresses, method tables and type information reachable from the entry
 // points, and the runtime functions the code calls.
 
+import compress.{gzip}
 import driver.{runtimeParts, rustModule, sizedSymbols}
 import fs
 import mir.{reach, textOf, Program, Reach}
@@ -205,6 +206,12 @@ internal fun sizeReport(exe: String, program: Program, programName: String, pack
     let bytes = match fs.readBytes(exe) {
         Ok(b)  -> b
         Err(e) -> return Err("cannot read $exe: ${e.message}")
+    }
+    if bytes.count > 4 and bytes[0] == 0 and bytes[1] == 97 and bytes[2] == 115 and bytes[3] == 109 {
+        // WebAssembly: what a visitor downloads, compressed as servers
+        // send it. A release has no names to say what is in it.
+        let size = gzip(bytes).count
+        return Ok(("$programName.wasm: $size bytes compressed with gzip, ${bytes.count} as built\n", size))
     }
     let placing = Placing(program, programName, packages)
     placing.start()

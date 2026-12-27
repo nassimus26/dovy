@@ -113,6 +113,7 @@ extend Collector {
         }
         var wraps = true
         for (i, id) in ids.indexed() {
+            self.namedAt(file, tree, args[i], id)
             if self.wrapApply(id) < 0 {
                 wraps = false
                 let help = if composed[id] != null then "it is composed of others: name the one to change" else "what an annotation checks, generates or registers is decided when the program is compiled"

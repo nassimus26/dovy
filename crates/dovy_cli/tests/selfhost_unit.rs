@@ -4912,6 +4912,14 @@ fn the_scripts_dovyc_carries_are_those_of_dovy() {
             "{name}: copy crates/dovy_cli/src/{name} to compiler/src/{name}"
         );
     }
+    for name in ["loader.js", "loader.d.ts", "page.html"] {
+        let read = |dir: &str| std::fs::read_to_string(root().join(dir).join(name)).unwrap().replace("\r\n", "\n");
+        assert_eq!(
+            read("crates/dovy_runtime_web/src"),
+            read("compiler/src/driver/web"),
+            "{name}: copy crates/dovy_runtime_web/src/{name} to compiler/src/driver/web/{name}"
+        );
+    }
 }
 
 /// The table of the runtime's components `dovyc` reads the symbols of a

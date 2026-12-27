@@ -249,6 +249,7 @@ fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
         cpu: None,
         explain: false,
         pgo: None,
+        prerender: None,
         size_report: false,
         timings: false,
         sbom: None,
