@@ -933,12 +933,14 @@ fun appendEnv(name: String, flag: String): String {
 }
 
 // A command that may not reach the network and, on macOS, may write only
-// under `dir` and the temporary directories (chapter 12.11, *Safety*).
-fun sandboxed(args: List<String>, dir: String): List<String> {
+// under `dir`, the temporary directories and the files `also` (chapter
+// 12.11, *Safety*).
+internal fun sandboxed(args: List<String>, dir: String, also: List<String> = []): List<String> {
     if MACOS and isFile("/usr/bin/sandbox-exec") {
         let real = os.run("/bin/pwd", ["-P"], dir = dir).ok()
         let canonical = if real != null and real.success then real.stdout.trim() else dir
-        let profile = "(version 1)(allow default)(deny network*)(allow network* (local unix))(deny file-write*)(allow file-write* (subpath \"$canonical\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"))"
+        let files = also.map({ f -> " (literal \"$f\")" }).join("")
+        let profile = "(version 1)(allow default)(deny network*)(allow network* (local unix))(deny file-write*)(allow file-write* (subpath \"$canonical\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\")$files)"
         return prepended(["/usr/bin/sandbox-exec", "-p", profile], args)
     }
     if LINUX and UNSHARE_WORKS {

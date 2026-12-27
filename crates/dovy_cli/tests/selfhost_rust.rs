@@ -8,7 +8,7 @@
 //! as a failure of the fiber), a crate with one of everything else the
 //! bridge binds (`rustkit/`: structs, enums, methods, references, borrows,
 //! collections, traits, closures, iterators, listed instances, `async`
-//! and typed errors), the crates Cargo resolved kept in
+//! and typed errors), Dovy's types given to serde, the crates Cargo resolved kept in
 //! `dovy.lock`, a crate the manifest does not name refused, and `dovy add
 //! --rust` and `dovy remove --rust`. `dovy` (crates/dovy_cli/src/
 //! rustbridge.rs) and `dovyc` (compiler/src/driver/rustbridge.dovy) must
@@ -469,4 +469,300 @@ fn both_compilers_add_and_remove_a_rust_crate() {
     assert!(!without.contains("textkit"), "{without}");
     assert!(!lock_after.contains("textkit"), "{lock_after}");
     assert!(unknown.contains("`textkit` is not a Rust dependency"), "{unknown}");
+}
+
+/// The build script of a crate has no network (12.11): it finds nobody at
+/// the port this test listens on.
+#[test]
+fn both_compilers_build_crates_without_a_network() {
+    if !have_cargo() {
+        return;
+    }
+    let confines = cfg!(target_os = "macos")
+        || Command::new("unshare")
+            .args(["--user", "--map-root-user", "--net", "--", "true"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+    if !confines {
+        eprintln!("skipped: this system gives an unprivileged process no network of its own");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = dovyc(tmp.path());
+    let runtime = runtime_dir(tmp.path());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "fn main() {{\n    let open = std::net::TcpStream::connect(\"127.0.0.1:{}\").is_ok();\n    \
+         println!(\"cargo:rustc-env=NETWORK={{open}}\");\n}}\n",
+        listener.local_addr().unwrap().port()
+    );
+    for side in ["rust", "dovy"] {
+        let dir = tmp.path().join(side);
+        write_tree(
+            &dir,
+            &[
+                ("probe/Cargo.toml", "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+                ("probe/build.rs", &script),
+                ("probe/src/lib.rs", "pub fn network() -> &'static str {\n    env!(\"NETWORK\")\n}\n"),
+                (
+                    "app/dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\nprobe = { path = \"../probe\" }\n",
+                ),
+                ("app/src/main.dovy", "import rust \"probe\"\n\nfun main() {\n    print(probe.network())\n}\n"),
+            ],
+        );
+        let app = dir.join("app");
+        let built = compiler(side, &exe, &runtime, &app, &["build", ".", "-o", "app.exe"]);
+        assert!(built.status.success(), "{side}: {}", stderr(&built));
+        let ran = Command::new(app.join("app.exe")).output().unwrap();
+        assert_eq!(stdout(&ran), "false\n", "{side}: {}", stderr(&ran));
+    }
+}
+
+/// A crate named `tokio` with the part of Tokio's API the bridge calls:
+/// enough to see that each call runs inside one runtime, offline.
+const TOKIO_RS: &str = r#"pub mod runtime {
+    thread_local!(static INSIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    pub struct Builder(bool);
+    pub struct Runtime(usize);
+    pub struct EnterGuard<'a>(&'a Runtime);
+    impl Builder {
+        #[cfg(feature = "rt-multi-thread")]
+        pub fn new_multi_thread() -> Builder { Builder(false) }
+        pub fn enable_all(&mut self) -> &mut Builder { self.0 = true; self }
+        pub fn build(&mut self) -> std::io::Result<Runtime> {
+            static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+            assert!(self.0);
+            Ok(Runtime(MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
+        }
+    }
+    impl Runtime {
+        pub fn enter(&self) -> EnterGuard<'_> { INSIDE.set(self.0); EnterGuard(self) }
+    }
+    impl Drop for EnterGuard<'_> {
+        fn drop(&mut self) { assert_eq!(INSIDE.get(), self.0.0); INSIDE.set(0); }
+    }
+    /// The number of the runtime the caller is in; 0 for none.
+    pub fn current() -> usize { INSIDE.get() }
+}
+"#;
+
+#[test]
+fn both_compilers_run_calls_inside_tokio() {
+    if !have_cargo() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = dovyc(tmp.path());
+    let runtime = runtime_dir(tmp.path());
+    for side in ["rust", "dovy"] {
+        let dir = tmp.path().join(side);
+        write_tree(
+            &dir,
+            &[
+                (
+                    "tokio/Cargo.toml",
+                    "[package]\nname = \"tokio\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[features]\nrt-multi-thread = []\ntime = []\n",
+                ),
+                ("tokio/src/lib.rs", TOKIO_RS),
+                (
+                    "probe/Cargo.toml",
+                    "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ntokio = { path = \"../tokio\" }\n",
+                ),
+                (
+                    "probe/src/lib.rs",
+                    "pub fn plain() -> usize {\n    tokio::runtime::current()\n}\n\npub async fn later() -> usize {\n    tokio::runtime::current()\n}\n",
+                ),
+                (
+                    "app/dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\nprobe = { path = \"../probe\" }\nrt = { package = \"tokio\", path = \"../tokio\", features = [\"time\"] }\n",
+                ),
+                (
+                    "app/src/main.dovy",
+                    "import rust \"probe\"\n\nfun main() {\n    print(probe.plain())\n    print(probe.later())\n    print(probe.plain())\n}\n",
+                ),
+            ],
+        );
+        let app = dir.join("app");
+        let built = compiler(side, &exe, &runtime, &app, &["build", ".", "-o", "app.exe"]);
+        assert!(built.status.success(), "{side}: {}", stderr(&built));
+        let ran = Command::new(app.join("app.exe")).output().unwrap();
+        assert_eq!(stdout(&ran), "1\n1\n1\n", "{side}: {}", stderr(&ran));
+    }
+}
+
+/// A crate over serde's traits: a method, two types at once, a borrowed
+/// value, an `impl Serialize`, and an `async fn`.
+const SERDE_RS: &str = r#"use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+#[derive(Default)]
+pub struct Store {
+    rows: Vec<String>,
+}
+
+impl Store {
+    pub fn new() -> Store {
+        Store::default()
+    }
+
+    pub fn put<V: Serialize + ?Sized>(&mut self, v: &V) -> Result<usize, serde_json::Error> {
+        self.rows.push(serde_json::to_string(v)?);
+        Ok(self.rows.len())
+    }
+
+    pub fn all<V>(&self) -> Result<Vec<V>, serde_json::Error>
+    where
+        V: DeserializeOwned,
+    {
+        self.rows.iter().map(|r| serde_json::from_str(r)).collect()
+    }
+}
+
+pub fn convert<A: Serialize, B: for<'a> Deserialize<'a>>(a: A) -> Option<B> {
+    serde_json::from_value(serde_json::to_value(a).ok()?).ok()
+}
+
+pub fn width(v: impl Serialize) -> usize {
+    serde_json::to_vec(&v).map_or(0, |v| v.len())
+}
+
+pub async fn later<T: Serialize + DeserializeOwned + Send + 'static>(v: T) -> Result<T, serde_json::Error> {
+    let text = serde_json::to_string(&v)?;
+    serde_json::from_str(&text)
+}
+"#;
+
+const SERDE_APP: &str = r##"import rust "serde_json"
+import rust "toml"
+import rust "docs"
+import rustbridge
+
+enum Role {
+    Admin
+    Guest(until: Int)
+}
+
+value Address(street: String, zip: String?)
+
+value Id(n: Int)
+
+@Naming(NamingStyle.Snake)
+value Person(id: Id, fullName: String, age: u8, score: f64, role: Role, homes: List<Address>, tags: Map<String, i32>, @Skip secret: String = "none")
+
+@Strict
+value Exact(a: Int, b: (Bool, Char))
+
+class Node(pub let name: String, pub let next: List<Node>)
+
+fun shown<T>(r: Result<T, rustbridge.RustError<serde_json.Error>>) {
+    match r {
+        Ok(x) -> print("read $x")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let p = Person(Id(4), "Ada \"L\"\n", 36, 1.5, Role.Guest(7), [Address("Rue 1", null)], ["a": 1], "hidden")
+    let text = serde_json.to_string(p).orFail("text")
+    print(text)
+    print(toml.to_string(p).orFail("toml"))
+    shown(serde_json.from_str<Person>(text))
+    shown(serde_json.from_str<Person>("{\"full_name\": \"x\",\n \"age\": 300}"))
+    shown(serde_json.from_str<Address>("{\"zip\": \"1\"}"))
+    shown(serde_json.from_str<Role>("\"Admin\""))
+    shown(serde_json.from_str<Role>("\"Root\""))
+    shown(serde_json.from_str<Exact>("{\"a\": 1, \"b\": [true, \"x\"]}"))
+    shown(serde_json.from_str<Exact>("{\"a\": 1, \"c\": 2}"))
+    let n = serde_json.from_str<Node>("{\"name\":\"a\",\"next\":[{\"name\":\"b\",\"next\":[]}]}").orFail("node")
+    print(n.next[0].name)
+    match toml.from_str<Address>("street = 5") {
+        Ok(_) -> print("?")
+        Err(e) -> print(e.message)
+    }
+    let store = docs.Store.new()
+    print(store.put(Address("x", "y")).orFail("put"))
+    print(store.put(Address("z", null)).orFail("put"))
+    print(store.all<Address>().orFail("all"))
+    print(docs.convert<Address, Map<String, String?>>(Address("x", "y")))
+    print(docs.convert<Address, Id>(Address("x", "y")))
+    print(docs.width([1, 2, 3]))
+    print(docs.later(Address("later", null)).orFail("later"))
+}
+"##;
+
+const SERDE_OUT: &str = r#"{"id":4,"full_name":"Ada \"L\"\n","age":36,"score":1.5,"role":{"Guest":{"until":7}},"homes":[{"street":"Rue 1","zip":null}],"tags":{"a":1}}
+id = 4
+full_name = """
+Ada "L"
+"""
+age = 36
+score = 1.5
+
+[role.Guest]
+until = 7
+
+[[homes]]
+street = "Rue 1"
+
+[tags]
+a = 1
+
+read Person(id=Id(n=4), fullName=Ada "L"
+, age=36, score=1.5, role=Guest(until=7), homes=[Address(street=Rue 1, zip=null)], tags=[a: 1], secret=none)
+invalid value: integer `300`, expected u8 at line 2 column 11
+$.street: missing
+read Admin
+unknown variant `Root`, expected `Admin` or `Guest`
+read Exact(a=1, b=(true, x))
+unknown field `c`, expected `a` or `b` at line 1 column 12
+b
+TOML parse error at line 1, column 10
+  |
+1 | street = 5
+  |          ^
+invalid type: integer `5`, expected a string
+
+1
+2
+[Address(street=x, zip=y), Address(street=z, zip=null)]
+[street: x, zip: y]
+null
+7
+Address(street=later, zip=null)
+"#;
+
+#[test]
+fn both_compilers_give_dovy_types_to_serde() {
+    if !have_cargo() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = dovyc(tmp.path());
+    let runtime = runtime_dir(tmp.path());
+    let mut said = Vec::new();
+    for side in ["rust", "dovy"] {
+        let dir = tmp.path().join(side);
+        write_tree(
+            &dir,
+            &[
+                (
+                    "docs/Cargo.toml",
+                    "[package]\nname = \"docs\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = \"1\"\nserde_json = \"1\"\n",
+                ),
+                ("docs/src/lib.rs", SERDE_RS),
+                (
+                    "app/dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\nserde_json = \"=1.0.157\"\ntoml = \"=1.2.3\"\ndocs = { path = \"../docs\" }\n",
+                ),
+                ("app/src/main.dovy", SERDE_APP),
+            ],
+        );
+        let app = dir.join("app");
+        let built = compiler(side, &exe, &runtime, &app, &["build", ".", "-o", "app.exe"]);
+        assert!(built.status.success(), "{side}: {}", stderr(&built));
+        let ran = Command::new(app.join("app.exe")).output().unwrap();
+        said.push(stdout(&ran) + &stderr(&ran));
+    }
+    assert_eq!(said[0], said[1]);
+    assert_eq!(said[0], SERDE_OUT);
 }

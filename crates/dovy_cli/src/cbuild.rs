@@ -743,7 +743,7 @@ fn build_one(
     let log_path = dir.join("build.log");
     let mut log = String::new();
     for (args, cwd) in &steps {
-        let mut cmd = sandboxed(&args[0], &dir);
+        let mut cmd = sandboxed(Path::new(&args[0]), &dir, &[]);
         cmd.args(&args[1..]).current_dir(cwd);
         if !crate::targets::msvc(&tc.triple) {
             cmd.env("CFLAGS", append_env("CFLAGS", "-fPIC")).env("CXXFLAGS", append_env("CXXFLAGS", "-fPIC"));
@@ -783,12 +783,14 @@ fn append_env(var: &str, flag: &str) -> String {
 }
 
 /// A command that may not reach the network and, on macOS, may write only
-/// under `dir` and the temporary directories (chapter 12.11, *Safety*).
-fn sandboxed(program: &str, dir: &Path) -> Command {
+/// under `dir`, the temporary directories and the files `also` (chapter
+/// 12.11, *Safety*).
+pub fn sandboxed(program: &Path, dir: &Path, also: &[PathBuf]) -> Command {
     if cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file() {
+        let also: String = also.iter().map(|f| format!(" (literal \"{}\")", f.display())).collect();
         let profile = format!(
             "(version 1)(allow default)(deny network*)(allow network* (local unix))(deny file-write*)\
-             (allow file-write* (subpath \"{}\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"))",
+             (allow file-write* (subpath \"{}\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/dev\"){also})",
             dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()).display()
         );
         let mut c = Command::new("/usr/bin/sandbox-exec");

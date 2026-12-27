@@ -154,6 +154,15 @@ pub struct Toolchain {
 }
 
 impl Toolchain {
+    /// Cargo building the crates under `dir` once they are fetched. Their
+    /// build scripts and procedural macros run with it, so it has no
+    /// network and, on macOS, writes only there (12.11).
+    fn confined_cargo(&self, dir: &Path) -> Command {
+        let open = self.cargo();
+        let mut c = crate::cbuild::sandboxed(Path::new(open.get_program()), dir, &cargo_state());
+        c.args(open.get_args());
+        c
+    }
     fn command(&self, which: &Path) -> Command {
         match &self.rustup {
             Some((rustup, release)) => {
@@ -170,6 +179,16 @@ impl Toolchain {
     fn rustc(&self) -> Command {
         self.command(&self.rustc)
     }
+}
+
+/// The files with which Cargo locks its cache and notes what it used, which
+/// it writes when offline too.
+fn cargo_state() -> Vec<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
+    let Some(home) = home.and_then(|h| h.canonicalize().ok()) else { return Vec::new() };
+    [".package-cache", ".package-cache-mutate", ".global-cache", ".global-cache-journal"].map(|f| home.join(f)).into()
 }
 
 fn missing() -> String {
@@ -425,6 +444,30 @@ fn bridge_manifest(deps: &BTreeMap<String, toml::Value>) -> String {
     )
 }
 
+/// A crate the bridge itself calls (Tokio, serde) as it depends on it: the
+/// name it goes by, and its line of the manifest. The program's own entry
+/// when it has one, whose source it must share.
+fn own_entry(deps: &BTreeMap<String, toml::Value>, name: &str, feature: &str) -> (String, String) {
+    let own = deps.iter().find(|(k, v)| v.get("package").and_then(|p| p.as_str()).unwrap_or(k) == name);
+    let (key, parts, features) = match own {
+        Some((k, toml::Value::Table(t))) => {
+            let features = t.get("features").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+            let parts: Vec<String> = t
+                .iter()
+                .filter(|(k, _)| *k != "features")
+                .map(|(k, v)| format!("{} = {}", toml_key(k), inline(v)))
+                .collect();
+            (k.clone(), parts, features)
+        }
+        Some((k, v)) => (k.clone(), vec![format!("version = {}", inline(v))], Vec::new()),
+        None => (name.to_string(), vec!["version = \"1\"".to_string()], Vec::new()),
+    };
+    let mut features: Vec<String> = features.iter().map(inline).collect();
+    features.push(format!("\"{feature}\""));
+    let line = format!("{} = {{ {}, features = [{}] }}\n", toml_key(&key), parts.join(", "), features.join(", "));
+    (key, line)
+}
+
 /// Adds a package of bindings for each Rust module the unit's files
 /// import, and the bridge to the link.
 pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
@@ -537,6 +580,14 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         c
     };
 
+    // What runs the crates' own code: everything is fetched by then.
+    let confined_cmd = |args: &[&str]| {
+        let mut c = tc.confined_cargo(&dir);
+        c.args(args).arg("--offline");
+        c.current_dir(&bridge).env("CARGO_TARGET_DIR", &target_dir).env_remove("RUSTFLAGS");
+        c
+    };
+
     let manifest_text = bridge_manifest(&deps);
     let lock = root.as_deref().map(locked).unwrap_or_default();
     let mut wanted: Vec<(String, String)> = targets
@@ -576,7 +627,27 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             write_if_changed(&lib_rs, "")?;
         }
         // Resolve: Cargo completes the lock with what the manifests add.
-        run(&mut cargo_cmd(&["metadata", "--format-version", "1"]), "`cargo metadata`").map_err(wrap)?;
+        let resolve = || run(&mut cargo_cmd(&["metadata", "--format-version", "1"]), "`cargo metadata`").map_err(wrap);
+        let graph = resolve()?;
+        let used = |name: &str| graph.contains(&format!("{{\"name\":\"{name}\",\"version\":\"1."));
+        // What the bridge calls itself, when the crates use it: Tokio, to run
+        // what they start on it, and serde, for Dovy's types.
+        let serde = if used("serde") { "serde" } else { "serde_core" };
+        let mut own = Vec::new();
+        for (option, name, feature) in [("-tokio", "tokio", "rt-multi-thread"), ("-serde", serde, "std")] {
+            if used(name) {
+                let (key, line) = own_entry(&deps, name, feature);
+                own.push((option, crate_name(&key), line));
+            }
+        }
+        if !own.is_empty() {
+            let lines: String = own.iter().map(|o| o.2.as_str()).collect();
+            write_if_changed(
+                &bridge.join("Cargo.toml"),
+                &format!("{manifest_text}\n[target.'cfg(all())'.dependencies]\n{lines}"),
+            )?;
+            resolve()?;
+        }
         // Each imported crate's API, as rustdoc's JSON.
         let mut docs: BTreeMap<String, PathBuf> = BTreeMap::new();
         for key in crate_of.values() {
@@ -584,7 +655,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
                 continue;
             }
             let package = deps.get(key).and_then(|v| v.get("package")).and_then(|p| p.as_str()).unwrap_or(key);
-            let mut c = cargo_cmd(&["rustdoc", "--locked", "--lib", "-p", package]);
+            let mut c = confined_cmd(&["rustdoc", "--locked", "--lib", "-p", package]);
             if cross {
                 c.args(["--target", triple]);
             }
@@ -603,6 +674,9 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         // The bindings and the bridge's code.
         let gen_exe = generator(&tc, &gen_dir).map_err(wrap)?;
         let mut args: Vec<OsString> = vec!["-out".into(), dir.clone().into()];
+        for (option, name, _) in &own {
+            args.extend([(*option).into(), name.into()]);
+        }
         for (t, p) in &wanted {
             let key = &crate_of[t];
             // In Rust code the crate goes by its key in [rust-dependencies].
@@ -625,7 +699,7 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         let mut code = generate(&[])?;
         // The bridge, as a static library. Without colors, whatever
         // `CARGO_TERM_COLOR` says: a line of the output is read below.
-        let mut c = cargo_cmd(&["rustc", "--color", "never", "--locked", "--release", "--lib"]);
+        let mut c = confined_cmd(&["rustc", "--color", "never", "--locked", "--release", "--lib"]);
         if cross {
             c.args(["--target", triple]);
         }
@@ -650,7 +724,12 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
         let err = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
-            return Err(wrap(format!("building the Rust crates failed:\n{}", err.trim_end())));
+            let why = if err.contains("custom build command") {
+                "\nnote: the build scripts of crates run with no network (12.11)"
+            } else {
+                ""
+            };
+            return Err(wrap(format!("building the Rust crates failed:\n{}{why}", err.trim_end())));
         }
         let native = err
             .lines()

@@ -320,6 +320,9 @@ impl Sides {
 
     fn command(&self, command: &str, project: &str, args: &[&str]) -> (Output, Output) {
         let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            // Its warnings about functions too large to verify are the
+            // development build's alone: dovyc has no such check.
+            .env("DOVY_VERIFY_MIR", "0")
             .arg(command)
             .args(args)
             .current_dir(self.rust.join(project))
