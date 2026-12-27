@@ -968,7 +968,11 @@ class Prover(program: Program, func: Function, pass: String) {
         var seen: Set<List<Int>> = Set()
         var work: List<Work> = []
         let none: List<Int> = []
-        work.add(Work(0, State(), none))
+        let start = State()
+        for l in func.given {
+            makeOwned(start, localRegion(l), 0, givenRefs(func, l), Born(0, 0))
+        }
+        work.add(Work(0, start, none))
         while work.count > 0 {
             let item = work.removeLast() ?? fail("no work")
             let b = item.block
@@ -1236,11 +1240,10 @@ class Prover(program: Program, func: Function, pass: String) {
     // that a copy carries the same symbols.
     fun materialize(st: State, r: Region, off: Int, refs: List<RefSlot>, born: Born) {
         for slot in refs {
-            for g in slot.guards {
-                read(st, r, off + g.offset, g.ty, born)
-            }
+            // What another variant has at the offset is no reference.
+            let other = guardedOut(st, r, off, slot, born)
             let s = symOf(read(st, r, off + slot.offset, MTy.Ptr, born))
-            if s != null {
+            if s != null and not other {
                 info(st, s).counted = true
             }
         }
@@ -1720,7 +1723,7 @@ class Prover(program: Program, func: Function, pass: String) {
             pos.stmt = si
             let born = Born(b, si)
             if mayRaise(s.kind) and not isRuntimeCall(s.kind, RuntimeFn.Rethrow) {
-                raise(st, s.unwind, pos, &out)
+                raise(givenAway(st, s.kind, pos, born), s.unwind, pos, &out)
             }
             if not stmt(st, s.kind, s.unwind, pos, born, &out) {
                 return out
@@ -1943,6 +1946,55 @@ class Prover(program: Program, func: Function, pass: String) {
         return null
     }
 
+    // The references of the parameter `p` of `f`, which `f` owns.
+    fun givenRefs(f: Function, p: Int): List<RefSlot> {
+        match f.locals[p] {
+            MTy.Agg(l) -> {
+                return program.layouts[l].refs
+            }
+            else -> {}
+        }
+        for r in f.localRefs {
+            if r.local == p {
+                return [RefSlot(0, r.kind)]
+            }
+        }
+        return []
+    }
+
+    // `callee` owns what it is given, whether it returns or raises.
+    fun giveArgs(st: State, callee: Function, args: List<Operand>, vals: List<Av>, pos: Pos, born: Born) {
+        for (i, p) in callee.params.indexed() {
+            if not callee.given.contains(p) {
+                continue
+            }
+            match (vals[i], args[i]) {
+                (Av.Ptr(r, off), Operand.Addr(_)) -> giveRefs(st, r, off, givenRefs(callee, p), false, pos, born)
+                else                              -> give(st, vals[i], RcKind.Strong, false, pos)
+            }
+        }
+    }
+
+    // What is left where the statement `s` raises: a call has given away
+    // what its callee owns.
+    fun givenAway(st: State, s: Stmt, pos: Pos, born: Born): State {
+        match s {
+            Stmt.Call(_, Callee.Func(id), args) -> {
+                let callee = program.functions[id]
+                if callee.given.isEmpty {
+                    return st
+                }
+                let left = st.clone()
+                let vals = args.map { operand(left, it, pos, born) }
+                giveArgs(left, callee, args, vals, pos, born)
+                return left
+            }
+            else -> {
+                return st
+            }
+        }
+    }
+
     fun callFunc(st: State, id: Int, args: List<Operand>, vals: List<Av>, dest: Place?, pos: Pos, born: Born) {
         let callee = program.functions[id]
         // An `inout` parameter, or `self` of a `mut fun` on a value: the
@@ -1979,6 +2031,7 @@ class Prover(program: Program, func: Function, pass: String) {
             }
             i += 1
         }
+        giveArgs(st, callee, args, vals, pos, born)
         if dest != null {
             result(st, dest, callee.retRefs, pos, born)
         } else if callee.retRefs.count > 0 {

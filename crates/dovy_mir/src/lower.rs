@@ -156,7 +156,13 @@ pub fn lower_for(
         });
         let lazy = library && hir.entry != Some(hir::FuncId(i as u32));
         if def.generics.is_empty() && !hir.foreign.contains(&hir::FuncId(i as u32)) && !raw_ctor && !prelude && !lazy {
-            l.func_id(hir::FuncId(i as u32), Vec::new());
+            let f = hir::FuncId(i as u32);
+            // As its calls want it: a constructor is in no table.
+            if l.given(f, &[]).is_empty() {
+                l.func_id(f, Vec::new());
+            } else {
+                l.given_id(f, Vec::new());
+            }
         }
     }
     for &f in &hir.exports {
@@ -311,6 +317,10 @@ struct Shim {
     /// as called where the result is dropped. It counts nothing for the
     /// reference it would return, and returns null (chapter 10.4).
     quiet: bool,
+    /// Not a table entry: a function that keeps what it is given, called
+    /// by its name ([`Lower::given`]). It owns the reference of each such
+    /// argument, so the caller's last use moves the object into it.
+    given: bool,
 }
 
 /// A function to make, in the order of the ids given out.
@@ -500,6 +510,52 @@ impl<'a> Lower<'a> {
         let id = self.new_func(Work::Boxed(key.0, key.1.clone(), shim));
         self.boxed_funcs.insert(key, id);
         id
+    }
+
+    /// The version of `f` that owns what it is given (see [`Shim::given`]).
+    fn given_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        let key = (f, targs, Shim { given: true, ..Shim::default() });
+        if let Some(id) = self.boxed_funcs.get(&key) {
+            return *id;
+        }
+        let id = self.new_func(Work::Boxed(key.0, key.1.clone(), key.2));
+        self.boxed_funcs.insert(key, id);
+        id
+    }
+
+    /// Which parameters of `f` take the reference of their argument
+    /// (chapter 10.15): in a constructor, and where a `Map` or a `Set`
+    /// stores an entry, those that are one reference. Empty when none is.
+    fn given(&mut self, f: hir::FuncId, targs: &[Ty]) -> Vec<bool> {
+        let hir = self.hir;
+        let def = hir.func(f);
+        let keeps = matches!(def.kind, FuncKind::Ctor { .. })
+            || (def.span.file == hir.prelude_file
+                && matches!(def.kind, FuncKind::Method { .. })
+                && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add" | "List.__setSecond"));
+        let written = |b: &hir::Body| b.root.is_some_and(|r| !is_intrinsic(b, r));
+        let Some(body) = def.body.as_ref().filter(|b| keeps && (written(b) || def.name == "List.__setSecond")) else {
+            return Vec::new();
+        };
+        if hir.late.contains_key(&(f, targs.to_vec())) {
+            return Vec::new();
+        }
+        let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
+        let mut out = Vec::with_capacity(body.params.len());
+        for p in &body.params {
+            let l = body.local(*p);
+            let ty = self.tys.subst(l.ty, &subst);
+            let one = !l.is_self
+                && !l.inout
+                && !l.boxed
+                && self.managed(ty)
+                && {
+                    let refs = self.refs_of(ty);
+                    matches!(refs.as_slice(), [r] if r.guards.is_empty() && matches!(r.kind, crate::RcKind::Strong | crate::RcKind::Str))
+                };
+            out.push(one);
+        }
+        if out.contains(&true) { out } else { Vec::new() }
     }
 
     /// Whether `f` is a method of a class whose body is statements and
@@ -920,7 +976,7 @@ impl<'a> Lower<'a> {
             let ret = (declared != actual && self.tys.dyn_of(declared).is_some() && self.tys.dyn_of(actual).is_none())
                 .then_some(declared);
             let (f, t) = self.expanded(f, t);
-            let shim = Shim { recv: scalar, ret, quiet: false };
+            let shim = Shim { recv: scalar, ret, ..Shim::default() };
             if shim != Shim::default() {
                 let key = (f, t, shim);
                 let id = match self.boxed_funcs.get(&key) {
@@ -1713,6 +1769,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let symbol = if k == 0 { symbol } else { format!("{symbol}${k}") };
             match (shim.recv, shim.ret.is_some()) {
                 (false, false) if shim.quiet => format!("{symbol}$quiet"),
+                (false, false) if shim.given => format!("{symbol}$given"),
                 (false, false) => symbol,
                 (true, false) => format!("{symbol}$boxed"),
                 (false, true) => format!("{symbol}$dyn"),
@@ -1734,6 +1791,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ret_refs: Vec::new(),
             local_refs: Default::default(),
             by_ref: Default::default(),
+            given: Vec::new(),
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
@@ -1828,6 +1886,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         } else if let Some(root) = body.root
             && is_intrinsic(body, root)
         {
+            if shim.given {
+                let given = f.l.given(id, targs);
+                f.own_given(&given);
+            }
             match def.kind {
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.hash_trait => f.hash_intrinsic(),
                 FuncKind::Trait { trait_, .. } if Some(trait_) == f.l.hir.show_trait => f.show_intrinsic(),
@@ -1902,6 +1964,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // own type may replace.
             f.forward_to_table(slot, key);
         } else if let Some(root) = body.root {
+            if shim.given {
+                let given = f.l.given(id, targs);
+                f.hold_given(&given);
+            }
             f.poll();
             f.start_ownership();
             f.count_lists();
@@ -2283,6 +2349,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
             out.push(v);
         }
         out
+    }
+
+    /// Whether `r` is a variable of this function that no lambda captures
+    /// and that none of `exprs` names.
+    fn apart(&mut self, r: ExprId, exprs: &[ExprId]) -> bool {
+        let ExprKind::Local(root) = self.body.expr(r).kind else { return false };
+        let d = self.body.local(root);
+        !(d.boxed || d.inout || d.is_self || self.cells[root.0 as usize])
+            && exprs.iter().all(|&x| hir::uses::only(self.l.hir, self.body, x, root, false, &|_, _| false))
     }
 
     /// Whether `e` is `xs[i]` with `xs` a variable of this function that
@@ -3069,7 +3144,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // A constructor keeps what it is given: its arguments are pinned as
         // before, which is what the verifier follows into the new fields.
         let closed = !matches!(def.kind, FuncKind::Ctor { .. }) && self.l.closed(func, &targs);
-        let vals = self.eval_args_to(&exprs, Some(by_ref || has_inout), closed);
+        // Such a callee changes nothing but the receiver: when that is a
+        // variable of this function alone, what the arguments read stays.
+        let apart = closed && !has_inout && by_ref && receiver.is_some_and(|r| self.apart(r, &exprs));
+        let vals = self.eval_args_to(&exprs, Some((by_ref || has_inout) && !apart), closed);
         // The callee may change the storage it is given: every other
         // argument is its own copy.
         let vals: Vec<Val> = if has_inout { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
@@ -3163,7 +3241,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 _ => self.new_value(ret_ty, vals),
             };
         }
-        for ((p, v), addr) in def.params.iter().zip(by_param).zip(places) {
+        // Self is no parameter of the definition, but is one of the body.
+        let mut given = if indirect.is_none() { self.l.given(func, &targs) } else { Vec::new() };
+        let owns = !given.is_empty();
+        if owns {
+            given.drain(..given.len() - def.params.len());
+        }
+        for (i, ((p, v), addr)) in def.params.iter().zip(by_param).zip(places).enumerate() {
             if let Some(addr) = addr {
                 if ready {
                     held.push((operands.len(), self.l.tys.subst(p.ty, &callee_subst)));
@@ -3173,7 +3257,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             let pty = self.l.tys.subst(p.ty, &callee_subst);
             if let Some(mty) = self.l.mty(pty) {
-                operands.push(self.arg(v.unwrap_or(Val::None), mty));
+                let v = match v {
+                    // In a local of its own, whose reference the call takes.
+                    Some(v) if given.get(i) == Some(&true) => {
+                        let v = self.pin(v, pty);
+                        self.take(v, pty)
+                    }
+                    v => v.unwrap_or(Val::None),
+                };
+                operands.push(self.arg(v, mty));
             }
         }
         // A member declared to return `any Trait`, implemented by a method
@@ -3220,6 +3312,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let callee = match indirect {
             Some(slot) => Callee::Indirect(slot),
             None if quiet => Callee::Func(self.l.quiet_id(func, targs)),
+            None if owns => Callee::Func(self.l.given_id(func, targs)),
             None => Callee::Func(self.l.func_id(func, targs)),
         };
         self.push(Stmt::Call { dest, callee, args: operands });
