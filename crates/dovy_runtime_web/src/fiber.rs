@@ -143,7 +143,19 @@ impl Fiber {
 }
 
 /// What runs outside any fiber: code the page calls that does not park.
+#[cfg(target_arch = "wasm32")]
 static mut PAGE: Fiber = Fiber::new();
+/// Zeros until `ready`: what it starts with would be 200 bytes of the flash.
+#[cfg(not(target_arch = "wasm32"))]
+static mut PAGE: core::mem::MaybeUninit<Fiber> = core::mem::MaybeUninit::zeroed();
+
+/// On a microcontroller, before anything else runs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ready() {
+    // SAFETY: nothing else runs yet.
+    unsafe { (&raw mut PAGE).cast::<Fiber>().write(Fiber::new()) };
+}
+
 static mut CURRENT: *mut Fiber = null_mut();
 /// Fibers asleep, and timeouts: the fiber, when, and the number.
 static mut SLEEPERS: Vec<*mut Fiber> = Vec::new();
@@ -153,7 +165,7 @@ static mut SPARE: [usize; SPARES] = [0; SPARES];
 
 fn me() -> *mut Fiber {
     // SAFETY: one thread.
-    unsafe { if CURRENT.is_null() { &raw mut PAGE } else { CURRENT } }
+    unsafe { if CURRENT.is_null() { (&raw mut PAGE).cast() } else { CURRENT } }
 }
 
 /// Where the stack pointer of the fiber `f` is kept while it is parked.

@@ -101,6 +101,7 @@ pub fn wall_now() -> i64 {
 extern "C" fn dovy_board_start() -> ! {
     // SAFETY: before anything else runs; the registers are the core's own.
     unsafe {
+        fiber::ready();
         start_clock();
         crate::dovy_web_init();
         let f = fiber::dovy_web_fiber() as *mut _;

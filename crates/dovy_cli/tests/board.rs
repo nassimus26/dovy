@@ -148,7 +148,7 @@ fn a_small_program_stays_small() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     let bytes = flash(&out);
     eprintln!("blink: {bytes} bytes");
-    assert!(bytes < 14 << 10, "tests/board/blink.dovy fills {bytes} bytes");
+    assert!(bytes < 10 << 10, "tests/board/blink.dovy fills {bytes} bytes");
     // Tasks, the clock and a log on a serial port.
     let source = root().join("tests/board/serial.dovy");
     for (chip, release) in [("mps2-an386", false), ("mps2-an386", true), ("stm32f405", true)] {
@@ -156,7 +156,9 @@ fn a_small_program_stays_small() {
         let o = build(&source, &out, chip, release);
         assert!(o.status.success(), "{}", text(&o.stderr));
         if chip == "stm32f405" {
-            eprintln!("serial: {} bytes", flash(&out));
+            let bytes = flash(&out);
+            eprintln!("serial: {bytes} bytes");
+            assert!(bytes < 16 << 10, "tests/board/serial.dovy fills {bytes} bytes");
             continue;
         }
         let (got, err, status) = emulate(&out);
