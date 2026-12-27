@@ -211,7 +211,12 @@ struct Found {
 /// to `@NoAlloc` too.
 pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     let mut out = Vec::new();
+    // A program shown as it was lowered, whose references were not moved.
+    let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
     for effect in [Effect::Alloc, Effect::Fail, Effect::Count] {
+        if raw && effect == Effect::Count {
+            continue;
+        }
         let bare_main = |f: FuncId| effect == Effect::Alloc && bare && program.entry == Some(f);
         let marked: Vec<FuncId> = (0..program.functions.len() as u32)
             .map(FuncId)
@@ -908,7 +913,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | OrderStrs | StrCuts | SplitInto | Rehash | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain
             | Release | ReleaseInto | ReleaseExact | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
             | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | CatchEnter | CatchLeave
-            | TasksFailing | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorExitPair | Rethrow
+            | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorExitPair | Rethrow
             | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
             | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover
             | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe
