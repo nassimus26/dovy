@@ -1558,8 +1558,7 @@ fn check_and_lower(
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
-    // `@NoFail` is proved with the operations that cannot fail.
-    if unit.files.iter().any(|f| f.text.contains("NoFail")) {
+    if dovy_hir::facts_report::marks_no_fail(unit.files.iter().map(|f| f.text.as_str()).zip(&parses)) {
         dovy_hir::facts_report::prove_checks();
     }
     // The code the compiler writes for annotations (`@Data`, `@Builder`,
@@ -1902,6 +1901,7 @@ fn cluster(action: &ClusterAction) -> Result<ExitCode, Failure> {
 /// one incremental session (chapter 21.3), until interrupted.
 fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
     let mut session = dovy_hir::incremental::Session::new();
+    session.only_checks = true;
     let mut last: Option<Vec<String>> = None;
     loop {
         let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), &deps_options())?;

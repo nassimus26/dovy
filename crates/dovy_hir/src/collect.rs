@@ -225,6 +225,9 @@ pub(crate) struct Cx {
     /// the field's index, and where it is declared.
     pub late_shared: Vec<(AdtId, usize, usize, TextRange)>,
     pub sources: Vec<Source>,
+    /// Whether functions are written as private ones, of those asked about,
+    /// with the declaration that was read.
+    pub private: std::cell::RefCell<HashMap<FuncId, (SyntaxNode, bool)>>,
     pub ret_state: Vec<RetState>,
     pub checked: Vec<Progress>,
     /// The type parameters whose names are in scope.
@@ -2076,6 +2079,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         after_any: false,
         late_shared: Vec::new(),
         sources: Vec::new(),
+        private: Default::default(),
         ret_state: Vec::new(),
         checked: Vec::new(),
         scope: Vec::new(),

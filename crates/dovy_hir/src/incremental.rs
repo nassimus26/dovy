@@ -191,6 +191,11 @@ pub struct Session {
     scopes: Vec<crate::ProjectScope>,
     /// Checking a C library (chapter 15.2), which has no `fun main`.
     pub library: bool,
+    /// Nothing is built from the checks: which operations cannot fail is
+    /// found only while a file says `@NoFail`.
+    pub only_checks: bool,
+    /// Whether the last check left that out.
+    left_out: bool,
     /// The files that may be scripts (chapter 18.7), parsed as snippets.
     scripts: Vec<bool>,
     /// Check the test view (chapter 19.2) instead of the program: test
@@ -256,6 +261,21 @@ impl Session {
                     self.parses.push((h, p));
                 }
             }
+        }
+        if self.only_checks {
+            let marked =
+                crate::facts_report::marks_no_fail(files.iter().copied().zip(self.parses.iter().map(|p| &p.1)));
+            if marked {
+                crate::facts_report::prove_checks();
+                if self.left_out {
+                    self.cache.clear();
+                    self.effects.clear();
+                    self.solved = None;
+                }
+            } else {
+                crate::facts_report::only_check();
+            }
+            self.left_out = !marked;
         }
         let prelude = self.prelude.get_or_insert_with(crate::prelude).clone();
         let mut all: Vec<Parse> = self.parses.iter().map(|(_, p)| p.clone()).collect();
