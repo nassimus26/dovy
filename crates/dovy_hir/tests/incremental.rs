@@ -566,3 +566,35 @@ fn what_a_body_says_of_its_result_checks_its_callers_again() {
         assert_eq!(got, summary(&hir, &diags), "step {n}");
     }
 }
+
+/// Whether every check of `add`'s body is left out, once `files` was
+/// checked from the check before, which gives what one from scratch does.
+fn proved_in_add(s: &mut Session, text: &str) -> bool {
+    let (hir, diags) = s.check(&[text]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let (scratch, _) = s.check_from_scratch(&[text]);
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
+    let add = hir.funcs.iter().find(|f| f.name == "add").unwrap();
+    !add.body.as_ref().unwrap().proved.is_empty()
+}
+
+#[test]
+fn a_changed_call_decides_again_what_every_call_proves() {
+    let text = "fun add(a: Int, b: Int): Int {\n    return a + b\n}\n\nfun one(): Int {\n    return add(1, 2)\n}\n\n\
+                pub fun two(n: Int): Int {\n    return add(3, 4)\n}\n\nfun main() {\n    print(one() + two(5))\n}\n";
+    let mut s = Session::new();
+    assert!(proved_in_add(&mut s, text));
+    // `add` is taken from the check before each time: only a call changed.
+    let open = text.replace("add(3, 4)", "add(n, 4)");
+    assert!(!proved_in_add(&mut s, &open), "a proof of a call that is gone was kept");
+    assert!(s.stats().reused > 0 && !s.stats().items_changed);
+    assert!(proved_in_add(&mut s, text));
+    // Moved, and with other ids.
+    let moved = format!("// First.\nfun before(): Int = 1\n\n{text}");
+    assert!(proved_in_add(&mut s, &moved));
+    assert!(!proved_in_add(&mut s, &moved.replace("add(3, 4)", "add(3, n)")));
+    // One call more, and the last ones gone.
+    let more = moved.replace("print(one()", "print(add(args(), 1) + one()") + "\npub fun args(): Int = 7\n";
+    assert!(!proved_in_add(&mut s, &more));
+    assert!(!proved_in_add(&mut s, &text.replace("add(1, 2)", "1").replace("add(3, 4)", "2")));
+}
