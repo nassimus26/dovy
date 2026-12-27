@@ -142,7 +142,7 @@
 <tr><td>iOS, Android</td><td>Mobile, with Dovy-UI</td><td>🎯 Planned</td></tr>
 <tr><td><code>thumbv6m-none</code>, <code>thumbv7m-none</code>, <code>thumbv7em-none</code>, <code>thumbv8m-none</code></td><td>Cortex-M0, M3, M4 and M33 microcontrollers, with no operating system</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 <tr><td><code>riscv32imac-none</code></td><td>RISC-V microcontrollers such as SiFive's FE310</td><td>🔄 Runs in QEMU, from a <code>dovy</code> built with its runtime</td></tr>
-<tr><td>Other embedded targets</td><td>The ESP32-C3 and C6</td><td>🎯 Planned</td></tr>
+<tr><td><code>riscv32imc-none</code></td><td>The ESP32-C3, with no operating system</td><td>🔄 Runs in its maker's version of QEMU, from a <code>dovy</code> built with its runtime</td></tr>
 </table></div>
 <h2 id="building-for-another-platform">Building for another platform</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release                          # for this machine
@@ -158,7 +158,7 @@ windows-x64         this dovy does not carry its runtime
 ...</code></pre></div>
 <p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
 <h2 id="a-program-for-a-microcontroller">A program for a microcontroller</h2>
-<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: <code>thumbv6m-none</code> for a Cortex-M0 (<code>stm32g071</code>), <code>thumbv7m-none</code> for an M3 (<code>stm32f103</code>), <code>thumbv7em-none</code> for an M4, <code>thumbv8m-none</code> for an M33 (<code>stm32u575</code>), and <code>riscv32imac-none</code> for a RISC-V (<code>fe310</code>). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
+<p><code>dovy build --target thumbv7em-none --chip stm32f405</code> writes a program that runs on the chip with no operating system under it. The program is laid out in the memory of the chip it names. Each processor has its target: <code>thumbv6m-none</code> for a Cortex-M0 (<code>stm32g071</code>), <code>thumbv7m-none</code> for an M3 (<code>stm32f103</code>), <code>thumbv7em-none</code> for an M4, <code>thumbv8m-none</code> for an M33 (<code>stm32u575</code>), <code>riscv32imac-none</code> for a RISC-V (<code>fe310</code>), and <code>riscv32imc-none</code> for the ESP32-C3 (<code>esp32c3</code>). A wrong pair is an error that names the right target. The language, the collections, tasks, channels and timeouts work as on a computer, on one thread.</p>
 <p>The <code>board</code> package reaches the hardware. <code>Volatile&lt;u32&gt;(address)</code> is a register: each <code>read</code> and <code>write</code> reaches the device once, in order, and is <code>unsafe</code>, since only the chip's manual says what an address does. <code>Interrupt(line).wait()</code> parks a task until the device asks, while the others go on:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import board.{Interrupt, Volatile}
 
