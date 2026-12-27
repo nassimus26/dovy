@@ -460,6 +460,9 @@ pub struct Hir {
     /// Functions declared `@Foreign`: C functions, called through the C
     /// calling convention (chapter 15.2).
     pub foreign: std::collections::HashSet<FuncId>,
+    /// Those declared `writes = false`: they write no memory of Dovy's and
+    /// call nothing back, so a recorded run holds their result (33.4).
+    pub foreign_reads: std::collections::HashSet<FuncId>,
     /// Functions only `unsafe` code may call (chapter 10.8).
     pub unsafe_funcs: std::collections::HashSet<FuncId>,
     /// The `@Foreign` functions that end with `c.Arg...`, a C `...`: a

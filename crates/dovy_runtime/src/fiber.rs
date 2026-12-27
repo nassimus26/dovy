@@ -1715,9 +1715,21 @@ static mut SIM_FREE: *mut Worker = null_mut();
 /// dedicated thread, or no thread).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_sim_enter(seed: i64, shuffle: i64) -> u8 {
-    if crate::record::on() {
-        crate::record::outside(b"a simulation (recorded from stage 4)");
+    // A replay (33.4) simulates nothing: its fibers follow the order of
+    // the recording, which holds each reading of the simulation's clock
+    // and each of its timeouts, and it never waits for a time. The answer
+    // is an input, so the program goes the way it went.
+    if crate::record::replaying() {
+        return crate::record::simulation(0) as u8;
     }
+    let entered = sim_enter(seed, shuffle);
+    if crate::record::on() {
+        crate::record::simulation(i64::from(entered));
+    }
+    entered
+}
+
+fn sim_enter(seed: i64, shuffle: i64) -> u8 {
     if INIT.load(Ordering::Acquire) != 2 {
         return 0;
     }
@@ -1784,6 +1796,11 @@ pub extern "C" fn dovy_rt_sim_enter(seed: i64, shuffle: i64) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_sim_leave() {
     let w = worker();
+    // SAFETY: this thread's worker.
+    if unsafe { (*w).sim.is_null() } {
+        // A replay, which entered none.
+        return;
+    }
     lock();
     // SAFETY: `LOCK` is held; `me` is this thread's running fiber.
     unsafe {
@@ -1954,14 +1971,13 @@ pub extern "C" fn dovy_rt_parallel(entry: extern "C" fn(*mut u8, i64), arg: *mut
     if count <= 0 {
         return;
     }
-    if count > 1 && crate::record::on() {
-        crate::record::outside(
-            b"a parallel loop (its parts run on several carriers, which a recording does not order)",
-        );
-    }
     let w = worker();
+    // A recorded run and its replay run every part here, in order: what a
+    // part reads from outside or prints is then the calling fiber's, and
+    // the result is the same, since no part writes what another one does.
     // SAFETY: this thread's worker; racy reads of what `start_pool` sets.
     let alone = count == 1
+        || crate::record::on()
         || outside_pool(w)
         || unsafe { (*w).in_job || !(*w).sim.is_null() }
         || threads_wanted() < 2
@@ -4640,9 +4656,6 @@ impl Held {
 ///   longer with 2, before the clock first moves, than with 3.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_clock_group(op: i64, group: i64) -> i64 {
-    if crate::record::on() {
-        crate::record::outside(b"a test clock (its fibers wait for each other outside the recording's order)");
-    }
     let me = current();
     let g = group as usize as *mut ClockGroup;
     // SAFETY: the running fiber; `group` came from op 0 and is never
@@ -4669,10 +4682,19 @@ pub extern "C" fn dovy_rt_clock_group(op: i64, group: i64) -> i64 {
                 group_leave(before, false);
                 before as usize as i64
             }
+            // Replaying: what the others did before the recorded wait was
+            // over comes before this in the order.
+            _ if crate::record::replaying() => {
+                crate::record::turn(crate::record::SETTLE, 0);
+                0
+            }
             _ => {
                 (*me).settles = true;
                 settle(g, if op == 2 { 20 } else { 4 });
                 (*me).settles = false;
+                if crate::record::on() {
+                    crate::record::result(crate::record::SETTLE, 0, 0, 0);
+                }
                 0
             }
         }
@@ -4721,12 +4743,8 @@ pub extern "C" fn dovy_rt_now() -> i64 {
     let w = worker();
     // SAFETY: this thread's worker, or null; a simulation's clock moves
     // only on its own thread.
-    unsafe {
-        if !w.is_null() && !(*w).sim.is_null() {
-            return (*(*w).sim).now as i64;
-        }
-    }
-    let now = sys::now() as i64;
+    let simulated = unsafe { (!w.is_null() && !(*w).sim.is_null()).then(|| (*(*w).sim).now as i64) };
+    let now = simulated.unwrap_or_else(|| sys::now() as i64);
     if crate::record::on() {
         return crate::record::clock(crate::record::MONOTONIC, now);
     }
@@ -4748,13 +4766,13 @@ pub extern "C" fn dovy_rt_cpu_now() -> i64 {
 pub extern "C" fn dovy_rt_wall_now() -> i64 {
     let w = worker();
     // SAFETY: as in `dovy_rt_now`.
-    unsafe {
-        if !w.is_null() && !(*w).sim.is_null() {
+    let simulated = unsafe {
+        (!w.is_null() && !(*w).sim.is_null()).then(|| {
             let sim = (*w).sim;
-            return (*sim).wall_base.saturating_add((*sim).now as i64);
-        }
-    }
-    let now = sys::wall_now();
+            (*sim).wall_base.saturating_add((*sim).now as i64)
+        })
+    };
+    let now = simulated.unwrap_or_else(sys::wall_now);
     if crate::record::on() {
         return crate::record::clock(crate::record::WALL, now);
     }
@@ -4867,6 +4885,10 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
 /// worker; nothing if it was disarmed (a test clock reaching a limit).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_timeout_fire(id: i64) {
+    if crate::record::replaying() {
+        // It fires where the recording says, as the others do.
+        return;
+    }
     lock();
     // SAFETY: `LOCK` is held; the workers live for the program.
     unsafe {
@@ -4875,6 +4897,9 @@ pub extern "C" fn dovy_rt_timeout_fire(id: i64) {
                 (*w).timers.remove(t);
                 TIMERS -= 1;
                 forget_timer(t);
+                if crate::record::on() {
+                    crate::record::result(crate::record::FIRE, (*(*t).fiber).number, (*t).id, 0);
+                }
                 cancel_locked((*t).fiber, (*t).id);
                 crate::raw_free(t.cast());
                 break;

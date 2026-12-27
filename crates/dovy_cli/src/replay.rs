@@ -17,7 +17,7 @@ use crate::{BuildArgs, Failure};
 const MAGIC: &[u8] = b"DOVYTRACE\n";
 /// The format and the stage this `dovy` reads, as the runtime writes them.
 const FORMAT: u32 = 2;
-const STAGE: u32 = 3;
+const STAGE: u32 = 4;
 
 /// The ordered operations, from this kind up to `ENDED`: a fiber, an
 /// object and a value. The other operations, the inputs and the one that

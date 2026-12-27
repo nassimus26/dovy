@@ -37,8 +37,18 @@
 //! replay gives it back and touches nothing. An operation whose arguments
 //! are not the recorded ones, the bytes it writes among them, diverges.
 //!
-//! Everything else that reaches outside a fiber (a parallel loop, a test
-//! clock, a foreign call, a platform thread) is outside what is built: the recording ends there with a mark, and the
+//! **Stage 4**, the simulations of 19.9, clusters among them: whether a
+//! fiber entered one is an input, and so is each reading of its virtual
+//! clock. The order holds the rest, its timeouts included, so a replay
+//! simulates nothing. The result of a C function declared
+//! `@Foreign(writes = false)` is an input too ([`FOREIGN`]).
+//!
+//! The parts of a parallel loop write nothing another part does, so a
+//! recorded run and its replay run them one after the other on the
+//! calling fiber.
+//!
+//! Everything else that reaches outside a fiber (any other
+//! foreign call, a platform thread) is outside what is built: the recording ends there with a mark, and the
 //! replay stops there and says so ([`outside`]). The program that is
 //! recorded is never stopped.
 //!
@@ -92,7 +102,7 @@ const FORMAT: u32 = 2;
 /// What the header holds a digest of, under the recording's key: a replay
 /// given another key says so at the start, not at the first operation.
 const KEY_CHECK: &[u8] = b"dovy recording key";
-const STAGE: u32 = 3;
+const STAGE: u32 = 4;
 
 /// Whether this run is a replay.
 #[inline(always)]
@@ -113,6 +123,11 @@ pub(crate) const PROCESS: u8 = 6;
 pub(crate) const SIGNAL: u8 = 7;
 /// A line of the console's input, with status 1 at its end.
 pub(crate) const CONSOLE: u8 = 8;
+/// Whether a fiber entered a simulation (19.9).
+const SIMULATION: u8 = 9;
+/// The result of a C function declared `writes = false`; the digest is of
+/// its arguments, the addresses among them left out.
+const FOREIGN: u8 = 10;
 /// From `0x40`, the ordered operations. A fiber starts another, whose
 /// number is the object; a fiber's function has returned.
 const START: u8 = 0x40;
@@ -179,6 +194,8 @@ pub(crate) const WEAK_READ: u8 = 0x7A;
 const IDENTITY: u8 = 0x7B;
 /// A fiber asks which stripe of a striped counter it adds to: the value.
 const STRIPE: u8 = 0x7C;
+/// A test clock's wait, until every other fiber of its test waits, is over.
+pub(crate) const SETTLE: u8 = 0x7D;
 pub(crate) const LOAD: u64 = 1;
 pub(crate) const STORE: u64 = 2;
 pub(crate) const SWAP: u64 = 3;
@@ -826,6 +843,9 @@ fn kind_name(kind: u8) -> &'static [u8] {
         NETWORK => b"an operation on the network",
         PROCESS => b"an operation on a process",
         SIGNAL => b"a look at what the system asked of the program",
+        FOREIGN => b"a foreign call",
+        SIMULATION => b"the start of a simulation",
+        SETTLE => b"the end of a test clock's wait",
         CONSOLE => b"a line of the console's input",
         START => b"the start of a fiber",
         END => b"the end of a fiber",
@@ -1632,6 +1652,39 @@ fn number_input(kind: u8, digest: u64, real: i64) -> i64 {
 /// The number of carriers the program is told.
 pub(crate) fn carriers(real: i64) -> i64 {
     number_input(CARRIERS, digest_of(|_| {}), real)
+}
+
+/// The digest of a foreign call: its slots, those that hold a value.
+pub(crate) fn foreign_digest<'a>(shape: i64, args: &mut dyn Iterator<Item = &'a [u8]>) -> u64 {
+    digest_of(|d| {
+        d.number(shape as u64);
+        for a in args {
+            d.text(a);
+        }
+    })
+}
+
+/// Replaying: the recorded result of the foreign call, which is not made.
+pub(crate) fn foreign_replayed(digest: u64) -> Option<&'static [u8]> {
+    if !replaying() {
+        return None;
+    }
+    let bytes = replayed(FOREIGN, digest);
+    replaying().then_some(bytes)
+}
+
+/// Recording: the result of the foreign call just made.
+pub(crate) fn foreign_recorded(digest: u64, result: &[u8]) {
+    lock();
+    if MODE.load(Ordering::Relaxed) == RECORDING {
+        operation(FOREIGN, digest, result, b"");
+    }
+    unlock();
+}
+
+/// How entering a simulation went, as `dovy_rt_sim_enter` says it.
+pub(crate) fn simulation(real: i64) -> i64 {
+    number_input(SIMULATION, digest_of(|_| {}), real)
 }
 
 fn system_digest(op: i64, a: &[u8], b: &[u8], with_arguments: bool) -> u64 {

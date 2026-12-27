@@ -283,11 +283,70 @@ pub(crate) fn collect(cx: &mut Cx) {
             );
             ok = false;
         }
+        match foreign_writes(&node) {
+            Some(true) => {}
+            Some(false) => {
+                ok = reads_only(cx, f, file, name_range) && ok;
+                if ok {
+                    cx.hir.foreign_reads.insert(f);
+                }
+            }
+            None => {
+                cx.error(file, name_range, "`writes` of `@Foreign` is written `true` or `false`", None);
+                ok = false;
+            }
+        }
         if ok {
             cx.hir.foreign.insert(f);
         }
     }
     allocator_pair(cx);
+}
+
+/// What `writes` of the `@Foreign` on `decl` says, `true` unless written;
+/// `None` when it is no literal.
+fn foreign_writes(decl: &SyntaxNode) -> Option<bool> {
+    let list = decl
+        .children()
+        .filter(|n| n.kind() == ANNOTATION && n.children().any(|p| p.kind() == PATH && p.text() == "Foreign"))
+        .find_map(|a| a.children().find(|n| n.kind() == ARG_LIST));
+    let Some(list) = list else { return Some(true) };
+    let args: Vec<String> =
+        list.children().map(|a| a.text().to_string().split_whitespace().collect::<String>()).collect();
+    let named = args.iter().find_map(|a| a.strip_prefix("writes=").or(a.strip_prefix("writes:")));
+    let second = args.get(1).map(String::as_str).filter(|a| !a.contains('='));
+    match named.or(second) {
+        None | Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => None,
+    }
+}
+
+/// Check a C function declared `writes = false`: a replay gives its result
+/// without calling it, so the result is a value and not an address, and it
+/// is given nothing it could call.
+fn reads_only(cx: &mut Cx, f: crate::FuncId, file: usize, range: TextRange) -> bool {
+    let def = &cx.hir.funcs[f.0 as usize];
+    let ret = def.ret;
+    let calls = def.params.iter().find(|p| {
+        let ty = cx.hir.inner(p.ty).unwrap_or(p.ty);
+        cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == cx.hir.cfn)
+    });
+    if let Some(p) = calls {
+        let message = format!("`writes = false`, but the parameter `{}` is a function C can call", p.name);
+        let help = "a function that calls Dovy back may change any of its memory: leave `writes` out";
+        cx.error(file, range, message, Some(help.into()));
+        return false;
+    }
+    let value = matches!(ret, Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_)) || is_c_enum(cx, ret);
+    if !value {
+        let message = format!("`writes = false`, but the result is {}", crate::check::a(&cx.show(ret)));
+        let help = "a replay does not call the function, so an address or a structure it gave would hold nothing: \
+             only a number, a `Bool`, a `Char` or a C enum can be the result; leave `writes` out";
+        cx.error(file, range, message, Some(help.into()));
+        return false;
+    }
+    true
 }
 
 /// Check an `@Interrupt(line)` function (chapter 23.8). A microcontroller's

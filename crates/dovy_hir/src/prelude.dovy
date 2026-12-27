@@ -6495,7 +6495,10 @@ pub(read) value CStr() {
 
 /// Name a C function the binding calls; `import c` writes these
 /// (chapter 15.2). The symbol is the function's name unless given.
-pub annotation Foreign(symbol: String = "") on Function
+/// `writes = false` says that the C function writes no memory of Dovy's
+/// and calls no Dovy function, so that a recorded run can hold its result
+/// (chapter 33.4).
+pub annotation Foreign(symbol: String = "", writes: Bool = true) on Function
 
 /// Let C call a top-level function by its symbol: the name given, or the
 /// function's package path and name joined by `_` (chapters 15.2 and 25.8).
