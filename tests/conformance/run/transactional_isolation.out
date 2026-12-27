@@ -1,0 +1,57 @@
+  begin serializable
+  commit
+strict: Ok(())
+dirty: Err(no `read uncommitted` here)
+  begin 
+  commit
+usual: Ok(())
+  begin 
+  rollback
+strictInside: Err(a method that needs `Serializable` was called in a transaction at `ReadCommitted`, the level known of it: ask for `Serializable` where the transaction starts)
+  begin serializable
+  commit
+strictInStrict: Ok(())
+  begin 
+  rollback
+nestedInside: Err(a method that needs `RepeatableRead` was called in a transaction at `ReadCommitted`, the level known of it: ask for `RepeatableRead` where the transaction starts)
+Ok(3), open: false
+  begin 
+  rollback
+waits: Err(the transaction ran past its timeout of PT0.02S and was rolled back)
+  begin 
+  rollback
+works: Err(the transaction ran past its timeout of PT0.005S and was rolled back)
+  begin 
+  commit
+inTime: Ok(())
+  begin 
+  inside: Err(the transaction ran past its timeout of PT0.02S and was rolled back)
+  rollback
+forgets: Err(the transaction ran past its timeout of PT0.02S and was rolled back)
+  begin 
+  savepoint dovy_sp1
+  rollback to savepoint dovy_sp1
+  inside: Err(the transaction ran past its timeout of PT0.02S and was rolled back)
+  commit
+keeps: Ok(())
+  begin serializable
+  rollback
+  begin serializable
+  rollback
+  begin serializable
+  commit
+again: Ok(()), runs: 3
+Ok(6), open: false
+  begin 
+  rollback
+  after the rollback
+slow: null
+Ok(6), open: false
+  begin 
+  commit
+usual: Ok(())
+Err(`isolation` and `timeout` are for a transaction, and `Supports` starts none)
+plain: Err(the driver of this database (`sql`) cannot start a transaction at `Serializable`: it has no `begin` that sets the level)
+plain usual: Ok(())
+Ok(1), open: false
+memory: Ok(())

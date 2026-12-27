@@ -1921,16 +1921,15 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
     @Transactional(readOnly = true)
     fun history(customer: Int): Result&lt;List&lt;Order&gt;&gt; = orders.findByCustomerIdOrderByPlacedAtDesc(customer)
 }</code></pre></div>
-<p><code>isolation</code> and <code>timeout</code> do not work yet: do not rely on them.</p>
+<p><code>isolation</code> asks for a level, such as <code>Isolation.Serializable</code>. If the database cannot give it, the function returns an error and nothing runs.</p>
+<p><code>timeout</code> stops the function when it takes too long, and undoes its changes.</p>
 <details class="deep"><summary>Read more</summary>
-<p><strong>Current limitation.</strong> An explicit <code>isolation</code> is accepted but does not change the database isolation level. The built-in annotation has no <code>timeout</code> parameter, so specifying it is a compile error. The example below describes the target API.</p>
-<p>Do not rely on either option for transaction guarantees in the current implementation.</p>
 <div class="table"><table>
 <tr><th>Parameter</th><th>Values</th><th>Default</th></tr>
 <tr><td><code>propagation</code></td><td><code>Required</code>: join the current transaction or start one.<details class="more"><summary>Read more</summary><ul><li><code>RequiresNew</code>: suspend the current one and run in a new one, committed or rolled back on its own.</li><li><code>Nested</code>: a savepoint inside the current one, rolled back alone on <code>Err</code> (a new transaction when there is none).</li><li><code>Mandatory</code>: there must be one.</li><li><code>Supports</code>: join one if there is one.</li><li><code>NotSupported</code>: run outside, suspending the current one.</li><li><code>Never</code>: there must be none</li></ul></details></td><td><code>Required</code></td></tr>
-<tr><td><code>isolation</code></td><td><code>Default</code> (the database's), <code>ReadCommitted</code>, <code>RepeatableRead</code>, <code>Serializable</code>; <code>ReadUncommitted</code> where the database has it</td><td><code>Default</code></td></tr>
+<tr><td><code>isolation</code></td><td><code>Default</code> (the database's), <code>ReadCommitted</code>, <code>RepeatableRead</code>, <code>Serializable</code>; <code>ReadUncommitted</code> where the database has it. The transaction has the level asked for or a stronger one, or the call is an error and the method does not run</td><td><code>Default</code></td></tr>
 <tr><td><code>readOnly</code></td><td><code>true</code> starts a read-only transaction; a write inside it is an error from the database, and a repository method that writes, called inside it, is a compile error when the call is visible</td><td><code>false</code></td></tr>
-<tr><td><code>timeout</code></td><td>a <code>Duration</code>: past it the transaction is cancelled and rolled back, and the call returns <code>Err(TimedOut)</code></td><td>none</td></tr>
+<tr><td><code>timeout</code></td><td>a <code>Duration</code>: past it the transaction is cancelled and rolled back, and the call returns an <code>Err</code> of the kind <code>TimedOut</code></td><td>none</td></tr>
 <tr><td><code>db</code></td><td>which database, when the program has more than one (24.4)</td><td>the only one</td></tr>
 </table></div>
 <ul>
@@ -1945,6 +1944,15 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p>Calling an <code>@Http</code> client, sending a message or sleeping inside a transaction is a warning that suggests <code>afterCommit</code>, since the transaction holds a connection and locks while it waits.</p>
 <p>A transaction cannot be passed to another fiber: a <code>spawn</code> inside one runs outside it, and a <code>Mandatory</code> function called there is an error.</p>
 </details></li>
+<li><strong>The level asked for, or an error.</strong> A database without the level refuses the transaction, and so does a driver that cannot set it: a method that asks for <code>Serializable</code> never runs at less.<details class="more"><summary>Read more</summary>
+<p>The level is chosen when a transaction begins, so a method that joins one (<code>Required</code>, <code>Nested</code>, <code>Mandatory</code>) needs a transaction known to have its level, and is an error in a weaker one: ask for the level on the method that starts the transaction.</p>
+<p><code>Default</code> asks for nothing, and joins any. <code>isolation</code> and <code>timeout</code> on <code>Supports</code>, <code>NotSupported</code> or <code>Never</code>, which start no transaction, are compile errors.</p>
+</details></li>
+<li><strong>A timeout covers the method's body</strong>, from the moment the transaction has begun: the statement running is stopped on the server, and nothing the body did is kept.<details class="more"><summary>Read more</summary>
+<p>The commit is not cut short, since its outcome would then be unknown. A body that meets no cancellation point (<a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>) runs to its end and is rolled back then.</p>
+<p>In a method that joined a transaction, the time running out leaves part of the method's work in it, so the whole transaction can then only roll back; <code>Nested</code> rolls back its savepoint alone.</p>
+<p>With <code>@Retry</code>, each attempt has the whole <code>timeout</code>, and running out of it is retried only when asked (<code>on = ["TimedOut"]</code>).</p>
+</details></li>
 <li><strong>Retries are whole.</strong> <code>@Retry</code> on a <code>@Transactional</code> function retries the whole transaction, a new one each time, when the error <code>isTransient</code> (a serialization failure, a deadlock, a lost connection before commit).<details class="more"><summary>Read more</summary>
 <p><code>@Retry</code> inside a transaction, on a function it calls, is a compile error, since retrying part of a transaction repeats work the transaction already holds.</p>
 </details></li>
@@ -1957,8 +1965,11 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>@Transactional</code> is implemented on methods of a class with a <code>sql.Database</code> field: the method's body moves to a private <code>__tx_&lt;name&gt;</code> and the method runs it through <code>Database.run</code>, so calls from inside the class go through the transaction too.</p>
 <p><code>Required</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
-<p><code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it.</p>
-<p>Not yet: <code>RequiresNew</code> (it needs a second connection, a compile error for now), <code>isolation</code> (accepted but ignored) and <code>timeout</code> (unknown annotation argument).</p>
+<p><code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it. <code>isolation</code> and <code>timeout</code> are applied.</p>
+<p>PostgreSQL takes the level with <code>begin</code> and MySQL just before it. SQLite and the database in memory run every transaction as serializable, unless SQLite was told to read uncommitted rows.</p>
+<p>Dovy-DB has the three levels from <code>ReadCommitted</code> up, and runs <code>ReadUncommitted</code> as <code>ReadCommitted</code>, as PostgreSQL does. A <code>Driver</code> sets the level in its <code>begin(isolation)</code>, and one without it starts transactions only at <code>Default</code>.</p>
+<p>A PostgreSQL connection, alone or in a pool, serves the next statement after a timeout, as a MySQL connection of a pool does; a MySQL connection used alone is closed. A statement of SQLite runs to its end.</p>
+<p>Not yet: <code>RequiresNew</code> (it needs a second connection, a compile error for now) and <code>db</code> (an unknown argument).</p>
 <p><code>@Retry</code> on a <code>@Transactional</code> method retries the whole transaction, a new one each time, when the error <code>isTransient</code> (<code>sql.DbError</code> is for a conflict, 40001 and 40P01), and joins an outer transaction without retrying; its <code>maxDelay</code> is not applied yet.</p>
 </details>
 <h3 id="replicating-between-databases">Replicating between databases</h3>

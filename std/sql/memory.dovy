@@ -1139,6 +1139,13 @@ pub class MemoryDriver() : Driver {
 
     override fun dialect(): String = "memory"
 
+    // The database belongs to one fiber, which runs its transactions one
+    // after the other: they are serializable, whatever level is asked.
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        execute("begin", [])?
+        return Ok(Isolation.Serializable)
+    }
+
     var tables: List<Table> = []
     // The tables as they were at `begin`, to go back to at `rollback`.
     var saved: List<List<Table>> = []

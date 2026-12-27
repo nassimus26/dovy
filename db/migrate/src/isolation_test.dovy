@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The isolation `@Transactional` asks for (spec 24.6), on an embedded
+// Dovy-DB: two transactions that conflict only at the level asked for, and
+// both commit below it.
+
+import fs
+import sql
+import dovydb
+
+// Two doctors, both on call; one may leave while the other stays.
+class Rota(db: sql.Database) {
+    fun leave(id: Int, meanwhile: () -> Unit): Result<Unit> {
+        let n = sql.number(db, "select count(*) from doctors where oncall = 1", [])?
+        meanwhile()
+        if n > 1 {
+            db.execute("update doctors set oncall = 0 where id = ?", [sql.toValue(id)])?
+        }
+        return Ok(())
+    }
+
+    @Transactional(isolation = Isolation.Serializable)
+    pub fun serializable(id: Int, meanwhile: () -> Unit): Result<Unit> = leave(id, meanwhile)
+
+    @Transactional(isolation = Isolation.RepeatableRead)
+    pub fun repeatable(id: Int, meanwhile: () -> Unit): Result<Unit> = leave(id, meanwhile)
+
+    // Reads the same row before and after another transaction changed it.
+    fun twice(meanwhile: () -> Unit): Result<(Int, Int)> {
+        let a = sql.number(db, "select oncall from doctors where id = 1", [])?
+        meanwhile()
+        return Ok((a, sql.number(db, "select oncall from doctors where id = 1", [])?))
+    }
+
+    @Transactional(isolation = Isolation.RepeatableRead)
+    pub fun steady(meanwhile: () -> Unit): Result<(Int, Int)> = twice(meanwhile)
+
+    @Transactional(isolation = Isolation.ReadCommitted)
+    pub fun moving(meanwhile: () -> Unit): Result<(Int, Int)> = twice(meanwhile)
+
+    @Transactional
+    pub fun usual(meanwhile: () -> Unit): Result<(Int, Int)> = twice(meanwhile)
+
+    @Transactional(isolation = Isolation.ReadUncommitted)
+    pub fun dirty(meanwhile: () -> Unit): Result<(Int, Int)> = twice(meanwhile)
+
+    // Joins the transaction of `outer`, at a level it has.
+    @Transactional(isolation = Isolation.ReadUncommitted)
+    pub fun outer(): Result<(Int, Int)> = moving { }
+
+    @Transactional
+    pub fun joins(): Result<Unit> = serializable(1) { }
+}
+
+// Two sessions of one database.
+fun two(name: String): (sql.Database, sql.Database) {
+    let base = ".dovy-build/dovydb-isolation-$name-${__wallNanos()}"
+    _ = fs.createDir(base, parents = true)
+    let db = dovydb.Database.open(base).ok() ?? fail("cannot open $base")
+    let a = Embedded(db).database
+    need(a.execute("create table doctors (id integer primary key, oncall integer not null)"))
+    need(a.execute("insert into doctors (id, oncall) values (1, 1), (2, 1)"))
+    return (a, Embedded(db).database)
+}
+
+fun onCall(db: sql.Database): Int = need(sql.number(db, "select count(*) from doctors where oncall = 1", []))
+
+test "a write skew commits at repeatable read and is refused at serializable" {
+    let (a, b) = two("skew")
+    need(Rota(a).repeatable(1) { need(Rota(b).repeatable(2) { }) })
+    assert onCall(a) == 0
+
+    need(a.execute("update doctors set oncall = 1"))
+    let r = Rota(a).serializable(1) { need(Rota(b).serializable(2) { }) }
+    match r {
+        Ok(_) -> fail("the write skew was committed")
+        Err(e) -> { assert e.isTransient, e.message }
+    }
+    assert onCall(a) == 1
+}
+
+test "a row read again keeps its value from repeatable read up" {
+    let (a, b) = two("reads")
+    fun change(n: Int) {
+        need(b.execute("update doctors set oncall = ? where id = 1", [sql.toValue(n)]))
+    }
+    assert need(Rota(a).steady { change(0) }) == (1, 1)
+    assert need(Rota(a).moving { change(1) }) == (0, 1)
+    // The default of a session is `read committed`.
+    assert need(Rota(a).usual { change(0) }) == (1, 0)
+}
+
+test "read uncommitted runs as read committed: a row not committed is not seen" {
+    let (a, b) = two("dirty")
+    let seen = Rota(a).dirty {
+        need(b.execute("begin"))
+        need(b.execute("update doctors set oncall = 0 where id = 1"))
+    }
+    assert need(seen) == (1, 1)
+    need(b.execute("rollback"))
+    assert need(Rota(a).outer()) == (1, 1)
+}
+
+test "a level the open transaction has not is an error" {
+    let (a, _) = two("weaker")
+    match Rota(a).joins() {
+        Ok(_) -> fail("joined a transaction at a weaker level")
+        Err(e) -> { assert e.message.contains("needs `Serializable`"), e.message }
+    }
+    assert onCall(a) == 2
+}
