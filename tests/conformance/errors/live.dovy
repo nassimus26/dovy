@@ -1,0 +1,166 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Live` (33.2): a method that needs a live object is not called through
+// a name whose object was certainly closed or consumed.
+
+class Doc(pub name: String) : Closeable {
+    @Live
+    pub fun read(): Result<Int, String> = Ok(name.byteCount)
+
+    @Live
+    pub fun note(n: Int) {
+        print("$name $n")
+    }
+
+    @Live
+    @Consumes
+    pub fun commit(): Result<Unit, String> = Ok(Unit)
+
+    pub fun close() {
+        print("closed $name")
+    }
+}
+
+class Response {
+    @Live
+    @Consumes
+    pub fun send(text: String) {
+        print(text)
+    }
+}
+
+// A mark on a trait method holds for what implements it, and `Channel`
+// is `Closeable` through the trait.
+trait Channel : Closeable {
+    @Live
+    fun push(n: Int)
+}
+
+class Pipe : Channel {
+    pub fun push(n: Int) {
+        print(n)
+    }
+
+    pub fun close() {}
+}
+
+// A mark on an `open` method holds for what replaces it.
+open class Base : Closeable {
+    @Live
+    pub open fun step() {}
+
+    pub fun close() {}
+}
+
+class Derived : Base() {
+    pub override fun step() {
+        print("step")
+    }
+}
+
+fun closed(): Result<Int, String> {
+    let doc = Doc("a")
+    let n = doc.read()?
+    doc.close()
+    print(doc.name)
+    return Ok(n + doc.read()?)
+}
+
+fun sentTwice(response: Response) {
+    response.send("a")
+    response.send("b")
+}
+
+fun afterCommit(doc: Doc): Result<Unit, String> {
+    let _ = doc.commit()?
+    doc.note(1)
+    return Ok(Unit)
+}
+
+fun bothBranches(flag: Bool, doc: Doc) {
+    if flag {
+        doc.close()
+    } else {
+        print("quiet")
+        doc.close()
+    }
+    doc.note(2)
+}
+
+fun oneBranchLeaves(flag: Bool, doc: Doc) {
+    if flag {
+        doc.close()
+    } else {
+        return
+    }
+    doc.note(3)
+}
+
+fun narrowed(doc: Doc?) {
+    if doc != null {
+        doc.close()
+        doc.note(4)
+    }
+}
+
+fun bounded<T: Channel>(channel: T) {
+    channel.close()
+    channel.push(1)
+}
+
+fun boxed(channel: any Channel, pipe: Pipe, derived: Derived) {
+    channel.close()
+    channel.push(2)
+    pipe.close()
+    pipe.push(3)
+    derived.close()
+    derived.step()
+}
+
+fun loops(doc: Doc, other: Doc) {
+    outer: while true {
+        while true {
+            doc.close()
+            break outer
+        }
+    }
+    doc.note(5)
+    for i in 0..<3 {
+        let made = Doc("made")
+        made.close()
+        made.note(i)
+    }
+    other.close()
+    for i in 0..<3 {
+        other.note(i)
+    }
+}
+
+fun insideLambda(): () -> Unit {
+    return { ->
+        let doc = Doc("inner")
+        doc.close()
+        doc.note(6)
+    }
+}
+
+fun argument(doc: Doc) {
+    doc.note({
+        doc.close()
+        7
+    })
+}
+
+// Written where it says nothing.
+class Plain {
+    @Live
+    pub fun read(): Int = 1
+}
+
+@Live
+fun free() {}
+
+fun main() {
+    insideLambda()()
+}

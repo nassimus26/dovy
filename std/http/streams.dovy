@@ -31,6 +31,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
 
     // The status and headers of the response, sent before any of its body.
     // Calling it is optional: the first `send` sends 200 with no headers.
+    @Live
     pub fun respond(status: Int = 200, headers: Headers = Headers()) {
         if headSent {
             fail("the response's status and headers were already sent")
@@ -43,6 +44,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
     pub get responded: Bool = headSent
 
     // Send `data` as the next piece of the response body, at once.
+    @Live
     pub fun send(data: Bytes) {
         if ended {
             fail("the response has already ended")
@@ -57,6 +59,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
 
     // End the response, with `trailers` after its body. Done when the
     // handler returns, if it has not done it itself.
+    @Consumes
     pub fun finish(trailers: Headers = Headers()) {
         if ended {
             return
@@ -70,6 +73,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
 
     // End the response short, so that the client does not take what it has
     // for the whole: the connection, or its HTTP/2 stream, is broken off.
+    @Consumes
     pub fun abort() {
         if ended {
             return
@@ -357,6 +361,7 @@ pub class ClientStream(internal client: Client, internal pooled: Pooled, interna
     var closed = false
 
     // Send `data` as the next piece of the request body.
+    @Live
     pub fun send(data: Bytes): Result<Unit, HttpError> {
         if sentEnd {
             return Err(HttpError(HttpErrorKind.Malformed, "the request body has already ended"))
@@ -398,6 +403,7 @@ pub class ClientStream(internal client: Client, internal pooled: Pooled, interna
     // The next piece of the response body, or null once it has ended.
     // With `within`, gives an empty piece if nothing arrived in that time,
     // so a caller can send more of its request between reads.
+    @Live
     pub fun receive(within: Duration? = null): Result<Bytes?, HttpError> {
         while true {
             let s = h2.streams.get(id) ?? h2.gone.get(id) ?? return Err(HttpError(HttpErrorKind.Network, "the server reset the stream"))
