@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fluent assertions (19.3) used together: instants, dates, durations, sets
+// and patterns; a class compared with the value sent for it; comparators,
+// patterns and time tolerance; hidden fields; a generic caller; the
+// expression in the messages.
+
+import time.{Date, Instant}
+
+class Address(pub city: String, pub zip: String?)
+
+class Account(pub id: Int, pub email: String, @Hidden pub password: String, pub address: Address, pub at: Instant, pub sizeCache: Int)
+
+value AddressDto(pub city: String, pub zip: String)
+
+value AccountDto(pub email: String, pub address: AddressDto, pub id: Int, pub extra: Int)
+
+fun account(email: String, password: String, at: Int, cache: Int): Account =
+    Account(1, email, password, Address("Paris", "75001"), Instant(at), cache)
+
+fun says(body: () -> Unit) {
+    match catchFailure(body) {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+}
+
+fun checksAll(n: Int) {
+    softly {
+        assertThat(n).isEqualTo(2)
+        assertThat(n + 1).isGreaterThan(5)
+    }
+}
+
+fun same<T>(a: T, b: T) {
+    assertThat(a).usingRecursiveComparison().isEqualTo(b)
+}
+
+fun main() {
+    // Time.
+    let start = Instant(0)
+    assertThat(start).isBefore(Instant(5)).isCloseTo(Instant(1000), within = 1ms)
+    says { assertThat(start).isAfter(Instant(1000000000)) }
+    assertThat(Date(2026, 12, 26)).isAfter(Date(2026, 12, 25)).isBefore(Date(2027, 1, 1))
+    assertThat(1s).isCloseTo(1001ms, within = 5ms).isLessThan(2s)
+    says { assertThat(1s).isCloseTo(2s, within = 5ms) }
+    assertThat { 3 }.completesWithin(1h).isEqualTo(3)
+
+    // Sets and patterns.
+    let set: Set<Int> = [1, 2, 3]
+    assertThat(set).hasSize(3).contains(1, 3).doesNotContain(4).containsOnly(3, 2, 1)
+    says { assertThat(set).containsOnly(1, 2, 4) }
+    assertThat("order-42").matchesPattern(Regex("order-[0-9]+")).containsMatch(Regex("[0-9]"))
+    says { assertThat("order-42").matchesPattern(Regex("[0-9]+")) }
+    says { assertThat("order").containsMatch(Regex("[0-9]")) }
+
+    // Field by field.
+    let a = account("ada@x.org", "s3cret", 100, 1)
+    let b = account("ADA@x.org", "s3cret", 900, 2)
+    assertThat(a).usingRecursiveComparison().ignoringFieldsMatching(Regex(".*Cache")).withTimeTolerance(1ms)
+        .withComparatorForFields({ x: String, y: String -> x.lower() == y.lower() }, "email").isEqualTo(b)
+    says { assertThat(a).usingRecursiveComparison().isEqualTo(account("ada@x.org", "other", 100, 1)) }
+    let dto = AccountDto("ada@x.org", AddressDto("Paris", "75001"), 1, 0)
+    assertThat(a).usingRecursiveComparison().ignoringFields("password", "at", "sizeCache", "extra").isEqualTo(dto)
+    says { assertThat(a).usingRecursiveComparison().ignoringFields("password", "at").isEqualTo(AccountDto("ada@x.org", AddressDto("Lyon", "75001"), 2, 0)) }
+    assertThat(dto).isEqualToIgnoring(AccountDto("ada@x.org", AddressDto("Paris", "75001"), 1, 9), "extra")
+    says { assertThat(dto).isEqualToIgnoring(AccountDto("x", AddressDto("Paris", "75001"), 1, 9), "extra") }
+    same([a], [a])
+    says { same(dto, AccountDto("x", AddressDto("Paris", "75001"), 1, 0)) }
+
+    // Every failed check of a function.
+    says { checksAll(3) }
+    says { assertThat(set.count + 1).describedAs("the size").isEqualTo(3) }
+}

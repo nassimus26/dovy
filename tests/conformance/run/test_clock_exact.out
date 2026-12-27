@@ -1,0 +1,11 @@
+-- computing before each sleep
+[slow 1 at 1s, slow 2 at 2s, slow 3 at 3s]
+-- a server outside the clock
+[answer 2 at 4s, answer 4 at 5s, answer 6 at 6s]
+-- a timeout set after some work
+null
+-- a file between two sleeps
+[read 1 at 9s, read 2 at 10s, read 3 at 11s]
+-- two fibers that advance at once
+13s
+true

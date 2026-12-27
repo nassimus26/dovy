@@ -948,6 +948,23 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             None => return,
         }
     }
+    // What a test puts in the place of each (13.6), by its name: nothing
+    // for `disabling`, or another annotation.
+    let mut others: Vec<Vec<(String, Option<(usize, Made)>)>> = Vec::new();
+    for (_, u) in list {
+        let mut found = Vec::new();
+        for by in cx.swaps.get(&u.ann).cloned().unwrap_or_default() {
+            let Some(b) = by else {
+                found.push((String::new(), None));
+                continue;
+            };
+            let k = cx.applies.iter().position(|a| a.ann == b && matches!(a.act, Act::Wrap { .. }));
+            let Some(k) = k else { continue };
+            let Some(m) = make(cx, k) else { return };
+            found.push((crate::swaps::key(cx, b), Some((k, m))));
+        }
+        others.push(found);
+    }
     let uf = s.file;
     let def = cx.hir.funcs[f.0 as usize].clone();
     for ((_, u), m) in list.iter().zip(&made) {
@@ -960,6 +977,20 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
                 Some("write the annotation on a function that calls it with the types it is used with".into()),
             );
             return;
+        }
+    }
+    if !def.generics.is_empty() {
+        for ((_, u), o) in list.iter().zip(&others) {
+            for (by, _) in o.iter().filter(|(_, o)| o.as_ref().is_some_and(|(_, m)| !m.states.is_empty())) {
+                let (name, by) = (ann_name(cx, u.ann), by.rsplit('.').next().unwrap_or(by));
+                cx.error(
+                    u.span.file,
+                    u.span.range,
+                    format!("a test replaces `@{name}` with `@{by}`, which keeps a value for the function it wraps, and `{}` is generic", def.name),
+                    Some("replace it with an annotation that keeps no value".into()),
+                );
+                return;
+            }
         }
     }
     let state = cx.ret_state[f.0 as usize];
@@ -997,7 +1028,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         .zip(&s.modes)
         .map(|(n, m)| if *m == Mode::Lazy { format!("{{ -> {n} }}") } else { n.to_string() })
         .collect();
-    let args = if values.len() == 1 { values[0].clone() } else { format!("({})", values.join(", ")) };
+    let args_value = if values.len() == 1 { values[0].clone() } else { format!("({})", values.join(", ")) };
     // What calling the next level passes, from the arguments as one value;
     // an `inout` goes through a variable, written back once the wrap returns.
     let mut sets = String::new();
@@ -1028,7 +1059,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     let target = target_text(&s);
     // The outermost annotation reading `call.site`: the function takes
     // its call's site as a hidden last parameter.
-    let sited = made[0].sites;
+    let sited = made[0].sites || others[0].iter().any(|(_, o)| o.as_ref().is_some_and(|(_, m)| m.sites));
     // A component takes `modifier`, `key` and `ref` without declaring
     // them (30.2): optional parameters before the site, handed to the
     // wrap through `__withView`.
@@ -1067,7 +1098,6 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     }
     for (level, ((k, u), m)) in list.iter().zip(&made).enumerate().rev() {
         let at = u.span.range;
-        let template = bind(cx, uf, format!("__dovy_wrap{}", cx.applies[*k].ann.0), m.template);
         let inner = match s.method {
             // A method calls the next level as a method of its own type,
             // under a name only generated code uses.
@@ -1096,31 +1126,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         };
         let receiver = if s.method.is_some() || s.extension { "self" } else { "()" };
         let rtext = if s.method.is_some() || s.extension { s.declaring.as_str() } else { "Unit" };
-        let types = if m.typed { format!("<{atext}, {}, {}, {rtext}>", s.ret, s.declaring) } else { String::new() };
-        let received = if m.typed { format!(", {receiver}") } else { String::new() };
-        let annargs = args_text(cx, uf, &u.args);
-        let mut states = String::new();
-        for (j, (sname, init)) in m.states.iter().enumerate() {
-            let init = bind(cx, uf, format!("__dovy_winit{}_{j}", cx.applies[*k].ann.0), *init);
-            let gname = format!("__dovy_wstate{}_{level}_{j}", f.0);
-            let targs = if m.typed { types.clone() } else { format!("<{atext}, {}>", s.ret) };
-            let text = format!("lazy let {gname} = {init}{targs}({target}{annargs})\n");
-            let parse = dovy_syntax::parse(&text);
-            let Some(decl) = parse.tree().decls().find(|d| d.kind() == LET_DECL) else { return };
-            if !parse.errors().is_empty() {
-                cx.not_yet(uf, at, &format!("the state `{sname}` generated for this annotation"));
-                return;
-            }
-            crate::collect::lazy_let(cx, uf, &decl);
-            if let Some(Item::Const(getter)) = cx.lookup(uf, &gname) {
-                cx.synthetic.insert(getter, at);
-                if let Some(init) = cx.hir.lazy_lets.get(&getter).copied() {
-                    cx.synthetic.insert(init, at);
-                }
-            }
-            states.push_str(&format!(", {gname}"));
-        }
-        let shown = if m.shows {
+        let shown_text = {
             let values: Vec<String> = names
                 .iter()
                 .zip(&hidden)
@@ -1128,8 +1134,6 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
                 .collect();
             let quoted: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
             format!(", names = [{}], shown = {{ -> [{}] }}", quoted.join(", "), values.join(", "))
-        } else {
-            String::new()
         };
         let site = if level == 0 && sited { format!(", site = {SITE_PARAM}") } else { String::new() };
         let inside = format!("{inner}{}({})", s.targs, passed.join(", "));
@@ -1138,9 +1142,54 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         } else {
             format!("{sets}\n        let __dovy_r = {inside}{back}\n        __dovy_r\n   ")
         };
-        let mut call = format!(
-            "{template}{types}({target}, WrappedCall({args}{shown}{site}) {{ {taken} ->{inside} }}{received}{states}{annargs})",
-        );
+        // The function under one annotation: its own, or in a test the one
+        // that takes its place (13.6).
+        let around = |cx: &mut Cx, k: usize, m: &Made, given: &[FuncId], tag: &str| -> Option<String> {
+            let template = bind(cx, uf, format!("__dovy_wrap{}", cx.applies[k].ann.0), m.template);
+            let types = if m.typed { format!("<{atext}, {}, {}, {rtext}>", s.ret, s.declaring) } else { String::new() };
+            let received = if m.typed { format!(", {receiver}") } else { String::new() };
+            let annargs = args_text(cx, uf, given);
+            let mut states = String::new();
+            for (j, (sname, init)) in m.states.iter().enumerate() {
+                let init = bind(cx, uf, format!("__dovy_winit{}_{j}", cx.applies[k].ann.0), *init);
+                let gname = format!("__dovy_wstate{}_{level}{tag}_{j}", f.0);
+                let targs = if m.typed { types.clone() } else { format!("<{atext}, {}>", s.ret) };
+                let text = format!("lazy let {gname} = {init}{targs}({target}{annargs})\n");
+                let parse = dovy_syntax::parse(&text);
+                let Some(decl) = parse.tree().decls().find(|d| d.kind() == LET_DECL) else { return None };
+                if !parse.errors().is_empty() {
+                    cx.not_yet(uf, at, &format!("the state `{sname}` generated for this annotation"));
+                    return None;
+                }
+                crate::collect::lazy_let(cx, uf, &decl);
+                if let Some(Item::Const(getter)) = cx.lookup(uf, &gname) {
+                    cx.synthetic.insert(getter, at);
+                    if let Some(init) = cx.hir.lazy_lets.get(&getter).copied() {
+                        cx.synthetic.insert(init, at);
+                    }
+                }
+                states.push_str(&format!(", {gname}"));
+            }
+            let shown = if m.shows { shown_text.as_str() } else { "" };
+            Some(format!(
+                "{template}{types}({target}, WrappedCall({args_value}{shown}{site}) {{ {taken} ->{inside} }}{received}{states}{annargs})",
+            ))
+        };
+        let Some(mut call) = around(cx, *k, m, &u.args, "") else { return };
+        for (i, (by, other)) in others[level].iter().enumerate() {
+            let instead = match other {
+                Some((k, m)) => {
+                    let args = crate::swaps::arguments(cx, u.ann, &u.args, cx.applies[*k].ann);
+                    let Some(text) = around(cx, *k, m, &args, &format!("r{i}")) else { return };
+                    text
+                }
+                None => {
+                    format!("WrappedCall<{atext}, {}>({args_value}{site}) {{ {taken} ->{inside} }}.proceed()", s.ret)
+                }
+            };
+            let of = crate::swaps::key(cx, u.ann);
+            call = format!("if __annotationSwapped({of:?}, {by:?}) {{ {instead} }} else {{ {call} }}");
+        }
         let mut header = header.clone();
         if level == 0 && extras.len() == VIEW_PARAMS.len() {
             let given: Vec<&str> = extras.iter().map(|(n, added)| if *added { *n } else { "null" }).collect();

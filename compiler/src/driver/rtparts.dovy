@@ -51,6 +51,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_fiber_scope_get fiber",
     "dovy_rt_fiber_scope_swap fiber",
     "dovy_rt_yield fiber",
+    "dovy_rt_clock_group fiber",
     "dovy_rt_now fiber",
     "dovy_rt_cpu_now fiber",
     "dovy_rt_wall_now fiber",

@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `disabling(Timed) { ... }` and `replacing(Cached, with = NoCache) { ... }`
+// in a test (13.6), as crates/dovy_hir/src/swaps.rs: a build of tests
+// finds the annotations they name, and `wrap.dovy` gives each function
+// those wrap a choice made when it is called, by what the prelude's
+// `__annotationSwaps` holds for the task.
+
+import syntax.{Tree, Kind}
+
+const SWAP_CALLS: List<String> = ["disabling", "replacing"]
+
+// An annotation standing for another in a test: `ann` is -1 for none.
+internal value SwappedBy(pub name: String, pub apply: Int, pub made: Made?)
+
+// Whether `node` is an argument of a call of `disabling` or `replacing`.
+pub fun namesSwapped(tree: Tree, node: Int): Bool {
+    let arg = tree.parents[node]
+    if arg < 0 or tree.kinds[arg] != Kind.ARG {
+        return false
+    }
+    let list = tree.parents[arg]
+    let call = if list >= 0 then tree.parents[list] else -1
+    if call < 0 or tree.kinds[call] != Kind.CALL_EXPR {
+        return false
+    }
+    for c in tree.nodes(call) {
+        return SWAP_CALLS.contains(tree.textOf(c))
+    }
+    return false
+}
+
+extend Collector {
+    // The annotation that `node`, `Name` or `package.Name`, names in
+    // `file`, or -1.
+    internal fun swapNamed(file: Int, tree: Tree, node: Int): Int {
+        let parts = tree.textOf(node).split(".")
+        var found: Item? = null
+        if parts.count == 1 {
+            found = lookup(file, "@${parts[0].trim()}")
+        } else if parts.count == 2 {
+            let pkg = pkgs.alias(file, parts[0].trim())
+            found = if pkg >= 0 then pkgs.exported(pkg, "@${parts[1].trim()}") else null
+        }
+        let got = found ?? return -1
+        return if got.kind == ANNOTATION then got.id else -1
+    }
+
+    // The name the running program knows an annotation by.
+    internal fun swapKey(ann: Int): String {
+        let def = program.annotationDefs[ann]
+        return "${pkgs.names[pkgs.pkgOf(def.file)]}.${def.name}"
+    }
+
+    // The `apply` that makes `ann` wrap functions, or -1.
+    internal fun wrapApply(ann: Int): Int {
+        for (i, a) in applies.indexed() {
+            if a.ann == ann and a.isWrap and not a.isCheck {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // Find what the tests of the build turn off and replace.
+    internal fun readSwaps() {
+        if not layout.tests {
+            return
+        }
+        var file = 0
+        while file < files.count {
+            let tree = files[file]
+            if not isPrelude(file) and (tree.text.contains("disabling(") or tree.text.contains("replacing(")) {
+                for (n, k) in tree.kinds.indexed() {
+                    if k == Kind.CALL_EXPR {
+                        self.readSwap(file, tree, n)
+                    }
+                }
+            }
+            file += 1
+        }
+    }
+
+    fun readSwap(file: Int, tree: Tree, call: Int) {
+        let list = tree.child(call, Kind.ARG_LIST)
+        if list < 0 {
+            return
+        }
+        var args: List<Int> = []
+        var ids: List<Int> = []
+        for a in tree.nodes(list) {
+            if tree.kinds[a] != Kind.ARG {
+                continue
+            }
+            var e = -1
+            for n in tree.nodes(a) {
+                if tree.kinds[n] != Kind.NAME {
+                    e = n
+                }
+            }
+            if e < 0 or not namesSwapped(tree, e) {
+                return
+            }
+            // What names no annotation is reported where the call is
+            // checked.
+            let id = self.swapNamed(file, tree, e)
+            if id < 0 {
+                return
+            }
+            args.add(e)
+            ids.add(id)
+        }
+        var wraps = true
+        for (i, id) in ids.indexed() {
+            if self.wrapApply(id) < 0 {
+                wraps = false
+                let help = if composed[id] != null then "it is composed of others: name the one to change" else "what an annotation checks, generates or registers is decided when the program is compiled"
+                problem(file, tree, args[i], "`@${program.annotationDefs[id].name}` does not wrap functions, so a test cannot change it", help)
+            }
+        }
+        if not wraps or ids.count == 0 or ids.count > 2 {
+            return
+        }
+        if ids.count == 2 {
+            let lacking = self.swapLacks(ids[0], ids[1])
+            if lacking != "" {
+                let name = program.annotationDefs[ids[0]].name
+                problem(file, tree, args[1], "`@${program.annotationDefs[ids[1]].name}` cannot take the place of `@$name`: nothing gives its parameter `$lacking`", "give `$lacking` a default, or the name and the type of a parameter of `@$name`")
+                return
+            }
+        }
+        let by = if ids.count == 2 then ids[1] else -1
+        var known = swaps[ids[0]] ?? []
+        if not known.contains(by) {
+            known.add(by)
+            swaps[ids[0]] = known
+        }
+    }
+
+    // The first parameter of `b` that no argument of a use of `a` gives;
+    // empty when there is none.
+    fun swapLacks(a: Int, b: Int): String {
+        let of = program.annotationDefs[a].params
+        for p in program.annotationDefs[b].params {
+            if p.fallback < 0 and not of.any({ q -> q.name == p.name and q.ty == p.ty }) {
+                return p.name
+            }
+        }
+        return ""
+    }
+
+    // The arguments of `b` where a use of `a` with `args` is replaced:
+    // those of the parameters they share, and the defaults of the others.
+    internal fun swapArgs(a: Int, args: List<Int>, b: Int): List<Int> {
+        let of = program.annotationDefs[a].params
+        var out: List<Int> = []
+        for p in program.annotationDefs[b].params {
+            var given = p.fallback
+            for (i, q) in of.indexed() {
+                if q.name == p.name and q.ty == p.ty and i < args.count {
+                    given = args[i]
+                }
+            }
+            out.add(given)
+        }
+        return out
+    }
+}
