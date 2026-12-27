@@ -257,6 +257,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var layoutC: Map<Int, Bool> = [:]
     // The annotations each composed annotation stands for.
     internal var composed: Map<Int, Composed> = [:]
+    // What the tests of this build turn off (-1) or replace, by annotation
+    // (13.6).
+    internal var swaps: Map<Int, List<Int>> = [:]
     // The composed annotation that makes each layer of a field's place, by
     // the type and the place's index.
     internal var layers: Map<(Int, Int), Int> = [:]
@@ -4296,6 +4299,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.graphqlSchemas()
         self.transactional()
         self.wire()
+        self.readSwaps()
         self.generateWraps()
         self.finishAnnotations()
         self.detectReflection()

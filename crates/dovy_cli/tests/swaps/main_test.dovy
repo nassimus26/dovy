@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import marks
+import marks.{Doubled}
+
+annotation Quiet on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+// Shares `n` with `@Plus`, and has a parameter of its own.
+annotation Minus(n: Int, extra: Int = 100) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() - n - extra }
+}
+
+annotation Failing on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> fail("no connection") }
+}
+
+shared class Count() {
+    var n = 0
+    pub fun next(): Int {
+        n += 1
+        n
+    }
+}
+
+// Keeps a value for each function it wraps.
+annotation Counted on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let count: Count = Count()
+        call.proceed() + 1000 * count.next()
+    }
+}
+
+test "off and replaced, by scope" {
+    assert one() == 8
+    assert disabling(Doubled) { one() } == 4
+    assert disabling(Plus) { one() } == 2
+    disabling(marks.Doubled) {
+        disabling(Plus) { assert one() == 1 }
+        replacing(Plus, with = Minus) {
+            assert one() == -102
+            disabling(Plus) { assert one() == 1 }
+            assert one() == -102
+        }
+        assert one() == 4
+    }
+    assert replacing(Plus, with = Counted) { one() + one() } == 2 * (1001 + 2001)
+    assert one() == 8
+}
+
+fun swapped(): List<Int> {
+    var a = 1
+    var b = 2
+    swap(&a, &b)
+    [a, b]
+}
+
+fun added(): List<Int> {
+    var t = Tally(1)
+    let now = t.add(2)
+    [now, t.count]
+}
+
+test "every kind of function" {
+    replacing(Loud, with = Quiet) {
+        assert swapped() == [2, 1]
+        assert added() == [3, 3]
+        assert same("x") == "x"
+        assert 8.half() == 4
+        assert total(1, 2, 3) == 6
+    }
+    disabling(Loud) {
+        assert swapped() == [2, 1]
+        assert added() == [3, 3]
+        assert same(4) == 4
+        assert 6.half() == 3
+        assert total(1, 2) == 3
+    }
+    let t = Tally(5)
+    disabling(Plus) { assert t.twice() == 10 and Tally.base() == 10 }
+    assert t.twice() == 11 and Tally.base() == 15
+    assert swapped() == [2, 1]
+}
+
+test "a replacement that fails" {
+    assertThat { replacing(Plus, with = Failing) { one() } }.failsWith("no connection")
+    assertThat { replacing(Loud, with = Failing) { swapped() } }.failsWith("no connection")
+    assert one() == 8
+}
+
+test "a task keeps it, another does not see it" {
+    let inside = disabling(Doubled) {
+        let task = async { one() }
+        await task
+    }
+    let beside = async { one() }
+    assert inside == 4 and await beside == 8
+}

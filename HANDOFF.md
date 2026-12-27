@@ -3837,7 +3837,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 78% on 26 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 82% on 27 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3861,6 +3861,11 @@ that compares their dumps.
    keep it in `wrappers` for `explain` and the editor. `dovy explain
    annotations` is `annotation_list` / `annotationList` there. `dovy explain` and
    `dovy expand` read a file of a project with its project.
+   `disabling` and `replacing` in tests (13.6): `swaps.rs` / `hir/swaps.dovy`
+   scan the calls of a build of tests, `wrap_function` / `wrapAround` write
+   `if __annotationSwapped(...)` around the levels they name, and the
+   choice is a context key of the prelude (`__annotationSwaps`). Test:
+   the projects of `tests/swaps/`, run by `selfhost_test`.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`

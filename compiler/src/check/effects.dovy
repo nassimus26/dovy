@@ -403,7 +403,7 @@ internal class LockPass(internal ck: Checker) {
 
     fun preludeCall(f: Int): Bool {
         let name = program.funcs[f].name
-        return inPrelude(f) and (name == "sleep" or name == "__sleepFor" or name == "readLine" or name == "__fs")
+        return inPrelude(f) and (name == "sleep" or name == "__sleepFor" or name == "__clockSettle" or name == "readLine" or name == "__fs")
     }
 
     // The facts of `e` and everything under it, into `into`; lambdas get

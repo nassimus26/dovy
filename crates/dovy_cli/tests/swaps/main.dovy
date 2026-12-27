@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import marks
+
+annotation Plus(n: Int = 1, times: Int = 1) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() + n * times }
+}
+
+annotation Loud(tag: String) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("$tag ${target.name}")
+        call.proceed()
+    }
+}
+
+@marks.Doubled
+@Plus(3)
+fun one(): Int = 1
+
+@Loud("log")
+fun swap(a: inout Int, b: inout Int) {
+    let t = a
+    a = b
+    b = t
+}
+
+@Loud("gen")
+fun same<T>(x: T): T = x
+
+value Tally(pub count: Int) {
+    @Loud("mut")
+    pub mut fun add(n: Int): Int {
+        count += n
+        count
+    }
+    @Plus
+    pub fun twice(): Int = count * 2
+    @Plus(5)
+    pub static fun base(): Int = 10
+}
+
+extend Int {
+    @Loud("ext")
+    internal fun half(): Int = self / 2
+}
+
+@Loud("sum")
+fun total(xs: Int...): Int = xs.sum()
+
+fun main() {
+    print(one())
+}
