@@ -2947,6 +2947,18 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         return Ok((labels, types))
     }
 
+    // The keys of the tokens that `table`'s unique constraints on encrypted
+    // columns hold, by constraint.
+    internal fun blindKeys(t: any StoreTxn, table: String, tbl: Table, meta: TableMeta): Result<List<(String, FieldKey)>, SqlError> {
+        var blind = List<(String, FieldKey)>()
+        for k in meta.keys {
+            if blindKeyed(t, table, tbl, k)? {
+                blind.add((k.name, lift(fieldKey(t, constraintsName(table), k.name))?))
+            }
+        }
+        return Ok(blind)
+    }
+
     // The constraints of `table`, parsed once per definition.
     internal fun checkedFor(t: any StoreTxn, table: String, tbl: Table): Result<Checked?, SqlError> {
         let e = lift(catalog.find(t, constraintsName(table)))? ?? return Ok(null)
@@ -2954,15 +2966,12 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let cacheKey = "$table\n${tbl.name}\n$text"
         let cached = metaCache[cacheKey]
         if cached != null {
-            return Ok(cached)
+            // The keys of the tokens are read each time: constraints written
+            // again with the same text, by any session, have new ones.
+            return Ok(if cached.blind.isEmpty { cached } else { Checked(table, cached.meta, cached.notNull, cached.defaults, cached.checks, cached.keys, cached.fks, cached.always, blindKeys(t, table, tbl, cached.meta)?, cached.generated) })
         }
         let meta = decodeMeta(text)
-        var blind = List<(String, FieldKey)>()
-        for k in meta.keys {
-            if blindKeyed(t, table, tbl, k)? {
-                blind.add((k.name, lift(fieldKey(t, constraintsName(table), k.name))?))
-            }
-        }
+        let blind = blindKeys(t, table, tbl, meta)?
         let plain = checkedOf(table, meta, tbl.columns, blind)?
         let made = if extended.none { plain } else { self.boundChecks(plain, tbl)? }
         metaCache[cacheKey] = made
