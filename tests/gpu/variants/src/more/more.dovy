@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import gpu.{Device, GpuError, GpuSlice, Thread}
+
+@Kernel
+fun scale(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = k * xs[i] + 0.5
+    }
+}
+
+@Kernel(variantOf = "scale", on = "Metal")
+fun scaleMetal(thread: Thread, k: f32, xs: GpuSlice<f32>) {
+    let i = thread.global.x
+    if i < xs.count {
+        xs[i] = k * xs[i] + 200.0
+    }
+}
+
+pub fun scaleMore(xs: GpuSlice<f32>, dev: Device): Result<Unit, GpuError> = launchScale(3.0, xs, on = dev, threads = 3)

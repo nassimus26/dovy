@@ -114,6 +114,22 @@ An `Err` of a method reaches the script as an `Err` holding its text. Enums whos
 
 The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers, and `api.writeDovyi("rules", Allow(packages = ["text"]))` writes them to `rules/crm-v2.dovyi` with a `script.toml` that names the file and the allowed packages. Script writers then check their folder without the application: `dovy check rules` checks every script in it against the API, with the compiler's own messages.
 
+### Keeping scripts written for an earlier version
+
+When the API changes in a way old scripts would not survive, give it a new version and keep the old one beside it. The old version is an API of its own, whose functions you write over what the application has today:
+
+```kotlin dovy
+let v1 = ScriptApi("crm", version = 1)
+    .function("amount", ["id: String"], result = "Int") { call -> Ok(ScriptValue.int(cents(call.string(0)?) / 100)) }
+let v2 = ScriptApi("crm", version = 2)
+    .record("Money", ["cents: Int", "currency: String"])
+    .function("amount", ["id: String"], result = "Money") { call -> Ok(money(call.string(0)?)) }
+
+let host = ScriptHost(api = v2.serving(v1))
+```
+
+A script that starts with `// script: crm 1` is checked against version 1 and calls its functions; a script that names version 2, or no version, gets version 2. `host.check` and `host.complete` follow the same line, so an editor inside the application shows each script the API it was written for. A script that names a version the host does not serve is refused when it is loaded, with the versions the host does serve.
+
 ### Typed calls and scripts as plugins
 
 `script.function<F>(name)` takes a function with the signature the host expects, checked when it is taken, and calls it with the host's own values: `call1(deal)` gives the type the call is expected to give, so no `ScriptValue` is built by hand.

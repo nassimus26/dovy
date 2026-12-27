@@ -286,6 +286,9 @@ pub class Program {
     pub var warnings: List<Problem> = []
     // The declarations the compiler wrote itself, parsed.
     pub var generated: List<Tree> = []
+    // The `@Kernel` function (27.7) whose code each `__kernelPtx_name`
+    // gives: what reaches one needs the other, which no code may call.
+    pub var kernels: Map<Int, Int> = [:]
     // The hidden class of each trait a lambda can implement (5.3).
     pub var lambdaImpls: Map<Int, Int> = [:]
     // Every such class, kept when its trait's types do not resolve.

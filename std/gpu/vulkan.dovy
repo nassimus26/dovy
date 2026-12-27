@@ -373,7 +373,7 @@ internal class Vulkan(table: Ptr<u8>, pub var name: String) {
 
     // The pipeline of `code` for blocks of `block` threads, made once.
     internal fun pipeline(code: KernelCode, block: Int): Result<u64, GpuError> {
-        let key = "${code.name}/$block"
+        let key = "${code.key()}/$block"
         let known = pipelines[key]
         if known != null {
             return Ok(known)
