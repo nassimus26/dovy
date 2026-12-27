@@ -30,7 +30,11 @@ class Holder(pub let base: Base)
 class Box(pub var tree: Tree?)
 
 fun make(depth: Int, label: String): Tree =
-    if depth == 0 { Tree(null, null, label) } else { Tree(make(depth - 1, "${label}l"), make(depth - 1, "${label}r"), label) }
+    if depth == 0 { Tree(null, null, label) } else { Tree(
+        make(depth - 1, "${label}l"),
+        make(depth - 1, "${label}r"),
+        label,
+    ) }
 
 fun count(t: Tree): Int {
     var n = 1
