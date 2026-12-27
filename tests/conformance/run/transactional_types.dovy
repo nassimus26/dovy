@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A @Transactional method (chapter 24.6) returns and takes any type:
+// tuples, nullable ones, lists of them, and functions.
+
+import sql
+
+class Ledger(db: sql.Database) {
+    fun sum(): Result<Int> = Ok(sql.number(db, "select count(*) from entries", [])?)
+
+    @Transactional
+    pub fun pair(): Result<(Int, Int)> = Ok((1, sum()?))
+
+    @Transactional
+    pub fun add(entry: (Int, String)): Result<Int> {
+        let (id, name) = entry
+        db.execute("insert into entries values (?, ?)", [sql.toValue(id), sql.toValue(name)])?
+        return sum()
+    }
+
+    @Transactional(isolation = Isolation.Serializable, timeout = 1min)
+    pub fun all(entries: List<(Int, String)>, last: (Int, String)?): Result<List<(Int, String, Bool)>> {
+        var out: List<(Int, String, Bool)> = []
+        for e in entries {
+            add(e)?
+            out.add((e.0, e.1, false))
+        }
+        if last != null {
+            add(last)?
+            out.add((last.0, last.1, true))
+        }
+        return Ok(out)
+    }
+
+    @Transactional(readOnly = true)
+    pub fun find(id: Int, make: (Int) -> (Int, String)): Result<(Int, String)?> =
+        Ok(if id > sum()? { null } else { make(id) })
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.execute("create table entries (id integer primary key, name text)")?
+    let ledger = Ledger(db)
+    print(ledger.add((1, "one")))
+    print(ledger.pair())
+    print(ledger.all([(2, "two"), (3, "three")], (4, "four")))
+    print(ledger.all([], null))
+    print(ledger.find(2) { (it, "found") })
+    print(ledger.find(9) { (it, "found") })
+    // The second insert fails: the first is rolled back with it.
+    print(ledger.all([(5, "five"), (1, "again")], null).ok() == null)
+    print(ledger.pair())
+    return Ok(())
+}
