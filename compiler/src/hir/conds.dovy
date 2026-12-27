@@ -365,8 +365,8 @@ pub fun writtenCond(text: String): (Bool, NumSet)? {
                 return null
             }
             let reader = CondReader(tree)
-            let set = reader.read(first)
-            return if reader.failed >= 0 then null else (reader.subject == 1, set)
+            let found = reader.read(first)
+            return if reader.failed >= 0 then null else (reader.subject == 1, found.set)
         }
     }
     return null

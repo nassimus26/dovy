@@ -148,7 +148,7 @@ fn at_least(n: i128) -> Form {
 pub fn written(text: &str) -> Option<(Subject, Set)> {
     let tree = dovy_syntax::parse(&format!("type T = Int where {text}\n")).syntax();
     let clause = tree.descendants().find(|n| n.kind() == WHERE_CLAUSE)?;
-    read(&clause.children().next()?).ok()
+    read(&clause.children().next()?).ok().map(|(subject, set, _)| (subject, set))
 }
 
 fn set_of(node: &SyntaxNode, subject: &mut Option<Subject>) -> Result<(Set, Form), TextRange> {
