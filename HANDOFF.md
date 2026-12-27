@@ -5366,11 +5366,12 @@ never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
   sound: `crypto.rs`, the byte entry points of `lib.rs`, TLS 1.2 and 1.3,
   the unchecked loads of `std/tensor` and `std/ml`. `net.rs` was read in part.
 
-Embedded (23.8), row at 70%: `crates/dovy_cli/src/board.rs` (chips and the
+Embedded (23.8), row at 75%: `crates/dovy_cli/src/board.rs` (chips and the
 linker's script), `crates/dovy_runtime_web/src/board.rs` (start, clock,
 console, 64-bit atomics), `is_board` in the LLVM backend. The tests need
-`rustup target add thumbv7em-none-eabi`,
-`DOVY_RUNTIME_TARGETS=thumbv7em-none-eabi`, `ld.lld` and `qemu-system-arm`;
+`rustup target add thumbv7em-none-eabi` (and `thumbv6m-none-eabi`,
+`thumbv7m-none-eabi`, `thumbv8m.main-none-eabi`),
+`DOVY_RUNTIME_TARGETS` with the same four, separated by commas, `ld.lld` and `qemu-system-arm`;
 without them they are skipped, unless `DOVY_BOARD_REQUIRED` is set. Neither
 ci.yml nor release.yml carries the target: run the tests with a probe on
 linux-x64 after a change there. Fibers switch in `dovy_board_switch`, called
@@ -5386,7 +5387,8 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 `dovyc_binds_a_chip_as_dovy_does`). `runtime = "freestanding"`
 (`facts::bare_main`, `dovy_board_bare`, the `__wrap_` functions of
 `dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 2.2 KB,
-1 KB of it the vector table. Next: other processors, flashing, a real board.
+1 KB of it the vector table. `cfg(cortex)` of `dovy_runtime_web/build.rs`
+tells the processors apart. Next: RISC-V, flashing, a real board.
 
 ### homebrew-core
 
