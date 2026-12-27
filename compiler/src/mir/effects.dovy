@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered program
-// as crates/dovy_mir/src/effects.rs proves them: an allocation is a call
+// `@NoAlloc` and `@NoFail` (chapter 11.6), and `@NoCount` (chapter
+// 10.15), proved on the lowered program as crates/dovy_mir/src/effects.rs proves them: an allocation is a call
 // of a runtime function that makes a block, a failure a `fail`, a check
 // that can fail or a runtime function that raises one. The rule is that of
 // chapter 34. A call of something marked counts for nothing. A call
@@ -11,24 +11,47 @@
 // do anything otherwise; one a parameter gives is known where the function
 // is called. Each marked function that may is a breach naming the path, one
 // per position and effect, in the order of the functions.
+//
+// Lowering lends and moves references where it can, in every function: a
+// count that is left is a call of a runtime function that counts. Making a
+// list's block unshared copies it when something else holds it, and the
+// copy counts the elements that are references: that is refused unless the
+// list is one the function made itself, or the function is `@NoCopy`,
+// which the checker proves.
 
-pub enum Effect { Alloc, Fail }
+pub enum Effect { Alloc, Fail, Count }
 
 pub class Breach(pub func: Int, pub effect: Effect, pub message: String, pub help: String)
 
-fun annotationOf(effect: Effect): String = if effect == Effect.Alloc then "NoAlloc" else "NoFail"
+fun annotationOf(effect: Effect): String = match effect {
+    Effect.Alloc -> "NoAlloc"
+    Effect.Fail  -> "NoFail"
+    Effect.Count -> "NoCount"
+}
 
-fun verbOf(effect: Effect): String = if effect == Effect.Alloc then "allocate" else "fail"
+fun verbOf(effect: Effect): String = match effect {
+    Effect.Alloc -> "allocate"
+    Effect.Fail  -> "fail"
+    Effect.Count -> "count a reference"
+}
 
-fun effectRank(effect: Effect): Int = if effect == Effect.Alloc then 0 else 1
+fun effectRank(effect: Effect): Int = match effect {
+    Effect.Alloc -> 0
+    Effect.Fail  -> 1
+    Effect.Count -> 2
+}
 
-fun heldTo(f: Function, effect: Effect): Held? = if effect == Effect.Alloc then f.noAlloc else f.noFail
+fun heldTo(f: Function, effect: Effect): Held? = match effect {
+    Effect.Alloc -> f.noAlloc
+    Effect.Fail  -> f.noFail
+    Effect.Count -> if f.noCount then Held.Own else null
+}
 
 // With `bare`, the program has no heap (`freestanding`, chapter 23.8): its
 // `main` is held to `@NoAlloc` too.
 pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
     var out: List<Breach> = []
-    for effect in [Effect.Alloc, Effect.Fail] {
+    for effect in [Effect.Alloc, Effect.Fail, Effect.Count] {
         var marked: List<Int> = []
         var i = 0
         while i < program.functions.count {
@@ -40,9 +63,16 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
         if marked.isEmpty {
             continue
         }
-        let found = EffectsFound(program, effect)
-        found.solve()
+        // What a `@NoCopy` function runs copies no buffer, so there making
+        // a list's block unshared counts nothing.
+        let once = if effect == Effect.Count then EffectsFound(program, effect, false, null) else null
+        if once != null {
+            once.solve()
+        }
+        let all = EffectsFound(program, effect, true, once)
+        all.solve()
         for f in marked {
+            let found = if program.functions[f].noCopy then once ?? all else all
             let b = effectBreach(program, found, effect, f)
             if b != null {
                 out.add(b)
@@ -71,7 +101,7 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
 }
 
 fun effectBreach(program: Program, found: EffectsFound, effect: Effect, f: Int): Breach? {
-    let path = found.path(f) ?? return null
+    var path = found.path(f) ?? return null
     let func = program.functions[f]
     let name = textOf(func.name)
     let mark = annotationOf(effect)
@@ -85,13 +115,23 @@ fun effectBreach(program: Program, found: EffectsFound, effect: Effect, f: Int):
             "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap",
         )
     }
-    let fix =
-        if effect == Effect.Alloc then "move what allocates out of it" else "handle the case that fails (or use `wrappingAdd` and the like for arithmetic)"
+    let fix = match effect {
+        Effect.Alloc -> "move what allocates out of it"
+        Effect.Fail  -> "handle the case that fails (or use `wrappingAdd` and the like for arithmetic)"
+        Effect.Count -> "make the object where it is kept, or give it away at its last use"
+    }
+    // What is counted in the function itself says it all.
+    let start = "$name → it "
+    if effect == Effect.Count and path.startsWith(start) {
+        path = path.__slice(start.byteCount - 3, path.byteCount)
+    }
+    // A copy of a list, or code not known, only may count.
+    let may = if path.contains("it gives ") or path.contains("it keeps ") then "must" else "may"
     // Its own parameter that it calls, when nothing else has the effect.
-    let own = if found.why[f] == null then found.ownOpen(f) else -1
+    let own = if effect != Effect.Count and found.why[f] == null then found.ownOpen(f) else -1
     let opened = "write `@$mark` before the function type of `${paramName(func, own)}`, or remove it from `$name`"
     return match held {
-        Held.Own       -> Breach(f, effect, "`$name` is `@$mark`, but may $verb: $path", if own >= 0 then opened else "$fix, or remove `@$mark`")
+        Held.Own       -> Breach(f, effect, "`$name` is `@$mark`, but $may $verb: $path", if own >= 0 then opened else "$fix, or remove `@$mark`")
         Held.As(owner) -> Breach(f, effect, "`$name` is `@$mark` as `$owner` is, but may $verb: $path", if own >= 0 then opened else "$fix, or remove `@$mark` from `$owner`")
         Held.Type(ty)  -> Breach(f, effect, "this function is given as `$ty`, but may $verb: $path", "$fix, or take `@$mark` out of the type")
     }
@@ -107,7 +147,7 @@ pub fun effectsSaid(program: Program, asked: List<Int>, paths: Bool): List<List<
         return out
     }
     for effect in [Effect.Alloc, Effect.Fail] {
-        let found = EffectsFound(program, effect)
+        let found = EffectsFound(program, effect, true, null)
         found.solve()
         let does = if effect == Effect.Alloc then "allocates" else "fails"
         var n = 0
@@ -208,7 +248,7 @@ fun knownAt(f: Function, p: Place): Known? {
 // Whether what is at `p` is marked.
 fun markedAt(f: Function, p: Place, effect: Effect): Bool {
     for k in f.known {
-        if k.deref == p.deref and k.local == p.local and k.offset == p.offset and (if effect == Effect.Alloc then k.noAlloc else k.noFail) {
+        if k.deref == p.deref and k.local == p.local and k.offset == p.offset and ((effect == Effect.Alloc and k.noAlloc) or (effect == Effect.Fail and k.noFail)) {
             return true
         }
     }
@@ -231,8 +271,10 @@ fun whyOpen(f: Int): EffectWhy = EffectWhy("", f, true)
 // function value that comes from `froms`.
 value EffectStep(internal to: Int, internal froms: List<Int>, internal args: List<List<Int>>, internal text: String)
 
-// What was found for one effect.
-class EffectsFound(internal program: Program, internal effect: Effect) {
+// What was found for one effect. With `copies`, making a list's block
+// unshared may copy it, except in what `once` answers for: the `@NoCopy`
+// functions.
+class EffectsFound(internal program: Program, internal effect: Effect, copies: Bool, once: EffectsFound?) {
     internal var why: Map<Int, EffectWhy> = [:]
     // The function values a function may call that are given to it: the
     // parameters, its own or those of the function whose lambda it is,
@@ -297,6 +339,20 @@ class EffectsFound(internal program: Program, internal effect: Effect) {
         var captured: Map<Int, List<Int>> = [:]
         var me = 0
         for f in program.functions {
+            let known = if f.noCopy then once else null
+            if known != null {
+                let w = known.why[me]
+                if w != null {
+                    why[me] = w
+                }
+                let o = known.open[me]
+                if o != null {
+                    open[me] = o
+                }
+                steps.add([])
+                me += 1
+                continue
+            }
             let held = heldFroms(program, f, me, effect)
             for (lambda, env) in closuresOf(f) {
                 for block in f.blocks {
@@ -434,7 +490,8 @@ class EffectsFound(internal program: Program, internal effect: Effect) {
                         }
                         Callee.Runtime(symbol) -> {
                             if here == "" and not passesOn(f, symbol, args) {
-                                let what = runtimeEffect(symbol, effect)
+                                let next = if k + 1 < block.stmts.count then block.stmts[k + 1].kind else null
+                                let what = if effect == Effect.Count then countedHere(f, symbol, args, next, copies) else runtimeEffect(symbol, effect)
                                 if what != "" {
                                     here = "$what (${effectAt(program, s.loc)})"
                                 }
@@ -450,7 +507,8 @@ class EffectsFound(internal program: Program, internal effect: Effect) {
                                     }
                                 } else {
                                     let name = if what != null and what.name != "" then "`${what.name}`" else "a function value"
-                                    let text = "a call through $name, whose type is not `@${annotationOf(effect)}` (${effectAt(program, s.loc)})"
+                                    let why = if effect == Effect.Count then "whose code is not known here" else "whose type is not `@${annotationOf(effect)}`"
+                                    let text = "a call through $name, $why (${effectAt(program, s.loc)})"
                                     mine.add(EffectStep(-1, fromsAt(held, f, me, p, effect), given, text))
                                 }
                             }
@@ -726,6 +784,116 @@ fun passesOn(f: Function, symbol: String, args: List<Operand>): Bool {
     }
 }
 
+// What a runtime function called in `f` with `args` counts, or "" when it
+// counts nothing; `next` is the statement after it. `copies`: see
+// `EffectsFound`.
+fun countedHere(f: Function, symbol: String, args: List<Operand>, next: Stmt?, copies: Bool): String {
+    let rt = runtimeNamed(symbol) ?? return ""
+    if rt == RuntimeFn.Retain or rt == RuntimeFn.RetainStr or rt == RuntimeFn.RetainDyn {
+        let l = if args.isEmpty then -1 else operandLocal(args[0])
+        let to = if next == null then null else setBy(next)
+        let isCall = match next {
+            Stmt.Call(_, _, _) -> true
+            else               -> false
+        }
+        let given = to != null and not isCall and not to.deref and f.retLocal == to.local
+        let verb = if given then "gives" else "keeps"
+        let kept = f.kept[l] ?? return "it $verb a reference that something else still holds"
+        let again = kept.again ?? return "it $verb `${kept.text}`, which something else still holds"
+        return "it $verb `${kept.text}`, which is read again on line ${again.line}"
+    }
+    if rt == RuntimeFn.ListReserve {
+        // The function that counts the elements is null when they hold none.
+        let plain = args.count > 3 and match args[3] {
+            Operand.Const(Const.Int(_, _)) -> true
+            else                           -> false
+        }
+        if plain or not copies {
+            return ""
+        }
+        let own = not args.isEmpty and match args[0] {
+            Operand.Addr(p) -> not p.deref and p.offset == 0 and madeHere(f, p.local)
+            else            -> false
+        }
+        return if own then "" else "it changes a list that something else may hold, whose copy counts its elements"
+    }
+    if rt == RuntimeFn.WeakLoad {
+        return "it reads a `weak` reference"
+    }
+    if rt == RuntimeFn.WeakRetain {
+        return "it keeps a `weak` reference"
+    }
+    // The rest count nothing. A string added to in place has two holders
+    // only until the one it replaces is let go.
+    return if rt in SHARES then "it shares a reference with another fiber or the runtime" else ""
+}
+
+// The runtime functions that give a reference to another fiber, or to the
+// runtime, or take one from it.
+lazy let SHARES: List<RuntimeFn> = [RuntimeFn.FiberStart, RuntimeFn.HandOver, RuntimeFn.ContextGet, RuntimeFn.ContextSwap, RuntimeFn.FiberScopeGet, RuntimeFn.FiberScopeSwap, RuntimeFn.BufferHold, RuntimeFn.TaskWait, RuntimeFn.FiberWait, RuntimeFn.FiberJoin, RuntimeFn.TaskFailed, RuntimeFn.TaskFailure, RuntimeFn.OnceFailure, RuntimeFn.WordOf, RuntimeFn.WordRef]
+
+// Whether nothing else holds the block of the list `first`: a local that
+// only takes lists made here, whose address nothing but the runtime is
+// given. A second holder would have been counted, and is found where it is.
+fun madeHere(f: Function, first: Int): Bool {
+    var seen: Set<Int> = Set()
+    seen.add(first)
+    var queue = [first]
+    while true {
+        let l = queue.removeLast() ?? break
+        if f.params.contains(l) or f.locals[l] != MTy.Ptr {
+            return false
+        }
+        for block in f.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Assign(d, rv)            -> {
+                        match rv {
+                            Rvalue.Use(Operand.Addr(p)) if not p.deref and p.local == l -> return false
+                            else                                                       -> {}
+                        }
+                        if not d.deref and d.local == l {
+                            match rv {
+                                Rvalue.Use(Operand.Const(_))                                      -> {}
+                                Rvalue.Use(Operand.Copy(from)) if not from.deref and from.offset == 0 -> {
+                                    if seen.add(from.local) {
+                                        queue.add(from.local)
+                                    }
+                                }
+                                else                                                              -> return false
+                            }
+                        }
+                    }
+                    Stmt.Copy(dst, _)             -> {
+                        if not dst.deref and dst.local == l {
+                            return false
+                        }
+                    }
+                    Stmt.Call(dest, callee, args) -> {
+                        let runs = match callee {
+                            Callee.Runtime(symbol) -> symbol
+                            else                   -> ""
+                        }
+                        if dest != null and not dest.deref and dest.local == l and runs != runtimeSymbol(RuntimeFn.Alloc) {
+                            return false
+                        }
+                        let lent = args.any { a ->
+                            match a {
+                                Operand.Addr(p) -> not p.deref and p.local == l
+                                else            -> false
+                            }
+                        }
+                        if lent and runs == "" {
+                            return false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true
+}
+
 // `file:line` of a position.
 fun effectAt(program: Program, loc: Loc): String {
     let file = if loc.file < program.files.count then textOf(program.files[loc.file].display) else "?"
@@ -791,6 +959,10 @@ fun numHolds(from: Num, to: Num): Bool = match from {
 // What a runtime function does that has the effect, or "" when it
 // cannot. Functions not known to be free of it count as having it.
 fun runtimeEffect(symbol: String, effect: Effect): String {
+    // Counts: see `countedHere`.
+    if effect == Effect.Count {
+        return ""
+    }
     let rt = runtimeNamed(symbol) ?? return if effect == Effect.Alloc then "a runtime function that allocates" else ""
     if effect == Effect.Fail {
         // The runtime functions that raise a failure: a failure raised

@@ -902,11 +902,22 @@ fun isMeasured(measured: List<Bool>, file: Int): Bool = file >= 0 and file < mea
 
 fun coverMark(loc: Loc): Statement = Statement(Stmt.Call(null, Callee.Runtime(COVER), [Operand.Const(Const.Int((loc.file << 32) | loc.line, MTy.I64))]), loc, null)
 
-// The passes run on a lowered program, in the order lowering runs them.
-pub fun optimize(program: Program) {
+// Moves references where they are last used, once: the proof of `@NoCount`
+// asks for it before the other passes.
+pub fun moveReferences(program: Program) {
+    if program.moved {
+        return
+    }
+    program.moved = true
     for f in program.functions {
         moves(f)
+        lastUses(program, f)
     }
+}
+
+// The passes run on a lowered program, in the order lowering runs them.
+pub fun optimize(program: Program) {
+    moveReferences(program)
     components(program)
     lambdaInline(program)
     for f in program.functions {

@@ -221,6 +221,17 @@ impl<'a> Marks<'a> {
         }
     }
 
+    /// How `f` may park by itself, if it may, or the parameters it parks
+    /// as.
+    pub(crate) fn summary(&self, f: FuncId) -> (Option<String>, Vec<String>) {
+        let n = Node::Func(f);
+        if self.why.contains_key(&n) {
+            return (Some(self.breach(n).unwrap_or_default()), Vec::new());
+        }
+        let opens = self.opens.get(&n).into_iter().flat_map(|o| o.keys());
+        (None, opens.map(|k| self.param(f, *k)).collect())
+    }
+
     /// `f → g → what`: how `n` may have the effect, or `None`. A lambda
     /// has no name to start with.
     fn breach(&self, n: Node) -> Option<String> {

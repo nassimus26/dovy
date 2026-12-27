@@ -2603,7 +2603,7 @@ mod tests {
     /// A call that may fail while a variable and its moved copy are both
     /// alive: the handler must release each exactly once. Before the fix
     /// in `opt::moves`, the cancelled pair left a handler releasing both.
-    const MOVE_THEN_FAIL: &str = "class Box(pub var v: Int)\nvalue P(name: String, b: Box)\nfun mk(n: Int): Box {\n    var s = \"x$n\"\n    let p = P(s, Box(1))\n    return p.b\n}\nfun main() {\n    print(mk(2).v)\n}\n";
+    const MOVE_THEN_FAIL: &str = "class Box(pub var v: Int) {\n    init { require(v > 0) }\n}\nvalue P(name: String, b: Box)\nfun size(p: P): Int {\n    require(p.b.v > 0)\n    return p.name.byteCount\n}\nfun mk(n: Int): Box {\n    var s = \"x$n\"\n    let p = P(s, Box(1))\n    print(size(p))\n    return p.b\n}\nfun main() {\n    print(mk(2).v)\n}\n";
 
     #[test]
     fn failure_paths_after_a_move_are_proven() {

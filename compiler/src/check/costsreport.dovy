@@ -50,11 +50,14 @@ value CostItem(
 
 // What was found for one function of the name asked for: its file and the
 // text, where a file is written as its number between two `\u{1}`.
-pub value CostPart(pub file: Int, pub text: String)
+//
+// `name` and `line` say which function it is, for `--counts`.
+pub value CostPart(pub file: Int, pub name: String, pub line: Int, pub text: String)
 
 // The report as printed. `displays` are the names of the files: a function
 // of the program is what is meant, before one of the standard library.
-pub fun costsText(parts: List<CostPart>, displays: List<String>, name: String): String {
+// `counted` gives what `--counts` adds for a function.
+pub fun costsText(parts: List<CostPart>, displays: List<String>, name: String, counted: (CostPart) -> String): String {
     let shown = { file: Int -> if file < displays.count then displays[file] else "<prelude>" }
     var own = parts.filter { p -> not shown(p.file).startsWith("<") }
     if own.isEmpty {
@@ -70,8 +73,15 @@ pub fun costsText(parts: List<CostPart>, displays: List<String>, name: String): 
             out.append(if i % 2 == 0 then piece else shown(piece.toInt() ?? 0))
             i += 1
         }
+        out.append(counted(p))
     }
     return out.build()
+}
+
+// A line of the source as the report shows it.
+pub fun costLine(line: String): String {
+    let t = line.trim()
+    return if t.charCount() > COST_WIDTH then "${t.take(COST_WIDTH - 1)}…" else t
 }
 
 // The costs of the functions called `name` (`f`, `Type.f` or the end of a
@@ -108,7 +118,7 @@ internal fun costsReport(ck: Checker, name: String, deep: Bool): List<CostPart> 
             report.expand(h, [h], &out)
         }
         report.done = Set()
-        parts.add(CostPart(ck.cx.source(h).file, "${out.join("\n")}\n"))
+        parts.add(CostPart(ck.cx.source(h).file, pass.nameOf(h), pass.lineIn(h, pass.nameStart(h)), "${out.join("\n")}\n"))
     }
     return parts
 }
@@ -186,10 +196,7 @@ class CostReport(internal c: CostPass) {
         var width = 0
         var shown: Map<Int, String> = [:]
         for l in at.keys {
-            var t = if l <= texts.count then texts[l - 1].trim() else ""
-            if t.charCount() > COST_WIDTH {
-                t = "${t.take(COST_WIDTH - 1)}…"
-            }
+            let t = costLine(if l <= texts.count then texts[l - 1] else "")
             shown[l] = t
             number = max(number, "$l".byteCount)
             width = max(width, t.charCount())

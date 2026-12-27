@@ -870,6 +870,7 @@ impl FnLower<'_, '_> {
     }
 
     pub(super) fn retain(&mut self, v: Val, ty: Ty) {
+        self.name_kept(v);
         self.emit_rc(v, ty, false);
     }
 
@@ -903,7 +904,9 @@ impl FnLower<'_, '_> {
             self.owned.remove(start + i);
             return v;
         }
-        self.retain(v, ty);
+        if !self.literal(v) {
+            self.retain(v, ty);
+        }
         v
     }
 
@@ -911,7 +914,7 @@ impl FnLower<'_, '_> {
     /// it is one already.
     pub(super) fn pin(&mut self, v: Val, ty: Ty) -> Val {
         let Some(p) = place_of(v) else { return v };
-        if self.owned.iter().any(|(q, _)| *q == p) {
+        if self.literal(v) || self.owned.iter().any(|(q, _)| *q == p) {
             return v;
         }
         self.retain(v, ty);
@@ -1173,6 +1176,7 @@ impl FnLower<'_, '_> {
     /// Zero the variables that will own references, and take a reference
     /// to each `var` parameter, which the body may replace.
     pub(super) fn start_ownership(&mut self) {
+        self.find_borrowers();
         for (i, def) in self.body.locals.iter().enumerate() {
             let Some(l) = self.locals[i] else { continue };
             if self.cells[i] {

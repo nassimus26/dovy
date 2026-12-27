@@ -15,6 +15,7 @@ use crate::effects::What;
 
 mod affine;
 mod array;
+mod borrow;
 mod close;
 mod closure;
 mod counter;
@@ -110,6 +111,9 @@ pub fn lower_for(
         next_func: 0,
         managed_tys: HashMap::new(),
         closed_fns: HashMap::new(),
+        changes: HashMap::new(),
+        names_kept: dovy_hir::costs_report::counts_asked()
+            || hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("NoCount")),
         drops: HashMap::new(),
         closers: HashMap::new(),
         eq_fns: HashMap::new(),
@@ -215,6 +219,7 @@ pub fn lower_for(
         }
         if !raw {
             crate::opt::moves(&mut func);
+            crate::moved::last_uses(&l.program, &mut func);
         }
         l.program.functions.push(func);
     }
@@ -381,6 +386,10 @@ struct Lower<'a> {
     managed_tys: HashMap<Ty, bool>,
     /// Per function instance: whether it is closed (see [`Lower::closed`]).
     closed_fns: HashMap<(hir::FuncId, Vec<Ty>), bool>,
+    /// Per function instance: what its own body assigns and calls.
+    changes: HashMap<(hir::FuncId, Vec<Ty>), std::rc::Rc<borrow::Changes>>,
+    /// A function is `@NoCount`: what is counted is named (`Function::kept`).
+    names_kept: bool,
     /// The drop function of each type stored in a heap block.
     drops: HashMap<Ty, Option<FuncId>>,
     /// Per `Closeable` class: what the runtime calls to close an instance.
@@ -1157,13 +1166,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The type of field `index` of a value or class of type `ty`.
-    /// The class whose constructor `func` is, when that constructor does
-    /// nothing but store its parameters in the header fields, in order:
-    /// no superclass, no body field, no `init`. A call of it builds the
-    /// instance in place, so the arguments the caller owns move into the
-    /// fields rather than being retained by the constructor and released
-    /// by the caller.
     /// The inlining hint of `@Inline`, `@NoInline` or `@Cold` on `func`.
     fn inline_hint(&self, func: hir::FuncId) -> crate::Inline {
         let on = |name| self.hir.has_builtin(hir::Annotated::Func(func), name);
@@ -1184,27 +1186,57 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn plain_ctor(&self, func: hir::FuncId) -> Option<hir::AdtId> {
-        let def = self.hir.func(func);
+    /// What the constructor `func` stores in each field, in order, when
+    /// that is all it does: its parameters, each once, and literals (`pub
+    /// var n = 0` in the body); no superclass, no `init`. A call of it
+    /// builds the instance in place, so the arguments the caller owns move
+    /// into the fields rather than being retained by the constructor and
+    /// released by the caller. A value that holds no reference has nothing
+    /// to gain, and keeps the call.
+    fn plain_ctor(&mut self, func: hir::FuncId, ty: Ty) -> Option<(hir::AdtId, Vec<Filled<'a>>)> {
+        let hir = self.hir;
+        let def = hir.func(func);
         let FuncKind::Ctor { adt } = def.kind else { return None };
-        let a = self.hir.adt(adt);
-        if a.kind != AdtKind::Class || a.parent.is_some() || a.inherited != 0 {
+        let a = hir.adt(adt);
+        let fits = match a.kind {
+            AdtKind::Class => a.parent.is_none() && a.inherited == 0,
+            // A list, an array and a pointer are made in ways of their own.
+            AdtKind::Value => self.managed(ty) && self.array_of(ty).is_none() && self.list_elem(ty).is_none(),
+            AdtKind::Enum => false,
+        };
+        if !fits {
             return None;
         }
         let body = def.body.as_ref()?;
         let ExprKind::Block { stmts, tail: Some(tail) } = &body.expr(body.root?).kind else { return None };
-        if !stmts.is_empty() {
-            return None;
+        let mut literals: Vec<(hir::LocalId, Filled)> = Vec::new();
+        for s in stmts {
+            let hir::Stmt::Let { local, init: Some(init) } = s else { return None };
+            let slot = match &body.expr(*init).kind {
+                ExprKind::Lit(lit) => Filled::Lit(lit),
+                ExprKind::ListLit(elems) if elems.is_empty() => Filled::Empty,
+                _ => return None,
+            };
+            literals.push((*local, slot));
         }
         let ExprKind::New { adt: made, fields } = &body.expr(*tail).kind else { return None };
-        let in_order = fields.len() == body.params.len()
-            && fields
-                .iter()
-                .zip(&body.params)
-                .all(|(f, p)| matches!(body.expr(*f).kind, ExprKind::Local(l) if l == *p));
-        (*made == adt && in_order).then_some(adt)
+        let mut slots = Vec::new();
+        let mut next = 0;
+        for f in fields {
+            let ExprKind::Local(l) = body.expr(*f).kind else { return None };
+            slots.push(match literals.iter().find(|(x, _)| *x == l) {
+                Some((_, slot)) => *slot,
+                None if body.params.get(next) == Some(&l) => {
+                    next += 1;
+                    Filled::Param(next - 1)
+                }
+                None => return None,
+            });
+        }
+        (*made == adt && next == body.params.len()).then_some((adt, slots))
     }
 
+    /// The type of field `index` of a value or class of type `ty`.
     fn field_ty(&mut self, ty: Ty, index: usize) -> Ty {
         if let Some((elem, _)) = self.array_of(ty) {
             return elem;
@@ -1489,6 +1521,15 @@ enum Val {
     Mem(Place),
 }
 
+/// What a plain constructor stores in a field ([`Lower::plain_ctor`]).
+#[derive(Clone, Copy)]
+enum Filled<'a> {
+    Param(usize),
+    Lit(&'a hir::Lit),
+    /// `[]`.
+    Empty,
+}
+
 struct FnLower<'l, 'a> {
     l: &'l mut Lower<'a>,
     body: &'a hir::Body,
@@ -1525,8 +1566,15 @@ struct FnLower<'l, 'a> {
     /// Per local: it is a `var` a lambda captures, so its local holds the
     /// address of a heap cell holding the value.
     cells: Vec<bool>,
-    /// `let` bindings that borrow a `let` field (`borrows_field`).
+    /// The locals that borrow what they hold (`find_borrowers`).
     borrowed: Vec<hir::LocalId>,
+    /// The `var` fields this function, or one it calls, may assign, once
+    /// asked for (`keeps_field`): `None` inside when it may be any.
+    written: Option<borrow::Written>,
+    /// Temporaries that hold a string literal, which is never counted.
+    literals: HashSet<LocalId>,
+    /// The expression each place was the value of, with `names_kept`.
+    origins: Vec<(Place, ExprId)>,
     /// The variables of `for x in list` loops: each reads an element of
     /// the block the loop holds, which keeps it alive through the body.
     lent: Vec<hir::LocalId>,
@@ -1720,6 +1768,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             params: body.params.clone(),
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
+            written: None,
+            literals: HashSet::new(),
+            origins: Vec::new(),
             lent: Vec::new(),
             reading: false,
             cell_locals: HashSet::new(),
@@ -2210,13 +2261,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let lent = (self.unchanging_local(e)
                     && matches!(self.body.expr(e).kind, ExprKind::Local(root)
                         if self.params.contains(&root) || self.lent.contains(&root)))
+                    || self.lent_path(e)
                     || self.fixed_element(e).is_some()
                     || kept.is_some();
                 let pin = match call {
                     Some(all) => !lent && (all || (in_heap && !closed)),
                     None => false,
                 };
-                if pin || later_writes { self.pin(v, ty) } else { v }
+                if later_writes && self.lent_path(e) {
+                    self.snapshot(v)
+                } else if pin || later_writes {
+                    self.pin(v, ty)
+                } else {
+                    v
+                }
             } else if later_writes {
                 self.snapshot(v)
             } else {
@@ -2290,6 +2348,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             return Val::None;
         }
         self.loc = outer;
+        self.note_origin(v, e);
         v
     }
 
@@ -2615,6 +2674,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.assign(t.field(0, MTy::Ptr), Rvalue::Use(ptr));
         let len = self.int(s.len() as i64, MTy::Ptr);
         self.assign(t.field(pb, MTy::Ptr), Rvalue::Use(len));
+        self.literals.insert(self.local_of(t));
         t
     }
 
@@ -3085,11 +3145,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
             by_param[d] = Some(v);
         }
         if receiver.is_none()
-            && let Some(adt) = self.l.plain_ctor(func)
             && by_param.iter().all(Option::is_some)
+            && let Some((adt, slots)) = self.l.plain_ctor(func, ret_ty)
         {
-            let vals: Vec<Val> = by_param.into_iter().map(Option::unwrap).collect();
-            return self.new_object(adt, ret_ty, vals);
+            let mut vals = Vec::with_capacity(slots.len());
+            for (i, slot) in slots.into_iter().enumerate() {
+                let fty = self.l.field_ty(ret_ty, i);
+                vals.push(match slot {
+                    Filled::Param(p) => by_param[p].expect("given"),
+                    Filled::Lit(hir::Lit::Null) => self.null_of(fty),
+                    Filled::Lit(lit) => self.lit(lit, fty),
+                    Filled::Empty => self.list_lit(&[], fty),
+                });
+            }
+            return match self.l.hir.adt(adt).kind {
+                AdtKind::Class => self.new_object(adt, ret_ty, vals),
+                _ => self.new_value(ret_ty, vals),
+            };
         }
         for ((p, v), addr) in def.params.iter().zip(by_param).zip(places) {
             if let Some(addr) = addr {
@@ -3311,7 +3383,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
             // `List<T>()`: empty.
             return self.list_lit(&[], ty);
         }
-        let layout = self.l.layout(ty);
         match self.l.hir.adt(adt).kind {
             AdtKind::Value | AdtKind::Enum => {
                 // Every field is computed, and owned by the statement, before
@@ -3322,22 +3393,30 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let v = self.expr(*f);
                     let fty = self.ty(*f);
                     let v = if i + 1 < fields.len() && self.l.managed(fty) { self.pin(v, fty) } else { v };
-                    vals.push((v, fty));
+                    vals.push(v);
                 }
-                let t = self.temp(MTy::Agg(layout));
-                for (i, (v, fty)) in vals.into_iter().enumerate() {
-                    let v = self.take(v, fty);
-                    if let Some((off, mty)) = self.l.field(ty, i) {
-                        self.store(t.field(off, mty), v);
-                    }
-                }
-                self.own(Val::Mem(t), ty)
+                self.new_value(ty, vals)
             }
             AdtKind::Class => {
                 let vals = fields.iter().map(|f| self.expr(*f)).collect();
                 self.new_object(adt, ty, vals)
             }
         }
+    }
+
+    /// A new value of the type `ty`, its fields holding `vals`: owned
+    /// temporaries move into it, anything else is retained.
+    fn new_value(&mut self, ty: Ty, vals: Vec<Val>) -> Val {
+        let layout = self.l.layout(ty);
+        let t = self.temp(MTy::Agg(layout));
+        for (i, v) in vals.into_iter().enumerate() {
+            let fty = self.l.field_ty(ty, i);
+            let v = self.take(v, fty);
+            if let Some((off, mty)) = self.l.field(ty, i) {
+                self.store(t.field(off, mty), v);
+            }
+        }
+        self.own(Val::Mem(t), ty)
     }
 
     /// A new instance of the class `ty`, its fields holding `vals`: owned
@@ -4535,20 +4614,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn stmt_inner(&mut self, s: &hir::Stmt) {
         match s {
-            hir::Stmt::Let { local, init: Some(e) } if self.borrows_field(*local, *e) => {
-                // It borrows: no count of its own, nothing to release.
-                self.borrowed.push(*local);
-                let v = self.expr(*e);
-                if let Some(l) = self.locals[local.0 as usize] {
-                    let ty = self.func.locals[l.0 as usize];
-                    self.store(Place::local(l, ty), v);
-                }
-            }
             hir::Stmt::Let { local, init: Some(e) } if self.borrows_element(*local, *e) => {
                 // An element of a list the function borrows: the list's
                 // block is shared, so nothing changes it in place while the
                 // function runs, and the element needs no count of its own.
-                self.borrowed.push(*local);
                 let ExprKind::Call { receiver: Some(r), ref args, .. } = self.body.expr(*e).kind else {
                     unreachable!()
                 };
@@ -4569,6 +4638,24 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 if let (Some(place), Some(l)) = (self.elem_place(list, index, elem), self.locals[local.0 as usize]) {
                     let ty = self.func.locals[l.0 as usize];
                     self.store(Place::local(l, ty), at(place));
+                }
+            }
+            // It borrows: no count of its own, nothing to release.
+            hir::Stmt::Let { local, init } if self.borrowed.contains(local) => {
+                let v = match init {
+                    Some(e) => self.borrow_value(*e),
+                    None => return,
+                };
+                if let Some(l) = self.locals[local.0 as usize] {
+                    let ty = self.func.locals[l.0 as usize];
+                    self.store(Place::local(l, ty), v);
+                }
+            }
+            hir::Stmt::Assign { target, value } if matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.borrowed.contains(&l)) =>
+            {
+                let v = self.borrow_value(*value);
+                if let Some(p) = self.place(*target) {
+                    self.store(p, v);
                 }
             }
             // `var n = kept.value` in a cell of a live session: the
@@ -4676,47 +4763,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
-    /// Whether `let local = e` can borrow its value rather than count a
-    /// reference of its own: `e` reads `let` fields of class instances,
-    /// one through another, starting from a parameter or from another
-    /// such borrowing `let`. A parameter is kept alive by the caller for
-    /// the whole call and cannot be reassigned, and a `let` field never
-    /// changes once its object is built, so what `e` reads outlives the
-    /// binding. Anything that keeps the value beyond the binding (a store,
-    /// a `return`, a capture) counts a reference of its own, as it does
-    /// for any read of a variable.
-    fn borrows_field(&mut self, local: hir::LocalId, e: ExprId) -> bool {
-        let def = self.body.local(local);
-        if def.mutable || def.boxed || self.cells[local.0 as usize] || !self.l.managed(def.ty) {
-            return false;
-        }
-        let mut e = e;
-        let mut fields = 0;
-        loop {
-            match self.body.expr(e).kind {
-                ExprKind::Field { base, index } => {
-                    let bty = self.ty(base);
-                    if !self.l.is_class(bty) {
-                        return false;
-                    }
-                    let (adt, _) = self.l.tys.adt_of(bty).unwrap();
-                    match self.l.hir.adt(adt).fields.get(index) {
-                        Some(f) if !f.mutable && !f.weak => {}
-                        _ => return false,
-                    }
-                    fields += 1;
-                    e = base;
-                }
-                ExprKind::Local(root) => {
-                    let r = self.body.local(root);
-                    let stable = !r.mutable && !r.boxed && !r.inout && !self.cells[root.0 as usize];
-                    return fields > 0 && stable && (self.params.contains(&root) || self.borrowed.contains(&root));
-                }
-                _ => return false,
-            }
-        }
-    }
-
     /// Read the count of each list parameter that is never reassigned.
     fn count_lists(&mut self) {
         for p in self.params.clone() {
@@ -4797,9 +4843,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     /// Whether `e` reads a list parameter (or a borrowed local) that the
-    /// function never reassigns, so that its block outlives the function.
-    pub(super) fn stable_list(&self, e: ExprId) -> bool {
-        let ExprKind::Local(root) = self.body.expr(e).kind else { return false };
+    /// function never reassigns, or a field that is kept alive as long, so
+    /// that its block outlives the function.
+    pub(super) fn stable_list(&mut self, e: ExprId) -> bool {
+        let ExprKind::Local(root) = self.body.expr(e).kind else {
+            return matches!(self.body.expr(e).kind, ExprKind::Field { .. }) && self.lent_path(e);
+        };
         let rd = self.body.local(root);
         let stable = !rd.mutable && !rd.boxed && !rd.inout && !self.cells[root.0 as usize];
         stable && (self.params.contains(&root) || self.borrowed.contains(&root))

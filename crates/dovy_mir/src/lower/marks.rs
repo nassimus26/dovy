@@ -21,6 +21,8 @@ impl Lower<'_> {
         Marks {
             no_alloc: held(self.no_alloc.get(&f)),
             no_fail: held(self.no_fail.get(&f)),
+            no_count: self.hir.has_builtin(hir::Annotated::Func(f), "NoCount").then_some(Held::Own),
+            no_copy: self.hir.no_copy.contains(&f),
             of: Some(f.0),
             ..Marks::default()
         }

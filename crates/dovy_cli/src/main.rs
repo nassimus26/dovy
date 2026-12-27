@@ -15,6 +15,7 @@ mod cbuild;
 mod changed;
 mod cimport;
 mod clib;
+mod compat;
 mod config;
 mod confine;
 mod coverage;
@@ -66,6 +67,7 @@ mod svd;
 mod targets;
 mod task;
 mod test;
+mod testrun;
 mod timings;
 mod toolchain;
 mod toolchains;
@@ -201,10 +203,22 @@ enum Command {
         /// With `--costs`, the functions it calls as well.
         #[arg(long, requires = "costs")]
         deep: bool,
+        /// With `--costs`, the reference counts and the copies of large
+        /// values this compiler leaves.
+        #[arg(long, requires = "costs")]
+        counts: bool,
         /// Print the names of Python modules the program uses through `dyn`,
         /// and where their types would come from (chapter 15.3).
         #[arg(long)]
         python_types: bool,
+        /// Compare the public API with an earlier version, given by its tag
+        /// or its number, and say of each difference whether it breaks who
+        /// uses the package (chapter 33.5).
+        #[arg(long, value_name = "TAG", conflicts_with_all = ["group", "package", "watch", "json", "effects", "costs"])]
+        compatibility: Option<String>,
+        /// What `--compatibility` compares of the bodies.
+        #[arg(long, hide = true)]
+        summaries: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
         #[arg(long)]
@@ -775,14 +789,30 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, group, package, jobs, member, watch, effects, costs, deep, python_types, json } => {
+        Command::Check { path, compatibility: Some(tag), .. } => done(compat::check(path.as_deref(), &tag)),
+        Command::Check { path, summaries: true, .. } => summaries(path.as_deref()),
+        Command::Check {
+            path,
+            group,
+            package,
+            jobs,
+            member,
+            watch,
+            effects,
+            costs,
+            deep,
+            counts,
+            python_types,
+            json,
+            ..
+        } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
             check(
                 path.as_deref(),
                 chosen,
                 watch,
                 effects.as_deref(),
-                costs.as_deref().map(|c| (c, deep)),
+                costs.as_deref().map(|c| (c, deep, counts)),
                 python_types,
                 json,
             )
@@ -1921,6 +1951,15 @@ fn cache_dir(unit: &project::Unit) -> PathBuf {
     shared.unwrap_or_else(|| unit.out_dir.clone())
 }
 
+/// `dovy check --summaries`: what `--compatibility` compares of the bodies.
+fn summaries(path: Option<&Path>) -> Result<ExitCode, Failure> {
+    dovy_hir::effects::request_report(dovy_hir::effects::SUMMARIES);
+    let (unit, _) = frontend(path, &std::env::temp_dir())?;
+    let text = dovy_hir::effects::take_report().unwrap_or_default();
+    print!("{}", compat::with_paths(&text, &unit));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `dovy check`: one project or file, or the selected members of a
 /// workspace (12.6), each checked as if by `dovy check <member>` and
 /// named on standard error before its problems. `--watch` and `--json`
@@ -1930,7 +1969,7 @@ fn check(
     (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
     watching: bool,
     effects: Option<&str>,
-    costs: Option<(&str, bool)>,
+    costs: Option<(&str, bool, bool)>,
     python_types: bool,
     json: bool,
 ) -> Result<ExitCode, Failure> {
@@ -1944,8 +1983,8 @@ fn check(
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
         }
-        if let Some((name, deep)) = costs {
-            dovy_hir::costs_report::request_report(name, deep);
+        if let Some((name, deep, counts)) = costs {
+            dovy_hir::costs_report::request_report(name, deep, counts);
         }
         if python_types {
             dovy_hir::request_python_used();
@@ -1962,10 +2001,15 @@ fn check(
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
         }
-        let (unit, _) = checked?;
-        if let Some(text) =
-            dovy_hir::costs_report::take_report(|f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()))
-        {
+        let (unit, program) = checked?;
+        let source = |file: usize, line: usize| {
+            let text = unit.files.get(file).map_or(dovy_hir::PRELUDE, |f| f.text.as_str());
+            dovy_hir::costs_report::cut(text.lines().nth(line.wrapping_sub(1)).unwrap_or("").trim())
+        };
+        if let Some(text) = dovy_hir::costs_report::take_report(
+            |f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()),
+            |name, file, line| dovy_mir::counts::report(&program, name, file, line, |l| source(file, l)),
+        ) {
             print!("{text}");
         }
         if let Some(used) = dovy_hir::take_python_used() {

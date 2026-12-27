@@ -7,7 +7,7 @@
 // values (`new_instance`, `new_object` in lower.rs).
 
 import check.{Body, Expr}
-import check.{E_LOCAL, E_BLOCK, E_NEW}
+import check.{E_LOCAL, E_BLOCK, E_NEW, E_LIT, E_LIST_LIT, S_LET, L_NULL}
 import hir.{AdtKind, FuncKind}
 import mir.{Abi, BinOp, Block, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TypeInfo}
 import mir.{localPlace, runtimeSymbol, hexOf, sizeClass, OBJECT_HEADER, LIST_LEN, LIST_ELEMS}
@@ -750,41 +750,64 @@ extend Lower {
         }
     }
 
-    // The class whose constructor `f` is, when that constructor does
-    // nothing but store its parameters in the fields, in order: no
-    // superclass, no body field, no `init`. A call of it builds the
-    // instance in place. -1 otherwise.
-    internal fun plainCtor(f: Int): Int {
+    // What the constructor `f` stores in each field, in order, when that is
+    // all it does: its parameters, each once, and literals (`pub var n = 0`
+    // in the body); no superclass, no `init`. A call of it builds the
+    // instance in place, so what the caller owns moves into the fields. A
+    // value that holds no reference has nothing to gain, and keeps the call.
+    internal fun plainCtor(f: Int, ty: Type): PlainCtor? {
         let def = hir.funcs[f]
         if def.kind != FuncKind.Ctor {
-            return -1
+            return null
         }
         let adt = def.owner
         let a = hir.adts[adt]
-        if a.kind != AdtKind.Class or a.parent != null or a.inherited != 0 {
-            return -1
+        // A list, an array and a pointer are made in ways of their own.
+        let fits = if a.kind == AdtKind.Class then a.parent == null and a.inherited == 0 else a.kind == AdtKind.Value and managed(ty) and arrayLen(ty) < 0 and not isList(ty)
+        if not fits {
+            return null
         }
-        let body = bodyOf(f) ?? return -1
+        let body = bodyOf(f) ?? return null
         if body.root < 0 {
-            return -1
+            return null
         }
         let root = body.exprs[body.root]
-        if root.kind != E_BLOCK or root.stmts.count != 0 or root.a < 0 {
-            return -1
+        if root.kind != E_BLOCK or root.a < 0 {
+            return null
+        }
+        var literals: Map<Int, Int> = [:]
+        for s in root.stmts {
+            if s.kind != S_LET or s.b < 0 {
+                return null
+            }
+            let init = body.exprs[s.b]
+            if init.kind != E_LIT and not (init.kind == E_LIST_LIT and init.items.isEmpty) {
+                return null
+            }
+            literals[s.a] = s.b
         }
         let made = body.exprs[root.a]
-        if made.kind != E_NEW or made.a != adt or made.items.count != body.params.count {
-            return -1
+        if made.kind != E_NEW or made.a != adt {
+            return null
         }
-        var i = 0
-        while i < made.items.count {
-            let x = body.exprs[made.items[i]]
-            if x.kind != E_LOCAL or x.a != body.params[i] {
-                return -1
+        var fills: List<Filled> = []
+        var next = 0
+        for item in made.items {
+            let x = body.exprs[item]
+            if x.kind != E_LOCAL {
+                return null
             }
-            i += 1
+            let lit = literals[x.a] ?? -1
+            if lit >= 0 {
+                fills.add(Filled(-1, lit))
+            } else if next < body.params.count and body.params[next] == x.a {
+                fills.add(Filled(next, -1))
+                next += 1
+            } else {
+                return null
+            }
         }
-        return adt
+        return if next == body.params.count then PlainCtor(adt, fills) else null
     }
 }
 
@@ -813,7 +836,6 @@ extend FnLower {
             // `List<T>()`: empty.
             return listLit([], t)
         }
-        let layout = l.layout(t)
         if l.hir.adts[adt].kind == AdtKind.Class {
             var vals: List<Val> = []
             for f in fields {
@@ -835,10 +857,27 @@ extend FnLower {
             vals.add(v)
             i += 1
         }
-        let tmp = temp(MTy.Agg(layout))
-        i = 0
+        return newValue(t, vals)
+    }
+
+    // The value of the literal or empty list `lit` in the body of the
+    // constructor `f`, for a field of type `t`.
+    internal fun filledWith(f: Int, lit: Int, t: Type): Val {
+        let made = l.bodyOf(f) ?? fail("lowering: a plain constructor has a body")
+        let x = made.exprs[lit]
+        if x.kind == E_LIST_LIT {
+            return listLit([], t)
+        }
+        return if x.lit.kind == L_NULL then nullOf(t) else self.lit(x, t)
+    }
+
+    // A new value of the type `t`, its fields holding `vals`: owned
+    // temporaries move into it, anything else is retained.
+    internal fun newValue(t: Type, vals: List<Val>): Val {
+        let tmp = temp(MTy.Agg(l.layout(t)))
+        var i = 0
         while i < vals.count {
-            let v = take(vals[i], ty(fields[i]))
+            let v = take(vals[i], l.fieldTy(t, i))
             let f = l.field(t, i)
             if f != null {
                 store(tmp.field(f.offset, f.ty), v)

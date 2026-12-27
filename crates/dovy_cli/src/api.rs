@@ -12,9 +12,21 @@ use std::collections::BTreeMap;
 
 use dovy_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 
-/// Each public declaration, by its path (`json/Parser.parse`), with its
-/// signatures (several for overloads).
-pub type Surface = BTreeMap<String, Vec<String>>;
+/// Each public declaration, by its path (`json/Parser.parse`): several for
+/// overloads.
+pub type Surface = BTreeMap<String, Vec<Decl>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Decl {
+    pub signature: String,
+    /// A trait's function with no body, which an implementation must have.
+    pub required: bool,
+    /// Its file, relative to `src/`, and where its name starts in it.
+    pub file: String,
+    pub start: usize,
+    /// The condition of a type (32.2) as it is written, or nothing.
+    pub cond: String,
+}
 
 /// The surface of a package's source files, given as paths relative to
 /// `src/` with their text.
@@ -24,7 +36,7 @@ pub fn surface(files: &[(String, String)]) -> Surface {
         let package = path.rsplit_once('/').map_or("", |(d, _)| d);
         let prefix = if package.is_empty() { String::new() } else { format!("{package}/") };
         let parse = dovy_syntax::parse(text);
-        walk(&parse.syntax(), &prefix, false, &mut out);
+        walk(&parse.syntax(), path, &prefix, None, &mut out);
     }
     for sigs in out.values_mut() {
         sigs.sort();
@@ -38,7 +50,7 @@ fn kind_name(n: &SyntaxNode) -> String {
 
 fn is_decl(n: &SyntaxNode) -> bool {
     let k = kind_name(n);
-    k.ends_with("_DECL") || k == "BODY_FIELD" || k == "TYPE_ALIAS" || k == "VARIANT"
+    k.ends_with("_DECL") || k == "BODY_FIELD" || k == "PROPERTY" || k == "SETTER" || k == "TYPE_ALIAS" || k == "VARIANT"
 }
 
 fn is_public(n: &SyntaxNode) -> bool {
@@ -47,11 +59,9 @@ fn is_public(n: &SyntaxNode) -> bool {
         .any(|v| v.children_with_tokens().any(|t| matches!(t.kind(), SyntaxKind::PUB_KW | SyntaxKind::PROTECTED_KW)))
 }
 
-fn name_of(n: &SyntaxNode) -> Option<String> {
+fn name_of(n: &SyntaxNode) -> Option<SyntaxNode> {
     let direct = n.children().find(|c| kind_name(c) == "NAME");
-    let name = direct
-        .or_else(|| n.children().find(|c| kind_name(c) == "BIND_PAT")?.children().find(|c| kind_name(c) == "NAME"))?;
-    Some(name.text().to_string())
+    direct.or_else(|| n.children().find(|c| kind_name(c) == "BIND_PAT")?.children().find(|c| kind_name(c) == "NAME"))
 }
 
 /// The declaration's text without its body, its initial value, comments,
@@ -84,12 +94,33 @@ fn signature(n: &SyntaxNode) -> String {
     parts.join(" ")
 }
 
-fn walk(node: &SyntaxNode, prefix: &str, all_public: bool, out: &mut Surface) {
+/// What a type alias writes after `where`, on one line.
+fn condition(n: &SyntaxNode) -> String {
+    let clause = n.children().find(|c| n.kind() == SyntaxKind::TYPE_ALIAS && c.kind() == SyntaxKind::WHERE_CLAUSE);
+    let text = clause.and_then(|c| c.children().next()).map(|e| e.text().to_string()).unwrap_or_default();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The public declarations of `node`, the body of a declaration of kind
+/// `of` or a file.
+fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, out: &mut Surface) {
+    // A trait's members and an enum's variants are as public as it is.
+    let all_public = matches!(of, Some("TRAIT_DECL" | "ENUM_DECL"));
     for c in node.children() {
         if !is_decl(&c) {
             // Variants sit in a list inside an enum's body.
             if kind_name(&c) == "VARIANT_LIST" {
-                walk(&c, prefix, all_public, out);
+                walk(&c, file, prefix, of, out);
+            }
+            continue;
+        }
+        // The members of `extend List<Int> { ... }`, as `List<Int>.name`.
+        if c.kind() == SyntaxKind::EXTEND_DECL {
+            let ty = c.children().find(|t| !matches!(t.kind(), SyntaxKind::ANNOTATION | SyntaxKind::TYPE_PARAMS));
+            let body = c.children().find(|b| b.kind() == SyntaxKind::BODY);
+            if let (Some(ty), Some(body)) = (ty, body) {
+                let ty: String = ty.text().to_string().split_whitespace().collect();
+                walk(&body, file, &format!("{prefix}{ty}."), Some("EXTEND_DECL"), out);
             }
             continue;
         }
@@ -98,33 +129,20 @@ fn walk(node: &SyntaxNode, prefix: &str, all_public: bool, out: &mut Surface) {
         }
         let Some(name) = name_of(&c) else { continue };
         let kind = kind_name(&c);
-        out.entry(format!("{prefix}{name}")).or_default().push(signature(&c));
+        let start = name.text_range().start().into();
+        let name = name.text().to_string();
+        let bodiless = !c.children().any(|b| kind_name(&b) == "FUN_BODY");
+        out.entry(format!("{prefix}{name}")).or_default().push(Decl {
+            signature: signature(&c),
+            required: of == Some("TRAIT_DECL") && matches!(kind.as_str(), "FUN_DECL" | "PROPERTY") && bodiless,
+            file: file.to_string(),
+            start,
+            cond: condition(&c),
+        });
         if let Some(body) = c.children().find(|b| kind_name(b) == "BODY") {
-            // A trait's members and an enum's variants are as public as it is.
-            let members_public = kind == "TRAIT_DECL" || kind == "ENUM_DECL";
-            walk(&body, &format!("{prefix}{name}."), members_public, out);
+            walk(&body, file, &format!("{prefix}{name}."), Some(&kind), out);
         }
     }
-}
-
-/// What `new` breaks of `old`: each declaration removed, or whose
-/// signature changed, as a line.
-pub fn breaking(old: &Surface, new: &Surface) -> Vec<String> {
-    let mut out = Vec::new();
-    for (path, sigs) in old {
-        match new.get(path) {
-            None => out.push(format!("removed: {path}")),
-            Some(now) => {
-                for s in sigs.iter().filter(|s| !now.contains(s)) {
-                    out.push(format!(
-                        "changed: {path}: `{s}`{}",
-                        if now.len() == 1 { format!(" is now `{}`", now[0]) } else { String::new() }
-                    ));
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Whether going from `old` to `new` allows a breaking change: a new major
@@ -133,9 +151,21 @@ pub fn may_break(old: &dovy_pkg::version::Version, new: &dovy_pkg::version::Vers
     if old.major == 0 { new.major > 0 || new.minor > old.minor } else { new.major > old.major }
 }
 
+/// The first version after `last` that may break it.
+pub fn next_breaking(last: &dovy_pkg::version::Version) -> String {
+    if last.major == 0 { format!("0.{}.0", last.minor + 1) } else { format!("{}.0.0", last.major + 1) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `new` breaks of `old`, a line each.
+    fn breaking(old: &Surface, new: &Surface) -> Vec<String> {
+        let all = crate::compat::signatures(old, new);
+        let breaking = all.iter().filter(|c| c.verdict == crate::compat::Verdict::Breaking);
+        breaking.map(|c| format!("{}: {}", c.name, c.what)).collect()
+    }
 
     const V1: &str = "pub fun add(a: Int, b: Int): Int = a + b
 fun hidden(): Int = 1
@@ -175,8 +205,8 @@ pub let LIMIT: Int = 3
                 "json/add"
             ]
         );
-        assert_eq!(s["json/add"], ["pub fun add ( a : Int , b : Int ) : Int"]);
-        assert_eq!(s["json/LIMIT"], ["pub let LIMIT : Int"]);
+        assert_eq!(s["json/add"][0].signature, "pub fun add ( a : Int , b : Int ) : Int");
+        assert_eq!(s["json/LIMIT"][0].signature, "pub let LIMIT : Int");
     }
 
     #[test]
@@ -196,8 +226,8 @@ pub let LIMIT: Int = 3
         let v2 = V1.replace("pub fun add(a: Int, b: Int)", "pub fun add(a: Int, b: Int, c: Int)").replace("Red, ", "");
         let b = breaking(&of(V1), &of(&v2));
         assert_eq!(b.len(), 2, "{b:?}");
-        assert!(b[0].starts_with("removed: json/Color.Red"), "{b:?}");
-        assert!(b[1].starts_with("changed: json/add"), "{b:?}");
+        assert!(b[0].starts_with("json/Color.Red: removed"), "{b:?}");
+        assert!(b[1].starts_with("json/add: `pub fun add"), "{b:?}");
         let v = |s: &str| dovy_pkg::version::Version::parse(s).unwrap();
         assert!(may_break(&v("1.4.0"), &v("2.0.0")) && !may_break(&v("1.4.0"), &v("1.5.0")));
         assert!(may_break(&v("0.4.2"), &v("0.5.0")) && !may_break(&v("0.4.2"), &v("0.4.3")));
@@ -248,7 +278,7 @@ pub let LIMIT: Int = 3
         now.retain(|path, _| !path.contains("/__") && !path.contains(".__"));
         let recorded = root.join("crates/dovy_cli/tests/stable-api.txt");
         if std::env::var_os("DOVY_BLESS").is_some() {
-            let lines = now.iter().flat_map(|(p, sigs)| sigs.iter().map(move |s| format!("{p}\t{s}\n")));
+            let lines = now.iter().flat_map(|(p, sigs)| sigs.iter().map(move |s| format!("{p}\t{}\n", s.signature)));
             std::fs::write(&recorded, lines.collect::<String>()).unwrap();
             return;
         }
@@ -257,7 +287,13 @@ pub let LIMIT: Int = 3
             let (path, sig) = line.split_once('\t').unwrap();
             // A package that joined the list is no longer held to it.
             if !changing.iter().any(|c| path.starts_with(&format!("{c}/"))) {
-                old.entry(path.to_string()).or_default().push(sig.to_string());
+                old.entry(path.to_string()).or_default().push(Decl {
+                    signature: sig.to_string(),
+                    required: false,
+                    file: String::new(),
+                    start: 0,
+                    cond: String::new(),
+                });
             }
         }
         let broken = breaking(&old, &now);

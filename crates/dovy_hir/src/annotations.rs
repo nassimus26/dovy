@@ -370,6 +370,7 @@ const BROUGHT: &[&str] = &[
     "MustConsume",
     "NoAlloc",
     "NoCopy",
+    "NoCount",
     "NoFail",
     "NoSuspend",
     "Inline",
@@ -1250,11 +1251,11 @@ impl Hir {
     }
 
     /// The name of a prelude annotation, for the uses of it.
-    pub(crate) fn builtin_name_of(&self, ann: AnnId) -> Option<&str> {
+    pub fn builtin_name_of(&self, ann: AnnId) -> Option<&str> {
         self.builtin_name(ann)
     }
 
-    fn builtin_name(&self, ann: AnnId) -> Option<&str> {
+    pub(crate) fn builtin_name(&self, ann: AnnId) -> Option<&str> {
         let d = &self.annotation_defs[ann.0 as usize];
         d.builtin.then_some(d.name.as_str())
     }
@@ -1280,7 +1281,7 @@ impl Hir {
     }
 
     /// Where a function belongs, for annotations written on the type.
-    fn func_adt(&self, f: FuncId) -> Option<AdtId> {
+    pub(crate) fn func_adt(&self, f: FuncId) -> Option<AdtId> {
         match self.funcs[f.0 as usize].kind {
             FuncKind::Method { adt, .. } | FuncKind::Static { adt } | FuncKind::Ctor { adt } => Some(adt),
             _ => None,

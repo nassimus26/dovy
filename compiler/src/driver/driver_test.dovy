@@ -293,6 +293,24 @@ test "MSVC's linker and libraries are found without a Visual Studio prompt" {
     assert newestVersion(["10.0.9.0", "10.0.10.0", "latest"], { _ -> true }) == "10.0.10.0"
 }
 
+test "the time limits of tests are read as manifest.rs reads them" {
+    let head = "[package]\nname = \"a\"\n"
+    let given = parseManifest(head + "[test]\ntimeout = \"2min\"\ngrace = \"500ms\"\n", "/p").orFail("a manifest")
+    assert given.testTimeout == 120_000_000_000
+    assert given.testGrace == 500_000_000
+    let none = parseManifest(head, "/p").orFail("a manifest")
+    assert none.testTimeout == TEST_TIMEOUT
+    assert none.testGrace == TEST_GRACE
+    for bad in ["5", "\"\"", "\"5\"", "\"0s\"", "\"-1s\"", "\"9999999999h\""] {
+        match parseManifest(head + "[test]\ntimeout = $bad\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a duration")
+            Err(e) -> {
+                assert e.contains("[test] timeout is a duration, like \"30s\"")
+            }
+        }
+    }
+}
+
 test "the runners of targets are read as manifest.rs reads them" {
     let head = "[package]\nname = \"a\"\n"
     let m = parseManifest(
@@ -341,17 +359,17 @@ test "the public surface holds signatures, and says what a version breaks" {
     let v1 = "pub fun add(a: Int, b: Int): Int = a + b\nfun hidden(): Int = 1\npub value Point(x: Int, y: Int)\npub class Box {\n    pub var n: Int = 0\n    fun secret() {}\n    /// Gets it.\n    pub fun get(): Int { return n }\n}\npub enum Color { Red, Green }\npub trait Shape { fun area(): f64 }\npub let LIMIT: Int = 3\n"
     let s = apiSurface([("json/lib.dovy", v1)])
     assert(s.paths == ["json/Box", "json/Box.get", "json/Box.n", "json/Color", "json/Color.Green", "json/Color.Red", "json/LIMIT", "json/Point", "json/Shape", "json/Shape.area", "json/add"])
-    assert(s.of("json/add") == ["pub fun add ( a : Int , b : Int ) : Int"])
-    assert(s.of("json/LIMIT") == ["pub let LIMIT : Int"])
+    assert((s.of("json/add") ?? []).map { it.signature } == ["pub fun add ( a : Int , b : Int ) : Int"])
+    assert((s.of("json/LIMIT") ?? []).map { it.signature } == ["pub let LIMIT : Int"])
     // Bodies, values and private code may change.
     let same = v1.replace("a + b", "b + a").replace("{ return n }", "{\n        return n + 0\n    }").replace("= 3", "= 4").replace("fun hidden(): Int = 1", "fun hidden2(): Int = 2").replace("/// Gets it.", "// reads n") + "pub fun extra() {}\n"
-    assert(apiBreaking(s, apiSurface([("json/lib.dovy", same)])).count == 0)
+    assert(told(v1, same) == ["compatible json/extra: added"])
     // Removed and changed declarations break.
     let v2 = v1.replace("pub fun add(a: Int, b: Int)", "pub fun add(a: Int, b: Int, c: Int)").replace("Red, ", "")
-    let broken = apiBreaking(s, apiSurface([("json/lib.dovy", v2)]))
+    let broken = told(v1, v2)
     assert(broken.count == 2)
-    assert(broken[0].startsWith("removed: json/Color.Red"))
-    assert(broken[1].startsWith("changed: json/add"))
+    assert(broken[0] == "breaking json/Color.Red: removed")
+    assert(broken[1].startsWith("breaking json/add: `pub fun add"))
     let v = { t: String -> parseVersion(t) ?? Version(0, 0, 0, []) }
     assert(apiMayBreak(v("1.4.0"), v("2.0.0")) and not apiMayBreak(v("1.4.0"), v("1.5.0")))
     assert(apiMayBreak(v("0.4.2"), v("0.5.0")) and not apiMayBreak(v("0.4.2"), v("0.4.3")))
@@ -359,6 +377,56 @@ test "the public surface holds signatures, and says what a version breaks" {
     assert(manifestVersioned("[package]\nname = \"a\"\n\n[dependencies]\n", "1.0.0") == Ok("[package]\nname = \"a\"\nversion = \"1.0.0\"\n\n[dependencies]\n"))
     assert(githubNewFile("https://github.com/dovy-lang/index", "packages/ht/http/1.0.0.toml", "a = \"b\"\n") == "https://github.com/dovy-lang/index/new/main/packages/ht/http?filename=1.0.0.toml&value=a%20%3D%20%22b%22%0A")
     assert(githubNewFile("https://gitlab.com/a/b", "p/x.toml", "") == null)
+}
+
+// The differences between two versions of one file, the worst first.
+fun told(old: String, new: String): List<String> {
+    let changes = signatureChanges(apiSurface([("json/lib.dovy", old)]), apiSurface([("json/lib.dovy", new)]))
+    return changes.sortedWith({ a, b -> a.compare(b) }).map { "${it.word()} ${it.name}: ${it.what}" }
+}
+
+test "each annotation of the public surface has its verdict" {
+    let f = "pub fun f(n: Int): Int = n\n"
+    for mark in ["NoFail", "NoAlloc", "NoSuspend", "NoCopy"] {
+        assert told(f, "@$mark\n$f") == ["compatible json/f: is now `@$mark`"]
+        assert told("@$mark\n$f", f) == ["breaking json/f: is no longer `@$mark`"]
+        // What others implement or replace must now meet it.
+        assert told("pub trait T {\n    fun g(): Int\n}\n", "pub trait T {\n    @$mark fun g(): Int\n}\n") == ["breaking json/T.g: is now `@$mark`"]
+    }
+    let g = "pub fun g(xs: inout List<Int>) { xs.add(1) }\n"
+    assert told(g, "@NoCopy\n$g") == ["breaking json/g: is now `@NoCopy`"]
+    assert told(g, "@NoAlloc\n$g") == ["compatible json/g: is now `@NoAlloc`"]
+    assert told(f, "@Deprecated(\"use ) g\")\n$f") == ["compatible json/f: is now `@Deprecated(...)`"]
+    let tx = { on: String, end: String, live: String -> "${on}pub class Tx {\n    ${live}pub fun q() {}\n    ${end}pub fun end() {}\n}\n" }
+    let must = "@MustConsume\n"
+    let ends = "@Consumes "
+    let live = "@Live "
+    assert told(tx("", "", ""), tx(must, "", "")) == ["breaking json/Tx: is now `@MustConsume`"]
+    assert told(tx(must, ends, ""), tx(must, "", "")) == ["breaking json/Tx.end: is no longer `@Consumes`"]
+    assert told(tx(must, "", ""), tx(must, ends, "")) == ["compatible json/Tx.end: is now `@Consumes`"]
+    assert told(tx(must, "", live), tx(must, ends, live)) == ["breaking json/Tx.end: is now `@Consumes`"]
+    assert told(tx(must, ends, ""), tx(must, ends, live)) == ["breaking json/Tx.q: is now `@Live`"]
+}
+
+test "a changed condition of a type names the value that shows it" {
+    let effect = { from: String, to: String ->
+        let s = { t: String -> apiSurface([("net/lib.dovy", "$t\n")]) }
+        signatureChanges(s(from), s(to)).map { "${it.word()}: ${it.effect}" }
+    }
+    let port = { c: String -> "pub type Port = Int where $c" }
+    let same = "compatible: the two hold the same values"
+    assert effect(port("it in 1..65535"), port("it in 1024..65535")) == ["breaking: a caller that passes 1 compiled and is now refused"]
+    assert effect(port("it in 1..9"), port("it in 0..9")) == ["breaking: a caller can now be given 0, which the old condition refused"]
+    assert effect(port("it in 1..9"), port("1 <= it and it < 10")) == [same]
+    assert effect(port("it < 5"), port("it in 0..<5")) == ["breaking: a caller that passes -9223372036854775808 compiled and is now refused"]
+    assert effect("pub type D = u8 where it < 10", "pub type D = u8 where it in 0..9") == [same]
+    let some = "pub type Some<T> = List<T> where"
+    assert effect("$some it.count > 0", "$some it.count >= 3") == ["breaking: a caller that passes a list whose `count` is 1 compiled and is now refused"]
+    let low = "pub type Port = Int where it >= 0\npub type Low = Port where"
+    assert effect("$low it < 5", "$low it in 0..4") == [same]
+    assert effect("pub type Port = Int", port("it > 0")) == ["breaking: a caller may pass any value"]
+    assert effect(port("it > 0"), "pub type Port = Int") == ["breaking: a caller that relied on it is no longer promised it"]
+    assert effect("pub type P = Other where it > 0", "pub type P = Other where it > 1") == ["not decided: whether the two mean the same is not decided"]
 }
 
 test "the symbols of a program name the runtime's components" {

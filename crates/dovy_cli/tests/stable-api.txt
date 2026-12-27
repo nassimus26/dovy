@@ -1,4 +1,5 @@
 archive/ArchiveError	pub value ArchiveError ( pub detail : String ) : Error
+archive/ArchiveError.message	pub get message : String
 archive/TarEntry	pub value TarEntry ( pub path : String , pub kind : TarKind = TarKind . File , pub data : Bytes = Bytes . empty ( ) , pub mode : Int = 0o644 , pub linkTarget : String = " " , pub modified : Int = 0 , )
 archive/TarKind	pub enum TarKind
 archive/TarKind.Directory	Directory
@@ -11,6 +12,7 @@ archive/unpack	pub fun unpack ( entries : List < TarEntry > , dest : String , st
 archive/unpackTar	pub fun unpackTar ( bytes : Bytes , dest : String , strip : Int = 0 , linksOutside : Bool = false , ) : Result < Int , ArchiveError >
 archive/writeTar	pub fun writeTar ( entries : List < TarEntry > ) : Bytes
 avro/AvroError	pub value AvroError ( pub reason : String ) : Error
+avro/AvroError.message	pub get message : String
 avro/AvroField	pub value AvroField ( pub name : String , pub value : AvroValue )
 avro/AvroValue	pub enum AvroValue
 avro/AvroValue.Array	Array ( items : List < AvroValue > )
@@ -69,12 +71,14 @@ avro/splitSingle	pub fun splitSingle ( data : Bytes ) : Result < ( Int , Bytes )
 avro/unframe	pub fun unframe ( data : Bytes ) : Result < ( Int , Bytes ) , AvroError >
 cache/Cache	pub shared class Cache < K : Hash , V > ( pub size : Int = 0 , pub ttl : Duration ? = null )
 cache/Cache.containsKey	pub fun containsKey ( key : K ) : Bool
+cache/Cache.count	pub get count : Int
 cache/Cache.get	pub fun get ( key : K ) : V ?
 cache/Cache.getOrLoad	pub fun getOrLoad ( key : K , load : ( ) -> V ) : V
 cache/Cache.getOrLoadIf	pub fun getOrLoadIf ( key : K , keep : ( V ) -> Bool , load : ( ) -> V ) : V
 cache/Cache.getOrTry	pub fun getOrTry < E > ( key : K , load : ( ) -> Result < V , E > ) : Result < V , E >
 cache/Cache.invalidate	pub fun invalidate ( key : K ) : Bool
 cache/Cache.invalidateAll	pub fun invalidateAll ( )
+cache/Cache.keys	pub get keys : List < K >
 cache/Cache.peek	pub fun peek ( key : K ) : V ?
 cache/Cache.purgeExpired	pub fun purgeExpired ( ) : Int
 cache/Cache.put	pub fun put ( key : K , value : V , ttl : Duration ? = null )
@@ -82,6 +86,7 @@ cache/Cache.resetStats	pub fun resetStats ( )
 cache/Cache.set	pub fun set ( key : K , value : V )
 cache/Cache.stats	pub fun stats ( ) : CacheStats
 cache/CacheStats	pub value CacheStats ( pub hits : Int , pub misses : Int , pub evictions : Int , pub expirations : Int , pub size : Int , )
+cache/CacheStats.hitRate	pub get hitRate : f64
 cache/CacheStore	pub value CacheStore ( pub get : shared ( Bytes ) -> Bytes ? , pub put : shared ( Bytes , Bytes , Duration ? ) -> Unit , pub remove : shared ( Bytes ) -> Bool , )
 cache/Cached	@ Switchable pub annotation Cached ( size : Int = 0 , ttl : Duration ? = null , store : String = " " ) on Function
 cache/dropStore	pub fun dropStore ( name : String )
@@ -95,6 +100,7 @@ cache/throughStore	pub fun throughStore < V > ( store : CacheStore , key : Bytes
 cache/throughStoreOk	pub fun throughStoreOk < T , E > ( store : CacheStore , key : Bytes , ttl : Duration ? , load : ( ) -> Result < T , E > ) : Result < T , E >
 cache/useStore	pub fun useStore ( name : String , store : CacheStore )
 cli/CliError	pub value CliError ( pub kind : CliErrorKind , pub detail : String ) : Error
+cli/CliError.message	pub get message : String
 cli/CliErrorKind	pub enum CliErrorKind
 cli/CliErrorKind.Help	Help
 cli/CliErrorKind.Usage	Usage
@@ -107,11 +113,16 @@ collections/BiMap	pub value BiMap < K : Hash , V : Hash > ( forward : Map < K , 
 collections/BiMap.clear	pub mut fun clear ( )
 collections/BiMap.containsKey	pub fun containsKey ( key : K ) : Bool
 collections/BiMap.containsValue	pub fun containsValue ( value : V ) : Bool
+collections/BiMap.count	pub get count : Int
+collections/BiMap.entries	pub get entries : List < ( K , V ) >
 collections/BiMap.forcePut	pub mut fun forcePut ( key : K , value : V ) : V ?
 collections/BiMap.get	pub fun get ( key : K ) : V ?
 collections/BiMap.getKey	pub fun getKey ( value : V ) : K ?
 collections/BiMap.include	pub mut fun include ( element : ( K , V ) )
+collections/BiMap.inverse	pub get inverse : BiMap < V , K >
+collections/BiMap.isEmpty	pub get isEmpty : Bool
 collections/BiMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/BiMap.keys	pub get keys : List < K >
 collections/BiMap.of	pub static fun of ( entries : List < ( K , V ) > ) : BiMap < K , V >
 collections/BiMap.put	pub mut fun put ( key : K , value : V ) : V ?
 collections/BiMap.putInverse	pub mut fun putInverse ( value : V , key : K ) : K ?
@@ -120,17 +131,21 @@ collections/BiMap.removeValue	pub mut fun removeValue ( value : V ) : K ?
 collections/BiMap.set	pub mut fun set ( key : K , value : V )
 collections/BiMap.show	pub fun show ( ) : String
 collections/BiMap.toMap	pub fun toMap ( ) : Map < K , V >
+collections/BiMap.values	pub get values : List < V >
 collections/BitSet	pub value BitSet ( words : List < u64 > = [ ] ) : MutableDistinct < Int > , Buildable < Int >
 collections/BitSet.add	pub mut fun add ( i : Int ) : Bool
 collections/BitSet.clear	pub mut fun clear ( )
 collections/BitSet.contains	pub fun contains ( i : Int ) : Bool
+collections/BitSet.count	pub get count : Int
 collections/BitSet.flip	pub mut fun flip ( i : Int )
 collections/BitSet.get	pub fun get ( i : Int ) : Bool
 collections/BitSet.include	pub mut fun include ( element : Int )
 collections/BitSet.intersect	pub fun intersect ( other : BitSet ) : BitSet
 collections/BitSet.intersects	pub fun intersects ( other : BitSet ) : Bool
+collections/BitSet.isEmpty	pub get isEmpty : Bool
 collections/BitSet.isSubsetOf	pub fun isSubsetOf ( other : BitSet ) : Bool
 collections/BitSet.iterator	pub fun iterator ( ) : BitSetCursor
+collections/BitSet.length	pub get length : Int
 collections/BitSet.nextClearBit	pub fun nextClearBit ( from : Int ) : Int
 collections/BitSet.nextSetBit	pub fun nextSetBit ( from : Int ) : Int ?
 collections/BitSet.of	pub static fun of ( list : List < Int > ) : BitSet
@@ -146,28 +161,37 @@ collections/BitSetCursor	pub value BitSetCursor ( bits : BitSet , at : Int ) : I
 collections/BitSetCursor.next	pub mut fun next ( ) : Int ?
 collections/BloomFilter	pub value BloomFilter < T : Hash > ( bits : List < u64 > = [ ] , size : Int = 64 , hashes : Int = 1 , added : Int = 0 )
 collections/BloomFilter.add	pub mut fun add ( element : T )
+collections/BloomFilter.bitCount	pub get bitCount : Int
 collections/BloomFilter.create	pub static fun create ( expected : Int , falsePositiveRate : f64 = 0.01 ) : BloomFilter < T >
+collections/BloomFilter.expectedFalsePositiveRate	pub get expectedFalsePositiveRate : f64
+collections/BloomFilter.hashCount	pub get hashCount : Int
+collections/BloomFilter.insertions	pub get insertions : Int
 collections/BloomFilter.mightContain	pub fun mightContain ( element : T ) : Bool
 collections/BloomFilter.show	pub fun show ( ) : String
 collections/BloomFilter.union	pub fun union ( other : BloomFilter < T > ) : BloomFilter < T >
 collections/Cache	pub shared class Cache < K : Hash , V > ( pub maxBytes : Int = 64 * 1024 * 1024 , sizeOf : ( shared ( K , V ) -> Int ) ? = null , budget : Budget ? = null , ) : Buildable < ( K , V ) >
 collections/Cache.clear	pub fun clear ( )
 collections/Cache.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/Cache.count	pub get count : Int
+collections/Cache.evictions	pub get evictions : Int
 collections/Cache.get	pub fun get ( key : K ) : V ?
 collections/Cache.getOrPut	pub fun getOrPut ( key : K , make : ( ) -> V ) : V
 collections/Cache.include	pub fun include ( element : ( K , V ) )
+collections/Cache.keys	pub get keys : List < K >
 collections/Cache.peek	pub fun peek ( key : K ) : V ?
 collections/Cache.put	pub fun put ( key : K , value : V ) : V ?
 collections/Cache.remove	pub fun remove ( key : K ) : V ?
 collections/Cache.set	pub fun set ( key : K , value : V )
 collections/Cache.show	pub fun show ( ) : String
 collections/Cache.shrink	pub fun shrink ( target : Int ) : Int
+collections/Cache.usedBytes	pub get usedBytes : Int
 collections/CountMinSketch	pub value CountMinSketch < T : Hash > ( table : List < Int > = [ ] , width : Int = 1 , depth : Int = 1 , sum : Int = 0 )
 collections/CountMinSketch.add	pub mut fun add ( element : T , n : Int = 1 )
 collections/CountMinSketch.create	pub static fun create ( epsilon : f64 = 0.001 , confidence : f64 = 0.99 ) : CountMinSketch < T >
 collections/CountMinSketch.estimate	pub fun estimate ( element : T ) : Int
 collections/CountMinSketch.merge	pub fun merge ( other : CountMinSketch < T > ) : CountMinSketch < T >
 collections/CountMinSketch.show	pub fun show ( ) : String
+collections/CountMinSketch.total	pub get total : Int
 collections/CountedCursor	pub value CountedCursor < T > ( entries : List < ( T , Int ) > , at : Int , given : Int ) : Iterator < T >
 collections/CountedCursor.next	pub mut fun next ( ) : T ?
 collections/Deque	pub value Deque < T > ( front : List < T > = [ ] , back : List < T > = [ ] ) : Growable < T > , DoubleEnded < T > , Buildable < T >
@@ -175,9 +199,13 @@ collections/Deque.add	pub mut fun add ( element : T )
 collections/Deque.addFirst	pub mut fun addFirst ( element : T )
 collections/Deque.addLast	pub mut fun addLast ( element : T )
 collections/Deque.clear	pub mut fun clear ( )
+collections/Deque.count	pub get count : Int
+collections/Deque.first	pub get first : T ?
 collections/Deque.get	pub fun get ( index : Int ) : T
 collections/Deque.include	pub mut fun include ( element : T )
+collections/Deque.isEmpty	pub get isEmpty : Bool
 collections/Deque.iterator	pub fun iterator ( ) : DequeCursor < T >
+collections/Deque.last	pub get last : T ?
 collections/Deque.of	pub static fun of ( list : List < T > ) : Deque < T >
 collections/Deque.offer	pub mut fun offer ( element : T ) : Bool
 collections/Deque.peek	pub fun peek ( ) : T ?
@@ -193,23 +221,30 @@ collections/DequeCursor.next	pub mut fun next ( ) : T ?
 collections/EnumMap	pub value EnumMap < E , V > ( slots : List < Int > = [ ] , ks : List < E > = [ ] , vs : List < V > = [ ] , ) : MutableKeyed < E , V > , Buildable < ( E , V ) >
 collections/EnumMap.clear	pub mut fun clear ( )
 collections/EnumMap.containsKey	pub fun containsKey ( key : E ) : Bool
+collections/EnumMap.count	pub get count : Int
+collections/EnumMap.entries	pub get entries : List < ( E , V ) >
 collections/EnumMap.get	pub fun get ( key : E ) : V ?
 collections/EnumMap.getOrDefault	pub fun getOrDefault ( key : E , default : V ) : V
 collections/EnumMap.include	pub mut fun include ( element : ( E , V ) )
+collections/EnumMap.isEmpty	pub get isEmpty : Bool
 collections/EnumMap.iterator	pub fun iterator ( ) : ListCursor < ( E , V ) >
+collections/EnumMap.keys	pub get keys : List < E >
 collections/EnumMap.of	pub static fun of ( entries : List < ( E , V ) > ) : EnumMap < E , V >
 collections/EnumMap.put	pub mut fun put ( key : E , value : V ) : V ?
 collections/EnumMap.remove	pub mut fun remove ( key : E ) : V ?
 collections/EnumMap.set	pub mut fun set ( key : E , value : V )
 collections/EnumMap.show	pub fun show ( ) : String
+collections/EnumMap.values	pub get values : List < V >
 collections/EnumSet	pub value EnumSet < E > ( words : List < u64 > = [ ] , variants : List < E ? > = [ ] ) : MutableDistinct < E > , Buildable < E >
 collections/EnumSet.add	pub mut fun add ( element : E ) : Bool
 collections/EnumSet.addAll	pub mut fun addAll ( elements : List < E > )
 collections/EnumSet.clear	pub mut fun clear ( )
 collections/EnumSet.complement	pub fun complement ( all : List < E > ) : EnumSet < E >
 collections/EnumSet.contains	pub fun contains ( element : E ) : Bool
+collections/EnumSet.count	pub get count : Int
 collections/EnumSet.include	pub mut fun include ( element : E )
 collections/EnumSet.intersect	pub fun intersect ( other : EnumSet < E > ) : EnumSet < E >
+collections/EnumSet.isEmpty	pub get isEmpty : Bool
 collections/EnumSet.iterator	pub fun iterator ( ) : ListCursor < E >
 collections/EnumSet.of	pub static fun of ( list : List < E > ) : EnumSet < E >
 collections/EnumSet.remove	pub mut fun remove ( element : E ) : Bool
@@ -222,24 +257,33 @@ collections/Handle.show	pub fun show ( ) : String
 collections/HyperLogLog	pub value HyperLogLog < T : Hash > ( registers : List < u8 > = [ ] , precision : Int = 14 )
 collections/HyperLogLog.add	pub mut fun add ( element : T )
 collections/HyperLogLog.create	pub static fun create ( precision : Int = 14 ) : HyperLogLog < T >
+collections/HyperLogLog.estimate	pub get estimate : Int
 collections/HyperLogLog.merge	pub fun merge ( other : HyperLogLog < T > ) : HyperLogLog < T >
 collections/HyperLogLog.show	pub fun show ( ) : String
 collections/IdentityMap	pub value IdentityMap < K , V > ( map : Map < Int , ( K , V ) > = Map ( ) ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
 collections/IdentityMap.clear	pub mut fun clear ( )
 collections/IdentityMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/IdentityMap.count	pub get count : Int
+collections/IdentityMap.entries	pub get entries : List < ( K , V ) >
 collections/IdentityMap.get	pub fun get ( key : K ) : V ?
 collections/IdentityMap.include	pub mut fun include ( element : ( K , V ) )
+collections/IdentityMap.isEmpty	pub get isEmpty : Bool
 collections/IdentityMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/IdentityMap.keys	pub get keys : List < K >
 collections/IdentityMap.of	pub static fun of ( entries : List < ( K , V ) > ) : IdentityMap < K , V >
 collections/IdentityMap.put	pub mut fun put ( key : K , value : V ) : V ?
 collections/IdentityMap.remove	pub mut fun remove ( key : K ) : V ?
 collections/IdentityMap.set	pub mut fun set ( key : K , value : V )
 collections/IdentityMap.show	pub fun show ( ) : String
+collections/IdentityMap.values	pub get values : List < V >
 collections/IdentitySet	pub value IdentitySet < T > ( map : IdentityMap < T , Bool > = IdentityMap ( ) ) : MutableDistinct < T > , Buildable < T >
 collections/IdentitySet.add	pub mut fun add ( element : T ) : Bool
 collections/IdentitySet.clear	pub mut fun clear ( )
 collections/IdentitySet.contains	pub fun contains ( element : T ) : Bool
+collections/IdentitySet.count	pub get count : Int
+collections/IdentitySet.elements	pub get elements : List < T >
 collections/IdentitySet.include	pub mut fun include ( element : T )
+collections/IdentitySet.isEmpty	pub get isEmpty : Bool
 collections/IdentitySet.iterator	pub fun iterator ( ) : ListCursor < T >
 collections/IdentitySet.of	pub static fun of ( elements : List < T > ) : IdentitySet < T >
 collections/IdentitySet.remove	pub mut fun remove ( element : T ) : Bool
@@ -256,12 +300,18 @@ collections/LinkedList.addLast	pub mut fun addLast ( element : T )
 collections/LinkedList.after	pub fun after ( at : Link ) : Link ?
 collections/LinkedList.before	pub fun before ( at : Link ) : Link ?
 collections/LinkedList.clear	pub mut fun clear ( )
+collections/LinkedList.count	pub get count : Int
+collections/LinkedList.first	pub get first : T ?
+collections/LinkedList.firstLink	pub get firstLink : Link ?
 collections/LinkedList.get	pub fun get ( at : Link ) : T
 collections/LinkedList.include	pub mut fun include ( element : T )
 collections/LinkedList.insertAfter	pub mut fun insertAfter ( at : Link , element : T ) : Link
 collections/LinkedList.insertBefore	pub mut fun insertBefore ( at : Link , element : T ) : Link
+collections/LinkedList.isEmpty	pub get isEmpty : Bool
 collections/LinkedList.isLive	pub fun isLive ( at : Link ) : Bool
 collections/LinkedList.iterator	pub fun iterator ( ) : LinkedCursor < T >
+collections/LinkedList.last	pub get last : T ?
+collections/LinkedList.lastLink	pub get lastLink : Link ?
 collections/LinkedList.linkFirst	pub mut fun linkFirst ( element : T ) : Link
 collections/LinkedList.linkLast	pub mut fun linkLast ( element : T ) : Link
 collections/LinkedList.moveToBack	pub mut fun moveToBack ( at : Link )
@@ -283,9 +333,14 @@ collections/MultiMap	pub value MultiMap < K : Hash , V > ( index : Map < K , Int
 collections/MultiMap.asMap	pub fun asMap ( ) : Map < K , List < V > >
 collections/MultiMap.clear	pub mut fun clear ( )
 collections/MultiMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/MultiMap.count	pub get count : Int
+collections/MultiMap.entries	pub get entries : List < ( K , V ) >
 collections/MultiMap.get	pub fun get ( key : K ) : List < V >
 collections/MultiMap.include	pub mut fun include ( element : ( K , V ) )
+collections/MultiMap.isEmpty	pub get isEmpty : Bool
 collections/MultiMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/MultiMap.keyCount	pub get keyCount : Int
+collections/MultiMap.keys	pub get keys : List < K >
 collections/MultiMap.of	pub static fun of ( entries : List < ( K , V ) > ) : MultiMap < K , V >
 collections/MultiMap.put	pub mut fun put ( key : K , value : V )
 collections/MultiMap.putAll	pub mut fun putAll ( key : K , values : List < V > )
@@ -293,12 +348,18 @@ collections/MultiMap.removeAll	pub mut fun removeAll ( key : K ) : List < V >
 collections/MultiMap.removeWhere	pub mut fun removeWhere ( key : K , remove : ( V ) -> Bool ) : Int
 collections/MultiMap.replaceValues	pub mut fun replaceValues ( key : K , values : List < V > )
 collections/MultiMap.show	pub fun show ( ) : String
+collections/MultiMap.values	pub get values : List < V >
 collections/MultiSet	pub value MultiSet < T : Hash > ( counts : Map < T , Int > = Map ( ) , total : Int = 0 ) : MutableCollection < T > , Buildable < T >
 collections/MultiSet.add	pub mut fun add ( element : T , n : Int = 1 ) : Int
 collections/MultiSet.clear	pub mut fun clear ( )
 collections/MultiSet.contains	pub fun contains ( element : T ) : Bool
+collections/MultiSet.count	pub get count : Int
 collections/MultiSet.countOf	pub fun countOf ( element : T ) : Int
+collections/MultiSet.distinctCount	pub get distinctCount : Int
+collections/MultiSet.elements	pub get elements : List < T >
+collections/MultiSet.entries	pub get entries : List < ( T , Int ) >
 collections/MultiSet.include	pub mut fun include ( element : T )
+collections/MultiSet.isEmpty	pub get isEmpty : Bool
 collections/MultiSet.iterator	pub fun iterator ( ) : CountedCursor < T >
 collections/MultiSet.mostCommon	pub fun mostCommon ( n : Int ) : List < ( T , Int ) >
 collections/MultiSet.of	pub static fun of ( list : List < T > ) : MultiSet < T >
@@ -311,10 +372,14 @@ collections/PersistentList.add	pub mut fun add ( element : T )
 collections/PersistentList.addAll	pub mut fun addAll ( elements : List < T > )
 collections/PersistentList.clear	pub mut fun clear ( )
 collections/PersistentList.concat	pub fun concat ( other : PersistentList < T > ) : PersistentList < T >
+collections/PersistentList.count	pub get count : Int
 collections/PersistentList.drop	pub fun drop ( n : Int ) : PersistentList < T >
+collections/PersistentList.first	pub get first : T ?
 collections/PersistentList.get	pub fun get ( index : Int ) : T
 collections/PersistentList.include	pub mut fun include ( element : T )
+collections/PersistentList.isEmpty	pub get isEmpty : Bool
 collections/PersistentList.iterator	pub fun iterator ( ) : PersistentListCursor < T >
+collections/PersistentList.last	pub get last : T ?
 collections/PersistentList.of	pub static fun of ( list : List < T > ) : PersistentList < T >
 collections/PersistentList.removeLast	pub mut fun removeLast ( ) : T ?
 collections/PersistentList.set	pub mut fun set ( index : Int , element : T )
@@ -327,31 +392,43 @@ collections/PersistentListCursor.next	pub mut fun next ( ) : T ?
 collections/PersistentMap	pub value PersistentMap < K : Hash , V > ( root : HashNode < K , V > = HashNode ( 0 , 0 , [ ] , [ ] ) , size : Int = 0 ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
 collections/PersistentMap.clear	pub mut fun clear ( )
 collections/PersistentMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/PersistentMap.count	pub get count : Int
+collections/PersistentMap.entries	pub get entries : List < ( K , V ) >
 collections/PersistentMap.get	pub fun get ( key : K ) : V ?
 collections/PersistentMap.include	pub mut fun include ( element : ( K , V ) )
+collections/PersistentMap.isEmpty	pub get isEmpty : Bool
 collections/PersistentMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/PersistentMap.keys	pub get keys : List < K >
 collections/PersistentMap.of	pub static fun of ( entries : List < ( K , V ) > ) : PersistentMap < K , V >
 collections/PersistentMap.put	pub mut fun put ( key : K , value : V ) : V ?
 collections/PersistentMap.remove	pub mut fun remove ( key : K ) : V ?
 collections/PersistentMap.set	pub mut fun set ( key : K , value : V )
 collections/PersistentMap.show	pub fun show ( ) : String
+collections/PersistentMap.values	pub get values : List < V >
 collections/PersistentSet	pub value PersistentSet < T : Hash > ( map : PersistentMap < T , Bool > = PersistentMap ( ) ) : MutableDistinct < T > , Buildable < T >
 collections/PersistentSet.add	pub mut fun add ( element : T ) : Bool
 collections/PersistentSet.clear	pub mut fun clear ( )
 collections/PersistentSet.contains	pub fun contains ( element : T ) : Bool
+collections/PersistentSet.count	pub get count : Int
+collections/PersistentSet.elements	pub get elements : List < T >
 collections/PersistentSet.include	pub mut fun include ( element : T )
+collections/PersistentSet.isEmpty	pub get isEmpty : Bool
 collections/PersistentSet.iterator	pub fun iterator ( ) : ListCursor < T >
 collections/PersistentSet.of	pub static fun of ( list : List < T > ) : PersistentSet < T >
 collections/PersistentSet.remove	pub mut fun remove ( element : T ) : Bool
 collections/PersistentSet.show	pub fun show ( ) : String
 collections/Pool	pub value Pool < T > ( items : List < T ? > = [ ] , gens : List < Int > = [ ] , nexts : List < Int > = [ ] , free : Int = - 1 , size : Int = 0 , ) : Buildable < T >
+collections/Pool.capacity	pub get capacity : Int
 collections/Pool.clear	pub mut fun clear ( )
 collections/Pool.contains	pub fun contains ( at : Handle < T > ) : Bool
+collections/Pool.count	pub get count : Int
 collections/Pool.discard	pub mut fun discard ( at : Handle < T > ) : Bool
 collections/Pool.find	pub fun find ( at : Handle < T > ) : T ?
 collections/Pool.get	pub fun get ( at : Handle < T > ) : T
+collections/Pool.handles	pub get handles : List < Handle < T > >
 collections/Pool.include	pub mut fun include ( element : T )
 collections/Pool.insert	pub mut fun insert ( element : T ) : Handle < T >
+collections/Pool.isEmpty	pub get isEmpty : Bool
 collections/Pool.iterator	pub fun iterator ( ) : PoolCursor < T >
 collections/Pool.of	pub static fun of ( list : List < T > ) : Pool < T >
 collections/Pool.remove	pub mut fun remove ( at : Handle < T > ) : T
@@ -365,7 +442,9 @@ collections/PriorityQueue.add	pub mut fun add ( element : T )
 collections/PriorityQueue.addAll	pub mut fun addAll ( elements : List < T > )
 collections/PriorityQueue.by	pub static fun by < K > ( key : ( T ) -> K ) : PriorityQueue < T >
 collections/PriorityQueue.clear	pub mut fun clear ( )
+collections/PriorityQueue.count	pub get count : Int
 collections/PriorityQueue.include	pub mut fun include ( element : T )
+collections/PriorityQueue.isEmpty	pub get isEmpty : Bool
 collections/PriorityQueue.iterator	pub fun iterator ( ) : ListCursor < T >
 collections/PriorityQueue.of	pub static fun of ( list : List < T > ) : PriorityQueue < T >
 collections/PriorityQueue.offer	pub mut fun offer ( element : T ) : Bool
@@ -375,52 +454,75 @@ collections/PriorityQueue.push	pub mut fun push ( element : T )
 collections/PriorityQueue.show	pub fun show ( ) : String
 collections/PriorityQueue.toList	pub fun toList ( ) : List < T >
 collections/PriorityQueue.toSortedList	pub fun toSortedList ( ) : List < T >
+collections/PriorityQueue.top	pub get top : T ?
 collections/RangeMap	pub value RangeMap < K , V > ( map : SortedMap < K , ( K , V ) > = SortedMap ( ) ) : MutableCollection < ( K , K , V ) > , Buildable < ( K , K , V ) >
 collections/RangeMap.clear	pub mut fun clear ( )
 collections/RangeMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/RangeMap.count	pub get count : Int
+collections/RangeMap.entries	pub get entries : List < ( K , K , V ) >
 collections/RangeMap.entryContaining	pub fun entryContaining ( key : K ) : ( K , K , V ) ?
 collections/RangeMap.get	pub fun get ( key : K ) : V ?
 collections/RangeMap.include	pub mut fun include ( element : ( K , K , V ) )
+collections/RangeMap.isEmpty	pub get isEmpty : Bool
 collections/RangeMap.iterator	pub fun iterator ( ) : ListCursor < ( K , K , V ) >
 collections/RangeMap.put	pub mut fun put ( start : K , end : K , value : V )
 collections/RangeMap.remove	pub mut fun remove ( start : K , end : K )
 collections/RangeMap.show	pub fun show ( ) : String
+collections/RangeMap.span	pub get span : ( K , K ) ?
 collections/RangeSet	pub value RangeSet < K > ( map : SortedMap < K , K > = SortedMap ( ) ) : MutableCollection < ( K , K ) > , Buildable < ( K , K ) >
 collections/RangeSet.add	pub mut fun add ( start : K , end : K )
 collections/RangeSet.addAll	pub mut fun addAll ( other : RangeSet < K > )
 collections/RangeSet.clear	pub mut fun clear ( )
 collections/RangeSet.complement	pub fun complement ( start : K , end : K ) : RangeSet < K >
 collections/RangeSet.contains	pub fun contains ( key : K ) : Bool
+collections/RangeSet.count	pub get count : Int
 collections/RangeSet.encloses	pub fun encloses ( start : K , end : K ) : Bool
 collections/RangeSet.include	pub mut fun include ( element : ( K , K ) )
 collections/RangeSet.intersects	pub fun intersects ( start : K , end : K ) : Bool
+collections/RangeSet.isEmpty	pub get isEmpty : Bool
 collections/RangeSet.iterator	pub fun iterator ( ) : ListCursor < ( K , K ) >
 collections/RangeSet.of	pub static fun of ( ranges : List < ( K , K ) > ) : RangeSet < K >
 collections/RangeSet.rangeContaining	pub fun rangeContaining ( key : K ) : ( K , K ) ?
+collections/RangeSet.ranges	pub get ranges : List < ( K , K ) >
 collections/RangeSet.remove	pub mut fun remove ( start : K , end : K )
 collections/RangeSet.show	pub fun show ( ) : String
+collections/RangeSet.span	pub get span : ( K , K ) ?
 collections/RecencyMap	pub value RecencyMap < K : Hash , V > ( capacity : Int = 0 , onEvict : ( shared ( K , V ) -> Unit ) ? = null , index : Map < K , Int > = Map ( ) , ks : List < K > = [ ] , vs : List < V > = [ ] , prev : List < Int > = [ ] , next : List < Int > = [ ] , oldest : Int = - 1 , newest : Int = - 1 , ) : MutableCollection < ( K , V ) > , Buildable < ( K , V ) >
 collections/RecencyMap.clear	pub mut fun clear ( )
 collections/RecencyMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/RecencyMap.count	pub get count : Int
+collections/RecencyMap.eldest	pub get eldest : ( K , V ) ?
+collections/RecencyMap.entries	pub get entries : List < ( K , V ) >
 collections/RecencyMap.get	pub mut fun get ( key : K ) : V ?
 collections/RecencyMap.getOrPut	pub mut fun getOrPut ( key : K , make : ( ) -> V ) : V
 collections/RecencyMap.include	pub mut fun include ( element : ( K , V ) )
+collections/RecencyMap.isEmpty	pub get isEmpty : Bool
 collections/RecencyMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/RecencyMap.keys	pub get keys : List < K >
+collections/RecencyMap.limit	pub get limit : Int
 collections/RecencyMap.of	pub static fun of ( entries : List < ( K , V ) > ) : RecencyMap < K , V >
 collections/RecencyMap.peek	pub fun peek ( key : K ) : V ?
 collections/RecencyMap.put	pub mut fun put ( key : K , value : V ) : V ?
 collections/RecencyMap.remove	pub mut fun remove ( key : K ) : V ?
 collections/RecencyMap.set	pub mut fun set ( key : K , value : V )
 collections/RecencyMap.show	pub fun show ( ) : String
+collections/RecencyMap.values	pub get values : List < V >
+collections/RecencyMap.youngest	pub get youngest : ( K , V ) ?
 collections/SmallList	pub value SmallList < T , N : Int > ( inline : Array < T ? , N > = Array . filled ( null ) , size : Int = 0 , spill : List < T > = [ ] , ) : Growable < T > , Buildable < T >
 collections/SmallList.add	pub mut fun add ( value : T )
 collections/SmallList.addAll	pub mut fun addAll ( values : List < T > )
+collections/SmallList.capacity	pub get capacity : Int
 collections/SmallList.clear	pub mut fun clear ( )
+collections/SmallList.count	pub get count : Int
+collections/SmallList.first	pub get first : T ?
+collections/SmallList.fitsInline	pub get fitsInline : Bool
 collections/SmallList.get	pub fun get ( index : Int ) : T
 collections/SmallList.include	pub mut fun include ( element : T )
 collections/SmallList.indexOfFirst	pub fun indexOfFirst ( found : ( T ) -> Bool ) : Int
 collections/SmallList.insert	pub override mut fun insert ( index : Int , value : T )
+collections/SmallList.isEmpty	pub get isEmpty : Bool
 collections/SmallList.iterator	pub fun iterator ( ) : ListCursor < T >
+collections/SmallList.last	pub get last : T ?
 collections/SmallList.of	pub static fun of ( elements : List < T > ) : SmallList < T , N >
 collections/SmallList.removeAt	pub override mut fun removeAt ( index : Int ) : T
 collections/SmallList.removeLast	pub mut fun removeLast ( ) : T ?
@@ -434,8 +536,12 @@ collections/SortedMap.ceilingKey	pub fun ceilingKey ( key : K ) : K ?
 collections/SortedMap.clear	pub mut fun clear ( )
 collections/SortedMap.cmp	pub fun cmp ( a : K , b : K ) : Int
 collections/SortedMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/SortedMap.count	pub get count : Int
 collections/SortedMap.descending	pub fun descending ( ) : SortedMap < K , V >
+collections/SortedMap.entries	pub get entries : List < ( K , V ) >
 collections/SortedMap.entryAt	pub fun entryAt ( index : Int ) : ( K , V )
+collections/SortedMap.first	pub get first : ( K , V ) ?
+collections/SortedMap.firstKey	pub get firstKey : K ?
 collections/SortedMap.floor	pub fun floor ( key : K ) : ( K , V ) ?
 collections/SortedMap.floorKey	pub fun floorKey ( key : K ) : K ?
 collections/SortedMap.get	pub fun get ( key : K ) : V ?
@@ -444,7 +550,11 @@ collections/SortedMap.headMap	pub fun headMap ( end : K ) : SortedMap < K , V >
 collections/SortedMap.higher	pub fun higher ( key : K ) : ( K , V ) ?
 collections/SortedMap.higherKey	pub fun higherKey ( key : K ) : K ?
 collections/SortedMap.include	pub mut fun include ( element : ( K , V ) )
+collections/SortedMap.isEmpty	pub get isEmpty : Bool
 collections/SortedMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/SortedMap.keys	pub get keys : List < K >
+collections/SortedMap.last	pub get last : ( K , V ) ?
+collections/SortedMap.lastKey	pub get lastKey : K ?
 collections/SortedMap.lower	pub fun lower ( key : K ) : ( K , V ) ?
 collections/SortedMap.lowerKey	pub fun lowerKey ( key : K ) : K ?
 collections/SortedMap.of	pub static fun of ( entries : List < ( K , V ) > ) : SortedMap < K , V >
@@ -458,15 +568,23 @@ collections/SortedMap.removeRange	pub mut fun removeRange ( start : K , end : K 
 collections/SortedMap.set	pub mut fun set ( key : K , value : V )
 collections/SortedMap.show	pub fun show ( ) : String
 collections/SortedMap.tailMap	pub fun tailMap ( start : K ) : SortedMap < K , V >
+collections/SortedMap.values	pub get values : List < V >
 collections/SortedMultiMap	pub value SortedMultiMap < K , V > ( map : SortedMap < K , List < V > > = SortedMap ( ) , total : Int = 0 ) : MutableCollection < ( K , V ) > , Buildable < ( K , V ) >
 collections/SortedMultiMap.by	pub static fun by < P > ( key : ( K ) -> P ) : SortedMultiMap < K , V >
 collections/SortedMultiMap.ceilingKey	pub fun ceilingKey ( key : K ) : K ?
 collections/SortedMultiMap.clear	pub mut fun clear ( )
 collections/SortedMultiMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/SortedMultiMap.count	pub get count : Int
+collections/SortedMultiMap.entries	pub get entries : List < ( K , V ) >
+collections/SortedMultiMap.firstKey	pub get firstKey : K ?
 collections/SortedMultiMap.floorKey	pub fun floorKey ( key : K ) : K ?
 collections/SortedMultiMap.get	pub fun get ( key : K ) : List < V >
 collections/SortedMultiMap.include	pub mut fun include ( element : ( K , V ) )
+collections/SortedMultiMap.isEmpty	pub get isEmpty : Bool
 collections/SortedMultiMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/SortedMultiMap.keyCount	pub get keyCount : Int
+collections/SortedMultiMap.keys	pub get keys : List < K >
+collections/SortedMultiMap.lastKey	pub get lastKey : K ?
 collections/SortedMultiMap.of	pub static fun of ( entries : List < ( K , V ) > ) : SortedMultiMap < K , V >
 collections/SortedMultiMap.put	pub mut fun put ( key : K , value : V )
 collections/SortedMultiMap.putAll	pub mut fun putAll ( key : K , values : List < V > )
@@ -479,9 +597,16 @@ collections/SortedMultiSet.add	pub mut fun add ( element : T , n : Int = 1 ) : I
 collections/SortedMultiSet.by	pub static fun by < P > ( key : ( T ) -> P ) : SortedMultiSet < T >
 collections/SortedMultiSet.clear	pub mut fun clear ( )
 collections/SortedMultiSet.contains	pub fun contains ( element : T ) : Bool
+collections/SortedMultiSet.count	pub get count : Int
 collections/SortedMultiSet.countOf	pub fun countOf ( element : T ) : Int
+collections/SortedMultiSet.distinctCount	pub get distinctCount : Int
+collections/SortedMultiSet.elements	pub get elements : List < T >
+collections/SortedMultiSet.entries	pub get entries : List < ( T , Int ) >
+collections/SortedMultiSet.first	pub get first : T ?
 collections/SortedMultiSet.include	pub mut fun include ( element : T )
+collections/SortedMultiSet.isEmpty	pub get isEmpty : Bool
 collections/SortedMultiSet.iterator	pub fun iterator ( ) : CountedCursor < T >
+collections/SortedMultiSet.last	pub get last : T ?
 collections/SortedMultiSet.of	pub static fun of ( list : List < T > ) : SortedMultiSet < T >
 collections/SortedMultiSet.pollFirst	pub mut fun pollFirst ( ) : T ?
 collections/SortedMultiSet.pollLast	pub mut fun pollLast ( ) : T ?
@@ -495,13 +620,18 @@ collections/SortedSet.by	pub static fun by < P > ( key : ( T ) -> P ) : SortedSe
 collections/SortedSet.ceiling	pub fun ceiling ( x : T ) : T ?
 collections/SortedSet.clear	pub mut fun clear ( )
 collections/SortedSet.contains	pub fun contains ( element : T ) : Bool
+collections/SortedSet.count	pub get count : Int
 collections/SortedSet.descending	pub fun descending ( ) : SortedSet < T >
+collections/SortedSet.elements	pub get elements : List < T >
+collections/SortedSet.first	pub get first : T ?
 collections/SortedSet.floor	pub fun floor ( x : T ) : T ?
 collections/SortedSet.get	pub fun get ( index : Int ) : T
 collections/SortedSet.headSet	pub fun headSet ( end : T ) : SortedSet < T >
 collections/SortedSet.higher	pub fun higher ( x : T ) : T ?
 collections/SortedSet.include	pub mut fun include ( element : T )
+collections/SortedSet.isEmpty	pub get isEmpty : Bool
 collections/SortedSet.iterator	pub fun iterator ( ) : ListCursor < T >
+collections/SortedSet.last	pub get last : T ?
 collections/SortedSet.lower	pub fun lower ( x : T ) : T ?
 collections/SortedSet.of	pub static fun of ( list : List < T > ) : SortedSet < T >
 collections/SortedSet.pollFirst	pub mut fun pollFirst ( ) : T ?
@@ -521,9 +651,13 @@ collections/SortedTree.ceiling	pub fun ceiling ( order : ( K , K ) -> Int , key 
 collections/SortedTree.ceilingKey	pub fun ceilingKey ( order : ( K , K ) -> Int , key : K ) : K ?
 collections/SortedTree.clear	pub mut fun clear ( )
 collections/SortedTree.containsKey	pub fun containsKey ( order : ( K , K ) -> Int , key : K ) : Bool
+collections/SortedTree.count	pub get count : Int
+collections/SortedTree.entries	pub get entries : List < ( K , V ) >
 collections/SortedTree.entryAt	pub fun entryAt ( index : Int ) : ( K , V )
 collections/SortedTree.extreme	pub fun extreme ( smallest : Bool ) : Int
 collections/SortedTree.find	pub fun find ( order : ( K , K ) -> Int , key : K ) : Int
+collections/SortedTree.first	pub get first : ( K , V ) ?
+collections/SortedTree.firstKey	pub get firstKey : K ?
 collections/SortedTree.floor	pub fun floor ( order : ( K , K ) -> Int , key : K ) : ( K , V ) ?
 collections/SortedTree.floorKey	pub fun floorKey ( order : ( K , K ) -> Int , key : K ) : K ?
 collections/SortedTree.get	pub fun get ( order : ( K , K ) -> Int , key : K ) : V ?
@@ -532,7 +666,11 @@ collections/SortedTree.headMap	pub fun headMap ( order : ( K , K ) -> Int , end 
 collections/SortedTree.higher	pub fun higher ( order : ( K , K ) -> Int , key : K ) : ( K , V ) ?
 collections/SortedTree.higherKey	pub fun higherKey ( order : ( K , K ) -> Int , key : K ) : K ?
 collections/SortedTree.inOrder	pub fun inOrder ( ) : List < Int >
+collections/SortedTree.isEmpty	pub get isEmpty : Bool
 collections/SortedTree.keyAt	pub fun keyAt ( n : Int ) : K
+collections/SortedTree.keys	pub get keys : List < K >
+collections/SortedTree.last	pub get last : ( K , V ) ?
+collections/SortedTree.lastKey	pub get lastKey : K ?
 collections/SortedTree.link	pub mut fun link ( start : Int , end : Int ) : Int
 collections/SortedTree.lower	pub fun lower ( order : ( K , K ) -> Int , key : K ) : ( K , V ) ?
 collections/SortedTree.lowerKey	pub fun lowerKey ( order : ( K , K ) -> Int , key : K ) : K ?
@@ -548,20 +686,26 @@ collections/SortedTree.removeRange	pub mut fun removeRange ( order : ( K , K ) -
 collections/SortedTree.show	pub fun show ( ) : String
 collections/SortedTree.tailMap	pub fun tailMap ( order : ( K , K ) -> Int , start : K ) : SortedTree < K , V >
 collections/SortedTree.valueAt	pub fun valueAt ( n : Int ) : V
+collections/SortedTree.values	pub get values : List < V >
 collections/Table	pub value Table < R : Hash , C : Hash , V > ( rowIndex : Map < R , Int > = Map ( ) , rowMaps : List < Map < C , V > > = [ ] , rowFree : List < Int > = [ ] , columnIndex : Map < C , Int > = Map ( ) , columnMaps : List < Map < R , V > > = [ ] , columnFree : List < Int > = [ ] , cells : Int = 0 , ) : MutableCollection < ( R , C , V ) > , Buildable < ( R , C , V ) >
+collections/Table.cellList	pub get cellList : List < ( R , C , V ) >
 collections/Table.clear	pub mut fun clear ( )
 collections/Table.column	pub fun column ( column : C ) : Map < R , V >
+collections/Table.columnKeys	pub get columnKeys : List < C >
 collections/Table.contains	pub fun contains ( row : R , column : C ) : Bool
 collections/Table.containsColumn	pub fun containsColumn ( column : C ) : Bool
 collections/Table.containsRow	pub fun containsRow ( row : R ) : Bool
+collections/Table.count	pub get count : Int
 collections/Table.get	pub fun get ( row : R , column : C ) : V ?
 collections/Table.include	pub mut fun include ( element : ( R , C , V ) )
+collections/Table.isEmpty	pub get isEmpty : Bool
 collections/Table.iterator	pub fun iterator ( ) : ListCursor < ( R , C , V ) >
 collections/Table.put	pub mut fun put ( row : R , column : C , value : V ) : V ?
 collections/Table.remove	pub mut fun remove ( row : R , column : C ) : V ?
 collections/Table.removeColumn	pub mut fun removeColumn ( column : C ) : Map < R , V >
 collections/Table.removeRow	pub mut fun removeRow ( row : R ) : Map < C , V >
 collections/Table.row	pub fun row ( row : R ) : Map < C , V >
+collections/Table.rowKeys	pub get rowKeys : List < R >
 collections/Table.set	pub mut fun set ( row : R , column : C , value : V )
 collections/Table.setColumn	pub mut fun setColumn ( column : C , values : Map < R , V > )
 collections/Table.setRow	pub mut fun setRow ( row : R , values : Map < C , V > )
@@ -569,27 +713,38 @@ collections/Table.show	pub fun show ( ) : String
 collections/Trie	pub value Trie < V > ( label : List < String > = [ " " ] , kids : List < List < Int > > = [ [ ] ] , parent : List < Int > = [ - 1 ] , valueAt : List < Int > = [ - 1 ] , vals : List < V > = [ ] , owner : List < Int > = [ ] , free : List < Int > = [ ] , under : List < Int > = [ 0 ] , prefix : String = " " , ) : MutableKeyed < String , V > , Buildable < ( String , V ) >
 collections/Trie.clear	pub mut fun clear ( )
 collections/Trie.containsKey	pub fun containsKey ( key : String ) : Bool
+collections/Trie.count	pub get count : Int
+collections/Trie.entries	pub get entries : List < ( String , V ) >
 collections/Trie.get	pub fun get ( key : String ) : V ?
 collections/Trie.include	pub mut fun include ( element : ( String , V ) )
+collections/Trie.isEmpty	pub get isEmpty : Bool
 collections/Trie.iterator	pub fun iterator ( ) : ListCursor < ( String , V ) >
+collections/Trie.keyPrefix	pub get keyPrefix : String
+collections/Trie.keys	pub get keys : List < String >
 collections/Trie.longestPrefixOf	pub fun longestPrefixOf ( text : String ) : String ?
 collections/Trie.of	pub static fun of ( entries : List < ( String , V ) > ) : Trie < V >
 collections/Trie.put	pub mut fun put ( key : String , value : V ) : V ?
 collections/Trie.remove	pub mut fun remove ( key : String ) : V ?
 collections/Trie.set	pub mut fun set ( key : String , value : V )
 collections/Trie.show	pub fun show ( ) : String
+collections/Trie.values	pub get values : List < V >
 collections/Trie.withPrefix	pub fun withPrefix ( p : String ) : Trie < V >
 collections/WeakMap	pub value WeakMap < K , V > ( map : Map < Int , WeakEntry < K , V > > = Map ( ) , puts : Int = 0 ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
 collections/WeakMap.clear	pub mut fun clear ( )
 collections/WeakMap.containsKey	pub fun containsKey ( key : K ) : Bool
+collections/WeakMap.count	pub get count : Int
+collections/WeakMap.entries	pub get entries : List < ( K , V ) >
 collections/WeakMap.get	pub fun get ( key : K ) : V ?
 collections/WeakMap.include	pub mut fun include ( element : ( K , V ) )
+collections/WeakMap.isEmpty	pub get isEmpty : Bool
 collections/WeakMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+collections/WeakMap.keys	pub get keys : List < K >
 collections/WeakMap.put	pub mut fun put ( key : K , value : V ) : V ?
 collections/WeakMap.remove	pub mut fun remove ( key : K ) : V ?
 collections/WeakMap.set	pub mut fun set ( key : K , value : V )
 collections/WeakMap.show	pub fun show ( ) : String
 collections/WeakMap.sweep	pub mut fun sweep ( )
+collections/WeakMap.values	pub get values : List < V >
 collections/contains	pub fun Deque < T > . contains < T : Eq > ( element : T ) : Bool
 collections/contains	pub fun LinkedList < T > . contains < T : Eq > ( element : T ) : Bool
 collections/containsEntry	pub fun MultiMap < K , V > . containsEntry < K : Hash , V : Eq > ( key : K , value : V ) : Bool
@@ -603,11 +758,13 @@ compat/PyClass.mroNames	pub fun mroNames ( ) : List < String >
 compat/PyClass.new	pub fun new ( args : List < dyn > = [ ] ) : PyObject
 compat/PyClass.setAttribute	pub fun setAttribute ( attribute : String , value : dyn ) : PyClass
 compat/PyError	pub value PyError ( pub type : String , pub detail : String ) : Error
+compat/PyError.message	pub get message : String
 compat/PyError.show	pub fun show ( ) : String
 compat/PyList	pub class PyList < T > ( pub var items : List < T > )
 compat/PyList.addAll	pub fun addAll ( xs : List < T > )
 compat/PyList.append	pub fun append ( x : T )
 compat/PyList.clear	pub fun clear ( )
+compat/PyList.count	pub get count : Int
 compat/PyList.get	pub fun get ( i : Int ) : T
 compat/PyList.iterator	pub fun iterator ( ) : ListIterator < T >
 compat/PyList.pop	pub fun pop ( ) : T
@@ -652,6 +809,7 @@ compat/title	pub fun title ( s : String ) : String
 compat/truthy	pub fun truthy < T > ( x : T ) : Bool
 compat/zfill	pub fun zfill ( s : String , width : Int ) : String
 compress/CompressError	pub value CompressError ( pub detail : String ) : Error
+compress/CompressError.message	pub get message : String
 compress/adler32	pub fun adler32 ( data : Bytes ) : Int
 compress/brotli/decode	pub fun decode ( data : Bytes , limit : Int ? = null ) : Result < Bytes , CompressError >
 compress/brotli/encode	pub fun encode ( data : Bytes ) : Bytes
@@ -676,9 +834,12 @@ compress/zip/writeZip	pub fun writeZip ( files : List < ( String , Bytes ) > , m
 compress/zlib	pub fun zlib ( data : Bytes ) : Bytes
 compress/zstd	pub fun zstd ( data : Bytes , checksum : Bool = true ) : Bytes
 config/ConfigError	pub value ConfigError ( pub problems : List < String > ) : Error
+config/ConfigError.message	pub get message : String
 config/ConfigError.show	pub fun show ( ) : String
 config/Live	pub value Live < T > ( @ Hidden internal state : LiveState < T > , @ Hidden internal reader : shared ( T ) -> Result < ( T , Bool , List < String > ) , ConfigError > , @ Hidden internal stamper : shared ( ) -> String , )
+config/Live.current	pub get current : T
 config/Live.follow	pub fun follow ( scope : TaskScope , every : Duration = Duration ( 2000000000 ) )
+config/Live.needsRestart	pub get needsRestart : List < String >
 config/Live.onChange	pub fun onChange ( handler : shared ( T , T ) -> Unit )
 config/Live.reload	pub fun reload ( ) : Result < Bool , ConfigError >
 config/Live.reloadIfChanged	pub fun reloadIfChanged ( ) : Result < Bool , ConfigError >
@@ -695,9 +856,13 @@ core/Allocate	pub annotation Allocate on Function
 core/AnnotationName	pub value AnnotationName ( internal name : String )
 core/ArgumentText	pub annotation ArgumentText on Parameter
 core/Array	pub ( read ) value Array < T , N : Int > ( ) : MutableIndexed < T >
+core/Array.count	pub get count : Int
 core/Array.filled	pub static fun filled ( element : T ) : Array < T , N >
+core/Array.first	pub get first : T ?
 core/Array.get	pub fun get ( index : Int ) : T
+core/Array.isEmpty	pub get isEmpty : Bool
 core/Array.iterator	pub fun iterator ( ) : ListIterator < T >
+core/Array.last	pub get last : T ?
 core/Array.set	pub mut fun set ( index : Int , element : T ) : Unit
 core/Array.show	pub fun show ( ) : String
 core/Array.toList	pub fun toList ( ) : List < T >
@@ -727,6 +892,7 @@ core/BudgetPlans.learn	pub fun learn ( function : String , sites : Int , budget 
 core/BudgetPlans.record	pub fun record ( function : String , site : Int , bytes : Int , nanos : Int )
 core/BuildError	pub enum BuildError : Error
 core/BuildError.MissingField	MissingField ( name : String )
+core/BuildError.message	pub get message : String
 core/Buildable	pub trait Buildable < T >
 core/Buildable.include	mut fun include ( element : T )
 core/Builder	pub annotation Builder on Type
@@ -739,6 +905,7 @@ core/ByteBuffer.addText	pub fun addText ( text : String ) : ByteBuffer
 core/ByteBuffer.addU16	pub fun addU16 ( v : Int , bigEndian : Bool = false ) : ByteBuffer
 core/ByteBuffer.addU32	pub fun addU32 ( v : Int , bigEndian : Bool = false ) : ByteBuffer
 core/ByteBuffer.clear	pub fun clear ( )
+core/ByteBuffer.count	pub get count : Int
 core/ByteBuffer.get	pub fun get ( index : Int ) : u8
 core/ByteBuffer.reserve	pub fun reserve ( extra : Int )
 core/ByteBuffer.set	pub fun set ( index : Int , byte : u8 )
@@ -756,6 +923,7 @@ core/Bytes	pub value Bytes ( internal data : List < u8 > ) : Add , Ord
 core/Bytes.add	pub fun add ( other : Bytes ) : Bytes
 core/Bytes.allocate	pub static fun allocate ( size : Int , hugePages : Bool = false ) : Bytes
 core/Bytes.base64	pub fun base64 ( url : Bool = false ) : String
+core/Bytes.count	pub get count : Int
 core/Bytes.crc32c	pub fun crc32c ( seed : Int = 0 ) : Int
 core/Bytes.decodeUtf8	pub fun decodeUtf8 ( ) : String ?
 core/Bytes.drop	pub fun drop ( n : Int ) : Bytes
@@ -766,6 +934,7 @@ core/Bytes.get	pub fun get ( index : Int ) : u8
 core/Bytes.hex	pub fun hex ( ) : String
 core/Bytes.indexOf	pub fun indexOf ( byte : u8 , from : Int = 0 ) : Int ?
 core/Bytes.indexOfAny	pub fun indexOfAny ( set : Bytes , from : Int = 0 ) : Int ?
+core/Bytes.isEmpty	pub get isEmpty : Bool
 core/Bytes.iterator	pub fun iterator ( ) : ByteIterator
 core/Bytes.of	pub static fun of ( bytes : List < u8 > ) : Bytes
 core/Bytes.readI16	pub fun readI16 ( at : Int , bigEndian : Bool = false ) : Int
@@ -785,15 +954,18 @@ core/Bytes.view	pub fun view < T > ( at : Int = 0 ) : T
 core/Bytes.viewList	pub fun viewList < T > ( at : Int = 0 , count : Int ) : ViewList < T >
 core/Bytes.zeros	pub static fun zeros ( count : Int ) : Bytes
 core/CFunction	pub ( read ) value CFunction < F > ( )
+core/CFunction.address	pub get address : Int
 core/CFunction.show	pub fun show ( ) : String
 core/CLayout	pub trait CLayout
 core/CStr	pub ( read ) value CStr ( )
+core/CStr.address	pub get address : Int
 core/CStr.bytes	pub unsafe fun bytes ( ) : Ptr < u8 >
 core/CStr.show	pub fun show ( ) : String
 core/CachedRows	pub annotation CachedRows ( ttl : Duration = 5min , queries : Bool = false , store : String = " " ) on Type
 core/CallSite	pub annotation CallSite on Parameter
 core/Channel	pub shared class Channel < T > ( pub let capacity : Int = 0 )
 core/Channel.close	pub fun close ( )
+core/Channel.isDrained	pub get isDrained : Bool
 core/Channel.iterator	pub fun iterator ( ) : Channel < T >
 core/Channel.next	pub fun next ( ) : T ?
 core/Channel.receive	pub fun receive ( ) : T ?
@@ -802,6 +974,17 @@ core/Channel.tryReceive	pub fun tryReceive ( ) : T ?
 core/Channel.trySend	pub fun trySend ( item : T ) : Bool
 core/Channel.unwatch	pub fun unwatch ( selector : Selector )
 core/Channel.watch	pub fun watch ( selector : Selector )
+core/Char.combiningClass	pub get combiningClass : Int
+core/Char.generalCategory	pub get generalCategory : String
+core/Char.isAlphanumeric	pub get isAlphanumeric : Bool
+core/Char.isDigit	pub get isDigit : Bool
+core/Char.isLetter	pub get isLetter : Bool
+core/Char.isLowerCase	pub get isLowerCase : Bool
+core/Char.isNumeric	pub get isNumeric : Bool
+core/Char.isUpperCase	pub get isUpperCase : Bool
+core/Char.isWhitespace	pub get isWhitespace : Bool
+core/Char.lower	pub fun lower ( ) : Char
+core/Char.upper	pub fun upper ( ) : Char
 core/CharRangeIterator	pub class CharRangeIterator ( codes : RangeIterator )
 core/CharRangeIterator.iterator	pub fun iterator ( ) : CharRangeIterator
 core/CharRangeIterator.next	pub fun next ( ) : Char ?
@@ -816,6 +999,8 @@ core/Closeable	pub trait Closeable
 core/Closeable.close	fun close ( )
 core/Cold	pub annotation Cold on Function
 core/Collection	pub trait Collection < T > : Iterable < T >
+core/Collection.count	get count : Int
+core/Collection.isEmpty	get isEmpty : Bool
 core/Compare	pub trait Compare < Rhs = Self , Out = Bool >
 core/Compare.ge	fun ge ( other : Rhs ) : Out
 core/Compare.gt	fun gt ( other : Rhs ) : Out
@@ -834,6 +1019,7 @@ core/ContextBinding	pub class ContextBinding ( set : ( ) -> ContextRestore )
 core/ContextBound	pub trait ContextBound
 core/ContextBound.isBound	fun isBound ( ) : Bool
 core/ContextError	pub value ContextError ( pub context : String , pub original : any Error ) : Error
+core/ContextError.message	pub get message : String
 core/ContextKey	pub shared class ContextKey < T > ( travel : ContextTravel < T > ? = null , fixed : Int = 0 , name : String = " " ) : ContextBound
 core/ContextKey.get	pub fun get ( ) : T ?
 core/ContextKey.isBound	pub fun isBound ( ) : Bool
@@ -850,6 +1036,7 @@ core/CreatedBy	pub annotation CreatedBy on Field
 core/Data	pub annotation Data on Type
 core/Deadline	pub value Deadline ( internal at : Int )
 core/Deadline.current	pub static fun current ( ) : Deadline ?
+core/Deadline.left	pub get left : Duration
 core/Deallocate	pub annotation Deallocate on Function
 core/DefaultKey	pub shared class DefaultKey < T > ( default : T , key : ContextKey < T > ? = null ) : ContextBound
 core/DefaultKey.get	pub fun get ( ) : T
@@ -874,12 +1061,20 @@ core/Document	pub annotation Document ( name : String ) on Type
 core/DoubleEnded	pub trait DoubleEnded < T > : Queue < T >
 core/DoubleEnded.addFirst	mut fun addFirst ( element : T )
 core/DoubleEnded.addLast	mut fun addLast ( element : T )
+core/DoubleEnded.first	get first : T ?
+core/DoubleEnded.last	get last : T ?
 core/DoubleEnded.removeFirst	mut fun removeFirst ( ) : T ?
 core/DoubleEnded.removeLast	mut fun removeLast ( ) : T ?
 core/Duration	@ EncodedAs ( String ) pub value Duration ( pub nanos : Int ) : Add , Sub , Neg , Mul < Int , Duration > , Div < Int , Duration > , Ord
 core/Duration.abs	pub fun abs ( ) : Duration
+core/Duration.hours	pub get hours : Int
+core/Duration.isNegative	pub get isNegative : Bool
 core/Duration.iso	pub fun iso ( ) : String
+core/Duration.micros	pub get micros : Int
+core/Duration.millis	pub get millis : Int
+core/Duration.minutes	pub get minutes : Int
 core/Duration.parse	pub static fun parse ( text : String ) : Duration ?
+core/Duration.seconds	pub get seconds : Int
 core/Duration.show	pub fun show ( ) : String
 core/Duration.toSeconds	pub fun toSeconds ( ) : f64
 core/DynFailure	pub class DynFailure ( pub error : any Error , pub report : String )
@@ -894,10 +1089,17 @@ core/Embedded	pub annotation Embedded on Field
 core/Encrypted	pub annotation Encrypted ( deterministic : Bool = false ) on Field
 core/Eq	pub trait Eq
 core/Error	pub trait Error
+core/Error.cause	get cause : any Error ?
+core/Error.isTransient	get isTransient : Bool
+core/Error.kindName	get kindName : String
+core/Error.message	get message : String
 core/Errors	pub value Errors < E : Error > ( pub errors : List < E > , pub indexes : List < Int > , pub total : Int ) : Error
+core/Errors.message	pub get message : String
 core/Experimental	pub annotation Experimental ( feature : String )
 core/Export	pub annotation Export ( name : String = " " ) on Function , Type
 core/Failure	pub ( read ) class Failure ( ) : Error
+core/Failure.message	pub get message : String
+core/Failure.trace	pub get trace : String
 core/Feature	pub value Feature ( )
 core/Feature.enabled	pub static fun enabled ( name : String ) : Bool
 core/Field	pub annotation Field on Function
@@ -941,8 +1143,10 @@ core/Id	pub annotation Id ( generated : Bool = false ) on Field
 core/Ignore	pub annotation Ignore ( first : String , second : String = " " , third : String = " " , fourth : String = " " , fifth : String = " " , sixth : String = " " , seventh : String = " " , eighth : String = " " ) on Function
 core/IgnoreSource	pub annotation IgnoreSource ( first : String , second : String = " " , third : String = " " , fourth : String = " " , fifth : String = " " , sixth : String = " " , seventh : String = " " , eighth : String = " " ) on Function
 core/Indexed	pub trait Indexed < T > : Collection < T >
+core/Indexed.first	get first : T ?
 core/Indexed.get	fun get ( index : Int ) : T
 core/Indexed.getOrNull	fun getOrNull ( index : Int ) : T ?
+core/Indexed.last	get last : T ?
 core/IndexedIterator	pub value IndexedIterator < T , S : Indexed < T > > ( items : S , at : Int ) : Iterator < T >
 core/IndexedIterator.next	pub mut fun next ( ) : T ?
 core/IndexedLanes	pub class IndexedLanes < T , N : Int > ( list : List < T > )
@@ -950,6 +1154,15 @@ core/IndexedLanes.iterator	pub fun iterator ( ) : IndexedLanes < T , N >
 core/IndexedLanes.next	pub fun next ( ) : ( Int , Simd < T , N > ) ?
 core/Init	pub annotation Init on Function
 core/Inline	pub annotation Inline on Function
+core/Int.checkedAdd	pub fun checkedAdd ( other : Int ) : Int ?
+core/Int.checkedMul	pub fun checkedMul ( other : Int ) : Int ?
+core/Int.checkedSub	pub fun checkedSub ( other : Int ) : Int ?
+core/Int.saturatingAdd	pub fun saturatingAdd ( other : Int ) : Int
+core/Int.saturatingMul	pub fun saturatingMul ( other : Int ) : Int
+core/Int.saturatingSub	pub fun saturatingSub ( other : Int ) : Int
+core/Int.wrappingAdd	pub fun wrappingAdd ( other : Int ) : Int
+core/Int.wrappingMul	pub fun wrappingMul ( other : Int ) : Int
+core/Int.wrappingSub	pub fun wrappingSub ( other : Int ) : Int
 core/Interrupt	pub annotation Interrupt ( line : Int ) on Function
 core/InverseOf	pub annotation InverseOf ( name : String ) on Function
 core/IpAddress	pub annotation IpAddress ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
@@ -968,6 +1181,8 @@ core/Key	pub annotation Key on Field
 core/Keyed	pub trait Keyed < K , V > : Collection < ( K , V ) >
 core/Keyed.containsKey	fun containsKey ( key : K ) : Bool
 core/Keyed.get	fun get ( key : K ) : V ?
+core/Keyed.keys	get keys : List < K >
+core/Keyed.values	get values : List < V >
 core/Lanes	pub class Lanes < T , N : Int > ( list : List < T > )
 core/Lanes.indexed	pub fun indexed ( ) : IndexedLanes < T , N >
 core/Lanes.iterator	pub fun iterator ( ) : Lanes < T , N >
@@ -987,12 +1202,14 @@ core/List.any	pub fun any ( predicate : ( T ) -> Bool ) : Bool
 core/List.binarySearch	pub fun binarySearch ( element : T ) : Int ?
 core/List.clear	pub mut fun clear ( ) : Unit
 core/List.copy	pub fun copy ( ) : List < T >
+core/List.count	pub get count : Int
 core/List.countWhere	pub fun countWhere ( predicate : ( T ) -> Bool ) : Int
 core/List.drop	pub fun drop ( n : Int ) : List < T >
 core/List.dropWhile	pub fun dropWhile ( predicate : ( T ) -> Bool ) : List < T >
 core/List.filter	pub fun filter ( predicate : ( T ) -> Bool ) : List < T >
 core/List.filterNot	pub fun filterNot ( predicate : ( T ) -> Bool ) : List < T >
 core/List.find	pub fun find ( predicate : ( T ) -> Bool ) : T ?
+core/List.first	pub get first : T ?
 core/List.flatMap	pub fun flatMap < R > ( transform : ( T ) -> List < R > ) : List < R >
 core/List.fold	pub fun fold < A > ( initial : A , operation : ( A , T ) -> A ) : A
 core/List.forEach	pub fun forEach ( action : ( T ) -> Unit )
@@ -1002,9 +1219,11 @@ core/List.getUnchecked	pub unsafe fun getUnchecked ( index : Int ) : T
 core/List.include	pub mut fun include ( element : T )
 core/List.indexed	pub fun indexed ( ) : List < ( Int , T ) >
 core/List.insert	pub override mut fun insert ( index : Int , element : T )
+core/List.isEmpty	pub get isEmpty : Bool
 core/List.iterator	pub fun iterator ( ) : ListIterator < T >
 core/List.join	pub fun join ( separator : String = " ,  " ) : String
 core/List.lanes	pub fun lanes < N : Int > ( like : Simd < T , N > ) : Lanes < T , N >
+core/List.last	pub get last : T ?
 core/List.lowerBound	pub fun lowerBound ( element : T ) : Int
 core/List.map	pub fun map < R > ( transform : ( T ) -> R ) : List < R >
 core/List.mapNotNull	pub fun mapNotNull < R > ( transform : ( T ) -> R ? ) : List < R >
@@ -1035,6 +1254,7 @@ core/List.swap	pub mut fun swap ( i : Int , j : Int )
 core/List.take	pub fun take ( n : Int ) : List < T >
 core/List.takeWhile	pub fun takeWhile ( predicate : ( T ) -> Bool ) : List < T >
 core/List.zip	pub fun zip < U > ( other : List < U > ) : List < ( T , U ) >
+core/List<u8>.decodeUtf8	pub fun decodeUtf8 ( ) : String ?
 core/ListIterator	pub value ListIterator < T > ( items : List < T > , at : Int ) : Iterator < T >
 core/ListIterator.next	pub mut fun next ( ) : T ?
 core/Load	pub annotation Load ( first : String , second : String = " " , third : String = " " , fourth : String = " " ) on Function
@@ -1045,14 +1265,19 @@ core/Map	pub value Map < K : Hash , V > ( pairs : List < ( K , V ) > = [ ] , ent
 core/Map.clear	pub mut fun clear ( )
 core/Map.containsKey	pub fun containsKey ( key : K ) : Bool
 core/Map.copy	pub fun copy ( ) : Map < K , V >
+core/Map.count	pub get count : Int
+core/Map.entries	pub get entries : List < ( K , V ) >
 core/Map.get	pub fun get ( key : K ) : V ?
 core/Map.getOrDefault	pub fun getOrDefault ( key : K , default : V ) : V
 core/Map.include	pub mut fun include ( element : ( K , V ) )
+core/Map.isEmpty	pub get isEmpty : Bool
 core/Map.iterator	pub fun iterator ( ) : MapIterator < K , V >
+core/Map.keys	pub get keys : List < K >
 core/Map.remove	pub mut fun remove ( key : K ) : V ?
 core/Map.set	pub mut fun set ( key : K , value : V )
 core/Map.show	pub fun show ( ) : String
 core/Map.update	pub mut fun update ( key : K , change : ( V ? ) -> V )
+core/Map.values	pub get values : List < V >
 core/MapIterator	pub value MapIterator < K , V > ( pairs : List < ( K , V ) > , entryLive : List < Bool > , at : Int ) : Iterator < ( K , V ) >
 core/MapIterator.next	pub mut fun next ( ) : ( K , V ) ?
 core/Mapper	pub annotation Mapper ( strict : Bool = false ) on Type
@@ -1063,6 +1288,7 @@ core/Mask.bitAnd	pub fun bitAnd ( other : Mask < N > ) : Mask < N >
 core/Mask.bitNot	pub fun bitNot ( ) : Mask < N >
 core/Mask.bitOr	pub fun bitOr ( other : Mask < N > ) : Mask < N >
 core/Mask.bitXor	pub fun bitXor ( other : Mask < N > ) : Mask < N >
+core/Mask.count	pub get count : Int
 core/Mask.firstN	pub static fun firstN ( n : Int ) : Mask < N >
 core/Mask.get	pub fun get ( index : Int ) : Bool
 core/Mask.select	pub fun select < T > ( yes : Simd < T , N > , no : Simd < T , N > ) : Simd < T , N >
@@ -1107,6 +1333,7 @@ core/Neg.neg	fun neg ( ) : Out
 core/Negative	pub annotation Negative ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/NoAlloc	pub annotation NoAlloc on Function
 core/NoCopy	pub annotation NoCopy on Function
+core/NoCount	pub annotation NoCount on Function
 core/NoFail	pub annotation NoFail on Function
 core/NoInline	pub annotation NoInline on Function
 core/NoSuspend	pub annotation NoSuspend on Function
@@ -1156,6 +1383,7 @@ core/Provider	pub value Provider < T > ( fetch : shared ( ) -> T )
 core/Provider.get	pub fun get ( ) : T
 core/Provides	pub annotation Provides ( profile : String = " " ) on Function
 core/Ptr	pub ( read ) value Ptr < T > ( )
+core/Ptr.address	pub get address : Int
 core/Ptr.cast	pub unsafe fun cast < U > ( ) : Ptr < U >
 core/Ptr.offset	pub unsafe fun offset ( count : Int ) : Ptr < T >
 core/Ptr.prefetch	pub unsafe fun prefetch ( ) : Unit
@@ -1172,6 +1400,15 @@ core/Queue.pop	mut fun pop ( ) : T ?
 core/Range	pub annotation Range ( min : Int ? = null , max : Int ? = null , message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/Range	pub value Range < T > ( pub lower : T ? , pub upper : T ? , pub inclusive : Bool )
 core/Range.show	pub fun show ( ) : String
+core/Range<Char>.contains	pub fun contains ( c : Char ) : Bool
+core/Range<Char>.iterator	pub fun iterator ( ) : CharRangeIterator
+core/Range<Char>.toList	pub fun toList ( ) : List < Char >
+core/Range<Int>.contains	pub fun contains ( x : Int ) : Bool
+core/Range<Int>.isEmpty	pub fun isEmpty ( ) : Bool
+core/Range<Int>.iterator	pub fun iterator ( ) : RangeIterator
+core/Range<Int>.size	pub fun size ( ) : Int
+core/Range<Int>.step	pub fun step ( by : Int ) : RangeIterator
+core/Range<Int>.toList	pub fun toList ( ) : List < Int >
 core/RangeIterator	pub class RangeIterator ( var at : Int , last : Int , step : Int )
 core/RangeIterator.iterator	pub fun iterator ( ) : RangeIterator
 core/RangeIterator.next	pub fun next ( ) : Int ?
@@ -1187,10 +1424,15 @@ core/Regex.replace	pub fun replace ( text : String , replacement : String ) : St
 core/Regex.show	pub fun show ( ) : String
 core/Regex.split	pub fun split ( text : String ) : List < String >
 core/RegexError	pub value RegexError ( pub pattern : String , pub reason : String ) : Error
+core/RegexError.message	pub get message : String
 core/RegexMatch	pub class RegexMatch ( text : String , slots : List < Int > , names : List < String > , nameGroups : List < Int > )
+core/RegexMatch.end	pub get end : StrIndex
 core/RegexMatch.group	pub fun group ( index : Int ) : String ?
+core/RegexMatch.groupCount	pub get groupCount : Int
 core/RegexMatch.named	pub fun named ( name : String ) : String ?
 core/RegexMatch.show	pub fun show ( ) : String
+core/RegexMatch.start	pub get start : StrIndex
+core/RegexMatch.value	pub get value : String
 core/Registry	pub value Registry < E > ( entries : List < E > = [ ] )
 core/Registry.all	pub fun all ( ) : List < E >
 core/Rem	pub trait Rem < Rhs = Self , Out = Self >
@@ -1221,7 +1463,10 @@ core/Set.add	pub mut fun add ( element : T ) : Bool
 core/Set.clear	pub mut fun clear ( )
 core/Set.contains	pub fun contains ( element : T ) : Bool
 core/Set.copy	pub fun copy ( ) : Set < T >
+core/Set.count	pub get count : Int
+core/Set.elements	pub get elements : List < T >
 core/Set.include	pub mut fun include ( element : T )
+core/Set.isEmpty	pub get isEmpty : Bool
 core/Set.iterator	pub fun iterator ( ) : SetIterator < T >
 core/Set.of	pub static fun of ( elements : List < T > ) : Set < T >
 core/Set.remove	pub mut fun remove ( element : T ) : Bool
@@ -1245,6 +1490,7 @@ core/Simd.bitOr	pub fun bitOr ( other : Simd < T , N > ) : Simd < T , N >
 core/Simd.bitXor	pub fun bitXor ( other : Simd < T , N > ) : Simd < T , N >
 core/Simd.bits	pub fun bits < U > ( ) : Simd < U , N >
 core/Simd.convert	pub fun convert < U > ( ) : Simd < U , N >
+core/Simd.count	pub get count : Int
 core/Simd.div	pub fun div ( other : Simd < T , N > ) : Simd < T , N >
 core/Simd.div	pub fun div ( other : T ) : Simd < T , N >
 core/Simd.eq	pub fun eq ( other : Simd < T , N > ) : Mask < N >
@@ -1284,28 +1530,74 @@ core/Simd.toArray	pub fun toArray ( ) : Array < T , N >
 core/Simd.wrappingAdd	pub fun wrappingAdd ( other : Simd < T , N > ) : Simd < T , N >
 core/Simd.wrappingMul	pub fun wrappingMul ( other : Simd < T , N > ) : Simd < T , N >
 core/Simd.wrappingSub	pub fun wrappingSub ( other : Simd < T , N > ) : Simd < T , N >
+core/Simd<i32,N>.dotAccumulate	pub fun dotAccumulate < M : Int > ( a : Simd < i8 , M > , b : Simd < i8 , M > ) : Simd < i32 , N >
 core/Skip	pub annotation Skip ( formats : List < Format > = [ ] , on : Direction ? = null ) on Field
 core/SkipNull	pub annotation SkipNull on Field , Type
 core/Soa	pub annotation Soa on Type
 core/SoftDelete	pub annotation SoftDelete on Type
 core/SortedDistinct	pub trait SortedDistinct < T > : Distinct < T >
 core/SortedDistinct.ceiling	fun ceiling ( value : T ) : T ?
+core/SortedDistinct.first	get first : T ?
 core/SortedDistinct.floor	fun floor ( value : T ) : T ?
 core/SortedDistinct.higher	fun higher ( value : T ) : T ?
+core/SortedDistinct.last	get last : T ?
 core/SortedDistinct.lower	fun lower ( value : T ) : T ?
 core/SortedKeyed	pub trait SortedKeyed < K , V > : Keyed < K , V >
 core/SortedKeyed.ceiling	fun ceiling ( key : K ) : ( K , V ) ?
+core/SortedKeyed.first	get first : ( K , V ) ?
+core/SortedKeyed.firstKey	get firstKey : K ?
 core/SortedKeyed.floor	fun floor ( key : K ) : ( K , V ) ?
 core/SortedKeyed.higher	fun higher ( key : K ) : ( K , V ) ?
+core/SortedKeyed.last	get last : ( K , V ) ?
+core/SortedKeyed.lastKey	get lastKey : K ?
 core/SortedKeyed.lower	fun lower ( key : K ) : ( K , V ) ?
 core/StrIndex	pub value StrIndex ( pub byte : Int ) : Ord
 core/StrIndex.show	pub fun show ( ) : String
 core/Strict	pub annotation Strict on Type
+core/String.bytes	pub fun bytes ( ) : Bytes
+core/String.caseFolded	pub fun caseFolded ( ) : String
+core/String.chars	pub fun chars ( ) : Chars
+core/String.contains	pub fun contains ( needle : String ) : Bool
+core/String.drop	pub fun drop ( n : Int ) : String
+core/String.dropLast	pub fun dropLast ( n : Int ) : String
+core/String.endIndex	pub get endIndex : StrIndex
+core/String.endsWith	pub fun endsWith ( suffix : String ) : Bool
+core/String.equalsIgnoringCase	pub fun equalsIgnoringCase ( other : String ) : Bool
+core/String.find	pub fun find ( regex : Regex ) : StrIndex ?
+core/String.graphemeCount	pub fun graphemeCount ( ) : Int
+core/String.graphemes	pub fun graphemes ( ) : List < String >
+core/String.indexOf	pub fun indexOf ( needle : String , from : StrIndex = StrIndex ( 0 ) ) : StrIndex ?
+core/String.indexOfAny	pub fun indexOfAny ( chars : String , from : StrIndex = StrIndex ( 0 ) ) : StrIndex ?
+core/String.isBlank	pub get isBlank : Bool
+core/String.isEmpty	pub get isEmpty : Bool
+core/String.lastIndexOf	pub fun lastIndexOf ( needle : String ) : StrIndex ?
+core/String.lines	pub fun lines ( ) : List < String >
+core/String.lower	pub fun lower ( ) : String
+core/String.matches	pub fun matches ( regex : Regex ) : Bool
+core/String.normalized	pub fun normalized ( form : NormalForm = NormalForm . NFC ) : String
+core/String.padEnd	pub fun padEnd ( width : Int , pad : Char = ' ' ) : String
+core/String.padStart	pub fun padStart ( width : Int , pad : Char = ' ' ) : String
+core/String.repeat	pub fun repeat ( times : Int ) : String
+core/String.replace	pub fun replace ( old : String , new : String ) : String
+core/String.reversed	pub fun reversed ( ) : String
+core/String.slice	pub fun slice ( from : StrIndex , until : StrIndex ? = null ) : String
+core/String.split	pub fun split ( separator : String ) : List < String >
+core/String.startIndex	pub get startIndex : StrIndex
+core/String.startsWith	pub fun startsWith ( prefix : String ) : Bool
+core/String.take	pub fun take ( n : Int ) : String
+core/String.takeLast	pub fun takeLast ( n : Int ) : String
+core/String.toFloat	pub fun toFloat ( ) : f64 ?
+core/String.toInt	pub fun toInt ( radix : Int = 0 ) : Int ?
+core/String.trim	pub fun trim ( ) : String
+core/String.trimEnd	pub fun trimEnd ( ) : String
+core/String.trimStart	pub fun trimStart ( ) : String
+core/String.upper	pub fun upper ( ) : String
 core/StringBuilder	pub class StringBuilder ( capacity : Int = 0 )
 core/StringBuilder.append	@ Inline pub fun append ( text : String ) : StringBuilder
 core/StringBuilder.appendChar	pub fun appendChar ( c : Char ) : StringBuilder
 core/StringBuilder.appendShown	pub fun appendShown < T > ( value : T ) : StringBuilder
 core/StringBuilder.build	pub fun build ( ) : String
+core/StringBuilder.byteCount	pub get byteCount : Int
 core/StringBuilder.clear	pub fun clear ( )
 core/StringBuilder.show	pub fun show ( ) : String
 core/StringPieces	pub class StringPieces ( text : String , separator : String )
@@ -1326,16 +1618,23 @@ core/Target.runtime	pub static fun runtime ( ) : String
 core/Task	pub class Task < T > ( )
 core/Task.cancel	pub fun cancel ( )
 core/TaskScope	pub shared class TaskScope ( limit : Int = 0 ) : Closeable
+core/TaskScope.active	pub get active : Int
 core/TaskScope.after	pub fun after ( delay : Duration , body : shared ( ) -> Unit )
 core/TaskScope.close	pub fun close ( )
+core/TaskScope.current	pub static get current : TaskScope
 core/TaskScope.every	pub fun every ( interval : Duration , body : shared ( ) -> Unit )
+core/TaskScope.failed	pub get failed : Int
 core/TaskScope.join	pub fun join ( )
+core/TaskScope.lastFailure	pub get lastFailure : String
+core/TaskScope.root	pub static get root : TaskScope
 core/TaskScope.spawn	pub fun spawn ( body : shared ( ) -> Unit )
 core/TaskScope.within	pub fun within < R > ( body : ( ) -> R ) : R
 core/TenantId	pub annotation TenantId on Field
 core/TestClock	pub shared class TestClock ( startNanos : Int = 1_767_225_600_000_000_000 )
 core/TestClock.advance	pub fun advance ( by : Duration )
+core/TestClock.nanos	pub get nanos : Int
 core/TestClock.run	pub fun run < R > ( body : ( ) -> R ) : R
+core/TestClock.wallNanos	pub get wallNanos : Int
 core/TestEnv	pub shared class TestEnv ( )
 core/TestEnv.clear	pub fun clear ( )
 core/TestEnv.remove	pub fun remove ( name : String )
@@ -1343,13 +1642,20 @@ core/TestEnv.set	pub fun set ( name : String , value : String )
 core/TestFakes	pub shared class TestFakes ( )
 core/TestHttp	pub shared class TestHttp ( )
 core/TestHttp.on	pub fun on ( method : String , url : String ) : TestHttpRule
+core/TestHttp.requests	pub get requests : List < TestHttpRequest >
 core/TestHttpAnswer	pub value TestHttpAnswer ( pub status : Int , pub headers : List < ( String , String ) > , pub body : Bytes , pub failure : String ? )
 core/TestHttpRequest	pub value TestHttpRequest ( pub method : String , pub url : String , pub headers : List < ( String , String ) > , pub body : Bytes )
+core/TestHttpRequest.text	pub get text : String
 core/TestHttpRule	pub shared class TestHttpRule ( internal method : String , internal url : String )
+core/TestHttpRule.calls	pub get calls : Int
 core/TestHttpRule.fails	pub fun fails ( message : String = " connection reset " )
 core/TestHttpRule.returns	pub fun returns ( status : Int , body : String = " " , headers : Map < String , String > = [ : ] )
 core/TestHttpRule.returnsBytes	pub fun returnsBytes ( status : Int , body : Bytes , headers : Map < String , String > = [ : ] )
 core/TestKit	pub value TestKit ( )
+core/TestKit.clock	pub get clock : TestClock
+core/TestKit.env	pub get env : TestEnv
+core/TestKit.http	pub get http : TestHttp
+core/TestKit.network	pub get network : TestNetwork
 core/TestKit.random	pub fun random ( seed : Int , crypto : Bool = false )
 core/TestKit.realClock	pub fun realClock ( )
 core/TestNetwork	pub shared class TestNetwork ( )
@@ -1373,7 +1679,9 @@ core/Validated	pub annotation Validated ( group : Group ) on Field , Parameter
 core/Version	pub annotation Version on Field
 core/ViewHandle	pub trait ViewHandle
 core/ViewList	pub value ViewList < T > ( bytes : Bytes , start : Int , size : Int , stride : Int , read : ( Bytes , Int ) -> T )
+core/ViewList.count	pub get count : Int
 core/ViewList.get	pub fun get ( index : Int ) : T
+core/ViewList.isEmpty	pub get isEmpty : Bool
 core/ViewList.show	pub fun show ( ) : String
 core/ViewList.toList	pub fun toList ( ) : List < T >
 core/ViewModifier	pub trait ViewModifier
@@ -1404,6 +1712,41 @@ core/andThen	pub fun Result < T , E > . andThen < T , E , U > ( next : ( T ) -> 
 core/associate	pub fun List < T > . associate < T , K : Hash , V > ( transform : ( T ) -> ( K , V ) ) : Map < K , V >
 core/associateBy	pub fun List < T > . associateBy < T , K : Hash > ( key : ( T ) -> K ) : Map < K , T >
 core/associateWith	pub fun List < T > . associateWith < T : Hash , V > ( value : ( T ) -> V ) : Map < T , V >
+core/bf16.abs	pub fun abs ( ) : bf16
+core/bf16.acos	pub fun acos ( ) : bf16
+core/bf16.acosh	pub fun acosh ( ) : bf16
+core/bf16.asin	pub fun asin ( ) : bf16
+core/bf16.asinh	pub fun asinh ( ) : bf16
+core/bf16.atan	pub fun atan ( ) : bf16
+core/bf16.atan2	pub fun atan2 ( x : bf16 ) : bf16
+core/bf16.atanh	pub fun atanh ( ) : bf16
+core/bf16.cbrt	pub fun cbrt ( ) : bf16
+core/bf16.ceil	pub fun ceil ( ) : bf16
+core/bf16.cos	pub fun cos ( ) : bf16
+core/bf16.cosh	pub fun cosh ( ) : bf16
+core/bf16.erf	pub fun erf ( ) : bf16
+core/bf16.erfc	pub fun erfc ( ) : bf16
+core/bf16.exp	pub fun exp ( ) : bf16
+core/bf16.exp2	pub fun exp2 ( ) : bf16
+core/bf16.expm1	pub fun expm1 ( ) : bf16
+core/bf16.floor	pub fun floor ( ) : bf16
+core/bf16.gamma	pub fun gamma ( ) : bf16
+core/bf16.hypot	pub fun hypot ( other : bf16 ) : bf16
+core/bf16.isFinite	pub get isFinite : Bool
+core/bf16.isInfinite	pub get isInfinite : Bool
+core/bf16.isNaN	pub get isNaN : Bool
+core/bf16.lnGamma	pub fun lnGamma ( ) : bf16
+core/bf16.log	pub fun log ( ) : bf16
+core/bf16.log10	pub fun log10 ( ) : bf16
+core/bf16.log1p	pub fun log1p ( ) : bf16
+core/bf16.log2	pub fun log2 ( ) : bf16
+core/bf16.pow	pub fun pow ( exponent : bf16 ) : bf16
+core/bf16.round	pub fun round ( ) : bf16
+core/bf16.sin	pub fun sin ( ) : bf16
+core/bf16.sinh	pub fun sinh ( ) : bf16
+core/bf16.tan	pub fun tan ( ) : bf16
+core/bf16.tanh	pub fun tanh ( ) : bf16
+core/bf16.trunc	pub fun trunc ( ) : bf16
 core/byteAt	pub fun String . byteAt ( index : Int ) : u8
 core/catchFailure	pub fun catchFailure < T > ( body : ( ) -> T ) : Result < T , Failure >
 core/check	pub fun check ( cond : Bool , message : lazy String , field : String = " " , code : String = " " )
@@ -1423,7 +1766,139 @@ core/distinctBy	pub fun List < T > . distinctBy < T , K : Hash > ( key : ( T ) -
 core/editDistance	pub fun String . editDistance ( other : String ) : Int
 core/err	pub fun Result < T , E > . err < T , E > ( ) : E ?
 core/errs	pub fun List < Result < T , E > > . errs < T , E > ( ) : List < E >
+core/f16.abs	pub fun abs ( ) : f16
+core/f16.acos	pub fun acos ( ) : f16
+core/f16.acosh	pub fun acosh ( ) : f16
+core/f16.asin	pub fun asin ( ) : f16
+core/f16.asinh	pub fun asinh ( ) : f16
+core/f16.atan	pub fun atan ( ) : f16
+core/f16.atan2	pub fun atan2 ( x : f16 ) : f16
+core/f16.atanh	pub fun atanh ( ) : f16
+core/f16.cbrt	pub fun cbrt ( ) : f16
+core/f16.ceil	pub fun ceil ( ) : f16
+core/f16.cos	pub fun cos ( ) : f16
+core/f16.cosh	pub fun cosh ( ) : f16
+core/f16.erf	pub fun erf ( ) : f16
+core/f16.erfc	pub fun erfc ( ) : f16
+core/f16.exp	pub fun exp ( ) : f16
+core/f16.exp2	pub fun exp2 ( ) : f16
+core/f16.expm1	pub fun expm1 ( ) : f16
+core/f16.floor	pub fun floor ( ) : f16
+core/f16.gamma	pub fun gamma ( ) : f16
+core/f16.hypot	pub fun hypot ( other : f16 ) : f16
+core/f16.isFinite	pub get isFinite : Bool
+core/f16.isInfinite	pub get isInfinite : Bool
+core/f16.isNaN	pub get isNaN : Bool
+core/f16.lnGamma	pub fun lnGamma ( ) : f16
+core/f16.log	pub fun log ( ) : f16
+core/f16.log10	pub fun log10 ( ) : f16
+core/f16.log1p	pub fun log1p ( ) : f16
+core/f16.log2	pub fun log2 ( ) : f16
+core/f16.pow	pub fun pow ( exponent : f16 ) : f16
+core/f16.round	pub fun round ( ) : f16
+core/f16.sin	pub fun sin ( ) : f16
+core/f16.sinh	pub fun sinh ( ) : f16
+core/f16.tan	pub fun tan ( ) : f16
+core/f16.tanh	pub fun tanh ( ) : f16
+core/f16.trunc	pub fun trunc ( ) : f16
+core/f32.abs	pub fun abs ( ) : f32
+core/f32.acos	pub fun acos ( ) : f32
+core/f32.acosh	pub fun acosh ( ) : f32
+core/f32.asin	pub fun asin ( ) : f32
+core/f32.asinh	pub fun asinh ( ) : f32
+core/f32.atan	pub fun atan ( ) : f32
+core/f32.atan2	pub fun atan2 ( x : f32 ) : f32
+core/f32.atanh	pub fun atanh ( ) : f32
+core/f32.cbrt	pub fun cbrt ( ) : f32
+core/f32.ceil	pub fun ceil ( ) : f32
+core/f32.cos	pub fun cos ( ) : f32
+core/f32.cosh	pub fun cosh ( ) : f32
+core/f32.erf	pub fun erf ( ) : f32
+core/f32.erfc	pub fun erfc ( ) : f32
+core/f32.exp	pub fun exp ( ) : f32
+core/f32.exp2	pub fun exp2 ( ) : f32
+core/f32.expm1	pub fun expm1 ( ) : f32
+core/f32.floor	pub fun floor ( ) : f32
+core/f32.gamma	pub fun gamma ( ) : f32
+core/f32.hypot	pub fun hypot ( other : f32 ) : f32
+core/f32.isFinite	pub get isFinite : Bool
+core/f32.isInfinite	pub get isInfinite : Bool
+core/f32.isNaN	pub get isNaN : Bool
+core/f32.lnGamma	pub fun lnGamma ( ) : f32
+core/f32.log	pub fun log ( ) : f32
+core/f32.log10	pub fun log10 ( ) : f32
+core/f32.log1p	pub fun log1p ( ) : f32
+core/f32.log2	pub fun log2 ( ) : f32
+core/f32.pow	pub fun pow ( exponent : f32 ) : f32
+core/f32.round	pub fun round ( ) : f32
+core/f32.sin	pub fun sin ( ) : f32
+core/f32.sinh	pub fun sinh ( ) : f32
+core/f32.tan	pub fun tan ( ) : f32
+core/f32.tanh	pub fun tanh ( ) : f32
+core/f32.trunc	pub fun trunc ( ) : f32
+core/f64.abs	pub fun abs ( ) : f64
+core/f64.acos	pub fun acos ( ) : f64
+core/f64.acosh	pub fun acosh ( ) : f64
+core/f64.asin	pub fun asin ( ) : f64
+core/f64.asinh	pub fun asinh ( ) : f64
+core/f64.atan	pub fun atan ( ) : f64
+core/f64.atan2	pub fun atan2 ( x : f64 ) : f64
+core/f64.atanh	pub fun atanh ( ) : f64
+core/f64.cbrt	pub fun cbrt ( ) : f64
+core/f64.ceil	pub fun ceil ( ) : f64
+core/f64.cos	pub fun cos ( ) : f64
+core/f64.cosh	pub fun cosh ( ) : f64
+core/f64.erf	pub fun erf ( ) : f64
+core/f64.erfc	pub fun erfc ( ) : f64
+core/f64.exp	pub fun exp ( ) : f64
+core/f64.exp2	pub fun exp2 ( ) : f64
+core/f64.expm1	pub fun expm1 ( ) : f64
+core/f64.floor	pub fun floor ( ) : f64
+core/f64.gamma	pub fun gamma ( ) : f64
+core/f64.hypot	pub fun hypot ( other : f64 ) : f64
+core/f64.isFinite	pub get isFinite : Bool
+core/f64.isInfinite	pub get isInfinite : Bool
+core/f64.isNaN	pub get isNaN : Bool
+core/f64.lnGamma	pub fun lnGamma ( ) : f64
+core/f64.log	pub fun log ( ) : f64
+core/f64.log10	pub fun log10 ( ) : f64
+core/f64.log1p	pub fun log1p ( ) : f64
+core/f64.log2	pub fun log2 ( ) : f64
+core/f64.pow	pub fun pow ( exponent : f64 ) : f64
+core/f64.round	pub fun round ( ) : f64
+core/f64.sin	pub fun sin ( ) : f64
+core/f64.sinh	pub fun sinh ( ) : f64
+core/f64.tan	pub fun tan ( ) : f64
+core/f64.tanh	pub fun tanh ( ) : f64
+core/f64.trunc	pub fun trunc ( ) : f64
 core/groupBy	pub fun List < T > . groupBy < T , K : Hash > ( key : ( T ) -> K ) : Map < K , List < T > >
+core/i16.checkedAdd	pub fun checkedAdd ( other : i16 ) : i16 ?
+core/i16.checkedMul	pub fun checkedMul ( other : i16 ) : i16 ?
+core/i16.checkedSub	pub fun checkedSub ( other : i16 ) : i16 ?
+core/i16.saturatingAdd	pub fun saturatingAdd ( other : i16 ) : i16
+core/i16.saturatingMul	pub fun saturatingMul ( other : i16 ) : i16
+core/i16.saturatingSub	pub fun saturatingSub ( other : i16 ) : i16
+core/i16.wrappingAdd	pub fun wrappingAdd ( other : i16 ) : i16
+core/i16.wrappingMul	pub fun wrappingMul ( other : i16 ) : i16
+core/i16.wrappingSub	pub fun wrappingSub ( other : i16 ) : i16
+core/i32.checkedAdd	pub fun checkedAdd ( other : i32 ) : i32 ?
+core/i32.checkedMul	pub fun checkedMul ( other : i32 ) : i32 ?
+core/i32.checkedSub	pub fun checkedSub ( other : i32 ) : i32 ?
+core/i32.saturatingAdd	pub fun saturatingAdd ( other : i32 ) : i32
+core/i32.saturatingMul	pub fun saturatingMul ( other : i32 ) : i32
+core/i32.saturatingSub	pub fun saturatingSub ( other : i32 ) : i32
+core/i32.wrappingAdd	pub fun wrappingAdd ( other : i32 ) : i32
+core/i32.wrappingMul	pub fun wrappingMul ( other : i32 ) : i32
+core/i32.wrappingSub	pub fun wrappingSub ( other : i32 ) : i32
+core/i8.checkedAdd	pub fun checkedAdd ( other : i8 ) : i8 ?
+core/i8.checkedMul	pub fun checkedMul ( other : i8 ) : i8 ?
+core/i8.checkedSub	pub fun checkedSub ( other : i8 ) : i8 ?
+core/i8.saturatingAdd	pub fun saturatingAdd ( other : i8 ) : i8
+core/i8.saturatingMul	pub fun saturatingMul ( other : i8 ) : i8
+core/i8.saturatingSub	pub fun saturatingSub ( other : i8 ) : i8
+core/i8.wrappingAdd	pub fun wrappingAdd ( other : i8 ) : i8
+core/i8.wrappingMul	pub fun wrappingMul ( other : i8 ) : i8
+core/i8.wrappingSub	pub fun wrappingSub ( other : i8 ) : i8
 core/inRequest	pub fun inRequest < R > ( body : ( ) -> R ) : R
 core/indexOf	pub fun List < T > . indexOf < T : Eq > ( element : T ) : Int ?
 core/locked	pub fun locked < A , B , R > ( a : A , b : B , body : ( ) -> R ) : R
@@ -1461,12 +1936,52 @@ core/toSet	pub fun List < T > . toSet < T : Hash > ( ) : Set < T >
 core/toString	pub fun Int . toString ( radix : Int = 10 ) : String
 core/tryParEach	pub fun List < T > . tryParEach < T , E > ( limit : Int = 0 , body : shared ( T ) -> Result < Unit , E > ) : Result < Unit , E >
 core/tryParMap	pub fun List < T > . tryParMap < T , R , E > ( limit : Int = 0 , transform : shared ( T ) -> Result < R , E > ) : Result < List < R > , E >
+core/u16.checkedAdd	pub fun checkedAdd ( other : u16 ) : u16 ?
+core/u16.checkedMul	pub fun checkedMul ( other : u16 ) : u16 ?
+core/u16.checkedSub	pub fun checkedSub ( other : u16 ) : u16 ?
+core/u16.saturatingAdd	pub fun saturatingAdd ( other : u16 ) : u16
+core/u16.saturatingMul	pub fun saturatingMul ( other : u16 ) : u16
+core/u16.saturatingSub	pub fun saturatingSub ( other : u16 ) : u16
+core/u16.wrappingAdd	pub fun wrappingAdd ( other : u16 ) : u16
+core/u16.wrappingMul	pub fun wrappingMul ( other : u16 ) : u16
+core/u16.wrappingSub	pub fun wrappingSub ( other : u16 ) : u16
+core/u32.checkedAdd	pub fun checkedAdd ( other : u32 ) : u32 ?
+core/u32.checkedMul	pub fun checkedMul ( other : u32 ) : u32 ?
+core/u32.checkedSub	pub fun checkedSub ( other : u32 ) : u32 ?
+core/u32.saturatingAdd	pub fun saturatingAdd ( other : u32 ) : u32
+core/u32.saturatingMul	pub fun saturatingMul ( other : u32 ) : u32
+core/u32.saturatingSub	pub fun saturatingSub ( other : u32 ) : u32
+core/u32.wrappingAdd	pub fun wrappingAdd ( other : u32 ) : u32
+core/u32.wrappingMul	pub fun wrappingMul ( other : u32 ) : u32
+core/u32.wrappingSub	pub fun wrappingSub ( other : u32 ) : u32
+core/u64.checkedAdd	pub fun checkedAdd ( other : u64 ) : u64 ?
+core/u64.checkedMul	pub fun checkedMul ( other : u64 ) : u64 ?
+core/u64.checkedSub	pub fun checkedSub ( other : u64 ) : u64 ?
+core/u64.saturatingAdd	pub fun saturatingAdd ( other : u64 ) : u64
+core/u64.saturatingMul	pub fun saturatingMul ( other : u64 ) : u64
+core/u64.saturatingSub	pub fun saturatingSub ( other : u64 ) : u64
+core/u64.wrappingAdd	pub fun wrappingAdd ( other : u64 ) : u64
+core/u64.wrappingMul	pub fun wrappingMul ( other : u64 ) : u64
+core/u64.wrappingSub	pub fun wrappingSub ( other : u64 ) : u64
+core/u8.checkedAdd	pub fun checkedAdd ( other : u8 ) : u8 ?
+core/u8.checkedMul	pub fun checkedMul ( other : u8 ) : u8 ?
+core/u8.checkedSub	pub fun checkedSub ( other : u8 ) : u8 ?
+core/u8.saturatingAdd	pub fun saturatingAdd ( other : u8 ) : u8
+core/u8.saturatingMul	pub fun saturatingMul ( other : u8 ) : u8
+core/u8.saturatingSub	pub fun saturatingSub ( other : u8 ) : u8
+core/u8.wrappingAdd	pub fun wrappingAdd ( other : u8 ) : u8
+core/u8.wrappingMul	pub fun wrappingMul ( other : u8 ) : u8
+core/u8.wrappingSub	pub fun wrappingSub ( other : u8 ) : u8
 core/windowed	pub fun List < T > . windowed < T > ( size : Int , step : Int = 1 , partial : Bool = false ) : List < List < T > >
 core/with	pub fun with < R > ( first : ContextBinding , second : ContextBinding ? = null , third : ContextBinding ? = null , fourth : ContextBinding ? = null , fifth : ContextBinding ? = null , sixth : ContextBinding ? = null , body : ( ) -> R , ) : R
 crypto/Aead	pub enum Aead
 crypto/Aead.Aes128Gcm	Aes128Gcm
 crypto/Aead.Aes256Gcm	Aes256Gcm
 crypto/Aead.ChaCha20Poly1305	ChaCha20Poly1305
+crypto/Aead.keyLength	pub get keyLength : Int
+crypto/Aead.name	pub get name : String
+crypto/Aead.nonceLength	pub get nonceLength : Int
+crypto/Aead.tagLength	pub get tagLength : Int
 crypto/AeadKey	pub value AeadKey ( pub algorithm : Aead , @ Hidden internal secret : Bytes )
 crypto/AeadKey.from	pub static fun from ( algorithm : Aead , bytes : Bytes ) : Result < AeadKey , CryptoError >
 crypto/AeadKey.generate	pub static fun generate ( algorithm : Aead ) : AeadKey
@@ -1479,17 +1994,26 @@ crypto/AlgorithmId.ofName	pub static fun ofName ( name : String ) : AlgorithmId
 crypto/AlgorithmId.ofOid	pub static fun ofOid ( oid : String ) : AlgorithmId
 crypto/AlgorithmId.show	pub fun show ( ) : String
 crypto/Attribute	pub value Attribute ( pub oid : String , pub value : String )
+crypto/Attribute.name	pub get name : String
 crypto/Attribute.show	pub fun show ( ) : String
 crypto/BasicConstraints	pub value BasicConstraints ( pub ca : Bool , pub pathLength : Int ? )
 crypto/Certificate	pub value Certificate ( pub version : Int , pub serial : BigInt , pub signatureAlgorithm : AlgorithmId , pub issuer : Name , pub subject : Name , pub notBefore : Instant , pub notAfter : Instant , pub publicKey : PublicKeyInfo , pub extensions : List < Extension > , pub raw : Bytes , pub tbsBytes : Bytes , pub signature : Bytes )
+crypto/Certificate.authorityKeyId	pub get authorityKeyId : Bytes ?
+crypto/Certificate.basicConstraints	pub get basicConstraints : BasicConstraints ?
+crypto/Certificate.extendedKeyUsage	pub get extendedKeyUsage : List < String > ?
 crypto/Certificate.extension	pub fun extension ( oid : String ) : Extension ?
 crypto/Certificate.fingerprint	pub fun fingerprint ( hash : Hash = Hash . Sha256 ) : Bytes
+crypto/Certificate.keyUsage	pub get keyUsage : KeyUsage ?
 crypto/Certificate.matches	pub fun matches ( host : String ) : Bool
 crypto/Certificate.parse	pub static fun parse ( input : Bytes , lenient : Bool = false ) : Result < Certificate , DerError >
 crypto/Certificate.parseAll	pub static fun parseAll ( pem : String ) : Result < List < Certificate > , DerError >
+crypto/Certificate.selfIssued	pub get selfIssued : Bool
 crypto/Certificate.show	pub fun show ( ) : String
 crypto/Certificate.signedBy	pub fun signedBy ( issuer : Certificate ) : Bool
+crypto/Certificate.subjectAltNames	pub get subjectAltNames : List < GeneralName > ?
+crypto/Certificate.subjectKeyId	pub get subjectKeyId : Bytes ?
 crypto/CryptoError	pub value CryptoError ( pub kind : CryptoErrorKind , pub detail : String ) : Error
+crypto/CryptoError.message	pub get message : String
 crypto/CryptoErrorKind	pub enum CryptoErrorKind
 crypto/CryptoErrorKind.Invalid	Invalid
 crypto/CryptoErrorKind.Unsupported	Unsupported
@@ -1504,6 +2028,7 @@ crypto/EntryKind.Other	Other
 crypto/EntryKind.PrivateKey	PrivateKey
 crypto/EntryKind.Secret	Secret
 crypto/Extension	pub value Extension ( pub oid : String , pub critical : Bool , pub value : Bytes )
+crypto/Extension.name	pub get name : String
 crypto/Format	pub enum Format
 crypto/Format.Bks	Bks
 crypto/Format.Certificate	Certificate
@@ -1528,8 +2053,11 @@ crypto/Hash.Sha384	Sha384
 crypto/Hash.Sha3_256	Sha3_256
 crypto/Hash.Sha3_512	Sha3_512
 crypto/Hash.Sha512	Sha512
+crypto/Hash.length	pub get length : Int
+crypto/Hash.name	pub get name : String
 crypto/Inspection	pub value Inspection ( pub format : Format , pub entries : List < Entry > , pub protections : List < Protection > , pub mac : Protection ? )
 crypto/KeyStoreError	pub value KeyStoreError ( pub kind : KeyStoreErrorKind , pub reason : String ) : Error
+crypto/KeyStoreError.message	pub get message : String
 crypto/KeyStoreError.show	pub fun show ( ) : String
 crypto/KeyStoreErrorKind	pub enum KeyStoreErrorKind
 crypto/KeyStoreErrorKind.Legacy	Legacy
@@ -1537,6 +2065,13 @@ crypto/KeyStoreErrorKind.Malformed	Malformed
 crypto/KeyStoreErrorKind.Unsupported	Unsupported
 crypto/KeyStoreErrorKind.WrongPassword	WrongPassword
 crypto/KeyUsage	pub value KeyUsage ( pub bits : BitString )
+crypto/KeyUsage.crlSign	pub get crlSign : Bool
+crypto/KeyUsage.dataEncipherment	pub get dataEncipherment : Bool
+crypto/KeyUsage.digitalSignature	pub get digitalSignature : Bool
+crypto/KeyUsage.keyAgreement	pub get keyAgreement : Bool
+crypto/KeyUsage.keyCertSign	pub get keyCertSign : Bool
+crypto/KeyUsage.keyEncipherment	pub get keyEncipherment : Bool
+crypto/KeyUsage.nonRepudiation	pub get nonRepudiation : Bool
 crypto/KeyUsage.show	pub fun show ( ) : String
 crypto/Kind	pub enum Kind
 crypto/Kind.Cipher	Cipher
@@ -1552,10 +2087,15 @@ crypto/MAX_CERTIFICATE_BYTES	pub const MAX_CERTIFICATE_BYTES : Int = 1048576
 crypto/MlKem	pub enum MlKem
 crypto/MlKem.MlKem1024	MlKem1024
 crypto/MlKem.MlKem768	MlKem768
+crypto/MlKem.ciphertextLength	pub get ciphertextLength : Int
+crypto/MlKem.name	pub get name : String
+crypto/MlKem.publicKeyLength	pub get publicKeyLength : Int
+crypto/MlKem.secretKeyLength	pub get secretKeyLength : Int
 crypto/MlKemKey	pub value MlKemKey ( pub algorithm : MlKem , @ Hidden internal secret : Bytes , pub publicKey : Bytes )
 crypto/MlKemKey.decapsulate	pub fun decapsulate ( ciphertext : Bytes ) : Result < Bytes , CryptoError >
 crypto/MlKemKey.generate	pub static fun generate ( algorithm : MlKem = MlKem . MlKem768 ) : MlKemKey
 crypto/Name	pub value Name ( pub attributes : List < Attribute > , pub raw : Bytes )
+crypto/Name.commonName	pub get commonName : String ?
 crypto/Name.get	pub fun get ( name : String ) : String ?
 crypto/Name.show	pub fun show ( ) : String
 crypto/OpenedStore	pub value OpenedStore ( pub certificates : List < Certificate > , pub keys : List < PrivateKeyInfo > )
@@ -1565,6 +2105,7 @@ crypto/P256Key.generate	pub static fun generate ( ) : P256Key
 crypto/PrivateKeyInfo	pub value PrivateKeyInfo ( pub algorithm : AlgorithmId , @ Hidden pub der : Bytes , pub name : String ? , pub localKeyId : Bytes ? )
 crypto/PrivateKeyInfo.toSigningKey	pub fun toSigningKey ( algorithm : SignatureAlgorithm ) : Result < SigningKey , crypto . CryptoError >
 crypto/Protection	pub value Protection ( pub scheme : AlgorithmId , pub kdf : AlgorithmId ? , pub prf : AlgorithmId ? , pub cipher : AlgorithmId ? , pub iterations : Int , pub salt : Bytes , pub iv : Bytes = Bytes . empty ( ) )
+crypto/Protection.legacy	pub get legacy : Bool
 crypto/Protection.show	pub fun show ( ) : String
 crypto/PublicKey	pub enum PublicKey
 crypto/PublicKey.Ec	Ec ( curve : AlgorithmId , point : Bytes )
@@ -1575,6 +2116,7 @@ crypto/PublicKey.MlKem	MlKem ( parameters : AlgorithmId , bytes : Bytes )
 crypto/PublicKey.Other	Other ( oid : String , bytes : Bytes )
 crypto/PublicKey.Rsa	Rsa ( modulus : BigInt , exponent : BigInt )
 crypto/PublicKeyInfo	pub value PublicKeyInfo ( pub algorithm : AlgorithmId , pub key : PublicKey , pub raw : Bytes )
+crypto/PublicKeyInfo.bitLength	pub get bitLength : Int
 crypto/PublicKeyInfo.parse	pub static fun parse ( bytes : Bytes ) : Result < PublicKeyInfo , DerError >
 crypto/RecordCipher	pub value RecordCipher ( @ Hidden internal keys : Map < String , Bytes > , pub current : String , pub algorithm : Aead )
 crypto/RecordCipher.keyId	pub static fun keyId ( sealed : Bytes ) : String ?
@@ -1586,6 +2128,7 @@ crypto/RecordCipher.withKey	pub fun withKey ( id : String , key : Bytes ) : Resu
 crypto/RsaOaep	pub enum RsaOaep
 crypto/RsaOaep.Sha1	Sha1
 crypto/RsaOaep.Sha256	Sha256
+crypto/RsaOaep.name	pub get name : String
 crypto/Sealed	pub value Sealed ( pub nonce : Bytes , pub ciphertext : Bytes )
 crypto/SignatureAlgorithm	pub enum SignatureAlgorithm
 crypto/SignatureAlgorithm.EcdsaSha256	EcdsaSha256
@@ -1599,6 +2142,7 @@ crypto/SignatureAlgorithm.RsaPkcs1Sha512	RsaPkcs1Sha512
 crypto/SignatureAlgorithm.RsaPssSha256	RsaPssSha256
 crypto/SignatureAlgorithm.RsaPssSha384	RsaPssSha384
 crypto/SignatureAlgorithm.RsaPssSha512	RsaPssSha512
+crypto/SignatureAlgorithm.name	pub get name : String
 crypto/SigningKey	pub value SigningKey ( pub algorithm : SignatureAlgorithm , @ Hidden internal der : Bytes )
 crypto/SigningKey.fromDer	pub static fun fromDer ( algorithm : SignatureAlgorithm , der : Bytes ) : Result < SigningKey , CryptoError >
 crypto/SigningKey.generateEd25519	pub static fun generateEd25519 ( ) : SigningKey
@@ -1612,7 +2156,10 @@ crypto/Status.Current	Current
 crypto/Status.Legacy	Legacy
 crypto/Status.Unknown	Unknown
 crypto/VerifiedChain	pub ( read ) value VerifiedChain ( certificates : List < Certificate > )
+crypto/VerifiedChain.leaf	pub get leaf : Certificate
+crypto/VerifiedChain.root	pub get root : Certificate
 crypto/VerifyError	pub value VerifyError ( pub reason : String , pub index : Int = - 1 ) : Error
+crypto/VerifyError.message	pub get message : String
 crypto/VerifyError.show	pub fun show ( ) : String
 crypto/X25519Key	pub value X25519Key ( @ Hidden internal secret : Bytes , pub publicKey : Bytes )
 crypto/X25519Key.agree	pub fun agree ( peer : Bytes ) : Result < Bytes , CryptoError >
@@ -1628,9 +2175,12 @@ crypto/compat/HASH.digest	pub fun digest ( ) : Bytes
 crypto/compat/HASH.hexdigest	pub fun hexdigest ( ) : String
 crypto/compat/HASH.update	pub fun update ( data : Bytes )
 crypto/compat/HMAC	pub ( read ) class HMAC ( key : Bytes , kind : HASH )
+crypto/compat/HMAC.blockSize	pub get blockSize : Int
 crypto/compat/HMAC.copy	pub fun copy ( ) : HMAC
 crypto/compat/HMAC.digest	pub fun digest ( ) : Bytes
+crypto/compat/HMAC.digestSize	pub get digestSize : Int
 crypto/compat/HMAC.hexdigest	pub fun hexdigest ( ) : String
+crypto/compat/HMAC.name	pub get name : String
 crypto/compat/HMAC.update	pub fun update ( msg : Bytes )
 crypto/compat/choice	pub fun choice < T > ( seq : List < T > ) : T
 crypto/compat/compareDigest	pub fun compareDigest < T > ( a : T , b : T ) : Bool
@@ -1688,13 +2238,16 @@ encoding/BIT_STRING	pub const BIT_STRING : Int = 0x03
 encoding/BMP_STRING	pub const BMP_STRING : Int = 0x1E
 encoding/BOOLEAN	pub const BOOLEAN : Int = 0x01
 encoding/BinaryError	pub value BinaryError ( pub reason : String ) : Error
+encoding/BinaryError.message	pub get message : String
 encoding/BitString	pub value BitString ( pub bytes : Bytes , pub unusedBits : Int )
 encoding/BitString.bit	pub fun bit ( i : Int ) : Bool
+encoding/BitString.bitCount	pub get bitCount : Int
 encoding/Codec	pub trait Codec < T >
 encoding/Codec.decode	fun decode ( input : Reader ) : Result < T , CodecError >
 encoding/Codec.encode	fun encode ( x : T , out : Writer )
 encoding/Codec.shape	fun shape ( ) : Shape
 encoding/CodecError	pub value CodecError ( pub reason : String ) : Error
+encoding/CodecError.message	pub get message : String
 encoding/Datum	pub enum Datum
 encoding/Datum.Bool	Bool ( value : Bool )
 encoding/Datum.Bytes	Bytes ( value : Bytes )
@@ -1707,11 +2260,13 @@ encoding/Datum.Text	Text ( value : String )
 encoding/Datum.what	pub fun what ( ) : String
 encoding/DatumField	pub value DatumField ( pub name : String , pub id : Int , pub value : Datum )
 encoding/DerError	pub value DerError ( pub offset : Int , pub reason : String ) : Error
+encoding/DerError.message	pub get message : String
 encoding/DerError.show	pub fun show ( ) : String
 encoding/DerReader	pub class DerReader ( pub data : Bytes , internal var at : Int = 0 , internal var limit : Int = - 1 , pub lenient : Bool = false )
 encoding/DerReader.bitString	pub fun bitString ( ) : Result < BitString , DerError >
 encoding/DerReader.boolean	pub fun boolean ( ) : Result < Bool , DerError >
 encoding/DerReader.contents	pub fun contents ( e : Tlv ) : Bytes
+encoding/DerReader.done	pub get done : Bool
 encoding/DerReader.expect	pub fun expect ( tag : Int ) : Result < Tlv , DerError >
 encoding/DerReader.explicit	pub fun explicit ( n : Int ) : Result < DerReader , DerError >
 encoding/DerReader.finish	pub fun finish ( ) : Result < Unit , DerError >
@@ -1723,6 +2278,7 @@ encoding/DerReader.nested	pub fun nested ( tag : Int ) : Result < DerReader , De
 encoding/DerReader.next	pub fun next ( ) : Result < Tlv , DerError >
 encoding/DerReader.nullValue	pub fun nullValue ( ) : Result < Unit , DerError >
 encoding/DerReader.octetString	pub fun octetString ( ) : Result < Bytes , DerError >
+encoding/DerReader.offset	pub get offset : Int
 encoding/DerReader.oid	pub fun oid ( ) : Result < String , DerError >
 encoding/DerReader.optional	pub fun optional ( tag : Int ) : Result < Tlv ? , DerError >
 encoding/DerReader.peekTag	pub fun peekTag ( ) : Int ?
@@ -1755,6 +2311,7 @@ encoding/DerWriter.time	pub fun time ( at : Instant ) : DerWriter
 encoding/DerWriter.utf8String	pub fun utf8String ( s : String ) : DerWriter
 encoding/ENUMERATED	pub const ENUMERATED : Int = 0x0A
 encoding/EncodingError	pub value EncodingError ( pub reason : String ) : Error
+encoding/EncodingError.message	pub get message : String
 encoding/GENERALIZED_TIME	pub const GENERALIZED_TIME : Int = 0x18
 encoding/IA5_STRING	pub const IA5_STRING : Int = 0x16
 encoding/INTEGER	pub const INTEGER : Int = 0x02
@@ -1771,6 +2328,7 @@ encoding/Reader.error	pub fun error ( reason : String ) : CodecError
 encoding/Reader.field	pub fun field ( name : String ) : Reader ?
 encoding/Reader.float	pub fun float ( ) : Result < f64 , CodecError >
 encoding/Reader.int	pub fun int ( ) : Result < Int , CodecError >
+encoding/Reader.isNull	pub get isNull : Bool
 encoding/Reader.items	pub fun items ( ) : Result < List < Reader > , CodecError >
 encoding/Reader.text	pub fun text ( ) : Result < String , CodecError >
 encoding/SEQUENCE	pub const SEQUENCE : Int = 0x30
@@ -1784,14 +2342,19 @@ encoding/Shape.List	List ( of : Shape )
 encoding/Shape.Optional	Optional ( of : Shape )
 encoding/Shape.Record	Record ( name : String , fields : List < ShapeField > )
 encoding/Shape.Text	Text
+encoding/Shape.isOptional	pub get isOptional : Bool
 encoding/Shape.what	pub fun what ( ) : String
 encoding/ShapeField	pub value ShapeField ( pub name : String , pub shape : Shape , pub id : Int = 0 )
 encoding/T61_STRING	pub const T61_STRING : Int = 0x14
 encoding/Tlv	pub value Tlv ( pub tag : Int , pub start : Int , pub end : Int , pub headerStart : Int )
+encoding/Tlv.constructed	pub get constructed : Bool
+encoding/Tlv.length	pub get length : Int
 encoding/UNIVERSAL_STRING	pub const UNIVERSAL_STRING : Int = 0x1C
 encoding/UTC_TIME	pub const UTC_TIME : Int = 0x17
 encoding/UTF8_STRING	pub const UTF8_STRING : Int = 0x0C
 encoding/UnknownFields	pub value UnknownFields ( pub fields : Map < Int , Bytes > = Map ( ) )
+encoding/UnknownFields.count	pub get count : Int
+encoding/UnknownFields.isEmpty	pub get isEmpty : Bool
 encoding/VISIBLE_STRING	pub const VISIBLE_STRING : Int = 0x1A
 encoding/Writer	pub class Writer ( pub let format : Format )
 encoding/Writer.beginList	pub fun beginList ( )
@@ -1807,6 +2370,7 @@ encoding/Writer.nothing	pub fun nothing ( )
 encoding/Writer.text	pub fun text ( x : String )
 encoding/Writer.written	pub fun written ( ) : Datum
 encoding/compat/Base64Error	pub value Base64Error ( pub detail : String ) : Error
+encoding/compat/Base64Error.message	pub get message : String
 encoding/compat/b16decode	pub fun b16decode < T > ( s : T , casefold : Bool = false ) : Result < Bytes , Base64Error >
 encoding/compat/b16encode	pub fun b16encode ( s : Bytes ) : Bytes
 encoding/compat/b32decode	pub fun b32decode < T > ( s : T , casefold : Bool = false ) : Result < Bytes , Base64Error >
@@ -1835,6 +2399,7 @@ encoding/isStringTag	pub fun isStringTag ( tag : Int ) : Bool
 encoding/mediaType	pub fun mediaType ( format : Format ) : String
 encoding/wireId	pub fun wireId ( name : String ) : Int
 events/Held	pub shared class Held ( )
+events/Held.count	pub get count : Int
 events/On	pub annotation On ( phase : Phase = Phase . AfterCommit ) on Function
 events/Phase	pub enum Phase
 events/Phase.AfterCommit	AfterCommit
@@ -1845,10 +2410,14 @@ events/Subscription	pub value Subscription < T > ( pub id : Int , topic : Topic 
 events/Subscription.cancel	pub fun cancel ( ) : Bool
 events/Topic	pub shared class Topic < T > ( )
 events/Topic.clear	pub fun clear ( )
+events/Topic.delivered	pub get delivered : Int
+events/Topic.failed	pub get failed : Int
+events/Topic.fenced	pub get fenced : Int
 events/Topic.publish	pub fun publish ( event : T )
 events/Topic.publishAndWait	pub fun publishAndWait ( event : T ) : Result < Unit , Failure >
 events/Topic.publishNow	pub fun publishNow ( event : T )
 events/Topic.subscribe	pub fun subscribe ( handler : shared ( T ) -> Unit , phase : Phase = Phase . AfterCommit ) : Subscription < T >
+events/Topic.subscribers	pub get subscribers : Int
 events/Topic.unsubscribe	pub fun unsubscribe ( id : Int ) : Bool
 events/beforeCommit	pub fun beforeCommit ( held : Held ) : Failure ?
 events/deliverHeld	pub fun deliverHeld ( held : Held )
@@ -1897,6 +2466,7 @@ fs/File.writeBytesAt	pub fun writeBytesAt ( offset : Int , bytes : Bytes ) : Res
 fs/File.writeLine	pub fun writeLine ( text : String = " " ) : Result < Unit , IoError >
 fs/FileInfo	pub value FileInfo ( pub isDirectory : Bool , pub size : Int = 0 )
 fs/IoError	pub value IoError ( pub kind : IoErrorKind , pub path : String , pub code : Int = 0 ) : Error
+fs/IoError.message	pub get message : String
 fs/IoErrorKind	pub enum IoErrorKind
 fs/IoErrorKind.AlreadyExists	AlreadyExists
 fs/IoErrorKind.BrokenPipe	BrokenPipe
@@ -1912,9 +2482,15 @@ fs/IoErrorKind.Other	Other
 fs/IoErrorKind.PermissionDenied	PermissionDenied
 fs/IoErrorKind.Unsupported	Unsupported
 fs/Path	@ EncodedAs ( String ) pub value Path ( pub text : String ) : Div < String , Path >
+fs/Path.extension	pub get extension : String
+fs/Path.isAbsolute	pub get isAbsolute : Bool
+fs/Path.name	pub get name : String
 fs/Path.normalized	pub fun normalized ( ) : Path
+fs/Path.parent	pub get parent : Path ?
 fs/Path.parse	pub static fun parse ( text : String ) : Path ?
+fs/Path.parts	pub get parts : List < String >
 fs/Path.show	pub fun show ( ) : String
+fs/Path.stem	pub get stem : String
 fs/SECTOR	pub const SECTOR : Int = 512
 fs/SimDisk	pub shared class SimDisk ( pub faults : DiskFaults = DiskFaults ( ) )
 fs/SimDisk.crash	pub fun crash ( )
@@ -1925,6 +2501,12 @@ fs/SimDisk.run	pub fun run < R > ( body : ( ) -> R ) : R
 fs/SimDisk.setFaults	pub fun setFaults ( f : DiskFaults )
 fs/SimDisk.used	pub fun used ( ) : Int
 fs/SimDisk.write	pub fun write ( path : String , text : String )
+fs/Subject<String>.content	pub fun content ( ) : Subject < String >
+fs/Subject<String>.doesNotExist	pub fun doesNotExist ( ) : Subject < String >
+fs/Subject<String>.exists	pub fun exists ( ) : Subject < String >
+fs/Subject<String>.hasContent	pub fun hasContent ( text : String ) : Subject < String >
+fs/Subject<String>.isDirectory	pub fun isDirectory ( ) : Subject < String >
+fs/Subject<String>.isFile	pub fun isFile ( ) : Subject < String >
 fs/Walk	pub class Walk ( root : String , maxDepth : Int ? , followLinks : Bool , sameDevice : Bool , skip : ( ( WalkEntry ) -> Bool ) ? , )
 fs/Walk.iterator	pub fun iterator ( ) : Walk
 fs/Walk.next	pub fun next ( ) : WalkEntry ?
@@ -1933,6 +2515,7 @@ fs/WalkEntry.Entry	Entry ( path : String , kind : EntryKind , depth : Int )
 fs/WalkEntry.Failed	Failed ( path : String , error : IoError )
 fs/appendText	pub fun appendText ( path : String , text : String ) : Result < Unit , IoError >
 fs/createDir	pub fun createDir ( path : String , parents : Bool = false ) : Result < Unit , IoError >
+fs/disk	pub get TestKit . disk : SimDisk
 fs/exists	pub fun exists ( path : String ) : Bool
 fs/info	pub fun info ( path : String ) : Result < FileInfo , IoError >
 fs/isDirectory	pub fun isDirectory ( path : String ) : Bool
@@ -1968,6 +2551,7 @@ graphql/GField	pub class GField ( pub let alias : String , pub let name : String
 graphql/GOperation	pub value GOperation ( pub kind : String , pub fields : List < GField > )
 graphql/GRequest	pub value GRequest ( pub query : String , pub variables : JsonValue = JsonValue . Null , pub operationName : String ? = null )
 graphql/GraphQLFailure	pub value GraphQLFailure ( pub text : String , pub path : String = " " ) : Error
+graphql/GraphQLFailure.message	pub get message : String
 graphql/IDirective	pub value IDirective ( pub name : String , pub description : String ? = null , pub locations : List < String > , pub args : List < IInputValue > , pub isRepeatable : Bool = false )
 graphql/IEnumValue	pub value IEnumValue ( pub name : String , pub description : String ? = null , pub isDeprecated : Bool = false , pub deprecationReason : String ? = null )
 graphql/IField	pub class IField ( pub let name : String , pub let description : String ? = null , pub let args : List < IInputValue > = [ ] , pub let type : IType , pub let isDeprecated : Bool = false , pub let deprecationReason : String ? = null )
@@ -2018,6 +2602,7 @@ grpc/FIXED32	pub const FIXED32 : Int = 5
 grpc/FIXED64	pub const FIXED64 : Int = 1
 grpc/FileDescriptor	pub value FileDescriptor ( pub name : String , pub proto : Bytes , pub symbols : List < String > )
 grpc/GrpcStatus	pub value GrpcStatus ( pub code : Int , pub details : String = " " ) : Error
+grpc/GrpcStatus.message	pub get message : String
 grpc/INTERNAL	pub const INTERNAL : Int = 13
 grpc/INVALID_ARGUMENT	pub const INVALID_ARGUMENT : Int = 3
 grpc/NOT_FOUND	pub const NOT_FOUND : Int = 5
@@ -2025,6 +2610,7 @@ grpc/OK	pub const OK : Int = 0
 grpc/OUT_OF_RANGE	pub const OUT_OF_RANGE : Int = 11
 grpc/PERMISSION_DENIED	pub const PERMISSION_DENIED : Int = 7
 grpc/ProtoError	pub value ProtoError ( pub reason : String ) : Error
+grpc/ProtoError.message	pub get message : String
 grpc/ProtoReader	pub class ProtoReader ( data : Bytes )
 grpc/ProtoReader.bool	pub fun bool ( tag : Int ) : Result < Bool , ProtoError >
 grpc/ProtoReader.bools	pub fun bools ( tag : Int ) : Result < List < Bool > , ProtoError >
@@ -2132,13 +2718,17 @@ http/EventSource.open	pub static fun open ( url : String , headers : Headers = H
 http/Exchange	pub class Exchange ( pub request : Request , internal inbox : Channel < Bytes > , internal out : Channel < H2Done > , internal stream : Int , internal state : ExchangeState = ExchangeState ( ) , internal extra : Headers = Headers ( ) , internal direct : Direct ? = null , pub let maxBody : Int = 16777216 , )
 http/Exchange.abort	pub fun abort ( )
 http/Exchange.finish	pub fun finish ( trailers : Headers = Headers ( ) )
+http/Exchange.isCancelled	pub get isCancelled : Bool
+http/Exchange.isFinished	pub get isFinished : Bool
 http/Exchange.receive	pub fun receive ( ) : Bytes ?
 http/Exchange.respond	pub fun respond ( status : Int = 200 , headers : Headers = Headers ( ) )
+http/Exchange.responded	pub get responded : Bool
 http/Exchange.send	pub fun send ( data : Bytes )
 http/Header	pub value Header ( pub name : String , pub value : String )
 http/Headers	pub value Headers ( pub entries : List < Header > = [ ] )
 http/Headers.all	pub fun all ( name : String ) : List < String >
 http/Headers.contains	pub fun contains ( name : String ) : Bool
+http/Headers.count	pub get count : Int
 http/Headers.get	pub fun get ( name : String ) : String ?
 http/Headers.set	pub fun set ( name : String , value : String ) : Headers
 http/Headers.with	pub fun with ( name : String , value : String ) : Headers
@@ -2153,6 +2743,7 @@ http/Http3Connection.connect	pub static fun connect ( host : String , port : Int
 http/Http3Connection.get	pub fun get ( path : String , headers : Headers = Headers ( ) ) : Result < Response , HttpError >
 http/Http3Connection.send	pub fun send ( method : String , path : String , body : Bytes = Bytes . empty ( ) , headers : Headers = Headers ( ) ) : Result < Response , HttpError >
 http/HttpError	pub value HttpError ( pub kind : HttpErrorKind , pub detail : String , pub network : NetError ? = null ) : Error
+http/HttpError.message	pub get message : String
 http/HttpErrorKind	pub enum HttpErrorKind
 http/HttpErrorKind.Malformed	Malformed
 http/HttpErrorKind.Network	Network
@@ -2161,10 +2752,12 @@ http/HttpErrorKind.TooLarge	TooLarge
 http/HttpErrorKind.Unsupported	Unsupported
 http/Listening	pub shared class Listening ( internal listener : TcpListener , internal workers : Int , internal maxBody : Int , internal tls : TlsServerConfig ? = null , internal metrics : Bool = false , internal requestTimeout : Duration ? = null ) : Closeable
 http/Listening.close	pub fun close ( )
+http/Listening.port	pub get port : Int
 http/Listening.serve	pub fun serve < A > ( app : A , connections : Int ? = null ) : Result < Unit , HttpError >
 http/Pool	pub shared class Pool ( pub let tls : TlsConfig = TlsConfig ( ) , pub let maxIdle : Int = 64 , pub let idleFor : Duration = 30s , pub let proxy : Proxy = Proxy . fromEnvironment ( ) , ) : Closeable
 http/Pool.close	pub fun close ( )
 http/Pool.open	pub fun open ( method : String , url : String , headers : Headers = Headers ( ) , length : Int = 0 , within : Duration ? = null ) : Result < Call , HttpError >
+http/Pool.opened	pub get opened : Int
 http/Pool.send	pub fun send ( method : String , url : String , body : Bytes = Bytes . empty ( ) , headers : Headers = Headers ( ) , maxBody : Int = 268435456 , timeout : Duration ? = null , ) : Result < Response , HttpError >
 http/Proxy	pub value Proxy ( pub http : String ? = null , pub https : String ? = null , pub noProxy : String = " " )
 http/Proxy.forUrl	pub fun forUrl ( url : String ) : String ?
@@ -2183,6 +2776,7 @@ http/Response.bytes	pub static fun bytes ( body : Bytes , contentType : String =
 http/Response.empty	pub static fun empty ( status : Int = 204 ) : Response
 http/Response.header	pub fun header ( name : String ) : String ?
 http/Response.html	pub static fun html ( html : String , status : Int = 200 ) : Response
+http/Response.isSuccess	pub get isSuccess : Bool
 http/Response.json	pub static fun json < T > ( value : T , status : Int = 200 ) : Response
 http/Response.jsonText	pub static fun jsonText ( text : String , status : Int = 200 ) : Response
 http/Response.notFound	pub static fun notFound ( message : String = " not found " ) : Response
@@ -2191,6 +2785,7 @@ http/Response.text	pub static fun text ( text : String , status : Int = 200 ) : 
 http/Response.withHeader	pub fun withHeader ( name : String , value : String ) : Response
 http/Route	pub value Route ( pub method : String , pub pattern : String , internal segments : List < String > , internal handler : shared ( Request ) -> Response , @ Hidden internal socket : ( shared ( WebSocket ) -> Unit ) ? = null , @ Hidden internal events : ( shared ( EventSink ) -> Unit ) ? = null , @ Hidden internal streaming : ( shared ( Exchange ) -> Unit ) ? = null , @ Hidden internal protocols : List < String > = [ ] , pub rule : String = " " , @ Hidden internal gate : ( shared ( Request ) -> Response ? ) ? = null )
 http/Router	pub value Router ( internal routes : List < Route > = [ ] , internal middleware : List < shared ( Request , shared ( Request ) -> Response ) -> Response > = [ ] , internal isProtected : Bool = false )
+http/Router.allRoutes	pub get allRoutes : List < Route >
 http/Router.delete	pub fun delete ( pattern : String , handler : shared ( Request ) -> Response ) : Router
 http/Router.events	pub fun events ( pattern : String , handler : shared ( EventSink ) -> Unit ) : Router
 http/Router.get	pub fun get ( pattern : String , handler : shared ( Request ) -> Response ) : Router
@@ -2217,6 +2812,7 @@ http/Tunnel.run	pub fun run ( )
 http/Url	@ EncodedAs ( String ) pub value Url ( pub scheme : String , pub host : String , pub port : Int , pub path : String = " / " , pub query : String = " " )
 http/Url.parse	pub static fun parse ( text : String ) : Result < Url , HttpError >
 http/Url.show	pub fun show ( ) : String
+http/Url.target	pub get target : String
 http/WebSocket	pub class WebSocket ( internal conn : Connection , internal wire : Wire , internal client : Bool , pub request : Request ) : Closeable
 http/WebSocket.close	pub fun close ( )
 http/WebSocket.closeCode	pub var closeCode : Int ?
@@ -2244,13 +2840,24 @@ http/compat/Client.post	pub fun post ( url : String , data : Map < String , Stri
 http/compat/Client.put	pub fun put ( url : String , data : Map < String , String > = [ : ] , content : Bytes ? = null , json : JsonValue ? = null , params : Map < String , String > = [ : ] , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null ) : Result < Response , HTTPError >
 http/compat/Client.request	pub fun request ( method : String , url : String , params : Map < String , String > = [ : ] , data : Map < String , String > = [ : ] , content : Bytes ? = null , json : JsonValue ? = null , headers : Map < String , String > = [ : ] , auth : ( String , String ) ? = null , timeout : f64 ? = null , followRedirects : Bool ? = null , ) : Result < Response , HTTPError >
 http/compat/HTTPError	pub value HTTPError ( pub detail : String , pub timedOut : Bool = false ) : Error
+http/compat/HTTPError.message	pub get message : String
 http/compat/RequestException	pub value RequestException ( pub detail : String , pub timedOut : Bool = false ) : Error
+http/compat/RequestException.message	pub get message : String
 http/compat/Response	pub value Response ( pub statusCode : Int , pub headers : Headers , pub content : Bytes , pub url : String , pub history : List < String > = [ ] , )
 http/compat/Response	pub value Response ( pub statusCode : Int , pub reasonPhrase : String , pub headers : Headers , pub content : Bytes , pub text : String , pub url : String , )
+http/compat/Response.isClientError	pub get isClientError : Bool
+http/compat/Response.isError	pub get isError : Bool
+http/compat/Response.isInformational	pub get isInformational : Bool
+http/compat/Response.isRedirect	pub get isRedirect : Bool
+http/compat/Response.isServerError	pub get isServerError : Bool
+http/compat/Response.isSuccess	pub get isSuccess : Bool
 http/compat/Response.json	pub fun json ( ) : Result < JsonValue , DecodeError >
 http/compat/Response.json	pub fun json ( ) : Result < JsonValue , DecodeError >
+http/compat/Response.ok	pub get ok : Bool
 http/compat/Response.raiseForStatus	pub fun raiseForStatus ( ) : Result < Response , HTTPError >
 http/compat/Response.raiseForStatus	pub fun raiseForStatus ( ) : Result < Unit , RequestException >
+http/compat/Response.reason	pub get reason : String
+http/compat/Response.text	pub get text : String
 http/compat/Session	pub class Session : Closeable
 http/compat/Session.auth	pub var auth : ( String , String ) ?
 http/compat/Session.close	pub fun close ( )
@@ -2300,6 +2907,7 @@ http/tunnel	pub fun tunnel ( exchange : Exchange , url : String , headers : Head
 i18n/Locale	pub value Locale ( pub tag : String )
 i18n/Locale.dayName	pub fun dayName ( day : Int , short : Bool = false ) : String
 i18n/Locale.dayPeriod	pub fun dayPeriod ( pm : Bool ) : String
+i18n/Locale.language	pub get language : String
 i18n/Locale.monthName	pub fun monthName ( month : Int , short : Bool = false ) : String
 i18n/Locale.show	pub fun show ( ) : String
 i18n/addMessages	pub fun addMessages ( locale : Locale , texts : Map < String , String > )
@@ -2337,6 +2945,7 @@ image/read	pub fun read ( path : String ) : Result < Image , any Error >
 image/resize	pub fun resize ( image : Image , width : Int , height : Int , filter : Filter = Filter . Bilinear ) : Image
 image/writePng	pub fun writePng ( path : String , image : Image ) : Result < Unit , any Error >
 json/DecodeError	pub value DecodeError ( pub path : String , pub reason : String ) : Error
+json/DecodeError.message	pub get message : String
 json/DecodeError.show	pub fun show ( ) : String
 json/JsonMember	pub value JsonMember ( pub key : String , pub value : JsonValue )
 json/JsonValue	pub enum JsonValue
@@ -2349,18 +2958,25 @@ json/JsonValue.Object	Object ( members : List < JsonMember > )
 json/JsonValue.Str	Str ( value : String )
 json/JsonValue.at	pub fun at ( index : Int ) : JsonValue ?
 json/JsonValue.get	pub fun get ( key : String ) : JsonValue ?
+json/JsonValue.isNull	pub get isNull : Bool
 json/JsonValue.pretty	pub fun pretty ( ) : String
 json/JsonValue.show	pub fun show ( ) : String
 json/Partial	pub value Partial < T > ( pub body : JsonValue )
 json/Partial.applyToJson	pub fun applyToJson ( x : JsonValue ) : Result < JsonValue , PatchError >
 json/Partial.fields	pub fun fields ( ) : List < String >
+json/Partial.isJsonPatch	pub get isJsonPatch : Bool
 json/Partial.merge	pub static fun merge ( members : List < JsonMember > ) : Partial < T >
 json/PatchError	pub value PatchError ( pub op : Int , pub reason : String ) : Error
+json/PatchError.message	pub get message : String
 json/PatchError.show	pub fun show ( ) : String
 json/Schemas	pub class Schemas ( internal place : String )
 json/Schemas.all	pub fun all ( ) : JsonValue
 json/Schemas.claim	pub fun claim ( name : String ) : Bool
+json/Schemas.count	pub get count : Int
 json/Schemas.define	pub fun define ( name : String , schema : JsonValue )
+json/Subject<JsonValue>.isEqualToJson	pub fun isEqualToJson ( expected : String , ignoring : List < String > = [ ] , anyOrder : Bool = false ) : Subject < JsonValue >
+json/Subject<JsonValue>.member	pub fun member ( key : String ) : Subject < JsonValue >
+json/Subject<String>.isEqualToJson	pub fun isEqualToJson ( expected : String , ignoring : List < String > = [ ] , anyOrder : Bool = false ) : Subject < String >
 json/applyPatch	pub fun applyPatch < T > ( x : T , p : Partial < T > ) : Result < T , DecodeError >
 json/decode	pub fun decode < T > ( text : String , groups : List < Group > = [ ] ) : Result < T , DecodeError >
 json/decodeChecked	pub fun decodeChecked < T > ( text : String , groups : List < Group > = [ ] ) : Result < ( T , List < validation . Violation > ) , DecodeError >
@@ -2421,6 +3037,7 @@ mail/Address	pub value Address ( pub email : String , pub name : String = " " )
 mail/Address.show	pub fun show ( ) : String
 mail/Attachment	pub value Attachment ( pub filename : String , pub contentType : String , pub data : Bytes , pub inline : Bool = false , pub contentId : String = " " )
 mail/MailError	pub value MailError ( pub code : Int , pub detail : String ) : Error
+mail/MailError.message	pub get message : String
 mail/Message	pub value Message ( pub from : Address , pub to : List < Address > , pub subject : String , pub text : String = " " , pub html : String ? = null , pub cc : List < Address > = [ ] , pub bcc : List < Address > = [ ] , pub replyTo : Address ? = null , pub attachments : List < Attachment > = [ ] , pub headers : List < ( String , String ) > = [ ] , )
 mail/Security	pub enum Security
 mail/Security.None	None
@@ -2434,11 +3051,14 @@ mail/rfc5322Date	pub fun rfc5322Date ( at : Instant ) : String
 mail/send	pub fun send ( server : Smtp , message : Message ) : Result < Unit , MailError >
 math/BigInt	@ EncodedAs ( String ) pub value BigInt ( internal negative : Bool , internal limbs : List < Int > ) : Add , Sub , Mul , Div , Rem , Neg , Ord , Add < Int , BigInt > , Sub < Int , BigInt > , Mul < Int , BigInt > , __ConstrainedNumber
 math/BigInt.abs	pub fun abs ( ) : BigInt
+math/BigInt.bitLength	pub get bitLength : Int
 math/BigInt.divRem	pub fun divRem ( divisor : BigInt ) : ( BigInt , BigInt )
 math/BigInt.fromBytes	pub static fun fromBytes ( bytes : Bytes ) : BigInt
 math/BigInt.fromSignedBytes	pub static fun fromSignedBytes ( bytes : Bytes ) : BigInt
 math/BigInt.gcd	pub fun gcd ( other : BigInt ) : BigInt
+math/BigInt.isNegative	pub get isNegative : Bool
 math/BigInt.isProbablePrime	pub fun isProbablePrime ( rounds : Int = 0 ) : Bool
+math/BigInt.isZero	pub get isZero : Bool
 math/BigInt.mod	pub fun mod ( modulus : BigInt ) : BigInt
 math/BigInt.modInverse	pub fun modInverse ( modulus : BigInt ) : BigInt ?
 math/BigInt.modPow	pub fun modPow ( exponent : BigInt , modulus : BigInt ) : BigInt
@@ -2447,6 +3067,7 @@ math/BigInt.parse	pub static fun parse ( text : String ) : BigInt ?
 math/BigInt.pow	pub fun pow ( exponent : Int ) : BigInt
 math/BigInt.product	pub static fun product ( numbers : List < BigInt > ) : BigInt
 math/BigInt.show	pub fun show ( ) : String
+math/BigInt.sign	pub get sign : Int
 math/BigInt.sqrt	pub fun sqrt ( ) : BigInt
 math/BigInt.toBytes	pub fun toBytes ( ) : Bytes
 math/BigInt.toFloat	pub fun toFloat ( ) : f64
@@ -2456,6 +3077,9 @@ math/Decimal	@ EncodedAs ( String ) pub value Decimal ( internal coefficient : B
 math/Decimal.abs	pub fun abs ( ) : Decimal
 math/Decimal.divide	pub fun divide ( other : Decimal , digits : Int , rounding : Rounding = Rounding . HalfEven ) : Decimal
 math/Decimal.format	pub fun format ( digits : Int ) : String
+math/Decimal.fractionDigits	pub get fractionDigits : Int
+math/Decimal.isNegative	pub get isNegative : Bool
+math/Decimal.isZero	pub get isZero : Bool
 math/Decimal.of	pub static fun of ( n : Int ) : Decimal
 math/Decimal.parse	pub static fun parse ( text : String ) : Decimal ?
 math/Decimal.round	pub fun round ( digits : Int , rounding : Rounding = Rounding . HalfEven ) : Decimal
@@ -2507,16 +3131,22 @@ math/vjp	pub fun vjp < F > ( f : F ) : F
 math/π	pub const π : f64 = 3.141592653589793
 math/τ	pub const τ : f64 = 6.283185307179586
 memory/Budget	pub shared class Budget ( pub limit : Int , pub name : String = " budget " , pub parent : Budget ? = null )
+memory/Budget.available	pub get available : Int
 memory/Budget.buffer	pub fun buffer ( size : Int ) : Result < BudgetBuffer , BudgetError >
 memory/Budget.charge	pub fun charge ( bytes : Int , pressing : Bool = true ) : Result < Unit , BudgetError >
 memory/Budget.child	pub fun child ( limit : Int , name : String = " budget " ) : Budget
+memory/Budget.peakBytes	pub get peakBytes : Int
+memory/Budget.pressure	pub get pressure : Int
 memory/Budget.refund	pub fun refund ( bytes : Int )
+memory/Budget.refusals	pub get refusals : Int
 memory/Budget.relieve	pub fun relieve ( bytes : Int )
 memory/Budget.reserve	pub fun reserve ( bytes : Int ) : Result < Lease , BudgetError >
 memory/Budget.show	pub fun show ( ) : String
 memory/Budget.stats	pub fun stats ( ) : BudgetStats
+memory/Budget.usedBytes	pub get usedBytes : Int
 memory/BudgetBuffer	pub class BudgetBuffer ( pub bytes : Bytes , pub lease : Lease ) : Closeable
 memory/BudgetError	pub value BudgetError ( pub budget : String , pub requested : Int , pub limit : Int , pub used : Int ) : Error
+memory/BudgetError.message	pub get message : String
 memory/BudgetStats	pub value BudgetStats ( pub name : String , pub limit : Int , pub used : Int , pub peak : Int , pub refusals : Int , pub children : List < BudgetStats > , )
 memory/ByteSize	@ EncodedAs ( String ) pub value ByteSize ( pub bytes : Int ) : Add , Sub , Ord
 memory/ByteSize.gb	pub static fun gb ( n : Int ) : ByteSize
@@ -2531,6 +3161,7 @@ memory/FiberMemory	pub value FiberMemory ( pub takenBytes : Int , pub stackBytes
 memory/Lease	pub class Lease ( pub budget : Budget , pub var bytes : Int ) : Closeable
 memory/Lease.resize	pub fun resize ( newBytes : Int ) : Result < Unit , BudgetError >
 memory/MemoryStats	pub value MemoryStats ( pub chunkBytes : Int , pub classes : List < SizeClass > , pub budgets : List < BudgetStats > = [ ] , pub fiber : FiberMemory = FiberMemory ( 0 , 0 ) , )
+memory/MemoryStats.pageBytes	pub get pageBytes : Int
 memory/SizeClass	pub value SizeClass ( pub blockSize : Int , pub bytes : Int )
 memory/release	pub fun release ( )
 memory/stats	pub fun stats ( ) : MemoryStats
@@ -2538,16 +3169,23 @@ metrics/Counted	pub annotation Counted on Function
 metrics/Counter	pub shared class Counter ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] )
 metrics/Counter.add	pub fun add ( n : Int )
 metrics/Counter.addTraced	pub fun addTraced ( n : Int = 1 )
+metrics/Counter.exemplar	pub get exemplar : Exemplar ?
 metrics/Counter.increment	pub fun increment ( )
+metrics/Counter.value	pub get value : Int
 metrics/Exemplar	pub value Exemplar ( pub value : f64 , pub traceId : String , pub spanId : String , pub at : Int )
 metrics/Gauge	pub shared class Gauge ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] )
 metrics/Gauge.add	pub fun add ( v : f64 )
 metrics/Gauge.decrement	pub fun decrement ( )
 metrics/Gauge.increment	pub fun increment ( )
 metrics/Gauge.set	pub fun set ( v : f64 )
+metrics/Gauge.value	pub get value : f64
 metrics/Histogram	pub shared class Histogram ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] , pub buckets : List < f64 > = defaultBuckets ( ) , )
+metrics/Histogram.count	pub get count : Int
+metrics/Histogram.cumulative	pub get cumulative : List < Int >
+metrics/Histogram.exemplars	pub get exemplars : List < Exemplar ? >
 metrics/Histogram.observe	pub fun observe ( v : f64 )
 metrics/Histogram.record	pub fun record ( d : Duration )
+metrics/Histogram.sumOfValues	pub get sumOfValues : f64
 metrics/MetricKind	pub enum MetricKind
 metrics/MetricKind.Counter	Counter
 metrics/MetricKind.Gauge	Gauge
@@ -2559,14 +3197,18 @@ metrics/MetricSnapshot	pub value MetricSnapshot ( pub kind : MetricKind , pub na
 metrics/NativeBuckets	pub value NativeBuckets ( pub schema : Int , pub zeros : Int , pub positive : List < ( Int , Int ) > , pub negative : List < ( Int , Int ) > )
 metrics/NativeHistogram	pub shared class NativeHistogram ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] )
 metrics/NativeHistogram.buckets	pub fun buckets ( ) : NativeBuckets
+metrics/NativeHistogram.count	pub get count : Int
+metrics/NativeHistogram.exemplar	pub get exemplar : Exemplar ?
 metrics/NativeHistogram.observe	pub fun observe ( v : f64 )
 metrics/NativeHistogram.record	pub fun record ( d : Duration )
+metrics/NativeHistogram.sumOfValues	pub get sumOfValues : f64
 metrics/Registry	pub shared class Registry ( )
 metrics/Registry.clear	pub fun clear ( )
 metrics/Registry.counter	pub fun counter ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : Counter
 metrics/Registry.gauge	pub fun gauge ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : Gauge
 metrics/Registry.histogram	pub fun histogram ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , buckets : List < f64 > = defaultBuckets ( ) ) : Histogram
 metrics/Registry.includeRuntime	pub fun includeRuntime ( )
+metrics/Registry.includesRuntime	pub get includesRuntime : Bool
 metrics/Registry.info	pub fun info ( name : String , labels : List < ( String , String ) > , help : String = " " )
 metrics/Registry.nativeHistogram	pub fun nativeHistogram ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : NativeHistogram
 metrics/Registry.render	@ ParksLocked pub fun render ( ) : String
@@ -2575,8 +3217,10 @@ metrics/Registry.renderProtobuf	@ ParksLocked pub fun renderProtobuf ( ) : Bytes
 metrics/Registry.snapshot	@ ParksLocked pub fun snapshot ( ) : List < MetricSnapshot >
 metrics/Registry.summary	pub fun summary ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , quantiles : List < f64 > = defaultQuantiles ( ) , maxAge : Duration = 10min ) : Summary
 metrics/Summary	pub shared class Summary ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] , pub quantiles : List < f64 > = defaultQuantiles ( ) , pub maxAge : Duration = 10min , )
+metrics/Summary.count	pub get count : Int
 metrics/Summary.observe	pub fun observe ( v : f64 )
 metrics/Summary.record	pub fun record ( d : Duration )
+metrics/Summary.sumOfValues	pub get sumOfValues : f64
 metrics/Summary.values	pub fun values ( ) : List < ( f64 , f64 ) >
 metrics/Timed	pub annotation Timed on Function
 metrics/counted	pub fun counted < T , E > ( name : String , body : ( ) -> Result < T , E > ) : Result < T , E >
@@ -2602,9 +3246,11 @@ metrics/scrape	pub fun scrape ( accept : String , registry : Registry = global (
 metrics/summary	pub fun summary ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , quantiles : List < f64 > = defaultQuantiles ( ) , maxAge : Duration = 10min ) : Summary
 metrics/timed	pub fun timed < T > ( name : String , body : ( ) -> T ) : T
 net/Answer	pub value Answer ( pub records : List < Record > , pub authority : List < Record > , pub additional : List < Record > , pub rcode : Int , pub authenticated : Bool , pub upstreamAuthenticated : Bool , pub insecure : Bool = false )
+net/Answer.nameExists	pub get nameExists : Bool
 net/Answer.ofType	pub fun ofType ( t : RecordType ) : List < Record >
 net/Datagram	pub value Datagram ( pub data : Bytes , pub sender : SocketAddress )
 net/DnsError	pub value DnsError ( pub kind : DnsErrorKind , pub reason : String ) : Error
+net/DnsError.message	pub get message : String
 net/DnsError.show	pub fun show ( ) : String
 net/DnsErrorKind	pub enum DnsErrorKind
 net/DnsErrorKind.Bogus	Bogus
@@ -2615,6 +3261,7 @@ net/DnsErrorKind.Refused	Refused
 net/DnsErrorKind.ServerFailure	ServerFailure
 net/DnsErrorKind.TimedOut	TimedOut
 net/NetError	pub value NetError ( pub kind : NetErrorKind , pub address : String , pub code : Int = 0 ) : Error
+net/NetError.message	pub get message : String
 net/NetErrorKind	pub enum NetErrorKind
 net/NetErrorKind.AddressInUse	AddressInUse
 net/NetErrorKind.AddressNotAvailable	AddressNotAvailable
@@ -2636,6 +3283,7 @@ net/NetErrorKind.Unsupported	Unsupported
 net/Record	pub value Record ( pub name : String , pub recordType : RecordType , pub ttl : Int , pub data : RecordData , pub rdata : Bytes = Bytes . empty ( ) )
 net/Record.param	pub fun param ( name : String ) : Bytes ?
 net/Record.show	pub fun show ( ) : String
+net/Record.text	pub get text : String
 net/RecordData	pub enum RecordData
 net/RecordData.A	A ( address : String )
 net/RecordData.Aaaa	Aaaa ( address : String )
@@ -2676,6 +3324,7 @@ net/RecordType.Srv	Srv
 net/RecordType.Svcb	Svcb
 net/RecordType.Tlsa	Tlsa
 net/RecordType.Txt	Txt
+net/RecordType.code	pub get code : Int
 net/RecordType.of	pub static fun of ( code : Int ) : RecordType
 net/RecordType.show	pub fun show ( ) : String
 net/Resolver	pub value Resolver ( pub servers : List < String > , pub transport : Transport = Transport . Udp , pub port : Int = 53 , pub waitMillis : Int = 3000 , pub dnssec : Bool = false , pub tls : TlsConfig = TlsConfig ( ) , pub checkingDisabled : Bool = false )
@@ -2691,6 +3340,7 @@ net/StreamReader.read	pub fun read ( max : Int = CHUNK ) : Result < Bytes , NetE
 net/StreamReader.readLine	pub fun readLine ( ) : Result < String ? , NetError >
 net/StreamReader.readText	pub fun readText ( ) : Result < String , NetError >
 net/SvcParam	pub value SvcParam ( pub key : Int , pub value : Bytes )
+net/SvcParam.name	pub get name : String
 net/TcpListener	pub shared class TcpListener ( internal handle : Int , pub address : String ) : Closeable
 net/TcpListener.accept	pub fun accept ( ) : Result < TcpStream , NetError >
 net/TcpListener.bind	pub static fun bind ( host : String , port : Int , backlog : Int = 128 ) : Result < TcpListener , NetError >
@@ -2735,6 +3385,7 @@ net/nsec3Hash	pub fun nsec3Hash ( name : String , salt : Bytes , iterations : In
 net/quic/QUIC_VERSION	pub const QUIC_VERSION : Int = 1
 net/quic/QuicConnection	pub class QuicConnection ( pub isServer : Bool , internal handshake : QuicHandshake , internal socket : UdpSocket , pub peerHost : String , pub peerPort : Int , internal localId : Bytes , internal var remoteId : Bytes , internal originalId : Bytes )
 net/quic/QuicConnection.acceptStreams	pub fun acceptStreams ( ) : List < Int >
+net/quic/QuicConnection.alpn	pub get alpn : String ?
 net/quic/QuicConnection.arrivedOn	pub fun arrivedOn ( id : Int ) : Int
 net/quic/QuicConnection.close	pub fun close ( code : Int = 0 , reason : String = " " )
 net/quic/QuicConnection.closed	pub var closed : QuicError ?
@@ -2742,17 +3393,23 @@ net/quic/QuicConnection.confirmed	pub var confirmed
 net/quic/QuicConnection.connect	pub static fun connect ( host : String , port : Int , config : TlsConfig = TlsConfig ( ) , wait : Duration = 10s ) : Result < QuicConnection , QuicError >
 net/quic/QuicConnection.drain	pub fun drain ( wait : Duration = 10s ) : Result < Unit , QuicError >
 net/quic/QuicConnection.flush	pub fun flush ( ) : Result < Unit , QuicError >
+net/quic/QuicConnection.hasOpenedUni	pub get hasOpenedUni : Bool
 net/quic/QuicConnection.isBidirectional	pub fun isBidirectional ( id : Int ) : Bool
+net/quic/QuicConnection.isCounted	pub get isCounted : Bool
 net/quic/QuicConnection.isEnded	pub fun isEnded ( id : Int ) : Bool
+net/quic/QuicConnection.isEstablished	pub get isEstablished : Bool
 net/quic/QuicConnection.isFinished	pub fun isFinished ( id : Int ) : Bool
 net/quic/QuicConnection.isLocal	pub fun isLocal ( id : Int ) : Bool
 net/quic/QuicConnection.isReset	pub fun isReset ( id : Int ) : Bool
 net/quic/QuicConnection.openStream	pub fun openStream ( ) : Int
 net/quic/QuicConnection.openUniStream	pub fun openUniStream ( ) : Int
 net/quic/QuicConnection.readAll	pub fun readAll ( id : Int , wait : Duration = 30s ) : Result < Bytes , QuicError >
+net/quic/QuicConnection.streamIds	pub get streamIds : List < Int >
 net/quic/QuicConnection.take	pub fun take ( id : Int ) : Bytes
+net/quic/QuicConnection.verifiedChain	pub get verifiedChain : described . VerifiedChain ?
 net/quic/QuicConnection.write	pub fun write ( id : Int , data : Bytes , fin : Bool = false )
 net/quic/QuicError	pub value QuicError ( pub kind : QuicErrorKind , pub detail : String ) : Error
+net/quic/QuicError.message	pub get message : String
 net/quic/QuicErrorKind	pub enum QuicErrorKind
 net/quic/QuicErrorKind.Closed	Closed
 net/quic/QuicErrorKind.Handshake	Handshake
@@ -2762,6 +3419,7 @@ net/quic/QuicErrorKind.TimedOut	TimedOut
 net/quic/QuicReader	pub class QuicReader ( pub data : Bytes , pub var at : Int = 0 )
 net/quic/QuicReader.bad	pub var bad
 net/quic/QuicReader.byte	pub fun byte ( ) : Int
+net/quic/QuicReader.left	pub get left : Int
 net/quic/QuicReader.rest	pub fun rest ( ) : Bytes
 net/quic/QuicReader.take	pub fun take ( n : Int ) : Bytes
 net/quic/QuicReader.uint	pub fun uint ( n : Int ) : Int
@@ -2769,6 +3427,7 @@ net/quic/QuicReader.varint	pub fun varint ( ) : Int
 net/quic/QuicServer	pub class QuicServer ( internal socket : UdpSocket , internal config : TlsServerConfig )
 net/quic/QuicServer.bind	pub static fun bind ( host : String , port : Int , config : TlsServerConfig ) : Result < QuicServer , QuicError >
 net/quic/QuicServer.close	pub fun close ( )
+net/quic/QuicServer.connectionList	pub get connectionList : List < QuicConnection >
 net/quic/QuicServer.ended	pub var ended
 net/quic/QuicServer.poll	pub fun poll ( wait : Duration ) : Result < QuicConnection ? , QuicError >
 net/quic/QuicServer.port	pub fun port ( ) : Int
@@ -2784,16 +3443,19 @@ net/tls/Certificate.parse	pub static fun parse ( der : Bytes ) : Result < Certif
 net/tls/Certificate.signedBy	pub fun signedBy ( issuer : Certificate ) : Bool
 net/tls/ObservedTlsStream	pub class ObservedTlsStream ( internal stream : TlsStream ) : Closeable
 net/tls/ObservedTlsStream.close	pub fun close ( )
+net/tls/ObservedTlsStream.session	pub get session : TlsSession
 net/tls/QUIC_APPLICATION	pub const QUIC_APPLICATION : Int = 3
 net/tls/QUIC_HANDSHAKE	pub const QUIC_HANDSHAKE : Int = 2
 net/tls/QUIC_INITIAL	pub const QUIC_INITIAL : Int = 0
 net/tls/QuicHandshake	pub class QuicHandshake ( internal isServer : Bool , internal var serverName : String , internal client : TlsConfig , internal server : TlsServerConfig ? , internal transportParameters : Bytes )
+net/tls/QuicHandshake.aead	pub get aead : Aead
 net/tls/QuicHandshake.alpn	pub var alpn : String ?
 net/tls/QuicHandshake.clientApplicationSecret	pub var clientApplicationSecret : Bytes ?
 net/tls/QuicHandshake.clientHandshakeSecret	pub var clientHandshakeSecret : Bytes ?
 net/tls/QuicHandshake.complete	pub var complete
 net/tls/QuicHandshake.forClient	pub static fun forClient ( serverName : String , config : TlsConfig , transportParameters : Bytes ) : QuicHandshake
 net/tls/QuicHandshake.forServer	pub static fun forServer ( config : TlsServerConfig , transportParameters : Bytes ) : QuicHandshake
+net/tls/QuicHandshake.hash	pub get hash : Hash
 net/tls/QuicHandshake.peerCertificates	pub var peerCertificates : List < described . Certificate >
 net/tls/QuicHandshake.peerTransportParameters	pub var peerTransportParameters : Bytes ?
 net/tls/QuicHandshake.receive	pub fun receive ( level : Int , data : Bytes ) : Result < Unit , TlsError >
@@ -2806,6 +3468,7 @@ net/tls/QuicKeys.derive	pub static fun derive ( aead : Aead , hash : Hash , secr
 net/tls/QuicKeys.nextSecret	pub static fun nextSecret ( hash : Hash , secret : Bytes ) : Bytes
 net/tls/TlsConfig	pub value TlsConfig ( pub roots : TrustStore ? = null , pub alpn : List < String > = [ ] , pub verify : Bool = true , pub groups : List < TlsGroup > = allGroups ( ) , pub suites : List < Int > = [ ] , pub versions : List < String > = [ " TLS 1.3 " , " TLS 1.2 " ] , pub certificate : TlsIdentity ? = null )
 net/tls/TlsError	pub value TlsError ( pub kind : TlsErrorKind , pub detail : String ) : Error
+net/tls/TlsError.message	pub get message : String
 net/tls/TlsErrorKind	pub enum TlsErrorKind
 net/tls/TlsErrorKind.Alert	Alert
 net/tls/TlsErrorKind.Certificate	Certificate
@@ -2815,6 +3478,7 @@ net/tls/TlsGroup	pub enum TlsGroup
 net/tls/TlsGroup.P256	P256
 net/tls/TlsGroup.X25519	X25519
 net/tls/TlsGroup.X25519MlKem768	X25519MlKem768
+net/tls/TlsGroup.code	pub get code : Int
 net/tls/TlsIdentity	pub value TlsIdentity ( pub chain : List < Bytes > , pub key : SigningKey )
 net/tls/TlsIdentity.fromPem	pub static fun fromPem ( certificates : String , privateKey : String ) : Result < TlsIdentity , String >
 net/tls/TlsOffer	pub value TlsOffer ( pub versions : List < String > = [ " TLS 1.3 " , " TLS 1.2 " ] , pub suites : List < Int > = [ ] , pub groups : List < TlsGroup > = allGroups ( ) )
@@ -2827,10 +3491,12 @@ net/tls/TlsStream.alpn	pub var alpn : String ?
 net/tls/TlsStream.clientCertificate	pub var clientCertificate : described . Certificate ?
 net/tls/TlsStream.close	pub fun close ( )
 net/tls/TlsStream.connect	pub static fun connect ( host : String , port : Int , config : TlsConfig = TlsConfig ( ) ) : Result < TlsStream , TlsError >
+net/tls/TlsStream.isCutShort	pub get isCutShort : Bool
 net/tls/TlsStream.over	pub static fun over ( tcp : TcpStream , serverName : String , config : TlsConfig = TlsConfig ( ) ) : Result < TlsStream , TlsError >
 net/tls/TlsStream.peerCertificates	pub var peerCertificates : List < Certificate >
 net/tls/TlsStream.read	pub fun read ( max : Int = MAX_RECORD ) : Result < Bytes , TlsError >
 net/tls/TlsStream.readAll	pub fun readAll ( ) : Result < Bytes , TlsError >
+net/tls/TlsStream.session	pub get session : TlsSession
 net/tls/TlsStream.verifiedChain	pub var verifiedChain : described . VerifiedChain ?
 net/tls/TlsStream.write	pub fun write ( data : Bytes ) : Result < Unit , TlsError >
 net/tls/TlsStream.writeHalf	pub fun writeHalf ( ) : Result < TlsWriter , TlsError >
@@ -2861,17 +3527,23 @@ objectstore/StoreAt.fromUrl	pub static fun fromUrl ( url : String ) : Result < (
 objectstore/StoreAt.open	pub fun open ( ) : S3
 objectstore/StoreAt.show	pub fun show ( ) : String
 objectstore/StoreError	pub value StoreError ( pub status : Int , pub code : String , pub detail : String ) : Error
+objectstore/StoreError.message	pub get message : String
 objectstore/amzDateOf	pub fun amzDateOf ( at : Instant ) : String
 objectstore/canonicalQuery	pub fun canonicalQuery ( params : List < ( String , String ) > ) : String
 objectstore/encodePath	pub fun encodePath ( path : String ) : String
 objectstore/signV4	pub fun signV4 ( method : String , path : String , query : String , headers : List < ( String , String ) > , payloadHash : String , credentials : Credentials , region : String , service : String , amzDate : String , ) : String
 os/Output	pub value Output ( pub status : Int , pub stdout : String , pub stderr : String , pub timedOut : Bool = false , )
+os/Output.signal	pub get signal : Int ?
+os/Output.success	pub get success : Bool
 os/Process	pub value Process ( internal handle : Int , pub id : Int , pub program : String )
 os/Process.close	pub fun close ( )
 os/Process.detach	pub fun detach ( )
 os/Process.kill	pub fun kill ( ) : Result < Unit , IoError >
 os/Process.signal	pub fun signal ( number : Int ) : Result < Unit , IoError >
 os/Process.status	pub fun status ( ) : Result < Int ? , IoError >
+os/Process.stderr	pub get stderr : ProcessOutput
+os/Process.stdin	pub get stdin : ProcessInput
+os/Process.stdout	pub get stdout : ProcessOutput
 os/Process.wait	pub fun wait ( ) : Result < Int , IoError >
 os/Process.waitFor	pub fun waitFor ( timeout : Duration ) : Result < Int ? , IoError >
 os/ProcessInput	pub value ProcessInput ( internal handle : Int , internal program : String )
@@ -2889,6 +3561,8 @@ os/Redirect	pub enum Redirect
 os/Redirect.Collect	Collect
 os/Redirect.File	File ( path : String )
 os/Redirect.Inherit	Inherit
+os/Redirect.code	internal get code : Int
+os/Redirect.file	internal get file : String
 os/Shutdown	pub enum Shutdown
 os/Shutdown.Interrupt	Interrupt
 os/Shutdown.Terminate	Terminate
@@ -2904,6 +3578,8 @@ os/Stdio.File	File ( path : String )
 os/Stdio.Inherit	Inherit
 os/Stdio.Null	Null
 os/Stdio.Pipe	Pipe
+os/Stdio.code	internal get code : Int
+os/Stdio.file	internal get file : String
 os/awaitShutdown	pub fun awaitShutdown ( ) : Shutdown
 os/cpuCount	pub fun cpuCount ( ) : Int
 os/currentDir	pub fun currentDir ( ) : String ?
@@ -2922,26 +3598,34 @@ otel/Exporter.exportMetrics	pub fun exportMetrics ( registry : Registry = metric
 otel/Exporter.exportProfiles	pub fun exportProfiles ( after : Int = 0 ) : Result < Int , OtlpError >
 otel/Exporter.exportSpans	pub fun exportSpans ( spans : List < SpanRecord > ) : Result < Unit , OtlpError >
 otel/OtlpError	pub value OtlpError ( pub signal : String , pub detail : String ) : Error
+otel/OtlpError.message	pub get message : String
 otel/OtlpError.show	pub fun show ( ) : String
 otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , exportProfiles : Bool , limit : Int , )
+otel/Pipeline.dropped	pub get dropped : Int
 otel/Pipeline.flush	pub fun flush ( ) : Result < Unit , OtlpError >
 otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , profiles : Bool = false , limit : Int = 10000 , scope : TaskScope = TaskScope . current , ) : Pipeline
 otel/logsJson	pub fun logsJson ( records : List < Record > , resource : List < ( String , String ) > ) : String
 otel/metricsJson	pub fun metricsJson ( points : List < MetricSnapshot > , resource : List < ( String , String ) > , start : Int , now : Int ) : String
 otel/tracesJson	pub fun tracesJson ( spans : List < SpanRecord > , resource : List < ( String , String ) > ) : String
 parquet/Column	pub value Column ( pub field : Field , pub values : Values , pub nulls : List < Bool > , pub offsets : List < Int > = [ ] , pub listNulls : List < Bool > = [ ] , pub levels : List < Int > = [ ] , pub defs : List < Int > = [ ] , pub reps : List < Int > = [ ] )
+parquet/Column.count	pub get count : Int
 parquet/Column.isNull	pub fun isNull ( i : Int ) : Bool
 parquet/Column.isNullGroup	pub fun isNullGroup ( r : Int , depth : Int ) : Bool
 parquet/Column.isNullRow	pub fun isNullRow ( r : Int ) : Bool
+parquet/Column.valueCount	pub get valueCount : Int
 parquet/Compression	pub enum Compression
 parquet/Compression.Gzip	Gzip
 parquet/Compression.Snappy	Snappy
 parquet/Compression.Uncompressed	Uncompressed
 parquet/Compression.Zstd	Zstd
 parquet/Field	pub value Field ( pub name : String , pub kind : ParquetType , pub optional : Bool = false , pub length : Int = 0 , pub repeated : Bool = false , pub elementOptional : Bool = false , pub groups : List < Bool > = [ ] , pub path : List < Node > = [ ] )
+parquet/Field.maxDef	pub get maxDef : Int
+parquet/Field.maxRep	pub get maxRep : Int
 parquet/FileInfo	pub value FileInfo ( pub fields : List < Field > , pub rowGroups : List < Int > , pub createdBy : String )
+parquet/FileInfo.rowCount	pub get rowCount : Int
 parquet/Node	pub value Node ( pub name : String , pub repetition : Repetition , pub list : Bool = false , pub map : Bool = false )
 parquet/ParquetError	pub value ParquetError ( pub detail : String ) : Error
+parquet/ParquetError.message	pub get message : String
 parquet/ParquetType	pub enum ParquetType
 parquet/ParquetType.Binary	Binary
 parquet/ParquetType.Boolean	Boolean
@@ -2958,6 +3642,8 @@ parquet/Repetition.Repeated	Repeated
 parquet/Repetition.Required	Required
 parquet/Table	pub value Table ( pub columns : List < Column > )
 parquet/Table.column	pub fun column ( name : String ) : Column ?
+parquet/Table.fields	pub get fields : List < Field >
+parquet/Table.rowCount	pub get rowCount : Int
 parquet/Values	pub enum Values
 parquet/Values.Binaries	Binaries ( items : List < Bytes > )
 parquet/Values.Booleans	Booleans ( items : List < Bool > )
@@ -2974,11 +3660,29 @@ parquet/snappyEncode	pub fun snappyEncode ( data : Bytes ) : Bytes
 parquet/table	pub fun table < T > ( items : List < T > ) : Table
 parquet/write	pub fun write ( table : Table , compression : Compression = Compression . Snappy , rowGroupRows : Int = 65536 ) : Bytes
 perf/Costs	pub value Costs ( pub allocatedBlocks : Int = 0 , pub allocatedBytes : Int = 0 , pub freedBlocks : Int = 0 , pub freedBytes : Int = 0 , pub lockWaits : Int = 0 , pub lockWaitTime : Duration = Duration ( 0 ) , pub conditionWaits : Int = 0 , pub cycleRuns : Int = 0 , pub cycleTime : Duration = Duration ( 0 ) , pub fibersStarted : Int = 0 , pub fibersFinished : Int = 0 , )
+perf/Costs.fibers	pub get fibers : Int
+perf/Costs.liveBlocks	pub get liveBlocks : Int
+perf/Costs.liveBytes	pub get liveBytes : Int
 perf/Costs.since	pub fun since ( earlier : Costs ) : Costs
 perf/Measurement	pub value Measurement ( pub runs : Int , pub times : List < Duration > , pub costs : Costs , )
+perf/Measurement.allocatedBytesPerRun	pub get allocatedBytesPerRun : Int
+perf/Measurement.allocationsPerRun	pub get allocationsPerRun : Int
+perf/Measurement.cycleTime	pub get cycleTime : Duration
+perf/Measurement.lockWaitTime	pub get lockWaitTime : Duration
+perf/Measurement.lockWaits	pub get lockWaits : Int
+perf/Measurement.max	pub get max : Duration
+perf/Measurement.mean	pub get mean : Duration
+perf/Measurement.median	pub get median : Duration
+perf/Measurement.min	pub get min : Duration
+perf/Measurement.p90	pub get p90 : Duration
+perf/Measurement.p99	pub get p99 : Duration
+perf/Measurement.perSecond	pub get perSecond : f64
 perf/Measurement.percentile	pub fun percentile ( p : f64 ) : Duration
+perf/Measurement.spread	pub get spread : Duration
 perf/Measurement.summary	pub fun summary ( ) : String
 perf/MemoryDelta	pub value MemoryDelta ( pub liveBlocks : Int , pub liveBytes : Int , pub fibers : Int , pub allocatedBlocks : Int , pub allocatedBytes : Int , )
+perf/Subject<()->T>.allocatesAtMost	pub fun allocatesAtMost ( limit : ByteSize ) : Subject < T >
+perf/Subject<()->T>.allocatesNothing	pub fun allocatesNothing ( ) : Subject < T >
 perf/assertFasterThan	pub fun assertFasterThan ( other : Measurement , m : Measurement , by : f64 = 0.0 )
 perf/assertMaxAllocations	pub fun assertMaxAllocations < T > ( n : Int , body : ( ) -> T ) : T
 perf/assertNoAllocation	pub fun assertNoAllocation < T > ( body : ( ) -> T ) : T
@@ -2997,9 +3701,13 @@ proto/schemaOf	pub fun schemaOf < T > ( name : String = " " ) : String
 resilience/Breaker	pub shared class Breaker ( pub failures : Int = 5 , pub reset : Duration = 30s )
 resilience/Breaker.call	pub fun call < T > ( body : ( ) -> Result < T > ) : Result < T >
 resilience/Breaker.closeCircuit	pub fun closeCircuit ( )
+resilience/Breaker.rejected	pub get rejected : Int
+resilience/Breaker.state	pub get state : CircuitState
 resilience/Breaker.trip	pub fun trip ( )
 resilience/Bulkhead	pub shared class Bulkhead ( pub maxConcurrent : Int , pub maxWaiting : Int = 0 )
+resilience/Bulkhead.active	pub get active : Int
 resilience/Bulkhead.call	pub fun call < T > ( body : ( ) -> Result < T > ) : Result < T >
+resilience/Bulkhead.waiting	pub get waiting : Int
 resilience/CircuitBreaker	pub annotation CircuitBreaker ( failures : Int = 5 , reset : Duration = 30s ) on Function
 resilience/CircuitState	pub enum CircuitState
 resilience/CircuitState.Closed	Closed
@@ -3008,9 +3716,11 @@ resilience/CircuitState.Open	Open
 resilience/RateLimit	pub annotation RateLimit ( permits : Int , per : Duration = 1s , wait : Bool = false ) on Function
 resilience/RateLimiter	pub shared class RateLimiter ( pub permits : Int , pub per : Duration = 1s , pub wait : Bool = false )
 resilience/RateLimiter.acquire	pub fun acquire ( )
+resilience/RateLimiter.available	pub get available : Int
 resilience/RateLimiter.call	pub fun call < T > ( body : ( ) -> Result < T > ) : Result < T >
 resilience/RateLimiter.tryAcquire	pub fun tryAcquire ( ) : Bool
 resilience/ResilienceError	pub value ResilienceError ( pub kind : ResilienceErrorKind , pub detail : String = " " ) : Error
+resilience/ResilienceError.message	pub get message : String
 resilience/ResilienceError.show	pub fun show ( ) : String
 resilience/ResilienceErrorKind	pub enum ResilienceErrorKind
 resilience/ResilienceErrorKind.BulkheadFull	BulkheadFull
@@ -3025,19 +3735,25 @@ resilience/withTimeout	pub fun withTimeout < T > ( limit : Duration , body : ( )
 runtime/BuildInfo	pub value BuildInfo ( pub version : String , pub target : String , pub profile : String = " " , pub backend : String = " " )
 runtime/CycleCounters	pub value CycleCounters ( pub runs : Int , pub examined : Int , pub freed : Int , pub time : Duration , pub longestPause : Duration )
 runtime/FiberCounters	pub value FiberCounters ( pub started : Int , pub finished : Int , pub ready : Int , pub sleeping : Int , pub stackBytes : Int )
+runtime/FiberCounters.live	pub get live : Int
 runtime/IoCounters	pub value IoCounters ( pub bytesRead : Int , pub bytesWritten : Int , pub reactorWakeups : Int , pub openFiles : Int )
 runtime/LockCounters	pub value LockCounters ( pub waits : Int , pub waitTime : Duration , pub conditionWaits : Int , pub channels : WaitCounters = WaitCounters ( ) , pub conditions : WaitCounters = WaitCounters ( ) , pub tasks : WaitCounters = WaitCounters ( ) , pub atomicRetries : Int = 0 , )
 runtime/MemoryCounters	pub value MemoryCounters ( pub allocatedBlocks : Int , pub allocatedBytes : Int , pub freedBlocks : Int , pub freedBytes : Int , pub chunkBytes : Int , pub classes : List < SizeClassCounts > , pub returnedBytes : Int = 0 , )
+runtime/MemoryCounters.liveBlocks	pub get liveBlocks : Int
+runtime/MemoryCounters.liveBytes	pub get liveBytes : Int
 runtime/ProcessCounters	pub value ProcessCounters ( pub userTime : Duration , pub systemTime : Duration , pub residentBytes : Int , pub virtualBytes : Int , pub peakResidentBytes : Int , pub threads : Int , pub minorFaults : Int , pub majorFaults : Int , pub voluntarySwitches : Int , pub involuntarySwitches : Int , pub startWallNanos : Int , )
+runtime/ProcessCounters.cpuTime	pub get cpuTime : Duration
 runtime/RuntimeStats	pub value RuntimeStats ( pub memory : MemoryCounters , pub cycles : CycleCounters , pub fibers : FiberCounters , pub scheduler : SchedulerCounters , pub locks : LockCounters , pub io : IoCounters , pub process : ProcessCounters , pub build : BuildInfo , pub budgets : List < BudgetStats > = [ ] , )
 runtime/SchedulerCounters	pub value SchedulerCounters ( pub carriers : Int , pub runQueues : List < Int > , pub steals : Int , pub switches : Int , pub preemptions : Int , pub blockingCalls : Int , pub blockingTime : Duration , pub blockingNow : Int , pub ioThreads : Int , pub fdWaiting : Int , pub foreignCalls : Int = 0 , pub foreignTime : Duration = Duration ( 0 ) , )
 runtime/SizeClassCounts	pub value SizeClassCounts ( pub blockSize : Int , pub allocated : Int , pub freed : Int )
+runtime/SizeClassCounts.live	pub get live : Int
 runtime/WaitCounters	pub value WaitCounters ( pub waits : Int = 0 , pub time : Duration = Duration ( 0 ) )
 runtime/parseStats	pub fun parseStats ( text : String , budgets : List < BudgetStats > = [ ] ) : RuntimeStats
 runtime/stats	pub fun stats ( ) : RuntimeStats
 runtime/symbolName	pub fun symbolName ( symbol : String ) : String
 schedule/Cron	pub annotation Cron ( expression : String , zone : String = " UTC " ) on Function
 schedule/CronError	pub value CronError ( pub expression : String , pub reason : String ) : Error
+schedule/CronError.message	pub get message : String
 schedule/CronError.show	pub fun show ( ) : String
 schedule/CronExpression	pub value CronExpression ( pub expression : String , internal minutes : u64 , internal hours : u64 , internal days : u64 , internal months : u64 , internal weekdays : u64 , internal anyDay : Bool , internal anyWeekday : Bool , )
 schedule/CronExpression.matches	pub fun matches ( at : DateTime ) : Bool
@@ -3048,9 +3764,11 @@ schedule/CronExpression.show	pub fun show ( ) : String
 schedule/Every	pub annotation Every ( interval : Duration , initialDelay : Duration ? = null ) on Function
 schedule/JobReport	pub value JobReport ( pub name : String , pub runs : Int , pub failures : Int , pub skipped : Int , pub lastError : String = " " )
 schedule/ScheduleControl	pub shared class ScheduleControl ( )
+schedule/ScheduleControl.isStopped	pub get isStopped : Bool
 schedule/ScheduleControl.stop	pub fun stop ( )
 schedule/Scheduler	pub value Scheduler ( jobs : List < Job > = [ ] , pub control : ScheduleControl = ScheduleControl ( ) )
 schedule/Scheduler.after	pub mut fun after ( delay : Duration , name : String = " " , action : shared ( ) -> Unit )
+schedule/Scheduler.count	pub get count : Int
 schedule/Scheduler.cron	pub mut fun cron ( expression : String , zone : String = " UTC " , name : String = " " , times : Int = 0 , action : shared ( ) -> Unit )
 schedule/Scheduler.every	pub mut fun every ( interval : Duration , name : String = " " , initialDelay : Duration ? = null , times : Int = 0 , action : shared ( ) -> Unit , )
 schedule/Scheduler.run	pub fun run ( ) : List < JobReport >
@@ -3103,6 +3821,7 @@ script/RunState	pub class RunState ( pub context : ScriptValue = ScriptValue . N
 script/RunState.clearOutput	pub fun clearOutput ( )
 script/RunState.closeResources	pub fun closeResources ( )
 script/RunState.echo	pub var echo : Bool
+script/RunState.output	pub get output : String
 script/RunState.resources	pub var resources : Map < String , any RunResource >
 script/RunState.values	pub var values : Map < String , ScriptValue >
 script/RunState.write	pub fun write ( text : String ) : Result < Unit , String >
@@ -3110,7 +3829,9 @@ script/SCRIPT_PACKAGES	pub const SCRIPT_PACKAGES : List < String > = [ " math " 
 script/Script	pub value Script ( pub name : String , pub hash : String , pub version : Int , internal program : Program , internal config : HostConfig , pub files : List < String > = [ ] , internal full : FullScript ? = null , )
 script/Script.arity	pub fun arity ( name : String ) : Int ?
 script/Script.call	pub fun call ( name : String , args : List < ScriptValue > = [ ] , run : RunState = RunState ( ) , ) : Result < ScriptValue , ScriptFailure >
+script/Script.engine	pub get engine : Engine
 script/Script.function	pub fun function < F > ( name : String ) : Result < TypedFunction , ScriptError >
+script/Script.functions	pub get functions : List < String >
 script/Script.has	pub fun has ( name : String ) : Bool
 script/Script.run	pub fun run ( inputs : List < ScriptValue > = [ ] , run : RunState = RunState ( ) , ) : Result < ScriptValue , ScriptFailure >
 script/Script.runsInProcess	pub fun runsInProcess ( name : String ) : Bool
@@ -3121,9 +3842,13 @@ script/ScriptApi.enumType	pub fun enumType ( name : String , cases : List < Stri
 script/ScriptApi.function	pub fun function ( name : String , params : List < String > , result : String = " Unit " , call : shared ( HostCall ) -> Result < ScriptValue , String > , ) : ScriptApi
 script/ScriptApi.record	pub fun record ( name : String , fields : List < String > ) : ScriptApi
 script/ScriptApi.serving	pub fun serving ( old : ScriptApi ) : ScriptApi
+script/ScriptApi.versions	pub get versions : List < Int >
 script/ScriptApi.writeDovyi	pub fun writeDovyi ( dir : String , allow : Allow = Allow ( ) ) : Result < String , String >
 script/ScriptError	pub value ScriptError ( pub script : String , pub problems : List < Diagnostic > ) : Error
+script/ScriptError.message	pub get message : String
 script/ScriptFailure	pub value ScriptFailure ( pub kind : FailureKind , pub text : String , pub trace : List < TraceLine > = [ ] , ) : Error
+script/ScriptFailure.isLimit	pub get isLimit : Bool
+script/ScriptFailure.message	pub get message : String
 script/ScriptFolder	pub value ScriptFolder ( pub host : ScriptHost , pub dir : String , pub inputs : List < String > = [ ] , internal state : FolderState = FolderState ( ) )
 script/ScriptFolder.all	pub fun all ( ) : List < Script >
 script/ScriptFolder.get	pub fun get ( path : String ) : Script ?
@@ -3174,12 +3899,14 @@ script/ScriptValue.err	pub static fun err ( v : ScriptValue ) : ScriptValue
 script/ScriptValue.field	pub fun field ( name : String ) : ScriptValue ?
 script/ScriptValue.float	pub static fun float ( x : f64 ) : ScriptValue
 script/ScriptValue.int	pub static fun int ( n : Int ) : ScriptValue
+script/ScriptValue.isNull	pub get isNull : Bool
 script/ScriptValue.list	pub static fun list ( items : List < ScriptValue > ) : ScriptValue
 script/ScriptValue.map	pub static fun map ( entries : Map < String , ScriptValue > ) : ScriptValue
 script/ScriptValue.ok	pub static fun ok ( v : ScriptValue ) : ScriptValue
 script/ScriptValue.record	pub static fun record ( type : String , fields : Map < String , ScriptValue > ) : ScriptValue
 script/ScriptValue.show	pub fun show ( ) : String
 script/ScriptValue.text	pub static fun text ( s : String ) : ScriptValue
+script/ScriptValue.typeName	pub get typeName : String
 script/ScriptValue.variant	pub static fun variant ( type : String , name : String , values : List < ScriptValue > = [ ] , fields : List < String > = [ ] , ) : ScriptValue
 script/ScriptWorker	pub shared class ScriptWorker ( )
 script/TraceLine	pub value TraceLine ( pub function : String , pub script : String , pub line : Int )
@@ -3237,6 +3964,7 @@ security/Decision.Forbidden	Forbidden
 security/Decision.SignIn	SignIn
 security/Defences	pub value Defences ( pub crossSite : CrossSite = CrossSite ( ) , pub cors : Cors ? = null , pub headers : SecurityHeaders = SecurityHeaders ( ) )
 security/Denied	pub value Denied ( pub decision : Decision ) : Error
+security/Denied.message	pub get message : String
 security/EventKind	pub enum EventKind
 security/EventKind.AsSystem	AsSystem
 security/EventKind.CredentialRefused	CredentialRefused
@@ -3264,10 +3992,16 @@ security/JwtAlgorithm.Ps512	Ps512
 security/JwtAlgorithm.Rs256	Rs256
 security/JwtAlgorithm.Rs384	Rs384
 security/JwtAlgorithm.Rs512	Rs512
+security/JwtAlgorithm.curveBytes	internal get curveBytes : Int
+security/JwtAlgorithm.isRsa	internal get isRsa : Bool
+security/JwtAlgorithm.macHash	internal get macHash : Hash ?
+security/JwtAlgorithm.name	pub get name : String
+security/JwtAlgorithm.signature	internal get signature : SignatureAlgorithm ?
 security/JwtKey	pub value JwtKey ( pub id : String , pub algorithm : JwtAlgorithm , @ Hidden internal material : Bytes )
 security/JwtKey.fromPublic	pub static fun fromPublic ( algorithm : JwtAlgorithm , publicKeyInfo : Bytes , id : String = " " ) : Result < JwtKey , JwtRefused >
 security/JwtKey.fromSecret	pub static fun fromSecret ( algorithm : JwtAlgorithm , secret : Bytes , id : String = " " ) : Result < JwtKey , JwtRefused >
 security/JwtRefused	pub value JwtRefused ( pub reason : String ) : Error
+security/JwtRefused.message	pub get message : String
 security/JwtRefused.show	pub fun show ( ) : String
 security/JwtSigner	pub value JwtSigner ( pub algorithm : JwtAlgorithm , pub id : String = " " , @ Hidden internal secret : Bytes = Bytes . empty ( ) , @ Hidden internal key : SigningKey ? = null )
 security/JwtSigner.fromKey	pub static fun fromKey ( key : SigningKey , id : String = " " ) : Result < JwtSigner , JwtRefused >
@@ -3283,6 +4017,7 @@ security/KeySource.at	pub static fun at ( url : String , refresh : Duration = 15
 security/KeySource.discover	pub static fun discover ( issuer : String , refresh : Duration = 15min , stale : Duration = 24h , pause : Duration = 30s ) : KeySource
 security/KeySource.of	pub static fun of ( keys : List < JwtKey > ) : KeySource
 security/LoginRefused	pub value LoginRefused ( pub reason : String ) : Error
+security/LoginRefused.message	pub get message : String
 security/NewApiKey	pub value NewApiKey ( pub key : String , pub record : ApiKeyRecord )
 security/OidcLogin	pub value OidcLogin ( pub issuer : String , pub clientId : String , @ Hidden secret : String ? , pub redirect : String , @ Hidden store : CacheStore , pub algorithm : JwtAlgorithm = JwtAlgorithm . Rs256 , pub scopes : List < String > = [ " openid " , " profile " , " email " ] , pub patience : Duration = 10min , @ Hidden internal documents : Cache < String , JsonValue > = Cache ( ttl = 15min ) , @ Hidden internal known : KnownKeys = KnownKeys ( ) )
 security/OidcLogin.begin	pub fun begin ( request : Request ) : Response
@@ -3290,6 +4025,7 @@ security/OidcLogin.finish	pub fun finish ( request : Request ) : Result < Signed
 security/Owned	pub annotation Owned ( by : String ) on Type
 security/Passkey	@ Derive ( Json ) pub value Passkey ( pub id : String , pub owner : String , pub publicKey : String , pub algorithm : Int , pub count : Int = 0 )
 security/PasskeyRefused	pub value PasskeyRefused ( pub reason : String ) : Error
+security/PasskeyRefused.message	pub get message : String
 security/Passkeys	pub value Passkeys ( pub domain : String , pub name : String , @ Hidden store : CacheStore , pub origins : List < String > = [ ] , pub patience : Duration = 5min )
 security/Passkeys.challenge	pub fun challenge ( ) : String
 security/Passkeys.offer	pub fun offer ( owner : String , label : String , held : List < String > = [ ] ) : String
@@ -3343,6 +4079,7 @@ security/SecurityEvent	pub value SecurityEvent ( pub kind : EventKind , pub prin
 security/SecurityHeaders	pub value SecurityHeaders ( pub contentSecurityPolicy : String = " default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'nonce-{nonce}'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none' " , pub strictTransport : String = " max-age=31536000 " , pub referrerPolicy : String = " strict-origin-when-cross-origin " , pub frameOptions : String = " DENY " , pub openerPolicy : String = " same-origin " , pub cacheControl : String = " no-store " , pub others : Map < String , String > = Map ( ) )
 security/Sessions	pub value Sessions ( @ Hidden store : CacheStore , pub idle : Duration = 30min , pub absolute : Duration = 12h , pub sameSite : SameSite = SameSite . Lax , pub secure : Bool = true , pub name : String = " session " )
 security/Sessions.authenticator	pub fun authenticator ( ) : Authenticator
+security/Sessions.cookieName	pub get cookieName : String
 security/Sessions.signIn	pub fun signIn ( request : Request , principal : Principal , response : Response ) : Response
 security/Sessions.signOut	pub fun signOut ( request : Request , response : Response ) : Response
 security/Sessions.signOutEverywhere	pub fun signOutEverywhere ( id : String )
@@ -3353,6 +4090,7 @@ security/SignIn.Wrong	Wrong
 security/SignedIn	pub shared class SignedIn ( ) : ContextBound
 security/SignedIn.isBound	pub fun isBound ( ) : Bool
 security/SignedInAt	pub value SignedInAt ( pub token : Jwt , pub returnTo : String )
+security/SignedInAt.id	pub get id : String
 security/Totp	pub value Totp ( pub issuer : String , pub digits : Int = 6 , pub period : Duration = 30s , pub hash : TotpHash = TotpHash . Sha1 )
 security/Totp.accepts	pub fun accepts ( secret : String , typed : String , after : Int = 0 , now : Instant = Instant . now ( ) ) : Int ?
 security/Totp.code	pub fun code ( secret : String , now : Instant = Instant . now ( ) ) : String
@@ -3411,6 +4149,7 @@ sql/Database.dialect	pub fun dialect ( ) : String
 sql/Database.evict	pub fun evict ( table : String )
 sql/Database.execute	pub fun execute ( text : String , params : List < SqlValue > = [ ] ) : Result < Exec , DbError >
 sql/Database.forTenant	pub fun forTenant < T , R > ( t : T , body : ( ) -> R ) : R
+sql/Database.inTransaction	pub get inTransaction : Bool
 sql/Database.insert	pub fun insert ( text : String , params : List < SqlValue > , key : String ) : Result < Exec , DbError >
 sql/Database.keepFilter	pub fun keepFilter ( table : String , name : String , condition : String ) : Bool
 sql/Database.keepHistory	pub fun keepHistory ( table : String , key : String ) : Bool
@@ -3424,6 +4163,7 @@ sql/Database.runRetrying	pub fun runRetrying < R > ( propagation : Propagation ,
 sql/Database.transaction	@ Binds ( openTransaction ) pub fun transaction < R > ( body : ( ) -> Result < R > ) : Result < R >
 sql/Database.without	pub fun without < R > ( name : String , body : ( ) -> R ) : R
 sql/DbError	pub value DbError ( pub kind : DbErrorKind , pub detail : String ) : Error
+sql/DbError.message	pub get message : String
 sql/DbError.show	pub fun show ( ) : String
 sql/DbErrorKind	pub enum DbErrorKind
 sql/DbErrorKind.Conflict	Conflict
@@ -3482,11 +4222,14 @@ sql/Query.sumInt	pub fun sumInt ( c : Column < T > ) : Result < Int ? >
 sql/Query.text	pub fun text ( ) : String
 sql/Query.update	pub fun update ( ) : Result < Int >
 sql/Rel	pub value Rel < T > ( items : List < T > = [ ] )
+sql/Rel.isLoaded	pub get isLoaded : Bool
+sql/Rel.value	pub get value : T
 sql/RowStream	pub class RowStream < T > ( fetch : ( Int , Int ) -> Result < List < T > , DbError > , batch : Int = 100 )
 sql/RowStream.collect	pub fun collect ( ) : Result < List < T > , DbError >
 sql/RowStream.next	pub fun next ( ) : Result < T ? , DbError >
 sql/Rows	pub value Rows ( pub columns : List < String > , pub rows : List < List < SqlValue > > )
 sql/Rows.column	pub fun column ( name : String ) : Int ?
+sql/Rows.count	pub get count : Int
 sql/SqlValue	pub enum SqlValue
 sql/SqlValue.Boolean	Boolean ( value : Bool )
 sql/SqlValue.Integer	Integer ( value : Int )
@@ -3499,6 +4242,7 @@ sql/Statement	pub value Statement ( pub text : String , pub params : List < SqlV
 sql/Version	pub value Version < T > ( pub row : T , pub validFrom : Instant , pub validTo : Instant ? , pub changedBy : String ? )
 sql/Where	pub value Where < T > ( pub text : String , pub params : List < SqlValue > )
 sql/Window	pub value Window < T > ( pub rows : List < T > , pub next : SqlValue ? )
+sql/Window.hasNext	pub get hasNext : Bool
 sql/changed	pub fun changed ( db : Database , text : String , params : List < SqlValue > ) : Result < Int , DbError >
 sql/conflict	pub fun TestKit . conflict ( db : Database , writes : Int = 1 )
 sql/database	pub fun TestKit . database ( dir : String = " migrations " ) : Database
@@ -3540,6 +4284,7 @@ sync/Atomic.swap	pub fun swap ( value : T ) : T
 sync/Atomic.update	pub fun update ( change : ( T ) -> T ) : T
 sync/AtomicArray	pub shared class AtomicArray < T > ( size : Int , initial : T ) : Closeable
 sync/AtomicArray.close	pub fun close ( )
+sync/AtomicArray.count	pub get count : Int
 sync/AtomicArray.load	pub fun load ( index : Int ) : T
 sync/AtomicArray.snapshot	pub fun snapshot ( ) : List < T >
 sync/AtomicArray.store	pub fun store ( index : Int , value : T )
@@ -3550,8 +4295,12 @@ sync/ConcurrentDeque.addFirst	pub fun addFirst ( element : T )
 sync/ConcurrentDeque.addLast	pub fun addLast ( element : T )
 sync/ConcurrentDeque.clear	pub fun clear ( )
 sync/ConcurrentDeque.close	pub fun close ( )
+sync/ConcurrentDeque.count	pub get count : Int
+sync/ConcurrentDeque.first	pub get first : T ?
 sync/ConcurrentDeque.include	pub fun include ( element : T )
+sync/ConcurrentDeque.isEmpty	pub get isEmpty : Bool
 sync/ConcurrentDeque.iterator	pub fun iterator ( ) : ListCursor < T >
+sync/ConcurrentDeque.last	pub get last : T ?
 sync/ConcurrentDeque.of	pub static fun of ( elements : List < T > ) : ConcurrentDeque < T >
 sync/ConcurrentDeque.offer	pub fun offer ( element : T ) : Bool
 sync/ConcurrentDeque.peek	pub fun peek ( ) : T ?
@@ -3564,11 +4313,15 @@ sync/ConcurrentMap	pub shared class ConcurrentMap < K : Hash , V > ( ) : Concurr
 sync/ConcurrentMap.clear	pub fun clear ( )
 sync/ConcurrentMap.compute	pub fun compute ( key : K , change : ( V ? ) -> V ? ) : V ?
 sync/ConcurrentMap.containsKey	pub fun containsKey ( key : K ) : Bool
+sync/ConcurrentMap.count	pub get count : Int
+sync/ConcurrentMap.entries	pub get entries : List < ( K , V ) >
 sync/ConcurrentMap.get	pub fun get ( key : K ) : V ?
 sync/ConcurrentMap.getOrDefault	pub fun getOrDefault ( key : K , default : V ) : V
 sync/ConcurrentMap.getOrPut	pub fun getOrPut ( key : K , make : ( ) -> V ) : V
 sync/ConcurrentMap.include	pub fun include ( element : ( K , V ) )
+sync/ConcurrentMap.isEmpty	pub get isEmpty : Bool
 sync/ConcurrentMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+sync/ConcurrentMap.keys	pub get keys : List < K >
 sync/ConcurrentMap.merge	pub fun merge ( key : K , value : V , combine : ( V , V ) -> V ) : V
 sync/ConcurrentMap.of	pub static fun of ( entries : List < ( K , V ) > ) : ConcurrentMap < K , V >
 sync/ConcurrentMap.put	pub fun put ( key : K , value : V ) : V ?
@@ -3580,10 +4333,13 @@ sync/ConcurrentMap.replace	pub fun replace ( key : K , value : V ) : V ?
 sync/ConcurrentMap.set	pub fun set ( key : K , value : V )
 sync/ConcurrentMap.show	pub fun show ( ) : String
 sync/ConcurrentMap.snapshot	pub fun snapshot ( ) : Map < K , V >
+sync/ConcurrentMap.values	pub get values : List < V >
 sync/ConcurrentPriorityQueue	pub shared class ConcurrentPriorityQueue < T > ( priority : ( shared ( T , T ) -> Int ) ? = null ) : Queue < T > , Buildable < T >
 sync/ConcurrentPriorityQueue.by	pub static fun by < P > ( key : shared ( T ) -> P ) : ConcurrentPriorityQueue < T >
 sync/ConcurrentPriorityQueue.clear	pub fun clear ( )
+sync/ConcurrentPriorityQueue.count	pub get count : Int
 sync/ConcurrentPriorityQueue.include	pub fun include ( element : T )
+sync/ConcurrentPriorityQueue.isEmpty	pub get isEmpty : Bool
 sync/ConcurrentPriorityQueue.iterator	pub fun iterator ( ) : ListCursor < T >
 sync/ConcurrentPriorityQueue.of	pub static fun of ( elements : List < T > ) : ConcurrentPriorityQueue < T >
 sync/ConcurrentPriorityQueue.offer	pub fun offer ( element : T ) : Bool
@@ -3594,7 +4350,9 @@ sync/ConcurrentPriorityQueue.snapshot	pub fun snapshot ( ) : List < T >
 sync/ConcurrentQueue	pub shared class ConcurrentQueue < T > ( capacity : Int = 0 ) : Closeable , Queue < T > , Buildable < T >
 sync/ConcurrentQueue.clear	pub fun clear ( )
 sync/ConcurrentQueue.close	pub fun close ( )
+sync/ConcurrentQueue.count	pub get count : Int
 sync/ConcurrentQueue.include	pub fun include ( element : T )
+sync/ConcurrentQueue.isEmpty	pub get isEmpty : Bool
 sync/ConcurrentQueue.iterator	pub fun iterator ( ) : ListCursor < T >
 sync/ConcurrentQueue.of	pub static fun of ( elements : List < T > ) : ConcurrentQueue < T >
 sync/ConcurrentQueue.offer	pub fun offer ( element : T ) : Bool
@@ -3607,7 +4365,9 @@ sync/ConcurrentSet	pub shared class ConcurrentSet < T : Hash > ( ) : MutableDist
 sync/ConcurrentSet.add	pub fun add ( element : T ) : Bool
 sync/ConcurrentSet.clear	pub fun clear ( )
 sync/ConcurrentSet.contains	pub fun contains ( element : T ) : Bool
+sync/ConcurrentSet.count	pub get count : Int
 sync/ConcurrentSet.include	pub fun include ( element : T )
+sync/ConcurrentSet.isEmpty	pub get isEmpty : Bool
 sync/ConcurrentSet.iterator	pub fun iterator ( ) : ListCursor < T >
 sync/ConcurrentSet.of	pub static fun of ( elements : List < T > ) : ConcurrentSet < T >
 sync/ConcurrentSet.remove	pub fun remove ( element : T ) : Bool
@@ -3618,12 +4378,20 @@ sync/ConcurrentSortedMap.by	pub static fun by < P > ( key : shared ( K ) -> P ) 
 sync/ConcurrentSortedMap.ceiling	pub fun ceiling ( key : K ) : ( K , V ) ?
 sync/ConcurrentSortedMap.clear	pub fun clear ( )
 sync/ConcurrentSortedMap.containsKey	pub fun containsKey ( key : K ) : Bool
+sync/ConcurrentSortedMap.count	pub get count : Int
+sync/ConcurrentSortedMap.entries	pub get entries : List < ( K , V ) >
+sync/ConcurrentSortedMap.first	pub get first : ( K , V ) ?
+sync/ConcurrentSortedMap.firstKey	pub get firstKey : K ?
 sync/ConcurrentSortedMap.floor	pub fun floor ( key : K ) : ( K , V ) ?
 sync/ConcurrentSortedMap.get	pub fun get ( key : K ) : V ?
 sync/ConcurrentSortedMap.getOrPut	pub fun getOrPut ( key : K , make : ( ) -> V ) : V
 sync/ConcurrentSortedMap.higher	pub fun higher ( key : K ) : ( K , V ) ?
 sync/ConcurrentSortedMap.include	pub fun include ( element : ( K , V ) )
+sync/ConcurrentSortedMap.isEmpty	pub get isEmpty : Bool
 sync/ConcurrentSortedMap.iterator	pub fun iterator ( ) : ListCursor < ( K , V ) >
+sync/ConcurrentSortedMap.keys	pub get keys : List < K >
+sync/ConcurrentSortedMap.last	pub get last : ( K , V ) ?
+sync/ConcurrentSortedMap.lastKey	pub get lastKey : K ?
 sync/ConcurrentSortedMap.lower	pub fun lower ( key : K ) : ( K , V ) ?
 sync/ConcurrentSortedMap.of	pub static fun of ( entries : List < ( K , V ) > ) : ConcurrentSortedMap < K , V >
 sync/ConcurrentSortedMap.pollFirst	pub fun pollFirst ( ) : ( K , V ) ?
@@ -3635,16 +4403,21 @@ sync/ConcurrentSortedMap.remove	pub fun remove ( key : K ) : V ?
 sync/ConcurrentSortedMap.set	pub fun set ( key : K , value : V )
 sync/ConcurrentSortedMap.show	pub fun show ( ) : String
 sync/ConcurrentSortedMap.snapshot	pub fun snapshot ( ) : SortedMap < K , V >
+sync/ConcurrentSortedMap.values	pub get values : List < V >
 sync/ConcurrentSortedSet	pub shared class ConcurrentSortedSet < T > ( order : ( shared ( T , T ) -> Int ) ? = null ) : MutableSortedDistinct < T > , Buildable < T >
 sync/ConcurrentSortedSet.add	pub fun add ( element : T ) : Bool
 sync/ConcurrentSortedSet.by	pub static fun by < P > ( key : shared ( T ) -> P ) : ConcurrentSortedSet < T >
 sync/ConcurrentSortedSet.ceiling	pub fun ceiling ( x : T ) : T ?
 sync/ConcurrentSortedSet.clear	pub fun clear ( )
 sync/ConcurrentSortedSet.contains	pub fun contains ( element : T ) : Bool
+sync/ConcurrentSortedSet.count	pub get count : Int
+sync/ConcurrentSortedSet.first	pub get first : T ?
 sync/ConcurrentSortedSet.floor	pub fun floor ( x : T ) : T ?
 sync/ConcurrentSortedSet.higher	pub fun higher ( x : T ) : T ?
 sync/ConcurrentSortedSet.include	pub fun include ( element : T )
+sync/ConcurrentSortedSet.isEmpty	pub get isEmpty : Bool
 sync/ConcurrentSortedSet.iterator	pub fun iterator ( ) : ListCursor < T >
+sync/ConcurrentSortedSet.last	pub get last : T ?
 sync/ConcurrentSortedSet.lower	pub fun lower ( x : T ) : T ?
 sync/ConcurrentSortedSet.of	pub static fun of ( elements : List < T > ) : ConcurrentSortedSet < T >
 sync/ConcurrentSortedSet.pollFirst	pub fun pollFirst ( ) : T ?
@@ -3658,10 +4431,14 @@ sync/CopyOnWriteList.add	pub fun add ( element : T )
 sync/CopyOnWriteList.addAll	pub fun addAll ( elements : List < T > )
 sync/CopyOnWriteList.clear	pub fun clear ( )
 sync/CopyOnWriteList.close	pub fun close ( )
+sync/CopyOnWriteList.count	pub get count : Int
+sync/CopyOnWriteList.first	pub get first : T ?
 sync/CopyOnWriteList.get	pub fun get ( index : Int ) : T
 sync/CopyOnWriteList.include	pub fun include ( element : T )
 sync/CopyOnWriteList.insert	pub override fun insert ( index : Int , element : T )
+sync/CopyOnWriteList.isEmpty	pub get isEmpty : Bool
 sync/CopyOnWriteList.iterator	pub fun iterator ( ) : ListCursor < T >
+sync/CopyOnWriteList.last	pub get last : T ?
 sync/CopyOnWriteList.of	pub static fun of ( elements : List < T > ) : CopyOnWriteList < T >
 sync/CopyOnWriteList.removeAt	pub override fun removeAt ( index : Int ) : T
 sync/CopyOnWriteList.removeLast	pub fun removeLast ( ) : T ?
@@ -3674,7 +4451,9 @@ sync/CopyOnWriteSet.add	pub fun add ( element : T ) : Bool
 sync/CopyOnWriteSet.clear	pub fun clear ( )
 sync/CopyOnWriteSet.close	pub fun close ( )
 sync/CopyOnWriteSet.contains	pub fun contains ( element : T ) : Bool
+sync/CopyOnWriteSet.count	pub get count : Int
 sync/CopyOnWriteSet.include	pub fun include ( element : T )
+sync/CopyOnWriteSet.isEmpty	pub get isEmpty : Bool
 sync/CopyOnWriteSet.iterator	pub fun iterator ( ) : ListCursor < T >
 sync/CopyOnWriteSet.of	pub static fun of ( elements : List < T > ) : CopyOnWriteSet < T >
 sync/CopyOnWriteSet.remove	pub fun remove ( element : T ) : Bool
@@ -3691,11 +4470,14 @@ sync/SeqLock	pub shared class SeqLock < T > ( initial : T ) : Closeable
 sync/SeqLock.close	pub fun close ( )
 sync/SeqLock.read	pub fun read ( ) : T
 sync/SeqLock.update	pub fun update ( change : ( T ) -> T ) : T
+sync/SeqLock.version	pub get version : Int
 sync/SeqLock.write	pub fun write ( value : T )
 sync/SpscQueue	pub shared class SpscQueue < T > ( capacity : Int ) : Closeable , Queue < T > , Buildable < T >
 sync/SpscQueue.clear	pub fun clear ( )
 sync/SpscQueue.close	pub fun close ( )
+sync/SpscQueue.count	pub get count : Int
 sync/SpscQueue.include	pub fun include ( element : T )
+sync/SpscQueue.isEmpty	pub get isEmpty : Bool
 sync/SpscQueue.iterator	pub fun iterator ( ) : ListCursor < T >
 sync/SpscQueue.offer	pub fun offer ( element : T ) : Bool
 sync/SpscQueue.peek	pub fun peek ( ) : T ?
@@ -3705,7 +4487,9 @@ sync/SpscQueue.show	pub fun show ( ) : String
 sync/SpscQueue.snapshot	pub fun snapshot ( ) : List < T >
 sync/WorkStealingDeque	pub shared class WorkStealingDeque < T > ( ) : Closeable , Buildable < T >
 sync/WorkStealingDeque.close	pub fun close ( )
+sync/WorkStealingDeque.count	pub get count : Int
 sync/WorkStealingDeque.include	pub fun include ( element : T )
+sync/WorkStealingDeque.isEmpty	pub get isEmpty : Bool
 sync/WorkStealingDeque.pop	pub fun pop ( ) : T ?
 sync/WorkStealingDeque.push	pub fun push ( element : T )
 sync/WorkStealingDeque.show	pub fun show ( ) : String
@@ -3787,6 +4571,7 @@ text/compat/Pattern	pub shared class Pattern ( pub pattern : String , pub flags 
 text/compat/Pattern.findall	pub fun findall ( string : String ) : List < String >
 text/compat/Pattern.finditer	pub fun finditer ( string : String ) : List < Match >
 text/compat/Pattern.fullmatch	pub fun fullmatch ( string : String ) : Match ?
+text/compat/Pattern.groups	pub get groups : Int
 text/compat/Pattern.match_	pub fun match_ ( string : String ) : Match ?
 text/compat/Pattern.search	pub fun search ( string : String ) : Match ?
 text/compat/Pattern.show	pub fun show ( ) : String
@@ -3819,9 +4604,13 @@ time/Ambiguous.Fail	Fail
 time/Ambiguous.Later	Later
 time/Date	@ EncodedAs ( String ) pub value Date ( pub year : Int , pub month : Int , pub day : Int ) : Add < Period , Date > , Sub < Period , Date > , Ord , __ConstrainedTime
 time/Date.atTime	pub fun atTime ( time : Time ) : DateTime
+time/Date.dayOfWeek	pub get dayOfWeek : DayOfWeek
+time/Date.dayOfYear	pub get dayOfYear : Int
 time/Date.daysUntil	pub fun daysUntil ( other : Date ) : Int
 time/Date.epochDay	pub fun epochDay ( ) : Int
 time/Date.format	pub fun format ( pattern : String , locale : Locale = en ) : String
+time/Date.isLeapYear	pub get isLeapYear : Bool
+time/Date.isValid	pub get isValid : Bool
 time/Date.iso	pub fun iso ( ) : String
 time/Date.ofEpochDay	pub static fun ofEpochDay ( days : Int ) : Date
 time/Date.parse	pub static fun parse ( text : String , pattern : String = " " , locale : Locale = en ) : Date ?
@@ -3858,6 +4647,7 @@ time/Period.iso	pub fun iso ( ) : String
 time/Period.show	pub fun show ( ) : String
 time/Time	@ EncodedAs ( String ) pub value Time ( pub hour : Int , pub minute : Int , pub second : Int = 0 , pub nano : Int = 0 ) : Ord
 time/Time.format	pub fun format ( pattern : String , locale : Locale = en ) : String
+time/Time.isValid	pub get isValid : Bool
 time/Time.iso	pub fun iso ( ) : String
 time/Time.nanoOfDay	pub fun nanoOfDay ( ) : Int
 time/Time.ofNanoOfDay	pub static fun ofNanoOfDay ( nanos : Int ) : Time
@@ -3868,6 +4658,7 @@ time/TimeZone	@ Derive ( Eq , Hash ) pub class TimeZone ( pub id : String )
 time/TimeZone.abbreviationAt	pub fun abbreviationAt ( instant : Instant ) : String
 time/TimeZone.ids	pub static fun ids ( ) : List < String >
 time/TimeZone.isDaylightSaving	pub fun isDaylightSaving ( instant : Instant ) : Bool
+time/TimeZone.isFixed	pub get isFixed : Bool
 time/TimeZone.nextTransition	pub fun nextTransition ( after : Instant ) : Instant ?
 time/TimeZone.of	pub static fun of ( id : String ) : TimeZone ?
 time/TimeZone.ofOffset	pub static fun ofOffset ( offset : Duration ) : TimeZone
@@ -3878,13 +4669,18 @@ time/TimeZone.show	pub fun show ( ) : String
 time/TimeZone.system	pub static fun system ( ) : TimeZone
 time/TimeZone.utc	pub static fun utc ( ) : TimeZone
 time/ZonedDateTime	@ EncodedAs ( String ) pub value ZonedDateTime ( pub dateTime : DateTime , pub zone : TimeZone , internal offsetSeconds : Int ) : Add < Duration , ZonedDateTime > , Sub < Duration , ZonedDateTime > , Sub < ZonedDateTime , Duration > , Ord , __ConstrainedTime
+time/ZonedDateTime.abbreviation	pub get abbreviation : String
+time/ZonedDateTime.date	pub get date : Date
 time/ZonedDateTime.format	pub fun format ( pattern : String , locale : Locale = en ) : String
 time/ZonedDateTime.inZone	pub fun inZone ( other : TimeZone ) : ZonedDateTime
+time/ZonedDateTime.isDaylightSaving	pub get isDaylightSaving : Bool
 time/ZonedDateTime.iso	pub fun iso ( ) : String
 time/ZonedDateTime.of	pub static fun of ( instant : Instant , zone : TimeZone ) : ZonedDateTime
+time/ZonedDateTime.offset	pub get offset : Duration
 time/ZonedDateTime.parse	pub static fun parse ( text : String , pattern : String = " " , locale : Locale = en ) : ZonedDateTime ?
 time/ZonedDateTime.plus	pub fun plus ( p : Period ) : ZonedDateTime
 time/ZonedDateTime.show	pub fun show ( ) : String
+time/ZonedDateTime.time	pub get time : Time
 time/ZonedDateTime.toInstant	pub fun toInstant ( ) : Instant
 time/ZonedDateTime.withZone	pub fun withZone ( zoneId : String ) : ZonedDateTime
 time/daysInMonth	pub fun daysInMonth ( year : Int , month : Int ) : Int
@@ -3902,6 +4698,7 @@ trace/Span.fail	pub fun fail ( why : String )
 trace/Span.set	pub fun set < T : Show > ( key : String , value : T )
 trace/Span.span	pub fun span < T > ( name : String , body : ( Span ) -> T ) : T
 trace/Span.spanId	pub let spanId : String
+trace/Span.traceparent	pub get traceparent : String
 trace/SpanRecord	pub value SpanRecord ( pub name : String , pub traceId : String , pub spanId : String , pub parentId : String , pub start : Int , pub duration : Duration , pub fields : List < ( String , String ) > , pub ok : Bool , pub error : String , )
 trace/SpanRecord.show	pub fun show ( ) : String
 trace/Traced	pub annotation Traced ( fields : List < String > = [ ] ) on Function
@@ -3916,12 +4713,15 @@ trace/span	pub fun span < T > ( name : String , body : ( Span ) -> T ) : T
 uuid/Uuid	@ EncodedAs ( String ) pub value Uuid ( pub high : Int , pub low : Int ) : Ord
 uuid/Uuid.bytes	pub fun bytes ( ) : Bytes
 uuid/Uuid.fromBytes	pub static fun fromBytes ( b : Bytes ) : Uuid ?
+uuid/Uuid.isStandard	pub get isStandard : Bool
 uuid/Uuid.max	pub static fun max ( ) : Uuid
 uuid/Uuid.nil	pub static fun nil ( ) : Uuid
 uuid/Uuid.parse	pub static fun parse ( text : String ) : Uuid ?
 uuid/Uuid.show	pub fun show ( ) : String
+uuid/Uuid.time	pub get time : Instant ?
 uuid/Uuid.v4	pub static fun v4 ( ) : Uuid
 uuid/Uuid.v7	pub static fun v7 ( ) : Uuid
+uuid/Uuid.version	pub get version : Int
 validation/Check	pub trait Check < T >
 validation/Check.check	fun check ( value : T , errors : inout ValidationErrors )
 validation/Constraint	pub trait Constraint < T >
@@ -3934,6 +4734,8 @@ validation/Rule.show	pub fun show ( ) : String
 validation/ValidationErrors	pub value ValidationErrors ( pub violations : List < Violation > = [ ] ) : Error
 validation/ValidationErrors.add	pub mut fun add ( path : String , message : String , code : String = " " )
 validation/ValidationErrors.byField	pub fun byField ( ) : Map < String , List < String > >
+validation/ValidationErrors.isEmpty	pub get isEmpty : Bool
+validation/ValidationErrors.message	pub get message : String
 validation/ValidationErrors.of	pub fun of ( path : String ) : List < String >
 validation/ValidationErrors.show	pub fun show ( ) : String
 validation/Violation	pub value Violation ( pub path : String , pub message : String , pub code : String = " " , pub args : List < ( String , String ) > = [ ] , pub rejected : String ? = null , pub key : String ? = null , )
