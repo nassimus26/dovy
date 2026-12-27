@@ -20,7 +20,9 @@
 // a variant of another kernel of the same file, with the same
 // parameters: it has no launcher of its own, and `base`'s launcher runs
 // it on a device of that backend (of that capability or a later one),
-// the most specific variant first, and `base` on any other.
+// the most specific variant first, and `base` on any other. The code of
+// a variant is made as any kernel's, but for one on the CPU, which is
+// only called.
 
 import syntax.{Tree, Kind, parse}
 import types.{Type, TypeKind}
@@ -763,6 +765,10 @@ extend Collector {
         var fnames = ["__kernelPtx_$name", "__kernelMsl_$name", "__kernelHsaco_$name", "__kernelSpirv_$name"]
         var texts = [ptx, msl, hsaco, spirv]
         var visOfMade = [Vis.Private, Vis.Private, Vis.Private, Vis.Private]
+        // No GPU runs a variant for the CPU, which may do what none can.
+        if variant.on == "Cpu" {
+            fnames = []
+        }
         // A variant runs through its base's launcher.
         if base == "" {
             fnames.insert(0, launch)
@@ -797,6 +803,9 @@ extend Collector {
             program.generated.add(written)
             genAt[f] = tree.starts[at]
             genEnd[f] = tree.ends[at]
+            if fname.startsWith("__kernelPtx_") {
+                program.kernels[f] = id
+            }
             names.items[fname] = Item(FUNC, f)
         }
     }

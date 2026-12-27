@@ -232,3 +232,31 @@ fn the_dovy_compiler_refuses_the_kernels_this_one_refuses() {
         assert!(text(&want.stderr).contains("cannot run on a GPU"), "{}", text(&want.stderr));
     }
 }
+
+/// The code of every variant is in what `dovyc` builds, and no placeholder:
+/// on a Mac's GPU each gives its own result (gpu.rs has the stand-in).
+#[test]
+fn the_dovy_compiler_compiles_every_kernel_variant() {
+    for program in ["tests/conformance/run/gpu_kernel_variants.dovy", "tests/gpu/variants"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, emit) = (dir.path().join("d"), dir.path().join("kernels"));
+        let out = dovyc_build(dir.path(), &root().join(program), &exe, Some(&emit));
+        assert!(out.status.success(), "dovyc build failed on {program}:\n{}", text(&out.stderr));
+        for k in ["scale", "scaleMetal", "scaleHopper"] {
+            assert!(emit.join(format!("{k}.ll")).is_file(), "{program}: no code for `{k}`");
+        }
+        assert!(!emit.join("scaleCpu.ll").exists(), "{program}: the variant for the CPU was compiled for GPUs");
+        let built = std::fs::read(&exe).unwrap();
+        let placeholder = b"@@dovy-kernel:";
+        assert!(!built.windows(placeholder.len()).any(|w| w == placeholder), "{program} keeps a placeholder");
+        if program == "tests/gpu/variants" && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            let run = Command::new(&exe).current_dir(dir.path()).output().expect("runs the program");
+            if text(&run.stderr).contains("no Metal") {
+                eprintln!("skipped: {}", text(&run.stderr).trim());
+                continue;
+            }
+            let want = std::fs::read_to_string(root().join("tests/gpu/variants/variants.out")).unwrap();
+            assert_eq!(text(&run.stdout), want, "{}", text(&run.stderr));
+        }
+    }
+}
