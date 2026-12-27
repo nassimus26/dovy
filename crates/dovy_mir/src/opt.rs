@@ -354,8 +354,10 @@ const LAMBDA_COPIES: usize = 20_000;
 /// short one is, and a long one (a sort, whose comparison is then compiled
 /// into it) while its copies stay few. Past that the backend decides: a
 /// program that called one of 1,100 statements 100 times took five minutes
-/// to build, all of it in the `main` they were copied into.
+/// to build, all of it in the `main` they were copied into. For a
+/// microcontroller, whose flash is small, the backend decides for each.
 pub fn lambda_inline(program: &mut crate::Program) {
+    let small = dovy_hir::facts::os() == "none";
     let mut calls = vec![0usize; program.functions.len()];
     for f in &program.functions {
         for s in f.blocks.iter().flat_map(|b| &b.stmts) {
@@ -367,7 +369,7 @@ pub fn lambda_inline(program: &mut crate::Program) {
     for (func, calls) in program.functions.iter_mut().zip(calls) {
         if func.inline == crate::Inline::Lambda {
             let size: usize = func.blocks.iter().map(|b| b.stmts.len() + 1).sum();
-            let few = size <= LAMBDA_SHORT || size * calls <= LAMBDA_COPIES;
+            let few = !small && (size <= LAMBDA_SHORT || size * calls <= LAMBDA_COPIES);
             func.inline = if few { crate::Inline::Always } else { crate::Inline::Default };
         }
     }

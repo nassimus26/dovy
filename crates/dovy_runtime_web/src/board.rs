@@ -16,6 +16,7 @@ use core::ptr::null_mut;
 #[cfg_attr(target_arch = "arm", path = "cortex.rs")]
 #[cfg_attr(target_arch = "riscv32", path = "riscv.rs")]
 mod cpu;
+mod memory;
 
 use cpu::{LINES, SAVED, critical, guard, line_off, line_on, start_clock};
 pub use cpu::{may_wait, now, rest};

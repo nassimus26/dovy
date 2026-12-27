@@ -288,6 +288,8 @@ struct Module<'p> {
     program: &'p Program,
     arch: cabi::Arch,
     darwin: bool,
+    /// A release for a microcontroller, whose size comes first.
+    small: bool,
     /// x86-64 Linux, where generated code reads the thread's pool of small
     /// blocks from its thread-local slot (`dovy_rt_pool_slot`).
     pool_slot: bool,
@@ -419,6 +421,7 @@ impl<'p> Module<'p> {
             program,
             arch: dovy_codegen::c_arch(triple),
             darwin: triple.operating_system.is_like_darwin(),
+            small: is_board(triple) && options.opt == dovy_codegen::OptLevel::Release,
             // Not Android: its programs are shared libraries, where the
             // executable's static TLS block is not theirs.
             pool_slot: triple.operating_system == target_lexicon::OperatingSystem::Linux
@@ -1055,14 +1058,19 @@ impl<'p> Module<'p> {
         // Frame pointers, and no tail calls: a failure's stack trace walks
         // the frames, and a call that replaced its caller's frame would
         // leave the caller out (chapter 21.8).
-        out += "attributes #0 = { nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\" }\n";
+        // A microcontroller has no trace to walk, and its flash is small.
+        let base = if self.small {
+            "nounwind minsize optsize"
+        } else {
+            "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\""
+        };
+        let _ = writeln!(out, "attributes #0 = {{ {base} }}");
         out += "attributes #1 = { cold nounwind }\n";
         // On the calls that make a failure: two of them are never merged
         // into one, which would leave the trace one line for both.
         out += "attributes #2 = { nomerge }\n";
         out += "attributes #3 = { alwaysinline nounwind }\n";
         // `@Inline`, `@NoInline` and `@Cold` (chapter 13.4), with #0's.
-        let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\"";
         let _ = writeln!(out, "attributes #4 = {{ alwaysinline {base} }}");
         let _ = writeln!(out, "attributes #5 = {{ noinline {base} }}");
         let _ = writeln!(out, "attributes #6 = {{ cold noinline {base} }}");
