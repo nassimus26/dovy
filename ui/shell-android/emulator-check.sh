@@ -36,7 +36,13 @@ for _ in $(seq 1 120); do
     log=$("$adb" logcat -d -s dovy:* 2>/dev/null | grep "dovy-ui" || true)
     if [ -z "$sent" ] && echo "$log" | grep -q "waiting for the background"; then
         "$adb" shell input keyevent KEYCODE_HOME
-        sleep 2
+        # Back only once the activity is stopped: on a slow device the
+        # home screen's animation still runs seconds later, and an
+        # activity called back before it stopped was never paused.
+        for _ in $(seq 1 30); do
+            sleep 1
+            "$adb" shell dumpsys activity activities | grep -A12 "Hist .*$app/" | grep -q "state=STOPPED" && break
+        done
         "$adb" shell am start -n "$app/cc.dovy.ui.DovyActivity" >/dev/null
         sent=1
     fi
