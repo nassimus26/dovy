@@ -40,7 +40,7 @@ error: `push` is `@NoCount`, but may count a reference: it changes a list that s
    |     ^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: `call` is `@NoCount`, but may count a reference: call → a call through a function value or method table (no_count.dovy:45)
+error: `call` is `@NoCount`, but may count a reference: call → a call through `f`, whose code is not known here (no_count.dovy:45)
   --> no_count.dovy:45:5
    |
 45 | fun call(f: (Int) -> Int): Int = f(1)

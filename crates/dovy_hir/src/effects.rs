@@ -342,8 +342,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
     }
     let asked = REPORT.lock().unwrap().0.clone();
     if let Some(name) = asked {
-        let text = if name.is_empty() { report_all(hir, &pass, own) } else { report(hir, &pass, &name) };
-        REPORT.lock().unwrap().1 = Some(text);
+        let made = if name.is_empty() { report_all(hir, &pass, own) } else { report(hir, &pass, &name) };
+        REPORT.lock().unwrap().1 = Some(made);
     }
     // `@NoSuspend` (chapter 34): what carries it never parks, through any
     // call it may make.
@@ -433,7 +433,29 @@ impl Parking {
 
 /// `dovy check --effects NAME`: the name asked for, `""` for the whole
 /// project, then the report.
-static REPORT: std::sync::Mutex<(Option<String>, Option<String>)> = std::sync::Mutex::new((None, None));
+static REPORT: std::sync::Mutex<(Option<String>, Option<Report>)> = std::sync::Mutex::new((None, None));
+
+/// What `dovy check --effects` prints: a line for each function of the
+/// project, or a few for each function of the name asked for.
+#[derive(Default)]
+struct Report {
+    project: bool,
+    of: Vec<Listed>,
+}
+
+/// One function of the report. What it says of allocating and failing is
+/// found once the program is lowered ([`complete_report`]).
+struct Listed {
+    func: FuncId,
+    name: String,
+    /// `@NoSuspend @NoAlloc`.
+    marks: String,
+    /// Before those two, and after them.
+    before: Vec<String>,
+    lowered: Vec<String>,
+    after: Vec<String>,
+    body: bool,
+}
 
 /// Asks the next check for what the functions called `name` (`f`,
 /// `Type.f` or the end of a qualified name) may do; with no name, for a
@@ -442,20 +464,66 @@ pub fn request_report(name: &str) {
     *REPORT.lock().unwrap() = (Some(name.to_string()), None);
 }
 
+/// Adds to the report what the lowered program says of allocating and
+/// failing: `says` is given the functions with a body and answers for each,
+/// with the paths unless the report is for the whole project, or `None`
+/// for one the program holds no code of.
+pub fn complete_report(says: impl Fn(&[u32], bool) -> Vec<Option<Vec<String>>>) {
+    let mut report = REPORT.lock().unwrap();
+    let Some(report) = &mut report.1 else { return };
+    let asked: Vec<u32> = report.of.iter().filter(|l| l.body).map(|l| l.func.0).collect();
+    let project = report.project;
+    for (l, lines) in report.of.iter_mut().filter(|l| l.body).zip(says(&asked, !project)) {
+        l.lowered = match lines {
+            Some(lines) => lines,
+            None if project => Vec::new(),
+            None => vec!["allocating and failing are known once the program calls it".into()],
+        };
+    }
+}
+
 /// The report the last check made for [`request_report`].
 pub fn take_report() -> Option<String> {
-    REPORT.lock().unwrap().1.take()
+    let (asked, report) = &mut *REPORT.lock().unwrap();
+    let report = report.take()?;
+    let mut out = String::new();
+    for l in &report.of {
+        let marks = Some(&l.marks).filter(|m| !m.is_empty());
+        let lines: Vec<&str> =
+            marks.into_iter().chain(&l.before).chain(&l.lowered).chain(&l.after).map(String::as_str).collect();
+        if report.project {
+            out += &format!("{}: {}\n", l.name, lines.join(", "));
+        } else {
+            out += &format!("{}\n", l.name);
+            lines.iter().for_each(|line| out += &format!("  {line}\n"));
+        }
+    }
+    Some(match (out.is_empty(), report.project) {
+        (false, _) => out,
+        (_, true) => "no function of this project has a mark or takes a function\n".into(),
+        _ => format!("no function with a body is called `{}`\n", asked.as_deref().unwrap_or_default()),
+    })
+}
+
+/// The marks each function is held to, as written.
+fn marks_text(hir: &Hir) -> impl Fn(FuncId) -> String {
+    let all = ["NoSuspend", "NoAlloc", "NoFail"].map(|m| (m, crate::marks::marked(hir, m)));
+    move |f| {
+        let mine = all.iter().filter(|(_, of)| of.contains_key(&f)).map(|(m, _)| format!("@{m}"));
+        mine.collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// What each function called `name` may do, with the call path of each
 /// effect (chapter 18.2): park, take the locks of other classes, hold its
 /// own object's lock.
-fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
-    let mut out = String::new();
+fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> Report {
+    let mut of = Vec::new();
     let marks = crate::marks::Marks::of(pass, |f| {
         let full = &hir.funcs[f.0 as usize].name;
         full == name || full.ends_with(&format!(".{name}"))
     });
+    let text = marks_text(hir);
     for (i, def) in hir.funcs.iter().enumerate() {
         let full = &def.name;
         let hit = full == name || full.ends_with(&format!(".{name}"));
@@ -464,33 +532,26 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
         }
         let f = FuncId(i as u32);
         let n = Node::Func(f);
-        out += &format!("{full}\n");
-        if marks.marked(f) {
-            out += "  @NoSuspend\n";
-        }
-        if let Some(adt) = lock_of(hir, f) {
-            out += &format!("  holds the lock of `{}`\n", hir.adts[adt.0 as usize].name);
-        }
-        out += &format!("  {}\n", marks.line(f));
-        if let Some(t) = pass.takes.get(&n) {
-            for adt in t.keys() {
-                if lock_of(hir, f) == Some(*adt) {
-                    continue;
-                }
-                out +=
-                    &format!("  takes the lock of `{}`: {}\n", hir.adts[adt.0 as usize].name, pass.take_path(n, *adt));
-            }
-        }
+        let lock = lock_of(hir, f).map(|a| format!("holds the lock of `{}`", hir.adts[a.0 as usize].name));
+        let takes = pass.takes.get(&n).into_iter().flat_map(|t| t.keys()).filter(|a| lock_of(hir, f) != Some(**a));
+        of.push(Listed {
+            func: f,
+            name: full.clone(),
+            marks: text(f),
+            before: lock.into_iter().chain([marks.line(f)]).collect(),
+            lowered: Vec::new(),
+            after: takes
+                .map(|a| format!("takes the lock of `{}`: {}", hir.adts[a.0 as usize].name, pass.take_path(n, *a)))
+                .collect(),
+            body: true,
+        });
     }
-    if out.is_empty() {
-        out = format!("no function with a body is called `{name}`\n");
-    }
-    out
+    Report { project: false, of }
 }
 
 /// One line for each function of the project that has a mark or takes a
 /// function (34.6).
-fn report_all(hir: &Hir, pass: &Pass<'_>, own: &dyn Fn(usize) -> bool) -> String {
+fn report_all(hir: &Hir, pass: &Pass<'_>, own: &dyn Fn(usize) -> bool) -> Report {
     let written = |f: FuncId| {
         let def = &hir.funcs[f.0 as usize];
         // Not what the compiler writes: expansions, hidden classes and
@@ -501,24 +562,30 @@ fn report_all(hir: &Hir, pass: &Pass<'_>, own: &dyn Fn(usize) -> bool) -> String
             && !matches!(def.kind, FuncKind::Ctor { .. })
     };
     let marks = crate::marks::Marks::of(pass, written);
-    let mut out = String::new();
+    let text = marks_text(hir);
+    let mut of = Vec::new();
     for (i, def) in hir.funcs.iter().enumerate() {
         let f = FuncId(i as u32);
-        let marked = marks.marked(f);
+        let mine = text(f);
         let takes = def.params.iter().any(|p| hir.fn_of(hir.inner(p.ty).unwrap_or(p.ty)).is_some());
-        if !written(f) || !marked && (!takes || def.body.is_none()) {
+        if !written(f) || mine.is_empty() && (!takes || def.body.is_none()) {
             continue;
         }
-        let mark = if marked { "@NoSuspend" } else { "" };
-        // A trait's method without a body: a duty of what implements it.
-        let does = if def.body.is_some() { marks.line(f) } else { String::new() };
-        let sep = if mark.is_empty() || does.is_empty() { "" } else { ", " };
-        out += &format!("{}: {mark}{sep}{does}\n", def.name);
+        // The path is for the report of one name. A trait's method without
+        // a body: a duty of what implements it.
+        let line = def.body.is_some().then(|| marks.line(f));
+        let short = line.map(|l| l.split(": ").next().unwrap_or_default().to_string());
+        of.push(Listed {
+            func: f,
+            name: def.name.clone(),
+            marks: mine,
+            before: short.into_iter().collect(),
+            lowered: Vec::new(),
+            after: Vec::new(),
+            body: def.body.is_some(),
+        });
     }
-    if out.is_empty() {
-        out += "no function of this project has a mark or takes a function\n";
-    }
-    out
+    Report { project: true, of }
 }
 
 /// What replaces each `open` method, in its subclasses and theirs.

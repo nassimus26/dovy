@@ -14,7 +14,7 @@
 // to make and their numbers, the layouts of types, what a type holds.
 // A function's side is in function.dovy.
 
-import check.{Checker, Body, noCopyFuncs}
+import check.{Checker, Body, markedBy, noCopyFuncs}
 import hir.{Collected, AdtKind, FuncKind, AdtDef, FuncDef}
 import hir.Program as Hir
 import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY, SOURCE_SCRIPT, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_FIELD_SETTER, SOURCE_TRAIT_INIT}
@@ -136,6 +136,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // The functions held to `@NoCopy`, whose `inout` collections a call
     // makes held once (chapter 33.1).
     internal let noCopy: Set<Int> = noCopyFuncs(cx)
+    // Those held to `@NoAlloc` and to `@NoFail`, each with the one it is
+    // written on (chapter 34).
+    internal let noAlloc: Map<Int, Int> = markedBy(cx.program, "NoAlloc")
+    internal let noFail: Map<Int, Int> = markedBy(cx.program, "NoFail")
     internal var adts: Map<String, AdtLayout> = [:]
     internal var nullables: Map<String, NullableLayout> = [:]
     internal var funcs: Map<String, Int> = [:]

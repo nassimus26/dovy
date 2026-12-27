@@ -134,11 +134,11 @@ twice
 
 ```text
 $ dovy check --effects
-twice: parks as `f` does
-quick: @NoSuspend, never parks
+twice: parks as `f` does, allocates as `f` does, fails as `f` does
+quick: @NoSuspend, never parks, may allocate, never fails
 ```
 
-An effect is `never`, `may` with the path, or `as` the parameters it depends on.
+An effect is `never`, `may`, or `as` the parameters it depends on. The report of one name adds the path to each `may`. Allocation and failure are read from the lowered program, so a generic function that nothing calls has no answer for them.
 
 ## 34.7 What is left out on purpose
 
@@ -169,8 +169,8 @@ Dovy is nearest to Nim here. What it takes from Koka is the inference for functi
 |---|---|---|
 | `@NoSuspend` by the rule of 34.1, on functions, trait methods and `open` methods | Built (`errors/function_effects.dovy`) | Built, with the same messages |
 | `@NoSuspend` in function types | Built (`run/function_effects.dovy`, `errors/function_effects_lambdas.dovy`, `errors/function_effect_types.dovy`) | The same |
-| `@NoAlloc` and `@NoFail` in function types | Not built: refused with a message. On functions they are checked as 11.6 says | The same |
-| `dovy check --effects` | Parking and locks by name, and parking for the whole project without a name. Allocation and failure are not listed | The same |
+| `@NoAlloc` and `@NoFail` by the same rule, on functions, trait methods and `open` methods, and in function types | Built, on the lowered program (`run/function_effects_alloc_fail.dovy`, `errors/function_effects_alloc_fail.dovy`) | The same |
+| `dovy check --effects` | Built, by name and for the whole project | The same |
 
 **Known gap.** The lock proof of 11.6 does not yet use the rule of 34.1 for a function value that is stored and then handed to another function while a lock is held: `each(self.handler)` in a method of a `shared class` is accepted although `handler` may park. Calling `self.handler()` there is refused, and so is the same code in a function marked `@NoSuspend`.
 

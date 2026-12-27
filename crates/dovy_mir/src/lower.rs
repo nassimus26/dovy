@@ -6,10 +6,12 @@
 //! The HIR has no errors left when it gets here: the driver lowers only a
 //! package whose checking reported nothing.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
+
+use crate::effects::What;
 
 mod affine;
 mod array;
@@ -25,6 +27,7 @@ mod idiom;
 mod inplace;
 mod lazy;
 mod list;
+mod marks;
 mod range;
 mod rc;
 mod reduce;
@@ -81,6 +84,8 @@ pub fn lower_for(
     let recognised = idiom::recognise(hir);
     let mut l = Lower {
         hir,
+        no_alloc: hir::marked(hir, "NoAlloc"),
+        no_fail: hir::marked(hir, "NoFail"),
         recognised: &recognised,
         session,
         tys: hir.tys.clone(),
@@ -350,6 +355,10 @@ enum Work {
 
 struct Lower<'a> {
     hir: &'a Hir,
+    /// The functions held to `@NoAlloc` and to `@NoFail`, each with the
+    /// one it is written on (chapter 34).
+    no_alloc: BTreeMap<hir::FuncId, hir::FuncId>,
+    no_fail: BTreeMap<hir::FuncId, hir::FuncId>,
     /// Functions lowered from another body than their own
     /// (`idiom::recognise`).
     recognised: &'a HashMap<hir::FuncId, hir::Body>,
@@ -1728,11 +1737,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
-            no_alloc: l.hir.has_builtin(hir::Annotated::Func(id), "NoAlloc"),
-            no_fail: l.hir.has_builtin(hir::Annotated::Func(id), "NoFail"),
-            no_count: l.hir.has_builtin(hir::Annotated::Func(id), "NoCount"),
-            no_copy: l.hir.no_copy.contains(&id),
-            kept: Default::default(),
+            marks: l.marks_of(id),
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
@@ -1793,6 +1798,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         let lambda_of = closure::lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i].is_none());
+        f.know_locals();
         f.func.params = body.params.iter().filter_map(|p| f.locals[p.0 as usize]).collect();
         if let Some(t) = ret {
             let r = f.new_local(t);
@@ -1951,6 +1957,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let Base::Local(t) = table.base else { unreachable!() };
         self.func.vcalls.insert(t, key);
         let callee = Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + slot as u32), ty: MTy::Ptr };
+        self.know(callee, false, false, What::Trait(key));
         let mut args = vec![Operand::Copy(fat.field(0, MTy::Ptr))];
         for &q in &params[1..] {
             let m = self.func.locals[q.0 as usize];
@@ -2332,6 +2339,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let outer = self.loc;
         self.loc = self.l.loc(self.body.expr(e).span);
         let v = self.expr_inner(e);
+        if let Val::Mem(p) = v {
+            self.know_value(p, self.ty(e));
+        }
         if self.ty(e) == Ty::Never {
             self.term(Terminator::Unreachable);
             self.loc = outer;
@@ -2789,6 +2799,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let Base::Local(t) = table.base else { unreachable!() };
                 let slot =
                     Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
+                if let Ty::Dyn(id) = ty {
+                    self.know(slot, false, false, What::Trait(id.0));
+                }
                 let out = self.temp(MTy::Agg(STRING));
                 self.push(Stmt::Call {
                     dest: Some(out),
@@ -2824,7 +2837,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let p = self.l.program.ptr_bytes;
                     let at = p * (crate::TYPE_INFO_WORDS + slot as u32);
                     let out = self.temp(MTy::Agg(STRING));
-                    let callee = Callee::Indirect(Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr });
+                    let slot = Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr };
+                    let below = self.l.replaced_by(f);
+                    self.know_method(slot, f, What::Class(below));
+                    let callee = Callee::Indirect(slot);
                     self.push(Stmt::Call { dest: Some(out), callee, args: vec![Operand::Copy(objp)] });
                     self.own(Val::Mem(out), Ty::Str);
                     return out;
@@ -3080,6 +3096,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     indirect = Some(slot);
                     if let Ty::Dyn(id) = self.ty(r) {
                         self.func.vcalls.insert(t, id.0);
+                        self.know_method(slot, func, What::Trait(id.0));
                     }
                     operands.push(Operand::Copy(fat.field(0, MTy::Ptr)));
                 }
@@ -3094,7 +3111,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let Base::Local(t) = info.base else { unreachable!() };
                     let p = self.l.program.ptr_bytes;
                     let at = p * (crate::TYPE_INFO_WORDS + class_slot.unwrap() as u32);
-                    indirect = Some(Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr });
+                    let slot = Place { base: Base::Deref(t), offset: at, ty: MTy::Ptr };
+                    indirect = Some(slot);
+                    let below = self.l.replaced_by(func);
+                    self.know_method(slot, func, What::Class(below));
                     operands.push(Operand::Copy(objp));
                 }
                 None => operands.push(self.arg(v, mty)),

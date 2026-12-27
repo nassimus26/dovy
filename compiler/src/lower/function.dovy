@@ -1255,6 +1255,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let outer = loc
         loc = locOf(e)
         let v = exprInner(e)
+        match v {
+            Val.Mem(p) -> self.knowValue(p, ty(e))
+            else       -> {}
+        }
         if ty(e).kind == TypeKind.Never {
             term(Terminator.Unreachable)
             loc = outer
@@ -1952,8 +1956,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 let fat = mem(vals[0], m)
                 let table = temp(MTy.Ptr)
                 assign(table, Rvalue.Use(Operand.Copy(fat.field(p, MTy.Ptr))))
-                indirect = Place(true, table.local, p * (VTABLE_HEADER_WORDS + dynSlot), MTy.Ptr)
+                let slot = Place(true, table.local, p * (VTABLE_HEADER_WORDS + dynSlot), MTy.Ptr)
+                indirect = slot
                 if ty(receiver).kind == TypeKind.Dyn {
+                    self.knowTrait(slot, f, ty(receiver).id)
                     func.vcalls.add(LocalNumber(table.local, ty(receiver).id))
                 }
                 operands.add(Operand.Copy(fat.field(0, MTy.Ptr)))
@@ -1962,7 +1968,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 assign(objp, Rvalue.Use(op(vals[0], MTy.Ptr)))
                 let info = temp(MTy.Ptr)
                 assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
-                indirect = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + classSlot), MTy.Ptr)
+                let slot = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + classSlot), MTy.Ptr)
+                indirect = slot
+                self.knowClass(slot, f)
                 operands.add(Operand.Copy(objp))
             } else if m != null {
                 operands.add(arg(vals[0], m))

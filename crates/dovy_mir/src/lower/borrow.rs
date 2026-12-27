@@ -20,7 +20,8 @@ use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, Ty};
 
 use super::{FnLower, Lower, Val};
-use crate::{Base, Kept, MTy, Operand, Place, Terminator};
+use crate::effects::Kept;
+use crate::{Base, MTy, Operand, Place, Terminator};
 
 /// The `var` fields a function may assign, each by the topmost class of its
 /// line and its index; `None` when it may be any.
@@ -420,7 +421,7 @@ impl FnLower<'_, '_> {
         };
         if let Some(&(_, e)) = self.origins.iter().rev().find(|(q, _)| q.base == p.base && q.offset <= p.offset) {
             let text = self.written_as(e);
-            self.func.kept.insert(base, Kept { text, again: None });
+            self.func.marks.kept.insert(base, Kept { text, again: None });
         }
     }
 

@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the two kinds of line 33.1 names, and recorded runs (33.4), which are built in both compilers but for `--secrets` and `@Secret`. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, and recorded runs (33.4), which are built in both compilers but for `--secrets` and `@Secret`. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
@@ -26,7 +26,7 @@ What they share: each one tells the programmer something the compiler already kn
 | Copy of a buffer | A change to a collection or a string whose buffer something else holds ([10.3](10-memory.md#103-copies), [28.1](28-collections-and-streams.md#281-principles)) |
 | Copy of a large value *(informative)* | A value of more than 64 bytes that is assigned, passed or returned where the compiler does not avoid the copy (10.3) |
 | Box | A value converted to `any Trait` ([2.14](02-types.md#214-traits)) or to `dyn` ([2.15](02-types.md#215-the-dyn-type-locked-as-a-feature)) |
-| Count *(informative)* | A reference count raised or lowered, with whether it is atomic, after the compiler's own cancelling (10.4) |
+| Count *(informative)* | A reference count raised or lowered, after the compiler's own cancelling (10.4) |
 | Dynamic call | A call through `any Trait`, `dyn`, an `open` method or a function value |
 | Lock | An object lock or a collection's internal lock taken |
 | Park | A point where the fiber may park, as `@NoSuspend` counts them |
@@ -89,7 +89,8 @@ append (store.dovy:12)
 - **Always** is said of a copy only when the holder is certain: a `let` that was given the place itself (`let backup = data`) and is read later. A holder that is a `var`, that took the place inside another value or on one path only, or that nothing reads again, gives `if shared`. A change to text that is not in a `var` of the function, and a change to a collection that a `for` goes over, are `always` too.
 - **Calls are not expanded**: a line that calls a function says `see NAME`, when something it does, or something it calls, is a cost; a call that costs nothing is not listed. `--costs --deep NAME` adds, under each call, the lines of the callee, through the call graph: a call through `any Trait` lists each implementation, and a call the build cannot see says `unknown`. A call to a function that is being expanded higher on the same path says `recursive` and is not expanded again; a function already expanded on another path (the bottom of a diamond) says `see NAME, above`. The functions of the prelude (`List.map`) are not expanded: `--costs List.map` asks for one. A name that both the program and the standard library have means the program's.
 - **Totals count places in the code, not runs.** The total is the number of lines of each kind, `always` and `if`, outside loops, in the function's text, and names the loops that hold the others. Lines in the two branches of one `if` are both counted. It is not what a run pays: nothing is multiplied by the turns of a loop, and recursion gets no number.
-- **Not listed yet:** checks, until the proofs of chapter 32 say which remain, and what `--counts` adds. A report never says that a function has no checks.
+- **`--costs --counts NAME`** adds what this compiler leaves of the two informative kinds, once it has lent and moved what it can ([10.15](10-memory.md#1015-nocount-no-reference-counting-proved)): under the report of each function asked for, the lines that count a reference, with its name, those that let one go, and those that copy a value of more than 64 bytes. A generic function has one list for each way its instances differ. What only a failure runs is left out, and so is the code of a lambda, which is a function of its own. Whether a count is atomic is known only when the program runs: it is for an object that several fibers hold.
+- **Not listed yet:** checks, until the proofs of chapter 32 say which remain. A report never says that a function has no checks.
 - The report is produced from the checked program before any backend runs. What a backend removes afterwards is the business of `--explain`, and `--costs` never claims it.
 
 ### `@NoCopy`

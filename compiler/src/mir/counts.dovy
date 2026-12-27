@@ -93,7 +93,9 @@ fun countsOf(program: Program, f: Function, source: (Int) -> String): String {
         let at = lines[l] ?? continue
         var items = at.counts.toList().sorted()
         if at.releases > 0 {
-            items.add("lets go of ${at.releases} ${if at.releases == 1 then "reference" else "references"}")
+            // What the end of the function runs is placed where it starts.
+            let end = if l == f.loc.line then " as it ends" else ""
+            items.add("lets go of ${at.releases} ${if at.releases == 1 then "reference" else "references"}$end")
         }
         for n in at.copies.toList().sorted() {
             items.add("copies a value of $n bytes")

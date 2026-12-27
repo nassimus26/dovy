@@ -54,7 +54,7 @@ pub fn last_uses(program: &Program, func: &mut Function) {
 /// `@NoCount`.
 fn again(func: &mut Function, seen: &Seen, at: (usize, usize), l: LocalId, place: Place) -> bool {
     let read = read_after(func, seen, at, l, Some(place));
-    if let Some(kept) = func.kept.get_mut(&l) {
+    if let Some(kept) = func.marks.kept.get_mut(&l) {
         kept.again = read;
     }
     read.is_some()

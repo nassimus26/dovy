@@ -16,7 +16,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PAR
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, textOf}
+import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, effectsSaid, textOf}
 import os
 
 // A function and the type arguments it is called with.
@@ -428,8 +428,7 @@ extend Lower {
         func.optimize = cx.funcHas(f, "Optimize")
         func.inline = inlineHint(f)
         func.hot = cx.funcHas(f, "Hot")
-        func.noAlloc = cx.funcHas(f, "NoAlloc")
-        func.noFail = cx.funcHas(f, "NoFail")
+        self.markFunc(func, f)
         func.noCount = cx.funcHas(f, "NoCount")
         func.noCopy = noCopy.contains(f)
         func.dotAccumulate = cx.source(f).file == preludeFile and lastName(def.name) == "dotAccumulate"
@@ -441,6 +440,7 @@ extend Lower {
             keep.add(owner < 0)
         }
         fl.makeLocals(keep)
+        fl.knowLocals()
         for p in body.params {
             if fl.locals[p] >= 0 {
                 func.params.add(fl.locals[p])
@@ -1106,6 +1106,10 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         // Named only for a proof or a report that reads what is left.
         if l.namesKept {
             moveReferences(l.program)
+        }
+        let said = l.ck.effectsReport
+        if said != null {
+            said.lowered(effectsSaid(l.program, said.asked(), not said.project))
         }
         for b in effectBreaches(l.program, l.cx.bareMain) {
             let func = l.program.functions[b.func]

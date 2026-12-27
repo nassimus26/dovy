@@ -349,10 +349,11 @@ pub fun lambdaImplText(tree: Tree, decl: Int): String {
         // The effects the method is held to are those of the function
         // (34.4).
         if k == Kind.ANNOTATION {
-            if tree.textOf(n).trim() != "@NoSuspend" {
+            let mark = tree.textOf(n).trim()
+            if mark != "@NoSuspend" and mark != "@NoAlloc" and mark != "@NoFail" {
                 return ""
             }
-            marks = "@NoSuspend "
+            marks = "$marks$mark "
         }
     }
     var k = f

@@ -220,6 +220,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         }
         let dest = self.l.mty(ret_ty).map(|t| self.temp(t));
+        self.know_callee(fat, callee);
         self.push(Stmt::Call { dest, callee: Callee::Indirect(fat.field(0, MTy::Ptr)), args: operands });
         let v = self.result_of(dest);
         self.own(v, ret_ty)
@@ -244,6 +245,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let local_tys: Vec<Ty> = body.locals.iter().map(|x| l.tys.subst(x.ty, &subst)).collect();
         let ret_ty = l.tys.fn_of(expr_tys[e.0 as usize]).expect("a function type").1;
         let ret = l.mty(ret_ty);
+        let marks = l.lambda_marks(expr_tys[e.0 as usize]);
         let shown: Vec<String> = targs.iter().map(|t| l.show(*t)).collect();
         let plain: String = shown.join("_").chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let loc = l.loc(body.expr(e).span);
@@ -282,11 +284,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(owner), "Optimize"),
             inline: crate::Inline::Default,
             hot: false,
-            no_alloc: false,
-            no_fail: false,
-            no_count: false,
-            no_copy: false,
-            kept: Default::default(),
+            marks,
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
@@ -343,6 +341,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));
+        f.know_locals();
         let env = f.new_local(MTy::Ptr);
         f.func.params = std::iter::once(env).chain(params.iter().filter_map(|p| f.locals[p.0 as usize])).collect();
         if let Some(t) = ret {

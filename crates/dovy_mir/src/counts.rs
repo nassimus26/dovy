@@ -48,7 +48,7 @@ fn function(program: &Program, f: &Function, source: &impl Fn(usize) -> String) 
                     RuntimeFn::Retain | RuntimeFn::RetainStr | RuntimeFn::RetainDyn => {
                         let of = match args.first() {
                             Some(Operand::Copy(p) | Operand::Addr(p)) => match p.base {
-                                Base::Local(l) | Base::Deref(l) => f.kept.get(&l),
+                                Base::Local(l) | Base::Deref(l) => f.marks.kept.get(&l),
                             },
                             _ => None,
                         };
@@ -82,10 +82,12 @@ fn function(program: &Program, f: &Function, source: &impl Fn(usize) -> String) 
     let mut out = String::from("\n");
     for (line, (counts, releases, copies)) in lines {
         let mut items: Vec<String> = counts.into_iter().collect();
+        // What the end of the function runs is placed where it starts.
+        let end = if line == f.loc.line as usize { " as it ends" } else { "" };
         match releases {
             0 => {}
-            1 => items.push("lets go of 1 reference".into()),
-            n => items.push(format!("lets go of {n} references")),
+            1 => items.push(format!("lets go of 1 reference{end}")),
+            n => items.push(format!("lets go of {n} references{end}")),
         }
         items.extend(copies.iter().map(|n| format!("copies a value of {n} bytes")));
         let text = source(line);

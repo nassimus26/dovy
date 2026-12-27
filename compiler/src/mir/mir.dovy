@@ -277,14 +277,48 @@ pub value LocalRange(pub local: Int, pub low: Int, pub high: Int)
 // it is read again when that is why it cannot move.
 pub value Kept(pub text: String, pub again: Loc?)
 
+// Why a function is held to a mark: it is written on it, on the method it
+// implements or replaces, or in the type the lambda is given as.
+pub enum Held {
+    Own
+    As(owner: String)
+    Type(ty: String)
+}
+
+pub const KNOWN_VALUE: Int = 0
+pub const KNOWN_TRAIT: Int = 1
+pub const KNOWN_CLASS: Int = 2
+
+// What is known of the function at a place: a function value, by the name
+// of what holds it or ""; a member of the method table of the trait type
+// `key`; one of the `methods` of the checked program. The marks are those
+// of its type, or of the method called.
+pub value Known(
+    pub deref: Bool,
+    pub local: Int,
+    pub offset: Int,
+    pub noAlloc: Bool,
+    pub noFail: Bool,
+    pub kind: Int,
+    pub name: String,
+    pub key: Int,
+    pub methods: List<Int>,
+)
+
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
     pub var inline: Inline = Inline.Default
     pub var optimize: Bool = false
     pub var hot: Bool = false
-    // `@NoAlloc` and `@NoFail` (chapter 11.6), proved by `effectBreaches`.
-    pub var noAlloc: Bool = false
-    pub var noFail: Bool = false
+    // `@NoAlloc` and `@NoFail` (chapter 34), with what `effectBreaches`
+    // needs to prove them: the function's number in the checked program,
+    // or -1, what is known of the functions it calls through places, and
+    // the variables of a function type that may be assigned again.
+    pub var noAlloc: Held? = null
+    pub var noFail: Held? = null
+    pub var of: Int = -1
+    pub var known: List<Known> = []
+    pub var loose: List<Int> = []
     // `@NoCount` (chapter 10.15): proved with them.
     pub var noCount: Bool = false
     // `@NoCopy` (chapter 33.1): the checker proved that it copies the
