@@ -1666,6 +1666,9 @@ pub struct Body {
     /// never match, which are not in the program made (32.10). In order.
     pub settled: Vec<(ExprId, bool)>,
     pub never_taken: Vec<PatId>,
+    /// The named facts (13.6) of the variables that have any, for the
+    /// language server.
+    pub facts: Vec<(LocalId, named::Tags)>,
 }
 
 impl Body {

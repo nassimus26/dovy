@@ -29,6 +29,9 @@ pub(crate) struct Entry {
     pub kind: &'static str,
     /// The limit of the proof that was reached (32.9), or empty.
     pub limit: &'static str,
+    /// For a named fact (13.6), the package that gives it: empty for the
+    /// root package.
+    pub given: Option<String>,
 }
 
 /// One condition as data (`--facts --json`), its texts whole.
@@ -44,6 +47,8 @@ pub struct Condition {
     /// Each with where it was established.
     pub facts: Vec<(String, usize)>,
     pub limit: &'static str,
+    /// The package that gives a named fact, empty for the root package.
+    pub given: Option<String>,
 }
 
 /// The name asked for, empty for every function, and what was found.
@@ -122,6 +127,11 @@ fn in_order(mut found: Vec<Entry>, files: &[(&str, &str)]) -> Vec<Entry> {
     found
 }
 
+/// Who gives a named fact, as the listing says it.
+pub(crate) fn given_by(package: &str) -> String {
+    if package.is_empty() { "given by the root package".into() } else { format!("given by package {package}") }
+}
+
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -152,6 +162,7 @@ pub fn take_conditions(files: &[(&str, &str)]) -> Option<Vec<Condition>> {
             proved: e.proved,
             facts: e.facts.iter().map(|(text, at)| (filled(text, source, one_line), *at as usize)).collect(),
             limit: e.limit,
+            given: e.given,
             function: e.func,
             name: e.name,
         }
@@ -203,7 +214,7 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
         let facts: Vec<String> =
             e.facts.iter().map(|(text, at)| format!("{} (line {})", filled(e, text), line(e, *at as usize))).collect();
         let why = match (e.proved, facts.is_empty()) {
-            (true, true) => "known while compiling".into(),
+            (true, true) => e.given.as_deref().map_or("known while compiling".into(), given_by),
             (true, false) => facts.join(", "),
             (false, true) => format!("needs {}", filled(e, &e.needs)),
             (false, false) => format!("needs {}; known: {}", filled(e, &e.needs), facts.join(", ")),
@@ -213,8 +224,12 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
     }
     let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let proved = found.iter().filter(|e| e.proved).count();
+    let given = match found.iter().filter(|e| e.given.is_some()).count() {
+        0 => String::new(),
+        n => format!(" ({n} on a given fact)"),
+    };
     out += &format!(
-        "{}: {}, {proved} proved, {} checked\n",
+        "{}: {}, {proved} proved{given}, {} checked\n",
         count(in_files, "file"),
         count(found.len(), "condition"),
         found.len() - proved

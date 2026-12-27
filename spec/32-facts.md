@@ -407,12 +407,12 @@ src/net.dovy
                                       known: 0 <= a (line 36), b <= xs.count (line 37); missing: a <= b
                                       nearest: a `require(a <= b)` at line 38, or a `requires` on serve
     44  checked  ensures isOrdered(result)    calls isOrdered at each return
-    52  proved   requires Loaded(orders)      given by package orm (line 50)
+    52  proved   requires Loaded("orders")    given by package std.sql (line 50)
 3 files: 212 conditions, 197 proved (1 on a given fact), 15 checked
 ```
 
 - Each line has the place, the outcome, the value with the type it must be, and why: the facts of the proof with the lines that gave them, or what is needed and what is known of the value. A value known while compiling needs no fact.
-- `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome, evidence (`proved`, `checked` or `given`, with the package), the facts the proof used with their lines, and the limit reached when there is one.
+- `dovy check --facts NAME` lists the functions called `NAME`; `--facts --json` gives the same as data, with each condition's place, kind (`index`, `conversion`, `division`, `overflow`, `requires`, `ensures`, `type`), outcome, evidence (`proved`, `checked` or `given`, with the `package`, empty for the root package), the facts the proof used with their lines, and the limit reached when there is one.
 - The editor shows the facts in force at the cursor, and marks each checked condition.
 - `dovy build --release --explain` (27.4) stays the report of what the optimizer did with the checks that remain.
 
@@ -570,7 +570,7 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | `dovy check --effects` ([18.1](18-tooling.md)) | Parking and locks, with the path | Built; allocation and failure are not listed | The same |
 | Validation constraints ([24.1](24-conveniences.md#241-validation)) | Checked where a value is made or changed; constants at compile time | Built (`check/enforce.rs`, `constraints.rs`). They give the checker no fact | The same (`check/enforce.dovy`, `check/evaluated.dovy`) |
 | `@Requires(key)` ([11.9](11-concurrency.md)) | A context key is bound at the call | Built (`dovy_hir/src/requires.rs`) | Built (`check/requires.dovy`) |
-| Named facts, `T[f]`, `@Gives` ([13.6](13-annotations-and-comptime.md#136-annotations-that-act)) | Declared by a package, carried with the value | Built (`named.rs`, `check/named.rs`), for the receivers, parameters and results of functions, inside other types too; loaded relations ([24.6](24-conveniences.md)) are the fact `Loaded` of `sql`. A `var` has none. Not yet: facts in a bound, a fact a member needs, the `given` lines of `dovy check --facts` and of `dovy audit` | The same (`hir/named.dovy`, `check/named.dovy`) |
+| Named facts, `T[f]`, `@Gives` ([13.6](13-annotations-and-comptime.md#136-annotations-that-act)) | Declared by a package, carried with the value | Built (`named.rs`, `check/named.rs`), for the receivers, parameters, results and bounds of functions, inside other types too, and for the members marked `@Requires(fact)`; loaded relations ([24.6](24-conveniences.md)) are the fact `Loaded` of `sql`. A `var` has none. `dovy check --facts` lists those a call asks for with the package that gives them, and the editor shows them on hover. Not yet: their lines in `dovy audit` | The same (`hir/named.dovy`, `check/named.dovy`) |
 | Integer ranges | Literals that do not fit are errors; conversions and arithmetic are checked at run time | Built. No range is known to the type checker | The same |
 | Checks removed in loops ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | One test before the loop, then a copy without checks; element ranges of local lists; counters | Built in lowering (`dovy_mir/src/lower/affine.rs`, `small.rs`, `counter.rs`, `range.rs`), for release speed. Nothing is proved for the language: a dev build keeps the checks | The same (`lower/affine.dovy`, `small.dovy`, `range.dovy`) |
 | `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | Checks left in loops after optimization | Built (`dovy_codegen_llvm/src/residue.rs`) | Built (`codegen/residue.dovy`) |

@@ -10,7 +10,7 @@
 // put one expression around another in place, as the Rust one does.
 
 import types.{Type, TypeNames, ERROR}
-import hir.Program
+import hir.{Program, Tags}
 
 // The kinds of expression, with what their fields hold.
 pub const E_LIT: Int = 0           // lit
@@ -219,6 +219,9 @@ pub class Body {
     // that never match, which are not in the program made (32.10).
     pub var settled: Map<Int, Int> = [:]
     pub var neverTaken: Set<Int> = Set<Int>()
+    // The named facts (13.6) of the variables that have any, for the
+    // language server.
+    pub var facts: Map<Int, Tags> = [:]
 }
 
 // A lanes loop `live` over the variable `list`, and the loop as written.
