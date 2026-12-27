@@ -1,0 +1,21 @@
+// A class with `hash` and no `Eq` is a map key and a set element by identity.
+class Key(pub let n: Int) : Hash {
+    override fun hash(): Int = 1
+}
+
+fun main() {
+    let a = Key(1)
+    let b = Key(1)
+    var m: Map<Key, Int> = [:]
+    m[a] = 2
+    print("${m[a]} ${m[b]} ${m.count}")
+    m[b] = 3
+    m[a] = 4
+    print("${m[a]} ${m[b]} ${m.count}")
+    m.remove(a)
+    print("${m[a]} ${m[b]} ${m.count}")
+    var s: Set<Key> = Set.of([a, b, a])
+    print("${s.count} ${a in s} ${Key(1) in s}")
+    s.remove(b)
+    print("${s.count} ${b in s}")
+}
