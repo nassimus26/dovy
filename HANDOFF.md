@@ -52,7 +52,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
   much to promise while nobody outside uses the stack): the units done in
   Phases 0 to 5 and 7 over 115.2, that is every phase but the migration demo
-  (6) and the stable release (8). When a row's Done changes, update it with
+  (6) and version 0.7 (8). When a row's Done changes, update it with
   the overall figure in `spec/roadmap.md`, the README's "Total to 0.6" row and
   the `overall` line and the `overall-bar` width (the 0.6 figure) of
   `site/index.html` and `site/roadmap.html`.
@@ -61,7 +61,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
-  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
+  5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Version 0.6: ready to use
   Phase 7, 1.0 Phase 8.
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
