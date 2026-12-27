@@ -177,7 +177,7 @@ error: `ship` needs `Paid`, which a call through a function value does not check
     |             ^^^^
     |
 help: call it in a lambda: `{ ... -> ship(...) }`
-error: a type names facts only in the parameters and the result of a function
+error: a type names facts only in the parameters, the result and the bounds of a function
    --> named_facts.dovy:110:20
     |
 110 |     let kept: Order[Paid] = paid

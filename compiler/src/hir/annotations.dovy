@@ -511,7 +511,11 @@ extend Collector {
         scope = []
         checkComposed()
         for p in noted {
-            readUses(p.file, p.tree, if p.uses.count > 0 then p.uses else p.tree.nodes(p.node), p.on, p.id, p.index, p.target)
+            var uses = if p.uses.count > 0 then p.uses else p.tree.nodes(p.node)
+            if p.on == ON_FUNC and not program.namedFacts.isEmpty {
+                uses = uses.filter { a -> not self.memberNeeds(p.file, p.tree, p.node, a, p.id) }
+            }
+            readUses(p.file, p.tree, uses, p.on, p.id, p.index, p.target)
             if p.on == ON_FUNC {
                 self.readSignature(p.file, p.tree, p.node, p.id)
             }

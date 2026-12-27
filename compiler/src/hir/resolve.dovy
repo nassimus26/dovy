@@ -700,7 +700,7 @@ extend Collector {
         return ty
     }
 
-    fun selfType(selfAdt: Int): Type {
+    internal fun selfType(selfAdt: Int): Type {
         // Inside a trait, `Self` is a type parameter of that name.
         let p = scoped("Self")
         if p >= 0 {
@@ -754,6 +754,7 @@ extend Collector {
 
     // A trait named with its type arguments: `Shape`, `Into<String>`.
     internal fun traitRef(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+        self.strayFacts(file, tree, node)
         var names: List<Int> = []
         if tree.kinds[node] == Kind.PATH_TYPE {
             let path = tree.child(node, Kind.PATH)

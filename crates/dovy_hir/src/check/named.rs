@@ -447,6 +447,20 @@ impl BodyCk<'_> {
         out
     }
 
+    /// The facts of a map literal: those that every key has, and those that
+    /// every value has.
+    pub(super) fn map_facts(&mut self, pairs: &[(ExprId, ExprId)]) -> Tags {
+        if !self.facts_on() {
+            return Tags::default();
+        }
+        let (mut keys, mut values) = (Tags::never(), Tags::never());
+        for (k, v) in pairs {
+            keys = keys.join(self.tags_of(*k));
+            values = values.join(self.tags_of(*v));
+        }
+        Tags { args: vec![keys, values], ..Tags::default() }
+    }
+
     /// `call` is `recv.copy(...)`, with the fields in `given` made anew.
     pub(super) fn tag_copy(&mut self, call: ExprId, recv: ExprId, adt: AdtId, given: &[(usize, ExprId)]) {
         if self.facts_on() {
