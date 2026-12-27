@@ -150,12 +150,12 @@ fun simChaos(seed: Int): String {
         // Node 3 crashes, its unsynced writes torn; a new node, 4, joins in
         // its place, and the cluster moves node 3's replicas to it.
         sim.crash(2)
-        live.set(2, null)
+        put(live, 2, null)
         servers[2]?.close()
         sleep(Duration(200000000))
         let back = sim.restart(2, labels = streamLabels(4)).ok() ?? fail("restart")
         assert soon({ back.nodes().count == 3 })
-        live.set(2, simBroker(sim, 2, 4, back, [peers[0], peers[1], peers[2], RaftPeer(4, back.node)], true))
+        put(live, 2, simBroker(sim, 2, 4, back, [peers[0], peers[1], peers[2], RaftPeer(4, back.node)], true))
         scope.join()
         scope.close()
         let now = live.all()
@@ -224,9 +224,20 @@ internal shared class SimServers(first: List<StreamServer?>) {
 
     internal fun all(): List<StreamServer?> = list
 
-    internal fun set(i: Int, s: StreamServer?) {
-        list[i] = s
+    // Gives back the list it replaces, for a broker to be closed outside
+    // this lock.
+    internal fun swap(next: List<StreamServer?>): List<StreamServer?> {
+        let old = list
+        list = next
+        return old
     }
+}
+
+// Puts `s` in the place `i`; one fiber alone does it.
+fun put(live: SimServers, i: Int, s: StreamServer?) {
+    var next = live.all()
+    next[i] = s
+    let _ = live.swap(next)
 }
 
 @Serial

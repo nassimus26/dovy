@@ -31,9 +31,20 @@ internal shared class SimNodes(first: List<CacheServer?>) {
 
     internal fun all(): List<CacheServer?> = list
 
-    internal fun set(i: Int, s: CacheServer?) {
-        list[i] = s
+    // Gives back the list it replaces, for a server to be closed outside
+    // this lock.
+    internal fun swap(next: List<CacheServer?>): List<CacheServer?> {
+        let old = list
+        list = next
+        return old
     }
+}
+
+// Puts `s` in the place `i`; one fiber alone does it.
+fun put(live: SimNodes, i: Int, s: CacheServer?) {
+    var next = live.all()
+    next[i] = s
+    let _ = live.swap(next)
 }
 
 // Runs a command on whichever node leads its slot: the answer, or null
@@ -112,25 +123,25 @@ fun simChaos(seed: Int): String {
         // Node 3 crashes, its unsynced writes torn; a new node, 4, joins in
         // its place, and the cluster moves node 3's replicas to it.
         sim.crash(2)
-        live.set(2, null)
+        put(live, 2, null)
         servers[2]?.close()
         sleep(Duration(200000000))
         let back = sim.restart(2, labels = cacheLabels(4)).ok() ?? fail("restart")
         assert soon({ back.nodes().count == 3 })
         let peers4 = [peers[0], peers[1], peers[2], RaftPeer(4, back.node)]
-        live.set(2, simNode(sim, 2, 4, back, peers4, true))
+        put(live, 2, simNode(sim, 2, 4, back, peers4, true))
         sleep(Duration(300000000))
         // Node 1 crashes and comes back on its own disk: it loads its
         // groups' snapshots and logs, torn where they were not synced.
         sim.crash(0)
-        live.set(0, null)
+        put(live, 0, null)
         servers[0]?.close()
         sleep(Duration(100000000))
         let again = sim.restart(0, labels = cacheLabels(1)).ok() ?? fail("restart node 1")
         assert soon({ again.nodes().count == 3 })
         var peersBack = [RaftPeer(1, again.node)]
         peersBack.addAll(peers4.drop(1))
-        live.set(0, simNode(sim, 0, 1, again, peersBack, false))
+        put(live, 0, simNode(sim, 0, 1, again, peersBack, false))
         scope.join()
         scope.close()
         let now = live.all()
