@@ -986,6 +986,7 @@ core/List.all	pub fun all ( predicate : ( T ) -> Bool ) : Bool
 core/List.any	pub fun any ( predicate : ( T ) -> Bool ) : Bool
 core/List.binarySearch	pub fun binarySearch ( element : T ) : Int ?
 core/List.clear	pub mut fun clear ( ) : Unit
+core/List.copy	pub fun copy ( ) : List < T >
 core/List.countWhere	pub fun countWhere ( predicate : ( T ) -> Bool ) : Int
 core/List.drop	pub fun drop ( n : Int ) : List < T >
 core/List.dropWhile	pub fun dropWhile ( predicate : ( T ) -> Bool ) : List < T >
@@ -1043,6 +1044,7 @@ core/Map	pub annotation Map ( first : String , second : String = " " , third : S
 core/Map	pub value Map < K : Hash , V > ( pairs : List < ( K , V ) > = [ ] , entryLive : List < Bool > = [ ] , slots : List < Int > = [ ] , live : Int = 0 , ) : MutableKeyed < K , V > , Buildable < ( K , V ) >
 core/Map.clear	pub mut fun clear ( )
 core/Map.containsKey	pub fun containsKey ( key : K ) : Bool
+core/Map.copy	pub fun copy ( ) : Map < K , V >
 core/Map.get	pub fun get ( key : K ) : V ?
 core/Map.getOrDefault	pub fun getOrDefault ( key : K , default : V ) : V
 core/Map.include	pub mut fun include ( element : ( K , V ) )
@@ -1104,6 +1106,7 @@ core/Neg	pub trait Neg < Out = Self >
 core/Neg.neg	fun neg ( ) : Out
 core/Negative	pub annotation Negative ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/NoAlloc	pub annotation NoAlloc on Function
+core/NoCopy	pub annotation NoCopy on Function
 core/NoFail	pub annotation NoFail on Function
 core/NoInline	pub annotation NoInline on Function
 core/NoSuspend	pub annotation NoSuspend on Function
@@ -1217,6 +1220,7 @@ core/Set	pub value Set < T : Hash > ( map : Map < T , __Member > = Map ( ) ) : M
 core/Set.add	pub mut fun add ( element : T ) : Bool
 core/Set.clear	pub mut fun clear ( )
 core/Set.contains	pub fun contains ( element : T ) : Bool
+core/Set.copy	pub fun copy ( ) : Set < T >
 core/Set.include	pub mut fun include ( element : T )
 core/Set.iterator	pub fun iterator ( ) : SetIterator < T >
 core/Set.of	pub static fun of ( elements : List < T > ) : Set < T >

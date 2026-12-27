@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the [roadmap](roadmap.md), keeping the architecture of this chapter: the Dovy-written compiler is in `compiler/`, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust compiler (the `selfhost` test compares their syntax trees). It is built with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
+Dovy has two compilers. The Rust compiler bootstraps the compiler written in Dovy in `compiler/` ([21.11](#2111-self-hosting)). Each stage must agree with the corresponding Rust stage. For example, the `selfhost` test compares their syntax trees. The architecture has three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
 
 ## 21.1 Pipeline
 
@@ -172,7 +172,7 @@ The internal calling convention and layouts are not stable. The stable boundarie
 - **Scheduler.** Work-stealing, with one carrier thread per core and one run queue per thread.
 - **Fiber stacks.** Each fiber gets a reserved virtual stack; physical memory is committed as it is used ([Q8](decisions.md#q8)). On Linux and macOS compiled code tests the stack at the start of each function and stacks need no guard page ([9.6](09-errors.md), [11.1](11-concurrency.md)); on Windows each has one.
 - **I/O.** `io_uring` on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with `epoll` and the I/O thread pool as the fallback for older kernels, `kqueue` on macOS, IOCP on Windows. Buffers are reference-counted `Bytes` slices, so data is not copied between the kernel, the parser and the handler ([27.10](27-performance.md#2710-web-and-io)).
-- **Preemption.** Fibers yield at I/O, at `await`, at lock and channel operations, and at a check on every loop back-edge and function entry ([11.1](11-concurrency.md#how-fibers-are-scheduled)).
+- **Preemption.** A program that starts fibers polls at function entry and loop back-edges. Counted loops may poll once per 1,024 iterations. Programs that start no fibers omit these polls ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)). Yielding does not deliver cancellation ([11.4](11-concurrency.md#114-cancellation-and-timeouts)).
 - **Timers.** A hierarchical timer wheel per thread.
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.
 - **Allocator.** Per-thread free lists with size classes; large objects from the OS, page-aligned, on huge pages when asked for ([17.10](17-standard-library.md#1710-files-bytes-and-memory-for-systems-software)). Allocations charged to a `memory.Budget` are counted against it.
@@ -188,7 +188,7 @@ No single code generator serves every goal of Dovy. Cranelift compiles an order 
 | Backend | Used for | Why |
 |---|---|---|
 | **Cranelift** | Dev builds of native tier-1 and tier-2 targets, `dovy run --watch`, the REPL, the JIT of hot reload, and compile-time code that runs often enough to be worth compiling ([chapter 13](13-annotations-and-comptime.md)) | Build speed: the dev-build target of under a second for a one-function change ([goal 4](../SPEC.md#goals)) is out of reach with LLVM |
-| **LLVM** | Release builds at full optimization with whole-program optimization and PGO ([27.3](27-performance.md#273-the-release-backend)); every build of WebAssembly, tier-3 and embedded targets (`thumbv7em`, `riscv32`, the `freestanding` profile of [23.8](23-targets-and-execution.md#238-running-without-the-runtime)); the last step of the MLIR path | Peak speed and reach |
+| **LLVM** | Release builds at full optimization with whole-program optimization and PGO ([27.3](27-performance.md#273-the-release-backend)); every build of WebAssembly, tier-3 and embedded targets (`thumbv7em`, `riscv32`, the `freestanding` profile of [23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs)); the last step of the MLIR path | Peak speed and reach |
 | **MLIR** | Tensor expressions and graphs ([27.6](27-performance.md#276-tensors)), `@Kernel` functions ([27.7](27-performance.md#277-gpu-programming)), automatic differentiation of tensor code ([27.8](27-performance.md#278-automatic-differentiation)), and sharded tensors over many devices ([29.10](29-distributed-execution.md#2910-data-parallel-work-on-a-cluster)) | Fusion, tiling and layout choices need a representation that still knows the operations are tensor operations; MLIR's `linalg`, `vector`, `gpu` and `spirv` dialects are that representation, shared with the rest of the ML compiler world |
 
 ### How the MLIR path works
@@ -271,7 +271,7 @@ Tier 1 (tested on every change) is every major native platform, macOS, Linux and
 
 ## 21.11 Self-hosting
 
-Rewriting the compiler in Dovy is not a goal before 1.0. The standard library, the test framework and the migrators' output are the proving ground for the language.
+The compiler is written in Dovy as well as in Rust, as the opening of this chapter says: both build the conformance suite, and each status in this specification says which of the two has a feature. The standard library, the test framework and the migrators' output remain the proving ground for the language.
 
 ---
 

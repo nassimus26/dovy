@@ -573,7 +573,7 @@ pub fun pageApi(): ScriptApi = ScriptApi("page", version = 1)
         Ok(ScriptValue.Null)
     }
 
-pub const PBKDF2_ROUNDS: Int = 120000
+pub const PBKDF2_ROUNDS: Int = 600_000
 
 fun setSessionValue(call: HostCall, name: String, value: ScriptValue): Result<ScriptValue, String> {
     var m = sessionMap(call)

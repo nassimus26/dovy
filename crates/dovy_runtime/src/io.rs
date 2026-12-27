@@ -89,12 +89,21 @@ fn read_line_job(arg: *mut u8) {
 /// `out` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_read_line(out: *mut Str) -> u8 {
-    if crate::record::on() {
-        crate::record::outside(b"reading the console (recorded from stage 3)");
+    use crate::record::CONSOLE;
+    if crate::record::on()
+        && let Some((status, text)) = crate::record::system_replayed(CONSOLE, 0, b"", b"", false)
+    {
+        if status != 0 {
+            return 0;
+        }
+        // SAFETY: guaranteed by the caller.
+        unsafe { out.write(crate::new_str(text.len(), |dst| dst.copy_from_slice(text))) };
+        return 1;
     }
     let mut line = Line { bytes: core::ptr::null_mut(), len: 0, cap: 0, got: false };
     fiber::offload(read_line_job, (&raw mut line).cast(), true);
     if !line.got {
+        crate::record::system_recorded(CONSOLE, 0, b"", b"", false, 1, b"");
         return 0;
     }
     // SAFETY: `bytes` holds `len` bytes when not null.
@@ -119,6 +128,7 @@ pub unsafe extern "C" fn dovy_rt_read_line(out: *mut Str) -> u8 {
         // SAFETY: from `sys::alloc`, and no longer used.
         unsafe { sys::dealloc(line.bytes) };
     }
+    crate::record::system_recorded(CONSOLE, 0, b"", b"", false, 0, s.bytes());
     // SAFETY: guaranteed by the caller.
     unsafe { out.write(s) };
     1

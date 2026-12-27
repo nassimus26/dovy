@@ -106,7 +106,7 @@ An index list in brackets is passed to `Index.get` as a tuple. Each element may 
 - **Random numbers.** `math.Random(seed)` is xoshiro256** with its state filled from the seed by SplitMix64, so a seed gives the same numbers on every machine and in every build: `next()` (64 bits as `u64`), `long()`, `below(n)` (every value of `0..<n` as likely, by rejection), `between(from, until)`, `double()` (53 bits in [0, 1)), `doubleBetween`, `bool(chance)`, `gaussian(mean, deviation)` (Box-Muller), `bytes(count)`, `pick(items)` (null when empty), `shuffled(items)` (Fisher-Yates) and `sample(items, count)`. `Random()` draws its seed from the system's secure source without linking `crypto`, or under `test.random(seed)` from the test's sequence (19.7), and `startSeed` gives the seed back so a run can be repeated. It is not for secrets: `crypto.random` is. Tested by `run/math_random.dovy` against the reference algorithm, in every build and the reference interpreter. Not yet: `list.shuffled()` with the prelude's own generator, and other distributions (exponential, Poisson).
 - The usual functions are methods of the float types in the prelude, so they need no import: `exp`, `exp2`, `expm1`, `log` (natural), `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `cbrt`, `sqrt`, `floor`, `ceil`, `round` (halves away from zero), `trunc`, `abs`, `pow(exponent)` (also `x ** y`), `atan2(x)` (`y.atan2(x)`, the angle of the point `(x, y)`) and `hypot(other)`, `gamma()`, `lnGamma()` (the logarithm of `|gamma()|`), `erf()` and `erfc()`, with the getters `isNaN`, `isInfinite` and `isFinite`. They are the C math library's functions, declared once in the prelude (`@Foreign`), so a program that declares one of them itself shares the same C function, and they give the same results compiled, in the reference interpreter and at compile time (`const HALF_PI = 1.0.atan2(0.0)`), where the compiler calls the same library. `math` provides the constants (`PI`, `TAU`, `E`, `SQRT2`, `LN2`, `LN10`) and the aliases `π` and `τ`.
 - Status: `x.sqrt()` is one instruction on every target, on `f64`, `f32`, `f16` and `bf16`: correctly rounded, NaN for a negative number, a half computed in `f32` and rounded once. The other functions, `**` on floats and `math`'s constants are implemented on `f64` and `f32`, and on `f16` and `bf16` computed in `f32` and rounded once (`run/float_math.dovy`); every float type implements `Pow`, so `a ** b` in generic code bounded by `Pow` calls `pow` (`run/generic_pow.dovy`).
-- `Float` follows IEEE 754. `NaN` is not equal to itself; `x.isNaN` tests for it. The comparison operators follow IEEE 754 in direct and in generic code alike, and sorting uses the IEEE total order, so a list with NaNs still sorts; the full rules are in [25.9](25-semantics.md#259-floating-point).
+- `f64` and `f32` follow IEEE 754. `NaN` is not equal to itself; `x.isNaN` tests for it. The comparison operators follow IEEE 754 in direct and in generic code alike, and sorting uses the IEEE total order, so a list with NaNs still sorts; the full rules are in [25.9](25-semantics.md#259-floating-point).
 - Generic numeric code is written against the `Number`, `Integer` and `Real` traits: `fun mean<T: Real>(xs: List<T>): T`.
 
 ## 14.5 Fast loops
@@ -166,16 +166,21 @@ Details of the bridge are in [chapter 15](15-interop.md).
 
 ## 14.7 Native tensors
 
-`Tensor<T>` is part of 1.0. It is a value type with copy-on-write storage, strided views, broadcasting and the operators above, and it lives on a device: the CPU or a GPU.
+The host type `Tensor<T>` has value semantics, copy-on-write storage, strided views and broadcasting. Device operations use `gpu.tensor.DeviceTensor`, currently for `f32` elements. The type tells you when data crosses the device boundary. Even the CPU backend of a `Device` uses this separate type.
 
 ```kotlin dovy
-import tensor.{Tensor}
+import tensor.{Tensor, randn}
 import gpu.{Device}
+import gpu.tensor.{to}
 
-let gpu = Device.best()?
-let x = Tensor.randn([64, 784], on = gpu)
-let w = Tensor.randn([784, 10], on = gpu)
-let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fused kernel
+fun main(): Result<Unit> {
+    let dev = Device.best()?
+    let x: Tensor<f32> = randn([64, 784], seed = 1)
+    let w: Tensor<f32> = randn([784, 10], seed = 2)
+    let y = x.to(dev) @ w.to(dev)
+    print(y.toCpu().shape)
+    Ok(Unit)
+}
 ```
 
 - Chains of element-wise operations and reductions are fused into one loop or one GPU kernel, with no temporaries.

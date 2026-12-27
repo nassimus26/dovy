@@ -311,19 +311,8 @@ pub fn recorder() -> u32 {
     RECORDER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether the program is built for a recorded run (chapter 33.4): its
-/// atomic operations are then calls of the runtime, which records their
-/// order, rather than instructions. `dovy run --record` and `dovy replay`
-/// build that way, and nothing else does.
-static RECORDED_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_recorded_build(on: bool) {
-    RECORDED_BUILD.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn recorded_build() -> bool {
-    RECORDED_BUILD.load(std::sync::atomic::Ordering::Relaxed)
-}
+/// Whether the program is built for a recorded run (chapter 33.4).
+pub use dovy_mir::{recorded_build, set_recorded_build};
 
 pub const BUILT_CRANELIFT: usize = 1;
 pub const BUILT_LLVM: usize = 2;

@@ -59,6 +59,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Hot` | Functions | Report every remaining check, count and allocation in its loops; [chapter 27](27-performance.md#274-checks-that-cost-nothing-in-hot-loops) |
 | `@AsWritten` | Functions | Compile the function as written, never as an algorithm the compiler recognises in it; [27.5](27-performance.md) |
 | `@NoSuspend`, `@NoAlloc`, `@NoFail` | Functions | Prove that the function never parks, never allocates, never fails, through every call it may make; [chapter 11](11-concurrency.md#116-shared-class). `@NoSuspend` can also be written before a function type; [chapter 34](34-effects.md) |
+| `@NoCopy` | Functions | Refuse a copy of a buffer that the program did not write as `copy()`, through every call the function makes; [chapter 33](33-costs-states-compatibility.md#331-costs-made-visible) |
 | `@Interrupt(line)` | Functions | The function a microcontroller runs when the interrupt line asks; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 | `@PanicHandler` | Functions | The function a microcontroller runs when its program stops by a failure; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
 | `@Allocate`, `@Deallocate` | Functions | The functions a microcontroller's program gives its own memory with, in place of the heap; [chapter 23](23-targets-and-execution.md#238-embedded-and-freestanding-programs) |
@@ -264,7 +265,7 @@ The rules for facts:
 
 - **A fact belongs to the static type of an expression**, written `T[f1, f2]`; `T[f1]` is a subtype of `T`, and `T[f1, f2]` of `T[f1]`. A function's parameter and result types can name facts; nothing else can.
 - **Introduction.** Only a function the fact's declaring package marks with `gives(...)` introduces a fact, and the package is trusted for it, as a library is trusted for its `unsafe` code. A library generating such a function must establish what the fact promises in the code it generates (for `Loaded("orders")`, that the relation was read). Whether a package's facts are trustworthy is a review question like any `unsafe`; `dovy audit` lists every fact a build trusts and who gives it.
-- **Joins.** Where two branches meet (`if`, `match`, `?:`) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is `List<Row>`.
+- **Joins.** Where two branches meet (`if`, `match`, `??`) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is `List<Row>`.
 - **Copies.** `copy(...)` keeps the facts that do not depend on the replaced fields. Each fact declares what it depends on (`fact Loaded(path: String) on Row depends path`): `copy(orders = xs)` keeps `Loaded("orders")` only if `xs` itself has the facts the relation needs, otherwise it drops it.
 - **Invalidation.** Assigning a field that a fact depends on drops the fact from that variable from then on. A `var` of type `T[f]` cannot receive a `T` without the fact.
 - **Generics.** A bound may require facts: `fun total<R: Row[Loaded("orders")]>(r: R)`. Type arguments carry their facts.
@@ -445,7 +446,7 @@ annotation Entity(table: String) on Type {
     comptime fun apply(target: TypeDecl) {
         target.visit(object : DeclVisitor {
             override fun field(f: FieldDecl) {
-                if f.type.isNullable && f.annotation<Id>() != null {
+                if f.type.isNullable and f.annotation<Id>() != null {
                     f.error("an @Id field cannot be nullable")
                 }
             }
@@ -479,7 +480,7 @@ annotation Builder on Type {
             pub class Builder {
                 $(fields.map { p -> quote { var ${p.name}: ${p.type}? = null } })
                 pub fun build(): ${target.asType} =
-                    ${target.asType}($(fields.map { p -> quote { ${p.name} ?: fail("${p.name} is required") } }))
+                    ${target.asType}($(fields.map { p -> quote { ${p.name} ?? fail("${p.name} is required") } }))
             }
         })
         target.addStaticMethod(quote { pub fun builder(): Builder = Builder() })

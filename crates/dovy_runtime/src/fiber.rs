@@ -1077,6 +1077,8 @@ static mut TIMERS: usize = 0;
 static mut ASKED_WAITERS: *mut Fiber = null_mut();
 /// The number of the next timeout.
 static mut NEXT_TIMER: u64 = 1;
+/// A carrier found every fiber waiting, and is ending the program.
+static mut DEADLOCKED: bool = false;
 /// Blocking calls queued for, or running on, the I/O threads.
 static mut IO_PENDING: usize = 0;
 /// Fibers waiting for a descriptor (see [`wait_fd`]).
@@ -3244,7 +3246,11 @@ fn park_counted() {
                 && FD_WAITING == 0
                 && EXTERNAL == 0
                 && !LIBRARY
+                && !DEADLOCKED
             {
+                // Said once: another carrier that looks again before the
+                // program has ended waits for its end.
+                DEADLOCKED = true;
                 unlock();
                 if crate::record::on() {
                     // A recording says that its program ended this way.

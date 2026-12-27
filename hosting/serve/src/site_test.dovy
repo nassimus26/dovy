@@ -207,7 +207,9 @@ fun phpSite(name: String): String {
     _ = fs.writeText(fs.join(dir, "login.dovy"), "import page\npage.setSession(\"user\", \"ada\")\npage.setSession(\"visits\", 3)\npage.setSession(\"tags\", [\"a\", \"b\"])\npage.renewSession()\npage.flash(\"note\", \"Welcome\")\nprint(page.csrfToken().byteCount)\n")
     _ = fs.writeText(fs.join(dir, "me.dovy"), "import page\nprint([page.session(\"user\"), page.session(\"visits\"), page.session(\"tags\"), page.takeFlash(\"note\"), page.takeFlash(\"note\")])\n")
     _ = fs.writeText(fs.join(dir, "form.dovy"), "import page\nprint(page.checkCsrf())\nprint(page.formAll(\"tag\"))\n")
-    _ = fs.writeText(fs.join(dir, "pw.dovy"), "import page\nlet h = page.hashPassword(\"s3cret\")\nprint([page.verifyPassword(\"s3cret\", h), page.verifyPassword(\"wrong\", h), page.verifyPassword(\"s3cret\", \"junk\")])\n")
+    // A previous page hash for the test password, PBKDF2-SHA256 with a fixed test salt.
+    let oldHash = "pbkdf2-sha256\$120000\$01010101010101010101010101010101\$56c975bef9889fad99a9deb94a647a41a51c634a32148e90434fb694d595f9dd"
+    _ = fs.writeText(fs.join(dir, "pw.dovy"), "import page\nlet old = \"$oldHash\"\nlet h = page.hashPassword(\"s3cret\")\nprint([page.verifyPassword(\"s3cret\", h), page.verifyPassword(\"wrong\", h), page.verifyPassword(\"s3cret\", \"junk\"), page.passwordNeedsRehash(h), page.verifyPassword(\"s3cret\", old), page.passwordNeedsRehash(old)])\n")
     _ = fs.writeText(fs.join(dir, "up.dovy"), "import page\nlet u = page.upload(\"photo\") ?? return\nprint(u)\nprint(page.form(\"title\"))\npage.saveUpload(\"photo\", \"data/photos/\${page.safeFileName(\"../x y.png\")}\")\nprint(\"saved\")\n")
     _ = fs.writeText(fs.join(dir, "up-bad.dovy"), "import page\npage.saveUpload(\"photo\", \"photos/x.png\")\n")
     return dir
@@ -251,7 +253,8 @@ test "sessions keep typed values, renew their id, flash and CSRF" {
 test "password hashes" {
     let dir = phpSite("pw")
     let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
-    assert bodyOf(get(site, "/pw")) == "[true, false, false]\n"
+    assert PBKDF2_ROUNDS == 600_000
+    assert bodyOf(get(site, "/pw")) == "[true, false, false, false, true, true]\n"
     _ = fs.removeAll(dir)
 }
 

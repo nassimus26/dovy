@@ -14,7 +14,7 @@
 //! random source, the number of cores and what the runtime reports about
 //! itself.
 //!
-//! **Stage 2**, in part: the order of the ordered operations. A fiber's
+//! **Stage 2**: the order of the ordered operations. A fiber's
 //! steps depend on another fiber only where the runtime lets one see or
 //! wait for another: starting a fiber and its end, waiting for one, a
 //! cancellation and each look at it, a task's failure, taking and giving
@@ -31,10 +31,14 @@
 //! preemption checks is needed, since what a fiber does between two of
 //! its ordered operations depends on no other fiber.
 //!
-//! Everything else that reaches outside a fiber (a
-//! parallel loop, a weak reference to a shared object, a file, a socket,
-//! a process, the console's input, a foreign call, a platform thread) is
-//! outside what is built: the recording ends there with a mark, and the
+//! **Stage 3**: the result of each operation on a file, the network or a
+//! process, of each line read from the console and of each look at what
+//! the system asked of the program ([`FILE`] and the kinds after it): the
+//! replay gives it back and touches nothing. An operation whose arguments
+//! are not the recorded ones, the bytes it writes among them, diverges.
+//!
+//! Everything else that reaches outside a fiber (a parallel loop, a test
+//! clock, a foreign call, a platform thread) is outside what is built: the recording ends there with a mark, and the
 //! replay stops there and says so ([`outside`]). The program that is
 //! recorded is never stopped.
 //!
@@ -88,7 +92,7 @@ const FORMAT: u32 = 2;
 /// What the header holds a digest of, under the recording's key: a replay
 /// given another key says so at the start, not at the first operation.
 const KEY_CHECK: &[u8] = b"dovy recording key";
-const STAGE: u32 = 2;
+const STAGE: u32 = 3;
 
 /// Whether this run is a replay.
 #[inline(always)]
@@ -98,8 +102,17 @@ pub(crate) fn replaying() -> bool {
 
 /// The kinds of operation. Below `0x40`, inputs.
 const CLOCK: u8 = 1;
-const SYSTEM: u8 = 2;
+pub(crate) const SYSTEM: u8 = 2;
 const CARRIERS: u8 = 3;
+/// An operation on a file, on the network or on a process, and what the
+/// system asked of the program: the status and the result. A replay gives
+/// them back and does nothing outside.
+pub(crate) const FILE: u8 = 4;
+pub(crate) const NETWORK: u8 = 5;
+pub(crate) const PROCESS: u8 = 6;
+pub(crate) const SIGNAL: u8 = 7;
+/// A line of the console's input, with status 1 at its end.
+pub(crate) const CONSOLE: u8 = 8;
 /// From `0x40`, the ordered operations. A fiber starts another, whose
 /// number is the object; a fiber's function has returned.
 const START: u8 = 0x40;
@@ -152,6 +165,20 @@ pub(crate) const RETIRE: u8 = 0x71;
 /// twice how deep in such releases the fiber is, plus 1 for the first of
 /// a round.
 pub(crate) const RECLAIM: u8 = 0x72;
+/// A fiber gives up a reference to a shared object whose end the program
+/// can see: the value says whether it was the last one, so this fiber runs
+/// its `close()` and releases what it holds. A fiber about to change a
+/// list of such objects finds whether it alone holds the list, which it
+/// then changes in place. A weak reference to a shared object is read: the
+/// value says whether the object was still there.
+pub(crate) const GIVE_UP: u8 = 0x78;
+pub(crate) const ALONE: u8 = 0x79;
+pub(crate) const WEAK_READ: u8 = 0x7A;
+/// The program reads the identity of an object: the value is the address
+/// it had in the recorded run.
+const IDENTITY: u8 = 0x7B;
+/// A fiber asks which stripe of a striped counter it adds to: the value.
+const STRIPE: u8 = 0x7C;
 pub(crate) const LOAD: u64 = 1;
 pub(crate) const STORE: u64 = 2;
 pub(crate) const SWAP: u64 = 3;
@@ -795,6 +822,11 @@ fn kind_name(kind: u8) -> &'static [u8] {
         CLOCK => b"a reading of the clock",
         SYSTEM => b"an input from the system",
         CARRIERS => b"the number of carriers",
+        FILE => b"an operation on a file",
+        NETWORK => b"an operation on the network",
+        PROCESS => b"an operation on a process",
+        SIGNAL => b"a look at what the system asked of the program",
+        CONSOLE => b"a line of the console's input",
         START => b"the start of a fiber",
         END => b"the end of a fiber",
         JOIN => b"the end of a wait for a fiber",
@@ -817,6 +849,11 @@ fn kind_name(kind: u8) -> &'static [u8] {
         ATOM => b"an atomic step",
         RETIRE => b"a block retired from a lock-free collection",
         RECLAIM => b"a retired block released",
+        GIVE_UP => b"a reference to a shared object given up",
+        ALONE => b"a change to a shared list",
+        WEAK_READ => b"a weak reference read",
+        IDENTITY => b"the identity of an object",
+        STRIPE => b"an addition to a striped counter",
         ARM => b"a timeout armed",
         DISARM => b"a timeout disarmed",
         FIRE => b"a timeout firing",
@@ -1127,6 +1164,73 @@ pub(crate) fn atomic(what: u64, step: impl FnOnce() -> (i64, bool)) -> i64 {
     }
 }
 
+/// Whether the program has started a fiber: until then nothing is shared,
+/// and the order of what [`step`] records follows from the program alone.
+static SHARED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn shared() -> bool {
+    SHARED.load(Ordering::Relaxed)
+}
+
+/// One step on the counts of the object at `obj`, with its outcome, which
+/// the order of these steps fixes. Recording, the step and its line are one
+/// under the recorder's lock; replaying, it waits for its turn.
+pub(crate) fn step(kind: u8, obj: *mut u8, step: impl FnOnce() -> bool) -> bool {
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            lock();
+            let outcome = step();
+            if MODE.load(Ordering::Relaxed) == RECORDING {
+                ordered(kind, number(obj as usize), u64::from(outcome));
+            }
+            unlock();
+            outcome
+        }
+        REPLAYING => {
+            let want = turn_on(kind, obj);
+            let outcome = step();
+            result(kind, 0, u64::from(outcome), want);
+            outcome
+        }
+        _ => step(),
+    }
+}
+
+/// As [`step`], for an outcome the order does not fix: replaying, it is the
+/// recorded one, and `yes` makes it so when it was yes.
+pub(crate) fn outcome(kind: u8, obj: *mut u8, real: impl FnOnce() -> bool, yes: impl FnOnce()) -> bool {
+    if !replaying() {
+        return step(kind, obj, real);
+    }
+    let Some(op) = take(kind, ANY, obj as usize) else { return real() };
+    if op.value != 0 {
+        yes();
+    }
+    op.value != 0
+}
+
+/// The address the program is told for the object at `obj`.
+pub(crate) fn identity(obj: *mut u8) -> i64 {
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            result_on(IDENTITY, obj, obj as u64, 0);
+            obj as i64
+        }
+        REPLAYING => take(IDENTITY, ANY, obj as usize).map_or(obj as i64, |op| op.value as i64),
+        _ => obj as i64,
+    }
+}
+
+/// The stripe of a striped counter the running fiber is told, `real` when
+/// recording.
+pub(crate) fn stripe(real: i64) -> i64 {
+    if replaying() {
+        return turn(STRIPE, 0) as i64;
+    }
+    result(STRIPE, 0, real as u64, 0);
+    real
+}
+
 /// A block is retired: its number, the order of these in the run.
 pub(crate) fn retired() -> u64 {
     match MODE.load(Ordering::Relaxed) {
@@ -1248,6 +1352,7 @@ pub(crate) fn result_on(kind: u8, obj: *mut u8, value: u64, want: u64) {
 
 /// A fiber starts another: the number of the new one.
 pub(crate) fn started() -> u64 {
+    SHARED.store(true, Ordering::Relaxed);
     match MODE.load(Ordering::Relaxed) {
         RECORDING => {
             lock();
@@ -1333,6 +1438,34 @@ fn keep(key: usize, number: u64) {
     s.held += 1;
 }
 
+/// Room in the table of objects for one more. `BUSY` held.
+fn make_room() {
+    let s = state();
+    if (s.used + 1) * 2 > s.places {
+        // A new table, without the places given up.
+        let places = ((s.held + 1) * 4).next_power_of_two().max(64);
+        let (keys, numbers, old) = (s.keys, s.numbers, s.places);
+        s.keys = sys::alloc(places * core::mem::size_of::<usize>()).cast();
+        s.numbers = sys::alloc(places * core::mem::size_of::<u64>()).cast();
+        s.places = places;
+        s.used = 0;
+        s.held = 0;
+        // SAFETY: the new tables hold `places` entries, the old ones
+        // `old`. The old ones are not given back, as in `waiter`.
+        unsafe {
+            for i in 0..places {
+                s.keys.add(i).write(0);
+            }
+            for i in 0..old {
+                let k = keys.add(i).read();
+                if k > 1 {
+                    keep(k, numbers.add(i).read());
+                }
+            }
+        }
+    }
+}
+
 /// The number of the object at the address `key` in this run: the order
 /// in which the run's ordered operations first met it, so it is asked for
 /// as an operation is written or taken, never before. An address names an
@@ -1342,30 +1475,7 @@ fn number(key: usize) -> u64 {
         // SAFETY: a place of the table.
         unsafe { state().numbers.add(i).read() }
     } else {
-        let s = state();
-        if (s.used + 1) * 2 > s.places {
-            // A new table, without the places given up.
-            let places = ((s.held + 1) * 4).next_power_of_two().max(64);
-            let (keys, numbers, old) = (s.keys, s.numbers, s.places);
-            s.keys = sys::alloc(places * core::mem::size_of::<usize>()).cast();
-            s.numbers = sys::alloc(places * core::mem::size_of::<u64>()).cast();
-            s.places = places;
-            s.used = 0;
-            s.held = 0;
-            // SAFETY: the new tables hold `places` entries, the old ones
-            // `old`. The old ones are not given back, as in `waiter`.
-            unsafe {
-                for i in 0..places {
-                    s.keys.add(i).write(0);
-                }
-                for i in 0..old {
-                    let k = keys.add(i).read();
-                    if k > 1 {
-                        keep(k, numbers.add(i).read());
-                    }
-                }
-            }
-        }
+        make_room();
         let n = state().objects;
         state().objects += 1;
         keep(key, n);
@@ -1387,6 +1497,29 @@ pub(crate) fn forget(obj: *mut u8) {
         // SAFETY: a place of the table.
         unsafe { state().keys.add(i).write(1) };
         state().held -= 1;
+    }
+    unlock();
+}
+
+/// The object at `from`, a list that grew, is at `to` from now.
+pub(crate) fn moved(from: *mut u8, to: *mut u8) {
+    let key = from as usize;
+    let (word, bit) = numbered(key);
+    if from == to || word.load(Ordering::Relaxed) & bit == 0 {
+        return;
+    }
+    lock();
+    if let Some(i) = found(key) {
+        // SAFETY: a place of the table.
+        let n = unsafe {
+            state().keys.add(i).write(1);
+            state().numbers.add(i).read()
+        };
+        state().held -= 1;
+        make_room();
+        keep(to as usize, n);
+        let (word, bit) = numbered(to as usize);
+        word.fetch_or(bit, Ordering::Relaxed);
     }
     unlock();
 }
@@ -1514,11 +1647,17 @@ fn system_digest(op: i64, a: &[u8], b: &[u8], with_arguments: bool) -> u64 {
 /// Before an input of `dovy_rt_fs`: when replaying, its recorded status
 /// and result, and the operation is not run. `with_arguments` is false for
 /// an operation whose arguments are addresses.
-pub(crate) fn system_replayed(op: i64, a: &[u8], b: &[u8], with_arguments: bool) -> Option<(i64, &'static [u8])> {
+pub(crate) fn system_replayed(
+    kind: u8,
+    op: i64,
+    a: &[u8],
+    b: &[u8],
+    with_arguments: bool,
+) -> Option<(i64, &'static [u8])> {
     if MODE.load(Ordering::Relaxed) != REPLAYING {
         return None;
     }
-    let bytes = replayed(SYSTEM, system_digest(op, a, b, with_arguments));
+    let bytes = replayed(kind, system_digest(op, a, b, with_arguments));
     if bytes.len() < 8 {
         // The replay ended meanwhile: the operation runs.
         return None;
@@ -1528,14 +1667,14 @@ pub(crate) fn system_replayed(op: i64, a: &[u8], b: &[u8], with_arguments: bool)
 }
 
 /// After an input of `dovy_rt_fs` ran: record its status and result.
-pub(crate) fn system_recorded(op: i64, a: &[u8], b: &[u8], with_arguments: bool, status: i64, result: &[u8]) {
+pub(crate) fn system_recorded(kind: u8, op: i64, a: &[u8], b: &[u8], with_arguments: bool, status: i64, result: &[u8]) {
     if MODE.load(Ordering::Relaxed) != RECORDING {
         return;
     }
     lock();
     if MODE.load(Ordering::Relaxed) == RECORDING {
         let digest = system_digest(op, a, b, with_arguments);
-        operation(SYSTEM, digest, &status.to_le_bytes(), result);
+        operation(kind, digest, &status.to_le_bytes(), result);
     }
     unlock();
 }

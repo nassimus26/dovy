@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use dovy_syntax::SyntaxNode;
 
 use crate::collect::Cx;
-use crate::effects::{Node, Pass, children};
+use crate::effects::{Node, PARKS, Pass, children};
 use crate::{Annotated, Body, Builtin, Diagnostic, ExprId, ExprKind, FnMarks, FuncId, Hir, LocalId, Stmt, Ty};
 
 /// The mark an annotation of a function type names, if it is one.
@@ -568,7 +568,7 @@ impl Read<'_, '_> {
             }
             ExprKind::Call { func, receiver, args, defaults, .. } => {
                 let def = &hir.funcs[func.0 as usize];
-                if def.span.file == hir.prelude_file && crate::effects::parks_itself(&def.name) {
+                if def.span.file == hir.prelude_file && PARKS.contains(&def.name.as_str()) {
                     steps.push(Step::Does(format!("`{}`", def.name)));
                 }
                 for d in defaults.iter().filter_map(|i| def.params.get(*i).and_then(|p| p.default)) {

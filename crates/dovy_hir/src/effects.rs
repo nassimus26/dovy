@@ -539,7 +539,10 @@ fn replaced(hir: &Hir) -> HashMap<FuncId, Vec<FuncId>> {
 
 /// The class whose lock a method holds for its whole call: a method or
 /// property of a `shared class` with a `var` field.
-fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
+/// The functions of the prelude that park by themselves.
+pub(crate) const PARKS: [&str; 5] = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"];
+
+pub(crate) fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
     match hir.funcs[f.0 as usize].kind {
         FuncKind::Method { adt, .. } if locks(hir, adt) => Some(adt),
         _ => None,
@@ -670,7 +673,7 @@ impl Pass<'_> {
             ExprKind::Call { func: f, receiver, args, defaults, targs } => {
                 let name = &self.hir.funcs[f.0 as usize].name;
                 let prelude = self.hir.funcs[f.0 as usize].span.file == self.hir.prelude_file;
-                if prelude && parks_itself(name) {
+                if prelude && PARKS.contains(&name.as_str()) {
                     facts.parks.get_or_insert(Why::Here(format!("`{name}`")));
                 }
                 if Some(*f) == self.locked_fn {
@@ -862,11 +865,6 @@ impl Pass<'_> {
     }
 }
 
-/// Whether the function of the prelude called `name` parks by itself.
-pub(crate) fn parks_itself(name: &str) -> bool {
-    matches!(name, "sleep" | "__sleepFor" | "__clockSettle" | "readLine" | "__fs")
-}
-
 fn node_func(n: Node) -> FuncId {
     match n {
         Node::Func(f) | Node::Lambda(f, _) => f,
@@ -1013,7 +1011,7 @@ impl Walk<'_, '_> {
                     }
                 }
                 let prelude = self.hir().funcs[f.0 as usize].span.file == self.hir().prelude_file;
-                if prelude && parks_itself(&name) {
+                if prelude && PARKS.contains(&name.as_str()) {
                     self.park(held, span, format!("`{name}`"), None);
                 }
                 // A lambda given to a method that holds a lock runs under it.

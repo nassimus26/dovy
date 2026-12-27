@@ -194,7 +194,7 @@
 <details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Backup collector.</strong> For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.</li>
-<li><strong>Shared objects.</strong> References among instances of <code>shared class</code> must not form a cycle unless one link is <code>weak</code>, and the compiler checks it (<a href="decisions.html#q5">Q5</a>). Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.</li>
+<li><strong>Shared objects.</strong> References among instances of <code>shared class</code> must not form a cycle unless one link is <code>weak</code>, and the compiler checks it (<a href="decisions.html#q5">Q5</a>). The check is the one of *Acyclic by type*, made on the shared classes of the program: a <code>shared class</code> that can reach itself along fields that count, through a <code>var</code> field, an element of a collection, a trait value, a closure or a subclass of an open class, is a compile error that names the path of fields and suggests the link to make <code>weak</code>. It is made on types, so it also refuses a program whose objects would never form the cycle its types allow. *Status: not built (<a href="25-semantics.html#2510-conformance-suite">25.10</a>).* Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.</li>
 </ul>
 <p>A lint points to class fields that make a type potentially cyclic and suggests <code>weak</code> where the field looks like a back-pointer.</p>
 </details>

@@ -225,6 +225,9 @@ pub fn lower_for(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    if crate::recorded_build() {
+        l.mark_seen();
+    }
     if session.is_some() {
         l.register_classes();
     }
@@ -2062,6 +2065,24 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Operand::Copy(t)
     }
 
+    /// Whether the function being lowered is of the package `name`.
+    fn in_package(&self, name: &str) -> bool {
+        let file = self.l.hir.func(self.owner).span.file;
+        self.l.hir.file_packages.get(file).is_some_and(|p| p == name)
+    }
+
+    /// The address of the block at `p`, as the program may see it. In a
+    /// program built for a recorded run it is an input when it `named` an
+    /// object: a replay gives the recorded one (33.4).
+    fn identity(&mut self, p: Operand, named: bool) -> Operand {
+        if !named || !crate::recorded_build() {
+            return self.compute(MTy::I64, Rvalue::Use(p));
+        }
+        let out = self.temp(MTy::I64);
+        self.push(Stmt::Call { dest: Some(out), callee: Callee::Runtime(RuntimeFn::Identity), args: vec![p] });
+        Operand::Copy(out)
+    }
+
     fn store(&mut self, dst: Place, v: Val) {
         match v {
             Val::None => {}
@@ -2939,11 +2960,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let by_ref = self.l.self_by_ref(func, &targs);
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
+        // A `@NoCopy` function is given collections held once (33.1).
+        let mut held: Vec<(usize, Ty)> = Vec::new();
+        let ready = self.l.hir.no_copy.contains(&func);
         // A list that is an element of a list: its indices now, its
         // place once the arguments are evaluated, which may change the
         // lists on the way to it.
         let mut element = None;
         if let Some(r) = receiver {
+            if by_ref && ready {
+                held.push((operands.len(), self.ty(r)));
+            }
             if by_ref && let Some(path) = self.element_path(r) {
                 let indices = self.path_indices(&path);
                 element = Some((operands.len(), path, indices));
@@ -3043,6 +3070,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         for ((p, v), addr) in def.params.iter().zip(by_param).zip(places) {
             if let Some(addr) = addr {
+                if ready {
+                    held.push((operands.len(), self.l.tys.subst(p.ty, &callee_subst)));
+                }
                 operands.push(addr);
                 continue;
             }
@@ -3087,6 +3117,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             && !by_ref
             && dest.is_some_and(|d| d.ty == MTy::Ptr)
             && self.l.returns_self(func);
+        for (i, ty) in held {
+            if let Operand::Addr(p) = operands[i] {
+                self.hold_once(p, ty);
+            }
+        }
         let callee = match indirect {
             Some(slot) => Callee::Indirect(slot),
             None if quiet => Callee::Func(self.l.quiet_id(func, targs)),
@@ -3104,6 +3139,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
         match boxed_as {
             Some(t) => self.box_val(v, ret_ty, t),
             None => v,
+        }
+    }
+
+    /// Copies each list of the value at `place` that something else holds
+    /// too: those that are always there, in it or in fields of values
+    /// (chapter 33.1). `Costs::entry` names the same ones.
+    fn hold_once(&mut self, place: Place, ty: Ty) {
+        if self.l.list_elem(ty).is_some() {
+            self.reserve(Operand::Addr(place), ty, 0);
+            return;
+        }
+        let Some((adt, _)) = self.l.tys.adt_of(ty) else { return };
+        if self.l.hir.adt(adt).kind != AdtKind::Value {
+            return;
+        }
+        for i in 0..self.l.hir.adt(adt).fields.len() {
+            if let Some((off, mty)) = self.l.field(ty, i) {
+                let t = self.l.field_ty(ty, i);
+                self.hold_once(place.field(off, mty), t);
+            }
         }
     }
 
@@ -3809,12 +3864,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 let v = self.expr(args[0]);
                 let p = self.op(v, MTy::Ptr);
-                Val::Op(self.compute(MTy::I64, Rvalue::Use(p)))
+                // The keys of the identity collections, which decide when a
+                // map with weak keys sweeps. Everywhere else in the library
+                // it is where a block is, for the runtime's use.
+                let named = self.l.is_class(ty) && self.in_package("std.collections");
+                Val::Op(self.identity(p, named))
             }
             hir::Builtin::Identity => {
                 let v = self.expr(args[0]);
                 let p = self.op(v, MTy::Ptr);
-                let x = self.compute(MTy::I64, Rvalue::Use(p));
+                let x = self.identity(p, true);
                 let out = self.temp(MTy::Agg(STRING));
                 self.push(Stmt::Call {
                     dest: None,

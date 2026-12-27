@@ -95,7 +95,9 @@ regenerated. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a design frozen the same way on 27 Dec;
-only recorded runs are built, in part (33.4 says how far), and its 24 review
+only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
+`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
+and recorded runs, in part (33.4 says how far), are built, and its 24 review
 cases are the conformance programs to write as the rest is.
 Chapter 34 (effects in function types) is built for parking in both
 compilers: `crates/dovy_hir/src/marks.rs` and
@@ -106,16 +108,26 @@ listing, which belong to `crates/dovy_mir/src/effects.rs` and
 `compiler/src/mir/effects.dovy`, after `@NoCopy` lands there; and the
 known gap of the lock proof at the end of 34.9.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
-and replay rules. Covered: a timeout nobody sees, an outer limit or a
-`task.cancel()` through an inner timeout, a task that had already failed
-(`run/late_cancellation`); the chosen waiter, a late timeout, a deadlock
-without a cycle, a divergence, a wrong key (`tests/recorded_order.rs`; the
-order of atomic changes in its `atomics_and_lock_free_collections_replay`).
-Owed, with the designs they test: the runner that ends a stuck process (19.12:
-a test that ends in its grace period stays failed; two tests past their own
-limits both stay failed; a neighbour stopped before its limit runs again), a
-replay in which no fiber can go on, and the lint `unresponsive-cancellation`
-(a `break` before the check gives no warning, a `continue` past it does). Stage-1 code for both compilers is on
+and replay rules; its ninth, which found no design problem left, asked which are
+covered in full. By case number:
+
+- **Covered.** 1, 2, 3 and 4 (a timeout nobody sees; an outer limit, and a
+  `task.cancel()`, through an inner timeout; a task that had already failed):
+  `run/late_cancellation` for the results, and `tests/recorded_order.rs` records
+  that program on one carrier and finds each request where the case needs it. 11
+  (the late timeout replayed as an operation) is in the same test. 10 (the first
+  waiter cannot go on, a later one is chosen), 12 (a deadlock without a cycle,
+  recorded once and last) and 15 (a wrong key): `tests/recorded_order.rs`. 13 (a
+  change that comes before its turn is held back before it is made) and 14 (a
+  replay in which no fiber can go on): `tests/recorded_turns.rs`.
+- **In part.** 12 compares the whole message, which does not name the fibers yet.
+- **No test yet**, owed with the designs they test: 5 (a test that ends in its
+  grace period stays failed), 6 (two tests past their own limits both stay failed), 7 (a
+  neighbour stopped before its limit runs again), 8 and 9 (the lint
+  `unresponsive-cancellation`: a `break` before the check gives no warning, a
+  `continue` past it does).
+
+5 to 9 are with the lane of the lints and the test runner. Stage-1 code for both compilers is on
 `claude/lang-facts-stage1`, not yet run on its conformance programs.
 
 ## Where progress is recorded
@@ -5255,6 +5267,38 @@ compiles and is always null (`is` likewise).
     - The spec no longer promises a lint on star imports: the guide, the
       databases and the examples use them (`import ui.*`, `import dovydb.*`),
       so it would warn on what the documentation teaches.
+
+### Review of the whole specification (27 Dec)
+
+A review of `SPEC.md` and chapters 0 to 33 at commit 839f6947 listed more than
+100 points (report: https://claude.ai/artifact/5rS8by9iwPwdnzHg6JDddb; it is a
+review, and two of its findings were withdrawn). State:
+
+- **Fixed on main:** broken links, wrong references and stale statements
+  (987c7363); five deviations moved into 25.10 (394d4d3a); chapter 11 (a
+  task's result, the holder of an unkept task, `RwLock.write`, `Share`,
+  `detached`), chapters 2 to 10, 22, 27 and 28, and chapter 24 from 24.3 to
+  its end, which the review had not read (thread "project-thread-t1514u").
+  One row of `spec/decisions.md` sums the rules these state.
+- **Waiting for the owner**, six choices between two rules: tensors on a
+  device (14.7, 27.6 against 27.7), Go handles (15.11), C++ operators (15.6),
+  password hashing (17.8, 24.12, 31.11), `@Id` (24.2, 24.6), and the `5s`
+  against `200.ms` literals (also `90.days` in 24.6).
+- **With the threads that own them:** chapters 19, 32 and 33, 29.11, the
+  inferred summaries (11.6, 21.3, and the escape checks of 9.7 and 10.10).
+- **Left:** chapters 12 to 18, 20, 21, 23, 26 and 29 to 31 of the report's
+  tables; `Config.load` in 19.4; 29.3 still says generic code writes the
+  shareable property as a bound, which 11.5 no longer has; the rows of
+  `spec/decisions.md` after its licence line (from line 701) belong in the
+  table above it; most "Not yet" lists of chapter 24 are not in 25.10.
+- **To build, now listed in 25.10:** the check that shared objects form no
+  cycle (10.5), `@Component` as a `shared class` without the keyword, `wire`
+  closing its components, `@Header` and `@Cookie`. To write:
+  `errors/task_result_kept.dovy` (11.5).
+- **The site pages were not regenerated** (`site/spec/*.html`,
+  `site/llms-full.txt`): that needs
+  `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`, a build of the
+  compiler, which is not run on the owner's Mac. A cloud lane does it.
 
 ## Deploying dovy.cc
 

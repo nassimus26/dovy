@@ -36,9 +36,9 @@ value FnGiven(internal node: Int, internal param: Int, internal what: String, in
 
 fun givenUnknown(what: String): FnGiven = FnGiven(-1, -1, what, -1)
 
-const STEP_DOES: Int = 0   // has the effect by itself, as `what` says
-const STEP_VALUE: Int = 1  // calls `given[0]`
-const STEP_CALL: Int = 2   // calls one of `to`, giving it `given`
+const MARK_DOES: Int = 0   // has the effect by itself, as `what` says
+const MARK_VALUE: Int = 1  // calls `given[0]`
+const MARK_CALL: Int = 2   // calls one of `to`, giving it `given`
 
 // Something a body does that may have the effect, in the order written.
 value Step(
@@ -48,9 +48,9 @@ value Step(
     internal given: List<FnGiven>,
 )
 
-fun does(what: String): Step = Step(STEP_DOES, what, [], [])
+fun does(what: String): Step = Step(MARK_DOES, what, [], [])
 
-fun valueStep(g: FnGiven): Step = Step(STEP_VALUE, "", [], [g])
+fun valueStep(g: FnGiven): Step = Step(MARK_VALUE, "", [], [g])
 
 internal class Marks(internal pass: LockPass) {
     internal let program: Program = pass.program
@@ -315,7 +315,7 @@ internal class Marks(internal pass: LockPass) {
         var out: List<(Int, String)> = []
         for g in s.given {
             var by = -1
-            if s.kind == STEP_CALL {
+            if s.kind == MARK_CALL {
                 by = callsParam(s.to, g.place)
                 if by < 0 {
                     continue
@@ -349,7 +349,7 @@ internal class Marks(internal pass: LockPass) {
 
     // Why the step may have the effect, from what is known so far.
     fun reason(s: Step): Why? {
-        if s.kind == STEP_DOES {
+        if s.kind == MARK_DOES {
             return hereWhy(s.what)
         }
         for g in s.to {
@@ -359,7 +359,7 @@ internal class Marks(internal pass: LockPass) {
         }
         for g in s.given {
             var by = -1
-            if s.kind == STEP_CALL {
+            if s.kind == MARK_CALL {
                 by = callsParam(s.to, g.place)
                 if by < 0 {
                     continue
@@ -394,7 +394,7 @@ internal class Marks(internal pass: LockPass) {
                 k += 1
             }
             given.add(FnGiven(-1, RECEIVER, "", RECEIVER))
-            return [(f, [Step(STEP_CALL, "", late.sorted(), given)])]
+            return [(f, [Step(MARK_CALL, "", late.sorted(), given)])]
         }
         let body = pass.ck.bodies[f] ?? return []
         if body.root < 0 {
@@ -559,7 +559,7 @@ class ReadSteps(marks: Marks, func: Int, body: Body) {
         }
         for d in x.more {
             if d < def.params.count and def.params[d].fallback >= 0 {
-                into.add(Step(STEP_CALL, "", [def.params[d].fallback], []))
+                into.add(Step(MARK_CALL, "", [def.params[d].fallback], []))
             }
         }
         if marks.marked[x.a] != null {
@@ -586,7 +586,7 @@ class ReadSteps(marks: Marks, func: Int, body: Body) {
                 }
             }
         }
-        into.add(Step(STEP_CALL, "", marks.pass.targets(x.a, body, x.b, body.direct.contains(e)), given))
+        into.add(Step(MARK_CALL, "", marks.pass.targets(x.a, body, x.b, body.direct.contains(e)), given))
     }
 
     // The function value a parameter's default gives, when it is one

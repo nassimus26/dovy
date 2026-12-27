@@ -38,7 +38,7 @@ The compiler on `main` implements most of the language; the [implementation stat
 | 9 | [Null, errors and cleanup](spec/09-errors.md) | `T?`, `Result`, postfix `?`, error types, `fail`, `use` |
 | 10 | [Memory model](spec/10-memory.md) | Layout, reference counting, cycles, safety guarantees, `unsafe` |
 | 11 | [Concurrency](spec/11-concurrency.md) | Fibers, `async`/`await`, structured concurrency, `shared class`, channels |
-| 12 | [Modules, packages and projects](spec/12-modules-and-packages.md) | Packages, imports, `dovy.toml`, dependencies from GitHub and Git tags, lock file, vendoring, C, C++, Python, Java, Rust and npm dependencies from their own ecosystems, features, editions, profiles |
+| 12 | [Modules, packages and projects](spec/12-modules-and-packages.md) | Packages, imports, `dovy.toml`, dependencies from GitHub and Git tags, lock file, vendoring, C, C++, Python, Java, Rust, Go and npm dependencies from their own ecosystems, features, editions, profiles |
 | 13 | [Annotations and compile-time code](spec/13-annotations-and-comptime.md) | Annotations, `const`, compile-time reflection, `@Derive` |
 | 14 | [Numerics, mathematics and AI](spec/14-numerics-and-ai.md) | Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation |
 | 29 | [Distributed execution](spec/29-distributed-execution.md) | One program over many machines: nodes and clusters, remote tasks, objects and channels, what may cross machines, failure as `Result`, supervision, rolling upgrades, consensus, distributed pipelines and training, simulated clusters in tests |
@@ -52,7 +52,7 @@ The compiler on `main` implements most of the language; the [implementation stat
 
 | # | Chapter | Covers |
 |---|---|---|
-| 15 | [Interoperability](spec/15-interop.md) | C, Python, Rust, Java, C++, WebAssembly; one-step dependencies; native Dovy libraries first |
+| 15 | [Interoperability](spec/15-interop.md) | C, Python, Rust, Go, Java, C++, WebAssembly; one-step dependencies; native Dovy libraries first |
 | 16 | [Migration](spec/16-migration.md) | `dovy migrate`: model translation and its verification, analyses, compatibility libraries, mappings, porting kit, report |
 | 17 | [Standard library](spec/17-standard-library.md) | Modules, collections, strings, web, SQL, time, logging |
 | 18 | [Tooling](spec/18-tooling.md) | The `dovy` command, diagnostics, formatter, lints, editor support, documentation |
@@ -89,7 +89,7 @@ In priority order:
 
 ### Performance targets
 
-These targets are normative and are checked by the benchmark gates of [chapter 27](spec/27-performance.md) on every release. Nothing has been measured yet. "Reference" means the fastest widely used C, C++ or Rust implementation; "managed stacks" means the most used virtual-machine and interpreted languages of the domain in their best production configuration.
+These targets are normative and are checked by the benchmark gates of [chapter 27](spec/27-performance.md) on every release. What has been measured so far is in [27.9](spec/27-performance.md#279-benchmark-gates). "Reference" means the fastest widely used C, C++ or Rust implementation; "managed stacks" means the most used virtual-machine and interpreted languages of the domain in their best production configuration.
 
 | Metric | Target |
 |---|---|
@@ -161,7 +161,6 @@ Dovy is judged on what a program in it says and guarantees, not on how many feat
 - Full C++ interop. A practical subset comes in 1.0 (Phase 8).
 - Implicit runtime reflection. Compile-time reflection replaces it, and a type is inspectable at run time only when it opts in with `@Derive(Reflect)` ([13.5](spec/13-annotations-and-comptime.md#135-reflection)).
 - User-defined operator symbols and syntax macros.
-- A compiler written in Dovy.
 
 <p align="center">
   <img alt="Dovy app icon" src="assets/logo/dovy-app-icon-gradient-512.png" width="128">

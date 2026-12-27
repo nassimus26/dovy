@@ -180,6 +180,14 @@ enum Command {
         /// function (chapter 34.6).
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
         effects: Option<String>,
+        /// Print what each line of the functions of this name costs: the
+        /// copies of buffers, allocations, boxes, dynamic calls, locks and
+        /// parks, with when and why (chapter 33.1).
+        #[arg(long, value_name = "NAME")]
+        costs: Option<String>,
+        /// With `--costs`, the functions it calls as well.
+        #[arg(long, requires = "costs")]
+        deep: bool,
         /// Print the names of Python modules the program uses through `dyn`,
         /// and where their types would come from (chapter 15.3).
         #[arg(long)]
@@ -754,9 +762,17 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, group, package, jobs, member, watch, effects, python_types, json } => {
+        Command::Check { path, group, package, jobs, member, watch, effects, costs, deep, python_types, json } => {
             let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
-            check(path.as_deref(), chosen, watch, effects.as_deref(), python_types, json)
+            check(
+                path.as_deref(),
+                chosen,
+                watch,
+                effects.as_deref(),
+                costs.as_deref().map(|c| (c, deep)),
+                python_types,
+                json,
+            )
         }
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
@@ -1900,6 +1916,7 @@ fn check(
     (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
     watching: bool,
     effects: Option<&str>,
+    costs: Option<(&str, bool)>,
     python_types: bool,
     json: bool,
 ) -> Result<ExitCode, Failure> {
@@ -1912,6 +1929,9 @@ fn check(
         }
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
+        }
+        if let Some((name, deep)) = costs {
+            dovy_hir::costs_report::request_report(name, deep);
         }
         if python_types {
             dovy_hir::request_python_used();
@@ -1929,6 +1949,11 @@ fn check(
             print!("{text}");
         }
         let (unit, _) = checked?;
+        if let Some(text) =
+            dovy_hir::costs_report::take_report(|f| unit.files.get(f).map_or("<prelude>".into(), |f| f.display.clone()))
+        {
+            print!("{text}");
+        }
         if let Some(used) = dovy_hir::take_python_used() {
             let files: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
             print!("{}", pystubs::report(unit.root.as_deref(), &files, &used));

@@ -3827,6 +3827,20 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
     // With no name, a line for each function with a mark or taking one.
     assert_eq!(same(&["--effects"]).1, "each: parks as `f` does\nplain: @NoSuspend, never parks\n");
+    // And what each line costs (33.1).
+    let costly = include_str!("costs/report.dovy");
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "costly.dovy", costly);
+    }
+    for name in ["append", "all", "total", "More", "plain", "trims", "unread", "tell", "List.map", "nope"] {
+        assert_eq!(same(&["costly.dovy", "--costs", name]).0, Some(0), "{name}");
+    }
+    for name in ["all", "even", "diamond", "String.split"] {
+        assert_eq!(same(&["costly.dovy", "--deep", "--costs", name]).0, Some(0), "{name}");
+    }
+    // Each says in its own words how the command is used.
+    assert_eq!(run("rust", &["--costs"]).0, Some(2));
+    assert_eq!(run("dovyc", &["--costs"]).0, Some(2));
 
     // Watching: the first check, one after an edit that leaves two
     // errors, one after an edit that mends them.
