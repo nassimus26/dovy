@@ -31,10 +31,13 @@ const K_COUNT = 1
 const K_QUOTIENT = 2
 const K_REMAINDER = 3
 const K_VALUE = 4
+// What a variable, or with `by` its count, held before a call that was
+// given it `inout`, or on entry for an `inout` parameter.
+const K_OLD = 5
 // 1 where what a local holds is null, and 1 where it is `true`, else 0
 // (`tested.dovy`).
-internal const K_NULL = 5
-internal const K_FLAG = 6
+internal const K_NULL = 6
+internal const K_FLAG = 7
 
 // What a value that is none of the others is: the ends of a `for`, or with
 // a number from 0 up, the expression that gave it.
@@ -100,6 +103,9 @@ internal value TestSplit(internal yes: Point, internal no: Point, internal holds
 
 // A state, and what is said there.
 value Said(at: Point, form: Form?)
+
+// What an `inout` parameter, or its count, held on entry.
+value EntryOld(param: Int, count: Bool, sum: Linear)
 
 // A sum, with the stamps its places had.
 value StampedSum(sum: Linear, stamps: List<Int>)
@@ -182,7 +188,7 @@ extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
         self.unpledged()
-        let settled = asks.isEmpty and pledges.isEmpty and ends.isEmpty
+        let settled = asks.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty
         let wanted = wantsTests()
         if body.root < 0 or (settled and not isListed() and not wanted) {
             return
@@ -202,6 +208,7 @@ extend BodyCk {
             flow.declare(p, null)
         }
         flow.required()
+        flow.onEntry(signatureAt())
         flow.valueOf(body.root)
         // Code kept beside the body, which was not read, is checked as it
         // runs.
@@ -259,7 +266,9 @@ extend BodyCk {
         label: String,
     ) {
         // Code the compiler writes has no line of its own to show.
-        let made = ck.cx.source(func).kind == SOURCE_GENERATED or (selfAdt >= 0 and program.lambdaClasses.contains(selfAdt))
+        let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
+            selfAdt >= 0 and program.lambdaClasses.contains(selfAdt)
+        )
         if isListed() and not made {
             ck.factsListed.add(
                 FactEntry(file, def.name, start, end, name, needs, proved, facts, label),
@@ -286,6 +295,8 @@ internal class FactFlow(internal ck: BodyCk) {
     // it can change while the lambda does not run.
     internal var lambda = 0
     var loops: List<LoopRead> = []
+    // What the `ensures` name of `inout` parameters on entry.
+    var entryOlds: List<EntryOld> = []
     // How many loops are being read for their candidates only, when
     // nothing is reported or changed.
     internal var trying = 0
@@ -381,7 +392,7 @@ internal class FactFlow(internal ck: BodyCk) {
     // it was not seen before.
     internal fun place(key: PlaceKey, least: Exact, most: Exact?): Int {
         var fixed = true
-        if key.kind != K_VALUE {
+        if key.kind != K_VALUE and key.kind != K_OLD {
             for i in 0..<places.count {
                 if places[i].key == key {
                     return i
@@ -797,6 +808,9 @@ internal class FactFlow(internal ck: BodyCk) {
         if end != null {
             v = ensured(e, end, v)
         }
+        if ck.tries.contains(e) {
+            early(e)
+        }
         if body.exprs[e].ty == NEVER {
             st.live = false
         }
@@ -872,17 +886,18 @@ internal class FactFlow(internal ck: BodyCk) {
         for a in x.items {
             parts.add(a)
         }
-        let v = values(parts)
+        var v = values(parts)
         let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(x, v[0], v[1])
         }
         if ck.hasClause(x.a, true) {
+            let olds = before(x, parts.count - x.items.count, &v)
             // An argument is the value it had: one whose place the call
             // changed is known no more.
             let had = v.map { n -> if n == null then null else stamped(n) }
             afterCall(e)
-            return promised(e, x, had.map { h -> if h != null and still(h) then h.sum else null })
+            return promised(e, x, had.map { h -> if h != null and still(h) then h.sum else null }, olds)
         }
         afterCall(e)
         return if onList and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
@@ -1289,6 +1304,7 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let entry = leave()
         let first = places.count
+        let had = temps
         var moved: List<Int> = []
         var ofType: List<Form> = []
         for p in 0..<first {
@@ -1313,7 +1329,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 break
             }
             round += 1
-            atHead(entry, first, moved, standing)
+            atHead(entry, first, had, moved, standing)
             trying += 1
             loops.add(LoopRead(candidatesOf(standing)))
             turn(x, ends)
@@ -1332,7 +1348,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 break
             }
         }
-        atHead(entry, first, moved, standing)
+        atHead(entry, first, had, moved, standing)
         loops.add(LoopRead(candidatesOf(standing)))
         var end = turn(x, ends)
         let breaks = loops[loops.count - 1].breaks
@@ -1370,7 +1386,16 @@ internal class FactFlow(internal ck: BodyCk) {
     fun candidatesOf(all: List<Standing>): List<Standing> = all.filter { s -> s.candidate }
 
     // The state where a turn begins, with only the first `first` places.
-    fun atHead(entry: Point, first: Int, moved: List<Int>, standing: List<Standing>) {
+    // Their numbers are given again, so a temporary of the reading before
+    // is known by none: `had` are those known before the loop.
+    fun atHead(
+        entry: Point,
+        first: Int,
+        had: Map<Int, StampedSum>,
+        moved: List<Int>,
+        standing: List<Standing>,
+    ) {
+        temps = had
         while places.count > first {
             places.removeLast()
         }
@@ -1442,12 +1467,109 @@ internal class FactFlow(internal ck: BodyCk) {
         }
     }
 
+    // What the `ensures` name with `old(...)` is a place of its own.
+    pub fun onEntry(at: Int) {
+        for c in ck.clausesOf(ck.func, true) {
+            for n in c.named {
+                if not n.old or n.param < 0 or oldSum(n.param, n.count) != null {
+                    continue
+                }
+                let l = ck.ownParams()[n.param]
+                let t = body.locals[l].ty
+                let now = read(l, t)
+                let old = keptAsOld(l, t, now)
+                here(at)
+                if now != null {
+                    learn(old.equals(now))
+                }
+                entryOlds.add(EntryOld(n.param, n.count, old))
+            }
+        }
+    }
+
+    fun oldSum(param: Int, count: Bool): Linear? {
+        for o in entryOlds {
+            if o.param == param and o.count == count {
+                return o.sum
+            }
+        }
+        return null
+    }
+
+    // A new place for what `l`, read as `now`, holds here, with what is
+    // known of it (32.5).
+    fun keptAsOld(l: Int, t: Type, now: Linear?): Linear {
+        let key = PlaceKey(K_OLD, l, null, [], if t.kind == TypeKind.Int then 0 else 1)
+        let new = placeTyped(key, t)
+        if now != null {
+            let place = now.places[0]
+            let each = List.generate(places.count) { p -> placeSum(if p == place then new else p) }
+            let at = st.facts.now
+            let facts = st.facts
+            for k in 0..<facts.facts.count {
+                if placesIn(facts.facts[k]).contains(place) {
+                    here(facts.lines[k])
+                    learn(saidWith(facts.facts[k], each))
+                }
+            }
+            here(at)
+        }
+        return placeSum(new)
+    }
+
+    // Before the call `x` of a function with an `ensures`: what each place
+    // given `inout` holds is kept, where a clause or another argument
+    // names it, and the arguments `v` are said of what is kept.
+    fun before(x: Expr, first: Int, v: inout List<Linear?>): List<EntryOld> {
+        let clauses = ck.clausesOf(x.a, true)
+        var out: List<EntryOld> = []
+        for k in 0..<x.items.count {
+            let i = x.places[k]
+            let a = body.exprs[x.items[k]]
+            if a.kind != E_LOCAL or not ck.program.funcs[x.a].params[i].isInout {
+                continue
+            }
+            let now = read(a.a, a.ty) ?? continue
+            let place = now.places[0]
+            var isNamed = clauses.any { c -> c.named.any { n -> n.old and n.param == i } }
+            for j in 0..<v.count {
+                let w = v[j]
+                isNamed = isNamed or (j != first + k and w != null and w.places.contains(place))
+            }
+            if not isNamed {
+                continue
+            }
+            let old = keptAsOld(a.a, a.ty, now)
+            for j in 0..<v.count {
+                let w = v[j]
+                if w != null {
+                    v[j] = saidOfOld(w, place, old, now)
+                }
+            }
+            out.add(EntryOld(i, false, old))
+        }
+        return out
+    }
+
+    // `v` with `old` where it names `place`, which `now` is.
+    fun saidOfOld(v: Linear, place: Int, old: Linear, now: Linear): Linear {
+        for k in 0..<v.places.count {
+            if v.places[k] == place {
+                let diff = old.minus(now) ?? return v
+                return v.plus(diff.times(v.coeffs[k]) ?? return v) ?? v
+            }
+        }
+        return v
+    }
+
     // What a clause of the function names, read in its body.
     fun parameters(c: Clause, result: Linear?): List<Linear>? {
         var each: List<Linear> = []
         for n in c.named {
             if n.param < 0 {
                 each.add(result ?? return null)
+            } else if n.old {
+                each.add(oldSum(n.param, n.count) ?? return null)
             } else {
                 let l = ck.ownParams()[n.param]
                 each.add(read(l, body.locals[l].ty) ?? return null)
@@ -1463,6 +1585,13 @@ internal class FactFlow(internal ck: BodyCk) {
         for c in ck.clausesOf(p.func, false) {
             var each: List<Linear> = []
             for n in c.named {
+                let held = p.held[n.param]
+                if held >= 0 {
+                    let a = body.exprs[held]
+                    let now = if a.kind == E_LOCAL then read(a.a, a.ty) else null
+                    each.add(now ?? placeSum(placeTyped(PlaceKey(K_VALUE, held), a.ty)))
+                    continue
+                }
                 let l = p.locals[n.param]
                 let t = body.locals[l].ty
                 if temps[l] == null {
@@ -1493,14 +1622,9 @@ internal class FactFlow(internal ck: BodyCk) {
         } else if v == null {
             what = unnamed(e, x.ty)
         }
-        var unproved: List<Clause> = []
-        for c in ck.clausesOf(ck.func, true) {
-            let each = parameters(c, what)
-            let goal = if each == null then null else saidWith(c.form, each)
-            if not settled(c, ck.func, goal, each ?? [], x.start, x.end, "ensures ${c.text}") {
-                unproved.add(c)
-            }
-        }
+        // The end of a body that no path reaches keeps every word.
+        let isReached = st.live or tmp >= 0
+        let unproved = if isReached then notProved(what, ck.endStart(e), x.end) else []
         if trying == 0 {
             if not unproved.isEmpty {
                 ck.checkEnsured(e, tmp, unproved)
@@ -1508,6 +1632,35 @@ internal class FactFlow(internal ck: BodyCk) {
             ck.ends.remove(e)
         }
         return what
+    }
+
+    // The clauses the function ensures that need a check where it ends at
+    // `start..end`, giving `result`.
+    fun notProved(result: Linear?, start: Int, end: Int): List<Clause> {
+        var out: List<Clause> = []
+        for c in ck.clausesOf(ck.func, true) {
+            let each = parameters(c, result)
+            let goal = if each == null then null else saidWith(c.form, each)
+            if not settled(c, ck.func, goal, each ?? [], start, end, "ensures ${c.text}") {
+                out.add(c)
+            }
+        }
+        return out
+    }
+
+    // The `?` at `e` may end the function, which keeps its word there.
+    // What is learned of that end is not known after it.
+    fun early(e: Int) {
+        let after = st
+        let x = body.exprs[e]
+        let unproved = if st.live then notProved(null, x.start, x.end) else []
+        goTo(after)
+        if trying == 0 {
+            if not unproved.isEmpty {
+                ck.checkEarly(e, unproved)
+            }
+            ck.tries.remove(e)
+        }
     }
 
     // Whether the clause `c`, which says `goal` here, needs no check: it is
@@ -1552,7 +1705,8 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let why = if known.isEmpty then "what is known here rules it out" else known.join(", ")
         let word = if c.ensures then "ensures" else "requires"
-        let help = if c.ensures then "give a result that meets the clause, or change the clause" else "test the values before the call, or pass others"
+        let gives = c.named.any { n -> n.param < 0 }
+        let help = if c.ensures and gives then "give a result that meets the clause, or change the clause" else if c.ensures then "meet the clause before the function ends here, or change it" else "test the values before the call, or pass others"
         ck.error(
             start,
             "`${ck.shortName(f)}` $word `${c.text}`, which never holds here: $why",
@@ -1562,8 +1716,9 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // The result of the call `e`, with what the callee ensures of it; `v`
-    // are the values of its arguments.
-    fun promised(e: Int, x: Expr, v: List<Linear?>): Linear? {
+    // are the values of its arguments, and `olds` what the places given
+    // `inout` held before it.
+    fun promised(e: Int, x: Expr, v: List<Linear?>, olds: List<EntryOld>): Linear? {
         let result = if x.ty.kind == TypeKind.Int or isListType(x.ty) then unnamed(e, x.ty) else null
         for c in ck.clausesOf(x.a, true) {
             var each: List<Linear> = []
@@ -1573,8 +1728,20 @@ internal class FactFlow(internal ck: BodyCk) {
                     found = result
                 }
                 for k in 0..<x.places.count {
-                    if x.places[k] == n.param {
+                    if x.places[k] != n.param or n.old {
+                        continue
+                    }
+                    let a = body.exprs[x.items[k]]
+                    if not ck.program.funcs[x.a].params[n.param].isInout {
                         found = v[if x.b >= 0 then k + 1 else k]
+                    } else if a.kind == E_LOCAL {
+                        // It is what its place holds now.
+                        found = read(a.a, a.ty)
+                    }
+                }
+                for o in olds {
+                    if n.old and o.param == n.param {
+                        found = o.sum
                     }
                 }
                 // An argument that is no place: a place no fact names.
@@ -1770,6 +1937,10 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         if key.kind == K_COUNT {
             return "${body.locals[key.local].name}.count"
+        }
+        if key.kind == K_OLD {
+            let name = body.locals[key.local].name
+            return if key.by == 1 then "old($name.count)" else "old($name)"
         }
         if key.local < 0 {
             return if key.local == THE_START then "the start" else "the end"

@@ -1037,9 +1037,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var met: List<Met> = []
     // The statements that check what a callee requires, and the values
     // that must meet what the function ensures (32.6), each with the
-    // temporary of its check.
+    // temporary of its check, or -1 for `()`.
     internal var pledges: Map<Int, Pledge> = [:]
     internal var ends: Map<Int, Int> = [:]
+    // The `?`s that may end the function, which has an `ensures`.
+    internal var tries: Set<Int> = Set()
+    // What the checks of an `ensures` read of an `inout` parameter on
+    // entry.
+    internal var olds: List<OldRead> = []
     // The calls whose clauses are checked: the function, and where.
     internal var pledgedCalls: Set<(Int, Int, Int)> = Set()
     // The block about to be checked is the function's body: its last
@@ -1721,6 +1726,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             resultBlock = true
             body.root = block(blk, if r == UNIT then DISCARD else want(r))
             resultBlock = false
+            if r == UNIT {
+                self.holdResult(body.root)
+            }
             return
         }
         let e = tree.firstNode(fb)
@@ -5149,6 +5157,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if r != UNIT and r.kind != TypeKind.Error {
             errorAt(node, "this function returns `${show(r)}`; give `return` a value")
         }
+        if value < 0 and r == UNIT and lambdaStarts.count == 0 and self.hasClause(func, true) {
+            mk(E_LIT, UNIT, node)
+            v = body.exprs.count - 1
+            self.holdResult(v)
+        }
         let e = mk(E_RETURN, NEVER, node)
         e.a = v
         let made = body.exprs.count - 1
@@ -5655,6 +5668,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let e = mk(E_TRY, t, node)
         e.a = value
         let made = body.exprs.count - 1
+        if lambdaStarts.count == 0 and self.hasClause(func, true) {
+            tries.add(made)
+        }
         if learning {
             exits.add(made)
         }

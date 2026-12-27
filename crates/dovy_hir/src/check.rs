@@ -605,7 +605,12 @@ struct BodyCk<'a> {
     /// that must meet what the function ensures (32.6), each with the
     /// temporary of its check.
     pledges: std::collections::HashMap<ExprId, contract::Pledge>,
-    ends: std::collections::HashMap<ExprId, LocalId>,
+    ends: std::collections::HashMap<ExprId, Option<LocalId>>,
+    /// The `?`s that may end the function, which has an `ensures`.
+    tries: std::collections::HashSet<ExprId>,
+    /// What the checks of an `ensures` read of an `inout` parameter on
+    /// entry: its index, whether it is its count, and the temporary.
+    olds: Vec<(usize, bool, LocalId)>,
     /// The calls whose clauses are checked, by the function and where.
     pledged: std::collections::HashSet<(FuncId, TextRange)>,
     /// The statement of a block being checked, when it is an expression:
@@ -801,6 +806,8 @@ impl<'a> BodyCk<'a> {
             asks: Vec::new(),
             pledges: std::collections::HashMap::new(),
             ends: std::collections::HashMap::new(),
+            tries: std::collections::HashSet::new(),
+            olds: Vec::new(),
             pledged: std::collections::HashSet::new(),
             met: Vec::new(),
             teaches: None,
@@ -2547,6 +2554,9 @@ impl<'a> BodyCk<'a> {
             self.result_block = true;
             let root = self.block(&block, expect);
             self.result_block = false;
+            if ret == Ty::Unit {
+                self.hold_result(root);
+            }
             root
         } else if let Some(expr) = body.children().next() {
             let root = match self.ret {
@@ -7278,6 +7288,9 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         };
         let e = self.alloc(ExprKind::Try(value), ty, range);
+        if self.lambdas.is_empty() && self.has_clause(self.func, true) {
+            self.tries.insert(e);
+        }
         if let Some(exits) = self.exits.as_mut() {
             exits.push(e);
         }
@@ -7439,7 +7452,13 @@ impl<'a> BodyCk<'a> {
                 if ret != Ty::Unit && ret != Ty::Error {
                     self.error(range, format!("this function returns `{}`; give `return` a value", self.show(ret)));
                 }
-                None
+                if ret == Ty::Unit && self.lambdas.is_empty() && self.has_clause(self.func, true) {
+                    let unit = self.alloc(ExprKind::Lit(Lit::Unit), Ty::Unit, range);
+                    self.hold_result(unit);
+                    Some(unit)
+                } else {
+                    None
+                }
             }
         };
         let e = self.alloc(ExprKind::Return(value), Ty::Never, range);

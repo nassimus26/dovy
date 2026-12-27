@@ -1,0 +1,58 @@
+// What `old(...)` cannot say, and clauses about an `inout` parameter that
+// never hold (32.6).
+
+fun early(n: inout Int) requires old(n) > 0 {
+    n += 1
+}
+
+fun fixed(a: Int): Int ensures result > old(a) = a + 1
+
+fun given(n: inout Int): Int ensures old(result) > 0 = n
+
+fun twice(n: inout Int) ensures n > old(old(n)) {
+    n += 1
+}
+
+fun two(n: inout Int, m: inout Int) ensures n > old(n, m) {
+    n += 1
+}
+
+fun named(old: Int): Int ensures result > 0 = old
+
+fun lost(n: inout Int, stop: Bool)
+    ensures n > old(n)
+{
+    if stop {
+        return
+    }
+    n += 1
+}
+
+fun shrunk(xs: inout List<Int>)
+    ensures xs.count == old(xs.count) + 1
+{
+    xs.add(1)
+    xs.add(2)
+}
+
+fun left(n: inout Int, x: Int?): Int?
+    ensures n > old(n)
+{
+    let v = x?
+    n += 1
+    return v
+}
+
+fun bump(n: inout Int)
+    requires n < 10
+    ensures n == old(n) + 1
+{
+    n += 1
+}
+
+fun main() {
+    var i = 9
+    bump(&i)
+    bump(&i)
+    let f = bump
+}

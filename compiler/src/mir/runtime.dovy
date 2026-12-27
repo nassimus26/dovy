@@ -111,6 +111,7 @@ pub enum RuntimeFn {
     CheckCancelled
     TaskCancel
     TasksFailing
+    Shield
     TimeoutArm
     TimeoutDisarm
     TimeoutFire
@@ -271,6 +272,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.CheckCancelled -> "dovy_rt_check_cancelled"
     RuntimeFn.TaskCancel -> "dovy_rt_task_cancel"
     RuntimeFn.TasksFailing -> "dovy_rt_tasks_failing"
+    RuntimeFn.Shield -> "dovy_rt_shield"
     RuntimeFn.TimeoutArm -> "dovy_rt_timeout_arm"
     RuntimeFn.TimeoutDisarm -> "dovy_rt_timeout_disarm"
     RuntimeFn.TimeoutFire -> "dovy_rt_timeout_fire"
@@ -429,6 +431,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_check_cancelled"] = RuntimeFn.CheckCancelled
     out["dovy_rt_task_cancel"] = RuntimeFn.TaskCancel
     out["dovy_rt_tasks_failing"] = RuntimeFn.TasksFailing
+    out["dovy_rt_shield"] = RuntimeFn.Shield
     out["dovy_rt_timeout_arm"] = RuntimeFn.TimeoutArm
     out["dovy_rt_timeout_disarm"] = RuntimeFn.TimeoutDisarm
     out["dovy_rt_timeout_fire"] = RuntimeFn.TimeoutFire
@@ -596,6 +599,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_check_cancelled"] = signature(none, null)
     out["dovy_rt_task_cancel"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_tasks_failing"] = signature([MTy.I64], MTy.I64)
+    out["dovy_rt_shield"] = signature([MTy.I64], null)
     out["dovy_rt_timeout_arm"] = signature([MTy.I64], MTy.I64)
     out["dovy_rt_timeout_disarm"] = signature([MTy.I64], null)
     out["dovy_rt_timeout_fire"] = signature([MTy.I64], null)

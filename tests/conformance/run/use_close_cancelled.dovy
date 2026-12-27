@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cleanup is not interrupted (11.4): the `close()` that `use` runs while
+// its fiber unwinds may wait, and finishes. The cancellation goes on after
+// it, and a timeout armed inside the cleanup still stops it.
+
+class Line(name: String) : Closeable {
+    fun close() {
+        print("$name: goodbye")
+        sleep(30ms)
+        print("$name: closed")
+    }
+}
+
+// Its goodbye is never answered: it gives up by itself.
+class Deaf(name: String) : Closeable {
+    fun close() {
+        let r = timeout(30ms) { sleep(60s) }
+        print("$name: gave up ${r == null}")
+    }
+}
+
+class Broken() : Closeable {
+    fun close() {
+        sleep(10ms)
+        fail("no answer")
+    }
+}
+
+fun timedOut() {
+    let r = timeout(20ms) {
+        use a = Line("a")
+        use b = Line("b")
+        sleep(60s)
+        print("not reached")
+    }
+    print("timed out: ${r == null}")
+}
+
+// The cancellation is still there after the first cleanup: the code after
+// it does not go on, and the outer block unwinds too.
+fun outer() {
+    let r = timeout(20ms) {
+        use a = Line("outer")
+        inner()
+        print("not reached")
+    }
+    print("outer timed out: ${r == null}")
+}
+
+fun inner() {
+    use b = Line("inner")
+    sleep(60s)
+}
+
+// A cancellation that comes while a cleanup already runs waits as well.
+fun late() {
+    _ = timeout<Int>(10ms) {
+        use a = Line("late")
+        fail("failed by itself")
+    }
+}
+
+fun cancelled() {
+    let t = async {
+        use l = Line("task")
+        sleep(60s)
+        1
+    }
+    sleep(10ms)
+    t.cancel()
+    let awaited = catchFailure { await t }
+    match awaited {
+        Ok(n) -> print("task: $n")
+        Err(f) -> print("task: ${f.message}")
+    }
+}
+
+fun main() {
+    timedOut()
+    outer()
+    // In simulated time, so that the task has begun when it is cancelled.
+    deterministic { cancelled() }
+    let failed = catchFailure { late() }
+    match failed {
+        Ok(_) -> print("not reached")
+        Err(f) -> print("late: ${f.message}")
+    }
+    let d = timeout(20ms) {
+        use l = Deaf("deaf")
+        sleep(60s)
+    }
+    print("deaf timed out: ${d == null}")
+    let b = timeout(20ms) {
+        use l = Broken()
+        sleep(60s)
+    }
+    print("broken timed out: ${b == null}")
+    // A block that ends by itself: nothing is cancelled.
+    print(timeout(60s) {
+        use l = Line("whole")
+        7
+    })
+}
