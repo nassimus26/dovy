@@ -1,0 +1,614 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy check --costs NAME` (chapter 33.1), as costs_report.rs makes it:
+// what each line of a function costs, from the checked program, before any
+// backend runs. The copies come from the analysis of costs.dovy; the rest
+// is read from the body.
+
+import types.{Type, TypeKind, STR}
+import hir.{Program, FuncKind, AdtKind}
+
+// The kinds of cost, in the order the totals name them.
+const COST_ALLOC: Int = 0
+const COST_COPY: Int = 1
+const COST_BOX: Int = 2
+const COST_DYNAMIC: Int = 3
+const COST_LOCK: Int = 4
+const COST_PARK: Int = 5
+const COST_TRANSFER: Int = 6
+const COST_OPAQUE: Int = 7
+// Not a cost: a copy that is not made, or a call to look at.
+const COST_NOTE: Int = 8
+
+lazy let ONE_COST: List<String> =
+    ["allocation", "buffer copy", "box", "dynamic call", "lock", "park", "transfer", "unknown call"]
+lazy let MANY_COSTS: List<String> = [
+    "allocations",
+    "buffer copies",
+    "boxes",
+    "dynamic calls",
+    "locks",
+    "parks",
+    "transfers",
+    "unknown calls",
+]
+
+// How much of a line of source is shown.
+const COST_WIDTH: Int = 48
+
+// `within` is the line of the innermost loop around it, or 0; `calls` are
+// the functions `--deep` lists under it.
+value CostItem(
+    internal line: Int,
+    internal kind: Int,
+    internal always: Bool,
+    internal text: String,
+    internal within: Int,
+    internal calls: List<Int>,
+)
+
+// What was found for one function of the name asked for: its file and the
+// text, where a file is written as its number between two `\u{1}`.
+pub value CostPart(pub file: Int, pub text: String)
+
+// The report as printed. `displays` are the names of the files: a function
+// of the program is what is meant, before one of the standard library.
+pub fun costsText(parts: List<CostPart>, displays: List<String>, name: String): String {
+    let shown = { file: Int -> if file < displays.count then displays[file] else "<prelude>" }
+    var own = parts.filter { p -> not shown(p.file).startsWith("<") }
+    if own.isEmpty {
+        own = parts
+    }
+    if own.isEmpty {
+        return "no function with a body is called `$name`\n"
+    }
+    var out = StringBuilder()
+    for p in own {
+        var i = 0
+        for piece in p.text.split("\u{1}") {
+            out.append(if i % 2 == 0 then piece else shown(piece.toInt() ?? 0))
+            i += 1
+        }
+    }
+    return out.build()
+}
+
+// The costs of the functions called `name` (`f`, `Type.f` or the end of a
+// qualified name), with those of what they call when `deep`.
+internal fun costsReport(ck: Checker, name: String, deep: Bool): List<CostPart> {
+    let pass = CostPass(ck, noCopyFuncs(ck.cx))
+    var hits: List<Int> = []
+    var exact: List<Int> = []
+    var f = 0
+    while f < pass.program.funcs.count {
+        let full = pass.nameOf(f)
+        if (full == name or full.endsWith(".$name")) and pass.bodyOf(f) != null {
+            hits.add(f)
+            if full == name {
+                exact.add(f)
+            }
+        }
+        f += 1
+    }
+    // The function of that name, before the methods.
+    if not exact.isEmpty {
+        hits = exact
+    }
+    if hits.isEmpty {
+        return []
+    }
+    pass.run(hits)
+    let report = CostReport(pass)
+    report.solve()
+    var parts: List<CostPart> = []
+    for h in hits {
+        var out: List<String> = report.lines(h)
+        if deep {
+            report.expand(h, [h], &out)
+        }
+        report.done = Set()
+        parts.add(CostPart(ck.cx.source(h).file, "${out.join("\n")}\n"))
+    }
+    return parts
+}
+
+class CostReport(internal c: CostPass) {
+    let program: Program = c.program
+    // What each function reached costs, by itself.
+    var items: Map<Int, List<CostItem>> = [:]
+    // Those that cost something, by themselves or through a call.
+    var costly: Set<Int> = Set()
+    // Those `--deep` has listed.
+    internal var done: Set<Int> = Set()
+
+    internal fun solve() {
+        for f in c.order {
+            let own = collect(f)
+            if own.any({ i -> i.kind != COST_NOTE }) {
+                costly.add(f)
+            }
+            items[f] = own
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for f in c.order {
+                if costly.contains(f) {
+                    continue
+                }
+                for i in items[f] ?? [] {
+                    if i.calls.any({ g -> costly.contains(g) }) {
+                        costly.add(f)
+                        changed = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    // The functions called in `item` that cost something, by name. The
+    // method of a lambda given as a trait only calls the lambda.
+    fun seen(item: CostItem): List<Int> {
+        let shown = item.calls.filter { g -> costly.contains(g) and not c.nameOf(g).startsWith(
+            "__Lambda_",
+        ) }
+        return shown.sortedBy { g -> c.nameOf(g) }
+    }
+
+    // Each line of `f` with what it costs, in the order of the text.
+    internal fun lines(f: Int): List<String> {
+        let src = c.cx.source(f)
+        var out = ["${c.nameOf(f)} (\u{1}${src.file}\u{1}:${c.lineIn(f, c.nameStart(f))})"]
+        var at: Map<Int, List<String>> = [:]
+        for i in items[f] ?? [] {
+            var l = at[i.line] ?? []
+            if i.text != "" and not l.contains(i.text) {
+                l.add(i.text)
+            }
+            for g in seen(i) {
+                let t = "see ${c.nameOf(g)}"
+                if not l.contains(t) {
+                    l.add(t)
+                }
+            }
+            if not l.isEmpty {
+                at[i.line] = l
+            }
+        }
+        if at.isEmpty {
+            out.add("  no cost")
+            return out
+        }
+        let texts = src.tree.text.split("\n")
+        var number = 0
+        var width = 0
+        var shown: Map<Int, String> = [:]
+        for l in at.keys {
+            var t = if l <= texts.count then texts[l - 1].trim() else ""
+            if t.charCount() > COST_WIDTH {
+                t = "${t.take(COST_WIDTH - 1)}…"
+            }
+            shown[l] = t
+            number = max(number, "$l".byteCount)
+            width = max(width, t.charCount())
+        }
+        for l in at.keys.sorted() {
+            let t = shown[l] ?? ""
+            var first = true
+            for item in at[l] ?? [] {
+                if first {
+                    out.add(
+                        "  ${"$l".padStart(number)}  $t${" ".repeat(width - t.charCount())}  $item",
+                    )
+                } else {
+                    out.add("  ${" ".repeat(number)}  ${" ".repeat(width)}  $item")
+                }
+                first = false
+            }
+        }
+        out.add("  total: ${total(f)}")
+        return out
+    }
+
+    // The lines of each kind, those of loops apart.
+    fun total(f: Int): String {
+        var by: Map<Int, List<CostItem>> = [:]
+        for i in items[f] ?? [] {
+            if i.kind != COST_NOTE {
+                var l = by[i.within] ?? []
+                // Two of one kind on a line are two places.
+                if not l.any(
+                    { o -> o.kind == i.kind and o.always == i.always and o.line == i.line and o.text == i.text },
+                ) {
+                    l.add(i)
+                }
+                by[i.within] = l
+            }
+        }
+        if by.isEmpty {
+            return "nothing of its own"
+        }
+        let outside = by[0]
+        var parts = [if outside != null then counted(outside) else "nothing outside loops"]
+        for l in by.keys.sorted() {
+            if l > 0 {
+                parts.add("in the loop of line $l: ${counted(by[l] ?? [])}")
+            }
+        }
+        if parts.count == 1 {
+            parts.add("nothing in a loop")
+        }
+        return parts.join("; ")
+    }
+
+    fun counted(all: List<CostItem>): String {
+        var out: List<String> = []
+        for kind in 0..<ONE_COST.count {
+            for always in [true, false] {
+                let n = all.countWhere { i -> i.kind == kind and i.always == always }
+                if n > 0 {
+                    out.add("$n ${if n == 1 then ONE_COST[kind] else MANY_COSTS[kind]} ${if always then "always" else "if"}")
+                }
+            }
+        }
+        return out.join(", ")
+    }
+
+    // The functions the last of `path` calls, each with its own lines,
+    // through the calls. Those of the prelude are left to be asked for.
+    internal fun expand(f: Int, path: List<Int>, out: inout List<String>) {
+        done.add(f)
+        var called: List<Int> = []
+        for i in items[f] ?? [] {
+            for g in seen(i) {
+                if not called.contains(g) {
+                    called.add(g)
+                }
+            }
+        }
+        let indent = "  ".repeat(path.count)
+        for g in called {
+            if c.cx.isPrelude(c.cx.source(g).file) {
+                continue
+            }
+            if path.contains(g) {
+                out.add("$indent${c.nameOf(g)}: recursive")
+                continue
+            }
+            if done.contains(g) {
+                out.add("${indent}see ${c.nameOf(g)}, above")
+                continue
+            }
+            for l in lines(g) {
+                out.add("$indent$l")
+            }
+            var longer = path
+            longer.add(g)
+            expand(g, longer, &out)
+        }
+    }
+
+    // What `f` costs by itself, and the calls it makes.
+    fun collect(f: Int): List<CostItem> {
+        let body = c.bodyOf(f) ?? Body()
+        let graph = c.graphs[f] ?? CostGraph()
+        let out = CostCollect(c, body, f)
+        out.walk(body.root)
+        let states = c.states(f, if c.marked.contains(f) then ENTRY_ONCE else ENTRY_UNKNOWN)
+        // The locals something may still read after each step.
+        let live = liveAfter(graph)
+        var n = 0
+        while n < graph.nodes.count {
+            let s = states[n]
+            let x = graph.nodes[n]
+            if s != null {
+                if x.kind == STEP_HOLD and x.sure and x.holder.kind == HOLD_LOCAL {
+                    let p = x.place ?? CostPlace(0, [])
+                    let d = body.locals[p.local]
+                    if p.local != x.holder.id and c.hasBuffer(p, d.ty) and not d.name.startsWith("<") {
+                        out.add(x.start, COST_NOTE, true, "no copy: the buffer is now shared")
+                    }
+                } else if x.kind == STEP_CHANGE {
+                    change(f, graph, s.at, live[n], x, out)
+                } else if x.kind == STEP_CALL {
+                    lent(f, graph, s.at, live[n], x, out)
+                    out.call(x.start, x.targets.filter { g -> not c.parksItself(g) })
+                }
+            }
+            n += 1
+        }
+        return out.items
+    }
+
+    // Whether the buffer is copied for certain: a `let` holds it, and is
+    // read later.
+    fun certain(f: Int, graph: CostGraph, live: Set<Int>, state: Int): Bool {
+        if state < 0 or heldKind(state) != HELD_SHARED {
+            return false
+        }
+        let x = graph.nodes[heldStep(state)]
+        if x.kind != STEP_HOLD or x.holder.kind != HOLD_LOCAL or not x.sure {
+            return false
+        }
+        let body = c.bodyOf(f) ?? return false
+        return not body.locals[x.holder.id].mutable and live.contains(x.holder.id)
+    }
+
+    fun change(f: Int, graph: CostGraph, s: Map<Int, Int>, live: Set<Int>, x: CostNode, out: CostCollect) {
+        let p = x.place
+        // `["a": 1]` is written entry by entry to a local of the compiler's.
+        if p != null and out.body.locals[p.local].name.startsWith("<") {
+            if not out.made.contains(p.local) {
+                out.made.add(p.local)
+                let adt = c.types.adtOf(x.ty)
+                let of = if adt >= 0 then c.program.adts[adt].name.lower() else "collection"
+                out.add(x.start, COST_ALLOC, true, "allocation always: a $of")
+            }
+            return
+        }
+        let state = if p != null then c.stateOf(graph, s, p, x.ty) else -1
+        let isText = x.ty == STR
+        var grows = ", grows with its size"
+        if x.text.startsWith("`") {
+            let name = x.text.replace("`", "")
+            grows = if isText then ", grows with $name.byteCount" else ", grows with $name.count"
+        }
+        if not x.looped and p != null and state == HELD_ONCE {
+            if x.grows {
+                out.add(x.start, COST_ALLOC, false, "allocation if the buffer is full$grows")
+            } else {
+                out.add(x.start, COST_NOTE, true, "no copy: the buffer is held once")
+            }
+            return
+        }
+        let why = c.reason(f, graph, s, p, x.ty, x.looped, x.why)
+        let sure = x.looped or certain(f, graph, live, state) or (isText and p == null)
+        let when = if x.always {
+            if sure then "always" else "if shared"
+        } else if sure {
+            "if it writes"
+        } else {
+            "if it writes and the buffer is shared"
+        }
+        let always = x.always and sure
+        out.add(x.start, COST_COPY, always, "copy of the buffer $when: $why$grows")
+        if always {
+            out.add(x.start, COST_ALLOC, true, "allocation always: the copy")
+        } else if x.grows {
+            out.add(x.start, COST_ALLOC, false, "allocation if it is copied or the buffer is full")
+        } else {
+            out.add(x.start, COST_ALLOC, false, "allocation if it is copied")
+        }
+    }
+
+    // The buffers a call of a `@NoCopy` function makes held once first.
+    fun lent(f: Int, graph: CostGraph, s: Map<Int, Int>, live: Set<Int>, x: CostNode, out: CostCollect) {
+        var name = ""
+        for g in x.targets {
+            if name == "" and c.marked.contains(g) {
+                name = c.nameOf(g)
+            }
+        }
+        if name == "" {
+            return
+        }
+        for l in x.lent {
+            if c.ready(graph, s, l) {
+                continue
+            }
+            let p = l.place
+            let state = if p != null then c.stateOf(graph, s, p, l.ty) else -1
+            let sure = l.held or certain(f, graph, live, state)
+            let why = c.reason(f, graph, s, p, l.ty, l.held, NOT_A_PLACE)
+            out.add(x.start, COST_COPY, sure, "copy of the buffer of ${l.text} ${if sure then "always" else "if shared"}, to call `$name`: $why")
+            out.add(x.start, COST_ALLOC, sure, "allocation ${if sure then "always: the copy" else "if it is copied"}")
+        }
+    }
+}
+
+// The locals that something may still read after each step.
+fun liveAfter(graph: CostGraph): List<Set<Int>> {
+    var after: List<Set<Int>> = []
+    for _ in graph.nodes {
+        after.add(Set())
+    }
+    var changed = true
+    while changed {
+        changed = false
+        var n = graph.nodes.count - 1
+        while n >= 0 {
+            var now = after[n]
+            let before = now.count
+            for m in graph.nodes[n].next {
+                for l in after[m] {
+                    now.add(l)
+                }
+                if graph.nodes[m].kind == STEP_READ {
+                    now.add(graph.nodes[m].local)
+                }
+            }
+            if now.count != before {
+                after[n] = now
+                changed = true
+            }
+            n -= 1
+        }
+    }
+    return after
+}
+
+// What runs again at each turn of a loop, with the loop's line.
+value CostTurn(internal start: Int, internal end: Int, internal line: Int)
+
+// The costs a body shows without following a value.
+class CostCollect(internal c: CostPass, internal body: Body, internal f: Int) {
+    let program: Program = c.program
+    var loops: List<CostTurn> = []
+    internal var items: List<CostItem> = []
+    // The literals already counted, by the local each is made in.
+    internal var made: Set<Int> = Set()
+
+    internal fun add(start: Int, kind: Int, always: Bool, text: String) {
+        item(start, kind, always, text, [])
+    }
+
+    internal fun call(start: Int, calls: List<Int>) {
+        item(start, COST_NOTE, true, "", calls)
+    }
+
+    fun item(start: Int, kind: Int, always: Bool, text: String, calls: List<Int>) {
+        var within = 0
+        var size = -1
+        for l in loops {
+            if start >= l.start and start < l.end and (size < 0 or l.end - l.start < size) {
+                within = l.line
+                size = l.end - l.start
+            }
+        }
+        items.add(CostItem(c.lineIn(f, start), kind, always, text, within, calls))
+    }
+
+    fun turn(e: Int, start: Int) {
+        let x = body.exprs[e]
+        loops.add(CostTurn(x.start, x.end, c.lineIn(f, start)))
+    }
+
+    internal fun walk(e: Int) {
+        let x = body.exprs[e]
+        let k = x.kind
+        let start = x.start
+        if k == E_WHILE {
+            turn(x.a, start)
+            turn(x.b, start)
+        } else if k == E_FOR_EACH {
+            turn(x.b, start)
+        } else if k == E_FOR_RANGE {
+            turn(x.d, start)
+        } else if k == E_LIST_LIT and x.items.count > 0 {
+            add(start, COST_ALLOC, true, "allocation always: a list")
+        } else if k == E_INTERP {
+            let one = if x.items.count == 1 then x.items[0] else -2
+            let plain = x.items.isEmpty or one == -1 or (one >= 0 and body.exprs[one].ty == STR)
+            if not plain {
+                add(start, COST_ALLOC, true, "allocation always: a new string")
+            }
+        } else if k == E_BINARY and x.c == B_ADD and x.ty == STR {
+            add(start, COST_ALLOC, true, "allocation always: a new string")
+        } else if k == E_LAMBDA and x.places.count > 0 {
+            add(start, COST_ALLOC, true, "allocation always: a lambda that captures")
+        } else if k == E_ASYNC {
+            add(start, COST_ALLOC, true, "allocation always: a task")
+            // The task holds what its lambda captures.
+            if body.exprs[x.a].kind == E_LAMBDA {
+                walk(body.exprs[x.a].a)
+                return
+            }
+        } else if k == E_AWAIT {
+            add(start, COST_PARK, false, "park if the task is not done")
+        } else if k == E_BUILTIN and x.a == BI_WAIT_UNTIL {
+            add(start, COST_PARK, false, "park if the condition is not met")
+        } else if k == E_TO_DYN and not isObject(x.a) {
+            add(start, COST_BOX, true, "box always: a value made `${c.ck.program.types.show(x.ty, c.ck.names)}`")
+        } else if k == E_CALL_VALUE {
+            let callee = body.exprs[x.a]
+            if callee.kind != E_LAMBDA {
+                let name = if callee.kind == E_LOCAL then "the function value `${body.locals[callee.a].name}`" else "a function value"
+                add(start, COST_DYNAMIC, true, "dynamic call always: $name, unknown here")
+            }
+        } else if k == E_CALL_C {
+            add(start, COST_OPAQUE, true, "unknown: a C function")
+        } else if k == E_NEW {
+            objectMade(x.a, start)
+        } else if k == E_CALL {
+            called(e, x)
+        }
+        for y in children(body, e) {
+            walk(y)
+        }
+    }
+
+    fun isTraitValue(t: Type): Bool = (c.types.inner(t) ?? t).kind == TypeKind.Dyn
+
+    // Whether `e` is a reference already, which a box is not made for.
+    fun isObject(e: Int): Bool {
+        let t = body.exprs[e].ty
+        if isTraitValue(t) {
+            return true
+        }
+        let adt = c.types.adtOf(c.types.inner(t) ?? t)
+        return adt >= 0 and program.adts[adt].kind == AdtKind.Class
+    }
+
+    // A constructor's own object, which its parents' constructors fill, is
+    // counted where it is called.
+    fun objectMade(adt: Int, start: Int) {
+        let def = program.funcs[f]
+        var own = if def.kind == FuncKind.Ctor then def.owner else -1
+        while own >= 0 {
+            if own == adt {
+                return
+            }
+            let parent = program.adts[own].parent
+            own = if parent != null then c.types.adtOf(parent) else -1
+        }
+        if program.adts[adt].kind == AdtKind.Class {
+            add(start, COST_ALLOC, true, "allocation always: a `${program.adts[adt].name}`")
+        }
+    }
+
+    fun called(e: Int, x: Expr) {
+        let start = x.start
+        let g = x.a
+        let def = program.funcs[g]
+        let short = c.lastName(g)
+        if def.kind == FuncKind.Ctor {
+            objectMade(def.owner, start)
+            return
+        }
+        if x.b >= 0 {
+            let ty = body.exprs[x.b].ty
+            if def.kind == FuncKind.Member and isTraitValue(ty) {
+                add(start, COST_DYNAMIC, true, "dynamic call always: `$short` of `${c.ck.program.types.show(ty, c.ck.names)}`")
+            } else if not body.direct.contains(e) and c.isReplaced(g) {
+                add(start, COST_DYNAMIC, true, "dynamic call always: `${def.name}` is `open`")
+            }
+            let adt = lockedBy(g)
+            let r = body.exprs[x.b]
+            if adt >= 0 and not (r.kind == E_LOCAL and body.locals[r.a].isSelf) {
+                add(start, COST_LOCK, true, "lock always: that of a `${program.adts[adt].name}`")
+            }
+        }
+        if c.parksItself(g) {
+            add(start, COST_PARK, true, "park always: `${def.name}`")
+        }
+        if c.cx.isForeign(g) {
+            add(start, COST_OPAQUE, true, "unknown: the C function `${def.name}`")
+            return
+        }
+        // An intrinsic that makes text; those that give a part of what is
+        // there make none.
+        let shares = short == "__slice" or short == "__typeKey" or short == "message" or short == "trace" or short == "__argAt"
+        if c.ck.bodies[g] != null and c.bodyOf(g) == null and def.ret == STR and not shares {
+            add(start, COST_ALLOC, true, "allocation always: a new string")
+        }
+        if c.cx.pkgName(c.cx.pkgOf(c.cx.source(g).file)) == "gpu" {
+            if ["GpuBuffer.download", "GpuBuffer.read"].contains(def.name) {
+                add(start, COST_TRANSFER, true, "transfer always: from the device")
+            } else if ["GpuBuffer.write", "GpuBuffer.writeAt", "Device.upload"].contains(def.name) {
+                add(start, COST_TRANSFER, true, "transfer always: to the device")
+            }
+        }
+    }
+
+    // The class whose lock a method holds for its whole call, or -1.
+    fun lockedBy(g: Int): Int {
+        let def = program.funcs[g]
+        if (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or def.owner < 0 {
+            return -1
+        }
+        let adt = program.adts[def.owner]
+        return if adt.kind == AdtKind.Class and adt.shared and adt.fields.any({ x -> x.mutable }) then def.owner else -1
+    }
+}

@@ -2960,11 +2960,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let by_ref = self.l.self_by_ref(func, &targs);
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
+        // A `@NoCopy` function is given collections held once (33.1).
+        let mut held: Vec<(usize, Ty)> = Vec::new();
+        let ready = self.l.hir.no_copy.contains(&func);
         // A list that is an element of a list: its indices now, its
         // place once the arguments are evaluated, which may change the
         // lists on the way to it.
         let mut element = None;
         if let Some(r) = receiver {
+            if by_ref && ready {
+                held.push((operands.len(), self.ty(r)));
+            }
             if by_ref && let Some(path) = self.element_path(r) {
                 let indices = self.path_indices(&path);
                 element = Some((operands.len(), path, indices));
@@ -3064,6 +3070,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         for ((p, v), addr) in def.params.iter().zip(by_param).zip(places) {
             if let Some(addr) = addr {
+                if ready {
+                    held.push((operands.len(), self.l.tys.subst(p.ty, &callee_subst)));
+                }
                 operands.push(addr);
                 continue;
             }
@@ -3108,6 +3117,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             && !by_ref
             && dest.is_some_and(|d| d.ty == MTy::Ptr)
             && self.l.returns_self(func);
+        for (i, ty) in held {
+            if let Operand::Addr(p) = operands[i] {
+                self.hold_once(p, ty);
+            }
+        }
         let callee = match indirect {
             Some(slot) => Callee::Indirect(slot),
             None if quiet => Callee::Func(self.l.quiet_id(func, targs)),
@@ -3125,6 +3139,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
         match boxed_as {
             Some(t) => self.box_val(v, ret_ty, t),
             None => v,
+        }
+    }
+
+    /// Copies each list of the value at `place` that something else holds
+    /// too: those that are always there, in it or in fields of values
+    /// (chapter 33.1). `Costs::entry` names the same ones.
+    fn hold_once(&mut self, place: Place, ty: Ty) {
+        if self.l.list_elem(ty).is_some() {
+            self.reserve(Operand::Addr(place), ty, 0);
+            return;
+        }
+        let Some((adt, _)) = self.l.tys.adt_of(ty) else { return };
+        if self.l.hir.adt(adt).kind != AdtKind::Value {
+            return;
+        }
+        for i in 0..self.l.hir.adt(adt).fields.len() {
+            if let Some((off, mty)) = self.l.field(ty, i) {
+                let t = self.l.field_ty(ty, i);
+                self.hold_once(place.field(off, mty), t);
+            }
         }
     }
 

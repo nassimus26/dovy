@@ -164,7 +164,7 @@ testkit = "github.com/acme/testkit@1.2"                         # for tests only
 <tr><td><code>dovy vendor</code></td><td>Copies every dependency's source into <code>vendor/</code></td></tr>
 </table></div>
 <h2 id="optional-parts-of-a-library">Optional parts of a library</h2>
-<p>A library can keep parts of itself optional, as *features* named in its <code>dovy.toml</code>, so a program pays only for what it uses. You ask for them where you declare the dependency:</p>
+<p>A library can keep parts of itself optional, as <em>features</em> named in its <code>dovy.toml</code>, so a program pays only for what it uses. You ask for them where you declare the dependency:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
 postgres = { version = "0.9", features = ["tls"] }         # what it enables by default, and `tls`
 json     = { version = "1.4", default-features = false }   # only what you ask for</code></pre></div>

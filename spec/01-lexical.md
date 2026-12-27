@@ -86,7 +86,9 @@ A float literal is `Float` unless the context asks for another float type, such 
 250ms     5s     2min     1h     7d     1h + 30min
 ```
 
-An integer followed by `ns`, `us`, `ms`, `s`, `min`, `h` or `d` is a `Duration`.
+An integer followed by `ns`, `us`, `ms`, `s`, `min`, `h` or `d` is a `Duration`. Write `200ms` for two hundred milliseconds and `8300us` for 8.3 milliseconds.
+
+For a parameter of type `ByteSize`, import `memory.ByteSize` and write `ByteSize.kib(16)`. For an `Int` byte count, use `16 * 1024`. Size units are not numeric literal suffixes.
 
 ### Booleans and null
 

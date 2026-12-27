@@ -133,10 +133,20 @@
 <h2 id="what-the-us-government-asks">What the U.S. government asks</h2>
 <p>Several U.S. agencies now ask software makers to move to memory-safe languages. For a team that has to answer a customer or a procurement questionnaire, this section says where Dovy stands against those documents; the rest of the page backs each answer. The documents are linked so you can read them; they recommend properties and practices and do not approve or certify any language.</p>
 <ul>
-<li><strong>The measurements behind it.</strong> Microsoft: "~70% of the vulnerabilities Microsoft assigns a CVE each year continue to be memory safety issues" (<a href="https://www.microsoft.com/en-us/msrc/blog/2019/07/a-proactive-approach-to-more-secure-code">MSRC, July 2019</a>). Chromium: "Around 70% of our high severity security bugs are memory unsafety problems" (<a href="https://www.chromium.org/Home/chromium-security/memory-safety/">The Chromium Projects</a>). Android: memory safety issues went from 76% of its vulnerabilities in 2019 to 24% in 2024, by writing new code in memory-safe languages and leaving the existing code in place (<a href="https://security.googleblog.com/2024/09/eliminating-memory-safety-vulnerabilities-Android.html">Google, September 2024</a>).</li>
-<li><strong>The White House, February 2024.</strong> <a href="https://bidenwhitehouse.archives.gov/wp-content/uploads/2024/02/Final-ONCD-Technical-Report.pdf">Back to the Building Blocks</a> names C and C++ as languages that "lack traits associated with memory safety" and says: "For new products, choosing to build in a memory safe programming language is an early architecture decision that can deliver significant security benefits." It also says that such a language "cannot eliminate every cybersecurity risk".</li>
-<li><strong>CISA and the FBI, January 2025.</strong> <a href="https://www.cisa.gov/resources-tools/resources/product-security-bad-practices">Product Security Bad Practices</a> (version 2) calls developing "new product lines for use in service of critical infrastructure" in "a memory-unsafe language (e.g., C or C++)", where a memory-safe one could be used, "dangerous", and asks makers of existing products in such languages to publish a memory safety roadmap by the end of 2025. The guidance is not binding.</li>
-<li><strong>The NSA and CISA, June 2025.</strong> <a href="https://www.cisa.gov/resources-tools/resources/memory-safe-languages-reducing-vulnerabilities-modern-software-development">Memory Safe Languages: Reducing Vulnerabilities in Modern Software Development</a> names the bugs (buffer overflow, use-after-free, data races, uninitialized memory) and the features that answer them: bounds checking, memory management by a garbage collector or by ownership, and data race prevention. Its examples of memory-safe languages are Ada, C#, Delphi/Object Pascal, Go, Java, Python, Ruby, Rust and Swift. It recommends starting "new code or projects" in a memory-safe language, since "most memory vulnerabilities arise in new code", and for existing code breaking it into "self-contained components" joined by "well-defined APIs" instead of rewriting everything.</li>
+<li><strong>The measurements behind it.</strong> Microsoft: "~70% of the vulnerabilities Microsoft assigns a CVE each year continue to be memory safety issues" (<a href="https://www.microsoft.com/en-us/msrc/blog/2019/07/a-proactive-approach-to-more-secure-code">MSRC, July 2019</a>).<details class="more"><summary>Read more</summary>
+<p>Chromium: "Around 70% of our high severity security bugs are memory unsafety problems" (<a href="https://www.chromium.org/Home/chromium-security/memory-safety/">The Chromium Projects</a>).</p>
+<p>Android: memory safety issues went from 76% of its vulnerabilities in 2019 to 24% in 2024, by writing new code in memory-safe languages and leaving the existing code in place (<a href="https://security.googleblog.com/2024/09/eliminating-memory-safety-vulnerabilities-Android.html">Google, September 2024</a>).</p>
+</details></li>
+<li><strong>The White House, February 2024.</strong> <a href="https://bidenwhitehouse.archives.gov/wp-content/uploads/2024/02/Final-ONCD-Technical-Report.pdf">Back to the Building Blocks</a> names C and C++ as languages that "lack traits associated with memory safety" and says…<details class="more"><summary>Read more</summary>
+<p>…"For new products, choosing to build in a memory safe programming language is an early architecture decision that can deliver significant security benefits." It also says that such a language "cannot eliminate every cybersecurity risk".</p>
+</details></li>
+<li><strong>CISA and the FBI, January 2025.</strong> <a href="https://www.cisa.gov/resources-tools/resources/product-security-bad-practices">Product Security Bad Practices</a> (version 2) calls developing "new product lines for use in service of critical infrastructure" in "a memory-unsafe language (e.g., C or C++)"…<details class="more"><summary>Read more</summary>
+<p>…where a memory-safe one could be used, "dangerous", and asks makers of existing products in such languages to publish a memory safety roadmap by the end of 2025. The guidance is not binding.</p>
+</details></li>
+<li><strong>The NSA and CISA, June 2025.</strong> <a href="https://www.cisa.gov/resources-tools/resources/memory-safe-languages-reducing-vulnerabilities-modern-software-development">Memory Safe Languages: Reducing Vulnerabilities in Modern Software Development</a> names the bugs (buffer overflow, use-after-free, data races, uninitialized memory) and the features that answer them…<details class="more"><summary>Read more</summary>
+<p>…bounds checking, memory management by a garbage collector or by ownership, and data race prevention. Its examples of memory-safe languages are Ada, C#, Delphi/Object Pascal, Go, Java, Python, Ruby, Rust and Swift.</p>
+<p>It recommends starting "new code or projects" in a memory-safe language, since "most memory vulnerabilities arise in new code", and for existing code breaking it into "self-contained components" joined by "well-defined APIs" instead of rewriting everything.</p>
+</details></li>
 </ul>
 <p>How Dovy answers each point:</p>
 <div class="table"><table>
@@ -210,7 +220,7 @@ error: `total` is read before it is assigned
 error: an `async` block can use only what is safe to share between fibers, and `account` is a `Account`
 help: make the class a `shared class`, or give the task a value with what it needs</code></pre></div>
 <h3 id="what-a-failure-is">What a failure is</h3>
-<p>A run-time check that fails raises a *failure*: the computation stops there, cleanups run, and the failure goes up to the nearest <code>catchFailure</code>, to the task's owner, or ends the program with a trace and status 70. A web server answers 500 for that request. A failure can make a service unavailable for the caller; it cannot be used to read or write memory. A stack overflow is the one failure that always ends the whole program.</p>
+<p>A run-time check that fails raises a <em>failure</em>: the computation stops there, cleanups run, and the failure goes up to the nearest <code>catchFailure</code>, to the task's owner, or ends the program with a trace and status 70. A web server answers 500 for that request. A failure can make a service unavailable for the caller; it cannot be used to read or write memory. A stack overflow is the one failure that always ends the whole program.</p>
 <h2 id="injection-and-bugs-beyond-memory">Injection, and bugs beyond memory</h2>
 <p>These are not memory safety, but they are where much of the rest of the damage comes from.</p>
 <div class="table"><table>
@@ -223,9 +233,13 @@ help: make the class a `shared class`, or give the task a value with what it nee
 </table></div>
 <h2 id="what-is-outside-the-guarantees">What is outside the guarantees</h2>
 <ul>
-<li><strong><code>unsafe</code>.</strong> Inside an <code>unsafe</code> block a program may use raw pointers (<code>Ptr&lt;T&gt;</code>), skip a bounds check (<code>getUnchecked</code>) and call C. The block's author takes on the rules of <a href="../spec/25-semantics.html#257-what-unsafe-code-must-not-do">25.7</a>; breaking one is undefined behaviour, as in C. <code>unsafe</code> is a keyword, so a review finds every use with a search, and a lint reports it in application packages.</li>
+<li><strong><code>unsafe</code>.</strong> Inside an <code>unsafe</code> block a program may use raw pointers (<code>Ptr&lt;T&gt;</code>), skip a bounds check (<code>getUnchecked</code>) and call C.<details class="more"><summary>Read more</summary>
+<p>The block's author takes on the rules of <a href="../spec/25-semantics.html#257-what-unsafe-code-must-not-do">25.7</a>; breaking one is undefined behaviour, as in C. <code>unsafe</code> is a keyword, so a review finds every use with a search, and a lint reports it in application packages.</p>
+</details></li>
 <li><strong>Foreign code.</strong> A C or C++ function does what it does. See the next section.</li>
-<li><strong>The runtime and the compilers.</strong> Dovy's runtime is written in Rust, with <code>unsafe</code> Rust where it manages memory and fibers, and its <code>crypto</code> package binds AWS-LC, which is C. A bug there, or a compiler bug that generates wrong code, is outside what the language can promise. This is true of every memory-safe language: the Java virtual machine and Go's runtime are C++ and assembly.</li>
+<li><strong>The runtime and the compilers.</strong> Dovy's runtime is written in Rust, with <code>unsafe</code> Rust where it manages memory and fibers, and its <code>crypto</code> package binds AWS-LC, which is C.<details class="more"><summary>Read more</summary>
+<p>A bug there, or a compiler bug that generates wrong code, is outside what the language can promise. This is true of every memory-safe language: the Java virtual machine and Go's runtime are C++ and assembly.</p>
+</details></li>
 <li><strong>Deadlock and termination.</strong> A program can still wait for ever. Lock ordering is checked for object locks (<a href="../spec/11-concurrency.html#116-shared-class">11.6</a>), and a program in which every fiber waits is stopped with <code>failure: deadlock</code>, but absence of deadlock is not guaranteed.</li>
 <li><strong>Memory growth.</strong> A program can still keep too much alive. <code>memory.Budget</code> bounds a part of a program.</li>
 <li><strong>Logic.</strong> A memory-safe program can still check the wrong password. Memory safety removes a class of bugs, not all of them.</li>
@@ -261,7 +275,9 @@ help: make the class a `shared class`, or give the task a value with what it nee
 </table></div>
 <p>Where another language does as well or better:</p>
 <ul>
-<li><strong>Rust</strong> proves more at compile time and pays nothing at run time for it: no counts and no cycle collector. Its rules have been studied formally and its ecosystem has years of production use and tools such as Miri for <code>unsafe</code> code. Dovy accepts a small run-time cost to spare every programmer the borrow checker (<a href="02-memory-model.html#why-not-a-borrow-checker">why</a>).</li>
+<li><strong>Rust</strong> proves more at compile time and pays nothing at run time for it: no counts and no cycle collector.<details class="more"><summary>Read more</summary>
+<p>Its rules have been studied formally and its ecosystem has years of production use and tools such as Miri for <code>unsafe</code> code. Dovy accepts a small run-time cost to spare every programmer the borrow checker (<a href="02-memory-model.html#why-not-a-borrow-checker">why</a>).</p>
+</details></li>
 <li><strong>Java, C#, Go and Python</strong> have had decades of use, audits and hardened runtimes. A garbage collector also frees cycles among shared objects, where Dovy asks for a <code>weak</code> link.</li>
 <li><strong>Swift</strong> makes the same choices as Dovy on most rows.</li>
 <li><strong>Every language here</strong> has an escape hatch like <code>unsafe</code>, and a runtime or a standard library that the guarantees rest on.</li>
@@ -270,7 +286,9 @@ help: make the class a `shared class`, or give the task a value with what it nee
 <h2 id="the-record-so-far">The record so far</h2>
 <p>A guarantee is worth what its history shows, so here it is.</p>
 <ul>
-<li><strong>0.5.0 (24 December 2026) closed holes in "a data race does not compile".</strong> Three routes let a plain object reach a second fiber: a field of a <code>shared class</code> whose type was inferred or <code>lazy</code>, a generic function that handed its <code>T</code> to a task, and a channel of items that were not safe to share. Code that used them compiled with 0.4.0 and is refused now. The tests <code>errors/shared_inferred</code>, <code>errors/shared_handed</code> and <code>errors/shared_channel</code> keep them closed.</li>
+<li><strong>0.5.0 (24 December 2026) closed holes in "a data race does not compile".</strong> Three routes let a plain object reach a second fiber: a field of a <code>shared class</code> whose type was inferred or <code>lazy</code>, a generic function that handed its <code>T</code> to a task, and a channel of items that were not safe to share.<details class="more"><summary>Read more</summary>
+<p>Code that used them compiled with 0.4.0 and is refused now. The tests <code>errors/shared_inferred</code>, <code>errors/shared_handed</code> and <code>errors/shared_channel</code> keep them closed.</p>
+</details></li>
 <li><strong>0.5.0 fixed a compiler bug that gave wrong results silently</strong> (a block that ended by reading a number out of a local could give zero). It was a wrong value, not memory corruption, and it is the kind of bug a compiler can have: see "the runtime and the compilers" above.</li>
 <li><strong>No third party has audited the compilers or the runtime.</strong> Reports are welcome on the <a href="https://github.com/nassimus26/dovy/issues">issue tracker</a>.</li>
 </ul>

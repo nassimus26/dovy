@@ -360,7 +360,10 @@ select id, name, addressStreet, addressCity, vip, credit, nickname from customer
 Ada: [10, 20]
 Alan: [5]</div></div>
 <p>Relations are declared on fields: <code>@HasMany(by = "customerId") orders: Rel&lt;List&lt;Order&gt;&gt;</code>, <code>@HasOne</code>, <code>@BelongsTo</code>, <code>@ManyToMany</code> and <code>@Embedded</code>. Which relations a query loads is tracked by the type checker, so reading a relation that was not loaded is a compile error.</p>
-<p>A key of several columns is an <code>@Embedded</code> value marked <code>@Id</code>: <code>@Id @Embedded key: LineKey</code> makes <code>Crud&lt;OrderLine, LineKey&gt;</code> read and write by every column of <code>LineKey</code>. A relation to such a row names in <code>by</code> an <code>@Embedded</code> field of the key's type on the side holding the other's key: the line has <code>@HasMany(by = "line") notes: Rel&lt;List&lt;LineNote&gt;&gt;</code>, the note <code>@Embedded line: LineKey</code> and <code>@BelongsTo(by = "line") owner: Rel&lt;OrderLine&gt;</code>, and both load in one query.</p>
+<p>A key of several columns is an <code>@Embedded</code> value marked <code>@Id</code>: <code>@Id @Embedded key: LineKey</code> makes <code>Crud&lt;OrderLine, LineKey&gt;</code> read and write by every column of <code>LineKey</code>.</p>
+<details class="more"><summary>Read more</summary>
+<p>A relation to such a row names in <code>by</code> an <code>@Embedded</code> field of the key's type on the side holding the other's key: the line has <code>@HasMany(by = "line") notes: Rel&lt;List&lt;LineNote&gt;&gt;</code>, the note <code>@Embedded line: LineKey</code> and <code>@BelongsTo(by = "line") owner: Rel&lt;OrderLine&gt;</code>, and both load in one query.</p>
+</details>
 <h2 id="paging-and-streaming">Paging and streaming</h2>
 <p><code>Paging(page, size)</code> reads one page; a derived query can return a <code>Slice</code> (a page and whether there is a next one) or a <code>PageOf</code> (with the total count, which costs a <code>count</code> query). A <code>Sort</code> is checked against the row type when it runs, so a client-supplied sort field that does not exist is an error, not SQL. For large results, a <code>RowStream</code> reads rows in batches instead of holding them all:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
@@ -625,7 +628,11 @@ fun main(): Result&lt;Unit&gt; {
 14 5.5 9
 [cap v0]</div></div>
 <h2 id="converters-encrypted-columns-history-and-caching">Converters, encrypted columns, history and caching</h2>
-<p>A field of a type the driver does not know is stored through a converter: a type that implements <code>sql.ColumnType</code> says which column value it is (<code>toColumn</code>) and how to read it back (<code>fromColumn</code>); <code>@AsJson</code> stores a value as JSON text and <code>@Separated(";")</code> a list of strings as one text. <code>@Encrypted</code> stores a <code>String</code> sealed with AES-256-GCM under the key given to <code>sql.encryptWith</code>: at random by default, or <code>deterministic = true</code> so equal values are stored equal and a derived query can still find one by equality, its parameter sealed for it. Comparing a random one, or a deterministic one with <code>Containing</code> or <code>IgnoreCase</code>, is a compile error. Typed queries follow the same rule: <code>filter { it.email == address }</code> compares the sealed value, and <code>it.email.startsWith(...)</code> does not compile.</p>
+<p>A field of a type the driver does not know is stored through a converter: a type that implements <code>sql.ColumnType</code> says which column value it is (<code>toColumn</code>) and how to read it back (<code>fromColumn</code>); <code>@AsJson</code> stores a value as JSON text and <code>@Separated(";")</code> a list of strings as one text.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>@Encrypted</code> stores a <code>String</code> sealed with AES-256-GCM under the key given to <code>sql.encryptWith</code>: at random by default, or <code>deterministic = true</code> so equal values are stored equal and a derived query can still find one by equality, its parameter sealed for it.</p>
+<p>Comparing a random one, or a deterministic one with <code>Containing</code> or <code>IgnoreCase</code>, is a compile error. Typed queries follow the same rule: <code>filter { it.email == address }</code> compares the sealed value, and <code>it.email.startsWith(...)</code> does not compile.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
 import sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
 
@@ -712,7 +719,9 @@ fun repriced(db: sql.Database, prices: any PriceRepo, clock: TestClock): Result&
 120 by bob, still true
 [100]</div></div>
 <p>On Dovy-DB there is no <code>&lt;table&gt;_history</code> to create: the database keeps the row versions itself (<code>alter table prices set history = on</code>, which the repository runs on first use), and <code>history</code> and <code>asOf</code> read them with <code>for system_time</code>. The auditor is kept with each commit, so <code>changedBy</code> reads the same (<a href="../dovy-db/history.html">Dovy-DB's history</a>).</p>
-<p><code>@CachedRows(ttl = 10min)</code> keeps the rows read by key in the database's cache (<code>queries = true</code> caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. With <code>store = "rates"</code> the rows go to the <code>cache.CacheStore</code> registered under that name with <code>cache.useStore</code>, such as a Dovy-Cache cluster, shared by every process of the service. <code>sql.routed(primary, replicas)</code> sends writes to the primary and reads to a replica, except just after a write (<code>stickiness</code>, one second by default), and runs <code>readOnly</code> transactions on a replica:</p>
+<p><code>@CachedRows(ttl = 10min)</code> keeps the rows read by key in the database's cache (<code>queries = true</code> caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache.</p>
+<p>With <code>store = "rates"</code> the rows go to the <code>cache.CacheStore</code> registered under that name with <code>cache.useStore</code>, such as a Dovy-Cache cluster, shared by every process of the service.</p>
+<p><code>sql.routed(primary, replicas)</code> sends writes to the primary and reads to a replica, except just after a write (<code>stickiness</code>, one second by default), and runs <code>readOnly</code> transactions on a replica:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
 import sql.{Crud, Migration, MemoryDriver}
 
@@ -753,7 +762,10 @@ fun main(): Result&lt;Unit&gt; {
 9
 7</div></div>
 <h2 id="mapping-to-dtos">Mapping to DTOs</h2>
-<p>A <code>@Mapper</code> trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with <code>@Map</code> rules for renamed fields (<code>"customerName = customer.name"</code>) and computed ones (<code>"lineCount = countLines()"</code>), the mapper's own methods for nested values, lists and sets, enums mapped by variant name, and <code>@Ignore</code> for fields left to their defaults. A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A <code>@Target</code> parameter is the value to update: the result is its copy with the other parameters' fields.</p>
+<p>A <code>@Mapper</code> trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with <code>@Map</code> rules for renamed fields (<code>"customerName = customer.name"</code>) and computed ones (<code>"lineCount = countLines()"</code>), the mapper's own methods for nested values, lists and sets, enums mapped by variant name, and <code>@Ignore</code> for fields left to their defaults.</p>
+<details class="more"><summary>Read more</summary>
+<p>A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A <code>@Target</code> parameter is the value to update: the result is its copy with the other parameters' fields.</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Mapper
 trait OrderMapper {
     @Map("customerName = customer.name", "lineCount = countLines()")
@@ -892,7 +904,9 @@ false</div></div>
 <h3 id="the-workflow">The workflow</h3>
 <ol>
 <li>Change a type: add a field, <code>@Renamed("old")</code> one, add a <code>@Table</code> type or a relation.</li>
-<li>Run <code>dovy db diff "add due dates" --dialect postgres</code>. It writes <code>migrations/0007_add_due_dates.sql</code> with the statements and, after a line <code>-- down</code>, the statements that undo them. It adds an index on each relation's key columns that has none. A column the types no longer map becomes a commented-out <code>drop column</code>, because dropping data is your decision.</li>
+<li>Run <code>dovy db diff "add due dates" --dialect postgres</code>. It writes <code>migrations/0007_add_due_dates.sql</code> with the statements and, after a line <code>-- down</code>, the statements that undo them.<details class="more"><summary>Read more</summary>
+<p>It adds an index on each relation's key columns that has none. A column the types no longer map becomes a commented-out <code>drop column</code>, because dropping data is your decision.</p>
+</details></li>
 <li>Read the file and edit it: backfill data, split a column, change a default.</li>
 <li>Run <code>dovy db migrate</code>, then your tests (<code>test.database()</code> applies the migrations).</li>
 <li>Deploy. The program starts with <code>db.schema(Mode.Migrate)</code> or <code>Mode.Validate</code>. Several instances can start at once: a lock lets one apply each migration while the others wait and skip it.</li>
@@ -989,11 +1003,20 @@ value Metric(name: String, at: Int, value: f64)
 
 fun types(): Models = Models().add&lt;Login&gt;().add&lt;Shop&gt;().add&lt;Person&gt;().add&lt;Knows&gt;().add&lt;Metric&gt;()</code></pre></div>
 <p><code>writeDiff</code> writes the commands for them, such as <code>create unique edge type social.KNOWS from Person to Person (since)</code> or <code>set retention of metrics = 30d</code>. What no type declares any more is written as a comment, for you to decide.</p>
-<p>Some changes need your code. In a <code>.dovy</code> migration, <code>let m = models(db)?</code> gives the models of the step: <code>m.reshape("posts") { doc -&gt; ... }</code> rewrites documents or a key space's values, and <code>m.reembed("shops_embedding", VectorConfig(768)) { id, payload -&gt; ... }</code> fills a vector index again when its dimension or your embedding model changes. <code>writeDiff</code> tells you when that is needed. A rule the data breaks (a person without a name, two people who know each other twice) fails the migration, naming the culprit, and leaves everything as it was.</p>
+<p>Some changes need your code.</p>
+<details class="more"><summary>Read more</summary>
+<p>In a <code>.dovy</code> migration, <code>let m = models(db)?</code> gives the models of the step: <code>m.reshape("posts") { doc -&gt; ... }</code> rewrites documents or a key space's values, and <code>m.reembed("shops_embedding", VectorConfig(768)) { id, payload -&gt; ... }</code> fills a vector index again when its dimension or your embedding model changes.</p>
+<p><code>writeDiff</code> tells you when that is needed. A rule the data breaks (a person without a name, two people who know each other twice) fails the migration, naming the culprit, and leaves everything as it was.</p>
+</details>
 <p><code>embedded.versions()</code> gives each object's version, that of the last step that changed it. A <code>.dovydb</code> step is refused on any other database, a <code>dovydb://</code> server included.</p>
 <p>In <code>std/sql</code>, <code>db.apply(migrations)</code> and <code>db.migrate(dir)</code> still apply a list of migrations, for one more release. Use the <code>migrate</code> package for new code.</p>
 <h2 id="dovy-db">Dovy-DB</h2>
-<p>Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, full text, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so <code>psql</code> and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.</p>
+<p>Dovy-DB is a database written in Dovy.</p>
+<details class="more"><summary>Read more</summary>
+<p>One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, full text, geospatial, graphs and time series, all under one transaction model with serializable isolation.</p>
+<p>It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so <code>psql</code> and every PostgreSQL driver can use it.</p>
+<p>It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.</p>
+</details>
 <h3 id="embedded-with-sql-live-queries-and-keys">Embedded, with SQL, live queries and keys</h3>
 <p>A program embeds Dovy-DB by adding its packages as dependencies (here from a checkout of the repository; a project elsewhere names the repository):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
@@ -1079,7 +1102,11 @@ user/43 = Bob</code></pre></div>
 <tr><td>Live query</td><td><code>table.live(db, select, ranges)</code></td><td>The result now (<code>Snapshot</code>), then <code>Added</code>, <code>Changed</code> and <code>Removed</code> for each change of it</td></tr>
 <tr><td>Live SQL</td><td><code>session.live("select ... where ...")</code></td><td>A live query from SQL, with its column names</td></tr>
 </table></div>
-<p>Every watch takes a commit token, so a reader that stops (a cache that restarts, a search indexer that crashed) goes on later from the last token it handled. As a <code>Seq</code>, the events combine with the stream stages (<code>map</code>, <code>filter</code>, <code>batch</code>, <code>debounce</code>, <code>throttle</code>), for example to update a search index in batches of 100 or at most once a second. A live SQL query reads one table with a conjunction of <code>=</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>; joins, aggregates and <code>order by ... limit</code> are not live yet.</p>
+<p>Every watch takes a commit token, so a reader that stops (a cache that restarts, a search indexer that crashed) goes on later from the last token it handled.</p>
+<details class="more"><summary>Read more</summary>
+<p>As a <code>Seq</code>, the events combine with the stream stages (<code>map</code>, <code>filter</code>, <code>batch</code>, <code>debounce</code>, <code>throttle</code>), for example to update a search index in batches of 100 or at most once a second.</p>
+<p>A live SQL query reads one table with a conjunction of <code>=</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>; joins, aggregates and <code>order by ... limit</code> are not live yet.</p>
+</details>
 <p>Uses: caches that invalidate themselves, dashboards and user interfaces that update as data changes, notifications, search indexes, and event pipelines that must not lose a change.</p>
 <h3 id="its-own-documentation">Its own documentation</h3>
 <p><a href="../dovy-db/index.html">db/docs</a> covers getting started, data models, transactions and isolation, the <a href="../dovy-db/reactive.html">reactive API</a>, the storage format and why it was chosen, replication, clusters, backups, security and operations.</p>

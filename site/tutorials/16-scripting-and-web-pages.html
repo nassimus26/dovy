@@ -109,7 +109,11 @@
 <h1>Scripting and web pages</h1>
 <p class="hero-lead"><strong>Level 16 · Advanced.</strong> Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of <code>.dovy</code> pages as PHP hosting serves <code>.php</code> files.</p>
 </header>
-<p>A compiled program cannot know every rule its users will want: a shop's discounts, a CRM's automations, a report's formulas. With the <code>script</code> package of the standard library, any Dovy program can load Dovy source while it runs, check it, and run it in a sandbox, so its users change those rules without a new build. The same engine runs web pages: <code>dovy serve</code> serves a folder where <code>.dovy</code> pages sit next to HTML, CSS and images. <a href="../spec/31-scripting.html">Chapter 31</a> of the specification has every detail.</p>
+<p>A compiled program cannot know every rule its users will want: a shop's discounts, a CRM's automations, a report's formulas.</p>
+<details class="more"><summary>Read more</summary>
+<p>With the <code>script</code> package of the standard library, any Dovy program can load Dovy source while it runs, check it, and run it in a sandbox, so its users change those rules without a new build.</p>
+<p>The same engine runs web pages: <code>dovy serve</code> serves a folder where <code>.dovy</code> pages sit next to HTML, CSS and images. <a href="../spec/31-scripting.html">Chapter 31</a> of the specification has every detail.</p>
+</details>
 <h2 id="a-rule-written-by-a-user">A rule written by a user</h2>
 <p>The shop's owner writes the discount rule as a script. It is plain Dovy: a constant, a function, an <code>if</code>. It imports <code>shop</code>, the API the program gives its scripts, and names the version of that API it was written for on its first lines:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>rules/scripts/discount.dovy</em></div><pre><code class="dovy">// script: shop 1
@@ -209,7 +213,9 @@ for s in rules.all() {
     }
 }</code></pre></div>
 <h2 id="rules-that-use-the-whole-language">Rules that use the whole language</h2>
-<p>The interpreter that ran the rule above lives in your program and takes the part of Dovy rules and formulas need. When the shop's owner wants more, classes, traits, tuples or generic functions, the host gives the script to the full interpreter: the compiler's own front end checks it, with the messages of <code>dovy check</code>, and the compiler's MIR interpreter runs it, in a worker process the host starts (<code>dovy script-worker</code>). Nothing in the rule or the calls changes. Give every field and parameter of the API its type, so the compiler can check the script against them, and the default <code>Engine.Auto</code> picks the full interpreter for the scripts that need it:</p>
+<p>The interpreter that ran the rule above lives in your program and takes the part of Dovy rules and formulas need.</p>
+<p>When the shop's owner wants more, classes, traits, tuples or generic functions, the host gives the script to the full interpreter: the compiler's own front end checks it, with the messages of <code>dovy check</code>, and the compiler's MIR interpreter runs it, in a worker process the host starts (<code>dovy script-worker</code>).</p>
+<p>Nothing in the rule or the calls changes. Give every field and parameter of the API its type, so the compiler can check the script against them, and the default <code>Engine.Auto</code> picks the full interpreter for the scripts that need it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let api = ScriptApi("shop", version = 1)
     .record("Order", ["customer: String", "total: Int"])
     .function("ordersOf", ["customer: String"], result = "Int", call = ordersOf)
@@ -245,7 +251,15 @@ print("""
     """)</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve site
 serving site on http://127.0.0.1:8080</code></pre></div>
-<p>Open <code>http://127.0.0.1:8080/hello?name=Ada</code>: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. <code>page.escape</code> makes text safe inside HTML; <code>page.form</code>, <code>page.param</code>, <code>page.cookie</code>, <code>page.setCookie</code>, <code>page.redirect</code> and <code>page.status</code> cover forms, cookies and redirects (<code>setCookie</code> cookies are <code>HttpOnly</code>, out of the page's JavaScript's reach; <code>page.setScriptCookie</code> is the explicit exception, for a value JavaScript must read); sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (<code>page.csrfField()</code>, <code>page.checkCsrf()</code>), password hashes (<code>page.hashPassword</code>, <code>page.verifyPassword</code>), file uploads (<code>page.saveUpload</code>), mail (<code>page.mail</code>), files of the site shared between pages (<code>import "lib/menu.dovy"</code>) and, with <code>[database]</code> in <code>site.toml</code>, the site's MySQL database (<code>import db</code>, then <code>db.query("select * from posts where id = ?", [id])</code>); <a href="../spec/31-scripting.html#3111-shared-hosting-dovy-serve">31.11</a> lists them all.</p>
+<p>Open <code>http://127.0.0.1:8080/hello?name=Ada</code>: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart.</p>
+<details class="more"><summary>Read more</summary>
+<ul>
+<li><code>page.escape</code> makes text safe inside HTML;</li>
+<li><code>page.form</code>, <code>page.param</code>, <code>page.cookie</code>, <code>page.setCookie</code>, <code>page.redirect</code> and <code>page.status</code> cover forms, cookies and redirects (<code>setCookie</code> cookies are <code>HttpOnly</code>, out of the page's JavaScript's reach; <code>page.setScriptCookie</code> is the explicit exception, for a value JavaScript must read);</li>
+<li>sessions keep numbers, lists and maps as they are.</li>
+</ul>
+<p>Pages also have CSRF tokens (<code>page.csrfField()</code>, <code>page.checkCsrf()</code>), password hashes (<code>page.hashPassword</code>, <code>page.verifyPassword</code>), file uploads (<code>page.saveUpload</code>), mail (<code>page.mail</code>), files of the site shared between pages (<code>import "lib/menu.dovy"</code>) and, with <code>[database]</code> in <code>site.toml</code>, the site's MySQL database (<code>import db</code>, then <code>db.query("select * from posts where id = ?", [id])</code>); <a href="../spec/31-scripting.html#3111-shared-hosting-dovy-serve">31.11</a> lists them all.</p>
+</details>
 <h3 id="pages-written-as-html">Pages written as HTML</h3>
 <p>A page that is mostly HTML reads better as a template: a <code>.dhtml</code> file is HTML with marks where Dovy writes values, and runs like a <code>.dovy</code> page (<code>/hello</code> finds <code>hello.dhtml</code> too). The same page:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# site/hello.dhtml #}
@@ -262,7 +276,12 @@ let title = "Hello"
   &lt;p&gt;Welcome back.&lt;/p&gt;
 {% end %}
 {% include "_footer.dhtml" %}</code></pre></div>
-<p><code>{{ value }}</code> writes a value escaped for HTML, so a visitor's <code>&lt;script&gt;</code> shows as text and there is no <code>escape</code> to forget; <code>{{{ value }}}</code> writes HTML the page trusts as it is. <code>{% if %}</code>, <code>{% else %}</code>, <code>{% for x in xs %}</code> and <code>{% end %}</code> wrap the parts a page hides or repeats, and other <code>{% %}</code> hold any Dovy code. <code>{% include "_header.dhtml" %}</code> puts another template in place, which sees the page's variables (here <code>title</code>); a file whose name starts with <code>_</code> is such a part, never a page. A line holding only tags leaves no blank line in the page, and an error names the template's own line. The server keeps each template's script, in memory and in <code>.cache/</code> for CGI, until the file or a part it includes changes.</p>
+<p><code>{{ value }}</code> writes a value escaped for HTML, so a visitor's <code>&lt;script&gt;</code> shows as text and there is no <code>escape</code> to forget; <code>{{{ value }}}</code> writes HTML the page trusts as it is.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>{% if %}</code>, <code>{% else %}</code>, <code>{% for x in xs %}</code> and <code>{% end %}</code> wrap the parts a page hides or repeats, and other <code>{% %}</code> hold any Dovy code.</p>
+<p><code>{% include "_header.dhtml" %}</code> puts another template in place, which sees the page's variables (here <code>title</code>); a file whose name starts with <code>_</code> is such a part, never a page.</p>
+<p>A line holding only tags leaves no blank line in the page, and an error names the template's own line. The server keeps each template's script, in memory and in <code>.cache/</code> for CGI, until the file or a part it includes changes.</p>
+</details>
 <p>Each request runs in the site's sandbox: a page may write files only under <code>data/</code>, may not run programs or open connections, and stops at the site's limits (2 seconds, 64 MB by default, set lower in <code>site.toml</code>). A page that fails answers <code>500</code> and the rest of the site goes on; with <code>debug = true</code> in <code>site.toml</code> the error and the line show on the page while you develop.</p>
 <h2 id="putting-a-site-online">Putting a site online</h2>
 <p><code>dovy serve</code> runs <code>dovy-serve</code>, one static program of about 15 MB with no dependency, which ships in the release archives (<code>dovy-serve-linux-x64.tar.gz</code>). It runs a site in three ways:</p>
@@ -271,7 +290,8 @@ let title = "Hello"
 <li><strong>As a FastCGI server</strong>, as PHP-FPM runs: <code>dovy serve site --fastcgi 127.0.0.1:9000</code>, then <code>fastcgi_pass 127.0.0.1:9000;</code> in nginx or <code>ProxyPass "/" "fcgi://127.0.0.1:9000/"</code> in Apache.</li>
 <li><strong>As a CGI program</strong>, on hosting that runs CGI scripts but no server of yours: put <code>dovy-serve</code> in the site's <code>cgi-bin/</code> and send the pages to it from <code>.htaccess</code>, while Apache serves the other files itself. This is how the demo at <a href="https://dovy.cc/demo/">dovy.cc/demo</a> runs, on OVHcloud's shared hosting.</li>
 </ul>
-<p>Apache then answers every request for a file that exists, so the <code>.htaccess</code> must also refuse everything that is not for visitors: the <code>.dhtml</code> and <code>.dovy</code> sources go to <code>dovy-serve</code> (which runs them and never sends them), and hidden files (<code>.env</code>, <code>.git</code>, the template cache, the sessions), <code>data/</code>, <code>private/</code>, <code>logs/</code>, settings, databases, logs and backups are refused. <code>dovy serve --init-cgi site</code> writes these rules, and <code>cgi-bin/.htaccess</code> beside them; <code>dovy serve site --check</code> warns when a site with a <code>cgi-bin/</code> has no <code>.htaccess</code>, or one that is not this deny-list. The rules it writes:</p>
+<p>Apache then answers every request for a file that exists, so the <code>.htaccess</code> must also refuse everything that is not for visitors: the <code>.dhtml</code> and <code>.dovy</code> sources go to <code>dovy-serve</code> (which runs them and never sends them), and hidden files (<code>.env</code>, <code>.git</code>, the template cache, the sessions), <code>data/</code>, <code>private/</code>, <code>logs/</code>, settings, databases, logs and backups are refused.</p>
+<p><code>dovy serve --init-cgi site</code> writes these rules, and <code>cgi-bin/.htaccess</code> beside them; <code>dovy serve site --check</code> warns when a site with a <code>cgi-bin/</code> has no <code>.htaccess</code>, or one that is not this deny-list. The rules it writes:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class=""># dovy-serve: deny-list v1 (written by `dovy serve --init-cgi`; `dovy serve --check` looks for this line)
 # Dovy pages on shared hosting: Apache serves the files, cgi-bin/dovy-serve runs the pages.
 Options -MultiViews -Indexes

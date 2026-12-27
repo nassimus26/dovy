@@ -129,7 +129,11 @@ fun sendPayment(registry: SchemaRegistry, p: Payment): Result&lt;Bytes, avro.Avr
 
 fun readPayment(registry: SchemaRegistry, value: Bytes): Result&lt;Payment, avro.AvroError&gt; =
     avro.deserialize&lt;Payment&gt;(registry, value)</code></pre></div>
-<p><code>SchemaRegistry("http://localhost:8081")</code> is a client of the Confluent Schema Registry API, so these messages are the ones Kafka's Avro serializers in Java, Python and Go write and read. Without a registry, <code>avro.encode(p)</code> and <code>avro.decode&lt;Payment&gt;(bytes)</code> write and read the bare Avro bytes, and <code>avro.decodeAs&lt;Payment&gt;(bytes, writerSchema)</code> reads what another version wrote. Dovy-Stream does not serve the registry API itself yet; run a registry beside it.</p>
+<p><code>SchemaRegistry("http://localhost:8081")</code> is a client of the Confluent Schema Registry API, so these messages are the ones Kafka's Avro serializers in Java, Python and Go write and read.</p>
+<details class="more"><summary>Read more</summary>
+<p>Without a registry, <code>avro.encode(p)</code> and <code>avro.decode&lt;Payment&gt;(bytes)</code> write and read the bare Avro bytes, and <code>avro.decodeAs&lt;Payment&gt;(bytes, writerSchema)</code> reads what another version wrote.</p>
+<p>Dovy-Stream does not serve the registry API itself yet; run a registry beside it.</p>
+</details>
 <h3 id="records-only-their-writers-and-readers-can-read">Records only their writers and readers can read</h3>
 <p>Like Kafka, the broker encrypts connections (TLS, see <a href="operations.html">Operations</a>) and stores what it is sent. A record that must stay secret from the broker, its disks, its tiered storage and its backups is sealed by the producer and opened by the consumer, with <code>crypto.records</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
@@ -141,7 +145,10 @@ fun seal(cipher: RecordCipher, value: Bytes): Bytes = cipher.seal(value, "paymen
 
 fun open(cipher: RecordCipher, sealed: Bytes): Result&lt;Bytes, crypto.CryptoError&gt; =
     cipher.open(sealed, "payments".bytes())</code></pre></div>
-<p><code>RecordCipher.of("payments-2026", key)</code> takes a 32-byte key from a key service or <code>crypto.random(32)</code>; each record is sealed with AES-256-GCM under a key of its own, derived from that key and a random salt, and is 35 bytes and the key's name longer than its plaintext. <code>cipher.rotatedTo("payments-2027", newKey)</code> seals new records under a new key and still opens the old ones. Keys (and a compacted topic's tombstones) stay in the clear, so the broker still partitions and compacts by key.</p>
+<p><code>RecordCipher.of("payments-2026", key)</code> takes a 32-byte key from a key service or <code>crypto.random(32)</code>; each record is sealed with AES-256-GCM under a key of its own, derived from that key and a random salt, and is 35 bytes and the key's name longer than its plaintext.</p>
+<details class="more"><summary>Read more</summary>
+<p><code>cipher.rotatedTo("payments-2027", newKey)</code> seals new records under a new key and still opens the old ones. Keys (and a compacted topic's tombstones) stay in the clear, so the broker still partitions and compacts by key.</p>
+</details>
 <h2 id="partitions-and-ordering">Partitions and ordering</h2>
 <ul>
 <li><strong>Order holds within a partition, not across partitions.</strong> A consumer reads each partition in offset order.</li>

@@ -113,11 +113,9 @@
 <li><a href="32-facts.html">32. Facts about values</a></li>
 <li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
-<p class="side-group">Design and status</p>
+<p class="side-group">Design</p>
 <ul>
-<li><a href="decisions.html">Decision log</a></li>
 <li><a href="design-foundations.html">Design foundations</a></li>
-<li><a href="roadmap.html">Roadmap</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
@@ -149,7 +147,7 @@ let label = if score &gt; 90 then "A" else "B"      // one-line form
 if name == null then return</code></pre></div>
 <ul>
 <li>The condition is a <code>Bool</code>. There are no parentheses around it.</li>
-<li>The body is a block, or <code>then</code> followed by a single expression (<a href="decisions.html#q1">Q1</a>).</li>
+<li>The body is a block, or <code>then</code> followed by a single expression (<a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md#q1">Q1</a>).</li>
 <li>Used as an expression, <code>if</code> needs an <code>else</code>.</li>
 <li>Its type joins the types of the two branches. An empty <code>[]</code> or <code>[:]</code> in one branch takes the type of the other, so <code>if done then [] else pending</code> needs no written type (<code>run/empty_branch_literals.dovy</code>).</li>
 </ul>
@@ -201,15 +199,30 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
     else                    -&gt; "something else"
 }</code></pre></div>
 <ul>
-<li><strong>Case decides, never scope.</strong> A name that starts with a lowercase letter or <code>_</code> always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a <code>const</code> or a type, and is a compile error otherwise. So a misspelt variant, <code>Circel</code>, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: <code>n if n == limit</code>.</li>
-<li>A range pattern may be open at either end, and a bound is a literal or the name of a <code>const</code>: <code>..&lt;0</code>, <code>1..</code>, <code>0..&lt;LIMIT</code>. Ranges count toward exhaustiveness: <code>..&lt;0</code>, <code>0</code> and <code>1..</code> cover every <code>Int</code>. Status: implemented, open ends and <code>const</code> bounds included, and ranges count toward exhaustiveness and unreachable arms.</li>
+<li><strong>Case decides, never scope.</strong> A name that starts with a lowercase letter or <code>_</code> always binds a new variable.<details class="more"><summary>Read more</summary>
+<p>A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a <code>const</code> or a type, and is a compile error otherwise.</p>
+<p>So a misspelt variant, <code>Circel</code>, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding.</p>
+<p>To compare against a value held in a lowercase binding, use a guard: <code>n if n == limit</code>.</p>
+</details></li>
+<li>A range pattern may be open at either end, and a bound is a literal or the name of a <code>const</code>: <code>..&lt;0</code>, <code>1..</code>, <code>0..&lt;LIMIT</code>.<details class="more"><summary>Read more</summary>
+<p>Ranges count toward exhaustiveness: <code>..&lt;0</code>, <code>0</code> and <code>1..</code> cover every <code>Int</code>. Status: implemented, open ends and <code>const</code> bounds included, and ranges count toward exhaustiveness and unreachable arms.</p>
+</details></li>
 </ul>
-<details class="deep"><summary>More details</summary>
+<details class="deep"><summary>Read more</summary>
 <ul>
-<li>A <code>const</code> used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so <code>match n { LIMIT -&gt; ... }</code> behaves like <code>match n { 10 -&gt; ... }</code>. Its value must be a number, character, <code>Bool</code> or string of the type matched; a constant of any other type is a compile error that suggests a guard (<code>p if p == ORIGIN</code>). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.</li>
-<li>A class is taken apart by the fields its constructor's header declares, in their order or by name: <code>User(name, 36)</code>, <code>Node(v, rest)</code>, <code>Pair(first = 1)</code>. A field the code here cannot see is a compile error unless the pattern is <code>_</code>. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (<code>run/class_patterns.dovy</code>).</li>
+<li>A <code>const</code> used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so <code>match n { LIMIT -&gt; ... }</code> behaves like <code>match n { 10 -&gt; ... }</code>.<details class="more"><summary>Read more</summary>
+<p>Its value must be a number, character, <code>Bool</code> or string of the type matched; a constant of any other type is a compile error that suggests a guard (<code>p if p == ORIGIN</code>). An arm repeating a constant's value, written either way, is reported as never matching.</p>
+<p>Status: implemented.</p>
+</details></li>
+<li>A named class pattern such as <code>Node(v, rest)</code> works without <code>@Data</code>. The tuple pattern <code>(v, rest)</code> on a class requires <code>@Data</code> (2.7).<details class="more"><summary>Read more</summary>
+<p>A named pattern uses the fields the constructor’s header declares, in their order or by name: <code>User(name, 36)</code>, <code>Node(v, rest)</code>, <code>Pair(first = 1)</code>. A field the code here cannot see is a compile error unless the pattern is <code>_</code>.</p>
+<p>A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (<code>run/class_patterns.dovy</code>).</p>
+</details></li>
 <li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[Circle(r), ...rest]</code>.</li>
-<li>Status: literal, range, binding, variant, value, class, tuple, <code>null</code> and type-test (<code>is T</code>, <code>u is T</code>) and list patterns (<code>[]</code>, <code>[x]</code>, <code>[first, ...rest]</code>, <code>[..., last]</code>, <code>[a, ...middle, z]</code>) are implemented. List patterns count toward exhaustiveness by length, so <code>[]</code> and <code>[head, ...tail]</code> cover every list. A <code>...rest</code> binding may be read in the arm's guard, and bound in every alternative of <code>|</code> when each leaves out as many elements before and after it: <code>["a", ...rest] | ["b", ...rest]</code>.</li>
+<li>Status: literal, range, binding, variant, value, class, tuple, <code>null</code> and type-test (<code>is T</code>, <code>u is T</code>) and list patterns (<code>[]</code>, <code>[x]</code>, <code>[first, ...rest]</code>, <code>[..., last]</code>, <code>[a, ...middle, z]</code>) are implemented.<details class="more"><summary>Read more</summary>
+<p>List patterns count toward exhaustiveness by length, so <code>[]</code> and <code>[head, ...tail]</code> cover every list.</p>
+<p>A <code>...rest</code> binding may be read in the arm's guard, and bound in every alternative of <code>|</code> when each leaves out as many elements before and after it: <code>["a", ...rest] | ["b", ...rest]</code>.</p>
+</details></li>
 <li>All alternatives in <code>a | b</code> must bind the same names with the same types.</li>
 <li>A guard <code>if cond</code> may use the names the pattern binds.</li>
 <li>The value of a <code>match</code> joins the types of its arms. An arm that is an empty <code>[]</code> or <code>[:]</code> takes the type of the other arms, so <code>match n { 0 -&gt; [], _ -&gt; [n, n] }</code> needs no written type (<code>run/empty_branch_literals.dovy</code>).</li>
@@ -238,7 +251,9 @@ while true {
 <li><code>for</code> works on anything that implements <code>Iterable&lt;T&gt;</code>.</li>
 <li><code>while true</code> is the infinite loop. There is no <code>do ... while</code> and no C-style <code>for (;;)</code>.</li>
 <li>Loops are statements. To build a value from a loop, use the collection methods: <code>map</code>, <code>filter</code>, <code>fold</code>, <code>sumOf</code> and the rest.</li>
-<li>A loop body that waits (a request, a query) runs its iterations one after the other, and <code>?</code> in it leaves at the first error, as in any other code: functions are not marked <code>async</code> (<a href="11-concurrency.html#112-async-and-await">11.2</a>), so there is no "await in a loop" to get wrong. To run iterations at once, use <code>parMap</code>, <code>tryParMap</code> or <code>parEach</code> instead of <code>for</code>; how their errors end the loop is in <a href="11-concurrency.html#errors-from-work-run-at-once">11.3</a>.</li>
+<li>A loop body that waits (a request, a query) runs its iterations one after the other, and <code>?</code> in it leaves at the first error, as in any other code: functions are not marked <code>async</code> (<a href="11-concurrency.html#112-async-and-await">11.2</a>), so there is no "await in a loop" to get wrong.<details class="more"><summary>Read more</summary>
+<p>To run iterations at once, use <code>parMap</code>, <code>tryParMap</code> or <code>parEach</code> instead of <code>for</code>; how their errors end the loop is in <a href="11-concurrency.html#errors-from-work-run-at-once">11.3</a>.</p>
+</details></li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for id in ids {
     let page = fetch(id)?                     // one at a time; the first error leaves
@@ -255,7 +270,11 @@ let pages = ids.tryParMap(limit = 8) { fetch(it) }?   // 8 at a time; the first 
         if cell.isBlocked then continue search
     }
 }</code></pre></div>
-<p><code>break</code> and <code>continue</code> apply to the innermost loop, or to the loop whose label they name. A label is written before <code>for</code> or <code>while</code> (<code>search: for ...</code>); a loop inside a loop with a label cannot reuse it, and naming a label no loop around the <code>break</code> or <code>continue</code> has is a compile error that lists the labels in reach. A label does not reach into a lambda: inside one, <code>break</code> and <code>continue</code> are about the lambda's own loops. Status: implemented (<code>run/labelled_loops.dovy</code>, <code>errors/labelled_loops.dovy</code>), compile-time code included.</p>
+<p><code>break</code> and <code>continue</code> apply to the innermost loop, or to the loop whose label they name.</p>
+<details class="more"><summary>Read more</summary>
+<p>A label is written before <code>for</code> or <code>while</code> (<code>search: for ...</code>); a loop inside a loop with a label cannot reuse it, and naming a label no loop around the <code>break</code> or <code>continue</code> has is a compile error that lists the labels in reach.</p>
+<p>A label does not reach into a lambda: inside one, <code>break</code> and <code>continue</code> are about the lambda's own loops. Status: implemented (<code>run/labelled_loops.dovy</code>, <code>errors/labelled_loops.dovy</code>), compile-time code included.</p>
+</details>
 <h2 id="84-return">8.4 <code>return</code></h2>
 <p><code>return</code> leaves the enclosing function, or the enclosing lambda if there is one. <code>return</code> with no value returns <code>Unit</code>. <code>return</code>, <code>break</code>, <code>continue</code> and <code>fail(...)</code> are expressions of type <code>Never</code>, so they may appear on the right of <code>??</code>, in an <code>if ... then</code> and in a <code>match</code> arm.</p>
 <h2 id="85-scoped-cleanup-with-use">8.5 Scoped cleanup with <code>use</code></h2>
@@ -282,7 +301,15 @@ fibonacci().take(10).toList()</code></pre></div>
     }
 }</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> <code>seq { ... }</code> blocks are in: the block's elements have the type of the expected <code>Seq&lt;T&gt;</code>, written where it is used (<code>fun f(): Seq&lt;Int&gt; = seq { ... }</code>, <code>let s: Seq&lt;Int&gt; = seq { ... }</code>); <code>yield(x)</code> sends <code>x</code> to the consumer and parks until the next element is asked for; under an expected <code>Seq&lt;T, E&gt;</code> the block's value is a <code>Result&lt;Unit, E&gt;</code> (a block that ends without a value ends with <code>Ok(())</code>), and an <code>Err</code>, by <code>?</code> or returned, ends the sequence. Without a written type, as in <code>allCustomers</code> above, the elements have the type all the yielded values fit, and the error the type of the errors its <code>?</code>s return (<code>Never</code> without one); a block that yields nothing needs its type written. The block runs as a producer task that parks between elements, not yet as a state machine, so it captures what an <code>async</code> block may capture: no <code>var</code> of the enclosing function, and only values safe to share (<code>run/seq.dovy</code>, <code>errors/seq_blocks.dovy</code>). (<code>run/seq_inferred.dovy</code>).</p>
+<p><strong>Status:</strong> <code>seq { ... }</code> blocks are in:</p>
+<ul>
+<li>the block's elements have the type of the expected <code>Seq&lt;T&gt;</code>, written where it is used (<code>fun f(): Seq&lt;Int&gt; = seq { ... }</code>, <code>let s: Seq&lt;Int&gt; = seq { ... }</code>);</li>
+<li><code>yield(x)</code> sends <code>x</code> to the consumer and parks until the next element is asked for;</li>
+<li>under an expected <code>Seq&lt;T, E&gt;</code> the block's value is a <code>Result&lt;Unit, E&gt;</code> (a block that ends without a value ends with <code>Ok(())</code>), and an <code>Err</code>, by <code>?</code> or returned, ends the sequence.</li>
+</ul>
+<p>Without a written type, as in <code>allCustomers</code> above, the elements have the type all the yielded values fit, and the error the type of the errors its <code>?</code>s return (<code>Never</code> without one); a block that yields nothing needs its type written.</p>
+<p>The block runs as a producer task that parks between elements, not yet as a state machine, so it captures what an <code>async</code> block may capture: no <code>var</code> of the enclosing function, and only values safe to share (<code>run/seq.dovy</code>, <code>errors/seq_blocks.dovy</code>).</p>
+<p>(<code>run/seq_inferred.dovy</code>).</p>
 <p>Collection pipelines are eager by default, and release builds fuse them into one loop. <code>list.lazy()</code> gives a <code>Seq</code> whose <code>map</code> and <code>filter</code> run element by element. Concurrent stages, push-based streams, parallel pipelines and I/O streams are in <a href="28-collections-and-streams.html">chapter 28</a>.</p>
 </details>
 <aside class="licence" aria-label="Licence">
