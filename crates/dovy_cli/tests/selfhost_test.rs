@@ -551,6 +551,19 @@ test "every failed check is reported" {
     ),
 ];
 
+/// A project whose dovy.toml says how its tests compare (19.3).
+const COMPARED: &[(&str, &str)] = &[
+    ("compared/dovy.toml", include_str!("compared/dovy.toml")),
+    ("compared/src/main.dovy", "fun main() {}\n"),
+    ("compared/src/main_test.dovy", include_str!("compared/main_test.dovy")),
+    (
+        "miscompared/dovy.toml",
+        "[package]\nname = \"mc\"\nversion = \"0.1.0\"\n\n[test.recursive-comparison]\nignore-type = []\n",
+    ),
+    ("miscompared/src/main.dovy", "fun main() {}\n"),
+    ("miscompared/src/main_test.dovy", "test \"one\" { assert true }\n"),
+];
+
 /// A project whose tests turn wrapping annotations off and replace them
 /// (13.6), and one with what is refused there.
 const SWAPS: &[(&str, &str)] = &[
@@ -866,7 +879,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
 
     // `disabling` and `replacing` (13.6), and what they refuse.
     for side in [&sides.rust, &sides.dovy] {
-        for (name, text) in SWAPS {
+        for (name, text) in SWAPS.iter().chain(COMPARED) {
             let at = side.join(name);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
@@ -883,6 +896,10 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     ] {
         assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
     }
+    let report = sides.same("compared", &[]);
+    assert!(report.contains("1 passed, 1 failed;") && report.contains("2 fields differ"), "{report}");
+    let report = sides.same("miscompared", &[]);
+    assert!(report.contains("[test.recursive-comparison]: unknown key `ignore-type`"), "{report}");
     let (want, got) = sides.command("check", "program", &["main.dovy"]);
     let report = plain(&want.stderr, &sides.rust);
     assert_eq!(report, plain(&got.stderr, &sides.dovy), "`disabling` in a program");

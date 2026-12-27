@@ -3817,7 +3817,7 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
-   Fluent assertions (Phase 7 row, 88% on 26 Dec): `crates/dovy_hir/src/assertions.dovy`,
+   Fluent assertions (Phase 7 row, 91% on 27 Dec): `crates/dovy_hir/src/assertions.dovy`,
    a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
    `["prelude.dovy", ..., "assertions.dovy", "reflection.dovy"]` lists
    of dovyc). Checks are extensions of `Subject<T>` by type. When
