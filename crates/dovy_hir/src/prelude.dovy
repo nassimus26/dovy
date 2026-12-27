@@ -7362,6 +7362,10 @@ pub annotation Transactional(propagation: Propagation = Propagation.Required, is
 /// load first.
 pub annotation Loaded(first: String, second: String = "", third: String = "", fourth: String = "") on Parameter
 
+/// The function establishes the facts of its package that its result type
+/// names, `Order[Paid]`: the package answers for them (13.6).
+pub annotation Gives on Function
+
 /// Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function
@@ -7431,6 +7435,8 @@ pub annotation NoSuspend on Function
 /// A function that must run where the context key `key` is bound, and
 /// `second` and `third` when they are given (chapter 11.9). The compiler checks every call written in the program, and the
 /// function checks again as it starts, for the calls it cannot see.
+/// On a member, `@Requires(Paid)` names a fact that what it is called on
+/// has, checked by the compiler alone (chapter 13.6).
 pub annotation Requires(
     key: any ContextBound,
     second: (any ContextBound)? = null,

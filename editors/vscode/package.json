@@ -106,6 +106,11 @@
         "icon": "$(debug-alt)"
       },
       {
+        "command": "dovy.removeUselessTests",
+        "title": "Remove Useless Tests",
+        "category": "Dovy"
+      },
+      {
         "command": "dovy.showGeneratedCode",
         "title": "Show Generated Code",
         "category": "Dovy"
@@ -162,6 +167,7 @@
       "commandPalette": [
         { "command": "dovy.runFile", "when": "editorLangId == dovy" },
         { "command": "dovy.debugFile", "when": "editorLangId == dovy" },
+        { "command": "dovy.removeUselessTests", "when": "editorLangId == dovy" },
         { "command": "dovy.showGeneratedCode", "when": "editorLangId == dovy" },
         { "command": "dovy.showOriginalSource", "when": "editorLangId == dovy" },
         { "command": "dovy.showPreviews", "when": "editorLangId == dovy" },

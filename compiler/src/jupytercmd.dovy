@@ -317,6 +317,7 @@ internal fun splitCell(cell: String, number: Int): Result<CellParts, String> {
         Kind.ENUM_DECL,
         Kind.TYPE_ALIAS,
         Kind.ANNOTATION_DECL,
+        Kind.FACT_DECL,
         Kind.CONST_DECL,
         Kind.LET_DECL,
     ]

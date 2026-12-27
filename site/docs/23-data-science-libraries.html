@@ -171,7 +171,7 @@ xgboost = "&gt;=2.0"
 lightgbm = "&gt;=4.0"
 onnx = "&gt;=1.16"
 onnxruntime = "&gt;=1.18"
-tokenizers = "&gt;=0.19"
+tokenizers = "&gt;=0.19,&lt;1"       # 1.0 has no training and no offsets
 opencv-python-headless = "&gt;=4.10"</code></pre></div>
 <p>Every package has <code>ready()</code>, which says whether its library can be imported, and <code>.py</code> on each wrapped object for the parts of the library not typed here, as a <code>dyn</code>.</p>
 <h2 id="dataframes">Dataframes</h2>

@@ -1,0 +1,280 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lint `known-condition` (chapter 18.4): a test, a `require` or an arm
+// of a `match` whose answer is known before it runs. Lines that end with
+// `// warned` are the ones reported.
+
+type Port = Int where 1 <= it and it <= 65535
+type Names = List<String> where it.count > 0
+
+const LEVEL = 3
+
+fun nulls(a: Int?, b: Int?): Int {
+    if a != null {
+        if a != null { // warned
+            print("again")
+        }
+        if a == null { print("never") } // warned
+        print(a + 1)
+    }
+    if b == null then return 0
+    if b != null and b > 3 { // warned
+        return b
+    }
+    var c = a
+    if c == null { c = 4 }
+    if c != null { print("a number") } // warned
+    if c == null { print("no") } // warned
+    return b
+}
+
+// `a` is a number either way, but the code after the test reads it as one.
+fun needed(n: Int): Int {
+    var a: Int? = null
+    if n > 3 { a = n } else { a = 3 }
+    let b = a
+    if n > 8 and b != null { return b + 1 }
+    if b == null then return 0
+    return b
+}
+
+fun variables(start: String?) {
+    var name = start
+    if name != null {
+        if name != null { print("twice") } // warned
+        name = null
+        if name == null { print("cleared") } // warned
+    }
+    while name == null {
+        if name == null { print("still") } // warned
+        name = "Ada"
+    }
+}
+
+fun lists(xs: List<Int>, names: Names) {
+    if xs.count > 0 {
+        if xs.count > 0 { print("twice") } // warned
+        if xs.isEmpty { print("never") } // warned
+        if xs.count > 1 { print("two") }
+    }
+    if names.isEmpty { print("never") } // warned
+    var ys = xs
+    ys.add(1)
+    if ys.count >= 1 { print("one") } // warned
+    ys.removeLast()
+    if ys.count >= 1 { print("one") }
+}
+
+fun numbers(port: Port, n: Int, u: u32) {
+    if port > 0 { print("yes") } // warned
+    if port is Port { print("yes") } // warned
+    if port in 0..70000 { print("yes") } // warned
+    if port in 1024..65535 { print("maybe") }
+    if port == 0 or n > 3 { print("half") } // warned
+    if u >= 0 { print("yes") } // warned
+    if n > 10 {
+        if not (n > 5) { print("never") } // warned
+        if n is Port { print("maybe") }
+    }
+    require(n < 100)
+    require(n < 200) // warned
+    assert n < 200
+    while n < 100 { // warned
+        print("on")
+        break
+    }
+}
+
+fun half(n: Int): Int
+    requires n > 0
+    ensures result >= 0
+{
+    if n <= 0 then return 0 // warned
+    return n / 2
+}
+
+fun results(n: Int) {
+    if n > 4 {
+        let h = half(n)
+        if h < 0 { print("never") } // warned
+        if h > 2 { print("maybe") }
+    }
+}
+
+fun arms(port: Port): String = match port {
+    0        -> "none" // warned
+    1..1023  -> "system"
+    else     -> "user"
+}
+
+fun loops(n: Int, xs: List<Int>) {
+    for i in 0..<n {
+        if i < n { print(i) } // warned
+        if i == n - 1 { print("last") }
+    }
+    var i = 0
+    while i < n {
+        if i < 0 { print("never") } // warned
+        i += 1
+    }
+    if i < n { print("never") } // warned
+    var done = false
+    while not done {
+        if done { print("never") } // warned
+        done = i > 3
+        if done { print("now") }
+    }
+    if done { print("over") } // warned
+}
+
+// Nothing is said of a test that another build, another type or another
+// fiber may answer otherwise, or that a program states on purpose.
+fun left(n: Int, flag: Bool) {
+    if LEVEL > 2 { print("a constant") }
+    if n > LEVEL {
+        if n > LEVEL { print("a constant") }
+    }
+    let debug = false
+    if debug { print("a switch") }
+    let size = 20
+    if size > 10 { print("written just above") }
+    while true { break }
+    assert n == n
+    if n > 3 {
+        assert n > 3
+    }
+    var count = 0
+    let more = { -> count += 1 }
+    more()
+    if count == 0 { print("a lambda changes it") }
+    if flag { print("yes") }
+}
+
+fun shown<T>(x: T): String {
+    if T.fields.count > 0 { return "has fields" }
+    return "$x"
+}
+
+@Suppress("known-condition")
+fun kept(n: Int) {
+    if n > 3 {
+        if n > 3 { print("yes") }
+    }
+}
+
+// What `min`, `max` and `clamp` give, and the counts of collections after
+// the operations that change them.
+fun stated(n: Int, xs: List<Int>, ages: Map<String, Int>) {
+    let low = min(n, 10)
+    if low <= 10 { print("low") } // warned
+    if low > 5 { print("middle") }
+    let bounded = clamp(n, 1, 5)
+    if bounded > 0 { print("positive") } // warned
+    let most = max(3, xs.count)
+    if most >= 3 { print("most") } // warned
+    var ys = xs
+    ys.clear()
+    if ys.isEmpty { print("empty") } // warned
+    ys.addAll(xs)
+    if ys.count == xs.count { print("same") } // warned
+    if ages.isEmpty then return
+    if ages.count > 0 { print("some") } // warned
+    var left = ages
+    left.remove("Ada")
+    if left.count > 0 { print("others") }
+}
+
+fun size(n: Int): Int {
+    if n < 1 then return 1
+    return n
+}
+
+fun more(xs: List<Int>): List<Int> {
+    var out = xs
+    out.add(1)
+    return out
+}
+
+fun told(n: Int) {
+    let s = size(n)
+    if s > 0 { print("positive") } // warned
+    if size(n) < 1 { print("none") } // warned
+    if more([]).isEmpty { print("empty") } // warned
+    if size(n) > 4 { print("large") }
+}
+
+value Point(x: Int, y: Int, small: u8)
+
+value Line(from: Point, tags: List<Int>)
+
+class Box(pub let size: Int, pub var free: Int) {}
+
+fun fields(line: Line, b: Box) {
+    var p = line.from
+    if p.x > 0 {
+        if p.x >= 1 { print("positive") } // warned
+        if p.y > 0 { print("both") }
+    }
+    p.y = 5
+    p.y += 1
+    if p.y > 5 { print("above") } // warned
+    if p.small < 0 { print("below") } // warned
+    p = Point(1, 1, u8(1))
+    if p.x > 0 { print("another") }
+    if line.tags.isEmpty then return
+    if line.tags.count > 0 { print("tags") } // warned
+    if b.size > 1 and b.size > 0 { print("size") } // warned
+    if b.free > 1 and b.free > 0 { print("free") }
+}
+
+type Share = f64 where it >= 0.0 and it <= 1.0
+
+type Name = String where it.byteCount > 0
+
+value Part(share: f64, name: String)
+
+fun measured(s: Share, x: f64, name: Name, other: String, p: Part) {
+    if s >= 0.0 { print("share") } // warned
+    if s > 0.5 { print("half") }
+    if x > 1.0 {
+        if x > 0.5 { print("more") } // warned
+        if x < 0.0 { print("less") } // warned
+    } else if x <= 1.0 {
+        print("a number, not NaN")
+    }
+    if name.isEmpty { print("no name") } // warned
+    if other.isEmpty then return
+    if other.byteCount > 0 { print("other") } // warned
+    if p.share > 2.0 and p.share > 1.0 { print("large") } // warned
+    match other {
+        "a"  -> print("a")
+        else -> print("else")
+    }
+}
+
+class Server(@Range(1..65535) port: Int, let name: String) {
+    fun low(): Bool = port < 1024
+    pub fun check() {
+        if self.low() { print("low") }
+    }
+}
+
+fun main() {
+    print(nulls(1, 2))
+    print(needed(4))
+    variables("Bob")
+    lists([1, 2], ["Ada"])
+    numbers(80, 1, 2)
+    results(9)
+    print(arms(8080))
+    loops(5, [1])
+    left(5, true)
+    print(shown(1))
+    kept(80)
+    stated(4, [1], ["Ada": 36])
+    told(3)
+    measured(0.5, 2.0, "a", "b", Part(3.0, "x"))
+    fields(Line(Point(1, 2, u8(3)), [4]), Box(2, 3))
+    Server(8080, "a").check()
+}

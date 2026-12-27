@@ -434,7 +434,7 @@ fun main(): Result<Unit> {
     let plain = customers.get(bob.id)?
     print(plain.orders.isLoaded)
     let loaded = customers.load(plain, "orders.lines")?
-    print((loaded.orders)[0].lines.value.map { it.item })
+    print(loaded.orders[0].lines.map { it.item })
     print(customers.load(plain, "friends"))
     let o1 = orders.get(1)?
     orders.update(o1)?

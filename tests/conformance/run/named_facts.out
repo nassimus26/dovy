@@ -1,0 +1,37 @@
+shipped 1, order 1
+receipt 1: 7
+shipped 1, order 1
+shipped 1, order 1 2
+shipped 1, order 1
+shipped 1, order 1
+not paid: 7 due, 3 given
+shipped 3, order 3
+shipped 4, order 4
+shipped 5, order 5
+2
+shipped 1, order 1
+shipped 1, order 1
+2
+shipped 1, order 1
+shipped 1, order 1
+2
+one: shipped 1, order 1
+two: shipped 1, order 1
+shipped 5, order 5
+shipped 4, order 4, then 1
+shipped 4, order 4
+shipped 5, order 5
+shipped 4, order 4
+shipped 5, order 5
+7
+shipped 4, order 4; shipped 5, order 5
+[receipt 5: 7]
+shipped 4, order 4
+1
+receipt 4: 7
+shipped 1, order 1
+shipped 1, gift
+shipped 1, in a hurry
+shipped 1, late
+order 6
+shipped 1, Ada took it

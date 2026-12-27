@@ -165,7 +165,7 @@ EnumDecl      = "enum" Ident [ TypeParams ] [ Parents ] "{" { Variant Sep } { Me
 ExtendDecl    = "extend" [ TypeParams ] Type [ Parents ] [ Where ] Body ;
 TypeAlias     = "type" Ident [ TypeParams ] "=" Type [ "where" Expr ] ;   (* 32.2; `it` names the value *)
 AnnotationDecl= "annotation" Ident [ Header ] [ "on" Ident { "," Ident } ] [ Body ] ;
-FactDecl      = "fact" Ident [ Header ] "on" Type ;          (* 13.6; `fact` is a soft keyword *)
+FactDecl      = "fact" Ident [ Header ] [ "on" Type ] [ "depends" Ident { "," Ident } ] ;   (* 13.6 *)
 
 Header        = "(" [ Field { "," Field } [ "," ] ] ")" ;
 Field         = { Annotation } [ Visibility ] [ "var" ] Ident ":" Type [ "=" Expr ] ;
@@ -203,13 +203,14 @@ BenchDecl     = "bench" StringLit Block ;</code></pre></div>
 <p>Type parameters always follow the function's name, in an extension function too: <code>fun max&lt;T: Ord&gt;(...)</code>, <code>fun List&lt;T&gt;.second&lt;T&gt;()</code>.</p>
 <h2 id="224-type-expressions">22.4 Type expressions</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>ebnf</em></div><pre><code class="ebnf">Type          = TypeAtom { "?" } ;
-TypeAtom      = Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
+TypeAtom      = Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ] [ "[" Fact { "," Fact } "]" ]
               | "(" [ Type { "," Type } ] ")" [ "-&gt;" Type ]
               | Annotation { Annotation } [ "shared" ] "(" [ Type { "," Type } ] ")" "-&gt;" Type
                                        (* @Convention(C) (A) -&gt; R, @NoSuspend (A) -&gt; R *)
               | ( "any" | "some" ) Path [ "&lt;" TypeArg { "," TypeArg } "&gt;" ]
               | "dyn" | "Self" ;
-TypeArg       = Type | Expr ;</code></pre></div>
+TypeArg       = Type | Expr ;
+Fact          = Path [ "(" [ Args ] ")" ] ;                  (* Order[Paid], 13.6 *)</code></pre></div>
 <p><code>(A, B)</code> is a tuple type; followed by <code>-&gt;</code> it is a function type. Parentheses around one type only group it, as in <code>((Int) -&gt; Int)?</code>. An annotation may precede a function type, and only a function type.</p>
 <details class="more"><summary>Read more</summary>
 <p><code>any R</code> is a boxed value of some type implementing the trait <code>R</code>; <code>some R</code> is allowed only in a parameter type and stands for an anonymous type parameter bounded by <code>R</code> (<a href="02-types.html#214-traits">2.14</a>). <code>any R?</code> is <code>(any R)?</code>.</p>

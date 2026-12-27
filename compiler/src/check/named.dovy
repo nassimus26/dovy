@@ -1,0 +1,784 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Named facts along a body (chapter 13.6). The facts of an expression are
+// read from what it is made of when they are asked for: a call gives those
+// its result type names, and those its type parameters take from the
+// arguments. A `let`, a parameter and the names of a pattern keep them; a
+// `var` has none, since what it holds changes. Once the body is whole,
+// each argument and each result is held to the facts its type names.
+//
+// Loaded relations (24.6) are the fact `sql.Loaded`: reading a loaded one
+// gives the rows themselves, `c.orders` being a `List<Order>`, and reading
+// the rows of one known not to be loaded is an error. Of a value the
+// compiler does not follow, the relation stays a `Rel<T>`, read with
+// `.value`, which fails at run time when the rows were not read
+// (check/named.rs of the compiler written in Rust).
+
+import types.{Type, TypeKind, NULL, NEVER, UNIT, paramType}
+import hir.{Program, FuncKind, AdtKind, SOURCE_FUN, annotationNamed, annotationStrings}
+import hir.{Tags, NamedFact, FactArg, NEVER_IS, RECEIVER_FACTS, KNOWN_NO, KNOWN_HERE, KNOWN_WHOLE, loadedFacts, positionOf}
+import hir.{GIVEN_TEXT, GIVEN_NUMBER, GIVEN_FLAG, GIVEN_PARAM}
+
+// The facts found for the type parameters of a call.
+class SolvedFacts(program: Program) {
+    var found: Map<Int, Tags> = [:]
+
+    pub fun learn(p: Int, t: Tags) {
+        let known = found[p]
+        found[p] = if known != null then known.join(t) else t
+    }
+
+    pub fun of(p: Int): Tags = found[p] ?? Tags()
+
+    // `pattern` is the type of a value that has the facts `t`.
+    pub fun unify(pattern: Type, t: Tags) {
+        let inner = program.types.inner(pattern)
+        if inner != null {
+            unify(inner, t)
+        } else if pattern.kind == TypeKind.Param {
+            learn(pattern.id, t)
+        } else {
+            for (i, a) in program.types.argsOf(pattern).indexed() {
+                unify(a, t.arg(i))
+            }
+        }
+    }
+
+    // The facts of a value of the type `ty`.
+    pub fun apply(ty: Type): Tags {
+        let inner = program.types.inner(ty)
+        if inner != null {
+            return apply(inner)
+        }
+        if ty.kind == TypeKind.Param {
+            return of(ty.id)
+        }
+        let adt = program.types.adtOf(ty)
+        if adt < 0 or not keepsFacts(program, adt) {
+            return Tags()
+        }
+        let args = program.types.argsOf(ty).map { a -> apply(a) }
+        let plain = args.all { a -> a.isPlain() }
+        return if plain then Tags() else Tags(false, KNOWN_NO, [], args)
+    }
+}
+
+// Whether a value of `adt` holds from then on what it was made with: a
+// value, an enum, a collection of the prelude, or a class that has only
+// `let` fields and no subclass.
+fun keepsFacts(program: Program, adt: Int): Bool {
+    let def = program.adts[adt]
+    if def.kind != AdtKind.Class or program.collections.contains(adt) {
+        return true
+    }
+    return not (def.open or def.shared or def.parent != null or def.fields.any { f -> f.mutable })
+}
+
+fun mentions(program: Program, ty: Type, p: Int): Bool {
+    let types = program.types
+    let inner = types.inner(ty)
+    if inner != null {
+        return mentions(program, inner, p)
+    }
+    if ty.kind == TypeKind.Param {
+        return ty.id == p
+    }
+    if types.isFunction(ty) {
+        let r = types.resultOf(ty)
+        return types.paramsOf(ty).any { t -> mentions(program, t, p) } or (r != null and mentions(program, r, p))
+    }
+    let d = types.dynOf(ty)
+    let args = if d != null then d.args else types.argsOf(ty)
+    return args.any { t -> mentions(program, t, p) }
+}
+
+// Whether code that knows `p` only by its bounds can make another value of
+// it: a trait of its bounds has a member that gives a `Self`.
+fun madeByBounds(program: Program, p: Int): Bool {
+    var todo = program.params[p].bounds.map { b -> b.id }
+    var at = 0
+    while at < todo.count {
+        let def = program.traits[todo[at]]
+        at += 1
+        if def.members.any({ m -> mentions(program, program.funcs[m.func].ret, def.selfParam) }) {
+            return true
+        }
+        for s in def.supers {
+            if not todo.contains(s.id) {
+                todo.add(s.id)
+            }
+        }
+    }
+    return false
+}
+
+extend BodyCk {
+    // Whether a value can have a fact here at all.
+    fun factsOn(): Bool = not program.namedFacts.isEmpty
+
+    // `l` holds a value with the facts `t`, for as long as it is in scope.
+    internal fun tag(l: Int, t: Tags) {
+        if not t.isPlain() and not body.locals[l].mutable {
+            tagged[l] = t
+        }
+    }
+
+    // `l` is given what `e` gives.
+    internal fun tagFrom(l: Int, e: Int) {
+        if self.factsOn() {
+            self.tag(l, self.tagsOf(e))
+        }
+    }
+
+    // The facts of what `e` gives.
+    internal fun tagsOf(e: Int): Tags {
+        if e < 0 or not self.factsOn() {
+            return Tags()
+        }
+        let noted = exprTags[e]
+        if noted != null {
+            return noted
+        }
+        let x = body.exprs[e]
+        if x.ty == NEVER or x.ty == NULL {
+            return NEVER_IS
+        }
+        let k = x.kind
+        if k == E_LOCAL {
+            return tagged[x.a] ?? Tags()
+        }
+        if k == E_LIT {
+            return if x.lit.kind == L_NULL then NEVER_IS else Tags()
+        }
+        if k == E_TRY {
+            return self.insideOf(x.a)
+        }
+        if k == E_ELVIS {
+            // The value whole, when the `??` may still be null.
+            let v = if ty(x.a) == x.ty then self.tagsOf(x.a) else self.insideOf(x.a)
+            return v.join(self.tagsOf(x.b))
+        }
+        if k == E_AWAIT {
+            return self.tagsOf(x.a).arg(0)
+        }
+        if k == E_NON_NULL or k == E_LIFT or k == E_BLOCK {
+            return self.tagsOf(x.a)
+        }
+        if k == E_SAFE_ACCESS {
+            return self.tagsOf(x.c)
+        }
+        if k == E_IF {
+            return if x.c >= 0 then self.tagsOf(x.b).join(self.tagsOf(x.c)) else Tags()
+        }
+        if k == E_MATCH {
+            var all = NEVER_IS
+            for a in x.arms {
+                all = all.join(self.tagsOf(a.body))
+            }
+            return all
+        }
+        if k == E_LIST_LIT {
+            var all = NEVER_IS
+            for i in x.items {
+                all = all.join(self.tagsOf(i))
+            }
+            return Tags(false, KNOWN_NO, [], [all])
+        }
+        if k == E_FIELD {
+            let adt = types.adtOf(ty(x.a))
+            if adt < 0 or x.b >= program.adts[adt].fields.count {
+                return Tags()
+            }
+            return self.factsWithin(adt, self.tagsOf(x.a)).apply(program.adts[adt].fields[x.b].ty)
+        }
+        if k == E_NEW or k == E_VARIANT {
+            let def = program.adts[x.a]
+            let solved = SolvedFacts(program)
+            for p in def.generics {
+                solved.learn(p, NEVER_IS)
+            }
+            for (i, item) in x.items.indexed() {
+                let field = if k == E_NEW then def.fields[i].ty else def.variants[x.b].fields[x.places[i]].ty
+                solved.unify(field, self.tagsOf(item))
+            }
+            return Tags(false, KNOWN_NO, [], def.generics.map { p -> solved.of(p) })
+        }
+        if k == E_CALL {
+            let t = self.callFacts(x)
+            exprTags[e] = t
+            return t
+        }
+        return Tags()
+    }
+
+    // The facts of the type parameters of `adt`, on a value that has `t`.
+    fun factsWithin(adt: Int, t: Tags): SolvedFacts {
+        let out = SolvedFacts(program)
+        for (i, p) in program.adts[adt].generics.indexed() {
+            out.learn(p, t.arg(i))
+        }
+        return out
+    }
+
+    // The facts of the `T` in the `T?` or the `Result<T, E>` that `e` gives.
+    fun insideOf(e: Int): Tags {
+        let t = self.tagsOf(e)
+        return if types.inner(ty(e)) != null then t else t.arg(0)
+    }
+
+    // What a call gives, with what it was given.
+    fun callFacts(x: Expr): Tags {
+        let f = x.a
+        let fd = program.funcs[f]
+        let loads = self.repositoryLoads(f, x.items, x.places)
+        if loads != null {
+            return program.onRows(fd.ret, loads)
+        }
+        let solved = self.receiverFacts(f, x.b)
+        for (i, a) in x.items.indexed() {
+            let at = x.places[i]
+            // A type parameter that only appears elsewhere takes nothing.
+            if at >= fd.params.count or not fd.generics.any({ g -> mentions(program, fd.params[at].ty, g) }) {
+                continue
+            }
+            let pt = fd.params[at].ty
+            if types.isFunction(pt) {
+                solved.unify(types.resultOf(pt) ?? UNIT, self.lambdaGives(a))
+            } else {
+                solved.unify(pt, self.tagsOf(a))
+            }
+        }
+        for i in x.more {
+            solved.unify(fd.params[i].ty, Tags())
+        }
+        for g in fd.generics {
+            if madeByBounds(program, g) {
+                solved.learn(g, Tags())
+            }
+        }
+        var out = solved.apply(fd.ret)
+        let said = program.retFacts[f]
+        if said != null {
+            out = out.also(self.putFacts(said, x.items, x.places))
+        }
+        if fd.kind != FuncKind.Ctor {
+            return out
+        }
+        // A relation that is not given is not loaded.
+        let related = program.adts[fd.owner].fields.any { r -> self.isRelation(r.ty) }
+        let had = Tags(false, if related then KNOWN_HERE else KNOWN_NO, [], [])
+        return self.madeWith(fd.owner, x.items, x.places, had, out)
+    }
+
+    // What the type parameters of `f` take from its receiver: those of the
+    // receiver's type, and those of a trait it implements. A parameter of
+    // its own is left out, and is found from the arguments.
+    fun receiverFacts(f: Int, receiver: Int): SolvedFacts {
+        let fd = program.funcs[f]
+        if receiver < 0 {
+            return SolvedFacts(program)
+        }
+        let rt = ty(receiver)
+        let t = self.tagsOf(receiver)
+        let adt = types.adtOf(rt)
+        let whole = if adt >= 0 then self.factsWithin(adt, t) else SolvedFacts(program)
+        if fd.kind == FuncKind.Extension or fd.kind == FuncKind.Getter {
+            let solved = SolvedFacts(program)
+            solved.unify(fd.recv, t)
+            return solved
+        }
+        if fd.kind != FuncKind.Member {
+            return whole
+        }
+        let solved = SolvedFacts(program)
+        let tr = program.traits[fd.owner]
+        // The trait's arguments, in terms of the receiver's own.
+        var args: List<Type> = []
+        for i in (if adt >= 0 then program.adts[adt].impls else []) {
+            if i.traitRef.id == fd.owner {
+                args = i.traitRef.args
+                break
+            }
+        }
+        for (i, p) in tr.generics.indexed() {
+            solved.learn(p, if i < args.count then whole.apply(args[i]) else Tags())
+        }
+        solved.learn(tr.selfParam, Tags())
+        return solved
+    }
+
+    // The facts of what the lambda `e` gives, when it is written there.
+    fun lambdaGives(e: Int): Tags {
+        let x = body.exprs[e]
+        return if x.kind == E_LAMBDA and not leftEarly.contains(x.b) then self.tagsOf(x.a) else Tags()
+    }
+
+    // The facts of the parameters of a lambda that is about to be checked
+    // as the argument `index` of `f`: those a type parameter has from the
+    // receiver and the arguments before it. One that a lambda also gives
+    // back, as the sum of a `fold`, or that an argument not checked yet
+    // holds, has none.
+    internal fun factsForLambda(f: Int, receiver: Int, index: Int, given: List<Int>): List<Tags> {
+        if f < 0 or not self.factsOn() {
+            return []
+        }
+        let fd = program.funcs[f]
+        if index >= fd.params.count or not types.isFunction(fd.params[index].ty) {
+            return []
+        }
+        let solved = self.receiverFacts(f, receiver)
+        for (i, p) in fd.params.indexed() {
+            if types.isFunction(p.ty) {
+                solved.unify(types.resultOf(p.ty) ?? UNIT, Tags())
+            } else {
+                solved.unify(p.ty, if i < given.count then self.tagsOf(given[i]) else Tags())
+            }
+        }
+        return types.paramsOf(fd.params[index].ty).map { t -> solved.apply(t) }
+    }
+
+    // `f`, a fact a signature names, with what the call gave for the
+    // parameters it names; null when that is only known at run time.
+    fun putFact(f: NamedFact, items: List<Int>, places: List<Int>): NamedFact? {
+        var args: List<FactArg> = []
+        for a in f.args {
+            if a.kind != GIVEN_PARAM {
+                args.add(a)
+                continue
+            }
+            let at = positionOf(places, a.number) ?? return null
+            args.add(self.constantGiven(items[at]) ?? return null)
+        }
+        return NamedFact(f.fact, args)
+    }
+
+    // `said`, the facts a signature names, for one call.
+    fun putFacts(said: Tags, items: List<Int>, places: List<Int>): Tags =
+        self.withShorter(said.map { f -> self.putFact(f, items, places) })
+
+    // `T[Loaded(path)]`, once the path is known, with the shorter ones.
+    fun withShorter(t: Tags): Tags {
+        var out = Tags(t.never, t.known, t.own, t.args.map { a -> self.withShorter(a) })
+        for f in t.own {
+            if f.fact == program.loadedFact and f.args.count == 1 and f.args[0].kind == GIVEN_TEXT {
+                out = out.also(loadedFacts(f.fact, [f.args[0].text], KNOWN_HERE))
+            }
+        }
+        return out
+    }
+
+    // What `e` gives when it is written there, or is a parameter.
+    fun constantGiven(e: Int): FactArg? {
+        let x = body.exprs[e]
+        if x.kind == E_LIT {
+            return match x.lit.kind {
+                L_STR  -> FactArg(GIVEN_TEXT, x.lit.text, 0)
+                L_INT  -> FactArg(GIVEN_NUMBER, "", x.lit.int)
+                L_BOOL -> FactArg(GIVEN_FLAG, "", x.lit.int)
+                else   -> null
+            }
+        }
+        if x.kind != E_LOCAL {
+            return null
+        }
+        let at = positionOf(self.ownParams(), x.a) ?? return null
+        return FactArg(GIVEN_PARAM, "", at)
+    }
+
+    // `made`, for an `adt` made with `items` from a value that had `had`:
+    // it keeps the facts that speak of nothing that was given anew, and a
+    // relation given with `sql.loaded(rows)` is loaded.
+    fun madeWith(adt: Int, items: List<Int>, places: List<Int>, had: Tags, made: Tags): Tags {
+        let fields = program.adts[adt].fields
+        var names: List<String> = []
+        for p in places {
+            names.add(if p < fields.count then fields[p].name else "")
+        }
+        var out = Tags(made.never, max(made.known, had.known), made.own, made.args)
+        for f in had.own {
+            let depends = program.namedFacts[f.fact].depends
+            let touched = depends.any { d ->
+                if d.param < 0 {
+                    names.contains(d.field)
+                } else {
+                    f.args[d.param].kind != GIVEN_TEXT or names.contains(f.args[d.param].text.split(".")[0])
+                }
+            }
+            if not touched and not (depends.isEmpty and names.count > 0) {
+                out = out.with(f)
+            }
+        }
+        let fact = program.loadedFact
+        if fact < 0 {
+            return out
+        }
+        for (i, e) in items.indexed() {
+            if not self.isRelation(ty(e)) {
+                continue
+            }
+            // `Rel<List<Order>>`, made by `sql.loaded(rows)`.
+            let x = body.exprs[e]
+            if x.kind != E_CALL or program.funcs[x.a].name != "loaded" or x.items.isEmpty or ck.cx.pkgName(ck.cx.pkgOf(ck.cx.source(x.a).file)) != "std.sql" {
+                out = Tags(out.never, KNOWN_NO, out.own, out.args)
+                continue
+            }
+            let row = self.innermost(ty(x.items[0]), self.tagsOf(x.items[0]))
+            var paths = [names[i]]
+            for p in self.loadedPathsOf(row) {
+                paths.add("${names[i]}.$p")
+            }
+            out = out.also(loadedFacts(fact, paths, KNOWN_NO))
+        }
+        return out
+    }
+
+    // `map` is a map literal: it has the facts that every key has, and
+    // those that every value has.
+    internal fun tagMap(map: Int, keys: List<Int>, values: List<Int>) {
+        if not self.factsOn() {
+            return
+        }
+        var k = NEVER_IS
+        for e in keys {
+            k = k.join(self.tagsOf(e))
+        }
+        var v = NEVER_IS
+        for e in values {
+            v = v.join(self.tagsOf(e))
+        }
+        exprTags[map] = Tags(false, KNOWN_NO, [], [k, v])
+    }
+
+    // `call` is `recv.copy(...)`, with the fields at `places` made anew.
+    internal fun tagCopy(call: Int, recv: Int, adt: Int, items: List<Int>, places: List<Int>) {
+        if self.factsOn() {
+            let had = self.tagsOf(recv)
+            let start = Tags(false, KNOWN_NO, [], if places.isEmpty then had.args else [])
+            exprTags[call] = self.madeWith(adt, items, places, had, start)
+        }
+    }
+
+    // The names the pattern `p` binds have the facts of the parts of a
+    // value that has `t`.
+    internal fun tagPattern(p: Int, t: Tags) {
+        if p < 0 or t.isPlain() {
+            return
+        }
+        let pat = body.pats[p]
+        if pat.kind == P_BIND {
+            self.tag(pat.a, t)
+        } else if pat.kind == P_SOME {
+            self.tagPattern(pat.a, t)
+        } else if pat.kind == P_OR {
+            for i in pat.items {
+                self.tagPattern(i, t)
+            }
+        } else if pat.kind == P_LIST {
+            for i in pat.items {
+                self.tagPattern(i, t.arg(0))
+            }
+            for i in pat.more {
+                self.tagPattern(i, t.arg(0))
+            }
+            if pat.a >= 0 {
+                self.tag(pat.a, t)
+                // Each `...rest` with the list it is a part of.
+                var i = 0
+                while i + 3 < armRests.count {
+                    if armRests[i + 1] == pat.a {
+                        self.tag(armRests[i], t)
+                    }
+                    i += 4
+                }
+            }
+        } else if pat.kind == P_VARIANT or pat.kind == P_FIELDS {
+            let def = program.adts[pat.a]
+            let fields = if pat.kind == P_VARIANT then def.variants[pat.b].fields else def.fields
+            let solved = self.factsWithin(pat.a, t)
+            for (i, item) in pat.items.indexed() {
+                if pat.places[i] < fields.count {
+                    self.tagPattern(item, solved.apply(fields[pat.places[i]].ty))
+                }
+            }
+        }
+    }
+
+    // The names a `let` takes a value apart into.
+    internal fun tagLets(lets: List<Stmt>) {
+        for s in lets {
+            if s.kind == S_LET and s.b >= 0 {
+                self.tagFrom(s.a, s.b)
+            }
+        }
+    }
+
+    // What a `for` over `list` gives its variable at each step.
+    internal fun elementFacts(list: Int): Tags {
+        let t = self.tagsOf(list)
+        let adt = types.adtOf(ty(list))
+        // An iterator with several arguments gives an entry of a map, or
+        // something else that is not followed.
+        if adt < 0 {
+            return Tags()
+        }
+        if adt == preludeAdt("Map") {
+            return Tags(false, KNOWN_NO, [], t.args)
+        }
+        return if keepsFacts(program, adt) and t.args.count == 1 then t.arg(0) else Tags()
+    }
+
+    // The parameters whose types name facts begin with them.
+    internal fun ownFacts() {
+        for (i, l) in self.ownParams().indexed() {
+            let t = program.paramFacts[func * 4096 + i]
+            if t != null {
+                self.tag(l, t)
+            }
+        }
+        let mine = program.paramFacts[func * 4096 + RECEIVER_FACTS]
+        if mine != null and selfLocal >= 0 {
+            self.tag(selfLocal, mine)
+        }
+    }
+
+    // The first fact the function `f` needs, as messages name it.
+    internal fun asksFacts(f: Int): String? {
+        let names = program.parameterNames(f)
+        for i in 0..names.count {
+            let t = program.paramFacts[f * 4096 + (if i < names.count then i else RECEIVER_FACTS)] ?? continue
+            let all = t.all()
+            if not all.isEmpty {
+                return program.showFact(all[0], names)
+            }
+        }
+        return null
+    }
+
+    // Holds every argument and every result of the body to the facts its
+    // type names.
+    internal fun settleFacts() {
+        if not program.paramFacts.isEmpty {
+            for i in 0..<body.exprs.count {
+                let x = body.exprs[i]
+                if x.kind == E_CALL {
+                    if x.b >= 0 {
+                        self.holdFacts(x, RECEIVER_FACTS, x.b)
+                    }
+                    for (k, a) in x.items.indexed() {
+                        self.holdFacts(x, x.places[k], a)
+                    }
+                }
+            }
+        }
+        var need = program.retFacts[func] ?? return
+        // The package that declares a fact answers for what it gives.
+        if program.givers.contains(func) {
+            let pkg = ck.cx.pkgOf(file)
+            need = need.map { f -> if program.namedFacts[f.fact].pkg != pkg then f else null }
+        }
+        if body.root >= 0 {
+            self.holdGiven(body.root, need)
+        }
+        for r in returns {
+            if body.exprs[r].a >= 0 {
+                self.holdGiven(body.exprs[r].a, need)
+            }
+        }
+    }
+
+    fun holdFacts(call: Expr, place: Int, e: Int) {
+        let asked = program.paramFacts[call.a * 4096 + place] ?? return
+        if ty(e).kind == TypeKind.Error {
+            return
+        }
+        // A fact that names a value only known at run time stays, and
+        // nothing meets it.
+        let lost = asked.map { f -> if self.putFact(f, call.items, call.places) == null then f else null }
+        let need = self.putFacts(asked, call.items, call.places).also(lost)
+        let (fact, within) = self.tagsOf(e).missing(need) ?? return
+        let names = program.parameterNames(call.a)
+        let place_ = if place >= names.count then "what it is called on" else if within then "what `${names[place]}` holds" else "`${names[place]}`"
+        let shown = program.showFact(fact, program.parameterNames(func))
+        self.errorOnce(e, "`${self.shortName(call.a)}` needs `$shown` on ${place_}, which is not known here", self.howToHave(fact))
+    }
+
+    // `e`, a result of this function, has the facts `need`: each branch on
+    // its own, so that the message is at the one that does not.
+    fun holdGiven(e: Int, need: Tags) {
+        let x = body.exprs[e]
+        if x.kind == E_IF and x.c >= 0 {
+            self.holdGiven(x.b, need)
+            self.holdGiven(x.c, need)
+            return
+        }
+        if x.kind == E_MATCH {
+            for a in x.arms {
+                self.holdGiven(a.body, need)
+            }
+            return
+        }
+        if x.kind == E_BLOCK and x.a >= 0 and exprTags[e] == null {
+            self.holdGiven(x.a, need)
+            return
+        }
+        if x.ty.kind == TypeKind.Error or x.ty == UNIT {
+            return
+        }
+        let (fact, _) = self.tagsOf(e).missing(need) ?? return
+        let name = self.shortName(func)
+        let shown = program.showFact(fact, program.parameterNames(func))
+        let def = program.namedFacts[fact.fact]
+        let help = if def.pkg == ck.cx.pkgOf(file) then "write `@Gives` on `$name` if it is where `${def.name}` is established: this package then answers for it" else self.howToHave(fact)
+        self.errorOnce(e, "`$name` gives `$shown`, which is not known of this value", help)
+    }
+
+    // What gives the fact `f`.
+    fun howToHave(f: NamedFact): String {
+        if f.fact == program.loadedFact {
+            let path = if f.args[0].kind == GIVEN_TEXT then "\"${f.args[0].text}\"" else "..."
+            return "add `@Load($path)` to the repository method that read it, call `repo.load(x, $path)`, or mark the parameter `@Loaded($path)`"
+        }
+        var names: List<String> = []
+        for g in program.givers {
+            let t = program.retFacts[g]
+            if t != null and t.all().any({ x -> x.fact == f.fact }) {
+                names.add("`${program.funcs[g].name}`")
+            }
+        }
+        names = names.sorted().take(3)
+        if names.isEmpty {
+            return "no function gives `${program.namedFacts[f.fact].name}` yet: write one in the package that declares it, marked `@Gives`"
+        }
+        return if names.count == 1 then "${names[0]} gives it" else "${names.join(", ")} give it"
+    }
+
+    // Reports at `e`, once for code that is checked twice.
+    fun errorOnce(e: Int, what: String, help: String) {
+        let x = body.exprs[e]
+        if not ck.errors.any({ d -> d.file == file and d.start == x.start and d.message == what }) {
+            error(x.start, what, x.end, help)
+        }
+    }
+
+    // ---------------------------------------------------- loaded relations
+
+    // Whether `t` is the `sql` package's `Rel<T>`.
+    fun isRelation(t: Type): Bool {
+        let adt = types.adtOf(t)
+        if adt < 0 or program.adts[adt].name != "Rel" {
+            return false
+        }
+        return ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.sql"
+    }
+
+    // The paths loaded on a value with the facts `t`.
+    fun loadedPathsOf(t: Tags): List<String> {
+        var out: List<String> = []
+        for f in t.own {
+            if f.fact == program.loadedFact and f.args.count == 1 and f.args[0].kind == GIVEN_TEXT {
+                out.add(f.args[0].text)
+            }
+        }
+        return out
+    }
+
+    // `base.name` read as `field`: when it is a relation loaded on `base`,
+    // its rows, which carry the paths loaded below it.
+    internal fun relationRead(base: Int, field: Int, name: String, start: Int, end: Int): Int {
+        if not self.factsOn() or not self.isRelation(ty(field)) {
+            return field
+        }
+        let t = self.tagsOf(base)
+        let paths = self.loadedPathsOf(t)
+        if not paths.contains(name) {
+            return field
+        }
+        let rows = memberOf(field, "value", start, start, end)
+        let prefix = "$name."
+        let below = paths.filter { p -> p.startsWith(prefix) }.map { p -> p.drop(prefix.byteCount) }
+        let row = loadedFacts(program.loadedFact, below, if t.known == KNOWN_WHOLE then KNOWN_WHOLE else KNOWN_NO)
+        exprTags[rows] = program.onRows(ty(rows), row)
+        unwrapped[rows] = name
+        return rows
+    }
+
+    // `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
+    // or knows it is, so that `x.rel` already is the rows: reported.
+    internal fun unloadedRelation(base: Int): Bool {
+        let name = unwrapped[base]
+        if name != null {
+            error(body.exprs[base].start, "`$name` is loaded here, so this already is its rows", body.exprs[base].end, "drop `.value`")
+            return true
+        }
+        let x = body.exprs[base]
+        if x.kind != E_FIELD or not self.isRelation(ty(base)) {
+            return false
+        }
+        let t = self.tagsOf(x.a)
+        let adt = types.adtOf(ty(x.a))
+        if adt < 0 {
+            return false
+        }
+        let field = program.adts[adt].fields[x.b].name
+        if t.known == KNOWN_NO or self.loadedPathsOf(t).contains(field) {
+            return false
+        }
+        error(x.start, "`$field` is not loaded here", x.end, "add `@Load(\"$field\")` to the repository method that read it, call `repo.load(x, \"$field\")`, or mark the parameter `@Loaded(\"$field\")`")
+        return true
+    }
+
+    // What a call of a `@Repository` trait's method loads on its rows: the
+    // paths of its `@Load`; for `load(x, path)`, those of `x` and `path`;
+    // for `insert(x)` and `save(x)`, those of `x`. Null for any other call.
+    fun repositoryLoads(f: Int, items: List<Int>, places: List<Int>): Tags? {
+        let fact = program.loadedFact
+        let def = program.funcs[f]
+        if fact < 0 or def.kind != FuncKind.Member or def.owner < 0 or not ck.cx.traitAnnotated(def.owner, "Repository") {
+            return null
+        }
+        let pieces = def.name.split(".")
+        let last = pieces[pieces.count - 1]
+        if last == "load" {
+            let p = positionOf(places, 1) ?? return Tags()
+            let path = body.exprs[items[p]]
+            if path.kind != E_LIT or path.lit.kind != L_STR {
+                return Tags()
+            }
+            let new = loadedFacts(fact, [path.lit.text], KNOWN_WHOLE)
+            let x = positionOf(places, 0) ?? return new
+            return self.innermost(ty(items[x]), self.tagsOf(items[x])).also(new)
+        }
+        // The row given back has the relations of the one given.
+        if (last == "insert" or last == "save" or last == "insertAll") and items.count == 1 {
+            return self.innermost(ty(items[0]), self.tagsOf(items[0]))
+        }
+        let src = ck.cx.source(f)
+        let a = if src.kind == SOURCE_FUN then annotationNamed(src.tree, src.node, "Load") else -1
+        return loadedFacts(fact, if a >= 0 then annotationStrings(src.tree, a) else [], KNOWN_WHOLE)
+    }
+
+    // The facts of the rows a `t` holds, from those of the whole.
+    fun innermost(t: Type, whole: Tags): Tags {
+        let inner = types.inner(t)
+        if inner != null {
+            return self.innermost(inner, whole)
+        }
+        let args = types.argsOf(t)
+        return if args.isEmpty then whole else self.innermost(args[0], whole.arg(0))
+    }
+
+    // The variable a `for` loop binds, with the facts of the elements it
+    // goes over.
+    internal fun loopVar(name: String, t: Type): Int {
+        let l = addLocal(name, t, false, false)
+        defineAt(l, forName)
+        forName = -1
+        let facts = forFacts
+        forFacts = null
+        if facts != null {
+            self.tag(l, facts)
+        }
+        return l
+    }
+}
