@@ -580,6 +580,8 @@ extend BodyCk {
             let pkg = ck.cx.pkgOf(file)
             need = need.map { f -> if program.namedFacts[f.fact].pkg != pkg then f else null }
         }
+        let vouched = program.vouched[func] ?? []
+        need = need.map { f -> if vouched.contains(f.fact) then null else f }
         if body.root >= 0 {
             self.holdGiven(body.root, need)
         }
@@ -696,12 +698,29 @@ extend BodyCk {
 
     // What gives the fact `f`.
     fun howToHave(f: NamedFact): String {
-        if f.fact == program.loadedFact {
-            let path = if f.args[0].kind == GIVEN_TEXT then "\"${f.args[0].text}\"" else "..."
-            return "add `@Load($path)` to the repository method that read it, call `repo.load(x, $path)`, or mark the parameter `@Loaded($path)`"
+        // Its package may say it better.
+        let def = program.namedFacts[f.fact]
+        var help = def.help ?? ""
+        if help != "" {
+            for (i, v) in f.args.indexed() {
+                let shown = match v.kind {
+                    GIVEN_TEXT -> "\"${v.text}\""
+                    GIVEN_NUMBER -> "${v.number}"
+                    GIVEN_FLAG -> if v.number != 0 then "true" else "false"
+                    else -> "..."
+                }
+                help = help.replace("{${def.params[i].name}}", shown)
+            }
+            return help
         }
         var names: List<String> = []
-        for g in program.givers {
+        var by = program.givers.toList()
+        for (g, _) in program.vouched {
+            if not program.givers.contains(g) {
+                by.add(g)
+            }
+        }
+        for g in by {
             let t = program.retFacts[g]
             if t != null and t.all().any({ x -> x.fact == f.fact }) {
                 names.add("`${program.funcs[g].name}`")

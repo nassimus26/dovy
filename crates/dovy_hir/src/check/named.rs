@@ -581,6 +581,8 @@ impl BodyCk<'_> {
         } else {
             need
         };
+        let vouched = self.cx.hir.vouched.get(&self.func).cloned().unwrap_or_default();
+        let need = need.map(&|f| (!vouched.contains(&f.fact)).then(|| f.clone()));
         let mut ends: Vec<ExprId> = self.body.root.into_iter().collect();
         for r in self.returns.clone() {
             if let ExprKind::Return(Some(v)) = *self.kind(r) {
@@ -724,24 +726,31 @@ impl BodyCk<'_> {
 
     /// What gives the fact `f`.
     fn how_to_have(&self, f: &Named) -> String {
-        if Some(f.fact) == self.cx.hir.loaded_fact {
-            let path = match f.args.first() {
-                Some(Value::Text(p)) => format!("\"{p}\""),
-                _ => "...".into(),
-            };
-            return format!(
-                "add `@Load({path})` to the repository method that read it, call `repo.load(x, {path})`, or mark the parameter `@Loaded({path})`"
-            );
+        // Its package may say it better.
+        let def = &self.cx.hir.named_facts[f.fact as usize];
+        if let Some(mut help) = def.help.clone() {
+            for ((name, _), v) in def.params.iter().zip(&f.args) {
+                let shown = match v {
+                    Value::Text(t) => format!("\"{t}\""),
+                    Value::Number(n) => n.to_string(),
+                    Value::Flag(b) => b.to_string(),
+                    Value::Param(_) => "...".into(),
+                };
+                help = help.replace(&format!("{{{name}}}"), &shown);
+            }
+            return help;
         }
         let mut names: Vec<String> = self
             .cx
             .hir
             .givers
             .iter()
+            .chain(self.cx.hir.vouched.keys())
             .filter(|g| self.cx.hir.ret_facts.get(g).is_some_and(|t| t.all().iter().any(|x| x.fact == f.fact)))
             .map(|g| format!("`{}`", self.cx.hir.funcs[g.0 as usize].name))
             .collect();
         names.sort();
+        names.dedup();
         names.truncate(3);
         let def = &self.cx.hir.named_facts[f.fact as usize];
         match names.len() {

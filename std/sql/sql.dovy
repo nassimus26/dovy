@@ -1543,6 +1543,7 @@ fun opened(v: SqlValue, column: String): Result<SqlValue, DbError> {
 
 // The relation at `path`, `orders` or `orders.lines`, was read with the row
 // (24.6): `Customer[Loaded("orders")]`.
+@WhenMissing("add `@Load({path})` to the repository method that read it, call `repo.load(x, {path})`, or mark the parameter `@Loaded({path})`")
 pub fact Loaded(path: String) depends path
 
 // A relation of a row (24.6): the related rows once a query with `@Load`
