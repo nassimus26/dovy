@@ -109,8 +109,7 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
         let proves = |c: &Call| {
             let given = |p: &usize| c.args.get(*p).is_some_and(|a| a.is_some());
             let each: Vec<Linear> = c.args.iter().map(|a| a.clone().unwrap_or_default()).collect();
-            o.goal.places().iter().all(given)
-                && said_with(&o.goal, &each).is_some_and(|g| c.facts.prove(&g).proved)
+            o.goal.places().iter().all(given) && said_with(&o.goal, &each).is_some_and(|g| c.facts.prove(&g).proved)
         };
         if !calls.iter().all(proves) {
             continue;
