@@ -107,8 +107,10 @@ Owed, with the designs they test: the runner that ends a stuck process (19.12:
 a test that ends in its grace period stays failed; two tests past their own
 limits both stay failed; a neighbour stopped before its limit runs again), a
 replay in which no fiber can go on, and the lint `unresponsive-cancellation`
-(a `break` before the check gives no warning, a `continue` past it does). Stage-1 code for both compilers is on
-`claude/lang-facts-stage1`, not yet run on its conformance programs.
+(a `break` before the check gives no warning, a `continue` past it does). The first stage
+of chapter 32 is on `main` in both compilers (`run/type_condition*`,
+`errors/type_condition*`); the proof procedure of 32.9 for the second is
+`check/prove.rs` and `check/prove.dovy`, held together by `tests/facts/prove.txt`.
 
 ## Where progress is recorded
 
