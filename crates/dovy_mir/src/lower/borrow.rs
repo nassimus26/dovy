@@ -20,7 +20,7 @@ use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, Ty};
 
 use super::{FnLower, Lower, Val};
-use crate::{MTy, Terminator};
+use crate::{Base, Kept, MTy, Operand, Place, Terminator};
 
 /// The `var` fields a function may assign, each by the topmost class of its
 /// line and its index; `None` when it may be any.
@@ -263,15 +263,22 @@ impl FnLower<'_, '_> {
                     && self.l.tys.inner(ty) == Some(self.ty(e))
                     && self.lends(value, null, ok)
             }
+            ExprKind::If { then, els: Some(els), .. } => {
+                self.instance(self.ty(e)) && self.lends(then, null, ok) && self.lends(els, null, ok)
+            }
+            ExprKind::Block { ref stmts, tail: Some(x) } => stmts.is_empty() && self.lends(x, null, ok),
             _ => self.path(e, ok),
         }
     }
 
     /// Whether `e` is `xs[i]` with `xs` such a list, which keeps its
     /// elements: no one changes in place what it does not hold alone.
-    fn element(&self, e: ExprId, ok: &[bool]) -> bool {
+    fn element(&mut self, e: ExprId, ok: &[bool]) -> bool {
         let Some((r, _)) = self.list_get(e) else { return false };
-        matches!(self.body.expr(r).kind, ExprKind::Local(l) if self.unassigned(l) && self.lasts(l, ok))
+        match self.body.expr(r).kind {
+            ExprKind::Local(l) => self.unassigned(l) && self.lasts(l, ok),
+            _ => self.path(r, ok),
+        }
     }
 
     /// Whether `e` reads a local that holds such a reference, or `let`
@@ -312,6 +319,25 @@ impl FnLower<'_, '_> {
             }
         };
         written.is_some_and(|w| !w.contains(&(self.l.top_of(adt), index)))
+    }
+
+    /// Whether `e` is a local that nothing reassigns, or an `inout` one, or
+    /// a `let` field of a class or a field of a value reached from one: the
+    /// same storage whenever it is found.
+    pub(super) fn stays(&self, e: ExprId) -> bool {
+        match self.body.expr(e).kind {
+            ExprKind::Local(l) => self.by_ref(l) || self.unassigned(l),
+            ExprKind::Field { base, index } => {
+                let def = self.l.tys.adt_of(self.ty(base)).map(|(a, _)| self.l.hir.adt(a));
+                let kept = |d: &hir::AdtDef| match d.kind {
+                    hir::AdtKind::Value => true,
+                    hir::AdtKind::Class => d.fields.get(index).is_some_and(|f| !f.mutable && !f.weak),
+                    _ => false,
+                };
+                def.is_some_and(kept) && self.stays(base)
+            }
+            _ => false,
+        }
     }
 
     fn lasts(&self, l: hir::LocalId, ok: &[bool]) -> bool {
@@ -355,7 +381,72 @@ impl FnLower<'_, '_> {
                 self.term_to(Terminator::Goto(yes), yes);
                 self.payload(v, ty)
             }
+            ExprKind::If { cond, then, els: Some(els) } => {
+                let c = self.condition(cond);
+                let out = self.temp(MTy::Ptr);
+                let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: c, then: yes, els: no }, yes);
+                for (x, next) in [(then, no), (els, join)] {
+                    let v = self.borrow_value(x);
+                    self.store(out, v);
+                    self.term_to(Terminator::Goto(join), next);
+                }
+                Val::Op(Operand::Copy(out))
+            }
+            ExprKind::Block { ref stmts, tail: Some(x) } if stmts.is_empty() => self.borrow_value(x),
             _ => self.expr(e),
+        }
+    }
+
+    /// Whether `v` is a string literal, which is never counted.
+    pub(super) fn literal(&self, v: Val) -> bool {
+        matches!(v, Val::Mem(Place { base: Base::Local(l), offset: 0, .. }) if self.literals.contains(&l))
+    }
+
+    /// Remember that `v` is the value of `e`.
+    pub(super) fn note_origin(&mut self, v: Val, e: ExprId) {
+        if self.l.names_kept
+            && let Val::Mem(p) | Val::Op(Operand::Copy(p)) = v
+        {
+            self.origins.push((p, e));
+        }
+    }
+
+    /// Name what `v`, about to be counted, is in the source.
+    pub(super) fn name_kept(&mut self, v: Val) {
+        let (Val::Mem(p) | Val::Op(Operand::Copy(p))) = v else { return };
+        let base = match p.base {
+            Base::Local(l) | Base::Deref(l) => l,
+        };
+        if let Some(&(_, e)) = self.origins.iter().rev().find(|(q, _)| q.base == p.base && q.offset <= p.offset) {
+            let text = self.written_as(e);
+            self.func.kept.insert(base, Kept { text, again: None });
+        }
+    }
+
+    /// `e` as the source writes it, near enough to be known there.
+    fn written_as(&self, e: ExprId) -> String {
+        let of = |x: ExprId| self.written_as(x);
+        match &self.body.expr(e).kind {
+            ExprKind::Local(l) if self.body.local(*l).name.starts_with('<') => "this value".to_string(),
+            ExprKind::Local(l) => self.body.local(*l).name.clone(),
+            ExprKind::Lit(hir::Lit::Int(n)) => n.to_string(),
+            ExprKind::NonNull(x) | ExprKind::Upcast(x) | ExprKind::Downcast(x) | ExprKind::Lift(x) => of(*x),
+            ExprKind::ToDyn(x) => of(*x),
+            ExprKind::Field { base, index } => {
+                let field = self.l.tys.adt_of(self.ty(*base)).and_then(|(a, _)| self.l.hir.adt(a).fields.get(*index));
+                format!("{}.{}", of(*base), field.map_or("?", |f| f.name.as_str()))
+            }
+            ExprKind::Call { func, receiver, args, .. } => {
+                if let Some((r, i)) = self.list_get(e) {
+                    return format!("{}[{}]", of(r), of(i));
+                }
+                let name = self.l.hir.func(*func).name.rsplit('.').next().unwrap_or("?").to_string();
+                let on = receiver.map_or(String::new(), |r| format!("{}.", of(r)));
+                format!("{on}{name}({})", if args.is_empty() { "" } else { "…" })
+            }
+            ExprKind::Binary(..) => "an index".to_string(),
+            _ => "this value".to_string(),
         }
     }
 }

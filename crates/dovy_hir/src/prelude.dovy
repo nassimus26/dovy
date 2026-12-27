@@ -7415,6 +7415,12 @@ pub annotation NoAlloc on Function
 /// call copies a shared one before it.
 pub annotation NoCopy on Function
 
+/// A function that never counts a reference more, through any call it may
+/// make: it lends what it is given and moves what it makes. Proved on the
+/// lowered program, the error naming the reference that needs a count
+/// (chapter 10.15).
+pub annotation NoCount on Function
+
 /// The function a microcontroller runs when its interrupt line `line` asks,
 /// from 0 as the chip's manual numbers them (chapter 23.8). It runs in the
 /// middle of whatever the program was doing, so it is `@NoAlloc` and

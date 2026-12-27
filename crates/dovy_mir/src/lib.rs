@@ -613,6 +613,14 @@ pub struct Function {
     /// [`effects::check`] once the program is lowered.
     pub no_alloc: bool,
     pub no_fail: bool,
+    /// `@NoCount` (chapter 10.15): proved with them.
+    pub no_count: bool,
+    /// `@NoCopy` (chapter 33.1): the checker proved that it copies the
+    /// buffer of no collection, so what makes one unshared counts nothing.
+    pub no_copy: bool,
+    /// In a program with a `@NoCount` function: what the references that
+    /// are counted are in the source, for its error.
+    pub kept: std::collections::BTreeMap<LocalId, Kept>,
     /// Pointer temporaries that address one class field, with whether the
     /// field is `let`: such a field is written only while its instance is
     /// built, so no write to a `var` field reaches it. The release backend
@@ -698,6 +706,14 @@ pub struct Block {
     pub term_loc: Loc,
     /// The handler of a failure the terminator raises.
     pub unwind: Option<BlockId>,
+}
+
+/// What a local that is counted holds, as the source writes it, and where
+/// it is read again when that is why it cannot move.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub text: String,
+    pub again: Option<Loc>,
 }
 
 /// A statement and the source position it comes from.

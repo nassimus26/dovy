@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered program.
+//! `@NoAlloc` and `@NoFail` (chapter 11.6), and `@NoCount` (chapter
+//! 10.15), proved on the lowered program.
 //!
 //! A function marked `@NoAlloc` must not allocate on Dovy's heap, through
 //! any call it may make; one marked `@NoFail` must not fail. Both are
@@ -22,6 +23,14 @@
 //! neither allocates on Dovy's heap nor fails; giving up a reference
 //! frees memory and allocates nothing.
 //!
+//! A `@NoCount` function must not raise a reference count. The counts are
+//! in the MIR too: lowering lends and moves where it can, in every
+//! function, and what is left is a call of a runtime function that counts.
+//! Making a list's block unshared copies it when something else holds it,
+//! and the copy counts the elements that are references: that is refused
+//! unless the list is one the function made itself, or the function is
+//! `@NoCopy`, which the checker proves.
+//!
 //! The error names the path, as `@NoSuspend`'s does:
 //! `` `mix` is `@NoFail`, but may fail: mix → scale → an integer overflow (main.dovy:12) ``.
 //!
@@ -34,11 +43,12 @@ use crate::{
     TrapKind, UnOp,
 };
 
-/// The two effects.
+/// The effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Effect {
     Alloc,
     Fail,
+    Count,
 }
 
 impl Effect {
@@ -46,6 +56,7 @@ impl Effect {
         match self {
             Effect::Alloc => "NoAlloc",
             Effect::Fail => "NoFail",
+            Effect::Count => "NoCount",
         }
     }
 
@@ -53,6 +64,7 @@ impl Effect {
         match self {
             Effect::Alloc => "allocate",
             Effect::Fail => "fail",
+            Effect::Count => "count a reference",
         }
     }
 }
@@ -97,7 +109,7 @@ type Open = HashMap<FuncId, (BTreeSet<usize>, Why)>;
 /// to `@NoAlloc` too.
 pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     let mut out = Vec::new();
-    for effect in [Effect::Alloc, Effect::Fail] {
+    for effect in [Effect::Alloc, Effect::Fail, Effect::Count] {
         let marked: Vec<FuncId> = program
             .functions
             .iter()
@@ -105,14 +117,22 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
             .filter(|(i, f)| match effect {
                 Effect::Alloc => f.no_alloc || (bare && program.entry == Some(FuncId(*i as u32))),
                 Effect::Fail => f.no_fail,
+                Effect::Count => f.no_count,
             })
             .map(|(i, _)| FuncId(i as u32))
             .collect();
         if marked.is_empty() {
             continue;
         }
-        let (why, open) = solve(program, effect);
+        // What a `@NoCopy` function runs copies no buffer, so there making a
+        // list's block unshared counts nothing.
+        let held = (effect == Effect::Count).then(|| solve(program, effect, false, None));
+        let (all, all_open) = solve(program, effect, true, held.as_ref());
         for f in marked {
+            let (why, open) = match &held {
+                Some((why, open)) if program.functions[f.0 as usize].no_copy => (why, open),
+                _ => (&all, &all_open),
+            };
             if why.contains_key(&f) || open.contains_key(&f) {
                 let name = &program.functions[f.0 as usize].name;
                 if effect == Effect::Alloc && !program.functions[f.0 as usize].no_alloc {
@@ -121,25 +141,29 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
                         effect,
                         message: format!(
                             "a `freestanding` program has no heap, but `{name}` may allocate: {}",
-                            path(program, &why, &open, f)
+                            path(program, why, open, f)
                         ),
                         help: "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap"
                             .to_string(),
                     });
                     continue;
                 }
+                let path = path(program, why, open, f);
+                let path = match effect {
+                    // What is counted in the function itself says it all.
+                    Effect::Count => path.strip_prefix(&format!("{name} → it ")).map_or(path.clone(), |p| format!("it {p}")),
+                    _ => path,
+                };
+                // A copy of a list, or code not known, only may count.
+                let must = if path.contains("it gives ") || path.contains("it keeps ") { "must" } else { "may" };
                 out.push(Breach {
                     func: f,
                     effect,
-                    message: format!(
-                        "`{name}` is `@{}`, but may {}: {}",
-                        effect.annotation(),
-                        effect.verb(),
-                        path(program, &why, &open, f)
-                    ),
+                    message: format!("`{name}` is `@{}`, but {must} {}: {path}", effect.annotation(), effect.verb()),
                     help: match effect {
                         Effect::Alloc => "move what allocates out of it, or remove `@NoAlloc`".to_string(),
                         Effect::Fail => "handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or remove `@NoFail`".to_string(),
+                        Effect::Count => "make the object where it is kept, or give it away at its last use, or remove `@NoCount`".to_string(),
                     },
                 });
             }
@@ -245,9 +269,12 @@ fn given(held: &HashMap<LocalId, Given>, a: &Operand) -> Given {
     }
 }
 
+type Solved = (HashMap<FuncId, Why>, Open);
+
 /// Every function that may have the effect, with why, to a fixed point
-/// over the calls.
-fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
+/// over the calls. With `copies`, making a list's block unshared may copy
+/// it, except in what `held` answers for: the `@NoCopy` functions.
+fn solve(program: &Program, effect: Effect, copies: bool, held_once: Option<&Solved>) -> Solved {
     let mut why: HashMap<FuncId, Why> = HashMap::new();
     let mut open: Open = HashMap::new();
     // The calls of each function that give it something to call.
@@ -255,6 +282,15 @@ fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
     let mut calls: Vec<Vec<FuncId>> = Vec::with_capacity(program.functions.len());
     for (me, f) in program.functions.iter().enumerate() {
         let me = me as u32;
+        if f.no_copy
+            && let Some((known, called)) = held_once
+        {
+            why.extend(known.get(&FuncId(me)).map(|w| (FuncId(me), w.clone())));
+            open.extend(called.get(&FuncId(me)).map(|o| (FuncId(me), o.clone())));
+            calls.push(Vec::new());
+            gives.push(Vec::new());
+            continue;
+        }
         let mut callees = Vec::new();
         let mut here: Option<String> = None;
         let held = held(program, f);
@@ -275,7 +311,10 @@ fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
                             {}
                         Callee::Runtime(rt) => {
                             if here.is_none()
-                                && let Some(what) = runtime(*rt, effect)
+                                && let Some(what) = match effect {
+                                    Effect::Count => counts(f, *rt, args, block.stmts.get(k + 1), copies),
+                                    _ => runtime(*rt, effect).map(str::to_string),
+                                }
                             {
                                 here = Some(format!("{what} ({})", at()));
                             }
@@ -370,6 +409,107 @@ fn solve(program: &Program, effect: Effect) -> (HashMap<FuncId, Why>, Open) {
             return (why, open);
         }
     }
+}
+
+/// What a runtime function called in `f` with `args` counts, or `None` when
+/// it counts nothing; `next` is the statement after it. `copies`: see
+/// [`solve`].
+fn counts(
+    f: &crate::Function,
+    rt: RuntimeFn,
+    args: &[Operand],
+    next: Option<&crate::Statement>,
+    copies: bool,
+) -> Option<String> {
+    use RuntimeFn::*;
+    match rt {
+        Retain | RetainStr | RetainDyn => {
+            let l = match args.first() {
+                Some(Operand::Copy(p) | Operand::Addr(p)) => match p.base {
+                    Base::Local(l) | Base::Deref(l) => Some(l),
+                },
+                _ => None,
+            };
+            let given = matches!(next.map(|s| &s.kind),
+                Some(Stmt::Assign(d, _) | Stmt::Copy { dst: d, .. }) if f.ret_local.is_some_and(|r| d.base == Base::Local(r)));
+            let verb = if given { "gives" } else { "keeps" };
+            Some(match l.and_then(|l| f.kept.get(&l)) {
+                Some(crate::Kept { text, again: Some(loc) }) => {
+                    format!("it {verb} `{text}`, which is read again on line {}", loc.line)
+                }
+                Some(crate::Kept { text, again: None }) => {
+                    format!("it {verb} `{text}`, which something else still holds")
+                }
+                None => format!("it {verb} a reference that something else still holds"),
+            })
+        }
+        // The function that counts the elements is null when they hold none.
+        ListReserve if matches!(args.get(3), Some(Operand::Const(Const::Int(..)))) => None,
+        ListReserve if !copies => None,
+        ListReserve => {
+            let own = matches!(args.first(), Some(Operand::Addr(Place { base: Base::Local(l), offset: 0, .. })) if made_here(f, *l));
+            (!own).then(|| "it changes a list that something else may hold, whose copy counts its elements".to_string())
+        }
+        WeakLoad => Some("it reads a `weak` reference".to_string()),
+        WeakRetain => Some("it keeps a `weak` reference".to_string()),
+        FiberStart | HandOver | ContextGet | ContextSwap | FiberScopeGet | FiberScopeSwap | BufferHold
+        | TaskWait | FiberWait | FiberJoin | TaskFailed | TaskFailure | OnceFailure | WordOf | WordRef => {
+            Some("it shares a reference with another fiber or the runtime".to_string())
+        }
+        // The rest count nothing. A string added to in place has two
+        // holders only until the one it replaces is let go.
+        _ => None,
+    }
+}
+
+/// Whether nothing else holds the block of the list `l`: a local that only
+/// takes lists made here, whose address nothing but the runtime is given.
+/// A second holder would have been counted, and is found where it is.
+fn made_here(f: &crate::Function, l: LocalId) -> bool {
+    let mut seen = HashSet::from([l]);
+    let mut queue = vec![l];
+    while let Some(l) = queue.pop() {
+        if f.params.contains(&l) || f.locals[l.0 as usize] != crate::MTy::Ptr {
+            return false;
+        }
+        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+            let ours = |p: &Place| p.base == Base::Local(l);
+            match &s.kind {
+                Stmt::Assign(d, rv) => {
+                    if let Rvalue::Use(Operand::Addr(p)) = rv
+                        && ours(p)
+                    {
+                        return false;
+                    }
+                    if !ours(d) {
+                        continue;
+                    }
+                    match rv {
+                        Rvalue::Use(Operand::Const(_)) => {}
+                        Rvalue::Use(Operand::Copy(Place { base: Base::Local(m), offset: 0, .. })) => {
+                            if seen.insert(*m) {
+                                queue.push(*m);
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+                Stmt::Copy { dst, .. } if ours(dst) => return false,
+                Stmt::Copy { .. } => {}
+                Stmt::Call { dest, callee, args } => {
+                    let made = matches!(callee, Callee::Runtime(RuntimeFn::Alloc));
+                    if dest.as_ref().is_some_and(ours) && !made {
+                        return false;
+                    }
+                    let lent = args.iter().any(|a| matches!(a, Operand::Addr(p) if ours(p)));
+                    if lent && !matches!(callee, Callee::Runtime(_)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 /// `file:line` of a position.
@@ -468,6 +608,8 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             _ if rt.raises() => Some("a cancellation"),
             _ => None,
         },
+        // See `counts`.
+        Effect::Count => None,
     }
 }
 

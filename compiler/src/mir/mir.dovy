@@ -264,6 +264,10 @@ pub value LocalNumber(pub local: Int, pub number: Int)
 
 pub value LocalRange(pub local: Int, pub low: Int, pub high: Int)
 
+// What a local that is counted holds, as the source writes it, and where
+// it is read again when that is why it cannot move.
+pub value Kept(pub text: String, pub again: Loc?)
+
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
     pub var inline: Inline = Inline.Default
@@ -272,6 +276,14 @@ pub class Function(pub name: String, pub symbol: String) {
     // `@NoAlloc` and `@NoFail` (chapter 11.6), proved by `effectBreaches`.
     pub var noAlloc: Bool = false
     pub var noFail: Bool = false
+    // `@NoCount` (chapter 10.15): proved with them.
+    pub var noCount: Bool = false
+    // `@NoCopy` (chapter 33.1): the checker proved that it copies the
+    // buffer of no collection, so what makes one unshared counts nothing.
+    pub var noCopy: Bool = false
+    // In a program with a `@NoCount` function: what the references that are
+    // counted are in the source, for its error.
+    pub var kept: Map<Int, Kept> = [:]
     // `Idiom::DotAccumulate`, the one idiom there is.
     pub var dotAccumulate: Bool = false
     pub var ret: MTy? = null
@@ -306,6 +318,8 @@ pub class Function(pub name: String, pub symbol: String) {
 
 pub class Program(pub var ptrBytes: Int) {
     pub var globals: Int = 0
+    // Its references are moved where they are last used (`moveReferences`).
+    pub var moved: Bool = false
     pub var entry: Int? = null
     pub var files: List<SourceFile> = []
     pub var data: List<String> = []

@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a program prints does not depend on which references are lent or
+// moved rather than counted (10.15): each function here is one where a
+// loan or a move that lasted too long would show.
+
+class Item(pub let v: Int)
+class Node(pub let v: Int, pub var next: Node?, pub var items: List<Item>)
+
+value Stack(items: List<Item>) {
+    pub mut fun push(n: Int) { items.add(Item(n)) }
+}
+
+fun chain(n: Int): Node? {
+    var head: Node? = null
+    for i in 0..<n { head = Node(i, head, []) }
+    return head
+}
+
+fun fill(n: Node, count: Int) {
+    for i in 0..<count { n.items.add(Item(i)) }
+}
+
+fun put(xs: inout List<Item>, n: Int) { xs.add(Item(n)) }
+
+// Cuts the chain it walks: `at` must keep its node alive.
+fun cut(first: Node): Int {
+    var at: Node? = first
+    var s = 0
+    while true {
+        let a = at ?? break
+        at = a.next
+        a.next = null
+        s += a.v
+    }
+    return s
+}
+
+fun drop(n: Node) { n.next = null }
+
+// Another function cuts it.
+fun cutElsewhere(first: Node): Int {
+    let second = first.next ?? return -1
+    drop(first)
+    return second.v
+}
+
+fun reversed(first: Node?): Node? {
+    var out: Node? = null
+    var at = first
+    while true {
+        let a = at ?? break
+        let next = a.next
+        a.next = out
+        out = a
+        at = next
+    }
+    return out
+}
+
+fun sum(first: Node?): Int {
+    var s = 0
+    var at = first
+    while true {
+        let a = at ?? break
+        s = s * 10 + a.v
+        at = a.next
+    }
+    return s
+}
+
+// The last use is in one branch only, and in a loop.
+fun sorted(n: Int): (List<Item>, List<Item>) {
+    var even: List<Item> = []
+    var odd: List<Item> = []
+    var last = Item(-1)
+    for i in 0..<n {
+        let x = Item(i)
+        if i % 2 == 0 {
+            even.add(x)
+        } else if i % 3 == 0 {
+            last = x
+        } else {
+            odd.add(x)
+            odd.add(x)
+        }
+    }
+    odd.add(last)
+    return (even, odd)
+}
+
+// Moved, then set again, then read.
+fun again(): Int {
+    var x = Item(1)
+    var kept: List<Item> = []
+    for i in 2..4 {
+        kept.add(x)
+        x = Item(i)
+    }
+    return kept.sumOf { it.v } * 10 + x.v
+}
+
+fun pick(which: Int): Item {
+    let a = Item(1)
+    let b = Item(2)
+    if which == 0 { return a }
+    if which == 1 { return b }
+    return Item(a.v + b.v)
+}
+
+// A failure after a move, and one before it.
+fun failing(n: Int): Int {
+    let x = Item(n)
+    var xs: List<Item> = []
+    if n > 1 { xs.add(x) }
+    require(n != 2, "two")
+    if n <= 1 { xs.add(x) }
+    require(n != 1, "one")
+    return xs.count
+}
+
+// The element read is replaced while it is used.
+fun swapped(n: Node): Int {
+    let x = n.items[0]
+    n.items = [Item(50)]
+    return x.v + n.items[0].v
+}
+
+fun captured(first: Node): Int {
+    var at = first
+    let step = { -> at = at.next ?? at }
+    let before = at
+    step()
+    step()
+    return before.v * 100 + at.v
+}
+
+fun words(n: Int): String {
+    var best = ""
+    let names = ["pear", "a longer name than fits in the string itself", "fig"]
+    for i in 0..<n {
+        let name = names[i]
+        if name.byteCount > best.byteCount { best = name }
+    }
+    return best
+}
+
+fun main() {
+    let c = chain(5) ?? return
+    print(sum(c))
+    print(cutElsewhere(c))
+    print(sum(c))
+    print(cut(chain(5) ?? c))
+    print(sum(reversed(chain(6))))
+
+    let n = Node(7, null, [])
+    fill(n, 5)
+    let kept = n.items
+    n.items.add(Item(100))
+    print("${kept.count} ${n.items.count} ${n.items[5].v}")
+    print(swapped(n))
+    print(kept[4].v)
+
+    var xs: List<Item> = []
+    put(&xs, 1)
+    let ys = xs
+    put(&xs, 2)
+    print("${xs.count} ${ys.count}")
+
+    var s = Stack([])
+    s.push(1)
+    s.push(4)
+    let t = s
+    s.push(5)
+    print("${s.items.count} ${t.items.count}")
+
+    let parts = sorted(12)
+    print(parts.0.map { it.v })
+    print(parts.1.map { it.v })
+    print(again())
+    print("${pick(0).v} ${pick(1).v} ${pick(2).v}")
+    for i in 0..3 {
+        let done = catchFailure { failing(i) }
+        match done {
+            Ok(k) -> print(k)
+            Err(f) -> print(f.message)
+        }
+    }
+    print(captured(chain(4) ?? n))
+    print("${words(1)}, ${words(3)}")
+}

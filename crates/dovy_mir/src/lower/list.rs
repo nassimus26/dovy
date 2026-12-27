@@ -149,8 +149,8 @@ impl FnLower<'_, '_> {
         self.end_in_place(restore);
     }
 
-    /// `xs.add(v)` on a list variable of this function whose elements
-    /// hold references, written where it is called: a value just made
+    /// `xs.add(v)` on a list variable of this function, an `inout` one or a
+    /// field reached through what nothing reassigns, whose elements hold references, written where it is called: a value just made
     /// moves into the list, where the call would count it once more for
     /// the list and then release the caller's own (chapter 27.4).
     pub(super) fn add_in_place(
@@ -167,24 +167,31 @@ impl FnLower<'_, '_> {
         if !on_list || !defaults.is_empty() || def.name.rsplit('.').next() != Some("add") {
             return None;
         }
-        let hir::ExprKind::Local(root) = self.body.expr(r).kind else { return None };
-        let rd = self.body.local(root);
-        if rd.boxed || rd.inout || self.cells[root.0 as usize] {
-            return None;
+        match self.body.expr(r).kind {
+            hir::ExprKind::Local(root) => {
+                if self.body.local(root).boxed || self.cells[root.0 as usize] {
+                    return None;
+                }
+            }
+            hir::ExprKind::Field { base, index } if self.stays(base) => {
+                let of = self.ty(base);
+                let (adt, _) = self.l.tys.adt_of(of)?;
+                if self.l.hir.adt(adt).shared || self.l.hir.adt(adt).fields.get(index).is_none_or(|f| f.weak) {
+                    return None;
+                }
+            }
+            _ => return None,
         }
         let lt = self.ty(r);
         let elem = self.l.list_elem(lt)?;
         if !self.l.managed(elem) {
             return None;
         }
-        let slot = self.var_place(root)?;
-        if !matches!(slot.base, Base::Local(_)) || slot.ty != MTy::Ptr {
-            return None;
-        }
         // The value first, in a temporary that owns it: making room may
         // move the list's block.
         let v = self.expr(*arg);
         let v = self.pin(v, elem);
+        let slot = self.place(r).expect("lists take space");
         self.reserve(Operand::Addr(slot), lt, 1);
         let block = self.ptr_local(Operand::Copy(slot));
         let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };

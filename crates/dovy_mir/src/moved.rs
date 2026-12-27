@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    Base, Block, BlockId, Callee, Const, Function, LocalId, MTy, Operand, Place, Program, RuntimeFn, Rvalue, Statement,
+    Base, Block, BlockId, Callee, Const, Function, Loc, LocalId, MTy, Operand, Place, Program, RuntimeFn, Rvalue, Statement,
     Stmt, Terminator,
 };
 
@@ -36,8 +36,8 @@ pub fn last_uses(program: &Program, func: &mut Function) {
                 && func.exn != Some(l)
                 && alone(program, func, l, place)
                 && let Some(k) = copied(&func.blocks[b], i, l, place)
-                && !read_after(func, &seen, (b, k + 1), l, Some(place))
-                && !aliases(func, l, (b, k)).into_iter().any(|a| read_after(func, &seen, (b, k + 1), a, None))
+                && !again(func, &seen, (b, k + 1), l, place)
+                && !aliases(func, l, (b, k)).into_iter().any(|a| read_after(func, &seen, (b, k + 1), a, None).is_some())
             {
                 let loc = func.blocks[b].stmts[k].loc;
                 let empty = Stmt::Assign(place, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
@@ -48,6 +48,16 @@ pub fn last_uses(program: &Program, func: &mut Function) {
             i += 1;
         }
     }
+}
+
+/// Whether `l` is read again after `at`, noting where for the error of
+/// `@NoCount`.
+fn again(func: &mut Function, seen: &Seen, at: (usize, usize), l: LocalId, place: Place) -> bool {
+    let read = read_after(func, seen, at, l, Some(place));
+    if let Some(kept) = func.kept.get_mut(&l) {
+        kept.again = read;
+    }
+    read.is_some()
 }
 
 /// The place a statement retains.
@@ -252,10 +262,10 @@ fn aliases(func: &Function, l: LocalId, but: (usize, usize)) -> HashSet<LocalId>
     out
 }
 
-/// Whether `l` may be read from statement `at` on before it is set again.
+/// Where `l` may be read from statement `at` on before it is set again.
 /// With `own`, letting go of what is there does not count, nor does moving
 /// it to a local that only does that: both do nothing once it is empty.
-fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own: Option<Place>) -> bool {
+fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own: Option<Place>) -> Option<Loc> {
     let whole = func.locals[l.0 as usize];
     let mut queue = vec![at];
     let mut entered: HashSet<usize> = HashSet::new();
@@ -283,7 +293,7 @@ fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own:
                 let mut read = false;
                 reads(&s.kind, &mut |x| read |= x == l);
                 if read {
-                    return true;
+                    return Some(s.loc);
                 }
             }
             go(s.unwind, &mut queue, &mut entered);
@@ -300,15 +310,15 @@ fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own:
             Terminator::Goto(t) => go(Some(*t), &mut queue, &mut entered),
             Terminator::Branch { cond, then, els } => {
                 if local(cond) == Some(l) {
-                    return true;
+                    return Some(block.term_loc);
                 }
                 go(Some(*then), &mut queue, &mut entered);
                 go(Some(*els), &mut queue, &mut entered);
             }
-            Terminator::Return if func.ret_local == Some(l) => return true,
-            Terminator::Fail { message, .. } if local(message) == Some(l) => return true,
+            Terminator::Return if func.ret_local == Some(l) => return Some(block.term_loc),
+            Terminator::Fail { message, .. } if local(message) == Some(l) => return Some(block.term_loc),
             _ => {}
         }
     }
-    false
+    None
 }

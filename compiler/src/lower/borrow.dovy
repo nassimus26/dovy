@@ -1,0 +1,487 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Locals that only read what is already kept alive (spec chapter 10.15;
+// crates/dovy_mir/src/lower/borrow.rs).
+//
+// A parameter that nothing reassigns is kept alive by the caller until the
+// function returns, and a `let` field never changes once its object is
+// built. So everything reached from such a parameter through `let` fields
+// lives as long as the call, and a local that is only ever given such
+// references borrows them: it counts none, and there is nothing to release
+// when it ends or takes another. That holds for a `let` as for the `var`
+// that walks a list or a tree. A `var` field is as good as a `let` one
+// where neither the function nor any it calls assigns it, except in a
+// `shared class`, whose fields other fibers assign too.
+
+import check.{Body}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, S_LET, S_ASSIGN, S_COMPOUND, S_USE, L_NULL, L_INT}
+import hir.{AdtKind, FuncKind}
+import types.{Bind, Type, TypeKind}
+import mir.{Kept, MTy, Operand, Place, Terminator}
+
+// Above this many functions reached, a function may assign any field.
+const REACHED: Int = 256
+
+// A function instance that is called.
+internal value CalledFn(internal func: Int, internal targs: List<Type>)
+
+// What the body of a function assigns, each field by the topmost class of
+// its line and its index, and calls itself. `unknown` when it runs code
+// that is not known here.
+internal class Changes {
+    internal var fields: Set<String> = Set()
+    internal var calls: List<CalledFn> = []
+    internal var unknown: Bool = false
+}
+
+// The `var` fields a function may assign; `all` when it may be any.
+internal value Written(internal all: Bool, internal fields: Set<String>)
+
+// What a plain constructor stores in a field (`plainCtor`): its parameter
+// `param`, or the literal or empty list that is the expression `lit` of
+// its body.
+internal value Filled(internal param: Int, internal lit: Int)
+
+internal value PlainCtor(internal adt: Int, internal fills: List<Filled>)
+
+extend Lower {
+    // The topmost class of the line of `adt`: a field has the same index
+    // in all of them.
+    internal fun topOf(adt: Int): Int {
+        var at = adt
+        while true {
+            let up = hir.adts[at].parent ?? break
+            at = adtOf(up)
+        }
+        return at
+    }
+
+    // What `body`, with the type arguments `subst`, assigns and calls.
+    internal fun changesIn(body: Body, subst: List<Bind>): Changes {
+        let out = Changes()
+        var targets: List<Int> = []
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                        targets.add(s.a)
+                    }
+                }
+            } else if x.kind == E_CALL {
+                let def = hir.funcs[x.a]
+                var mutates = def.kind == FuncKind.MutMethod
+                if def.kind == FuncKind.Member {
+                    let t = hir.traits[def.owner]
+                    mutates = def.index < t.members.count and t.members[def.index].mutates
+                }
+                if x.b >= 0 {
+                    if body.exprs[x.b].ty.kind == TypeKind.Dyn {
+                        out.unknown = true
+                    }
+                    if mutates {
+                        targets.add(x.b)
+                    }
+                }
+                var i = 0
+                while i < x.items.count {
+                    let p = x.places[i]
+                    if p >= def.params.count or def.params[p].isInout {
+                        targets.add(x.items[i])
+                    }
+                    i += 1
+                }
+                for d in x.more {
+                    if d < def.params.count and def.params[d].fallback >= 0 {
+                        out.calls.add(CalledFn(def.params[d].fallback, []))
+                    }
+                }
+                var targs: List<Type> = []
+                for t in x.tys {
+                    targs.add(tys.subst(t, subst))
+                }
+                out.calls.add(CalledFn(x.a, targs))
+            } else if x.kind == E_CALL_VALUE or x.kind == E_CALL_C or x.kind == E_ASYNC or x.kind == E_AWAIT {
+                // Another fiber may run meanwhile.
+                out.unknown = true
+            }
+        }
+        while true {
+            let t = targets.removeLast() ?? break
+            let x = body.exprs[t]
+            if x.kind == E_FIELD {
+                let adt = adtOf(tys.subst(body.exprs[x.a].ty, subst))
+                if adt >= 0 {
+                    out.fields.add("${topOf(adt)}.${x.b}")
+                } else {
+                    out.unknown = true
+                }
+                targets.add(x.a)
+            } else if x.kind == E_NON_NULL or x.kind == E_UPCAST or x.kind == E_DOWNCAST or x.kind == E_LIFT {
+                targets.add(x.a)
+            } else if x.kind == E_CALL and x.b >= 0 {
+                // `rows[i][j] = x` changes what holds `rows`.
+                targets.add(x.b)
+            } else if x.kind == E_SAFE_ACCESS {
+                targets.add(x.a)
+                targets.add(x.c)
+            }
+        }
+        return out
+    }
+
+    // What the instance of `f0` with `targs0` assigns and calls itself.
+    fun changesOf(f0: Int, targs0: List<Type>): Changes {
+        let unknown = Changes()
+        unknown.unknown = true
+        let r = resolve(f0, targs0) ?? return unknown
+        let made = ck.expansionOf(r.func, r.targs)
+        let f = if made >= 0 then made else r.func
+        let targs = if made >= 0 then [] else r.targs
+        let key = fkey(f, targs)
+        let known = changes[key]
+        if known != null {
+            return known
+        }
+        let def = hir.funcs[f]
+        let body = bodyOf(f)
+        var out = Changes()
+        if body == null {
+            // A built-in operator has no body, nor has foreign code.
+            out.unknown = not closed(f, targs)
+        } else if body.root >= 0 and isIntrinsic(body, body.root) {
+            // Written by the compiler: it runs only what it is given.
+            out.unknown = def.params.any { it.ty.kind == TypeKind.Fn or it.ty.kind == TypeKind.Dyn }
+        } else {
+            var subst: List<Bind> = []
+            var i = 0
+            while i < def.generics.count and i < targs.count {
+                subst.add(Bind(def.generics[i], targs[i]))
+                i += 1
+            }
+            out = changesIn(body, subst)
+        }
+        if isDispatched(r.func) {
+            out.unknown = true
+        }
+        changes[key] = out
+        return out
+    }
+
+    // The `var` fields that code which does `first`, and all it calls, may
+    // assign.
+    internal fun writtenBy(first: Changes): Written {
+        var fields: Set<String> = Set()
+        var seen: Set<String> = Set()
+        var queue = [first]
+        while true {
+            let c = queue.removeLast() ?? break
+            if c.unknown or seen.count > REACHED {
+                return Written(true, Set())
+            }
+            for f in c.fields {
+                fields.add(f)
+            }
+            for call in c.calls {
+                if seen.add(fkey(call.func, call.targs)) {
+                    queue.add(changesOf(call.func, call.targs))
+                }
+            }
+        }
+        return Written(false, fields)
+    }
+}
+
+extend FnLower {
+    // Finds the locals that borrow: those of which every value does, the
+    // largest such set.
+    internal fun findBorrowers() {
+        let count = body.locals.count
+        var given: List<List<Int>> = List.generate(count) { _ -> [] }
+        var out: List<Bool> = List.generate(count) { _ -> false }
+        var lost: List<Int> = []
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET {
+                        out[s.a] = true
+                        if s.b >= 0 {
+                            given[s.a].add(s.b)
+                        }
+                    } else if s.kind == S_ASSIGN and body.exprs[s.a].kind == E_LOCAL {
+                        given[body.exprs[s.a].a].add(s.b)
+                    } else if s.kind == S_COMPOUND and body.exprs[s.a].kind == E_LOCAL {
+                        lost.add(body.exprs[s.a].a)
+                    } else if s.kind == S_USE {
+                        lost.add(s.a)
+                    }
+                }
+            } else if x.kind == E_CALL {
+                let params = l.hir.funcs[x.a].params
+                var i = 0
+                while i < x.items.count {
+                    let a = body.exprs[x.items[i]]
+                    let p = x.places[i]
+                    if a.kind == E_LOCAL and (p >= params.count or params[p].isInout) {
+                        lost.add(a.a)
+                    }
+                    i += 1
+                }
+            }
+        }
+        for x in lost {
+            out[x] = false
+        }
+        var i = 0
+        while i < count {
+            let def = body.locals[i]
+            let t = localTys[i]
+            // A `var` of another type could be changed in place.
+            if out[i] {
+                out[i] = not def.boxed and not def.isInout and not cells[i] and not isParam(i) and l.managed(t) and (not def.mutable or instance(t))
+            }
+            i += 1
+        }
+        while true {
+            var changed = false
+            i = 0
+            while i < count {
+                if out[i] {
+                    let element = given[i].count == 1 and not body.locals[i].mutable and borrowsElement(given[i][0], out)
+                    let nullable = instance(localTys[i])
+                    let lent = element or given[i].all { lends(it, nullable, out) }
+                    if not lent {
+                        out[i] = false
+                        changed = true
+                    }
+                }
+                i += 1
+            }
+            if not changed {
+                break
+            }
+        }
+        borrowed = out
+    }
+
+    internal fun borrows(local: Int): Bool = local < borrowed.count and borrowed[local]
+
+    // Whether `t` is a class, or one that may be null: one pointer.
+    fun instance(t: Type): Bool {
+        if l.isClass(t) {
+            return true
+        }
+        let inner = l.tys.inner(t) ?? return false
+        return l.isClass(inner) and l.niche(t)
+    }
+
+    // Whether `e` gives a reference that lives until the function returns,
+    // when the locals of `ok` hold such ones; `nullable` when it may be null.
+    fun lends(e: Int, nullable: Bool, ok: List<Bool>): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LIT {
+            return nullable and ty(e).kind == TypeKind.Null
+        }
+        if x.kind == E_LIFT {
+            return l.niche(ty(e)) and lends(x.a, nullable, ok)
+        }
+        if x.kind == E_ELVIS {
+            let t = ty(x.a)
+            return ty(x.b).kind == TypeKind.Never and l.niche(t) and l.tys.inner(t) == ty(e) and lends(x.a, nullable, ok)
+        }
+        if x.kind == E_IF and x.c >= 0 {
+            return instance(ty(e)) and lends(x.b, nullable, ok) and lends(x.c, nullable, ok)
+        }
+        if x.kind == E_BLOCK and x.a >= 0 {
+            return x.stmts.isEmpty and lends(x.a, nullable, ok)
+        }
+        return keptPath(e, ok)
+    }
+
+    // Whether `e` is `xs[i]` with `xs` such a list, which keeps its
+    // elements: no one changes in place what it does not hold alone.
+    fun borrowsElement(e: Int, ok: List<Bool>): Bool {
+        let r = self.listGet(e)
+        if r < 0 {
+            return false
+        }
+        let x = body.exprs[r]
+        if x.kind == E_LOCAL {
+            return unassigned(x.a) and lasts(x.a, ok)
+        }
+        return keptPath(r, ok)
+    }
+
+    // Whether `e` reads a local that holds such a reference, or fields
+    // that keep theirs from one.
+    fun keptPath(e: Int, ok: List<Bool>): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return lasts(x.a, ok)
+        }
+        if x.kind == E_NON_NULL or x.kind == E_UPCAST {
+            return instance(ty(x.a)) and keptPath(x.a, ok)
+        }
+        if x.kind == E_FIELD {
+            let t = ty(x.a)
+            return l.isClass(t) and keptPath(x.a, ok) and keepsField(l.adtOf(t), x.b)
+        }
+        return false
+    }
+
+    // Whether field `index` of the class `adt` holds the same reference
+    // until the function returns.
+    fun keepsField(adt: Int, index: Int): Bool {
+        let def = l.hir.adts[adt]
+        if index >= def.fields.count {
+            return false
+        }
+        let field = def.fields[index]
+        if field.isWeak or (field.mutable and def.shared) {
+            return false
+        }
+        if not field.mutable {
+            return true
+        }
+        let w = written ?? l.writtenBy(l.changesIn(body, subst))
+        written = w
+        return not w.all and not w.fields.contains("${l.topOf(adt)}.$index")
+    }
+
+    // Whether `e` is a local that nothing reassigns, or an `inout` one, or
+    // a `let` field of a class or a field of a value reached from one: the
+    // same storage whenever it is found.
+    internal fun stays(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            return byRef(x.a) or unassigned(x.a)
+        }
+        if x.kind != E_FIELD {
+            return false
+        }
+        let adt = l.adtOf(ty(x.a))
+        if adt < 0 {
+            return false
+        }
+        let def = l.hir.adts[adt]
+        let keeps = def.kind == AdtKind.Value or (def.kind == AdtKind.Class and x.b < def.fields.count and not def.fields[x.b].mutable and not def.fields[x.b].isWeak)
+        return keeps and stays(x.a)
+    }
+
+    fun lasts(v: Int, ok: List<Bool>): Bool = ok[v] or (unassigned(v) and isParam(v) and not byRef(v))
+
+    // Whether nothing reassigns `v` while it is in scope.
+    fun unassigned(v: Int): Bool {
+        let d = body.locals[v]
+        return not d.mutable and not d.boxed and not d.isInout and not cells[v]
+    }
+
+    // Whether `e`, an argument, needs no reference of its own for the
+    // call: what it reads lives until this function returns.
+    internal fun lentPath(e: Int): Bool {
+        var ok = borrowed
+        while ok.count < body.locals.count {
+            ok.add(false)
+        }
+        let x = body.exprs[e]
+        return keptPath(if x.kind == E_LIFT and l.niche(ty(e)) then x.a else e, ok)
+    }
+
+    // The value `e` of a local that borrows it (`lends`).
+    internal fun borrowValue(e: Int): Val {
+        let x = body.exprs[e]
+        if x.kind == E_LIFT {
+            return borrowValue(x.a)
+        }
+        if x.kind == E_LIT {
+            return Val.Op(intOp(0, MTy.Ptr))
+        }
+        if x.kind == E_ELVIS {
+            let t = ty(x.a)
+            let v = borrowValue(x.a)
+            let some = someFlag(v, t)
+            let yes = newBlock()
+            let no = newBlock()
+            termTo(Terminator.Branch(some, yes, no), no)
+            openTemps()
+            expr(x.b)
+            closeTemps()
+            termTo(Terminator.Goto(yes), yes)
+            return payload(v, t)
+        }
+        if x.kind == E_IF and x.c >= 0 {
+            let c = condition(x.a)
+            let out = temp(MTy.Ptr)
+            let yes = newBlock()
+            let no = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(c, yes, no), yes)
+            store(out, borrowValue(x.b))
+            termTo(Terminator.Goto(join), no)
+            store(out, borrowValue(x.c))
+            termTo(Terminator.Goto(join), join)
+            return Val.Op(Operand.Copy(out))
+        }
+        if x.kind == E_BLOCK and x.a >= 0 and x.stmts.isEmpty {
+            return borrowValue(x.a)
+        }
+        return expr(e)
+    }
+
+    // Whether `v` is a string literal, which is never counted.
+    internal fun literal(v: Val): Bool = match v {
+        Val.Mem(p) -> not p.deref and p.offset == 0 and literals.contains(p.local)
+        else       -> false
+    }
+
+    // Remember that `v` is the value of `e`.
+    internal fun noteOrigin(v: Val, e: Int) {
+        if l.namesKept {
+            let p = placeOf(v) ?? return
+            origins.add((p, e))
+        }
+    }
+
+    // Name what `v`, about to be counted, is in the source.
+    internal fun nameKept(v: Val) {
+        let p = placeOf(v) ?? return
+        var i = origins.count - 1
+        while i >= 0 {
+            let (q, e) = origins[i]
+            if q.deref == p.deref and q.local == p.local and q.offset <= p.offset {
+                func.kept[p.local] = Kept(writtenAs(e), null)
+                return
+            }
+            i -= 1
+        }
+    }
+
+    // `e` as the source writes it, near enough to be known there.
+    fun writtenAs(e: Int): String {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            let name = body.locals[x.a].name
+            return if name.startsWith("<") then "this value" else name
+        }
+        if x.kind == E_LIT and x.lit.kind == L_INT {
+            return if x.lit.text != "" then x.lit.text else "${x.lit.int}"
+        }
+        if x.kind == E_NON_NULL or x.kind == E_UPCAST or x.kind == E_DOWNCAST or x.kind == E_LIFT or x.kind == E_TO_DYN {
+            return writtenAs(x.a)
+        }
+        if x.kind == E_FIELD {
+            let adt = l.adtOf(ty(x.a))
+            let known = adt >= 0 and x.b < l.hir.adts[adt].fields.count
+            return "${writtenAs(x.a)}.${if known then l.hir.adts[adt].fields[x.b].name else "?"}"
+        }
+        if x.kind == E_CALL {
+            let r = self.listGet(e)
+            if r >= 0 {
+                return "${writtenAs(r)}[${writtenAs(x.items[0])}]"
+            }
+            let on = if x.b >= 0 then "${writtenAs(x.b)}." else ""
+            return "$on${lastName(l.hir.funcs[x.a].name)}(${if x.items.isEmpty then "" else "…"})"
+        }
+        return if x.kind == E_BINARY then "an index" else "this value"
+    }
+}

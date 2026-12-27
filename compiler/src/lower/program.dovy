@@ -16,7 +16,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PAR
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, textOf}
+import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, textOf}
 import os
 
 // A function and the type arguments it is called with.
@@ -430,6 +430,8 @@ extend Lower {
         func.hot = cx.funcHas(f, "Hot")
         func.noAlloc = cx.funcHas(f, "NoAlloc")
         func.noFail = cx.funcHas(f, "NoFail")
+        func.noCount = cx.funcHas(f, "NoCount")
+        func.noCopy = noCopy.contains(f)
         func.dotAccumulate = cx.source(f).file == preludeFile and lastName(def.name) == "dotAccumulate"
         fl.func = func
         fl.loc = func.loc
@@ -1094,9 +1096,12 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
     }
     lap("lower functions", t)
-    // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
-    // program.
+    // `@NoAlloc` and `@NoFail` (chapter 11.6), and `@NoCount` (chapter
+    // 10.15), proved on the lowered program.
     if stop {
+        if l.namesKept {
+            moveReferences(l.program)
+        }
         for b in effectBreaches(l.program, l.cx.bareMain) {
             let func = l.program.functions[b.func]
             let file = func.loc.file

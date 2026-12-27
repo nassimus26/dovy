@@ -203,6 +203,9 @@ impl Lower<'_> {
             hot: false,
             no_alloc: false,
             no_fail: false,
+            no_count: false,
+            no_copy: false,
+            kept: Default::default(),
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
@@ -871,6 +874,7 @@ impl FnLower<'_, '_> {
     }
 
     pub(super) fn retain(&mut self, v: Val, ty: Ty) {
+        self.name_kept(v);
         self.emit_rc(v, ty, false);
     }
 
@@ -904,7 +908,9 @@ impl FnLower<'_, '_> {
             self.owned.remove(start + i);
             return v;
         }
-        self.retain(v, ty);
+        if !self.literal(v) {
+            self.retain(v, ty);
+        }
         v
     }
 
@@ -912,7 +918,7 @@ impl FnLower<'_, '_> {
     /// it is one already.
     pub(super) fn pin(&mut self, v: Val, ty: Ty) -> Val {
         let Some(p) = place_of(v) else { return v };
-        if self.owned.iter().any(|(q, _)| *q == p) {
+        if self.literal(v) || self.owned.iter().any(|(q, _)| *q == p) {
             return v;
         }
         self.retain(v, ty);
@@ -1273,6 +1279,9 @@ impl Lower<'_> {
             hot: false,
             no_alloc: false,
             no_fail: false,
+            no_count: false,
+            no_copy: false,
+            kept: Default::default(),
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
