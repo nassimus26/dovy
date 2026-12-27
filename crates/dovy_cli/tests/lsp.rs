@@ -498,6 +498,87 @@ test "without it" {
 }
 "#;
 
+/// Annotations that write members, a nested type and a declaration.
+const WRITING: &str = r#"annotation Fluent on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addNestedType(quote {
+            pub class Steps {
+                pub var taken: Int = 0
+            }
+        })
+        target.addStaticMethod(quote { fun steps(): Steps = Steps() })
+    }
+}
+
+annotation Table on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addDeclaration(quote { fun rowOf${target.name}(x: ${target.name}): String = "row" })
+    }
+}
+
+annotation Stored = [Table, Fluent]
+
+annotation Marked on Type
+
+@Data
+@Table
+class User(pub name: String)
+
+@Stored
+value Note(pub text: String)
+
+@Marked
+@Data
+class Plain(pub n: Int)
+
+fun main() {
+    print(rowOfUser(User("a")))
+    print(rowOfNote(Note("n")))
+    print(Note.steps().taken)
+    print(Plain(1))
+}
+"#;
+
+#[test]
+fn an_annotation_shows_the_code_it_wrote() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, WRITING).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": WRITING } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    let mut ask = |what: &str, needle: &str| {
+        c.request(what, json!({ "textDocument": { "uri": doc }, "position": at(WRITING, needle, 0, 1) }))
+    };
+    let mut hover =
+        |needle: &str| ask("textDocument/hover", needle)["contents"]["value"].as_str().unwrap_or_default().to_string();
+    // Each annotation shows its own code, and not its neighbour's.
+    let table = hover("Table\nclass User");
+    assert!(table.starts_with("Generated for `User`") && table.contains("fun rowOfUser(x: User)"), "{table}");
+    assert!(!table.contains("__eq") && table.contains("annotation Table on Type"), "{table}");
+    let data = hover("Data\n@Table");
+    assert!(data.contains("fun __eq(other: User)") && !data.contains("rowOfUser"), "{data}");
+    // A composed one, that of its parts: a nested type and a static method.
+    let stored = hover("Stored\nvalue");
+    for part in ["fun rowOfNote(x: Note)", "extend Note {", "class Steps", "static fun steps(): Steps"] {
+        assert!(stored.contains(part), "{part}: {stored}");
+    }
+    // One that writes nothing shows its declaration alone.
+    assert_eq!(hover("Marked\n@Data"), "```dovy\nannotation Marked on Type\n```");
+    // The request gives everything written for the type.
+    let all = ask("dovy/generatedCode", "User(pub");
+    let code = all["code"].as_str().unwrap();
+    assert!(code.contains("__eq") && code.contains("rowOfUser"), "{all}");
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 #[test]
 fn an_annotation_is_followed_to_its_own_declaration() {
     let (_dir, root) = project();

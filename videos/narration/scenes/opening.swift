@@ -3,7 +3,7 @@
 // Rust is written as a library author writes it (any iterable, with its lifetime), the Dovy is two lines. Both were
 // compiled and run that day (rustc: ["ada"]; dovy: [ada]). The owner then reminded that Dovy "is not about
 // readability only": the slides ask "Power and speed, but at what cost?" and "Or clarity, with nothing given up?"
-// (`make_opening.py`). Last form: three slides in 16.8 s (504 frames), the slogan first; see `tRust`, `tDovy`.
+// (`make_opening.py`). Last form: three slides in 14.3 s (429 frames), the slogan first; see `tRust`, `tDovy`.
 // opening a|m plate.png outDir frames fps 0 fontsDir
 import AppKit
 import CoreText
@@ -156,9 +156,10 @@ func count(_ ls: [[Run]]) -> Int { ls.reduce(0) { $0 + $1.reduce(0) { $0 + $1.te
 // Three slides, one idea each, said once (the owner refused two faster cuts: "the first 10 sec of the video are the
 // most important", "you tried to compress many things in a super short time", and the dilemma was heard twice):
 //   0 - tRust   the slogan, question then answer;
-//   tRust - tDovy   what power and speed cost in Rust: the code typed in 3.4 s, then held 3 s to be read;
+//   tRust - tDovy   what power and speed cost in Rust: the code typed in 2.6 s, then held 1.5 s (the owner found
+//                   the 4.7 s without a voice after "come at a cost" a long pause: "just reduce it");
 //   tDovy - end     the same function in Dovy.
-let tRust = 4.6, tDovy = 11.6     // 504 frames = 16.8 s in all
+let tRust = 4.6, tDovy = 9.1      // 429 frames = 14.3 s in all
 let label = "ACTIVE USER NAMES"
 
 func header(_ ctx: CGContext, _ t: Double) {
@@ -222,7 +223,7 @@ func scene(_ ctx: CGContext, _ t: Double) {
     let ask = appear(t, 0.3, 0.4), ans = appear(t, 2.5, 0.4)          // the question, then "Dovy refuses to choose."
     let hard = appear(t, tRust + 2.0, 0.35)                           // "come at a cost"
     let nat = appear(t, tDovy + 1.9, 0.35)                            // "takes two lines"
-    let free = appear(t, tDovy + 3.2, 0.35)
+    let free = appear(t, tDovy + 2.2, 0.35), safe = appear(t, tDovy + 3.2, 0.35)   // "and stays memory-safe"
     if s0 > 0 {
         let said = t < 2.45 ? ["Power, clarity, or speed?"] : ["Dovy refuses to choose."]
         if mobile {
@@ -243,7 +244,7 @@ func scene(_ ctx: CGContext, _ t: Double) {
         text(ctx, "Two lines.", font(bold, 104), teal, WF / 2, 552 + nat.1, align: 1, alpha: b * nat.0)
         if a > 0 {
             window(ctx, t, a, file: "users.rs", lang: "Rust", langInk: orange, lines: rust, size: 29, lh: 43,
-                   start: tRust + 0.4, d: 3.4, x: 50, y: 630, w: 980, h: 830, top: 58)
+                   start: tRust + 0.4, d: 2.6, x: 50, y: 630, w: 980, h: 830, top: 58)
             caption(ctx, ["In Rust, power and speed", "come at a cost."], a)
         }
         if b > 0 {
@@ -251,8 +252,10 @@ func scene(_ ctx: CGContext, _ t: Double) {
                    start: tDovy + 0.4, d: 1.6, x: 50, y: 630, w: 980, h: 300, top: 84)
             // What the Rust slide asked of its writer, and Dovy does not (the owner: "so people understand Dovy's
             // freedom from these constraints"). Dovy has no lifetimes to write and no borrow checker.
-            text(ctx, "No lifetimes. No borrow checker.", font(semi, 50), teal, WF / 2, 1030 + free.1, align: 1, alpha: b * free.0)
-            caption(ctx, ["In Dovy, the same function", "takes two lines."], b)
+            // "No GC" at the owner's request: the README states memory safety "with no garbage collector".
+            text(ctx, "No lifetimes. No borrow checker. No GC.", font(semi, 45), teal, WF / 2, 1030 + free.1, align: 1, alpha: b * free.0)
+            text(ctx, "Still fast and memory-safe.", font(bold, 58), white, WF / 2, 1120 + safe.1, align: 1, alpha: b * safe.0)
+            caption(ctx, ["In Dovy, the same function takes", "two lines, and stays fast and memory-safe."], b)
         }
     } else {
         text(ctx, "Power. Speed.", font(bold, 84), white, 101, 462, alpha: a)
@@ -261,14 +264,15 @@ func scene(_ ctx: CGContext, _ t: Double) {
         text(ctx, "Two lines.", font(bold, 84), teal, 101, 560 + nat.1, alpha: b * nat.0)
         if a > 0 {
             window(ctx, t, a, file: "users.rs", lang: "Rust", langInk: orange, lines: rust, size: 25, lh: 47,
-                   start: tRust + 0.4, d: 3.4, x: 730, y: 200, w: 1092, h: 626, top: 62)
+                   start: tRust + 0.4, d: 2.6, x: 730, y: 200, w: 1092, h: 626, top: 62)
             caption(ctx, ["In Rust, power and speed come at a cost."], a)
         }
         if b > 0 {
             window(ctx, t, b, file: "users.dovy", lang: "Dovy", langInk: teal, lines: dovy, size: 35, lh: 70,
                    start: tDovy + 0.4, d: 1.6, x: 730, y: 330, w: 1092, h: 300, top: 84)
-            text(ctx, "No lifetimes. No borrow checker.", font(semi, 44), teal, 1276, 712 + free.1, align: 1, alpha: b * free.0)
-            caption(ctx, ["In Dovy, the same function takes two lines."], b)
+            text(ctx, "No lifetimes. No borrow checker. No GC.", font(semi, 44), teal, 1276, 712 + free.1, align: 1, alpha: b * free.0)
+            text(ctx, "Still fast and memory-safe.", font(bold, 50), white, 1276, 786 + safe.1, align: 1, alpha: b * safe.0)
+            caption(ctx, ["In Dovy, the same function takes two lines, and stays fast and memory-safe."], b)
         }
     }
 }

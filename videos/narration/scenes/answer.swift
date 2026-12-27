@@ -187,7 +187,7 @@ func benchCard(_ ctx: CGContext, _ t: Double, _ x: CGFloat, _ y0: CGFloat, _ w: 
     let y = y0 + r
     card(ctx, x, y, w, h, a, glow: CGFloat(1 - ease((s - tFast - 1.6) / 0.5)) * a)
     let nameF = font(semi, mobile ? 30 : 25), numF = font(mono, mobile ? 28 : 24)
-    let bx = x + (mobile ? 190 : 170), bw = w - (mobile ? 320 : 290), step: CGFloat = mobile ? 62 : 46
+    let bx = x + (mobile ? 190 : 170), bw = w - (mobile ? 320 : 290), step: CGFloat = mobile ? 56 : 46   // 56: the mobile card must hold four lines of small print (the link sat on its edge)
     let top = y + (mobile ? 78 : 58)
     for (i, row) in rows.enumerated() {
         let yy = top + CGFloat(i) * step
@@ -202,9 +202,9 @@ func benchCard(_ ctx: CGContext, _ t: Double, _ x: CGFloat, _ y0: CGFloat, _ w: 
     let ny = top + CGFloat(rows.count) * step + (mobile ? 20 : 8)
     if mobile {
         text(ctx, "Speed index  ·  higher is faster", noteF, muted, x + w / 2, ny, align: 1, alpha: a)
-        text(ctx, "24 programs  ·  9 languages  ·  Linux x86-64", noteF, muted, x + w / 2, ny + 36, align: 1, alpha: a)
-        text(ctx, "Rust excludes regex  ·  Dec 2026", noteF, muted, x + w / 2, ny + 72, align: 1, alpha: a)
-        text(ctx, "dovy.cc/#benchmarks", noteF, teal, x + w / 2, ny + 108, align: 1, alpha: a)
+        text(ctx, "24 programs  ·  9 languages  ·  Linux x86-64", noteF, muted, x + w / 2, ny + 32, align: 1, alpha: a)
+        text(ctx, "Rust excludes regex  ·  Dec 2026", noteF, muted, x + w / 2, ny + 64, align: 1, alpha: a)
+        text(ctx, "dovy.cc/#benchmarks", noteF, teal, x + w / 2, ny + 96, align: 1, alpha: a)
     } else {
         text(ctx, "Speed index  ·  higher is faster  ·  24 programs, 9 languages", noteF, muted, x + 40, ny, alpha: a)
         text(ctx, "dovy.cc/#benchmarks", noteF, teal, x + w - 40, ny, align: 2, alpha: a)
