@@ -345,6 +345,8 @@ pub(crate) struct Cx {
     pub pending_annotations: Vec<crate::annotations::Pending>,
     /// Where each type with `@Layout` or `@Align` is named, for messages.
     pub adt_spans: HashMap<AdtId, (usize, TextRange)>,
+    /// Where the name of each trait is, by its number.
+    pub trait_spans: Vec<Span>,
     /// Each `@Builder` type: the builder, the type it builds, and the
     /// position of the latter's name.
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
@@ -2105,6 +2107,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         derived_formats: Vec::new(),
         pending_annotations: Vec::new(),
         adt_spans: HashMap::new(),
+        trait_spans: Vec::new(),
         builders: Vec::new(),
         lambda_impls: HashMap::new(),
         lambda_classes: Vec::new(),
@@ -3347,6 +3350,8 @@ fn push_trait(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String) -> Trai
             d.2.push(self_param);
         }
     }
+    let range = name_of(decl).map_or(decl.text_range(), |(_, range)| range);
+    cx.trait_spans.push(Span { file, range });
     cx.hir.traits.push(TraitDef {
         name,
         generics,

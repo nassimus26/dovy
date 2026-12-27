@@ -362,8 +362,9 @@ extend BodyCk {
     }
 
     // The expression `from` is now `to`: a `super.m()` still runs the
-    // member it names.
+    // member it names, and what is proved of it stays proved.
     internal fun moved(from: Int, to: Int) {
+        moves.add((from, to))
         for i in 0..<body.direct.count {
             if body.direct[i] == from {
                 body.direct[i] = to

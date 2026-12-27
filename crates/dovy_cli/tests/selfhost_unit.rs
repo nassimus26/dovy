@@ -4079,6 +4079,10 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         "keyed",
         "spots",
         "Spot.show",
+        "halved",
+        "checks",
+        "early",
+        "below",
         "List.map",
         "nope",
     ];
@@ -4090,6 +4094,19 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     }
     for name in ["append", "all", "trims", "tell", "keyed", "List.map", "String.split"] {
         assert_eq!(same(&["costly.dovy", "--counts", "--costs", name]).0, Some(0), "{name}");
+    }
+    // The code an annotation makes, and lines written again before they
+    // are read.
+    for (file, text, name) in [
+        ("owned.dovy", include_str!("../../../tests/conformance/run/security_owned.dovy"), "countByItem"),
+        ("events.dovy", include_str!("../../../tests/conformance/run/transactional_events.dovy"), "place"),
+        ("wraps.dovy", include_str!("../../../tests/conformance/run/type_wraps.dovy"), "cancel"),
+        ("budget.dovy", include_str!("../../../tests/conformance/run/autodiff_budget.dovy"), "main"),
+    ] {
+        for who in ["rust", "dovyc"] {
+            write(&base.join(format!("by-{who}")), file, text);
+        }
+        assert_eq!(same(&[file, "--costs", name]).0, Some(0), "{file}");
     }
     // And which conditions are proved, and by what (32.12).
     let listing = include_str!("facts/listing.dovy");

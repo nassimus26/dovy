@@ -1464,6 +1464,9 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     saved.layout.effectsOf = asked.effectsOf
     saved.layout.costsOf = asked.costsOf
     saved.layout.costsDeep = asked.deep
+    if asked.costsOf != "" {
+        saved.layout.asWritten = saved.files.map { t -> t.text }
+    }
     saved.layout.factsOf = asked.factsOf
     // Nothing is made to run: what cannot fail is found only for what tells
     // it, `@NoFail` and the listings of effects and costs.
