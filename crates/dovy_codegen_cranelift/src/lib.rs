@@ -1454,7 +1454,9 @@ impl<'c, 'b> FnGen<'c, 'b> {
                 self.copy(d, s, dst.ty);
             }
             Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. } => self.poll()?,
-            Stmt::Call { dest, callee: Callee::Runtime(rt), args } if atomic_op(*rt) && self.cx.ptr == types::I64 => {
+            Stmt::Call { dest, callee: Callee::Runtime(rt), args }
+                if atomic_op(*rt) && self.cx.ptr == types::I64 && !dovy_codegen::recorded_build() =>
+            {
                 self.atomic(*rt, *dest, args);
             }
             Stmt::Call { dest, callee, args } => {

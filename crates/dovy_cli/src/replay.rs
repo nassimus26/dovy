@@ -193,6 +193,8 @@ pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[S
         args.path = Some(std::mem::take(&mut file));
     }
     let size = size.map(limit).transpose()?;
+    // Built for recording: the runtime sees the atomic operations.
+    dovy_codegen::set_recorded_build(true);
     let outputs = crate::build(&args, true)?;
     let exe = &outputs[0];
     if file.as_os_str().is_empty() {
@@ -254,6 +256,8 @@ pub fn replay(file: &Path, mut args: BuildArgs, until: Option<u64>) -> Result<Ex
         args.path = recording.value("path").map(PathBuf::from);
     }
     args.release |= recording.value("release") == Some("1");
+    // Built as the recorded program was.
+    dovy_codegen::set_recorded_build(true);
     let outputs = crate::build(&args, true)?;
     let now = identity()?;
     if now != recording.identity() {

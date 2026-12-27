@@ -495,6 +495,11 @@ pub struct Fiber {
     /// Its number in a recorded run (chapter 33.4): 0 for `main`, then
     /// the order in which the recording started the fibers.
     number: u64,
+    /// In a recorded run: how many operations of a lock-free collection
+    /// the fiber is inside (a replay counts them by fiber, where a fiber
+    /// waits for its turn inside one), and how many releases of retired
+    /// blocks it is inside ([`depth`]).
+    depths: [u32; 2],
 }
 
 /// How many sites an error return trace keeps.
@@ -1046,6 +1051,7 @@ const fn thread_fiber() -> Fiber {
         waits: false,
         settles: false,
         number: 0,
+        depths: [0; 2],
     }
 }
 
@@ -2280,6 +2286,31 @@ pub(crate) fn number() -> u64 {
     let w = worker();
     // SAFETY: the worker of this thread, and its current fiber.
     unsafe { if w.is_null() || (*w).current.is_null() { 0 } else { (*(*w).current).number } }
+}
+
+/// The depths of a thread that runs no fiber, in a recorded run.
+static mut OUTSIDE_DEPTHS: [u32; 2] = [0; 2];
+/// [`depth`] of the operations of a lock-free collection.
+pub(crate) const EPOCHS: usize = 0;
+/// [`depth`] of the releases of retired blocks.
+pub(crate) const RECLAIMS: usize = 1;
+
+/// In a recorded run, change by `by` how deep the running fiber is in
+/// `which` ([`EPOCHS`], [`RECLAIMS`]); the depth after.
+pub(crate) fn depth(which: usize, by: i32) -> u32 {
+    let w = worker();
+    // SAFETY: the worker of this thread and its current fiber, which only
+    // it changes; a thread without one is the main thread, at the start
+    // and the end of the program.
+    unsafe {
+        let at = if w.is_null() || (*w).current.is_null() {
+            &raw mut OUTSIDE_DEPTHS[which]
+        } else {
+            &raw mut (*(*w).current).depths[which]
+        };
+        *at = (*at).wrapping_add_signed(by);
+        *at
+    }
 }
 
 /// The running fiber, as [`turn_wake`] is given it.

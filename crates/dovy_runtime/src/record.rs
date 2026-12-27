@@ -20,7 +20,10 @@
 //! cancellation and each look at it, a task's failure, taking and giving
 //! back an object lock (so `waitUntil`, channels and `select`, which are
 //! made of them), a `lazy let`, a timeout armed, firing and disarmed, a
-//! line printed. Recording writes each of
+//! line printed, and each atomic step of an atomic value or a lock-free
+//! collection with the retiring and the release of their blocks (a
+//! program recorded or replayed is built so that these steps are calls
+//! of the runtime, [`atomic`]). Recording writes each of
 //! them, with its fiber, in the order they took effect: the line is
 //! written inside the lock that makes the effect one step. Replaying runs
 //! the program on one carrier, and a fiber that comes to such an operation
@@ -28,7 +31,7 @@
 //! preemption checks is needed, since what a fiber does between two of
 //! its ordered operations depends on no other fiber.
 //!
-//! Everything else that reaches outside a fiber (an atomic, a
+//! Everything else that reaches outside a fiber (a
 //! parallel loop, a weak reference to a shared object, a file, a socket,
 //! a process, the console's input, a foreign call, a platform thread) is
 //! outside what is built: the recording ends there with a mark, and the
@@ -134,6 +137,23 @@ pub(crate) const ONCE_DONE: u8 = 0x59;
 pub(crate) const ARM: u8 = 0x68;
 pub(crate) const DISARM: u8 = 0x69;
 pub(crate) const FIRE: u8 = 0x6A;
+/// One atomic step on a word of a lock-free collection or an atomic
+/// value: the value is which step ([`LOAD`]...), plus 16 when a
+/// compare-and-swap swapped. A program built for a recorded run makes
+/// them through the runtime.
+pub(crate) const ATOM: u8 = 0x70;
+/// A block is retired from a lock-free collection: its number is the
+/// order of these.
+pub(crate) const RETIRE: u8 = 0x71;
+/// A retired block is released: the value is its number times 256, plus
+/// twice how deep in such releases the fiber is, plus 1 for the first of
+/// a round.
+pub(crate) const RECLAIM: u8 = 0x72;
+pub(crate) const LOAD: u64 = 1;
+pub(crate) const STORE: u64 = 2;
+pub(crate) const SWAP: u64 = 3;
+pub(crate) const CAS: u64 = 4;
+pub(crate) const ADD: u64 = 5;
 /// Every fiber waits and nothing can wake one: the program fails here.
 pub(crate) const DEADLOCK: u8 = 0x61;
 /// A line printed: the object is 1 for standard output and 2 for standard
@@ -206,6 +226,8 @@ struct State {
     used: usize,
     held: usize,
     objects: u64,
+    /// The number the next block retired from a lock-free collection gets.
+    retired: u64,
 }
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -237,6 +259,7 @@ static mut STATE: State = State {
     used: 0,
     held: 0,
     objects: 1,
+    retired: 0,
 };
 
 /// The state, for the statement that asks: never kept across a call that
@@ -776,6 +799,9 @@ fn kind_name(kind: u8) -> &'static [u8] {
         ONCE_DONE => b"the end of a `lazy let`",
         OUTPUT => b"a line printed",
         DEADLOCK => b"a deadlock",
+        ATOM => b"an atomic step",
+        RETIRE => b"a block retired from a lock-free collection",
+        RECLAIM => b"a retired block released",
         ARM => b"a timeout armed",
         DISARM => b"a timeout disarmed",
         FIRE => b"a timeout firing",
@@ -1058,6 +1084,127 @@ pub(crate) fn result(kind: u8, object: u64, value: u64, want: u64) {
             diverged(kind_name(kind), b"made it with another result");
         }
         _ => {}
+    }
+}
+
+/// One atomic step of a program built for a recorded run: `step` does it
+/// and says whether a compare-and-swap swapped. Recording, the step and
+/// its line are one step under the recorder's lock, which every atomic
+/// step of the program then takes; replaying, it waits for its turn.
+pub(crate) fn atomic(what: u64, step: impl FnOnce() -> (i64, bool)) -> i64 {
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            lock();
+            let (value, swapped) = step();
+            if MODE.load(Ordering::Relaxed) == RECORDING {
+                ordered(ATOM, 0, what | u64::from(swapped) << 4);
+            }
+            unlock();
+            value
+        }
+        REPLAYING => {
+            let want = turn(ATOM, 0);
+            let (value, swapped) = step();
+            result(ATOM, 0, what | u64::from(swapped) << 4, want);
+            value
+        }
+        _ => step().0,
+    }
+}
+
+/// A block is retired: its number, the order of these in the run.
+pub(crate) fn retired() -> u64 {
+    match MODE.load(Ordering::Relaxed) {
+        RECORDING => {
+            lock();
+            let s = state();
+            let n = s.retired;
+            s.retired += 1;
+            if MODE.load(Ordering::Relaxed) == RECORDING {
+                ordered(RETIRE, 0, 0);
+            }
+            unlock();
+            n
+        }
+        REPLAYING => {
+            let _ = take(RETIRE, 0, 0);
+            let s = state();
+            s.retired += 1;
+            s.retired - 1
+        }
+        _ => 0,
+    }
+}
+
+/// Recording: the retired block `number` is released now, at `depth`,
+/// the `first` of its round or not.
+pub(crate) fn reclaimed(number: u64, depth: u32, first: bool) {
+    if MODE.load(Ordering::Relaxed) == RECORDING {
+        lock();
+        if MODE.load(Ordering::Relaxed) == RECORDING {
+            ordered(RECLAIM, 0, number << 8 | u64::from(depth.min(127)) << 1 | u64::from(first));
+        }
+        unlock();
+    }
+}
+
+/// Replaying: whether the running fiber's next operation in the recording
+/// is the release of a retired block at `depth`, the first of a round or
+/// not as `first` says (either when `None`); then the fiber waits for its
+/// turn, takes it and gets the block's number. Called with no lock held.
+pub(crate) fn reclaim_turn(depth: u32, first: Option<bool>) -> Option<u64> {
+    loop {
+        let waits = fiber::can_wait();
+        if waits {
+            fiber::turn_lock();
+        }
+        lock();
+        let done = |found: Option<u64>| {
+            unlock();
+            if waits {
+                fiber::turn_unlock();
+            }
+            found
+        };
+        if MODE.load(Ordering::Relaxed) != REPLAYING {
+            return done(None);
+        }
+        let Some(next) = (if waits { upcoming() } else { peek() }) else { return done(None) };
+        let next_end = next.end;
+        // The running fiber's next operation, past those of the others.
+        let me = fiber::number();
+        let mut mine = Some(next);
+        while let Some(op) = mine.as_ref().filter(|op| op.fiber != me || matches!(op.kind, FIRE | DEADLOCK)) {
+            if op.kind >= ENDED {
+                return done(None);
+            }
+            mine = peek_at(op.end);
+        }
+        let Some(mine) = mine else { return done(None) };
+        let fits = mine.kind == RECLAIM
+            && mine.value >> 1 & 127 == u64::from(depth.min(127))
+            && first.is_none_or(|first| mine.value & 1 == u64::from(first));
+        if !fits {
+            return done(None);
+        }
+        if next_end != mine.end {
+            // Others come first: the fiber waits for its turn.
+            match peek() {
+                Some(next) if waits => wait_turn(&next),
+                _ => return done(None),
+            }
+            continue;
+        }
+        if waits {
+            consume(&mine);
+            fiber::turn_unlock();
+        } else {
+            let s = state();
+            s.at = mine.end;
+            s.count += 1;
+            unlock();
+        }
+        return Some(mine.value >> 8);
     }
 }
 
