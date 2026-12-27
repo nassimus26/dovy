@@ -3275,6 +3275,11 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     if !unsafe { core::ptr::read_volatile(&raw const (*w).preempt) } || unsafe { (*w).in_job } {
         return;
     }
+    // Inside an operation of a lock-free collection the mark stays, and
+    // the fiber yields at its first poll after it.
+    if crate::epoch::inside() {
+        return;
+    }
     lock();
     // SAFETY: `LOCK` is held; the worker of this thread.
     unsafe {
