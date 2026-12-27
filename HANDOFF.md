@@ -3198,7 +3198,13 @@ that compares their dumps.
    `compiler/src/check/finish.dovy`): `@Kernel(variantOf = "k", on = "Cuda",
    minCapability = "sm_90")` (no launcher; the base's launcher picks the
    most specific variant with `on.reaches(major, minor)`;
-   `run/gpu_kernel_variants`), `@Op` + `@OpImpl(of, on, minCapability)` +
+   `run/gpu_kernel_variants`; since 27 Dec a variant's code is in the
+   build: `hir.kernels` maps each `__kernelPtx_name` to its kernel, which
+   lowering then reaches, `embed` finds it by file and name, and a stub
+   left with its placeholder is a build error; `Cpu` variants have no
+   stubs; devices keep loaded code by `KernelCode.id`, the package and
+   name the launcher writes, not the bare name; `tests/gpu/variants`, run
+   on Metal, not yet on CUDA or Vulkan), `@Op` + `@OpImpl(of, on, minCapability)` +
    `@OpGrad(of)` declaring `nameOn(..., on)` and `nameOp()`
    (`run/gpu_ops`), `@BackendOnly(on)` with its call error
    (`errors/gpu_kernel_variants`, `errors/gpu_ops`). Arguments are

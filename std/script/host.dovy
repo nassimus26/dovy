@@ -31,7 +31,36 @@ pub value ScriptApi(
     pub version: Int = 1,
     internal functions: Map<String, HostFunction> = [:],
     internal types: Map<String, TypeDecl> = [:],
+    internal older: Map<Int, ScriptApi> = [:],
 ) {
+    // Also serves `old`, an earlier version of this API: a script whose
+    // first lines name that version (`// script: crm 1`) is checked against
+    // `old` and calls its functions, which the host writes over what it has
+    // today (the adapter of 31.3). Fails when `old` has another name or is
+    // not an earlier version.
+    pub fun serving(old: ScriptApi): ScriptApi {
+        if old.name != name {
+            fail("`serving` takes an earlier version of `$name`, not `${old.name}`")
+        }
+        if old.version >= version {
+            fail("`$name` version ${old.version} is not earlier than version $version")
+        }
+        var all = older
+        for (v, a) in old.older {
+            all[v] = a
+        }
+        let none: Map<Int, ScriptApi> = [:]
+        all[old.version] = old.copy(older = none)
+        return self.copy(older = all)
+    }
+
+    // The versions scripts may be written for, the current one last.
+    pub get versions: List<Int> {
+        var vs = older.keys.sorted()
+        vs.add(version)
+        return vs
+    }
+
     // Adds a function. `call` gets the checked arguments; an `Err` fails
     // the script's call with the message.
     pub fun function(
@@ -317,6 +346,35 @@ pub value ScriptHost(
         return HostConfig(all, types, allow, limits, root)
     }
 
+    // `config()` with each API at the version `source` is written for, when
+    // the host serves it (31.3). A version it does not serve is left for the
+    // check, which says so.
+    internal fun configFor(source: String): HostConfig {
+        let cfg = config()
+        var all: Map<String, ScriptApi> = [:]
+        var types: Map<String, TypeDecl> = [:]
+        var changed = false
+        for (n, a) in cfg.apis {
+            var use = a
+            let asked = declaredApiVersion(source, a.name)
+            if asked != null and asked != a.version {
+                let old = a.older[asked]
+                if old != null {
+                    use = old
+                    changed = true
+                }
+            }
+            all[n] = use
+            for (tn, t) in use.types {
+                types[tn] = t
+            }
+        }
+        if not changed {
+            return cfg
+        }
+        return HostConfig(all, types, allow, limits, root)
+    }
+
     // Loads the script at `path` as an implementation of `I`, written
     // `any Trait` for a `@PluginInterface` trait: `Err` when a method of the
     // trait has no function of its name and signature in the script. A
@@ -343,7 +401,7 @@ pub value ScriptHost(
         source: String,
         inputs: List<String> = [],
     ): Result<Script, ScriptError> {
-        let cfg = config()
+        let cfg = configFor(source)
         let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
         let hash = sourceHash(source)
         if cache {
@@ -441,7 +499,7 @@ pub value ScriptHost(
                             Diagnostic(
                                 name,
                                 1,
-                                "the script is written for `${a.name}` version $asked; this host serves version ${a.version}",
+                                "the script is written for `${a.name}` version $asked; this host serves ${servedText(a)}",
                             ),
                         ],
                     ),
@@ -459,7 +517,7 @@ pub value ScriptHost(
     // The problems of a script, without loading it: for an editor inside
     // the application.
     pub fun check(source: String, name: String = "script", inputs: List<String> = []): List<Diagnostic> {
-        let cfg = config()
+        let cfg = configFor(source)
         return match parseProgram(name, source, inputs) {
             Ok(p)   -> checkProgram(p, cfg)
             Err(ds) -> ds
@@ -470,7 +528,7 @@ pub value ScriptHost(
     // editor: the members of the host's API after `crm.`, the names in
     // reach elsewhere. It reads the text as it is, so a script that does
     // not parse yet gets its completions too.
-    pub fun complete(source: String, offset: Int): List<Completion> = completionsAt(source, offset, config())
+    pub fun complete(source: String, offset: Int): List<Completion> = completionsAt(source, offset, configFor(source))
 
     // One expression, with named inputs: `host.eval("base * (1 + margin)",
     // ["base": ScriptValue.float(100.0), "margin": ScriptValue.float(0.2)])`.
@@ -559,6 +617,16 @@ pub shared class ScriptStore(capacity: Int = 1024) {
     }
 
     pub fun stats(): ScriptStats = ScriptStats(kept.count, hits, misses)
+}
+
+// "version 2", or "versions 1 and 2" when older ones are served too.
+internal fun servedText(a: ScriptApi): String {
+    let vs = a.versions
+    if vs.count == 1 {
+        return "version ${a.version}"
+    }
+    let head = vs.take(vs.count - 1).map { "$it" }.join(", ")
+    return "versions $head and ${a.version}"
 }
 
 // The key a checked script is kept under: everything its check depends on,

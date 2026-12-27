@@ -122,57 +122,14 @@ pub fun isVec(t: MTy): Bool = match t {
     else -> false
 }
 
-// The kernel called by launcher `launcher`: the function it calls, itself
-// or through the closure it runs the threads in, whose first parameter is
-// a `Thread`.
-pub fun kernelOf(program: Program, launcher: Int): Int? {
-    var todo: List<(Int, Int)> = [(launcher, 0)]
-    var seen: List<Int> = [launcher]
-    while not todo.isEmpty {
-        let (id, depth) = todo.removeLast() ?? break
-        let f = program.functions[id]
-        for b in f.blocks {
-            for s in b.stmts {
-                var next: List<Int> = []
-                match s.kind {
-                    Stmt.Call(_, callee, args) -> match callee {
-                        Callee.Func(k) -> {
-                            let kf = program.functions[k]
-                            if kf.params.count > 0 and isNamed(program, kf.locals[kf.params[0]], "Thread") {
-                                return k
-                            }
-                            next.add(k)
-                            for a in args {
-                                match a {
-                                    Operand.Const(c) -> match c {
-                                        Const.FuncAddr(fa) -> next.add(fa)
-                                        else -> {}
-                                    }
-                                    else -> {}
-                                }
-                            }
-                        }
-                        else -> {}
-                    }
-                    Stmt.Assign(_, rv) -> match rv {
-                        Rvalue.Use(o) -> match o {
-                            Operand.Const(c) -> match c {
-                                Const.FuncAddr(fa) -> next.add(fa)
-                                else -> {}
-                            }
-                            else -> {}
-                        }
-                        else -> {}
-                    }
-                    else -> {}
-                }
-                for n in next {
-                    if depth < 3 and not seen.contains(n) {
-                        seen.add(n)
-                        todo.add((n, depth + 1))
-                    }
-                }
-            }
+// The kernel whose PTX the function `stub`, `__kernelPtx_name`, gives: the
+// function `name` of its file, whose first parameter is a `Thread`.
+pub fun kernelOf(program: Program, stub: Int, name: String): Int? {
+    let file = program.functions[stub].loc.file
+    for i in 0..<program.functions.count {
+        let f = program.functions[i]
+        if f.loc.file == file and textOf(f.name) == name and f.params.count > 0 and isNamed(program, f.locals[f.params[0]], "Thread") {
+            return i
         }
     }
     return null
