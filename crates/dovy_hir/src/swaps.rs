@@ -69,6 +69,7 @@ pub(crate) fn read(cx: &mut Cx, files: &[Parse]) {
             let Some(ids) = args.iter().map(|a| named(cx, file, a)).collect::<Option<Vec<_>>>() else { continue };
             let mut wraps = true;
             for (a, id) in args.iter().zip(&ids) {
+                crate::annotations::named_at(cx, file, a, *id);
                 if !crate::wrap::wraps(cx, *id) {
                     wraps = false;
                     let name = cx.hir.annotation_defs[id.0 as usize].name.clone();

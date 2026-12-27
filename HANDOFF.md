@@ -3857,7 +3857,7 @@ that compares their dumps.
    not shown: the check is only false). Checks for files, JSON and tensors
    are extensions in `std/{fs,json,tensor}/assertions.dovy`, imported by
    name. Tests `run/assert_more`, `run/assert_packages`.
-   Your own annotations (13.9, Phase 7 row, 82% on 27 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 85% on 27 Dec), both compilers:
    `finish(uses)` is run by `quote::finish` / `finishAnnotations` right
    after the wrappers are made, by the `Filler` of `quote` with statements
    (`statements`, `forEach`, `ifElse`, `emits`, `reported`); `read_apply`
@@ -3886,6 +3886,10 @@ that compares their dumps.
    `if __annotationSwapped(...)` around the levels they name, and the
    choice is a context key of the prelude (`__annotationSwaps`). Test:
    the projects of `tests/swaps/`, run by `selfhost_test`.
+   Annotations in the editor: the checker keeps where each name is written
+   and what it means (`Hir.annotation_names` / `Program.annotationNames`,
+   filled by `named_at` / `namedAt`); a new place that reads an
+   annotation's name must call it.
    generated nested types and package declarations are source text made
    before collection (`declared.rs` / `hir/declared.dovy`, from the syntax
    alone through `Filler` of `quote`), appended after the file as `web`
