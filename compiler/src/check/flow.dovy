@@ -2653,8 +2653,9 @@ internal class FactFlow(internal ck: BodyCk) {
     ): Bool {
         // Code that no path reaches breaks nothing.
         if trying == 0 and ck.reports() {
+            let none: List<(String, Int)> = []
             let (proved, facts, limit) =
-                if not st.live then (true, [], "") else if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal), "") else reasons(goal)
+                if not st.live then (true, none, "") else if goal != null and isOpaque(goal) then (st.knows(goal), self.saidOfCalls(goal), "") else reasons(goal)
             let kind = if label == "" then "requires" else "ensures"
             lastListed = ck.listedAt(kind, start, end, "", c.text, proved, facts, limit, label)
         }
