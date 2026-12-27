@@ -17,7 +17,7 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 | Dovy code that Python programs should use | A library with `[lib] type = "python"` and `@Export` | A Python call into native code |
 | Dovy code that C, C++ or Rust should call | `@Export("name")` with C types | A direct call |
 | Dovy code that Go should call | A C library with `[lib] go = "example.com/name"`: a Go package is written beside it | A cgo call |
-| A Java library (planned, Phase 6) | `[java-dependencies]`, then `import java "org.apache.pdfbox.pdmodel"` | A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile |
+| A Java library (planned) | `[java-dependencies]`, then `import java "org.apache.pdfbox.pdmodel"` | A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile |
 | Dovy code that Java or Kotlin should call (planned, Phase 7) | A library with `[lib] type = "java"` and `@Export`: a jar over Java's Foreign Function and Memory API ([15.5](../spec/15-interop.md#155-java)) | A direct native call from the JVM |
 
 ## Calling Python
