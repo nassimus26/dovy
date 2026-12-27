@@ -45,9 +45,21 @@ pub const NATIVE: &[Native<'static>] = &[
     Native { package: "tomli", module: "tomli", library: "toml", facade: "toml.compat.tomllib", provided: false },
     Native { package: "re", module: "re", library: "Regex", facade: "text.compat.re", provided: false },
     Native { package: "regex", module: "regex", library: "Regex", facade: "text.compat.re", provided: false },
-    Native { package: "hashlib", module: "hashlib", library: "crypto", facade: "crypto.compat.hashlib", provided: false },
+    Native {
+        package: "hashlib",
+        module: "hashlib",
+        library: "crypto",
+        facade: "crypto.compat.hashlib",
+        provided: false,
+    },
     Native { package: "hmac", module: "hmac", library: "crypto", facade: "crypto.compat.hmac", provided: false },
-    Native { package: "secrets", module: "secrets", library: "crypto", facade: "crypto.compat.secrets", provided: false },
+    Native {
+        package: "secrets",
+        module: "secrets",
+        library: "crypto",
+        facade: "crypto.compat.secrets",
+        provided: false,
+    },
     Native { package: "base64", module: "base64", library: "Bytes", facade: "encoding.compat.base64", provided: false },
 ];
 
