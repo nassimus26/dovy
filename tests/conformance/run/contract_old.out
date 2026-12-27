@@ -10,7 +10,7 @@ null
 18
 `first` ensures `n >= old(n)`: n is -3, old(n) is 1
 ok
-ok
+`bump` requires `n < 1000`: n is 5000
 2
 ok
 `lie` ensures `xs.count == old(xs.count) + 1`: xs.count is 3, old(xs.count) is 1
@@ -19,7 +19,7 @@ ok
 `lie` ensures `xs.count == old(xs.count) + 1`: xs.count is 3, old(xs.count) is 1
 Ok(4)
 Err(no number)
-`early` ensures `n > old(n)`: n is 5001, old(n) is 5001
+`early` ensures `n > old(n)`: n is 5000, old(n) is 5000
 0
 9
 2

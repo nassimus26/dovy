@@ -405,6 +405,9 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
             let found: Option<Vec<Change>> =
                 gone.chain(come).map(|(x, added)| annotated(old, new, path, rest, x, added)).collect();
             out.extend(found.unwrap_or_else(|| vec![changed()]));
+            if is.required && !was.required {
+                out.push(change(Breaking, path, "no longer has a body", "what implements the trait must now have it"));
+            }
             out.extend(contracts(old, new, path, was, is));
         }
     }
@@ -857,6 +860,11 @@ mod tests {
                 "compatible json/f: added",
             ]
         );
+        // A body gone from a trait's member, and one it gains.
+        let with = "pub trait T {\n    fun a(): Int = 4\n    fun b(): Int\n}\n";
+        let without = "pub trait T {\n    fun a(): Int\n    fun b(): Int = 4\n}\n";
+        assert_eq!(told(with, without), ["breaking json/T.a: no longer has a body"]);
+        assert_eq!(told(without, with), ["breaking json/T.b: no longer has a body"]);
         // An overload more, and one that changes.
         let one = "pub fun f(n: Int) {}\n";
         let two = "pub fun f(n: Int) {}\npub fun f(s: String) {}\n";

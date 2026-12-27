@@ -383,7 +383,9 @@ pub let LIMIT: Int = 3
             if !changing.iter().any(|c| path.starts_with(&format!("{c}/"))) {
                 old.entry(path.to_string()).or_default().push(Decl {
                     signature: sig.to_string(),
-                    required: false,
+                    // The record does not say which had a body: none is told
+                    // to have lost it.
+                    required: true,
                     file: String::new(),
                     start: 0,
                     cond: String::new(),

@@ -1265,7 +1265,8 @@ impl Meets<'_> {
                     }
                 }
                 let to = targets(self.hir, *func, receiver.map(|r| body.expr(bare(body, r)).ty));
-                next = next && !to.is_empty() && to.iter().all(|t| self.function(*t, gives));
+                // Through a trait, one implementation that meets none is enough.
+                next = next && to.iter().any(|t| self.function(*t, gives));
                 Ways { next, ..w }
             }
             _ => {

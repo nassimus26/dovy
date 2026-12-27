@@ -304,7 +304,8 @@ class ConfigCollect(c: Collector) {
         meta.props.add(p)
     }
 
-    internal fun walk(adt: Int, prefix: List<String>, env: String, depth: Int) {
+    // `inHidden` and `inFixed` when the settings are those of such a group.
+    internal fun walk(adt: Int, prefix: List<String>, env: String, depth: Int, inHidden: Bool, inFixed: Bool) {
         if depth > 8 {
             return
         }
@@ -364,6 +365,8 @@ class ConfigCollect(c: Collector) {
                 at = tree.next(at)
             }
             let doc = cfgDocBefore(tree, field)
+            let hidden = inHidden or cfgAnnotation(anns, "Hidden") != null
+            let fixed = inFixed or cfgAnnotation(anns, "Fixed") != null
             let inner = nested(ty)
             if inner >= 0 {
                 if not hasGroup(path) {
@@ -384,7 +387,7 @@ class ConfigCollect(c: Collector) {
                     )
                     meta.groups[meta.groups.count - 1].follows = follows
                 }
-                walk(inner, path, env, depth + 1)
+                walk(inner, path, env, depth + 1, hidden, fixed)
                 continue
             }
             let kind = kindOfType(ty)
@@ -435,7 +438,7 @@ class ConfigCollect(c: Collector) {
             p.required = default == null and not kind.1
             p.default = default
             p.doc = doc
-            p.hidden = cfgAnnotation(anns, "Hidden") != null
+            p.hidden = hidden
             p.min = min
             p.max = max
             p.renamed = renamed
@@ -443,7 +446,7 @@ class ConfigCollect(c: Collector) {
             if deprecated != null {
                 p.deprecated = cfgFirstString(tree, deprecated) ?? ""
             }
-            p.fixed = cfgAnnotation(anns, "Fixed") != null
+            p.fixed = fixed
             p.env = "${env}_${envParts.join("_")}"
             p.owner = owner
             p.defFile = written.file
@@ -502,7 +505,7 @@ internal fun configMetaOf(c: Collector): Meta {
                 0,
             )
         }
-        collect.walk(a, prefix, env, 0)
+        collect.walk(a, prefix, env, 0, false, false)
     }
     // `@Component(whenConfig = "search.enabled")`: an on/off setting the
     // wiring reads, which no configuration type declares.

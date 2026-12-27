@@ -1,0 +1,25 @@
+// 22.8: `<` starts type arguments only where its own `>` closes them. A
+// `>` after the bracket that holds the `<`, or inside one opened since, is
+// another comparison.
+
+fun both(a: Bool, b: Bool): Bool = a and b
+
+fun first<A, B>(pair: (A, B)): A = pair.0
+
+fun main() {
+    let x = 5
+    let y = 1
+    require(y < x)
+    print(x > (y))
+    let less = y < x
+    print(both(less, x > (y)))
+    let xs = [y < x, x < y]
+    print(xs.count > (y))
+    if y < x {
+        print(x > (3))
+    }
+    let made = List<(Int) -> List<Int>>()
+    print(made.count)
+    print(first<Int, List<(Int, String)>>((4, [(1, "a")])))
+    print(Map<String, (Int, Int)>().count)
+}

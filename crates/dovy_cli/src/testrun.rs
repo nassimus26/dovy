@@ -24,8 +24,14 @@ use crate::test::MARK;
 /// The tests a new process leaves out, by number, with spaces between.
 pub const DONE: &str = "DOVY_TEST_DONE";
 
-/// How long the stacks of a process about to be ended may take.
-const STACKS: Duration = Duration::from_millis(500);
+/// Has a process end by itself once it wrote the stacks it was asked for.
+pub const QUIT_ENDS: &str = "DOVY_QUIT_ENDS";
+/// How it exits then.
+const QUIT: i32 = 131;
+
+/// How long the stacks of a process about to be ended may take. Only one
+/// that cannot answer takes as long.
+const STACKS: Duration = Duration::from_secs(10);
 
 pub struct Watch<'a> {
     /// The limit of each test.
@@ -120,7 +126,7 @@ impl State<'_> {
             .min()
     }
 
-    /// The process was ended at `at`: the tests past their limit failed.
+    /// The process was to end at `at`: the tests past their limit failed.
     fn ended(&mut self, watch: &Watch<'_>, at: Instant) {
         // What it was writing then has no end of its own.
         if !self.stdout.is_empty() && !self.stdout.ends_with('\n') {
@@ -167,10 +173,13 @@ fn once(mut child: Child, watch: &Watch<'_>, state: &mut State<'_>) -> Result<Op
     });
     // When the process is ended, once its stacks were asked for.
     let mut end: Option<Instant> = None;
+    // When they were: the tests past their limit then are the ones to fail.
+    let mut asked_at = None;
     loop {
         if state.stuck(watch) {
             let at = *end.get_or_insert_with(|| {
                 let asked = watch.direct && ask_stacks(&child);
+                asked_at = Some(Instant::now());
                 Instant::now() + if asked { STACKS } else { Duration::ZERO }
             });
             if Instant::now() >= at {
@@ -191,20 +200,23 @@ fn once(mut child: Child, watch: &Watch<'_>, state: &mut State<'_>) -> Result<Op
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 let status = child.wait().map_err(|e| format!("cannot run the tests: {e}"))?;
+                if let Some(at) = asked_at.filter(|_| status.code() == Some(QUIT)) {
+                    state.ended(watch, at);
+                    return Ok(None);
+                }
                 state.running.clear();
                 return Ok(Some(status));
             }
         }
     }
     let _ = child.kill();
-    let at = Instant::now();
     let _ = child.wait();
     // What it had written is still in the pipe. A program that a test
     // started may hold the other end: nothing waits for that one.
     while let Ok(Ok(line)) = lines.recv_timeout(Duration::from_secs(1)) {
         state.take(&String::from_utf8_lossy(&line));
     }
-    state.ended(watch, at);
+    state.ended(watch, asked_at.unwrap_or_else(Instant::now));
     Ok(None)
 }
 

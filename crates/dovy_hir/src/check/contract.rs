@@ -28,6 +28,10 @@ pub(super) struct Pledge {
     pub args: Vec<Option<(LocalId, ExprId)>>,
     /// The place given to each `inout` parameter.
     pub places: Vec<Option<ExprId>>,
+    /// The temporary for what that place holds, or its count, where a
+    /// clause names it. It is made with the call, among the variables of
+    /// the lambda the call stands in.
+    pub held: Vec<Option<LocalId>>,
 }
 
 /// What a test reads for a name of a clause: a local or its count, and
@@ -108,9 +112,15 @@ impl BodyCk<'_> {
             }
         }
         let (mut args, mut places) = (vec![None; params.len()], vec![None; params.len()]);
+        let mut held = vec![None; params.len()];
+        let clauses = self.clauses(func, false);
         for (i, e) in written.iter_mut() {
             if params[*i].inout {
                 places[*i] = Some(*e);
+                if let Some(n) = clauses.iter().flat_map(|c| &c.named).find(|n| n.param == Some(*i)) {
+                    let ty = if n.count { Ty::INT } else { self.ty(*e) };
+                    held[*i] = Some(self.temp(ty));
+                }
                 continue;
             }
             let ty = self.ty(*e);
@@ -121,7 +131,7 @@ impl BodyCk<'_> {
         }
         let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
         self.inout_copies.0.push(Stmt::Expr(at));
-        self.pledges.insert(at, Pledge { func, call: range, args, places });
+        self.pledges.insert(at, Pledge { func, call: range, args, places, held });
     }
 
     /// `call`, of a function with a `requires` that is used as a value: the
@@ -130,8 +140,8 @@ impl BodyCk<'_> {
         let range = self.range(call);
         self.pledged.insert((func, range));
         let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
-        let places = vec![None; args.len()];
-        self.pledges.insert(at, Pledge { func, call: range, args, places });
+        let (places, held) = (vec![None; args.len()], vec![None; args.len()]);
+        self.pledges.insert(at, Pledge { func, call: range, args, places, held });
         let kind = ExprKind::Block { stmts: vec![Stmt::Expr(at)], tail: Some(call) };
         self.alloc(kind, self.ty(call), range)
     }
@@ -168,18 +178,21 @@ impl BodyCk<'_> {
     pub(super) fn check_pledge(&mut self, at: ExprId, clauses: &[Clause], pledge: &Pledge) {
         let range = self.range(at);
         let mut stmts = Vec::new();
+        let mut kept = Vec::new();
         for c in clauses {
             let mut reads = Vec::new();
             for n in &c.named {
                 let Some(i) = n.param else { continue };
                 if let Some((l, _)) = pledge.args[i] {
                     reads.push((l, n.count));
-                } else if let Some(at) = pledge.places[i] {
+                } else if let (Some(at), Some(local)) = (pledge.places[i], pledge.held[i]) {
                     // An `inout` parameter begins with what its place holds.
-                    let read = self.copied_place(at);
-                    let read = if n.count { self.member_of(read, "count", range, range) } else { read };
-                    let local = self.temp(self.ty(read));
-                    stmts.push(Stmt::Let { local, init: Some(read) });
+                    if !kept.contains(&local) {
+                        let read = self.copied_place(at);
+                        let read = if n.count { self.member_of(read, "count", range, range) } else { read };
+                        stmts.push(Stmt::Let { local, init: Some(read) });
+                        kept.push(local);
+                    }
                     reads.push((local, false));
                 }
             }
