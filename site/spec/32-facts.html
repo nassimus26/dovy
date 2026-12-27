@@ -670,7 +670,7 @@ note: this is an error because `unproved-condition` is denied in dovy.toml</code
 <ul>
 <li>"Known" lists the facts about the places of the condition, each with the line that gave it.</li>
 <li>"Nearest" is the innermost point that every path to the condition passes through and where its places already have their values: the statement before it, the head of the enclosing <code>if</code>, or the function's signature.</li>
-<li>The value of a <code>@Secret</code> field (<a href="24-conveniences.html">24.2</a>) is never printed: the message gives the condition and the field's name.</li>
+<li>The value of a <code>@Hidden</code> field (<a href="24-conveniences.html">24.3</a>) is never printed: the message gives the condition and the field's name.</li>
 <li>A check that fails at run time prints the condition, the values and the call: <code></code> <code>slice</code> requires <code>to &lt;= xs.count</code>: to is 12, xs.count is 9 (main.dovy:40) <code></code>.</li>
 </ul>
 </details>

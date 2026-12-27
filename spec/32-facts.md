@@ -424,7 +424,7 @@ note: this is an error because `unproved-condition` is denied in dovy.toml
 
 - "Known" lists the facts about the places of the condition, each with the line that gave it.
 - "Nearest" is the innermost point that every path to the condition passes through and where its places already have their values: the statement before it, the head of the enclosing `if`, or the function's signature.
-- The value of a `@Secret` field ([24.2](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
+- The value of a `@Hidden` field ([24.3](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
 - A check that fails at run time prints the condition, the values and the call: `` `slice` requires `to <= xs.count`: to is 12, xs.count is 9 (main.dovy:40) ``.
 
 ## 32.14 A sort, stated completely
