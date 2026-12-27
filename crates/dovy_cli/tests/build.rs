@@ -1065,7 +1065,7 @@ fn c_libraries_come_from_conan() {
         let o = Command::new("conan")
             .args(args)
             .current_dir(root.join("recipe"))
-            .env("CONAN_PATH", &conan_home)
+            .env("CONAN_HOME", &conan_home)
             .output()
             .unwrap();
         assert!(o.status.success(), "conan {args:?}: {}", stderr(&o));
@@ -1080,7 +1080,7 @@ fn c_libraries_come_from_conan() {
             .current_dir(&app)
             .env("NO_COLOR", "1")
             .env("DOVY_HOME", &home)
-            .env_remove("CONAN_PATH")
+            .env_remove("CONAN_HOME")
             .output()
             .unwrap()
     };

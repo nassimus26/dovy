@@ -354,6 +354,20 @@ pub(crate) fn check(hir: &Hir, files: &Files, diags: &mut Vec<Diagnostic>) {
     }
 }
 
+/// Whether each of `funcs` may copy a buffer that `@NoCopy` would refuse,
+/// as `dovy check --compatibility` compares it (33.5): `never copies`, or
+/// `may copy` with the reason.
+pub(crate) fn lines(hir: &Hir, files: &Files, funcs: &[FuncId]) -> Vec<String> {
+    let costs = Costs::new(hir, files, funcs);
+    let line = |f: &FuncId| {
+        let Some((what, path)) = costs.breach(*f, ONCE) else { return "never copies a buffer".to_string() };
+        let what = if what.starts_with("may ") { what } else { format!("may copy a buffer: it {what}") };
+        let names: Vec<&str> = path.iter().map(|g| hir.funcs[g.0 as usize].name.as_str()).collect();
+        if names.len() == 1 { what } else { format!("{what} ({})", names.join(" → ")) }
+    };
+    funcs.iter().map(line).collect()
+}
+
 fn unmarked(hir: &Hir, f: FuncId, of: FuncId, how: &str, diags: &mut Vec<Diagnostic>) {
     let def = &hir.funcs[f.0 as usize];
     let other = &hir.funcs[of.0 as usize].name;
@@ -989,7 +1003,9 @@ impl<'a> Costs<'a> {
         loop {
             match self.copies.get(&at)? {
                 Why::Here { what, span } => {
-                    let near = span.file == self.def(f).span.file;
+                    // What the compiler wrote has no line to show.
+                    let made = self.def(at.0).name.starts_with("__");
+                    let near = span.file == self.def(f).span.file && !made;
                     let place = if near { format!(" (line {})", self.files.line(*span)) } else { String::new() };
                     let what = match what.split_once(": ") {
                         Some((a, b)) => format!("{a}{place}: {b}"),

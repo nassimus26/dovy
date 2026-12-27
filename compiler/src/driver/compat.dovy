@@ -515,21 +515,29 @@ internal class Summary {
     internal var params: Set<String> = []
     // Each class whose lock it takes, with the path.
     internal var locks: Map<String, String> = [:]
-    // What `--effects` says of allocating, then of failing, where the
-    // program holds code of the function: `may fail: PATH`,
-    // `fails as f does`, `never fails`.
-    internal var does: List<String> = ["", ""]
+    // What is said of allocating and of failing, where the program holds
+    // code of the function, and of copying a buffer: `may fail: PATH`,
+    // `fails as f does`, `never fails`. In the order of `DOES`.
+    internal var does: List<String> = ["", "", ""]
 
     internal fun says(line: String) {
-        let fails = line.startsWith("may fail") or line.startsWith(
-            "never fails",
-        ) or line.startsWith("fails ")
-        let i = if fails then 1 else 0
-        if does[i] == "" or line.startsWith("may ") {
-            does[i] = line
+        for i in 0..<DOES.count {
+            for start in DOES[i].1 {
+                if line.startsWith(start) and (does[i] == "" or line.startsWith("may ")) {
+                    does[i] = line
+                }
+            }
         }
     }
 }
+
+// The marks that refuse each thing of `Summary.does`, and how a line about
+// it starts.
+const DOES: List<(String, List<String>)> = [
+    ("NoAlloc", ["may allocate", "never allocates", "allocates "]),
+    ("NoFail", ["may fail", "never fails", "fails "]),
+    ("NoCopy", ["may copy", "never copies", "copies "]),
+]
 
 // How much a line of `Summary.does` says: 2 for `may`, 1 for what depends
 // on a parameter, 0 for never.
@@ -639,8 +647,8 @@ internal fun inferredChanges(
                 }
             }
             // A mark that is gone was told with the annotations.
-            for e in 0..<2 {
-                let mark = ["NoAlloc", "NoFail"][e]
+            for e in 0..<DOES.count {
+                let mark = DOES[e].0
                 let before = was.does[e]
                 let after = is_.does[e]
                 if before == "" or after == "" or weight(after) <= weight(before) or annotationsOf(oldApi.decls[i][k].signature).0.contains("@ $mark") {
@@ -800,7 +808,7 @@ fun reportOf(changes: List<Change>, tag: String, last: Version?): String {
             "what is not decided counts as breaking, unless `dovy release` is given `--compatible NAME`\n",
         )
     }
-    out.append("compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n")
+    out.append("compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n")
     return out.build()
 }
 

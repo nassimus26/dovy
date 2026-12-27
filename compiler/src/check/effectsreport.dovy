@@ -45,9 +45,9 @@ pub class EffectsReport(pub project: Bool, pub name: String) {
             var all = StringBuilder()
             all.append(given)
             for one in of {
-                if one.lowered.count > 0 {
-                    all.append("${one.name}\n")
-                    for line in one.lowered {
+                all.append("${one.name}\n")
+                for more in [one.lowered, one.after] {
+                    for line in more {
                         all.append("does\t$line\n")
                     }
                 }

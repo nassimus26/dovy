@@ -2129,7 +2129,7 @@ extend List<Int> {
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
     git(&["tag", "shop/v1.4.0"]);
-    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n";
+    let same = "no breaking change since shop/v1.4.0\ncompared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute\n";
     assert_eq!(both(&["check", "--compatibility", "1.4.0"]), (Some(0), same.to_string()));
     let unknown = both(&["check", "--compatibility", "v9"]);
     assert_eq!(unknown, (Some(1), "error: the repository has no tag `v9`; `git tag` lists those it has\n".to_string()));
@@ -2174,6 +2174,10 @@ note         State.Lost: added
              a `match` that names every case, with no `else`, stops compiling
 note         sell: may now allocate: sell → sleep → __clockDrift → a new block (<prelude>:N)
              a caller marked `@NoAlloc` stops compiling
+note         sell: may now copy a buffer: it calls a function value, which may copy anything (sell → sleep → ContextKey.get)
+             a caller marked `@NoCopy` stops compiling
+note         twice: may now copy a buffer: it calls a function value, which may copy anything
+             a caller marked `@NoCopy` stops compiling
 note         twice: now allocates as `f` does
              a caller marked `@NoAlloc` stops compiling
 note         twice: now fails as `f` does
@@ -2185,7 +2189,7 @@ compatible   List<Int>.third: added
 compatible   price: is now `@NoFail`
              it promises that it never fails
 9 breaking changes: the next version is 2.0.0
-compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute
+compared: signatures, annotations, and which functions park, take a lock, allocate, fail or copy a buffer; not what they compute
 ";
     // The prelude's lines move as it is edited.
     let (before, after) = told.split_once("(<prelude>:").expect("a place in the prelude");
@@ -4040,7 +4044,9 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for who in ["rust", "dovyc"] {
         write(&base.join(format!("by-{who}")), "listing.dovy", listing);
     }
-    for args in [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]] {
+    for args in
+        [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]]
+    {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.
