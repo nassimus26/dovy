@@ -118,6 +118,10 @@ pub struct Cond {
 pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, an integer, or `it.count`, of a list, \
      with integer constants, joined by `and`, `or` and `not` (32.16)";
 
+/// What a type with a condition is told where this stage does not check it.
+pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
+     top-level function, or of a `let` that is given its value (32.16)";
+
 /// The set a written condition describes, and what it speaks of.
 pub(crate) fn read(node: &SyntaxNode) -> Result<(Subject, Set), TextRange> {
     let mut subject = None;

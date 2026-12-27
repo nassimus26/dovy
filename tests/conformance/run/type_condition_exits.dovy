@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an early exit proves (32.3) holds for the rest of the block whose
+// statement the `if` is. An `if` in code that may not run, such as the
+// right side of `or` or `and`, teaches nothing after it, so the value is
+// still checked where it takes a type with a condition (32.2, 32.8).
+
+type Port = Int where 1 <= it and it <= 65535
+
+fun wire(port: Port): Int = port
+
+// The statement of a block: `n` is a `Port` after it, with no check.
+fun stated(n: Int): Int {
+    if n < 1 or n > 65535 then return -1
+    return wire(n)
+}
+
+// The `if` runs only when `skip` is false.
+fun skipped(n: Int, skip: Bool): Int {
+    let ok = skip or (if n < 1 or n > 65535 then return -1 else true)
+    return if ok then wire(n) else -2
+}
+
+// The `if` runs only when `on` is true.
+fun joined(n: Int, on: Bool): Int {
+    let ok = on and (if n < 1 or n > 65535 then return -1 else true)
+    return if ok then -2 else wire(n)
+}
+
+fun length(s: String?): Int {
+    if s == null then return -1
+    return s.byteCount
+}
+
+fun attempt(what: String, body: () -> Int) {
+    match catchFailure(body) {
+        Ok(n) -> print("$what: $n")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+fun main() {
+    print(stated(0))
+    print(stated(80))
+    attempt("ran, 0") { skipped(0, false) }
+    attempt("ran, 80") { skipped(80, false) }
+    attempt("skipped, 80") { skipped(80, true) }
+    attempt("skipped, 0") { skipped(0, true) }
+    attempt("joined, 0") { joined(0, true) }
+    attempt("not joined, 80") { joined(80, false) }
+    attempt("not joined, 65536") { joined(65536, false) }
+    print(length(null))
+    print(length("four"))
+}

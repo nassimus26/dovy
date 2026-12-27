@@ -1,0 +1,11 @@
+-1
+80
+ran, 0: -1
+ran, 80: 80
+skipped, 80: 80
+skipped, 0: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+joined, 0: -1
+not joined, 80: 80
+not joined, 65536: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 65536
+-1
+4

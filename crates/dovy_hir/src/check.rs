@@ -596,6 +596,11 @@ struct BodyCk<'a> {
     narrow: Vec<(LocalId, Ty)>,
     /// Numbers known to lie in a set here (32.3).
     known: Vec<(known::Place, crate::conds::Set)>,
+    /// The statement of a block being checked, when it is an expression:
+    /// an `if` that is that statement teaches the rest of the block what
+    /// its early exit proves. An `if` anywhere else, such as the right
+    /// side of `or`, may not run, and teaches nothing after it (32.3).
+    teaches: Option<TextRange>,
     /// The block about to be checked is the function's body: its last
     /// value is the function's result.
     result_block: bool,
@@ -780,6 +785,7 @@ impl<'a> BodyCk<'a> {
             kept: Vec::new(),
             narrow: Vec::new(),
             known: Vec::new(),
+            teaches: None,
             result_block: false,
             arm_rests: Vec::new(),
             explicit_targs: None,
@@ -3127,6 +3133,7 @@ impl<'a> BodyCk<'a> {
         let mut diverges = false;
         for (i, s) in children.iter().enumerate() {
             let last = i + 1 == children.len();
+            self.teaches = if s.kind() == EXPR_STMT { s.children().next().map(|e| e.text_range()) } else { None };
             if last && s.kind() == EXPR_STMT && expect != Expect::Discard {
                 if let Some(e) = s.children().next() {
                     tail = Some(match expect {
@@ -5683,6 +5690,15 @@ impl<'a> BodyCk<'a> {
         if t == Ty::Error {
             return self.error_expr(range);
         }
+        // `Port(x)` and `Pair(...)` would make a value nothing checked.
+        if self.cx.aliases[id].cond.is_some() {
+            self.error_help(
+                name_range,
+                format!("`{name}` has a condition, which is not checked here yet"),
+                crate::conds::UNCHECKED,
+            );
+            return self.error_expr(range);
+        }
         let made = match self.cx.hir.adt_of(t) {
             Some((adt, targs)) if self.cx.aliases[id].generics.is_empty() => Some((adt, targs.to_vec())),
             _ => None,
@@ -6014,13 +6030,16 @@ impl<'a> BodyCk<'a> {
                     .find(|i| self.cx.hir.param_conds.contains_key(&(f, *i)))
                 {
                     let c = self.cx.hir.param_conds[&(f, i)];
-                    let (pname, cname) =
-                        (self.cx.hir.funcs[f.0 as usize].params[i].name.clone(), self.cx.hir.conds[c as usize].name.clone());
+                    let (pname, cname) = (
+                        self.cx.hir.funcs[f.0 as usize].params[i].name.clone(),
+                        self.cx.hir.conds[c as usize].name.clone(),
+                    );
                     self.error_help(
                         range,
                         format!(
-                            "`{name}` takes a `{cname}`, `{pname}`, whose condition a call through a function value \
-                             does not check yet"
+                            "`{name}` takes {} `{cname}`, `{pname}`, whose condition a call through a function value \
+                             does not check yet",
+                            known::article(&cname)
                         ),
                         format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
                     );
@@ -6938,6 +6957,7 @@ impl<'a> BodyCk<'a> {
     }
 
     fn if_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let teaches = self.teaches.take() == Some(node.text_range());
         // In an annotation's check (13.9), the compiler takes the branch.
         if self.in_check() {
             return self.comptime_if(node, expect);
@@ -7034,7 +7054,9 @@ impl<'a> BodyCk<'a> {
         // After `if x == null then return`, `x` is not null.
         let then_never = self.ty(then) == Ty::Never;
         let else_never = els.is_some_and(|e| self.ty(e) == Ty::Never);
-        if then_never && !else_never {
+        if !teaches {
+            // Not a statement of a block: what follows may run without it.
+        } else if then_never && !else_never {
             self.learn(ff);
         } else if else_never && !then_never {
             self.learn(tf);

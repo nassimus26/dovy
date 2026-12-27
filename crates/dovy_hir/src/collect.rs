@@ -908,14 +908,23 @@ impl Cx {
         let (subject, set) = match read(&expr) {
             Ok(found) => found,
             Err(range) => {
-                self.error(file, range, format!("this part of the condition of `{name}` is not read yet"), Some(UNREAD.into()));
+                self.error(
+                    file,
+                    range,
+                    format!("this part of the condition of `{name}` is not read yet"),
+                    Some(UNREAD.into()),
+                );
                 return inherited;
             }
         };
         let fits = match subject {
             _ if t == Ty::Error => return inherited,
             Subject::It => matches!(t, Ty::Int(_)),
-            Subject::Count => self.hir.adt_of(t).is_some_and(|(a, _)| Some(a) == self.hir.list),
+            // Read from the prelude: an alias can be resolved before `Hir::list` is set.
+            Subject::Count => {
+                let list = self.prelude_item("List");
+                self.hir.adt_of(t).is_some_and(|(a, _)| matches!(list, Some(Item::Adt(l)) if l == a))
+            }
         };
         if !fits {
             let (what, needs) = match subject {
@@ -939,7 +948,12 @@ impl Cx {
                 cond.text = format!("{} and {}", first.text, cond.text);
             }
         }
-        if cond.set.is_empty() {
+        // What the base type can hold: `i8 where it > 200` has no value either.
+        let reach = match (subject, t) {
+            (Subject::It, Ty::Int(int)) => crate::conds::Set::between(int.min(), int.max()),
+            _ => crate::conds::Set::between(0, crate::conds::MOST),
+        };
+        if cond.set.intersect(&reach).is_empty() {
             self.error(
                 file,
                 expr.text_range(),
@@ -1126,11 +1140,7 @@ impl Cx {
                                     file,
                                     node.text_range(),
                                     format!("`{name}` has a condition, which is not checked here yet"),
-                                    Some(
-                                        "for now a type with a condition is the whole type of a parameter or of the \
-                                         result of a top-level function, or of a `let` that is given its value (32.16)"
-                                            .into(),
-                                    ),
+                                    Some(crate::conds::UNCHECKED.into()),
                                 );
                             }
                         }
@@ -2213,7 +2223,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             }
             let generics = type_params(&mut cx, file, &decl);
             let id = cx.aliases.len();
-            cx.aliases.push(Alias { name: name.clone(), file, node: decl.clone(), generics, ty: None, busy: false, cond: None });
+            cx.aliases.push(Alias {
+                name: name.clone(),
+                file,
+                node: decl.clone(),
+                generics,
+                ty: None,
+                busy: false,
+                cond: None,
+            });
             cx.insert_item(file, name, Item::Alias(id));
         }
     }
@@ -3989,8 +4007,13 @@ pub(crate) fn fun_signature(
     let (mut param_conds, mut ret_cond) = (Vec::new(), None);
     // A condition is checked at the calls of a function the caller names:
     // a top-level function with a body. A method, an operator, a member of
-    // a trait or a `@Foreign` function is reached in other ways (32.16).
-    let conditioned = kind == FuncKind::Free && fun.body().is_some() && !crate::foreign::is_foreign_decl(decl);
+    // a trait or a `@Foreign` function is reached in other ways, and so is
+    // `main` and a function with an annotation, which the compiler may
+    // call itself: a route, a test, an export to C (32.16).
+    let conditioned = kind == FuncKind::Free
+        && fun.body().is_some()
+        && name != "main"
+        && !decl.children().any(|n| n.kind() == ANNOTATION);
     let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
