@@ -158,7 +158,7 @@ still to be measured on a quiet machine.
 
 ## Where progress is recorded
 
-- The language evolution (step 9) is part of 0.6 (owner, 2026-12-27: "0.6
+- The language evolution (step 8) is part of 0.6 (owner, 2026-12-27: "0.6
   will include the new specs"). It keeps its own figure, and the site and README
   say that the headline does not count it yet.
 - The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
@@ -174,7 +174,8 @@ still to be measured on a quiet machine.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Version 0.6: ready to use
-  Phase 7, 1.0 Phase 8.
+  Phase 7, the language evolution step 8, version 0.7 Phase 9 (Phase 8 until
+  27 December: older notes below use that number).
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
   `bench/README.md`.
 - `docs/ai/dovy-essentials.md`: the hand-written guide to the language for
