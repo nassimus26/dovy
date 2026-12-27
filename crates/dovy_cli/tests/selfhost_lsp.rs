@@ -1107,6 +1107,17 @@ fn a_test_whose_answer_is_known_is_shown() {
     c.initialize(&root, json!({}));
     c.open(&doc, KNOWN_TESTS);
     c.diagnostics("tests whose answer is known", &doc);
+    actions(&mut c, "a known test", &doc, pos(5, 8), pos(5, 8));
+    actions(&mut c, "a test known from a `let`", &doc, pos(4, 8), pos(4, 8));
+    c.request(
+        "every known test",
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": doc },
+            "range": { "start": pos(0, 0), "end": pos(0, 0) },
+            "context": { "diagnostics": [], "only": ["source"] },
+        }),
+    );
     let text = format!("// Ports.\n\n{}", KNOWN_TESTS.replace("port > 0", "port > 1"));
     c.change(&doc, 2, &text);
     c.diagnostics("the same after an edit", &doc);
@@ -1171,6 +1182,18 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         assert_eq!(String::from_utf8_lossy(&dovy.stderr), String::from_utf8_lossy(&rust.stderr), "{args:?}");
         let text = |d: &tempfile::TempDir| std::fs::read_to_string(d.path().join("main.dovy")).unwrap();
         assert_eq!(text(&dirs[1]), text(&dirs[0]), "{args:?}");
+    }
+    // The tests whose answer is known, then those that need a choice.
+    for d in &dirs {
+        std::fs::copy(root().join("crates/dovy_cli/tests/fix/known.dovy"), d.path().join("main.dovy")).unwrap();
+    }
+    for args in [&["fix", "main.dovy"][..], &["fix", "--compiles", "main.dovy"]] {
+        let texts = [true, false].map(|rust| {
+            let dir = &dirs[usize::from(!rust)];
+            assert!(run(rust, dir.path(), args).status.success(), "{args:?}");
+            std::fs::read_to_string(dir.path().join("main.dovy")).unwrap()
+        });
+        assert_eq!(texts[1], texts[0], "{args:?}");
     }
 }
 

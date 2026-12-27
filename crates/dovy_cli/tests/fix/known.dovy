@@ -1,0 +1,84 @@
+// Tests whose answer is known, in every place a test can stand; what
+// `dovy fix` makes of them is in known.fixed.dovy.
+
+fun ifs(n: Int, m: Int, xs: List<Int>): Int {
+    if n < 5 then return 0
+    // Kept.
+    if n > 3 {
+        // Inside.
+        print("a")
+
+        print("b")
+    }
+    if n < 2 {
+        print("never")
+    }
+    if n < 2 {
+        print("never")
+    } else {
+        print("else")
+    }
+    if m > 7 {
+        print("m")
+    } else if n > 1 {
+        print("second")
+    } else {
+        print("never")
+    }
+    if m > 7 { print("m") } else if n < 1 { print("never") }
+    if n < 1 { print("never") } else if m == 2 { print("two") } else { print("three") }
+    if n > 4 and m > 3 { print("both") }
+    if not (n < 4) and (m > 3 or n < 1) { print("one") }
+    if m > 1 or n > 1 { print("any") }
+    if n < 1 { print("x") } else if n > 2 {
+        print("deep")
+    }
+    require(n > 1)
+    while n < 0 { print("never") }
+    let a = if n > 2 then m else 7
+    let c = 1 + if n > 2 then m * 2 else 7
+    if n > 2 {
+        let inner = m + 1
+        print(inner)
+        if n > 3 { print("nested") }
+    }
+    if m + 1 > 0 and n > 1 { print("sum") }
+    for x in xs { if n < 1 { print(x) } }
+    print(xs.map { x -> if n < 1 then x else 0 }.count)
+    let b = match n {
+        0    -> 1
+        6    -> 2
+        else -> 3
+    }
+    if n > 0 { print("last") }
+    return a + b + c
+}
+
+// Tests that stay: removing them would change the program, or needs a
+// choice.
+fun kept(n: Int): Int {
+    if n < 5 then return 0
+    if max(loud(n), n) > 4 { print("a call") }
+    let x = 1
+    if n > 3 {
+        let x = "inner"
+        print(x)
+    }
+    let maybe = if n > 3 then n else null
+    if maybe == null then return x
+    while n > 4 {
+        break
+    }
+    if n > 3 then return 9
+    return 1
+}
+
+fun loud(n: Int): Int {
+    print("loud")
+    return n
+}
+
+fun main() {
+    print(ifs(6, 2, [1]))
+    print(kept(6))
+}

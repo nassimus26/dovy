@@ -1200,6 +1200,21 @@ fn a_test_whose_answer_is_known_is_shown() {
     let message = port["message"].as_str().unwrap();
     assert!(message.contains("this test is always true: `1 <= port` is known from line 3"), "{message}");
 
+    // Each has its fix, and one more removes those of the file.
+    let list = actions(&mut c, &doc, pos(5, 8), pos(5, 8));
+    assert_eq!(find(&list, "Remove this test")[0].1, "    print(\"open\")");
+    let every = find(&list, "Remove every useless test of this file");
+    let cleaned = "    print(\"open\")\n    if name != null {\n        print(name)";
+    assert_eq!(every, &[(json!({ "start": pos(5, 0), "end": pos(7, 39) }), cleaned.to_string())]);
+    let of_file = json!({
+        "textDocument": { "uri": doc },
+        "range": { "start": pos(0, 0), "end": pos(0, 0) },
+        "context": { "diagnostics": [], "only": ["source.fixAll"] },
+    });
+    let whole = c.request("textDocument/codeAction", of_file);
+    assert_eq!(whole[0]["kind"], "source.fixAll.dovy");
+    assert_eq!(whole[0]["edit"]["changes"][doc.as_str()][0]["newText"], cleaned);
+
     // Lines added above, and one test that now asks something.
     let text = format!("// Ports.\n\n{}", KNOWN_TESTS.replace("port > 0", "port > 1"));
     c.notify(
