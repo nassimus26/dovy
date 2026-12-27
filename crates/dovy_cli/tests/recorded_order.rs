@@ -5,8 +5,8 @@
 //! operations. A program of several fibers, whose lines come out in an
 //! order that changes from run to run, is recorded once and replays to
 //! the same lines in the same order, on one carrier. `dovy replay --until
-//! N` stops at an operation; timeouts fire where they fired; what is not
-//! recorded yet (an atomic) ends the recording with a mark.
+//! N` stops at an operation; timeouts fire where they fired; atomics and
+//! lock-free collections replay step by step.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -395,32 +395,70 @@ fn until_stops_the_replay_at_an_operation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn an_atomic_ends_the_recording_and_the_replay_stops_there() {
-    let program = "import sync.*
+/// Atomics and lock-free collections: three producers and three consumers
+/// on a queue, each consumer's digest made of what it took and of its
+/// turns on an atomic counter, and a copy-on-write list that retires its
+/// old contents. A program recorded or replayed is built so that the
+/// runtime sees each atomic step.
+const ATOMICS: &str = "import sync.*
+
+shared class Item(pub let n: Int)
 
 fun main() {
-    let t = async { 41 + 1 }
-    print(\"task ${await t}\")
-    let total = Atomic<Int>(0)
-    total.store(5)
-    print(\"total ${total.load()}\")
+    let queue = ConcurrentQueue<Item>()
+    let turn = Atomic<Int>(0)
+    let log = CopyOnWriteList<Int>()
+    var tasks: List<Task<Unit>> = []
+    for p in 0..<3 {
+        tasks.add(async {
+            for i in 0..<40 {
+                queue.push(Item(p * 100 + i))
+                if i % 8 == 0 {
+                    sleep(200us)
+                }
+            }
+        })
+    }
+    for c in 0..<3 {
+        tasks.add(async {
+            var got = 0
+            var mine = 0
+            var spins = 0
+            while got < 40 and spins < 2000000 {
+                let x = queue.pop()
+                if x == null {
+                    spins += 1
+                } else {
+                    got += 1
+                    mine = (mine * 31 + x.n + turn.add(1)) % 1000003
+                    if got % 10 == 0 {
+                        log.add(c)
+                    }
+                }
+            }
+            print(\"consumer $c took $got, digest $mine\")
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    print(\"turns ${turn.load()}, left ${queue.count}, log ${log.snapshot()}\")
 }
 ";
-    let dir = project("atomic", program);
-    let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
-    let err = text(&first.stderr);
-    assert!(first.status.success(), "{err}");
-    assert_eq!(text(&first.stdout), "task 42\ntotal 5\n", "the recorded program runs to its end");
-    assert!(err.contains("which stops at operation ") && err.contains("an atomic or a lock-free collection"), "{err}");
-    assert!(err.contains("t.dovy:6"), "the mark says where: {err}");
 
-    let again = dovy(&dir, &["replay", "t.dovytrace"]);
-    let err = text(&again.stderr);
-    assert_eq!(again.status.code(), Some(72), "{err}");
-    assert_eq!(text(&again.stdout), "task 42\n", "nothing runs past the mark");
-    assert!(err.contains("dovy replay: stopped at operation ") && err.contains("an atomic"), "{err}");
-    assert!(err.contains("replay is exact up to here"), "{err}");
+#[test]
+fn atomics_and_lock_free_collections_replay() {
+    let dir = project("atomics", ATOMICS);
+    for _ in 0..2 {
+        let out = replays(&dir, 0);
+        assert_eq!(out.matches("consumer ").count(), 3, "{out}");
+        assert!(out.contains("turns 120, left 0, log ["), "{out}");
+    }
+    // Built for recording, the program is not the one `dovy run` builds:
+    // a plain run after it still runs, with its atomics as instructions.
+    let plain = dovy(&dir, &["run", "t.dovy"]);
+    assert!(plain.status.success(), "{}", text(&plain.stderr));
+    assert!(text(&plain.stdout).contains("turns 120, left 0, log ["));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -429,15 +467,66 @@ fn a_replay_whose_order_is_not_the_recorded_one_says_it_diverged() {
     let dir = project("diverged", WORKERS);
     let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
     assert!(first.status.success(), "{}", text(&first.stderr));
-    // A line printed is recorded by its digest, under the recording's
-    // key: with another key, the first line printed is another line.
-    let mut key = std::fs::read(dir.join("t.dovytrace.key")).unwrap();
-    key[3] ^= 0x55;
-    std::fs::write(dir.join("t.dovytrace.key"), &key).unwrap();
+    // A line printed is recorded by its digest: the first one of the
+    // recording is given another digest, as if another line had been
+    // printed there.
+    let file = dir.join("t.dovytrace");
+    let mut bytes = std::fs::read(&file).unwrap();
+    let mut at = 10 + 8 + 40;
+    let number = |at: &mut usize| {
+        let (mut value, mut shift) = (0u64, 0);
+        loop {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    };
+    // The build, the target, the arguments.
+    for _ in 0..2 {
+        at += number(&mut at) as usize;
+    }
+    for _ in 0..number(&mut at) {
+        at += number(&mut at) as usize;
+    }
+    let line = loop {
+        let kind = bytes[at];
+        at += 1;
+        let (_fiber, _object) = (number(&mut at), number(&mut at));
+        if kind == 0x60 {
+            break at;
+        }
+        if (0x40..0xf0).contains(&kind) {
+            number(&mut at);
+        } else {
+            at += 8;
+            at += number(&mut at) as usize;
+        }
+    };
+    bytes[line] ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
     let again = dovy(&dir, &["replay", "t.dovytrace"]);
     let err = text(&again.stderr);
     assert_eq!(again.status.code(), Some(71), "{err}");
     assert!(err.contains("dovy replay: diverged at operation "), "{err}");
     assert!(err.contains("a line printed"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_replay_with_another_key_names_the_key() {
+    let dir = project("key", WORKERS);
+    let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let mut key = std::fs::read(dir.join("t.dovytrace.key")).unwrap();
+    key[3] ^= 0x55;
+    std::fs::write(dir.join("t.dovytrace.key"), &key).unwrap();
+    let again = dovy(&dir, &["replay", "t.dovytrace"]);
+    let (out, err) = (text(&again.stdout), text(&again.stderr));
+    assert!(!again.status.success() && out.is_empty(), "nothing runs: {out}{err}");
+    assert!(err.contains("t.dovytrace.key is not this recording's"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

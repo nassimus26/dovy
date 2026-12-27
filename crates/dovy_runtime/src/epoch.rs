@@ -19,7 +19,7 @@
 //! it. An operation never parks, and a preemption poll inside one does not
 //! yield ([`inside`]), so a slot is busy for a few steps.
 
-use crate::{pool, sys};
+use crate::{fiber, pool, record, sys};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 const SLOTS: usize = 1024;
@@ -33,10 +33,11 @@ struct Slot {
 }
 
 /// What only the slot's thread touches: its nesting and its retired
-/// blocks, as `(block, epoch)` pairs in a growable array.
+/// blocks, as `(block, epoch, number)` in a growable array; the number is
+/// the block's in a recorded run (chapter 33.4), else 0.
 struct Local {
     depth: u32,
-    retired: *mut [u64; 2],
+    retired: *mut [u64; 3],
     len: usize,
     cap: usize,
 }
@@ -96,34 +97,56 @@ fn word(list: i64, index: i64) -> &'static AtomicU64 {
     unsafe { &*(p as *const AtomicU64) }
 }
 
+// Compiled code makes these five steps with one instruction each, and
+// calls these functions only in a program built for a recorded run
+// (chapter 33.4), where each step is an ordered operation.
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_atomic_load(list: i64, index: i64) -> i64 {
-    word(list, index).load(Ordering::SeqCst) as i64
+    let step = || word(list, index).load(Ordering::SeqCst) as i64;
+    if record::on() { record::atomic(record::LOAD, || (step(), false)) } else { step() }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_atomic_store(list: i64, index: i64, value: i64) {
-    word(list, index).store(value as u64, Ordering::SeqCst)
+    let step = || word(list, index).store(value as u64, Ordering::SeqCst);
+    if record::on() {
+        record::atomic(record::STORE, || {
+            step();
+            (0, false)
+        });
+    } else {
+        step()
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_atomic_swap(list: i64, index: i64, value: i64) -> i64 {
-    word(list, index).swap(value as u64, Ordering::SeqCst) as i64
+    let step = || word(list, index).swap(value as u64, Ordering::SeqCst) as i64;
+    if record::on() { record::atomic(record::SWAP, || (step(), false)) } else { step() }
 }
 
 /// Compare and swap: the value the word had, which is `expected` when it
 /// was swapped.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_atomic_cas(list: i64, index: i64, expected: i64, value: i64) -> i64 {
-    match word(list, index).compare_exchange(expected as u64, value as u64, Ordering::SeqCst, Ordering::SeqCst) {
-        Ok(v) | Err(v) => v as i64,
-    }
+    let step = || match word(list, index).compare_exchange(
+        expected as u64,
+        value as u64,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    ) {
+        Ok(v) => (v as i64, true),
+        Err(v) => (v as i64, false),
+    };
+    if record::on() { record::atomic(record::CAS, step) } else { step().0 }
 }
 
 /// Add with wrapping, giving the value before.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_atomic_add(list: i64, index: i64, n: i64) -> i64 {
-    word(list, index).fetch_add(n as u64, Ordering::SeqCst) as i64
+    let step = || word(list, index).fetch_add(n as u64, Ordering::SeqCst) as i64;
+    if record::on() { record::atomic(record::ADD, || (step(), false)) } else { step() }
 }
 
 /// A reference to `block` as a word, retained: the word owns it.
@@ -132,9 +155,6 @@ pub extern "C" fn dovy_rt_atomic_add(list: i64, index: i64, n: i64) -> i64 {
 /// `block` is null or a live block.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_word_of(block: *mut u8) -> i64 {
-    if crate::record::on() {
-        crate::record::outside(ATOMIC);
-    }
     // SAFETY: guaranteed by the caller.
     unsafe { crate::dovy_rt_retain(block) };
     block as i64
@@ -169,19 +189,9 @@ pub unsafe extern "C" fn dovy_rt_word_release(w: i64) {
     }
 }
 
-/// What a recorded run says where it meets an atomic (chapter 33.4): the
-/// operations on the words themselves are instructions in compiled code,
-/// which the runtime does not see, so the mark is where an atomic value
-/// or collection takes a reference, a stripe or an epoch, which each of
-/// them does before its first operation.
-const ATOMIC: &[u8] = b"an atomic or a lock-free collection (their order is not recorded yet)";
-
 /// Which stripe of a striped counter this thread adds to.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_stripe() -> i64 {
-    if crate::record::on() {
-        crate::record::outside(ATOMIC);
-    }
     slot() as i64
 }
 
@@ -189,8 +199,12 @@ pub extern "C" fn dovy_rt_stripe() -> i64 {
 /// leaves. Operations nest.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_epoch_enter() {
-    if crate::record::on() {
-        crate::record::outside(ATOMIC);
+    if record::replaying() {
+        // A fiber waits for its turn inside an operation, and others run
+        // on the same thread meanwhile: counted by fiber. No epoch is
+        // kept: a retired block is released where the recording did.
+        fiber::depth(fiber::EPOCHS, 1);
+        return;
     }
     let i = slot();
     let l = local(i);
@@ -219,6 +233,10 @@ pub extern "C" fn dovy_rt_epoch_enter() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_epoch_leave() {
+    if record::replaying() {
+        fiber::depth(fiber::EPOCHS, -1);
+        return;
+    }
     let i = slot();
     let l = local(i);
     // SAFETY: this thread's own slot.
@@ -236,6 +254,9 @@ pub extern "C" fn dovy_rt_epoch_leave() {
 /// there: it could go on on another thread, and leave the operation on a
 /// slot it did not enter, while the blocks it still reads are freed.
 pub(crate) fn inside() -> bool {
+    if record::replaying() {
+        return fiber::depth(fiber::EPOCHS, 0) != 0;
+    }
     if KEY_STATE.load(Ordering::Acquire) != 2 {
         return false;
     }
@@ -255,12 +276,31 @@ pub unsafe extern "C" fn dovy_rt_word_retire(w: i64) {
     if w == 0 {
         return;
     }
+    // In a recorded run the block has a number, and its release is an
+    // ordered operation: what its destruction does comes after it.
+    let number = if record::on() { record::retired() } else { 0 };
+    if record::replaying() {
+        // SAFETY: a replay runs its fibers on one thread, one at a time.
+        unsafe {
+            keep_retired(number, w as u64);
+            let depth = fiber::depth(fiber::RECLAIMS, 0) + 1;
+            if let Some(first) = record::reclaim_turn(depth, Some(true)) {
+                fiber::depth(fiber::RECLAIMS, 1);
+                release_kept(first);
+                while let Some(next) = record::reclaim_turn(depth, Some(false)) {
+                    release_kept(next);
+                }
+                fiber::depth(fiber::RECLAIMS, -1);
+            }
+        }
+        return;
+    }
     let l = local(slot());
     // SAFETY: this thread's own slot and array.
     unsafe {
         if (*l).len == (*l).cap {
             let cap = ((*l).cap * 2).max(BATCH);
-            let bytes = cap * 16;
+            let bytes = cap * 24;
             let p = if (*l).retired.is_null() { pool::alloc(bytes) } else { pool::realloc((*l).retired.cast(), bytes) };
             if p.is_null() {
                 sys::write_stderr(b"failure: out of memory\n");
@@ -269,7 +309,7 @@ pub unsafe extern "C" fn dovy_rt_word_retire(w: i64) {
             (*l).retired = p.cast();
             (*l).cap = cap;
         }
-        *(*l).retired.add((*l).len) = [w as u64, EPOCH.load(Ordering::SeqCst)];
+        *(*l).retired.add((*l).len) = [w as u64, EPOCH.load(Ordering::SeqCst), number];
         (*l).len += 1;
         if (*l).len.is_multiple_of(BATCH) {
             advance();
@@ -298,8 +338,13 @@ fn advance() {
 /// # Safety
 /// `l` is this thread's own `Local`, or every thread is done (at exit).
 unsafe fn reclaim(l: *mut Local, now: u64) {
+    // Recording: each release says how deep in releases it is, and
+    // whether it is the first of this round.
+    let recorded = record::on();
+    let depth = if recorded { fiber::depth(fiber::RECLAIMS, 1) } else { 0 };
+    let mut first = true;
     loop {
-        let mut ready = [0u64; 16];
+        let mut ready = [[0u64; 2]; 16];
         let mut n = 0;
         // SAFETY: guaranteed by the caller.
         unsafe {
@@ -307,7 +352,7 @@ unsafe fn reclaim(l: *mut Local, now: u64) {
             for k in 0..(*l).len {
                 let e = *(*l).retired.add(k);
                 if n < ready.len() && e[1] + 2 <= now {
-                    ready[n] = e[0];
+                    ready[n] = [e[0], e[2]];
                     n += 1;
                 } else {
                     *(*l).retired.add(keep) = e;
@@ -317,11 +362,68 @@ unsafe fn reclaim(l: *mut Local, now: u64) {
             (*l).len = keep;
         }
         if n == 0 {
-            return;
+            break;
         }
-        for &b in &ready[..n] {
+        for &[b, number] in &ready[..n] {
+            if recorded {
+                record::reclaimed(number, depth, first);
+                first = false;
+            }
             // SAFETY: no operation can still hold the block.
             unsafe { crate::dovy_rt_release(b as usize as *mut u8) };
+        }
+    }
+    if recorded {
+        fiber::depth(fiber::RECLAIMS, -1);
+    }
+}
+
+/// Replaying: the blocks retired and not released yet, by number (0 once
+/// released), and the room there.
+static mut KEPT: *mut u64 = core::ptr::null_mut();
+static mut KEPT_ROOM: usize = 0;
+static mut KEPT_LEN: usize = 0;
+
+/// Replaying: the block of the word `w` was retired with `number`.
+///
+/// # Safety
+/// A replay: its fibers run on one thread, one at a time.
+unsafe fn keep_retired(number: u64, w: u64) {
+    let at = number as usize;
+    // SAFETY: guaranteed by the caller; the array came from `pool::alloc`.
+    unsafe {
+        if at >= KEPT_ROOM {
+            let room = (at + 1).max(KEPT_ROOM * 2).max(BATCH);
+            let p = if KEPT.is_null() { pool::alloc(room * 8) } else { pool::realloc(KEPT.cast(), room * 8) };
+            if p.is_null() {
+                sys::write_stderr(b"failure: out of memory\n");
+                sys::exit(crate::FAILURE_STATUS);
+            }
+            KEPT = p.cast();
+            for k in KEPT_ROOM..room {
+                *KEPT.add(k) = 0;
+            }
+            KEPT_ROOM = room;
+        }
+        *KEPT.add(at) = w;
+        KEPT_LEN = KEPT_LEN.max(at + 1);
+    }
+}
+
+/// Replaying: release the retired block `number`, as the recording did
+/// here.
+///
+/// # Safety
+/// As for [`keep_retired`].
+unsafe fn release_kept(number: u64) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let at = number as usize;
+        if at < KEPT_LEN {
+            let w = core::mem::replace(&mut *KEPT.add(at), 0);
+            if w != 0 {
+                crate::dovy_rt_release(w as usize as *mut u8);
+            }
         }
     }
 }
@@ -329,6 +431,30 @@ unsafe fn reclaim(l: *mut Local, now: u64) {
 /// Release every retired block: the program is ending and no operation is
 /// running. Before the leak check.
 pub(crate) fn flush() {
+    if record::replaying() {
+        // SAFETY: the end of a replay, on the thread that ran it.
+        unsafe {
+            fiber::depth(fiber::RECLAIMS, 1);
+            while let Some(number) = record::reclaim_turn(1, None) {
+                release_kept(number);
+            }
+            fiber::depth(fiber::RECLAIMS, -1);
+            // What the recording did not come to release: a recording
+            // that stopped being exact, or was cut.
+            let mut at = 0;
+            while at < KEPT_LEN {
+                release_kept(at as u64);
+                at += 1;
+            }
+            if !KEPT.is_null() {
+                pool::dealloc(KEPT.cast());
+                KEPT = core::ptr::null_mut();
+                KEPT_ROOM = 0;
+                KEPT_LEN = 0;
+            }
+        }
+        return;
+    }
     let used = USED.load(Ordering::Acquire);
     loop {
         let mut any = false;

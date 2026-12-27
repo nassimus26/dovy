@@ -2161,16 +2161,19 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
-        if matches!(
-            rt,
-            RuntimeFn::AtomicLoad
-                | RuntimeFn::AtomicStore
-                | RuntimeFn::AtomicSwap
-                | RuntimeFn::AtomicCas
-                | RuntimeFn::AtomicAdd
-        ) {
+        if !dovy_codegen::recorded_build()
+            && matches!(
+                rt,
+                RuntimeFn::AtomicLoad
+                    | RuntimeFn::AtomicStore
+                    | RuntimeFn::AtomicSwap
+                    | RuntimeFn::AtomicCas
+                    | RuntimeFn::AtomicAdd
+            )
+        {
             // An element of a `List<Int>`'s block, changed by one atomic
-            // instruction rather than a call (chapter 28.4).
+            // instruction rather than a call (chapter 28.4); a call in a
+            // program built for a recorded run (33.4).
             let (list, index) = (&vals[0].text, &vals[1].text);
             let scaled = self.ins(format!("shl i64 {index}, 3"));
             let offset = self.ins(format!("add i64 {scaled}, {}", dovy_codegen::LIST_HEAD));

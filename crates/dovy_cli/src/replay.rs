@@ -16,7 +16,7 @@ use crate::{BuildArgs, Failure};
 
 const MAGIC: &[u8] = b"DOVYTRACE\n";
 /// The format and the stage this `dovy` reads, as the runtime writes them.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const STAGE: u32 = 2;
 
 /// The ordered operations, from this kind up to `ENDED`: a fiber, an
@@ -110,11 +110,15 @@ fn parse(bytes: &[u8]) -> Result<Recording, &'static str> {
     let mut r = Reader { bytes, at: MAGIC.len() };
     let cut = "is cut in its header";
     let (format, stage) = (r.u32().ok_or(cut)?, r.u32().ok_or(cut)?);
-    if format != FORMAT || stage > STAGE {
+    if format < FORMAT {
+        return Err("was written by an older dovy");
+    }
+    if format > FORMAT || stage > STAGE {
         return Err("was written by a newer dovy");
     }
-    // The hash keys.
-    r.take(32).ok_or(cut)?;
+    // The hash keys, and the digest that says whether a key is the
+    // recording's.
+    r.take(40).ok_or(cut)?;
     let build = String::from_utf8_lossy(r.text().ok_or(cut)?).into_owned();
     let _target = r.text().ok_or(cut)?;
     // The arguments, which the runtime gives the replayed program.
@@ -193,6 +197,8 @@ pub fn record(mut args: BuildArgs, file: &Path, size: Option<&str>, program: &[S
         args.path = Some(std::mem::take(&mut file));
     }
     let size = size.map(limit).transpose()?;
+    // Built for recording: the runtime sees the atomic operations.
+    dovy_codegen::set_recorded_build(true);
     let outputs = crate::build(&args, true)?;
     let exe = &outputs[0];
     if file.as_os_str().is_empty() {
@@ -254,6 +260,8 @@ pub fn replay(file: &Path, mut args: BuildArgs, until: Option<u64>) -> Result<Ex
         args.path = recording.value("path").map(PathBuf::from);
     }
     args.release |= recording.value("release") == Some("1");
+    // Built as the recorded program was.
+    dovy_codegen::set_recorded_build(true);
     let outputs = crate::build(&args, true)?;
     let now = identity()?;
     if now != recording.identity() {
@@ -338,7 +346,7 @@ mod tests {
         let mut out = MAGIC.to_vec();
         out.extend_from_slice(&FORMAT.to_le_bytes());
         out.extend_from_slice(&STAGE.to_le_bytes());
-        out.extend_from_slice(&[1; 32]);
+        out.extend_from_slice(&[1; 40]);
         text(&mut out, b"abc123\npath /tmp/p\nrelease 1\n");
         text(&mut out, b"aarch64-apple-darwin");
         number(&mut out, 2);
@@ -401,6 +409,10 @@ mod tests {
         newer.extend_from_slice(&(STAGE + 1).to_le_bytes());
         assert_eq!(parse(&newer).unwrap_err(), "was written by a newer dovy");
         assert_eq!(parse(&header()[..30]).unwrap_err(), "is cut in its header");
+        let mut older = MAGIC.to_vec();
+        older.extend_from_slice(&(FORMAT - 1).to_le_bytes());
+        older.extend_from_slice(&STAGE.to_le_bytes());
+        assert_eq!(parse(&older).unwrap_err(), "was written by an older dovy");
     }
 
     #[test]

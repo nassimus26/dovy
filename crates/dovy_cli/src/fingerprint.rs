@@ -113,6 +113,10 @@ fn content(args: &BuildArgs, unit: &Unit, out: &str) -> Option<Vec<u8>> {
         out
     );
     let _ = writeln!(text, "recorder {}", dovy_codegen::recorder());
+    if dovy_codegen::recorded_build() {
+        // Built for a recorded run (33.4): its atomics are calls.
+        let _ = writeln!(text, "recorded build");
+    }
     // The profile the program is built for (24.3, 24.4): its components
     // and providers depend on it.
     let _ = writeln!(text, "profile {:?}", dovy_hir::inject::profile());
