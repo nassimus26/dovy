@@ -4,6 +4,7 @@
 //! `match` and patterns (chapter 8.2).
 
 use super::*;
+use crate::conds::{LEAST, MOST};
 use crate::{Arm, Pat, PatId, PatKind};
 
 /// The names a pattern binds. Inside the second and later alternatives of
@@ -521,7 +522,9 @@ impl BodyCk<'_> {
         }
         let mut parts = Vec::new();
         for &(lo, hi) in &cond.set.0 {
-            let (lo, hi) = (lo.max(t.min()), hi.min(t.max()));
+            // An open end is the type's own.
+            let lo = if lo <= LEAST { t.min() } else { lo.max(t.min()) };
+            let hi = if hi >= MOST { t.max() } else { hi.min(t.max()) };
             let kind = match lo.cmp(&hi) {
                 std::cmp::Ordering::Greater => continue,
                 std::cmp::Ordering::Equal => PatKind::Lit(Lit::Int(lo)),

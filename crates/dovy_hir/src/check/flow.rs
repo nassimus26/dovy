@@ -1352,7 +1352,7 @@ impl Flow<'_, '_> {
         if self.trying == 0 && facts_report::asked() {
             self.list(ask, goal.as_ref());
         }
-        let never = !proved && goal.as_ref().is_some_and(|g| self.st.facts.prove(&g.contrary()).proved);
+        let never = !proved && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
         if self.trying == 0 {
             if never {
                 let why = self.known_of(ty, &what, ask.cond);
@@ -1597,7 +1597,7 @@ impl Flow<'_, '_> {
         if proved {
             return true;
         }
-        if goal.as_ref().is_some_and(|g| self.st.facts.prove(&g.contrary()).proved) {
+        if goal.as_ref().is_some_and(|g| self.st.facts.refutes(g)) {
             if self.trying == 0 {
                 self.never_holds(c, func, each, range);
             }

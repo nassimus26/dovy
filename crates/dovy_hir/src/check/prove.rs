@@ -578,6 +578,18 @@ impl Facts {
         }
     }
 
+    /// Whether `goal` can hold nowhere the facts do. Facts that contradict
+    /// each other prove any contrary, and refute nothing: the code that has
+    /// them does not run (32.8).
+    pub(crate) fn refutes(&self, goal: &Form) -> bool {
+        if !self.prove(&goal.contrary()).proved {
+            return false;
+        }
+        let Some(&line) = goal.lines().first() else { return true };
+        let one = Form::One(line.clone());
+        !(self.prove(&one).proved && self.prove(&one.contrary()).proved)
+    }
+
     fn prove_part(&self, g: &Form) -> Proof {
         if !g.in_bounds() {
             return Proof::stopped("numbers");
