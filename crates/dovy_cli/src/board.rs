@@ -58,6 +58,7 @@ struct Chosen {
     stack: u32,
     task_stack: u32,
     heap: Option<u32>,
+    pools: Vec<(u32, u32)>,
 }
 
 static CHOSEN: OnceLock<Chosen> = OnceLock::new();
@@ -144,7 +145,7 @@ pub fn select(triple: &str, chip: Option<&str>, board: &Board) -> Result<(), Str
                 _ => 8 * K,
             };
             let task_stack = board.task_stack.unwrap_or(task);
-            let _ = CHOSEN.set(Chosen { chip, stack, task_stack, heap: board.heap });
+            let _ = CHOSEN.set(Chosen { chip, stack, task_stack, heap: board.heap, pools: board.pools.clone() });
             Ok(())
         }
     }
@@ -174,10 +175,13 @@ pub fn runner() -> Option<Vec<String>> {
 /// What the linker says when the `heap` of `dovy.toml` has no room.
 const HEAP_TOO_LARGE: &str = "the heap does not fit";
 
+/// The same of its `pools`.
+const POOLS_TOO_LARGE: &str = "the pools do not fit";
+
 /// The linker's script. The stack is at the start of the memory, so that
 /// one that overflows leaves it and faults.
 fn script(chosen: &Chosen) -> String {
-    let Chosen { chip, stack, task_stack, heap } = chosen;
+    let Chosen { chip, stack, task_stack, heap, pools } = chosen;
     // Checked by the linker, which alone knows what the data takes.
     let end = match heap {
         Some(n) => {
@@ -185,6 +189,9 @@ fn script(chosen: &Chosen) -> String {
         }
         None => "ORIGIN(RAM) + LENGTH(RAM);".into(),
     };
+    // What `dovy_runtime_web` (`blocks.rs`) reads: sizes and counts, then zeros.
+    let table: String = pools.iter().map(|(size, count)| format!("LONG({size}) LONG({count}) ")).collect();
+    let pooled: u64 = pools.iter().map(|(size, count)| u64::from(*size) * u64::from(*count)).sum();
     format!(
         "ENTRY(dovy_board_reset)
 EXTERN(dovy_board_reset)
@@ -202,11 +209,14 @@ __stack_top = ORIGIN(RAM);
 SECTIONS {{
   .vectors ORIGIN(FLASH) : {{ KEEP(*(.vectors)) }} > FLASH
   .text : {{ *(.text .text.*) }} > FLASH
-  .rodata : ALIGN(8) {{ *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(8); }} > FLASH
+  .rodata : ALIGN(8) {{ *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(8); __pools = .; {table}LONG(0) LONG(0) }} > FLASH
   .data : ALIGN(8) {{ __data_start = .; *(.data .data.* .sdata .sdata.*) . = ALIGN(8); __data_end = .; }} > RAM AT > FLASH
   __data_load = LOADADDR(.data);
   .bss (NOLOAD) : ALIGN(8) {{ __bss_start = .; *(.sbss .sbss.* .bss .bss.* COMMON) . = ALIGN(8); __bss_end = .; }} > RAM
-  __heap_base = .;
+  __pools_base = ALIGN(16);
+  __heap_base = __pools_base + {pooled};
+  __ram_end = ORIGIN(RAM) + LENGTH(RAM);
+  ASSERT(__heap_base <= __ram_end, \"{POOLS_TOO_LARGE}\")
   __heap_end = {end}
   /DISCARD/ : {{ *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.* .eh_frame) }}
 }}
@@ -269,8 +279,21 @@ fn missing(said: &str) -> Vec<String> {
     out
 }
 
+/// Whether the object has the program's `@Allocate` function: its symbol
+/// is named only where it is defined, since the runtime alone calls it.
+fn gives_memory(object: &Path) -> bool {
+    let name = b"dovy_board_allocate\0";
+    std::fs::read(object).is_ok_and(|o| o.windows(name.len()).any(|w| w == name))
+}
+
 pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Result<(), Unlinked> {
     let chosen = CHOSEN.get().ok_or_else(|| "no chip was named with `--chip`".to_string())?;
+    if chosen.heap.is_none() && gives_memory(object) {
+        return Err("a program with an `@Allocate` function says how much memory it leaves to the stacks of its \
+             tasks: write `heap` in dovy.toml, under `[target.NAME]`, like `heap = \"16 KB\"`; `board.spare` is the rest"
+            .to_string()
+            .into());
+    }
     let layout = object.with_extension("ld");
     std::fs::write(&layout, script(chosen)).map_err(|e| format!("cannot write {}: {e}", layout.display()))?;
     let mut cmd = crate::toolchain::board_ld()?;
@@ -293,6 +316,16 @@ pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Resu
                 "a `heap` of {} KB does not fit in the {} KB of memory of `{}`, after the {} KB of the stack and the \
                  program's data",
                 heap / K,
+                chosen.chip.ram.1 / K,
+                chosen.chip.name,
+                chosen.stack / K
+            )
+            .into());
+        }
+        if said.contains(POOLS_TOO_LARGE) {
+            return Err(format!(
+                "the `pools` do not fit in the {} KB of memory of `{}`, after the {} KB of the stack and the program's \
+                 data",
                 chosen.chip.ram.1 / K,
                 chosen.chip.name,
                 chosen.stack / K
@@ -338,11 +371,13 @@ mod tests {
         let large = Board { chip: Some("stm32f401".into()), stack: Some(48 * K), ..Board::default() };
         assert!(select("thumbv7em-none-eabi", None, &large).unwrap_err().contains("more than half of the 64 KB"));
         let chip = CHIPS.iter().find(|c| c.name == "stm32f405").unwrap();
-        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K, heap: Some(32 * K) };
+        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K, heap: Some(32 * K), pools: vec![(32, 4)] };
         assert!(script(&chosen).contains("__task_stack = 4096;"));
         assert!(script(&chosen).contains("__heap_end = __heap_base + 32768;"));
+        assert!(script(&chosen).contains("LONG(32) LONG(4) LONG(0) LONG(0)"));
+        assert!(script(&chosen).contains("__heap_base = __pools_base + 128;"));
         assert!(script(&Chosen { heap: None, ..chosen }).contains("__heap_end = ORIGIN(RAM) + LENGTH(RAM);"));
-        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K, heap: None };
+        let chosen = Chosen { chip, stack: 16 * K, task_stack: 4 * K, heap: None, pools: Vec::new() };
         assert!(script(&chosen).contains("ORIGIN = 0x20004000, LENGTH = 0x1c000"));
     }
 }

@@ -85,10 +85,16 @@ global_asm!(
     "ret",
     ".section .text.dovy_board_quiet, \"ax\"",
     ".type dovy_board_quiet, @function",
+    ".global dovy_board_quiet",
     "dovy_board_quiet:",
     "ret",
     ".weak dovy_board_panic",
     ".set dovy_board_panic, dovy_board_quiet",
+    // As do its `@Allocate` and its `@Deallocate`.
+    ".weak dovy_board_allocate",
+    ".set dovy_board_allocate, dovy_board_quiet",
+    ".weak dovy_board_deallocate",
+    ".set dovy_board_deallocate, dovy_board_quiet",
     // Every interrupt and every fault, on the stack of what it comes in the
     // middle of, unless that one is at its end.
     ".section .text.dovy_board_trap_entry, \"ax\"",

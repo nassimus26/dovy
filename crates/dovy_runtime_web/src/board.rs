@@ -23,6 +23,8 @@ pub use cpu::{may_wait, now, rest};
 unsafe extern "C" {
     /// The processor's clock in hertz, as the address of a symbol.
     static __dovy_clock: u8;
+    static __heap_end: u8;
+    static __ram_end: u8;
     fn main(argc: i32, argv: usize) -> i32;
     /// The compiler's `ENTRY_SYMBOL`, which runs `fun main`.
     fn dovy_entry();
@@ -323,6 +325,14 @@ unsafe extern "C" {
     /// The handlers of the lines, in the table the processor reads.
     static dovy_board_lines: [usize; LINES];
     fn dovy_board_unserved();
+}
+
+/// The memory after the heap, which the runtime leaves to the program: its
+/// address, or with `end` the one after it.
+#[unsafe(no_mangle)]
+extern "C" fn dovy_board_spare(end: i64) -> i64 {
+    let at = if end != 0 { &raw const __ram_end } else { &raw const __heap_end };
+    at as usize as i64
 }
 
 /// Mask the interrupts: 1 when they were already, for [`dovy_board_unmask`].

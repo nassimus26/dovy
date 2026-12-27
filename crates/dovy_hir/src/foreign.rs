@@ -233,9 +233,9 @@ pub(crate) fn collect(cx: &mut Cx) {
             interrupt(cx, crate::FuncId(i as u32), file, &node);
         }
         let Source::Fun { file, node } = &cx.sources[i] else { continue };
-        if has_annotation(node, "PanicHandler") {
+        if let Some(call) = RUNTIME_CALLS.iter().find(|c| has_annotation(node, c.name)) {
             let (file, node) = (*file, node.clone());
-            panic_handler(cx, crate::FuncId(i as u32), file, &node);
+            runtime_call(cx, crate::FuncId(i as u32), file, &node, call);
         }
         let Source::Fun { file, node } = &cx.sources[i] else { continue };
         if !is_foreign_decl(node) {
@@ -287,6 +287,7 @@ pub(crate) fn collect(cx: &mut Cx) {
             cx.hir.foreign.insert(f);
         }
     }
+    allocator_pair(cx);
 }
 
 /// Check an `@Interrupt(line)` function (chapter 23.8). A microcontroller's
@@ -338,17 +339,55 @@ fn interrupt(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
     }
 }
 
-/// Check the `@PanicHandler` function (chapter 23.8), which the runtime of
-/// a microcontroller calls when the program stops by a failure.
-fn panic_handler(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) {
+/// A function the runtime of a microcontroller calls (chapter 23.8).
+struct RuntimeCall {
+    /// Its annotation.
+    name: &'static str,
+    /// How many `Int`s it takes, and whether it gives one.
+    takes: usize,
+    gives: bool,
+    shape: &'static str,
+    /// Why it can neither allocate nor wait.
+    why: &'static str,
+}
+
+const RUNTIME_CALLS: [RuntimeCall; 3] = [
+    RuntimeCall {
+        name: "PanicHandler",
+        takes: 0,
+        gives: false,
+        shape: "no parameter and no result",
+        why: "it runs when the program can no longer go on",
+    },
+    RuntimeCall {
+        name: "Allocate",
+        takes: 1,
+        gives: true,
+        shape: "an `Int` as parameter and as result",
+        why: "it runs each time the program allocates",
+    },
+    RuntimeCall {
+        name: "Deallocate",
+        takes: 2,
+        gives: false,
+        shape: "two `Int`s as parameters and no result",
+        why: "it runs each time the program frees memory",
+    },
+];
+
+/// Check a function marked as `call` says.
+fn runtime_call(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode, call: &RuntimeCall) {
+    let mark = call.name;
     let def = &cx.hir.funcs[f.0 as usize];
     let range = node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range());
     let name = def.name.clone();
     let free = def.kind == FuncKind::Free && def.generics.is_empty() && !is_foreign_decl(node);
-    let other = has_annotation(node, "Export") || has_annotation(node, "Interrupt");
-    if !free || !def.params.is_empty() || def.ret != Ty::Unit || other {
-        let message =
-            "only a top-level function written in Dovy, with no parameter and no result, can be `@PanicHandler`";
+    let int = Ty::Int(IntTy::I64);
+    let params = def.params.len() == call.takes && def.params.iter().all(|p| p.ty == int);
+    let ret = def.ret == if call.gives { int } else { Ty::Unit };
+    let marks = ["Export", "Interrupt"].into_iter().chain(RUNTIME_CALLS.iter().map(|c| c.name));
+    if !free || !params || !ret || marks.filter(|m| has_annotation(node, m)).count() > 1 {
+        let message = format!("only a top-level function written in Dovy, with {}, can be `@{mark}`", call.shape);
         cx.error(file, range, message, None);
         return;
     }
@@ -356,20 +395,35 @@ fn panic_handler(cx: &mut Cx, f: crate::FuncId, file: usize, node: &SyntaxNode) 
         cx.error(
             file,
             range,
-            format!("`{name}` is `@PanicHandler`, so it must be `@NoAlloc` and `@NoSuspend`"),
-            Some("it runs when the program can no longer go on: write both, and the compiler proves them".into()),
+            format!("`{name}` is `@{mark}`, so it must be `@NoAlloc` and `@NoSuspend`"),
+            Some(format!("{}: write both, and the compiler proves them", call.why)),
         );
         return;
     }
-    if let Some(other) = cx.hir.panic_handler {
+    if let Some(other) = cx.hir.runtime_calls.get(mark) {
         let other = &cx.hir.funcs[other.0 as usize].name;
-        let message = format!("`{other}` is the `@PanicHandler` of the program already");
+        let message = format!("`{other}` is the `@{mark}` of the program already");
         cx.error(file, range, message, None);
         return;
     }
-    cx.hir.panic_handler = Some(f);
+    cx.hir.runtime_calls.insert(mark, f);
     if crate::facts::os() == "none" {
         cx.hir.exports.push(f);
+    }
+}
+
+/// `@Allocate` and `@Deallocate` go together.
+fn allocator_pair(cx: &mut Cx) {
+    for (mark, other) in [("Allocate", "Deallocate"), ("Deallocate", "Allocate")] {
+        let Some(f) = cx.hir.runtime_calls.get(mark).copied() else { continue };
+        if cx.hir.runtime_calls.contains_key(other) {
+            continue;
+        }
+        let Source::Fun { file, node } = &cx.sources[f.0 as usize] else { continue };
+        let def = &cx.hir.funcs[f.0 as usize];
+        let range = node.children().find(|n| n.kind() == NAME).map_or(def.span.range, |n| n.text_range());
+        let message = format!("`{}` is `@{mark}`, and the program has no `@{other}` function", def.name);
+        cx.error(*file, range, message, Some("a program that gives its own memory also takes it back".into()));
     }
 }
 
