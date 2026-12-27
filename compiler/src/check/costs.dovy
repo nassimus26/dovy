@@ -207,15 +207,26 @@ fun under(p: CostPlace, leaves: List<List<Int>>): List<CostPlace> {
 
 // The functions marked `@NoCopy`, and those that implement or replace a
 // member that is: they are held to it too.
-pub fun noCopyFuncs(cx: Collected): Set<Int> {
+pub fun noCopyFuncs(cx: Collected): Set<Int> = heldTo(cx, "NoCopy")
+
+// The functions marked with the prelude's annotation `name`, and those
+// that implement or replace one.
+internal fun heldTo(cx: Collected, name: String): Set<Int> {
     let program = cx.program
     var out: Set<Int> = Set()
     for u in program.annotations {
         let def = program.annotationDefs[u.ann]
-        if u.on == ON_FUNC and def.builtin and def.name == "NoCopy" {
+        if u.on == ON_FUNC and def.builtin and def.name == name {
             out.add(u.id)
         }
     }
+    return heldFrom(cx, out)
+}
+
+// `marked`, with the functions that implement or replace one of them.
+internal fun heldFrom(cx: Collected, marked: Set<Int>): Set<Int> {
+    let program = cx.program
+    var out = marked
     if out.isEmpty {
         return out
     }
@@ -276,6 +287,29 @@ internal fun noCopyProof(ck: Checker): List<BodyError> {
     return out
 }
 
+// Where the name of a function starts in its file.
+internal fun startOfName(cx: Collected, f: Int): Int {
+    let src = cx.source(f)
+    if src.node < 0 {
+        return 0
+    }
+    let n = src.tree.child(src.node, Kind.NAME)
+    return src.tree.starts[if n >= 0 then n else src.node]
+}
+
+// The line of a place in `text`, from 1.
+internal fun lineAt(text: String, start: Int): Int {
+    var out = 1
+    var i = 0
+    while i < start and i < text.byteCount {
+        if text.__byte(i) == 10 {
+            out += 1
+        }
+        i += 1
+    }
+    return out
+}
+
 internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     internal let cx: Collected = ck.cx
     internal let program: Program = ck.program
@@ -296,14 +330,7 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     // `func * 2 + entry`.
     var copies: Map<Int, CostWhy> = [:]
 
-    internal fun nameStart(f: Int): Int {
-        let src = cx.source(f)
-        if src.node < 0 {
-            return 0
-        }
-        let n = src.tree.child(src.node, Kind.NAME)
-        return src.tree.starts[if n >= 0 then n else src.node]
-    }
+    internal fun nameStart(f: Int): Int = startOfName(cx, f)
 
     // The `show()` of a type, generated or written, or -1.
     internal fun showOf(adt: Int): Int {
@@ -326,18 +353,7 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     internal fun nameOf(f: Int): String = program.funcs[f].name
 
     // The line of a place in the file of `f`, from 1.
-    internal fun lineIn(f: Int, start: Int): Int {
-        let text = cx.source(f).tree.text
-        var out = 1
-        var i = 0
-        while i < start and i < text.byteCount {
-            if text.__byte(i) == 10 {
-                out += 1
-            }
-            i += 1
-        }
-        return out
-    }
+    internal fun lineIn(f: Int, start: Int): Int = lineAt(cx.source(f).tree.text, start)
 
     // A member is marked only where a call through the trait knows it.
     internal fun unmarked(out: inout List<BodyError>) {

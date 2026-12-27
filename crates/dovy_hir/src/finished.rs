@@ -96,9 +96,10 @@ impl<'a> Marks<'a> {
         while let Some(a) = at {
             let def = &self.hir.adts[a.0 as usize];
             if def.impls.iter().any(|i| Some(i.trait_ref.trait_) == self.closeable)
-                || self.consumes.iter().any(
-                    |f| matches!(self.hir.funcs[f.0 as usize].kind, FuncKind::Method { adt: of, .. } if of == a),
-                )
+                || self
+                    .consumes
+                    .iter()
+                    .any(|f| matches!(self.hir.funcs[f.0 as usize].kind, FuncKind::Method { adt: of, .. } if of == a))
             {
                 return true;
             }
@@ -117,9 +118,7 @@ impl<'a> Marks<'a> {
             }
             let def = &self.hir.funcs[f.0 as usize];
             let (message, help) = match def.kind {
-                FuncKind::Trait { trait_, index }
-                    if !self.hir.traits[trait_.0 as usize].members[index].is_static =>
-                {
+                FuncKind::Trait { trait_, index } if !self.hir.traits[trait_.0 as usize].members[index].is_static => {
                     continue;
                 }
                 FuncKind::Method { adt, .. } if self.hir.adts[adt.0 as usize].kind == AdtKind::Class => {
@@ -140,7 +139,7 @@ impl<'a> Marks<'a> {
                     "`@Live` says that a method needs an object that is not finished; remove it here",
                 ),
             };
-            diags.push(Diagnostic { file: u.span.file, range: u.span.range, message, help: Some(help.into()) });
+            diags.push(Diagnostic { file: def.span.file, range: def.span.range, message, help: Some(help.into()) });
         }
     }
 
@@ -162,8 +161,14 @@ impl<'a> Marks<'a> {
             if !certain && hir.lint_suppressed(FuncId(i as u32), "maybe-finished") {
                 continue;
             }
-            let mut w =
-                Walk { marks: self, body, changed: changed_in_lambdas(hir, body), loops: vec![], quiet: 0, found: vec![] };
+            let mut w = Walk {
+                marks: self,
+                body,
+                changed: changed_in_lambdas(hir, body),
+                loops: vec![],
+                quiet: 0,
+                found: vec![],
+            };
             w.expr(root, State::new());
             for f in w.found.iter().filter(|f| f.done.certain == certain) {
                 let files = files.get_or_insert_with(|| Files::new(all));

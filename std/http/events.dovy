@@ -164,6 +164,7 @@ pub class EventSource(internal conn: Connection, internal wire: Wire, internal c
     }
 
     // The next event; null once the server ends the stream.
+    @Live
     pub fun next(): Result<ServerEvent?, HttpError> {
         var event = ""
         var data = List<String>()
