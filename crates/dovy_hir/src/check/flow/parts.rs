@@ -241,18 +241,48 @@ impl Flow<'_, '_> {
             e = tail;
         }
         let Some(all) = self.parts.asked.get(&l).cloned() else { return };
+        // `let t = s`: the fields of `t` are those of `s`. In `n = n.next`,
+        // what `n` was is gone.
+        if let Some((from, base)) = path_of(self.ck, e) {
+            let gone = from == l && (base.starts_with(path) || path.starts_with(&base));
+            for a in all.iter().filter(|a| !gone && a.path.starts_with(path)) {
+                let n = named(&Asked { path: a.path[path.len()..].to_vec(), ..a.clone() });
+                let whole = below(&base, &n);
+                let v = match self.parts.temps.get(&from) {
+                    Some(&held) => self.part_held(held, &whole),
+                    None => self.field_place(from, &whole),
+                };
+                if let Some(v) = v {
+                    self.keep_part(l, a, &v);
+                }
+            }
+            return;
+        }
         for k in self.parts.made.get(&e).cloned().unwrap_or_default() {
             let full = [path, k.path.as_slice()].concat();
             let Some(a) = all.iter().find(|a| a.path == full && a.count == k.count) else { continue };
-            if self.still(&k.value, &k.stamps)
-                && let Some(at) = self.field_place(l, a)
-            {
-                let float = self.float(a.ty).is_some();
-                let low = float.then(|| Self::low(&at).equals(&Self::low(&k.value))).flatten();
-                for f in at.equals(&k.value).into_iter().chain(low) {
-                    self.st.facts.add(&f);
-                }
+            if self.still(&k.value, &k.stamps) {
+                self.keep_part(l, a, &k.value);
             }
+        }
+    }
+
+    /// What is known of the part `a` of what a temporary holds, the value
+    /// of `e`.
+    fn part_held(&self, e: ExprId, a: &Asked) -> Option<Linear> {
+        match *self.ck.kind(e) {
+            ExprKind::Block { tail: Some(tail), .. } => self.part_held(tail, a),
+            _ => self.known(e, &a.path, a.count),
+        }
+    }
+
+    /// The part `a` of `l` is `value`.
+    fn keep_part(&mut self, l: LocalId, a: &Asked, value: &Linear) {
+        let Some(at) = self.field_place(l, a) else { return };
+        let float = self.float(a.ty).is_some();
+        let low = float.then(|| Self::low(&at).equals(&Self::low(value))).flatten();
+        for f in at.equals(value).into_iter().chain(low) {
+            self.st.facts.add(&f);
         }
     }
 
