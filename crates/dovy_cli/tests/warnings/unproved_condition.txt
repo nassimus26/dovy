@@ -8,12 +8,12 @@ type Port = Int where 1 <= it and it <= 65535
 
 fun open(p: Port): Int = 1000 / p
 
-fun pick(xs: List<String>, n: Int): String {
+pub fun pick(xs: List<String>, n: Int): String {
     let first = xs[n] // checked
     return first + xs[n]
 }
 
-fun loud(n: Int, low: Bool): Int {
+pub fun loud(n: Int, low: Bool): Int {
     require(n > 0)
     let k = if low { n } else { n + 1 } // checked
     return open(k) // checked
@@ -23,10 +23,13 @@ fun next(n: Int): Int
     requires n < 1000
 = n + 1
 
-fun more(n: Int): Int = next(n) // checked
+pub fun more(n: Int): Int = next(n) // checked
+
+// Every call of a private function proves its index.
+fun at(xs: List<String>, n: Int): String = xs[n]
 
 @Suppress("unproved-condition")
-fun quiet(n: Int): Int = open(n) + 1
+pub fun quiet(n: Int): Int = open(n) + 1
 
 @Suppress("unproved-condition")
 class Quiet(var port: Port) {
@@ -35,6 +38,7 @@ class Quiet(var port: Port) {
 
 fun main() {
     print(pick(["x"], 0))
+    print(at(["x"], 0) + at(["y", "z"], 1))
     print(loud(1, true) + more(2) + quiet(3)) // checked
     Quiet(80).move(81)
 }

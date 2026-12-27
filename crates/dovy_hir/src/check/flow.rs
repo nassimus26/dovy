@@ -23,7 +23,7 @@ use super::known::{Ask, Linear, compared, said_of, said_with, span, span_text};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Clause, Named};
-use crate::facts_report;
+use crate::facts_report::{self, Listed};
 use crate::{
     AdtKind, BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty,
     UnOp,
