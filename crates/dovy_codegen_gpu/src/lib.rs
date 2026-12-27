@@ -168,45 +168,17 @@ fn field(program: &Program, l: LayoutId, name: &str) -> Option<u32> {
     program.layouts[l.0 as usize].fields.iter().find(|f| f.name == name).map(|f| f.offset)
 }
 
-/// The kernel called by launcher `launcher`, a function generated next to
-/// it (`dovy_hir::kernel`): the function it calls, itself or through the
-/// closure it runs the threads in, whose first parameter is a `Thread`.
-pub fn kernel_of(program: &Program, launcher: FuncId) -> Option<FuncId> {
-    let mut todo = vec![(launcher, 0)];
-    let mut seen = vec![launcher];
-    while let Some((id, depth)) = todo.pop() {
-        let f = &program.functions[id.0 as usize];
-        for b in &f.blocks {
-            for s in &b.stmts {
-                let mut next = Vec::new();
-                match &s.kind {
-                    Stmt::Call { callee: Callee::Func(k), args, .. } => {
-                        let kf = &program.functions[k.0 as usize];
-                        if let Some(&p) = kf.params.first()
-                            && is_named(program, kf.locals[p.0 as usize], "Thread")
-                        {
-                            return Some(*k);
-                        }
-                        next.push(*k);
-                        for a in args {
-                            if let Operand::Const(Const::FuncAddr(c)) = a {
-                                next.push(*c);
-                            }
-                        }
-                    }
-                    Stmt::Assign(_, Rvalue::Use(Operand::Const(Const::FuncAddr(c)))) => next.push(*c),
-                    _ => {}
-                }
-                for n in next {
-                    if depth < 3 && !seen.contains(&n) {
-                        seen.push(n);
-                        todo.push((n, depth + 1));
-                    }
-                }
-            }
-        }
-    }
-    None
+/// The kernel whose PTX the function `stub`, `__kernelPtx_name`, gives
+/// (`dovy_hir::kernel`): the function `name` of its file, whose first
+/// parameter is a `Thread`.
+pub fn kernel_of(program: &Program, stub: FuncId, name: &str) -> Option<FuncId> {
+    let file = program.functions[stub.0 as usize].loc.file;
+    let is_kernel = |f: &dovy_mir::Function| {
+        f.loc.file == file
+            && f.name == name
+            && f.params.first().is_some_and(|p| is_named(program, f.locals[p.0 as usize], "Thread"))
+    };
+    program.functions.iter().position(is_kernel).map(|i| FuncId(i as u32))
 }
 
 /// Read kernel `id` of `program`, named `name`, for the GPU writers.
