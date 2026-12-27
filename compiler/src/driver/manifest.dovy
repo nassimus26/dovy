@@ -83,6 +83,10 @@ internal class Manifest(pub name: String) {
     // `[modules]` (12.3): each module, a package of the project with its
     // sub-packages, and the packages of the project it may import.
     pub var modules: List<(String, List<String>)> = []
+    // `[test.recursive-comparison]` (19.3): what every
+    // `usingRecursiveComparison()` of the project's tests starts with, as
+    // the arguments of the prelude's `__comparedAs`; empty without one.
+    pub var compared: String = ""
     pub var registries: List<(String, String)> = []
     pub var patches: List<(String, Source)> = []
     pub var releaseDeps: Bool = false
@@ -121,6 +125,71 @@ internal class Manifest(pub name: String) {
     // `installer = "pip"`: the interpreter's own pip instead of uv.
     pub var pyPip: Bool = false
 }
+
+const COMPARED: String = "[test.recursive-comparison]"
+
+// `[test.recursive-comparison]` as the arguments of `__comparedAs`.
+fun comparedOf(testing: JsonValue): Result<String, String> {
+    let test = tableOf(testing) ?? return Err("[test] must be a table")
+    for f in sortedMembers(test) {
+        if f.key != "recursive-comparison" {
+            return Err("[test]: unknown key `${f.key}`; [test] takes `recursive-comparison`")
+        }
+    }
+    let given = memberOf(test, "recursive-comparison") ?? return Ok("")
+    let t = tableOf(given) ?? return Err("$COMPARED must be a table, like `ignore-types = [\"Instant\"]`")
+    let names = ["ignore-fields", "ignore-types", "ignore-fields-matching"]
+    var lists = ["", "", ""]
+    var anyOrder = false
+    var strict = false
+    var tolerance = "0.0"
+    var time = "null"
+    for f in sortedMembers(t) {
+        let k = f.key
+        let at = names.indexOf(k)
+        if at != null {
+            let wrong = "$COMPARED $k lists strings, like `$k = []`"
+            let items = match f.value {
+                JsonValue.Array(items) -> items
+                else                   -> return Err(wrong)
+            }
+            var texts: List<String> = []
+            for x in items {
+                texts.add(dovyLiteral(stringOf(x) ?? return Err(wrong)))
+            }
+            lists[at] = texts.join(", ")
+        } else if k == "ignore-collection-order" or k == "strict-types" {
+            let on = boolOf(f.value) ?? return Err("$COMPARED $k is `true` or `false`")
+            if k == "strict-types" {
+                strict = on
+            } else {
+                anyOrder = on
+            }
+        } else if k == "tolerance" {
+            let x = match f.value {
+                JsonValue.Integer(n) -> f64(n)
+                JsonValue.Number(n)  -> n
+                else                 -> -1.0
+            }
+            if not (x >= 0.0 and x <= 1e308) {
+                return Err("$COMPARED tolerance is a number, like 0.001")
+            }
+            tolerance = "$x"
+        } else if k == "time-tolerance" {
+            let text = stringOf(f.value) ?? ""
+            if not Regex("[0-9]+(ns|us|ms|s|min|h)").matches(text) {
+                return Err("$COMPARED time-tolerance is a duration, like \"1s\"")
+            }
+            time = text
+        } else {
+            return Err("$COMPARED: unknown key `$k`; it takes `ignore-fields`, `ignore-types`, `ignore-fields-matching`, `ignore-collection-order`, `strict-types`, `tolerance` and `time-tolerance`")
+        }
+    }
+    return Ok("[${lists[0]}], [${lists[1]}], [${lists[2]}], $anyOrder, $strict, $tolerance, $time")
+}
+
+// `text` as a string of Dovy source.
+fun dovyLiteral(text: String): String = "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n")}\""
 
 // The members of a table, or null when `v` is not one.
 internal fun tableOf(v: JsonValue?): List<JsonMember>? = match v {
@@ -818,6 +887,10 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             }
             m.experimental.add(name)
         }
+    }
+    let testing = memberOf(table, "test")
+    if testing != null {
+        m.compared = comparedOf(testing)?
     }
     let modules = memberOf(table, "modules")
     if modules != null {

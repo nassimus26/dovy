@@ -69,6 +69,7 @@ fn describe(path: &Path) -> Option<String> {
 pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
     if args.explain
         || args.pgo.is_some()
+        || args.prerender.is_some()
         || args.size_report
         || args.timings
         || args.sbom.is_some()

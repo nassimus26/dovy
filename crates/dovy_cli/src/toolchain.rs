@@ -51,9 +51,6 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
         let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: Some(clang), sysroot: None });
     }
-    if triple.starts_with("wasm32") {
-        return Err(format!("building for {name} arrives with the WebAssembly targets (Phase 7 of the roadmap)"));
-    }
     if crate::targets::ios(triple) {
         return ios_toolchain(triple);
     }

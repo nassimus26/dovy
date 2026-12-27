@@ -345,6 +345,11 @@ fn known_runners(host: &str, target: &str, is_dir: &dyn Fn(&str) -> bool) -> Opt
         return None;
     }
     let one = |program: &str| vec![program.to_string()];
+    // A module for WASI: a host that sees the working directory.
+    if target == "wasm32-wasi" {
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        return Some(vec![words(&["wasmtime", "run", "--dir=."]), words(&["wasmer", "run", "--dir=."])]);
+    }
     if os == "windows" && host_os != "windows" && arch == host_arch {
         return Some(vec![one("wine64"), one("wine")]);
     }
@@ -491,7 +496,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench, &places),
+        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args), args.bench, &places, &unit.compared),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -867,6 +872,7 @@ fn runner(
     seeds: &[i64],
     bench: bool,
     places: &[(String, String)],
+    compared: &str,
 ) -> String {
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     let mut s = String::from(if bench { "import perf\n\n" } else { "" });
@@ -931,6 +937,7 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
             }
             None => call,
         };
+        let call = if compared.is_empty() { call } else { format!("__comparedAs({compared}, {{ {call} }})") };
         writeln!(
             s,
             "\nfun __outcome_{k}(): String {{\n    match {call} {{\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }}\n}}"

@@ -153,8 +153,6 @@ fn dovyc_builds_programs_for_another_machine_as_dovy_does() {
     let by_dovy = dovy(&dir.join("hello"), &dir.join("home"), &["build", "--target", "plan9-x64", "hello.dovy"]);
     assert!(!o.status.success() && stderr(&o).contains("unknown target `plan9-x64`"), "{}", stderr(&o));
     assert_eq!(stderr(&o), stderr(&by_dovy));
-    let o = build(&[], &out, "wasm32-wasi");
-    assert!(!o.status.success() && stderr(&o).contains("WebAssembly targets"), "{}", stderr(&o));
 }
 
 /// The C libraries of a project, built from Git with CMake, from an

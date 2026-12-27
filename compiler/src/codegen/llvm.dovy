@@ -733,5 +733,6 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     if m.primary() {
         m.entryPoints()
     }
-    return Ok(m.finish())
+    let ir = m.finish()
+    return Ok(if isWasm(triple) then wasmIr(ir) else ir)
 }

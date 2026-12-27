@@ -55,6 +55,10 @@ pub struct Manifest {
     /// with its sub-packages, and the packages of the project it may
     /// import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// `[test.recursive-comparison]` (chapter 19.3): what every
+    /// `usingRecursiveComparison()` of the project's tests starts with, as
+    /// the arguments of the prelude's `__comparedAs`; empty without one.
+    pub compared: String,
     /// `[package] prefer-native = false` (15.10): Python packages are used
     /// even where a library of Dovy's own replaces them.
     pub prefer_native: bool,
@@ -279,6 +283,61 @@ fn stack_size(name: &str, key: &str, t: &toml::Table, step: u32, most: u32) -> R
             most >> 10
         )),
     }
+}
+
+/// `[test.recursive-comparison]` as the arguments of `__comparedAs`.
+fn compared(test: &toml::Value) -> Result<String, String> {
+    const AT: &str = "[test.recursive-comparison]";
+    let test = test.as_table().ok_or("[test] must be a table")?;
+    if let Some(k) = test.keys().find(|k| *k != "recursive-comparison") {
+        return Err(format!("[test]: unknown key `{k}`; [test] takes `recursive-comparison`"));
+    }
+    let Some(t) = test.get("recursive-comparison") else { return Ok(String::new()) };
+    let t = t.as_table().ok_or_else(|| format!("{AT} must be a table, like `ignore-types = [\"Instant\"]`"))?;
+    let mut lists = [const { String::new() }; 3];
+    let (mut any_order, mut strict) = (false, false);
+    let (mut tolerance, mut time) = ("0.0".to_string(), "null".to_string());
+    for (k, v) in t {
+        let list = ["ignore-fields", "ignore-types", "ignore-fields-matching"].iter().position(|n| n == k);
+        if let Some(i) = list {
+            let texts = v.as_array().and_then(|l| l.iter().map(|x| x.as_str()).collect::<Option<Vec<_>>>());
+            let texts = texts.ok_or_else(|| format!("{AT} {k} lists strings, like `{k} = []`"))?;
+            lists[i] = texts.iter().map(|x| literal(x)).collect::<Vec<_>>().join(", ");
+            continue;
+        }
+        match k.as_str() {
+            "ignore-collection-order" | "strict-types" => {
+                let on = v.as_bool().ok_or_else(|| format!("{AT} {k} is `true` or `false`"))?;
+                if k == "strict-types" { strict = on } else { any_order = on }
+            }
+            "tolerance" => {
+                let x =
+                    v.as_float().or_else(|| v.as_integer().map(|n| n as f64)).filter(|x| *x >= 0.0 && x.is_finite());
+                tolerance = format!("{:?}", x.ok_or_else(|| format!("{AT} tolerance is a number, like 0.001"))?);
+            }
+            "time-tolerance" => {
+                let text = v.as_str().filter(|x| {
+                    let unit = x.trim_start_matches(|c: char| c.is_ascii_digit());
+                    unit.len() < x.len() && matches!(unit, "ns" | "us" | "ms" | "s" | "min" | "h")
+                });
+                time = text.ok_or_else(|| format!("{AT} time-tolerance is a duration, like \"1s\""))?.to_string();
+            }
+            _ => {
+                return Err(format!(
+                    "{AT}: unknown key `{k}`; it takes `ignore-fields`, `ignore-types`, `ignore-fields-matching`, \
+                     `ignore-collection-order`, `strict-types`, `tolerance` and `time-tolerance`"
+                ));
+            }
+        }
+    }
+    let [fields, types, matching] = lists;
+    Ok(format!("[{fields}], [{types}], [{matching}], {any_order}, {strict}, {tolerance}, {time}"))
+}
+
+/// `text` as a string of Dovy source.
+fn literal(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('\n', "\\n");
+    format!("\"{text}\"")
 }
 
 impl Manifest {
@@ -1204,6 +1263,10 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         features,
         experimental,
         modules,
+        compared: match table.get("test") {
+            Some(t) => compared(t)?,
+            None => String::new(),
+        },
         embed_sbom,
         description,
         repository,

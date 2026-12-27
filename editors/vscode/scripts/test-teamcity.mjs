@@ -68,7 +68,9 @@ const reader = new TeamCityReader();
 const events = [];
 for (let i = 0; i < stdout.length; i += 7) events.push(...reader.push(stdout.slice(i, i + 7)));
 events.push(...reader.end());
-const tests = events.filter((e) => e.kind !== "output");
+// `dovy test` runs the tests in parallel: each reports when it is done, so
+// what is fixed is the order within one test.
+const tests = events.filter((e) => e.kind !== "output").sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 assert.deepEqual(tests.map((e) => e.kind), ["started", "finished", "started", "failed", "finished"]);
 assert.equal(tests[0].name, "adds");
 assert.equal(tests[0].line, 7);
