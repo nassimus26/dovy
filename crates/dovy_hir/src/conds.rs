@@ -12,7 +12,9 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 use smallvec::smallvec;
 
+use crate::Ty;
 use crate::check::prove::{Exact, Form, Ineq};
+use crate::contracts::Clause;
 
 /// The ends of a set that has none: every number a condition names lies
 /// strictly between them, so `LEAST` reads as "however small" and `MOST`
@@ -118,11 +120,24 @@ pub struct Cond {
     /// The condition as the proof procedure takes it (32.9), in the order
     /// written; place 0 is the subject.
     pub(crate) form: Form,
+    /// The type it is a condition on.
+    pub(crate) ty: Ty,
+    /// The conditions that call a predicate, `isOrdered(it)`, each over
+    /// `it` as its one parameter: the type is then entered only by a test
+    /// the program writes (32.7).
+    pub(crate) opaque: Vec<Clause>,
+}
+
+impl Cond {
+    /// Whether it says something of numbers on its own.
+    pub(crate) fn numeric(&self) -> bool {
+        self.opaque.is_empty() || !matches!(&self.form, Form::All(parts) if parts.is_empty())
+    }
 }
 
 /// What a condition that this stage does not read is told.
 pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, an integer, or `it.count`, of a list, \
-     with integer constants, joined by `and`, `or` and `not` (32.16)";
+     with integer constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)";
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \

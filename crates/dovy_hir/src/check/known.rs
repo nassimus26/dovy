@@ -12,7 +12,7 @@ use smallvec::smallvec;
 use super::BodyCk;
 use super::opaque::CALLED;
 use super::prove::{Exact, Form, Ineq, Terms};
-use crate::conds::{LEAST, MOST, Set, Subject};
+use crate::conds::{Cond, LEAST, MOST, Set, Subject};
 use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
 
 /// A sum of places, each with its coefficient, and a constant: the places
@@ -134,6 +134,8 @@ pub(super) struct Ask {
     /// The temporary its check uses, made with the locals of the lambda
     /// the value is in.
     pub tmp: LocalId,
+    /// The program wrote the test: `Sorted(xs)`, `xs as Sorted`.
+    pub written: bool,
 }
 
 impl BodyCk<'_> {
@@ -144,10 +146,20 @@ impl BodyCk<'_> {
 
     /// `value` must meet the condition `c`.
     pub(super) fn hold(&mut self, value: ExprId, c: u32) {
+        self.ask(value, c, false);
+    }
+
+    /// The same where the program wrote the test itself, `Sorted(xs)`: a
+    /// predicate runs there (32.7).
+    pub(super) fn hold_written(&mut self, value: ExprId, c: u32) {
+        self.ask(value, c, true);
+    }
+
+    fn ask(&mut self, value: ExprId, cond: u32, written: bool) {
         let ty = self.ty(value);
         if !matches!(ty, Ty::Error | Ty::Never) {
             let tmp = self.temp(ty);
-            self.asks.push(Ask { value, cond: c, tmp });
+            self.asks.push(Ask { value, cond, tmp, written });
         }
     }
 
@@ -176,7 +188,7 @@ impl BodyCk<'_> {
         let ty = self.ty(value);
         let tmp = self.temp(ty);
         let cond = self.cx.hir.conds[c as usize].clone();
-        (tmp, self.test_of(tmp, ty, &cond.set, cond.subject, range))
+        (tmp, self.test_of(tmp, ty, &cond, range))
     }
 
     /// Whether a value of the type `from` can be tested for the condition
@@ -237,19 +249,22 @@ impl BodyCk<'_> {
     /// Checks the condition where the value is computed, keeping its id:
     /// `let tmp = value; require(test, "..."); tmp`.
     pub(super) fn check_here(&mut self, ask: Ask) {
-        let Ask { value, cond, tmp } = ask;
+        let Ask { value, cond, tmp, .. } = ask;
         let (ty, range) = (self.ty(value), self.range(value));
         let cond = self.cx.hir.conds[cond as usize].clone();
         let what = match cond.subject {
             Subject::It => "it",
             Subject::Count => "its count",
         };
-        let test = self.test_of(tmp, ty, &cond.set, cond.subject, range);
-        let read = self.read_subject(tmp, ty, cond.subject, range);
-        let text =
-            format!("this is not {} `{}`, which meets `{}`: {what} is ", article(&cond.name), cond.name, cond.text);
-        let message =
-            self.alloc(ExprKind::Interp(vec![InterpPart::Text(text), InterpPart::Expr(read)]), Ty::Str, range);
+        let test = self.test_of(tmp, ty, &cond, range);
+        let text = format!("this is not {} `{}`, which meets `{}`", article(&cond.name), cond.name, cond.text);
+        let parts = if cond.numeric() {
+            let read = self.read_subject(tmp, ty, cond.subject, range);
+            vec![InterpPart::Text(format!("{text}: {what} is ")), InterpPart::Expr(read)]
+        } else {
+            vec![InterpPart::Text(text)]
+        };
+        let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
         let moved = ExprId(self.body.exprs.len() as u32);
@@ -269,9 +284,22 @@ impl BodyCk<'_> {
         }
     }
 
+    /// Whether `tmp` meets `cond`: its numbers first, then its predicates.
+    fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
+        let mut test = cond.numeric().then(|| self.set_test(tmp, ty, &cond.set, cond.subject, range));
+        for c in &cond.opaque {
+            let Some(one) = self.clause_test(c, &[Some(tmp)], None, range) else { continue };
+            test = Some(match test {
+                Some(t) => self.alloc(ExprKind::Logic(Logic::And, t, one), Ty::Bool, range),
+                None => one,
+            });
+        }
+        test.unwrap_or_else(|| self.error_expr(range))
+    }
+
     /// Whether the subject of `tmp` is in `set`: an `or` of its intervals,
     /// each written with the ends its type does not already give.
-    fn test_of(&mut self, tmp: LocalId, ty: Ty, set: &Set, subject: Subject, range: TextRange) -> ExprId {
+    fn set_test(&mut self, tmp: LocalId, ty: Ty, set: &Set, subject: Subject, range: TextRange) -> ExprId {
         let (least, most, number) = match (subject, ty) {
             (Subject::It, Ty::Int(t)) => (t.min().max(LEAST), t.max().min(MOST), ty),
             _ => (0, MOST, Ty::INT),

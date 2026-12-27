@@ -5742,7 +5742,7 @@ impl<'a> BodyCk<'a> {
                 self.expr(&node, Expect::Ty(t))
             };
             if self.ty(made) == t {
-                self.hold(made, c);
+                self.hold_written(made, c);
             }
             return made;
         }

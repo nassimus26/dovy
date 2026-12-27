@@ -206,6 +206,20 @@ impl BodyCk<'_> {
         }
     }
 
+    /// The clause `c` as a test, where these locals hold what it names.
+    pub(super) fn clause_test(
+        &mut self,
+        c: &Clause,
+        params: &[Option<LocalId>],
+        result: Option<LocalId>,
+        range: TextRange,
+    ) -> Option<ExprId> {
+        let reads = clause_reads(c, params, result)?;
+        let whole = |i: Option<usize>| i.map_or(result, |i| params.get(i).copied().flatten());
+        let calls = c.calls.iter().map(|call| self.clause_call(call, whole, range)).collect::<Option<Vec<_>>>()?;
+        Some(self.said_test(&c.said, &reads, &calls, range))
+    }
+
     /// `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
     fn clause_check(
         &mut self,
@@ -215,17 +229,8 @@ impl BodyCk<'_> {
         result: Option<LocalId>,
         range: TextRange,
     ) -> Option<Stmt> {
-        let mut reads = Vec::new();
-        for n in &c.named {
-            let local = match n.param {
-                Some(i) => params.get(i).copied().flatten()?,
-                None => result?,
-            };
-            reads.push((local, n.count));
-        }
-        let whole = |i: Option<usize>| i.map_or(result, |i| params.get(i).copied().flatten());
-        let calls = c.calls.iter().map(|call| self.clause_call(call, whole, range)).collect::<Option<Vec<_>>>()?;
-        let test = self.said_test(&c.said, &reads, &calls, range);
+        let test = self.clause_test(c, params, result, range)?;
+        let reads = clause_reads(c, params, result)?;
         let word = if c.ensures { "ensures" } else { "requires" };
         let mut parts = Vec::new();
         let mut before = format!("`{}` {word} `{}`", self.short_name(func), c.text);
@@ -324,4 +329,14 @@ impl BodyCk<'_> {
         let args = args.into_iter().enumerate().collect();
         self.alloc(ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: Vec::new() }, ty, range)
     }
+}
+
+/// The local that holds each place `c` names, and whether its count is meant.
+fn clause_reads(
+    c: &Clause,
+    params: &[Option<LocalId>],
+    result: Option<LocalId>,
+) -> Option<Vec<(LocalId, bool)>> {
+    let of = |i: Option<usize>| i.map_or(result, |i| params.get(i).copied().flatten());
+    c.named.iter().map(|n| Some((of(n.param)?, n.count))).collect()
 }

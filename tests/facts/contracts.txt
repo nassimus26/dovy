@@ -208,3 +208,27 @@
   }
 = compatible json/Shape.side: what it requires changed from `n > 0` to `n >= 1`
 =     every call it accepted is still accepted
+
+# a clause with a predicate that stays, and a number that changes
+- pub fun f(xs: List<Int>, n: Int): Int requires isOrdered(xs) and n > 0 requires isOrdered(xs) = 1
++ pub fun f(xs: List<Int>, n: Int): Int requires isOrdered(xs) = 1
+= compatible json/f: what it requires changed from `isOrdered(xs) and n > 0`, `isOrdered(xs)` to `isOrdered(xs)`
+=     every call it accepted is still accepted
+
+# a predicate asked for the first time
+- pub fun f(xs: List<Int>): Int = 1
++ pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
+= not decided json/f: now requires `isOrdered(xs)`
+=     whether every call it accepted is still accepted is not decided
+
+# a predicate no longer asked
+- pub fun f(xs: List<Int>, n: Int): Int requires isOrdered(xs) requires n > 0 = 1
++ pub fun f(xs: List<Int>, n: Int): Int requires n >= 0 = 1
+= compatible json/f: what it requires changed from `isOrdered(xs)`, `n > 0` to `n >= 0`
+=     every call it accepted is still accepted
+
+# a stronger number beside a predicate is not decided
+- pub fun f(xs: List<Int>, n: Int): Int requires isOrdered(xs) requires n > 0 = 1
++ pub fun f(xs: List<Int>, n: Int): Int requires isOrdered(xs) requires n > 1 = 1
+= not decided json/f: what it requires changed from `isOrdered(xs)`, `n > 0` to `isOrdered(xs)`, `n > 1`
+=     whether every call it accepted is still accepted is not decided

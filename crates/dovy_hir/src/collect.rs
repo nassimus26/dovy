@@ -905,6 +905,9 @@ impl Cx {
         let (file, node, name) = (self.aliases[id].file, self.aliases[id].node.clone(), self.aliases[id].name.clone());
         let Some(clause) = child(&node, WHERE_CLAUSE) else { return inherited };
         let Some(expr) = clause.children().next() else { return inherited };
+        if expr.descendants().any(|n| n.kind() == CALL_EXPR) {
+            return self.opaque_cond(name, file, &expr, t, inherited);
+        }
         let (subject, set, form) = match read(&expr) {
             Ok(found) => found,
             Err(range) => {
@@ -940,9 +943,11 @@ impl Cx {
             );
             return inherited;
         }
-        let mut cond = Cond { name, text: one_line(&expr.text().to_string()), subject, set, form };
+        let text = one_line(&expr.text().to_string());
+        let mut cond = Cond { name, text, subject, set, form, ty: t, opaque: Vec::new() };
         if let Some(i) = inherited {
             let first = self.hir.conds[i as usize].clone();
+            cond.opaque = first.opaque;
             if first.subject == subject {
                 cond.set = cond.set.intersect(&first.set);
                 cond.form = crate::check::prove::Form::All(vec![first.form, cond.form]);
@@ -962,6 +967,48 @@ impl Cx {
                 Some("a type nothing can have is not useful; check the bounds".into()),
             );
         }
+        self.hir.conds.push(cond);
+        Some(self.hir.conds.len() as u32 - 1)
+    }
+
+    /// The condition of an alias that calls a predicate (32.7).
+    fn opaque_cond(
+        &mut self,
+        name: String,
+        file: usize,
+        expr: &SyntaxNode,
+        t: Ty,
+        inherited: Option<u32>,
+    ) -> Option<u32> {
+        use crate::check::prove::Form;
+        use crate::conds::{Cond, Set, Subject, UNREAD};
+        if t == Ty::Error {
+            return inherited;
+        }
+        let list = match self.prelude_item("List") {
+            Some(Item::Adt(l)) => Some(l),
+            _ => None,
+        };
+        let it = [Param { name: "it".into(), ty: t, default: None, inout: false, lazy: false, variadic: false }];
+        let mut clause = match crate::contracts::read_condition(&self.hir, list, expr, &it, None, false) {
+            Ok(clause) => clause,
+            Err((range, ..)) => {
+                let what = format!("this part of the condition of `{name}` is not read yet");
+                self.error(file, range, what, Some(UNREAD.into()));
+                return inherited;
+            }
+        };
+        clause.calls.iter_mut().for_each(|c| c.file = file);
+        let subject = if matches!(t, Ty::Int(_)) { Subject::It } else { Subject::Count };
+        let text = clause.text.clone();
+        let mut cond =
+            Cond { name, text, subject, set: Set::all(), form: Form::All(Vec::new()), ty: t, opaque: Vec::new() };
+        if let Some(i) = inherited {
+            let first = self.hir.conds[i as usize].clone();
+            cond.text = format!("{} and {}", first.text, cond.text);
+            (cond.set, cond.form, cond.opaque) = (first.set, first.form, first.opaque);
+        }
+        cond.opaque.push(clause);
         self.hir.conds.push(cond);
         Some(self.hir.conds.len() as u32 - 1)
     }

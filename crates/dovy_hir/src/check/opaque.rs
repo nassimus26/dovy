@@ -127,6 +127,15 @@ impl Flow<'_, '_> {
     /// `at` holds what `e` gave.
     pub(super) fn holds(&mut self, at: (LocalId, Vec<usize>), e: Option<ExprId>) {
         if let Some(&v) = e.and_then(|e| self.opaque.given.get(&e)) {
+            // The listing names a value by the first variable that holds it.
+            let named = |l: LocalId| l != GIVEN && self.ck.body.locals[l.0 as usize].name != "<temp>";
+            if let Arg::Value(n) = v
+                && at.1.is_empty()
+                && named(at.0)
+                && !matches!(self.opaque.names[n as usize], Name::Local(l) if named(l))
+            {
+                self.opaque.names[n as usize] = Name::Local(at.0);
+            }
             self.st.values.insert(at, v);
         }
     }
@@ -236,8 +245,42 @@ impl Flow<'_, '_> {
             let facts = goal.as_ref().map_or(Vec::new(), |g| self.said_of(g));
             crate::facts_report::record(self.ck.entry(pledge.call, "", c.text.clone(), known, facts));
         }
-        if !known {
+        // A predicate that was not found is reported where it is written.
+        if !known && c.calls.iter().all(|c| c.func.is_some()) {
             self.ck.not_known(c, pledge);
+        }
+    }
+
+    /// What the predicates of the condition `c` say of `v`, whose number or
+    /// count is `what`: one for each of its clauses, where it can be said.
+    pub(super) fn opaque_asked(&mut self, c: u32, v: Option<Arg>, what: Option<&Linear>) -> Vec<Option<Form>> {
+        let clauses = self.ck.cx.hir.conds[c as usize].opaque.clone();
+        let mut out = Vec::new();
+        for c in &clauses {
+            let each = c.named.iter().map(|_| what.cloned()).collect::<Option<Vec<_>>>();
+            let calls = self.calls_of(c, |_, _| v);
+            out.push(each.zip(calls).and_then(|(each, calls)| said_with(&c.form, &each, &calls)));
+        }
+        out
+    }
+
+    /// `v` meets the condition `c`: what its predicates say is a fact.
+    pub(super) fn meets_opaque(&mut self, c: u32, v: Option<Arg>, what: Option<&Linear>) {
+        for f in self.opaque_asked(c, v, what).into_iter().flatten() {
+            self.st.learn(&f);
+        }
+    }
+
+    /// The local `l` has begun, and holds its value: what the predicates of
+    /// its type say of it.
+    pub(super) fn begun(&mut self, l: LocalId) {
+        for (_, c) in self.ck.met.clone().into_iter().filter(|m| m.0 == l) {
+            if self.ck.cx.hir.conds[c as usize].opaque.is_empty() || !self.is_place(l) {
+                continue;
+            }
+            let what = self.read(l, self.ck.body.locals[l.0 as usize].ty);
+            let v = self.held((l, Vec::new()), Name::Local(l));
+            self.meets_opaque(c, Some(v), what.as_ref());
         }
     }
 
@@ -367,6 +410,26 @@ impl BodyCk<'_> {
         Some(self.alloc(kind, Ty::Bool, range))
     }
 
+    /// Reports a value that is not known to meet the condition `c`, which
+    /// only a test the program writes shows.
+    pub(super) fn not_met(&mut self, value: ExprId, c: u32) {
+        let cond = self.cx.hir.conds[c as usize].clone();
+        if cond.opaque.iter().flat_map(|c| &c.calls).any(|c| c.func.is_none()) {
+            return;
+        }
+        let (name, a) = (&cond.name, super::known::article(&cond.name));
+        let own = match *self.kind(value) {
+            ExprKind::Local(l) => Some(self.body.locals[l.0 as usize].name.clone()).filter(|n| n != "<temp>"),
+            _ => None,
+        };
+        let help = match own {
+            Some(x) => format!("test it: `if {x} is {name} {{ ... }}`, or `{name}({x})`, which fails where it is not one"),
+            None => format!("test it: `{name}(...)` runs the test, and fails where it is not one"),
+        };
+        let what = format!("this is not known to be {a} `{name}`, which meets `{}`", cond.text);
+        self.error_help(self.range(value), what, help);
+    }
+
     /// Reports a clause with an opaque part that is not a fact at a call.
     pub(super) fn not_known(&mut self, c: &Clause, pledge: &Pledge) {
         let name = self.short_name(pledge.func);
@@ -457,19 +520,41 @@ pub(crate) fn resolve(cx: &mut Cx) {
     funcs.sort_by_key(|f| f.0);
     for f in funcs {
         let mut clauses = cx.hir.contracts.remove(&f).unwrap_or_default();
-        for c in &mut clauses {
-            for k in 0..c.calls.len() {
-                c.calls[k].file = cx.hir.funcs[f.0 as usize].span.file;
-                c.calls[k].func = predicate_of(cx, f, &c.calls[k]);
-                cx.hir.predicates.extend(c.calls[k].func);
-            }
+        let def = &cx.hir.funcs[f.0 as usize];
+        let file = def.span.file;
+        let own: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        let whole = Named { func: Some(f), params: own, ret: def.ret };
+        for call in clauses.iter_mut().flat_map(|c| &mut c.calls) {
+            call.file = file;
+            call.func = predicate_of(cx, &whole, call);
+            cx.hir.predicates.extend(call.func);
         }
         cx.hir.contracts.insert(f, clauses);
     }
+    for i in 0..cx.hir.conds.len() {
+        let mut clauses = std::mem::take(&mut cx.hir.conds[i].opaque);
+        let whole = Named { func: None, params: vec![("it".into(), cx.hir.conds[i].ty)], ret: Ty::Unit };
+        // Those of the alias this one names were found with it.
+        for call in clauses.iter_mut().flat_map(|c| &mut c.calls) {
+            let before = cx.hir.conds[..i].iter().flat_map(|c| &c.opaque).flat_map(|c| &c.calls);
+            let same = before.into_iter().find(|c| (c.file, c.range) == (call.file, call.range)).map(|c| c.func);
+            call.func = same.unwrap_or_else(|| predicate_of(cx, &whole, call));
+            cx.hir.predicates.extend(call.func);
+        }
+        cx.hir.conds[i].opaque = clauses;
+    }
 }
 
-fn predicate_of(cx: &mut Cx, f: FuncId, call: &Called) -> Option<FuncId> {
-    let file = cx.hir.funcs[f.0 as usize].span.file;
+/// What the arguments of a call in a clause name.
+struct Named {
+    /// The function the clause is of.
+    func: Option<FuncId>,
+    params: Vec<(String, Ty)>,
+    ret: Ty,
+}
+
+fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
+    let file = call.file;
     let name = &call.name;
     let found = match name.split_once('.') {
         None => cx.lookup(file, name),
@@ -495,7 +580,7 @@ fn predicate_of(cx: &mut Cx, f: FuncId, call: &Called) -> Option<FuncId> {
             PURE,
         );
     }
-    if func == f
+    if Some(func) == whole.func
         || cx.hir.contracts.contains_key(&func)
         || (0..def.params.len()).any(|i| cx.hir.param_conds.contains_key(&(func, i)))
     {
@@ -517,10 +602,9 @@ fn predicate_of(cx: &mut Cx, f: FuncId, call: &Called) -> Option<FuncId> {
     }
     let mut inf = Infer::new(&def.generics);
     for (p, given) in def.params.iter().zip(&call.args) {
-        let own = &cx.hir.funcs[f.0 as usize];
         let (ty, word) = match *given {
-            Given::Param(i) => (own.params[i].ty, format!("`{}`", own.params[i].name)),
-            Given::Result => (own.ret, "`result`".to_string()),
+            Given::Param(i) => (whole.params[i].1, format!("`{}`", whole.params[i].0)),
+            Given::Result => (whole.ret, "`result`".to_string()),
             Given::Number(n) => {
                 let want = inf.apply(&mut cx.hir, p.ty);
                 if !matches!(want, Ty::Int(t) if t.min() <= n && n <= t.max()) {
@@ -560,8 +644,9 @@ pub(crate) fn check_pure(hir: &Hir, diags: &mut Vec<Diagnostic>) {
     funcs.sort_by_key(|f| f.0);
     // A clause is written once, and may be taken by other functions.
     let mut seen = std::collections::HashSet::new();
-    for f in funcs {
-        for call in hir.contracts[&f].iter().flat_map(|c| &c.calls) {
+    let clauses = funcs.iter().map(|f| &hir.contracts[f]).chain(hir.conds.iter().map(|c| &c.opaque));
+    for all in clauses {
+        for call in all.iter().flat_map(|c| &c.calls) {
             let Some(func) = call.func.filter(|_| seen.insert((call.file, call.range))) else { continue };
             let mut error = |message: String| {
                 diags.push(Diagnostic { file: call.file, range: call.range, message, help: Some(PURE.into()) });

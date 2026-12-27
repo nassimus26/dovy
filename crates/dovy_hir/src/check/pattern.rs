@@ -516,6 +516,9 @@ impl BodyCk<'_> {
         let cond = self.cx.hir.conds[c as usize].clone();
         let to = self.cx.alias_type(alias);
         let Ty::Int(t) = to else { return None };
+        if !cond.opaque.is_empty() {
+            return None;
+        }
         if !self.condition_fits(ty, to, c, range) {
             return Some(PatKind::Wild);
         }

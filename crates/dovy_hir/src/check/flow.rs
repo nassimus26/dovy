@@ -197,6 +197,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     flow.here(flow.ck.cx.hir.funcs[flow.ck.func.0 as usize].span);
     for p in flow.ck.body.params.clone() {
         flow.declare(p, None);
+        flow.begun(p);
     }
     flow.required();
     flow.value(root);
@@ -210,7 +211,11 @@ pub(super) fn settle(ck: &mut BodyCk) {
                 let cond = &ck.cx.hir.conds[a.cond as usize];
                 facts_report::record(ck.entry(ck.range(a.value), &cond.name, cond.text.clone(), false, Vec::new()));
             }
-            ck.check_here(a);
+            if !a.written && !ck.cx.hir.conds[a.cond as usize].opaque.is_empty() {
+                ck.not_met(a.value, a.cond);
+            } else {
+                ck.check_here(a);
+            }
         }
     }
     ck.body.proved = proved;
@@ -396,7 +401,7 @@ impl Flow<'_, '_> {
     }
 
     /// The local `l`, read as a `ty`, when it is a place here.
-    fn read(&mut self, l: LocalId, ty: Ty) -> Option<Linear> {
+    pub(super) fn read(&mut self, l: LocalId, ty: Ty) -> Option<Linear> {
         if let Some((v, stamps)) = self.temps.get(&l) {
             return self.still(v, stamps).then(|| v.clone());
         }
@@ -732,13 +737,25 @@ impl Flow<'_, '_> {
         self.opaque.given.remove(&e);
         let mut v = self.computed(e);
         self.note_value(e);
+        if let ExprKind::Call { func, .. } = self.ck.kind(e)
+            && let Some(&c) = self.ck.cx.hir.ret_conds.get(func)
+            && !self.ck.cx.hir.conds[c as usize].opaque.is_empty()
+        {
+            let ty = self.ck.ty(e);
+            if v.is_none() && (matches!(ty, Ty::Int(_)) || self.is_list(ty)) {
+                v = Some(self.unnamed(e, ty));
+            }
+            let given = self.opaque.given.get(&e).copied();
+            self.meets_opaque(c, given, v.as_ref());
+        }
         self.here(self.ck.body.expr(e).span);
         // While a loop is read for its candidates nothing is settled.
         let asks = if self.trying == 0 { self.asks.remove(&e) } else { self.asks.get(&e).cloned() };
         for ask in asks.unwrap_or_default() {
-            v = self.settle(ask, v);
+            let (now, met) = self.settle(ask, v);
+            v = now;
             // It cannot meet this one: that is said once.
-            if v.is_none() {
+            if !met {
                 break;
             }
         }
@@ -1101,6 +1118,7 @@ impl Flow<'_, '_> {
                 let v = init.and_then(|i| self.value(i));
                 self.declare(local, v);
                 self.holds((local, Vec::new()), init);
+                self.begun(local);
             }
             Stmt::Expr(e) => {
                 self.value(e);
@@ -1379,33 +1397,44 @@ impl Flow<'_, '_> {
     }
 
     /// The value of `ask` was just computed; `v` is its number or count,
-    /// where it is known. Gives the sum it is known by from here on,
-    /// or nothing when it cannot meet the condition.
-    fn settle(&mut self, ask: Ask, v: Option<Linear>) -> Option<Linear> {
-        let subject = self.ck.cx.hir.conds[ask.cond as usize].subject;
-        let ty = if subject == Subject::It { self.ck.ty(ask.value) } else { Ty::Unit };
+    /// where it is known. Gives the sum it is known by from here on, and
+    /// whether it can meet the condition.
+    fn settle(&mut self, ask: Ask, v: Option<Linear>) -> (Option<Linear>, bool) {
+        let cond = &self.ck.cx.hir.conds[ask.cond as usize];
+        let (subject, numeric, opaque) = (cond.subject, cond.numeric(), !cond.opaque.is_empty());
+        let whole = self.ck.ty(ask.value);
+        let ty = if subject == Subject::It { whole } else { Ty::Unit };
         // A value that is no sum of places is one of its own, with what a
         // call's result type says.
-        let what = v.unwrap_or_else(|| self.unnamed(ask.value, ty));
-        let goal = self.asked(ask.cond, &what);
-        let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        let number = matches!(whole, Ty::Int(_)) || self.is_list(whole);
+        let what = v.or_else(|| number.then(|| self.unnamed(ask.value, ty)));
+        let goal = what.as_ref().and_then(|w| self.asked(ask.cond, w));
+        let decided = !numeric || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        let given = self.opaque.given.get(&ask.value).copied();
+        let said = if opaque { self.opaque_asked(ask.cond, given, what.as_ref()) } else { Vec::new() };
+        let known = !self.st.live || said.iter().all(|g| g.as_ref().is_some_and(|g| self.st.knows(g)));
+        let proved = decided && known;
         if self.trying == 0 && facts_report::asked() {
-            self.list(ask, goal.as_ref());
+            self.list(ask, goal.as_ref().filter(|_| numeric), &said, proved);
         }
-        let never = !proved && goal.as_ref().is_some_and(|g| self.st.facts.prove(&g.contrary()).proved);
+        let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.prove(&g.contrary()).proved);
         if self.trying == 0 {
-            if never {
-                let why = self.known_of(ty, &what, ask.cond);
+            if let Some(what) = what.as_ref().filter(|_| never) {
+                let why = self.known_of(ty, what, ask.cond);
                 self.ck.never_meets(ask.value, ask.cond, &why);
+            } else if !proved && opaque && !ask.written {
+                self.ck.not_met(ask.value, ask.cond);
             } else if !proved {
                 self.ck.check_here(ask);
             }
         }
         // Checked once, it holds from here on.
-        if let Some(g) = goal.filter(|_| !proved && !never) {
-            self.st.facts.add(&g);
+        if !proved && !never {
+            for g in goal.iter().filter(|_| !decided).chain(said.iter().flatten()) {
+                self.st.learn(g);
+            }
         }
-        (!never).then_some(what)
+        (what.filter(|_| !never), !never)
     }
 
     /// The value of `e`, of the integer type `ty` or the count of a list,
@@ -1609,8 +1638,9 @@ impl Flow<'_, '_> {
     // ------------------------------------------------------------- listing
 
     /// The entry of `ask` in `dovy check --facts` (32.12).
-    fn list(&self, ask: Ask, goal: Option<&Form>) {
-        let (proved, facts) = self.reasons(goal);
+    fn list(&self, ask: Ask, goal: Option<&Form>, said: &[Option<Form>], proved: bool) {
+        let mut facts = goal.map_or(Vec::new(), |g| self.reasons(Some(g)).1);
+        facts.extend(said.iter().flatten().flat_map(|g| self.said_of(g)));
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
         let entry = self.ck.entry(self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
         facts_report::record(entry);

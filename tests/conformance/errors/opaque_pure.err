@@ -1,0 +1,43 @@
+error: `isNoisy` is not a predicate: it prints
+  --> opaque_pure.dovy:32:29
+   |
+32 | fun a(n: Int): Int requires isNoisy(n) = 1
+   |                             ^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: `isLoud` is not a predicate: it prints
+  --> opaque_pure.dovy:34:29
+   |
+34 | fun b(n: Int): Int requires isLoud(n) = 1
+   |                             ^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: `isLate` is not a predicate: it reads the clock
+  --> opaque_pure.dovy:36:29
+   |
+36 | fun c(n: Int): Int requires isLate(n) = 1
+   |                             ^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: `isMeasured` is not a predicate: it calls a method of an `any` value
+  --> opaque_pure.dovy:38:29
+   |
+38 | fun d(n: Int): Int requires isMeasured(n) = 1
+   |                             ^^^^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: `isMet` is not a predicate: it calls a function value
+  --> opaque_pure.dovy:40:29
+   |
+40 | fun e(n: Int): Int requires isMet(n) = 1
+   |                             ^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: `isCounted` returns `Int`, and a predicate returns a `Bool`
+  --> opaque_pure.dovy:42:29
+   |
+42 | fun f(n: Int): Int requires isCounted(n) = 1
+   |                             ^^^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: could not compile `opaque_pure`: 6 errors

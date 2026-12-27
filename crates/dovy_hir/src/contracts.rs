@@ -124,8 +124,20 @@ pub(crate) fn read(
         (true, ret) => ret,
         (false, _) => None,
     };
+    read_condition(hir, list, &cond, params, result, ensures)
+}
+
+/// The condition `cond` over these parameters, as a clause.
+pub(crate) fn read_condition(
+    hir: &Hir,
+    list: Option<AdtId>,
+    cond: &SyntaxNode,
+    params: &[Param],
+    result: Option<Ty>,
+    ensures: bool,
+) -> Result<Clause, Refused> {
     let mut r = Reader { hir, list, params, result, named: Vec::new(), calls: Vec::new() };
-    let said = r.condition(&cond)?;
+    let said = r.condition(cond)?;
     if r.named.len() > MOST_PLACES {
         return Err((cond.text_range(), format!("a clause names at most {MOST_PLACES} places"), HELP.into()));
     }
