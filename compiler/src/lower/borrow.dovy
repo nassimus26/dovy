@@ -410,6 +410,10 @@ extend FnLower {
             return payload(v, t)
         }
         if x.kind == E_IF and x.c >= 0 {
+            let known = self.decided(x.a)
+            if known >= 0 {
+                return borrowValue(if known == 1 then x.b else x.c)
+            }
             let c = condition(x.a)
             let out = temp(MTy.Ptr)
             let yes = newBlock()

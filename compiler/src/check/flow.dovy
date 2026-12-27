@@ -356,6 +356,7 @@ extend BodyCk {
             }
         }
         body.tested = flow.tests.found
+        flow.keepAnswers()
     }
 
     // The changes in place of the variables whose types have a condition
