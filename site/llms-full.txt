@@ -1792,7 +1792,7 @@ fun main() {
 
 - `Point?` is stored inline with a tag and costs no allocation. A nullable class reference uses the null pointer and costs nothing.
 - After a null check the compiler narrows the type, so there is no `!!` operator.
-- Narrowing applies to local bindings and to immutable fields. A `var` field can change between the check and the use, so it must be copied to a local first.
+- Narrowing applies to `let` bindings and parameters. A `var`, and a field of any kind, is copied to a `let` first: a `var` field can change between the check and the use. Narrowing is one kind of fact about a value; [chapter 32](https://dovy.cc/spec/32-facts.md) gives the rules for all of them, and extends them to `var` locals and to fields that cannot change.
 - `T?` is a real sum type, so `T??` is representable. `?.` flattens: a call through `?.` to a method returning `U?` gives `U?`.
 - `T??` is never written by hand in ordinary code; it appears when a generic type is used with a nullable argument, as in `Map<K, V?>.get`, which returns `V??`. Its two absent states are told apart with no extra syntax:
   - `null` is always the outermost absent state of the expected type. A value of type `T?`, null or not, is accepted where `T??` is expected and is then *present*.
@@ -1835,7 +1835,7 @@ type Handler = (Request) -> Response
 type Headers = Map<String, List<String>>
 ```
 
-An alias is another name for the same type. For a distinct type, use a one-field `value`.
+An alias is another name for the same type. For a distinct type, use a one-field `value`. An alias may add a condition its values satisfy, `type Port = Int where 1 <= it and it <= 65535` ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition), a design, not built yet).
 
 - An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
 - Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.
@@ -1981,6 +1981,7 @@ if x is String then print(x.upper())        // narrowed to String
 These apply to class hierarchies, trait objects and `dyn`. Numeric conversion uses the type name, not `as`.
 
 - A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an `any` value, or the `T` of a `T?`. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. `x as? T` gives `null` where `x as T` fails with the message `the value is not a T`.
+- `x is Port`, `x as? Port` and `x as Port`, for a type with a condition ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition)), test the condition *(a design, with chapter 32)*.
 - After `x is T` in a condition, a `let` local or a parameter `x` is a `T` where the test holds, as after a null check; in a `match`, an `is T` arm narrows the subject the same way.
 - Status: implemented for class hierarchies, `any` values, nullable values and `dyn` values.
 
@@ -4037,7 +4038,7 @@ This takes the policies Java's `StructuredTaskScope` joiners (`allSuccessfulOrTh
 let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out
 ```
 
-- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), its next time-slice yield, and `checkCancelled()`. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.
+- Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (`sleep`, `await`, `waitUntil`, and the channel operations and `select`), its next time-slice yield, and `checkCancelled()`. A built-in operation that the second case of [32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition) accepts, one that changes a plain collection or a string and calls no function of the program, does its allocation and copying first, where a cancellation leaves the old value in place, and then commits in a fixed number of instructions that are not interrupted; no function of the program is made uninterruptible ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition)) *(a design, with chapter 32)*. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.
 - Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end ([11.11](#1111-blocking-the-thread)).
 - Cancellation is sticky: once a fiber is cancelled, every later cancellation point unwinds too, until the `timeout`, the catch boundary or the scope that cancelled it has handled it. Code that catches a cancellation by mistake cannot swallow it.
 - Cancelling a scope or a call cancels every task in it, and their own tasks in turn, down the tree; it then waits for them all, so cancellation never leaves work running behind it. A `timeout` around a block that is waiting for its tasks cancels those tasks.
