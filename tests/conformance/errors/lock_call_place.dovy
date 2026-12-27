@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: the error of a call that parks under a lock marks the call,
+// and not what is done with its result.
+fun slow(n: Int): Int? {
+    sleep(1ms)
+    return n
+}
+
+shared class Store(var n: Int = 0) {
+    pub fun read(): Int = slow(n) ?? 0
+}
+
+fun main() {
+    print(Store().read())
+}

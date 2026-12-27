@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: calls that are not written count while an object's lock is
+// held: `show()`, reading a `lazy let`, and `close()` when the last
+// reference to an object is let go of.
+shared class Slow(pub let n: Int) : Show, Closeable {
+    override fun show(): String {
+        sleep(1ms)
+        return "slow $n"
+    }
+
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+lazy let LIMIT: Int = load()
+
+fun load(): Int {
+    sleep(1ms)
+    return 3
+}
+
+shared class Store(var n: Int = 0) {
+    pub fun byText(): String = "${Slow(n)}"
+
+    pub fun byLazy(): Int {
+        n += LIMIT
+        return n
+    }
+
+    pub fun byClose(): Int {
+        let s = Slow(n)
+        return s.n
+    }
+}
+
+shared class Pool() {
+    var idle: Map<Int, Slow> = [:]
+    var last: Slow? = null
+
+    // The one it replaces closes under the lock.
+    pub fun keep(s: Slow) {
+        last = s
+    }
+
+    pub fun remove(n: Int) {
+        _ = idle.remove(n)
+    }
+
+    pub fun each(f: () -> Unit) {
+        f()
+    }
+}
+
+fun main() {
+    let s = Store()
+    print(s.byText())
+    print(s.byLazy())
+    print(s.byClose())
+    let p = Pool()
+    p.keep(Slow(1))
+    p.remove(1)
+    // The lambda runs under the lock of `p`.
+    p.each { print("$LIMIT") }
+}

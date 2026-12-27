@@ -173,6 +173,7 @@ extend Lower {
         program.vtables.add(v)
         let id = program.vtables.count - 1
         vtables[key] = id
+        boxed.add((concrete, dyn))
         return id
     }
 }

@@ -1752,6 +1752,14 @@ fn check_and_lower(
             let short = f.name.rsplit('.').next().unwrap_or(&f.name);
             let end = (start + short.len()).min(text.len());
             let end = if text.get(start..end) == Some(short) { end } else { start };
+            // Or the call in it that is at fault.
+            let (start, end) = match &b.at {
+                Some(at) => {
+                    let start = offset_of(text, at.line as usize, at.col as usize);
+                    (start, start)
+                }
+                None => (start, end),
+            };
             eprint!(
                 "{}",
                 diag::render(&diag::Diagnostic {

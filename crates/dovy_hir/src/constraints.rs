@@ -503,6 +503,7 @@ const IMPURE: &[(&str, &str)] = &[
     ("readLine", "reads the input"),
     ("__printError", "prints"),
     ("__fs", "reads or writes files"),
+    ("__fsNow", "reads or writes files"),
     ("__fsStatus", "reads or writes files"),
     ("__argAt", "reads the command line"),
     ("__argCount", "reads the command line"),

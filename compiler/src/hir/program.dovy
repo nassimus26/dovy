@@ -292,6 +292,8 @@ pub class Program {
     // (`__dynCall`, chapter 2.15): each of those takes the lock, so these
     // hold none, while they convert the arguments and the result.
     pub var unlocked: Set<Int> = Set()
+    // The methods marked `@ParksLocked` (chapter 11.6).
+    pub var parksLocked: Set<Int> = Set()
     // The methods a subclass may replace, or that replace one.
     pub var virtuals: Map<Int, Bool> = [:]
     // The fields of enum variants stored in a `__Indirect` box because

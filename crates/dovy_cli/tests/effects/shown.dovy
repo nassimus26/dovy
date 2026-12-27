@@ -1,0 +1,12 @@
+class Slow(pub let n: Int) : Show {
+    override fun show(): String {
+        sleep(1ms)
+        return "slow $n"
+    }
+}
+
+fun label(s: Slow): String = "the $s"
+
+fun main() {
+    print(label(Slow(1)))
+}
