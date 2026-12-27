@@ -73,6 +73,7 @@ Incremental compilation is correct only if every query lists everything it reads
 | `inferredReturn(fn)` | `check(fn)` | Only for non-`pub` expression-bodied functions ([2.17](02-types.md#217-type-inference)) |
 | `check(fn)` | The body; `signature` and `inferredReturn` of what it calls; `layout` of what it builds | Any of those changes |
 | `effects(fn)` | `check(fn)`; `effects` of its callees | Whether it may park, for 11.6, changes |
+| `marks(program)` | `check` of the marked functions and of what they reach; the implementations and overrides of the methods they call | What one of them calls, or gives to a call, changes ([34.1](34-effects.md#341-the-rule)) |
 | `lockOrder(program)` | `effects` and the calls made under each object lock | An edge appears or disappears |
 | `layout(type)` | The type's fields; `layout` of their types | A field changes |
 | `mir(instance)` | `check(fn)`; `layout` of the type arguments | Either changes |
@@ -90,6 +91,24 @@ Incremental compilation is correct only if every query lists everything it reads
   - `dovy build --timings` prints how long each phase took.
   - Not yet: `mir(instance)`. Lowering takes about 2% of a build today, so it waits (Phase 7). The next gain for dev builds is linking in process ([23.4](23-targets-and-execution.md#234-cross-compilation)).
 - **Determinism.** Every query is a pure function of its inputs: no clock, environment or iteration order of a hash map leaks into a result. This is what makes builds reproducible ([23.4](23-targets-and-execution.md#234-cross-compilation)) and cache entries shareable between machines.
+
+### Inferred summaries
+
+A signature says what a function takes and gives, and type checking reads nothing else of it ([2.17](02-types.md#217-type-inference)). Some proofs need more than that. What they need is inferred from the body and called a **summary**. One rule holds for all of them:
+
+- **A summary never changes a type**, a choice of overload or what a program computes. It only answers a proof: one the program asked for with a mark or a condition, or one that every program gets, such as the lock proofs of 11.6. So a change inside a body can make such a proof fail at a caller, and the error names the path to the cause; it never makes a caller mean something else.
+- **A summary is a query**, with early cut-off: a body edit that leaves it unchanged re-checks nothing else.
+- **At a package boundary** the summary is computed into the package's metadata, never written by hand. A change of one in a `pub` function is reported when two versions are compared ([33.5](33-costs-states-compatibility.md#335-compatibility-checked-by-the-compiler)). An author who promises it writes the mark, which is part of the signature.
+
+| Summary | Used by |
+|---|---|
+| May park, and which parameters it may call | Object locks ([11.6](11-concurrency.md#116-shared-class)), `@NoSuspend` ([34](34-effects.md)), stages of a distributed pipeline that may run again ([29.10](29-distributed-execution.md)) |
+| Locks taken | Lock order ([11.6](11-concurrency.md#116-shared-class)) |
+| May allocate, may fail | `@NoAlloc`, `@NoFail` ([34](34-effects.md)) |
+| Costs | `dovy check --costs`, `@NoCopy` ([33.1](33-costs-states-compatibility.md#331-costs-made-visible)) |
+| What a private function ensures | Facts about its result ([32.6](32-facts.md#326-across-functions-requires-and-ensures)) |
+| Whether a constraint's `isValid` is pure | Constraints checked at compile time ([24.1](24-conveniences.md)) |
+| Ambient values it reads | Views ([30.2](30-user-interfaces.md)) |
 
 ## 21.4 Middle end
 

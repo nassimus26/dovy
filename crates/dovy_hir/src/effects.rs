@@ -157,7 +157,7 @@ pub(crate) struct Solved {
 /// Run both proofs, adding their errors to `diags`.
 /// Gives what it found about parking, for the stages of distributed
 /// collections (chapter 29.10).
-pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> Parking {
+pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, diags: &mut Vec<Diagnostic>) -> Parking {
     let locked_fn = hir.funcs.iter().position(|f| f.name == "locked" && f.span.file == hir.prelude_file);
     let mut pass = Pass {
         hir,
@@ -342,7 +342,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
     }
     let asked = REPORT.lock().unwrap().0.clone();
     if let Some(name) = asked {
-        let text = report(hir, &pass, &name);
+        let text = if name.is_empty() { report_all(hir, &pass, own) } else { report(hir, &pass, &name) };
         REPORT.lock().unwrap().1 = Some(text);
     }
     // `@NoSuspend` (chapter 34): what carries it never parks, through any
@@ -431,11 +431,13 @@ impl Parking {
     }
 }
 
-/// `dovy check --effects NAME`: the name asked for, then the report.
+/// `dovy check --effects NAME`: the name asked for, `""` for the whole
+/// project, then the report.
 static REPORT: std::sync::Mutex<(Option<String>, Option<String>)> = std::sync::Mutex::new((None, None));
 
 /// Asks the next check for what the functions called `name` (`f`,
-/// `Type.f` or the end of a qualified name) may do.
+/// `Type.f` or the end of a qualified name) may do; with no name, for a
+/// line on each function of the project that has a mark or takes a function.
 pub fn request_report(name: &str) {
     *REPORT.lock().unwrap() = (Some(name.to_string()), None);
 }
@@ -482,6 +484,39 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
     }
     if out.is_empty() {
         out = format!("no function with a body is called `{name}`\n");
+    }
+    out
+}
+
+/// One line for each function of the project that has a mark or takes a
+/// function (34.6).
+fn report_all(hir: &Hir, pass: &Pass<'_>, own: &dyn Fn(usize) -> bool) -> String {
+    let written = |f: FuncId| {
+        let def = &hir.funcs[f.0 as usize];
+        // Not what the compiler writes: expansions, hidden classes and
+        // constructors.
+        own(def.span.file)
+            && !def.name.contains(['<', '$'])
+            && !def.name.contains("__")
+            && !matches!(def.kind, FuncKind::Ctor { .. })
+    };
+    let marks = crate::marks::Marks::of(pass, written);
+    let mut out = String::new();
+    for (i, def) in hir.funcs.iter().enumerate() {
+        let f = FuncId(i as u32);
+        let marked = marks.marked(f);
+        let takes = def.params.iter().any(|p| hir.fn_of(hir.inner(p.ty).unwrap_or(p.ty)).is_some());
+        if !written(f) || !marked && (!takes || def.body.is_none()) {
+            continue;
+        }
+        let mark = if marked { "@NoSuspend" } else { "" };
+        // A trait's method without a body: a duty of what implements it.
+        let does = if def.body.is_some() { marks.line(f) } else { String::new() };
+        let sep = if mark.is_empty() || does.is_empty() { "" } else { ", " };
+        out += &format!("{}: {mark}{sep}{does}\n", def.name);
+    }
+    if out.is_empty() {
+        out += "no function of this project has a mark or takes a function\n";
     }
     out
 }

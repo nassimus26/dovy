@@ -97,6 +97,14 @@ Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a design frozen the same way on 27 Dec;
 only recorded runs are built, in part (33.4 says how far), and its 24 review
 cases are the conformance programs to write as the rest is.
+Chapter 34 (effects in function types) is built for parking in both
+compilers: `crates/dovy_hir/src/marks.rs` and
+`compiler/src/check/marks.dovy` prove `@NoSuspend` for functions, trait and
+`open` methods and function types, and `dovy check --effects` without a name
+lists a project. Left: `@NoAlloc` and `@NoFail` in function types and in the
+listing, which belong to `crates/dovy_mir/src/effects.rs` and
+`compiler/src/mir/effects.dovy`, after `@NoCopy` lands there; and the
+known gap of the lock proof at the end of 34.9.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
 and replay rules. Covered: a timeout nobody sees, an outer limit or a
 `task.cancel()` through an inner timeout, a task that had already failed

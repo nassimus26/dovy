@@ -72,8 +72,10 @@ fun twice(f: () -> Unit) {
 }
 
 @NoSuspend
-fun tick(count: SharedInt) {
-    twice { count.add(1) }        // proved: `twice` does what its lambda does
+fun tick(): Int {
+    var n = 0
+    twice { n += 1 }              // proved: `twice` does what its lambda does
+    return n
 }
 ```
 
@@ -113,13 +115,14 @@ An implementation may carry marks the trait does not: they serve calls on its ow
 
 ## 34.5 Packages
 
+- What is inferred for a function is a summary, under the one rule of [21.3](21-implementation.md#inferred-summaries): it answers a proof that a mark or a lock asks for, and never changes a type.
 - A function's summary in the package's metadata holds, for each effect, whether the function may have it, and which parameters it may call. It is computed, not written.
 - For the comparison of two versions ([33.5](33-costs-states-compatibility.md#335-compatibility-checked-by-the-compiler)), a mark in a type is part of the type, so adding or removing one in a `pub` signature is a changed signature, which is breaking.
 - Marks are never switchable by the configuration ([13](13-annotations-and-comptime.md)).
 
 ## 34.6 The listing
 
-`dovy check --effects NAME` prints, for each function called `NAME`, the three effects, the locks of 11.6, and the parameters it may call. `dovy check --effects` with no name prints one line for each function of the package that has a mark or takes a function.
+`dovy check --effects NAME` prints, for each function called `NAME`, the three effects, the locks of 11.6, and the parameters it may call. `dovy check --effects` with no name prints one line for each function of the project that has a mark or takes a function, constructors aside.
 
 ```text
 $ dovy check --effects twice
@@ -127,6 +130,12 @@ twice
   parks as `f` does
   allocates as `f` does
   fails as `f` does
+```
+
+```text
+$ dovy check --effects
+twice: parks as `f` does
+quick: @NoSuspend, never parks
 ```
 
 An effect is `never`, `may` with the path, or `as` the parameters it depends on.
@@ -158,10 +167,12 @@ Dovy is nearest to Nim here. What it takes from Koka is the inference for functi
 
 | Piece | Rust compiler | Compiler written in Dovy |
 |---|---|---|
-| `@NoSuspend` by the rule of 34.1, on functions, trait methods and `open` methods | Not built | Not built |
-| `@NoSuspend` in function types | Not built | Not built |
-| `@NoAlloc` and `@NoFail` in function types | Not built | Not built |
-| `dovy check --effects` with the three effects, and without a name | Parking and locks, by name | The same |
+| `@NoSuspend` by the rule of 34.1, on functions, trait methods and `open` methods | Built (`errors/function_effects.dovy`) | Built, with the same messages |
+| `@NoSuspend` in function types | Built (`run/function_effects.dovy`, `errors/function_effects_lambdas.dovy`, `errors/function_effect_types.dovy`) | The same |
+| `@NoAlloc` and `@NoFail` in function types | Not built: refused with a message. On functions they are checked as 11.6 says | The same |
+| `dovy check --effects` | Parking and locks by name, and parking for the whole project without a name. Allocation and failure are not listed | The same |
+
+**Known gap.** The lock proof of 11.6 does not yet use the rule of 34.1 for a function value that is stored and then handed to another function while a lock is held: `each(self.handler)` in a method of a `shared class` is accepted although `handler` may park. Calling `self.handler()` there is refused, and so is the same code in a function marked `@NoSuspend`.
 
 ---
 

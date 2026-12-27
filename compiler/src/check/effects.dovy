@@ -787,6 +787,44 @@ internal class LockPass(internal ck: Checker) {
         return if any then out.build() else "no function with a body is called `$name`\n"
     }
 
+    // One line for each function of the project that has a mark or takes a
+    // function (34.6).
+    fun projectEffects(): String {
+        var asked: List<Int> = []
+        var f = 0
+        while f < program.funcs.count {
+            let name = program.funcs[f].name
+            // Not what the compiler writes: expansions, hidden classes and
+            // constructors.
+            if cx.ownFile(fileOf(f)) and not name.contains("<") and not name.contains("\$") and not name.contains("__") and program.funcs[f].kind != FuncKind.Ctor {
+                asked.add(f)
+            }
+            f += 1
+        }
+        let marks = Marks(self)
+        marks.of(asked)
+        var out = StringBuilder()
+        for g in asked {
+            let def = program.funcs[g]
+            let marked = marks.marked[g] != null
+            let body = ck.bodies[g] != null
+            var takes = false
+            for p in def.params {
+                takes = takes or types.isFunction(types.inner(p.ty) ?? p.ty)
+            }
+            if not marked and not (takes and body) {
+                continue
+            }
+            // A trait's method without a body: a duty of what implements it.
+            let does = if body then marks.line(g) else ""
+            let mark = if marked then "@NoSuspend" else ""
+            let sep = if mark == "" or does == "" then "" else ", "
+            out.append("${def.name}: $mark$sep$does\n")
+        }
+        let text = out.build()
+        return if text != "" then text else "no function of this project has a mark or takes a function\n"
+    }
+
     // `fetch → Connection.read → \`sleep\``: how `n` comes to park.
     fun parkPath(n: Int, isStrict: Bool): String {
         var out: List<String> = [nodeName(n)]
@@ -1349,7 +1387,7 @@ internal class LockPass(internal ck: Checker) {
             f += 1
         }
         if cx.effectsOf != "" {
-            ck.effectsReport = effectsReport(cx.effectsOf)
+            ck.effectsReport = if cx.effectsOf == "*" then projectEffects() else effectsReport(cx.effectsOf)
         }
         // `@NoSuspend` (chapter 34): what carries it never parks, through
         // any call it may make.

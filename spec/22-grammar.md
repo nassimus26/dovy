@@ -86,7 +86,8 @@ Type parameters always follow the function's name, in an extension function too:
 Type          = TypeAtom { "?" } ;
 TypeAtom      = Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "(" [ Type { "," Type } ] ")" [ "->" Type ]
-              | Annotation "(" [ Type { "," Type } ] ")" "->" Type     (* @Convention(C) (A) -> R *)
+              | Annotation { Annotation } [ "shared" ] "(" [ Type { "," Type } ] ")" "->" Type
+                                       (* @Convention(C) (A) -> R, @NoSuspend (A) -> R *)
               | ( "any" | "some" ) Path [ "<" TypeArg { "," TypeArg } ">" ]
               | "dyn" | "Self" ;
 TypeArg       = Type | Expr ;

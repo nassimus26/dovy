@@ -3742,6 +3742,12 @@ fun slowly(l: Ledger) {
     l.add(1)
 }
 
+fun each(xs: List<Int>, f: (Int) -> Unit) {
+    for x in xs {
+        f(x)
+    }
+}
+
 @NoSuspend
 fun plain(a: Int): Int = a + 1
 
@@ -3819,9 +3825,8 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     );
     assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n"));
     assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
-    // Each says in its own words how the command is used.
-    assert_eq!(run("rust", &["--effects"]).0, Some(2));
-    assert_eq!(run("dovyc", &["--effects"]).0, Some(2));
+    // With no name, a line for each function with a mark or taking one.
+    assert_eq!(same(&["--effects"]).1, "each: parks as `f` does\nplain: @NoSuspend, never parks\n");
 
     // Watching: the first check, one after an edit that leaves two
     // errors, one after an edit that mends them.

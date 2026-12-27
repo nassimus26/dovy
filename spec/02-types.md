@@ -428,7 +428,7 @@ These apply to class hierarchies, trait objects and `dyn`. Numeric conversion us
 - Lambda parameter types are inferred from the expected function type.
 - Function parameters are always annotated. A block body with no return type returns `Unit`.
 - A return type may be omitted only on an expression-bodied function, property or `const` that is not `pub`. Every `pub` declaration spells out its types, so the API of a library is read from its signatures and never changes because a body changed. A recursive function always declares its return type.
-- Inference is local to one function body. A change inside a block-bodied function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast. The one exception is visible at the declaration: the inferred type of a non-`pub` expression-bodied function is its signature.
+- Inference is local to one function body. A change inside a block-bodied function never changes how another function type-checks, which keeps errors near their cause and incremental builds fast. The one exception is visible at the declaration: the inferred type of a non-`pub` expression-bodied function is its signature. What the compiler infers about a body beside its type, such as whether it may park, is a summary: it never changes a type, and only answers a proof that was asked for ([21.3](21-implementation.md#inferred-summaries)).
 
 ---
 

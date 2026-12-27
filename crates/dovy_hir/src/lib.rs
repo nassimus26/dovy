@@ -2751,7 +2751,7 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     }
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {
-        let parking = effects::check(&cx.hir, &mut cx.incr, diags);
+        let parking = effects::check(&cx.hir, &mut cx.incr, &|file| cx.pkgs.own(file), diags);
         mark_pure_stages(cx, &parking);
     }
     // What generic code hands to other fibers (chapter 11.5).

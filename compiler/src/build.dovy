@@ -1606,13 +1606,13 @@ internal fun checkCommand(args: List<String>): Int {
         if a == "--effects" or a.startsWith("--effects=") {
             if a != "--effects" {
                 effectsOf = a.__slice(10, a.byteCount)
-            } else if i + 1 < args.count {
+            } else if i + 1 < args.count and not args[i + 1].startsWith("-") {
                 i += 1
                 effectsOf = args[i]
             }
+            // Every function of the project, with no name.
             if effectsOf == "" {
-                printError("error: usage: dovyc check [PATH] [--effects NAME]")
-                return 2
+                effectsOf = "*"
             }
             i += 1
             continue
