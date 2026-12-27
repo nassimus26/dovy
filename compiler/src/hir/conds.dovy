@@ -1,0 +1,324 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions on types (chapter 32.2): `type Port = Int where 1 <= it and
+// it <= 65535`. The first stage reads a condition that compares `it`, an
+// integer, or `it.count`, of a list, with integer constants. Such a
+// condition is a set of integers, kept as intervals: what is known about
+// a value is a set too, so a condition is proved when the known set lies
+// inside it, and disproved when the two do not meet. It follows
+// crates/dovy_hir/src/conds.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, intBits, intSigned}
+
+// The ends of a set that has none: every number a condition names lies
+// strictly between them, so `LEAST` reads as "however small" and `MOST`
+// as "however large", and sums of one stay inside 64 bits.
+pub const LEAST: Int = -4611686018427387904
+pub const MOST: Int = 4611686018427387904
+
+// Whether a constant is one a set can name.
+pub fun named(n: Int): Bool = LEAST + 1 < n and n < MOST - 1
+
+pub value NumSpan(pub lo: Int, pub hi: Int)
+
+// A set of integers: closed intervals in order, none touching the next.
+pub value NumSet(pub spans: List<NumSpan>) {
+    pub fun isEmpty(): Bool = spans.count == 0
+
+    pub fun union(other: NumSet): NumSet {
+        // Both are in order: take the lower start each time.
+        var out: List<NumSpan> = []
+        var i = 0
+        var j = 0
+        while i < spans.count or j < other.spans.count {
+            var next = NumSpan(0, 0)
+            if j >= other.spans.count or (i < spans.count and (spans[i].lo < other.spans[j].lo or (spans[i].lo == other.spans[j].lo and spans[i].hi <= other.spans[j].hi))) {
+                next = spans[i]
+                i += 1
+            } else {
+                next = other.spans[j]
+                j += 1
+            }
+            if out.count > 0 and next.lo <= out[out.count - 1].hi + 1 {
+                let last = out[out.count - 1]
+                out[out.count - 1] = NumSpan(last.lo, if next.hi > last.hi then next.hi else last.hi)
+            } else {
+                out.add(next)
+            }
+        }
+        return NumSet(out)
+    }
+
+    pub fun intersect(other: NumSet): NumSet {
+        var out: List<NumSpan> = []
+        for a in spans {
+            for b in other.spans {
+                let lo = if a.lo > b.lo then a.lo else b.lo
+                let hi = if a.hi < b.hi then a.hi else b.hi
+                if lo <= hi {
+                    out.add(NumSpan(lo, hi))
+                }
+            }
+        }
+        return NumSet(out)
+    }
+
+    pub fun complement(): NumSet {
+        var out: List<NumSpan> = []
+        var next = LEAST
+        for s in spans {
+            if next < s.lo {
+                out.add(NumSpan(next, s.lo - 1))
+            }
+            next = s.hi + 1
+        }
+        if next <= MOST {
+            out.add(NumSpan(next, MOST))
+        }
+        return NumSet(out)
+    }
+
+    // Whether every number of the set is in `other`.
+    pub fun within(other: NumSet): Bool = intersect(other.complement()).isEmpty()
+}
+
+pub fun allNumbers(): NumSet = NumSet([NumSpan(LEAST, MOST)])
+
+pub fun noNumbers(): NumSet {
+    let none: List<NumSpan> = []
+    return NumSet(none)
+}
+
+pub fun between(lo: Int, hi: Int): NumSet {
+    let a = if lo > LEAST then lo else LEAST
+    let b = if hi < MOST then hi else MOST
+    if a > b {
+        return noNumbers()
+    }
+    return NumSet([NumSpan(a, b)])
+}
+
+// The condition of a type alias: its name as messages give it, the
+// condition as written, whether it speaks of `it.count` (of a list) and
+// not of `it` (an integer), and the numbers that meet it.
+pub class TypeCond(pub name: String, pub text: String, pub count: Bool, pub set: NumSet)
+
+// What a condition that this stage does not read is told.
+pub const UNREAD: String = "for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)"
+
+// What a type with a condition is told where this stage does not check it.
+pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)"
+
+// The least and greatest numbers of an integer type, held inside the
+// ends of a set.
+pub fun leastOf(t: Type): Int {
+    if not intSigned(t.id) {
+        return 0
+    }
+    return if intBits(t.id) == 64 then LEAST else -(1 << (intBits(t.id) - 1))
+}
+
+pub fun mostOf(t: Type): Int {
+    let bits = intBits(t.id)
+    if bits == 64 {
+        return MOST
+    }
+    return if intSigned(t.id) then (1 << (bits - 1)) - 1 else (1 << bits) - 1
+}
+
+// `a` or `an`, before the name of a type.
+pub fun article(name: String): String =
+    if name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") or name.startsWith("U") then "an" else "a"
+
+// Reads a written condition: the set it describes, and what it speaks of.
+pub class CondReader(pub tree: Tree) {
+    // The first part that is not read, or -1.
+    pub var failed = -1
+    // 0 for `it`, 1 for `it.count`, -1 before either is named.
+    pub var subject = -1
+
+    pub fun read(node: Int): NumSet {
+        let set = setOf(node)
+        if failed < 0 and subject < 0 {
+            failed = node
+        }
+        return set
+    }
+
+    fun fail(node: Int): NumSet {
+        if failed < 0 {
+            failed = node
+        }
+        return noNumbers()
+    }
+
+    fun setOf(node: Int): NumSet {
+        if failed >= 0 {
+            return noNumbers()
+        }
+        let kind = tree.kinds[node]
+        if kind == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            return if inner >= 0 then setOf(inner) else fail(node)
+        }
+        if kind == Kind.PREFIX_EXPR and firstKind(node) == Kind.NOT_KW {
+            let inner = tree.firstNode(node)
+            if inner < 0 {
+                return fail(node)
+            }
+            let set = setOf(inner)
+            return if failed >= 0 then noNumbers() else set.complement()
+        }
+        if kind != Kind.BIN_EXPR {
+            return fail(node)
+        }
+        // The operator is the last token; `not in` has `not` before it.
+        var op = Kind.ERROR
+        var negated = false
+        var at = tree.first(node)
+        while at >= 0 {
+            if tree.isToken(at) and tree.kinds[at].raw > 3 {
+                op = tree.kinds[at]
+                negated = negated or op == Kind.NOT_KW
+            }
+            at = tree.next(at)
+        }
+        let sides = tree.nodes(node)
+        if sides.count < 2 or op == Kind.ERROR {
+            return fail(node)
+        }
+        let l = sides[0]
+        let r = sides[1]
+        if op == Kind.AND_KW or op == Kind.OR_KW {
+            let a = setOf(l)
+            if failed >= 0 {
+                return noNumbers()
+            }
+            let b = setOf(r)
+            if failed >= 0 {
+                return noNumbers()
+            }
+            return if op == Kind.AND_KW then a.intersect(b) else a.union(b)
+        }
+        if op == Kind.IN_KW {
+            if not names(l) {
+                return noNumbers()
+            }
+            let range = inRange(r) ?? return fail(r)
+            return if negated then range.complement() else range
+        }
+        if op != Kind.LT and op != Kind.LTEQ and op != Kind.GT and op != Kind.GTEQ and op != Kind.EQ2 and op != Kind.NEQ {
+            return fail(node)
+        }
+        // `it < 5`, or `5 > it` turned around.
+        let ln = number(l)
+        let rn = number(r)
+        var n = 0
+        if ln == null and rn != null {
+            if not names(l) {
+                return noNumbers()
+            }
+            n = rn
+        } else if ln != null and rn == null {
+            if not names(r) {
+                return noNumbers()
+            }
+            n = ln
+            if op == Kind.LT {
+                op = Kind.GT
+            } else if op == Kind.LTEQ {
+                op = Kind.GTEQ
+            } else if op == Kind.GT {
+                op = Kind.LT
+            } else if op == Kind.GTEQ {
+                op = Kind.LTEQ
+            }
+        } else {
+            return fail(node)
+        }
+        if op == Kind.LT {
+            return between(LEAST, n - 1)
+        }
+        if op == Kind.LTEQ {
+            return between(LEAST, n)
+        }
+        if op == Kind.GT {
+            return between(n + 1, MOST)
+        }
+        if op == Kind.GTEQ {
+            return between(n, MOST)
+        }
+        if op == Kind.EQ2 {
+            return between(n, n)
+        }
+        return between(n, n).complement()
+    }
+
+    // The kind of the first token under `node`.
+    fun firstKind(node: Int): Kind {
+        var at = node + 1
+        while at < tree.afters[node] {
+            if tree.isToken(at) {
+                return tree.kinds[at]
+            }
+            at += 1
+        }
+        return Kind.ERROR
+    }
+
+    // `a..b` or `a..<b` between two constants.
+    fun inRange(node: Int): NumSet? {
+        if tree.kinds[node] != Kind.RANGE_EXPR {
+            return null
+        }
+        let ends = tree.nodes(node)
+        if ends.count < 2 {
+            return null
+        }
+        let lo = number(ends[0]) ?? return null
+        let hi = number(ends[1]) ?? return null
+        let open = tree.token(node, Kind.DOT2_LT) >= 0
+        return between(lo, if open then hi - 1 else hi)
+    }
+
+    // `it` or `it.count`: every part of a condition names the same one.
+    fun names(node: Int): Bool {
+        let kind = tree.kinds[node]
+        var found = -1
+        if kind == Kind.PATH_EXPR and tree.textOf(node) == "it" {
+            found = 0
+        } else if kind == Kind.FIELD_EXPR {
+            let parts = tree.nodes(node)
+            if parts.count >= 2 and tree.kinds[parts[0]] == Kind.PATH_EXPR and tree.textOf(parts[0]) == "it" and tree.kinds[parts[1]] == Kind.NAME_REF and tree.textOf(parts[1]) == "count" {
+                found = 1
+            }
+        } else if kind == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            if inner >= 0 {
+                return names(inner)
+            }
+        }
+        if found < 0 or (subject >= 0 and subject != found) {
+            fail(node)
+            return false
+        }
+        subject = found
+        return true
+    }
+
+    // An integer constant: a literal, with its sign.
+    fun number(e: Int): Int? {
+        if tree.kinds[e] == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(e)
+            return if inner >= 0 then number(inner) else null
+        }
+        let n = intLiteral(tree, e) ?? return null
+        return if named(n) then n else null
+    }
+}
+
+// `text` on one line.
+pub fun oneLine(text: String): String =
+    text.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ").filter { p -> p != "" }.join(" ")

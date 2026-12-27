@@ -1,0 +1,22 @@
+error: `s` may be null (its type is `String?`)
+  --> type_condition_exits.dovy:16:14
+   |
+16 |     return s.byteCount
+   |              ^^^^^^^^^
+   |
+help: check it first (`if x != null`), or use `?.` or `??`
+error: `s` may be null (its type is `String?`)
+  --> type_condition_exits.dovy:22:14
+   |
+22 |     return s.byteCount
+   |              ^^^^^^^^^
+   |
+help: check it first (`if x != null`), or use `?.` or `??`
+error: this is never a `Port`: it is at most 0
+  --> type_condition_exits.dovy:40:17
+   |
+40 |     return wire(n)
+   |                 ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: could not compile `type_condition_exits`: 3 errors

@@ -147,7 +147,17 @@ impl BodyCk<'_> {
         };
         let value = self.expr(&subject, Expect::Infer);
         let from = self.ty(value);
-        let to = self.cx.resolve_type(self.file, &tnode, self.self_adt);
+        let (to, cond) = self.cx.resolve_with_cond(self.file, &tnode, self.self_adt);
+        // `x as Port`, `x as? Port`: the test of 32.2, not built yet.
+        if let Some(c) = cond {
+            let name = self.cx.hir.conds[c as usize].name.clone();
+            self.error_help(
+                tnode.text_range(),
+                format!("`{name}` has a condition, which is not checked here yet"),
+                crate::conds::UNCHECKED,
+            );
+            return self.error_expr(range);
+        }
         if from == Ty::Error || to == Ty::Error {
             return self.error_expr(range);
         }

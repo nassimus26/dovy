@@ -11,6 +11,7 @@ mod dynamic;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 mod infer;
+mod known;
 mod lanes;
 mod late;
 mod loaded;
@@ -593,6 +594,16 @@ struct BodyCk<'a> {
     kept: Vec<LocalId>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
+    /// Numbers known to lie in a set here (32.3).
+    known: Vec<(known::Place, crate::conds::Set)>,
+    /// The statement of a block being checked, when it is an expression:
+    /// an `if` that is that statement teaches the rest of the block what
+    /// its early exit proves. An `if` anywhere else, such as the right
+    /// side of `or`, may not run, and teaches nothing after it (32.3).
+    teaches: Option<TextRange>,
+    /// The block about to be checked is the function's body: its last
+    /// value is the function's result.
+    result_block: bool,
     /// The `...rest` bindings of the `match` arm being checked.
     arm_rests: Vec<(LocalId, LocalId, usize, usize)>,
     /// Type arguments written on the call being checked: `f<Int>(x)`.
@@ -773,6 +784,9 @@ impl<'a> BodyCk<'a> {
             scopes: Scopes::new(),
             kept: Vec::new(),
             narrow: Vec::new(),
+            known: Vec::new(),
+            teaches: None,
+            result_block: false,
             arm_rests: Vec::new(),
             explicit_targs: None,
             operator_rhs: None,
@@ -875,6 +889,8 @@ impl<'a> BodyCk<'a> {
                         None => ck.expr(&expr, Expect::Infer),
                     };
                     let root = if lazy_init { ck.travelling_key(root, &expr, func) } else { root };
+                    // The default of a parameter whose type has a condition.
+                    let root = ck.hold_result(root);
                     ck.finish_inferred(root);
                     ck.body.root = Some(root);
                 }
@@ -2424,7 +2440,12 @@ impl<'a> BodyCk<'a> {
 
     /// What `cond` tells about null when it is `positive` (true) or false:
     /// the `let` locals and parameters that are then not null.
-    fn facts(&self, cond: ExprId, positive: bool) -> Vec<(LocalId, Ty)> {
+    fn facts(&self, cond: ExprId, positive: bool) -> known::Known {
+        known::Known { types: self.types_of(cond, positive), sets: self.sets_of(cond, positive) }
+    }
+
+    /// The locals `cond` narrows when it is `positive`.
+    fn types_of(&self, cond: ExprId, positive: bool) -> Vec<(LocalId, Ty)> {
         match *self.kind(cond) {
             ExprKind::IsNull { value, negated } if positive == negated => match *self.kind(value) {
                 ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable => {
@@ -2433,16 +2454,16 @@ impl<'a> BodyCk<'a> {
                 _ => Vec::new(),
             },
             ExprKind::Logic(Logic::And, a, b) if positive => {
-                let mut f = self.facts(a, true);
-                f.extend(self.facts(b, true));
+                let mut f = self.types_of(a, true);
+                f.extend(self.types_of(b, true));
                 f
             }
             ExprKind::Logic(Logic::Or, a, b) if !positive => {
-                let mut f = self.facts(a, false);
-                f.extend(self.facts(b, false));
+                let mut f = self.types_of(a, false);
+                f.extend(self.types_of(b, false));
                 f
             }
-            ExprKind::Unary(UnOp::Not, a) => self.facts(a, !positive),
+            ExprKind::Unary(UnOp::Not, a) => self.types_of(a, !positive),
             ExprKind::TypeTest { value, target, negated } if positive != negated => match *self.kind(value) {
                 ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable => vec![(l, target)],
                 _ => Vec::new(),
@@ -2452,12 +2473,19 @@ impl<'a> BodyCk<'a> {
     }
 
     /// Check `node` with `facts` known.
-    fn branch(&mut self, node: &SyntaxNode, facts: &[(LocalId, Ty)], expect: Expect) -> ExprId {
-        let mark = self.narrow.len();
-        self.narrow.extend_from_slice(facts);
+    fn branch(&mut self, node: &SyntaxNode, facts: &known::Known, expect: Expect) -> ExprId {
+        let mark = (self.narrow.len(), self.known.len());
+        self.learn(facts.clone());
         let e = self.expr(node, expect);
-        self.narrow.truncate(mark);
+        self.narrow.truncate(mark.0);
+        self.known.truncate(mark.1);
         e
+    }
+
+    /// `facts` hold from here to the end of the block.
+    fn learn(&mut self, facts: known::Known) {
+        self.narrow.extend(facts.types);
+        self.known.extend(facts.sets);
     }
 
     fn finish_inferred(&mut self, root: ExprId) {
@@ -2476,12 +2504,16 @@ impl<'a> BodyCk<'a> {
             .iter()
             .map(|p| (p.name.clone(), p.ty, p.inout, p.lazy))
             .collect();
-        for (name, ty, inout, lazy) in params {
+        for (i, (name, ty, inout, lazy)) in params.into_iter().enumerate() {
             let l = self.add_local(name, ty, inout, false);
             self.body.locals[l.0 as usize].inout = inout;
             self.body.params.push(l);
             if lazy {
                 self.lazy_locals.push(l);
+            }
+            // A parameter whose type has a condition meets it (32.3).
+            if let Some(&c) = self.cx.hir.param_conds.get(&(self.func, i)) {
+                self.meets(l, c);
             }
         }
         self.loaded_params(decl);
@@ -2504,13 +2536,17 @@ impl<'a> BodyCk<'a> {
         let root = if let Some(block) = block {
             let ret = self.ret.unwrap_or(Ty::Error);
             let expect = if ret == Ty::Unit { Expect::Discard } else { Expect::Ty(ret) };
-            self.block(&block, expect)
+            self.result_block = true;
+            let root = self.block(&block, expect);
+            self.result_block = false;
+            root
         } else if let Some(expr) = body.children().next() {
             let root = match self.ret {
                 Some(Ty::Unit) => self.expr(&expr, Expect::Discard),
                 Some(t) => self.expr(&expr, Expect::Ty(t)),
                 None => self.expr(&expr, Expect::Infer),
             };
+            let root = self.hold_result(root);
             self.finish_inferred(root);
             let ret = self.cx.hir.funcs[self.func.0 as usize].ret;
             let is_main = self.cx.hir.entry.is_some_and(|e| {
@@ -3113,7 +3149,8 @@ impl<'a> BodyCk<'a> {
         // a value ends with `Ok(())` (8.6).
         let ok_tail = std::mem::take(&mut self.ok_tail);
         self.scopes.push();
-        let narrowed = self.narrow.len();
+        let narrowed = (self.narrow.len(), self.known.len());
+        let result_block = std::mem::take(&mut self.result_block);
         let children: Vec<SyntaxNode> =
             node.children().filter(|n| !matches!(n.kind(), ERROR | LAMBDA_PARAMS)).collect();
         let mut stmts = Vec::new();
@@ -3121,6 +3158,7 @@ impl<'a> BodyCk<'a> {
         let mut diverges = false;
         for (i, s) in children.iter().enumerate() {
             let last = i + 1 == children.len();
+            self.teaches = if s.kind() == EXPR_STMT { s.children().next().map(|e| e.text_range()) } else { None };
             if last && s.kind() == EXPR_STMT && expect != Expect::Discard {
                 if let Some(e) = s.children().next() {
                     tail = Some(match expect {
@@ -3156,8 +3194,12 @@ impl<'a> BodyCk<'a> {
                 stmts.append(&mut self.pending);
             }
         }
+        if result_block {
+            tail = tail.map(|t| self.hold_result(t));
+        }
         self.scopes.pop();
-        self.narrow.truncate(narrowed);
+        self.narrow.truncate(narrowed.0);
+        self.known.truncate(narrowed.1);
         if ok_tail
             && tail.is_none()
             && !diverges
@@ -3551,13 +3593,31 @@ impl<'a> BodyCk<'a> {
             WILDCARD_PAT => None,
             _ => return self.destructuring_let(node, &pat, mutable),
         };
-        let declared = written_type(node).map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
+        // `let p: Port = e`: a `let` that is given its value keeps the
+        // condition of its type (32.2).
+        let plain = mutable || initializer(node).is_none();
+        let (declared, cond) = match written_type(node) {
+            Some(t) if plain => (Some(self.cx.resolve_type(self.file, &t, self.self_adt)), None),
+            Some(t) => {
+                let (ty, cond) = self.cx.resolve_with_cond(self.file, &t, self.self_adt);
+                (Some(ty), cond)
+            }
+            None => (None, None),
+        };
         let Some(init) = initializer(node) else {
             return self.deferred_let(node, name, declared, mutable);
         };
         let init = match declared {
             Some(t) => self.expr(&init, Expect::Ty(t)),
             None => self.expr(&init, Expect::Infer),
+        };
+        let (init, given) = match cond {
+            Some(c) => (self.hold(init, c), Some(c)),
+            // `let p = defaultPort()`: what the call ensures.
+            None => match self.kind(init) {
+                ExprKind::Call { func, .. } if !mutable => (init, self.cx.hir.ret_conds.get(func).copied()),
+                _ => (init, None),
+            },
         };
         let mut ty = declared.unwrap_or(self.ty(init));
         if ty == Ty::Null {
@@ -3581,6 +3641,9 @@ impl<'a> BodyCk<'a> {
         }
         let local = self.add_local(name, ty, mutable, false);
         self.body.locals[local.0 as usize].def = Some(range);
+        if let Some(c) = given {
+            self.meets(local, c);
+        }
         if !mutable && let Some(paths) = self.loaded_of(init) {
             self.loaded.push((local, paths));
         }
@@ -5652,6 +5715,15 @@ impl<'a> BodyCk<'a> {
         if t == Ty::Error {
             return self.error_expr(range);
         }
+        // `Port(x)` and `Pair(...)` would make a value nothing checked.
+        if self.cx.aliases[id].cond.is_some() {
+            self.error_help(
+                name_range,
+                format!("`{name}` has a condition, which is not checked here yet"),
+                crate::conds::UNCHECKED,
+            );
+            return self.error_expr(range);
+        }
         let made = match self.cx.hir.adt_of(t) {
             Some((adt, targs)) if self.cx.aliases[id].generics.is_empty() => Some((adt, targs.to_vec())),
             _ => None,
@@ -5978,6 +6050,26 @@ impl<'a> BodyCk<'a> {
                 )
             }
             Some(Item::Func(f)) => {
+                // Nothing checks what a function value is called with (32.6).
+                if let Some(i) = (0..self.cx.hir.funcs[f.0 as usize].params.len())
+                    .find(|i| self.cx.hir.param_conds.contains_key(&(f, *i)))
+                {
+                    let c = self.cx.hir.param_conds[&(f, i)];
+                    let (pname, cname) = (
+                        self.cx.hir.funcs[f.0 as usize].params[i].name.clone(),
+                        self.cx.hir.conds[c as usize].name.clone(),
+                    );
+                    self.error_help(
+                        range,
+                        format!(
+                            "`{name}` takes {} `{cname}`, `{pname}`, whose condition a call through a function value \
+                             does not check yet",
+                            known::article(&cname)
+                        ),
+                        format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+                    );
+                    return self.error_expr(range);
+                }
                 if let Some(e) = self.c_callback(f, expect, range) {
                     return e;
                 }
@@ -6890,6 +6982,7 @@ impl<'a> BodyCk<'a> {
     }
 
     fn if_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let teaches = self.teaches.take() == Some(node.text_range());
         // In an annotation's check (13.9), the compiler takes the branch.
         if self.in_check() {
             return self.comptime_if(node, expect);
@@ -6986,10 +7079,12 @@ impl<'a> BodyCk<'a> {
         // After `if x == null then return`, `x` is not null.
         let then_never = self.ty(then) == Ty::Never;
         let else_never = els.is_some_and(|e| self.ty(e) == Ty::Never);
-        if then_never && !else_never {
-            self.narrow.extend(ff);
+        if !teaches {
+            // Not a statement of a block: what follows may run without it.
+        } else if then_never && !else_never {
+            self.learn(ff);
         } else if else_never && !then_never {
-            self.narrow.extend(tf);
+            self.learn(tf);
         }
         self.alloc(ExprKind::If { cond, then, els }, ty, range)
     }
@@ -7282,7 +7377,10 @@ impl<'a> BodyCk<'a> {
         let value = match value {
             // Checked once the lambda's result type is known.
             Some(v) if self.exits.is_some() => Some(self.expr(&v, Expect::Infer)),
-            Some(v) => Some(self.expr(&v, Expect::Ty(ret))),
+            Some(v) => {
+                let value = self.expr(&v, Expect::Ty(ret));
+                Some(if self.lambdas.is_empty() { self.hold_result(value) } else { value })
+            }
             None => {
                 if ret != Ty::Unit && ret != Ty::Error {
                     self.error(range, format!("this function returns `{}`; give `return` a value", self.show(ret)));
@@ -8753,6 +8851,7 @@ impl<'a> BodyCk<'a> {
             );
         }
         let loads = self.repository_loads(func, &written);
+        self.hold_arguments(func, &mut written);
         let call = self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range);
         if let Some(paths) = loads {
             self.expr_loaded.insert(call, paths);

@@ -713,6 +713,13 @@ fun typeAlias(p: Parser): Kind {
     if p.expect(Kind.EQ) {
         typeExpr(p)
     }
+    // `where 1 <= it and it <= 65535`: the condition its values meet (32.2).
+    if p.at(Kind.WHERE_KW) {
+        let m = p.start()
+        p.bump(Kind.WHERE_KW)
+        expr(p)
+        p.complete(m, Kind.WHERE_CLAUSE)
+    }
     return Kind.TYPE_ALIAS
 }
 

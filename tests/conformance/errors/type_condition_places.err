@@ -1,0 +1,162 @@
+error: this part of the condition of `Huge` is not read yet
+  --> type_condition_places.dovy:12:23
+   |
+12 | type Huge = Int where it > 4611686018427387904
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Fraction` is not read yet
+  --> type_condition_places.dovy:13:27
+   |
+13 | type Fraction = Int where it < 1.5
+   |                           ^^^^^^^^
+   |
+help: for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Other` is not read yet
+  --> type_condition_places.dovy:14:24
+   |
+14 | type Other = Int where 1 <= 2
+   |                        ^^^^^^
+   |
+help: for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Mixed` is not read yet
+  --> type_condition_places.dovy:15:34
+   |
+15 | type Mixed = Int where it > 0 or it.count > 0
+   |                                  ^^^^^^^^
+   |
+help: for now a type's condition compares `it`, an integer, or `it.count`, of a list, with integer constants, joined by `and`, `or` and `not` (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_places.dovy:18:22
+   |
+18 |     fun listen(port: Port)
+   |                      ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_places.dovy:22:20
+   |
+22 |     fun bind(port: Port) {}
+   |                    ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_places.dovy:23:17
+   |
+23 |     fun port(): Port = 80
+   |                 ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_places.dovy:24:31
+   |
+24 |     static fun standard(port: Port): Server = Server("s")
+   |                               ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_places.dovy:27:19
+   |
+27 | fun Int.asPort(): Port = self
+   |                   ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: this is never a `Port`: it is 0
+  --> type_condition_places.dovy:29:25
+   |
+29 | fun listen(port: Port = 0): Int = port
+   |                         ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Low`: it is 1024
+  --> type_condition_places.dovy:31:21
+   |
+31 | fun low(port: Low = 1024): Int = port
+   |                     ^^^^
+   |
+help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
+error: this is never a `Pair`: its count is 1
+  --> type_condition_places.dovy:33:21
+   |
+33 | fun both(xs: Pair = [1]): Int = xs[0]
+   |                     ^^^
+   |
+help: a `Pair` meets `it.count == 2`
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_places.dovy:35:23
+   |
+35 | fun later(port: inout Port) {}
+   |                       ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: `wire` takes a `Port`, `port`, whose condition a call through a function value does not check yet
+  --> type_condition_places.dovy:44:13
+   |
+44 |     let f = wire
+   |             ^^^^
+   |
+help: call it in a lambda: `{ ... -> wire(...) }`
+error: `wire` takes a `Port`, `port`, whose condition a call through a function value does not check yet
+  --> type_condition_places.dovy:45:17
+   |
+45 |     print(apply(wire, 80))
+   |                 ^^^^
+   |
+help: call it in a lambda: `{ ... -> wire(...) }`
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_places.dovy:47:18
+   |
+47 |     let h = { p: Port -> p }
+   |                  ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, or of a `let` that is given its value (32.16)
+error: this is never a `Port`: it is at most 0
+  --> type_condition_places.dovy:50:20
+   |
+50 |         print(wire(n))
+   |                    ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Low`: it is at least 1024
+  --> type_condition_places.dovy:65:19
+   |
+65 |         print(low(n))
+   |                   ^
+   |
+help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
+error: this is never a `Pair`: its count is from 0 to 1 or at least 3
+  --> type_condition_places.dovy:69:20
+   |
+69 |         print(both(xs))
+   |                    ^^
+   |
+help: a `Pair` meets `it.count == 2`
+error: this is never a `Pair`: its count is at least 3
+  --> type_condition_places.dovy:72:20
+   |
+72 |         print(both(xs))
+   |                    ^^
+   |
+help: a `Pair` meets `it.count == 2`
+error: this is never an `Index`: it is 10
+  --> type_condition_places.dovy:74:20
+   |
+74 |     let i: Index = 10
+   |                    ^^
+   |
+help: an `Index` meets `it in 0..<10`
+error: this is never a `Low`: it is 65535
+  --> type_condition_places.dovy:75:18
+   |
+75 |     let a: Low = 65535
+   |                  ^^^^^
+   |
+help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
+error: this is never a `Pair`: its count is 3
+  --> type_condition_places.dovy:76:19
+   |
+76 |     let b: Pair = [1, 2, 3]
+   |                   ^^^^^^^^^
+   |
+help: a `Pair` meets `it.count == 2`
+error: could not compile `type_condition_places`: 23 errors
