@@ -110,6 +110,8 @@
 <li><a href="29-distributed-execution.html">29. Distributed execution</a></li>
 <li><a href="30-user-interfaces.html">30. User interfaces: Dovy-UI</a></li>
 <li><a href="31-scripting.html">31. Scripts in a running program</a></li>
+<li><a href="32-facts.html">32. Facts about values</a></li>
+<li><a href="33-costs-states-compatibility.html">33. Costs, finished objects, recorded runs and compatibility</a></li>
 </ul>
 <p class="side-group">Design and status</p>
 <ul>
@@ -319,7 +321,7 @@ urls.parEach(limit = 8) { warm(it) }              // for the effect only</code><
 <h2 id="114-cancellation-and-timeouts">11.4 Cancellation and timeouts</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let page = timeout(2s) { fetch(url) } ?? cachedPage        // T?: null if the time ran out</code></pre></div>
 <ul>
-<li>Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (<code>sleep</code>, <code>await</code>, <code>waitUntil</code>, and the channel operations and <code>select</code>), its next time-slice yield, and <code>checkCancelled()</code>. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.</li>
+<li>Cancellation is cooperative. It takes effect at the next cancellation point: a park the fiber can leave (<code>sleep</code>, <code>await</code>, <code>waitUntil</code>, and the channel operations and <code>select</code>), its next time-slice yield, and <code>checkCancelled()</code>. A built-in operation that the second case of <a href="32-facts.html#322-types-with-a-condition">32.2</a> accepts, one that changes a plain collection or a string and calls no function of the program, does its allocation and copying first, where a cancellation leaves the old value in place, and then commits in a fixed number of instructions that are not interrupted; no function of the program is made uninterruptible (<a href="32-facts.html#322-types-with-a-condition">32.2</a>) *(a design, with chapter 32)*. The wait for a block's tasks at its end passes a cancellation on to them and fails once they have stopped. A loop that runs long is therefore cancellable without changes.</li>
 <li>Waiting for a lock is not a cancellation point: the wait is short, and leaving it would add an exit to every locked method. A blocking system call is not one either: it runs to its end (<a href="#1111-blocking-the-thread">11.11</a>).</li>
 </ul>
 <details class="deep"><summary>More details</summary>

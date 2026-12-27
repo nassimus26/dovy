@@ -96,6 +96,8 @@
 <url><loc>https://dovy.cc/spec/29-distributed-execution.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/spec/30-user-interfaces.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/spec/31-scripting.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/spec/32-facts.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/spec/33-costs-states-compatibility.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/spec/decisions.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/spec/design-foundations.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/spec/roadmap.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>

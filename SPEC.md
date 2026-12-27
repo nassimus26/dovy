@@ -44,6 +44,8 @@ The compiler on `main` implements most of the language; the [implementation stat
 | 29 | [Distributed execution](spec/29-distributed-execution.md) | One program over many machines: nodes and clusters, remote tasks, objects and channels, what may cross machines, failure as `Result`, supervision, rolling upgrades, consensus, distributed pipelines and training, simulated clusters in tests |
 | 30 | [User interfaces: Dovy-UI](spec/30-user-interfaces.md) | The `ui` package: one declarative toolkit drawing the same interface on macOS, Windows, Linux, iOS, Android and the web; reactive state, responsive layouts by size class and container, focus that follows the source order, direct handles to components, its own GPU renderer, accessibility everywhere, WebAssembly with a semantic DOM layer on the web, live reload, previews and UI tests |
 | 31 | [Scripts in a running program](spec/31-scripting.md) | Dovy source loaded by a running program without a rebuild: the host API (`@ScriptApi`), loading and calling with typed signatures, a sandbox of capabilities and limits (time, memory, tasks, depth), hot reload, tools for script writers, scripts built ahead of time as WebAssembly components |
+| 32 | [Facts about values](spec/32-facts.md) | What the compiler knows about a value at a point: types with a condition (`where`), facts inferred from `if`, `match`, loops, `require` and `assert`, `requires` and `ensures`, what is proved and what is checked at run time, the listing of both, proofs that remove bounds and conversion checks |
+| 33 | [Costs, finished objects, recorded runs and compatibility](spec/33-costs-states-compatibility.md) | A design, not built: `dovy check --costs` and `@NoCopy`, `@Live` methods that are not called on a closed or consumed object, the `check-then-act` lint made exact, `dovy run --record` and `dovy replay`, `dovy check --compatibility` over conditions, contracts and summaries |
 
 ### The ecosystem
 
@@ -104,6 +106,27 @@ These targets are normative and are checked by the benchmark gates of [chapter 2
 Reference counting, bounds checks and overflow checks would cost speed if they ran in hot loops; [chapter 27](spec/27-performance.md#274-checks-that-cost-nothing-in-hot-loops) requires the compiler to remove them there and to report any that remain.
 
 ## Design rules
+
+### The test every feature passes: power without unnecessary complexity
+
+Dovy is judged on what a program in it says and guarantees, not on how many features it has. A feature enters the language, the standard library or a tool only if it passes all seven principles below, and it is judged against them again whenever it changes. Each principle is stated with what it rules out. *(Locked, 2026-12-27)*
+
+| # | Principle | The feature must | Ruled out |
+|---|---|---|---|
+| 1 | **Readability** | Be understood where it is used, by a reader who has not seen its declaration | Syntax a library can redefine: macros that rewrite syntax, user-defined operator symbols, an argument that a callee can evaluate more than once |
+| 2 | **Writability** | Ask the author only for what the compiler cannot find out | Annotations that restate what the code shows: lifetime annotations, proof scripts, a wrapper type written only to pass a check, a signature repeated in an implementation |
+| 3 | **Understandability** | Behave in a way that is predictable from the code around it | Behaviour decided out of sight: laziness by default, implicit conversions, inference that makes what a function does depend on another function's body, a program that compiles or not by a solver's heuristics or time limit, a feature that a program has to know about without using it |
+| 4 | **Safety** | Fail at compile time, or at a stated point at run time with a message, never silently | Undefined behaviour outside `unsafe`, a claim the compiler accepts without proving or checking it, a check that can be switched off for speed |
+| 5 | **Performance** | Cost nothing where it is not used, and have a cost that can be seen and removed where it is | A run-time price paid by every program, a check the compiler neither removes nor reports, an abstraction that allocates behind a plain-looking expression |
+| 6 | **Consistency** | Reuse the rules a developer already knows, so that learning one feature helps with the others | A second mechanism with the same meaning as one the language has, a feature with its own rules for scope, flow or naming where existing ones apply |
+| 7 | **Verifiability** | Make a promise that the compiler, a test or a report can check | A contract kept in a comment, an annotation nothing enforces, a guarantee nobody can list |
+
+- **One rule governs the seven: every increase in the complexity of the language must remove more complexity from the programs written in it.** A compiler may be sophisticated; a developer must not need to understand that sophistication to write ordinary code. *(Locked, 2026-12-27)*
+- A feature that gains on one principle by losing on another is accepted only with an entry in the [decision log](spec/decisions.md) that says what was traded and why. Safety is not traded: a promise that a build cannot substantiate is a run-time check, an error or a stated limit, never an assumption.
+- Four things are refused on these grounds and are not reconsidered without a new decision: lifetime annotations (2), macros that rewrite syntax (1), laziness by default (3), and a second mechanism with the same meaning as one the language has (6).
+- Power comes from few features that combine. [Facts about values](spec/32-facts.md) are the example: null checks, type tests, validation constraints, contracts, bounds checks and conversions follow one set of rules.
+
+### The rules
 
 - **One concept per problem.** A feature that duplicates an existing one is rejected, however good it is elsewhere. This is why interfaces and abstract classes are one construct, why there are no exceptions next to `Result`, and why there is one formatter with no options. *(Locked)*
 - **Symbol rule.** An operation gets a symbol only if it is very frequent and has one obvious meaning. Everything else is a word or a method. *(Locked)*

@@ -1,0 +1,11 @@
+error: `@Read` brings `@Get`, which a member of a trait says itself
+  --> composed_routes.dovy:15:5
+   |
+15 |     @Read("/x")
+   |     ^^^^^^^^^^^
+error: `ApiClient` does not implement the member `x` that `Api` requires
+  --> composed_routes.dovy:22:1
+   |
+22 | 
+   | ^
+error: could not compile `composed_routes`: 2 errors
