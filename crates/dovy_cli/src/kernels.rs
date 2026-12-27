@@ -53,6 +53,11 @@ fn patch(program: &mut Program, stub: FuncId, placeholder: &str, text: &str) {
         let blob = &mut program.data[d.0 as usize];
         blob.truncate(header);
         blob.extend_from_slice(text.as_bytes());
+        // The text's address stays inside the constant, not one past its
+        // end, which a linker may take for the start of its neighbour.
+        if text.is_empty() {
+            blob.push(0);
+        }
     }
 }
 

@@ -78,8 +78,11 @@ fun patch(program: Program, stub: Int, ph: String, text: String) {
     }
     if data >= 0 {
         // The block header (16 bytes, 32 digits after the `x`), then the
-        // text.
-        program.data[data] = program.data[data].take(33) + hexOf(text).drop(1)
+        // text; a byte for an empty one, whose address stays inside the
+        // constant, not one past its end, which a linker may take for the
+        // start of its neighbour.
+        let bytes = if text.isEmpty then "00" else hexOf(text).drop(1)
+        program.data[data] = program.data[data].take(33) + bytes
     }
 }
 
