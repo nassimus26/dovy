@@ -837,7 +837,7 @@ fun load(): Result<Unit> {
     let small = unzip(fs.readBytes("labels.zip")?)?  // Map<String, Bytes>
     unpackZip(fs.readBytes("model.zip")?, "model")?
     fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
-    return Ok(())
+    return Ok(Unit)
 }
 ```
 
@@ -880,7 +880,7 @@ fun prepare(): Result<Unit> {
     print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
     let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
     ff.write("small.mp4", frames, fps = 2.5)?
-    return Ok(())
+    return Ok(Unit)
 }
 ```
 
