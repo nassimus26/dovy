@@ -515,7 +515,26 @@ internal class Summary {
     internal var params: Set<String> = []
     // Each class whose lock it takes, with the path.
     internal var locks: Map<String, String> = [:]
+    // What `--effects` says of allocating, then of failing, where the
+    // program holds code of the function: `may fail: PATH`,
+    // `fails as f does`, `never fails`.
+    internal var does: List<String> = ["", ""]
+
+    internal fun says(line: String) {
+        let fails = line.startsWith("may fail") or line.startsWith(
+            "never fails",
+        ) or line.startsWith("fails ")
+        let i = if fails then 1 else 0
+        if does[i] == "" or line.startsWith("may ") {
+            does[i] = line
+        }
+    }
 }
+
+// How much a line of `Summary.does` says: 2 for `may`, 1 for what depends
+// on a parameter, 0 for never.
+fun weight(line: String): Int =
+    if line.startsWith("may ") then 2 else if line.startsWith("never ") then 0 else 1
 
 // The summaries of a package: its functions, by file and by where their
 // names start, and the locks taken while another is held.
@@ -559,6 +578,8 @@ internal fun readSummaries(text: String): Summaries {
             if at.locks[words[1]] == null {
                 at.locks[words[1]] = words[2]
             }
+        } else if words[0] == "does" and words.count == 2 {
+            at.says(words[1])
         } else if words[0] == "order" and words.count == 4 {
             let key = "${words[1]}\t${words[2]}"
             if out.orders[key] == null {
@@ -616,6 +637,17 @@ internal fun inferredChanges(
                 if is_.locks[class_] == null {
                     out.add(Change(COMPATIBLE, path, "no longer takes the lock of `$class_`"))
                 }
+            }
+            // A mark that is gone was told with the annotations.
+            for e in 0..<2 {
+                let mark = ["NoAlloc", "NoFail"][e]
+                let before = was.does[e]
+                let after = is_.does[e]
+                if before == "" or after == "" or weight(after) <= weight(before) or annotationsOf(oldApi.decls[i][k].signature).0.contains("@ $mark") {
+                    continue
+                }
+                let what = if after.startsWith("may ") then "may now ${after.drop(4)}" else "now $after"
+                out.add(Change(NOTE, path, what, "a caller marked `@$mark` stops compiling"))
             }
         }
     }
@@ -768,7 +800,7 @@ fun reportOf(changes: List<Change>, tag: String, last: Version?): String {
             "what is not decided counts as breaking, unless `dovy release` is given `--compatible NAME`\n",
         )
     }
-    out.append("compared: signatures, annotations, and which functions park or take a lock; not what they compute\n")
+    out.append("compared: signatures, annotations, and which functions park, take a lock, allocate or fail; not what they compute\n")
     return out.build()
 }
 
