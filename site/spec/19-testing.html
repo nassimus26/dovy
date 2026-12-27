@@ -245,9 +245,15 @@ softly {
 </details>
 <h2 id="194-fallible-tests">19.4 Fallible tests</h2>
 <p>A test body may use <code>?</code>. An <code>Err</code> that reaches the end fails the test and prints the error with its cause chain.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "config loads" {
-    let config = Config.load("testdata/app.toml")?
-    assert config.port == 8080
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
+import config.{Sources}
+
+value ServerConfig(pub port: Int = 0)
+
+// testdata/app.toml contains the line `port = 8080`.
+test "config loads" {
+    let settings = config.load&lt;ServerConfig&gt;(Sources(dir = "testdata", env = [:], args = []))?
+    assert settings.port == 8080
 }</code></pre></div>
 <h2 id="195-parameterized-and-table-tests">19.5 Parameterized and table tests</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "parsing durations" for (input, expected) in [
@@ -348,7 +354,7 @@ test "inserting a user" {
 <ul>
 <li><code>async</code>, <code>await</code>, channels and <code>shared class</code> work in tests as anywhere else, and every fiber a test starts belongs to the test: it is cancelled and awaited when the test ends, and its failure fails the test.</li>
 <li><code>test.clock</code> is virtual: <code>sleep(1h)</code> returns at once and timers fire in order, so time-dependent code is tested without waiting.</li>
-<li><code>test.disk</code> is a simulated file system that <code>fs</code> uses inside the test, on one node or each node of <code>test.cluster</code> (<a href="29-distributed-execution.html#2911-observability-debugging-and-testing">29.11</a>). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by <code>fs.syncDir</code> undone, read errors, a full disk, and slow devices. <code>test.fs.crash()</code> drops everything not synced, so recovery code is tested against what a real crash leaves.</li>
+<li><code>test.disk</code> is a simulated file system that <code>fs</code> uses inside the test, on one node or each node of <code>test.cluster</code> (<a href="29-distributed-execution.html#2911-observability-debugging-and-testing">29.11</a>). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by <code>fs.syncDir</code> undone, read errors, a full disk, and slow devices. <code>test.disk.crash()</code> drops everything not synced, so recovery code is tested against what a real crash leaves.</li>
 </ul>
 <ul>
 <li><code>dovy test --race</code> runs with a scheduler that explores different interleavings, and reports deadlocks and failures with the schedule that produced them, which <code>--schedule</code> replays.</li>
@@ -434,13 +440,13 @@ test "inserting a user" {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Param("size", [100, 10_000, 1_000_000])
 bench "sorting" { size: Int -&gt;
     let items = randomList(size, seed = 1)
-    measure(warmup = 1.s, time = 3.s) { consume(items.sorted()) }
+    measure(warmup = 1s, time = 3s) { consume(items.sorted()) }
 }
 
 bench "map lookups" {
-    let m = HashMap&lt;String, Int&gt;.of(...)
-    measure("HashMap") { consume(m["key-500"]) }
-    measure("TreeMap") { consume(tree["key-500"]) }   // compared in one table
+    let m = ["key-500": 500]
+    measure("hit") { consume(m["key-500"]) }
+    measure("miss") { consume(m["key-501"]) }
 }</code></pre></div>
 <ul>
 <li>Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in <code>dovy.toml</code>; <code>consume</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does; <code>setup</code> and <code>cleanup</code> per trial or per iteration.</li>
@@ -451,12 +457,14 @@ bench "map lookups" {
 </ul>
 <h3 id="performance-assertions-in-tests">Performance assertions in tests</h3>
 <p>A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run. Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>, or <code>@Release</code> on the test) and are reported as skipped in dev builds.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "parsing stays fast and lean" {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import perf.{measure, measureFibers, assertNoAllocation, memoryDelta}
+
+test "parsing stays fast and lean" {
     let text = embed("testdata/order.json")
     let r = measure(runs = 200) { Json.parse(text) }
-    assert(r.median &lt; 200.us)
-    assert(r.p99 &lt; 1.ms)
-    assert(r.allocatedBytesPerRun &lt;= 16.kib)
+    assert(r.median &lt; 200us)
+    assert(r.p99 &lt; 1ms)
+    assert(r.allocatedBytesPerRun &lt;= 16 * 1024)
 }
 
 test "the hot path does not allocate" {
@@ -466,13 +474,13 @@ test "the hot path does not allocate" {
 
 test "a thousand requests leak nothing" {
     let d = memoryDelta { repeat(1000) { app.handle(request) } }
-    assert(d.liveBytes &lt; 1.kib)            // after a cycle collection
+    assert(d.liveBytes &lt; 1024)            // after a cycle collection
     assert(d.fibers == 0)                  // every task finished
 }
 
 test "no lock waits under load" {
     let r = measureFibers(64, runs = 10_000) { cache.get(key) }
-    assert(r.lockWaitTime &lt; 1.ms)
+    assert(r.lockWaitTime &lt; 1ms)
 }</code></pre></div>
 <details class="deep"><summary>More details</summary>
 <ul>
