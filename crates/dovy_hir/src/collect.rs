@@ -275,6 +275,7 @@ pub(crate) struct Cx {
     pub(crate) facts_at: Option<(usize, TextRange)>,
     pub(crate) fact_decls: Vec<(u32, usize, SyntaxNode)>,
     pub(crate) fact_uses: Vec<crate::named::Use>,
+    pub(crate) fact_gives: Vec<crate::named::Gives>,
     /// The condition of the alias that type named.
     pub cond_found: Option<u32>,
     /// Packages already warned about `dyn` (chapter 2.15).
@@ -2065,6 +2066,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         facts_at: None,
         fact_decls: Vec::new(),
         fact_uses: Vec::new(),
+        fact_gives: Vec::new(),
         cond_found: None,
         dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
@@ -2533,6 +2535,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         m.required = true;
     }
     annotations::resolve(&mut cx);
+    crate::named::vouch(&mut cx);
     crate::named::check(&mut cx);
     crate::formats::check(&mut cx);
     crate::packages::check_imports(&mut cx);

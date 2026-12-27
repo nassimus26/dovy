@@ -117,6 +117,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var factsEnd = 0
     internal var factDecls: List<Spot> = []
     internal var factUses: List<FactUse> = []
+    internal var factGives: List<FactGives> = []
     internal var pendingDefaults: Map<Int, PendingDefault> = [:]
     internal var pendingBounds: List<PendingBound> = []
     internal var pendingDyn: List<PendingDyn> = []
@@ -4394,6 +4395,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         ordTrait = preludeTrait("Ord")
         shownBySigns()
         self.annotations()
+        self.vouch()
         self.checkFacts()
         self.checkFormats()
         self.checkImports()

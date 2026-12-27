@@ -562,6 +562,9 @@ impl BodyCk<'_> {
     /// Holds every argument and every result of the body to the facts its
     /// type names.
     pub(super) fn settle_facts(&mut self) {
+        let mut said: Vec<_> = self.tagged.iter().map(|(l, t)| (*l, t.clone())).collect();
+        said.sort_by_key(|(l, _)| l.0);
+        self.body.facts = said;
         if !self.cx.hir.param_facts.is_empty() {
             for i in 0..self.body.exprs.len() {
                 if let ExprKind::Call { func, receiver, args, .. } = self.kind(ExprId(i as u32)).clone() {
@@ -578,6 +581,8 @@ impl BodyCk<'_> {
         } else {
             need
         };
+        let vouched = self.cx.hir.vouched.get(&self.func).cloned().unwrap_or_default();
+        let need = need.map(&|f| (!vouched.contains(&f.fact)).then(|| f.clone()));
         let mut ends: Vec<ExprId> = self.body.root.into_iter().collect();
         for r in self.returns.clone() {
             if let ExprKind::Return(Some(v)) = *self.kind(r) {
@@ -597,7 +602,10 @@ impl BodyCk<'_> {
                 continue;
             }
             let (need, has) = (self.put_needed(&need, args), self.tags_of(e));
-            let Some((fact, within)) = has.missing(&need) else { continue };
+            let Some((fact, within)) = has.missing(&need) else {
+                self.list_given(e, &need);
+                continue;
+            };
             let def = &self.cx.hir.funcs[func.0 as usize];
             let names: Vec<String> = def.params.iter().map(|p| p.name.clone()).collect();
             let place = match (names.get(i), within) {
@@ -611,6 +619,57 @@ impl BodyCk<'_> {
             let what = format!("`{name}` needs `{shown}` on {place}, which is not known here");
             let help = self.how_to_have(&fact);
             self.error_once(e, what, help);
+        }
+    }
+
+    /// The lines of `dovy check --facts` (32.12) for the facts `need`, that
+    /// `e` has.
+    fn list_given(&mut self, e: ExprId, need: &Tags) {
+        if !crate::facts_report::asked() {
+            return;
+        }
+        let own = self.own_names();
+        for f in need.all() {
+            let shown = self.cx.hir.show_fact(&f, &own);
+            let package = self.cx.pkgs.names[self.cx.hir.named_facts[f.fact as usize].pkg].clone();
+            let at = self.given_at(e, &f);
+            let facts = at.map(|at| (crate::facts_report::given_by(&package), at)).into_iter().collect();
+            let mut entry = self.entry(self.range(e), "", shown.clone(), true, facts);
+            entry.label = format!("requires {shown}");
+            entry.kind = "requires";
+            entry.given = Some(package);
+            crate::facts_report::record(entry);
+        }
+    }
+
+    /// Where the call stands that gave `e` the fact `f`, when it is in this
+    /// body.
+    fn given_at(&mut self, e: ExprId, f: &Named) -> Option<u32> {
+        match self.kind(e).clone() {
+            ExprKind::Local(l) => {
+                let is = |s: &Stmt| match s {
+                    Stmt::Let { local, init } if *local == l => *init,
+                    _ => None,
+                };
+                let init = self.body.exprs.iter().find_map(|x| match &x.kind {
+                    ExprKind::Block { stmts, .. } => stmts.iter().find_map(is),
+                    _ => None,
+                })?;
+                self.given_at(init, f)
+            }
+            ExprKind::Try(x) | ExprKind::Await(x) | ExprKind::NonNull(x) | ExprKind::Lift(x) => self.given_at(x, f),
+            ExprKind::Elvis { value, .. } => self.given_at(value, f),
+            ExprKind::Field { base, .. } => self.given_at(base, f),
+            ExprKind::Block { tail: Some(t), .. } => self.given_at(t, f),
+            ExprKind::Call { receiver, args, .. } => {
+                for x in receiver.into_iter().chain(args.iter().map(|a| a.1)) {
+                    if self.tags_of(x).all().contains(f) {
+                        return self.given_at(x, f);
+                    }
+                }
+                Some(self.range(e).start().into())
+            }
+            _ => None,
         }
     }
 
@@ -667,24 +726,31 @@ impl BodyCk<'_> {
 
     /// What gives the fact `f`.
     fn how_to_have(&self, f: &Named) -> String {
-        if Some(f.fact) == self.cx.hir.loaded_fact {
-            let path = match f.args.first() {
-                Some(Value::Text(p)) => format!("\"{p}\""),
-                _ => "...".into(),
-            };
-            return format!(
-                "add `@Load({path})` to the repository method that read it, call `repo.load(x, {path})`, or mark the parameter `@Loaded({path})`"
-            );
+        // Its package may say it better.
+        let def = &self.cx.hir.named_facts[f.fact as usize];
+        if let Some(mut help) = def.help.clone() {
+            for ((name, _), v) in def.params.iter().zip(&f.args) {
+                let shown = match v {
+                    Value::Text(t) => format!("\"{t}\""),
+                    Value::Number(n) => n.to_string(),
+                    Value::Flag(b) => b.to_string(),
+                    Value::Param(_) => "...".into(),
+                };
+                help = help.replace(&format!("{{{name}}}"), &shown);
+            }
+            return help;
         }
         let mut names: Vec<String> = self
             .cx
             .hir
             .givers
             .iter()
+            .chain(self.cx.hir.vouched.keys())
             .filter(|g| self.cx.hir.ret_facts.get(g).is_some_and(|t| t.all().iter().any(|x| x.fact == f.fact)))
             .map(|g| format!("`{}`", self.cx.hir.funcs[g.0 as usize].name))
             .collect();
         names.sort();
+        names.dedup();
         names.truncate(3);
         let def = &self.cx.hir.named_facts[f.fact as usize];
         match names.len() {
