@@ -1,0 +1,126 @@
+// Several fibers may wait on one socket: each piece of data, each
+// connection and the end of the stream reach them all, whichever comes.
+import net.{TcpListener, TcpStream}
+
+fun connected(): (TcpStream, TcpStream) {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? fail("bind")
+    let port = listener.localAddress().ok()?.port ?? fail("port")
+    let near = TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect")
+    let far = listener.accept().ok() ?? fail("accept")
+    listener.close()
+    return (near, far)
+}
+
+// Four readers of one stream: together they get every byte, and each sees
+// the end.
+fun readers() {
+    let (near, far) = connected()
+    let tasks = (0..<4).toList().map {
+        async {
+            var got = 0
+            while true {
+                let piece = near.read(3).ok() ?? fail("read")
+                if piece.count == 0 {
+                    break
+                }
+                got += piece.count
+            }
+            got
+        }
+    }
+    sleep(50ms)
+    for _ in 0..<20 {
+        far.write("0123456789".bytes()).ok()
+        sleep(1ms)
+    }
+    far.close()
+    var total = 0
+    for t in tasks {
+        total += await t
+    }
+    print("read $total")
+    near.close()
+}
+
+// Three fibers accepting on one listener.
+fun acceptors() {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? fail("bind")
+    let port = listener.localAddress().ok()?.port ?? fail("port")
+    let tasks = (0..<3).toList().map {
+        async {
+            let s = listener.accept().ok() ?? fail("accept")
+            s.write("hi".bytes()).ok()
+            s.close()
+            1
+        }
+    }
+    sleep(50ms)
+    for _ in 0..<3 {
+        let c = TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect")
+        print(c.readText().ok() ?? "nothing")
+        c.close()
+    }
+    var total = 0
+    for t in tasks {
+        total += await t
+    }
+    print("accepted $total")
+    listener.close()
+}
+
+// One reader gives up: the others still wait. Closing wakes the rest.
+fun leaving() {
+    let (near, far) = connected()
+    let short = async { timeout<Int>(50ms) { near.read(10).ok()?.count ?? 0 } }
+    let long = async { near.read(10).ok()?.count ?? -1 }
+    let last = async { near.read(10).ok() == null }
+    print("gave up: ${(await short) == null}")
+    near.close()
+    print("closed: ${await long} ${await last}")
+    far.close()
+}
+
+// A stream closed while another fiber reads it: what the next connection
+// receives is its own, though it may have the same descriptor.
+fun closing() {
+    var wrong = 0
+    for turn in 0..<20 {
+        let (near, far) = connected()
+        let reader = async {
+            var taken = 0
+            while true {
+                let piece = near.read(8).ok()
+                if piece == null or piece.count == 0 {
+                    break
+                }
+                taken += piece.count
+            }
+            taken
+        }
+        if turn % 2 == 0 {
+            sleep(100us)
+        }
+        near.close()
+        let (next, other) = connected()
+        other.write("mine".bytes()).ok()
+        other.close()
+        if (next.readText().ok() ?? "") != "mine" {
+            wrong += 1
+        }
+        if await reader != 0 {
+            wrong += 1
+        }
+        next.close()
+        far.close()
+    }
+    print("wrong: $wrong")
+}
+
+fun main() {
+    timeout<Unit>(20s) {
+        readers()
+        acceptors()
+        leaving()
+        closing()
+    } ?? print("still waiting")
+}

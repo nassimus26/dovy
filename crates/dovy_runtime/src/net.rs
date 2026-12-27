@@ -684,7 +684,9 @@ mod imp {
                 job.push(b"6 ");
             } else {
                 job.push(b"u ");
-                let path = &a.bytes[2..(a.len as usize).max(2)];
+                // The system says how long the address is, which may be more
+                // than it had room for.
+                let path = &a.bytes[2..(a.len as usize).clamp(2, a.bytes.len())];
                 let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
                 job.push(&path[..end]);
                 return;
@@ -720,8 +722,8 @@ mod imp {
 
     /// Wait until the socket is ready; false, with `job.status` set, when
     /// the fiber was cancelled or the socket closed meanwhile.
-    fn wait(job: &mut Job, handle: i64, write: bool) -> bool {
-        match crate::fiber::wait_fd(handle, write) {
+    fn wait(job: &mut Job, waits: &mut crate::fiber::Waits, write: bool) -> bool {
+        match crate::fiber::wait_fd(waits, write) {
             crate::fiber::FdReady::Ready => true,
             crate::fiber::FdReady::Cancelled => {
                 job.status = CANCELLED * 10000;
@@ -734,10 +736,28 @@ mod imp {
         }
     }
 
+    /// Whether the socket, asked to connect, has not yet.
+    fn connecting(fd: Sock) -> bool {
+        let mut addr = Addr::empty();
+        // SAFETY: `addr` has room for any address.
+        unsafe { getpeername(fd, addr.bytes.as_mut_ptr(), &raw mut addr.len) != 0 && errno() == c::ENOTCONN }
+    }
+
+    /// Whether `accept` failed for the connection it was to give, not for
+    /// the listener. Linux gives the network's errors of that connection.
+    fn lost_connection(e: i32) -> bool {
+        const EPROTO: i32 = 71;
+        const ENETDOWN: i32 = 100;
+        e == c::ECONNABORTED
+            || (cfg!(any(target_os = "linux", target_os = "android"))
+                && (e == EPROTO || e == ENETDOWN || e == c::ENETUNREACH || e == c::EHOSTUNREACH))
+    }
+
     /// Close the socket `handle`; nothing if it was closed already.
     fn close_handle(handle: i64) {
         let fd = (handle & 0xFFFF_FFFF) as Sock;
         if crate::fiber::forget_fd(handle) {
+            crate::fiber::unused_fd(handle);
             // SAFETY: the package's descriptor, closed once.
             unsafe { close(fd) };
         }
@@ -745,10 +765,10 @@ mod imp {
 
     /// The socket the next word names, or `None` with `job.status` set
     /// when it is closed.
-    fn socket_of<'a>(job: &mut Job, w: &mut impl Iterator<Item = &'a [u8]>) -> Option<(Sock, i64)> {
+    fn socket_of<'a>(job: &mut Job, w: &mut impl Iterator<Item = &'a [u8]>) -> Option<(Sock, crate::fiber::Waits)> {
         let handle = number(w.next());
         match crate::fiber::fd_of(handle) {
-            Some(fd) => Some((fd as Sock, handle)),
+            Some((fd, waits)) => Some((fd as Sock, waits)),
             None => {
                 job.status = CLOSED_STATUS;
                 None
@@ -783,14 +803,26 @@ mod imp {
                         close_handle(handle);
                         return;
                     }
-                    if !wait(job, handle, true) {
+                    let mut waits = crate::fiber::Waits::new(handle);
+                    let mut err: c_int = 0;
+                    let waited = loop {
+                        if !wait(job, &mut waits, true) {
+                            break false;
+                        }
+                        let mut len: u32 = 4;
+                        // SAFETY: `err` has room for the option.
+                        unsafe { getsockopt(fd, c::SOL_SOCKET, c::SO_ERROR, (&raw mut err).cast(), &raw mut len) };
+                        // Linux says a socket is ready as it is watched,
+                        // before it connects: that is no answer yet.
+                        if !cfg!(any(target_os = "linux", target_os = "android")) || err != 0 || !connecting(fd) {
+                            break true;
+                        }
+                    };
+                    drop(waits);
+                    if !waited {
                         close_handle(handle);
                         return;
                     }
-                    let mut err: c_int = 0;
-                    let mut len: u32 = 4;
-                    // SAFETY: `err` has room for the option.
-                    unsafe { getsockopt(fd, c::SOL_SOCKET, c::SO_ERROR, (&raw mut err).cast(), &raw mut len) };
                     if err != 0 {
                         job.status = status(err);
                         close_handle(handle);
@@ -849,7 +881,7 @@ mod imp {
                 job.push_int(handle);
             }
             ACCEPT => {
-                let Some((fd, handle)) = socket_of(job, &mut w) else { return };
+                let Some((fd, mut waits)) = socket_of(job, &mut w) else { return };
                 loop {
                     let mut addr = Addr::empty();
                     // SAFETY: `addr` has room for any address.
@@ -874,8 +906,8 @@ mod imp {
                         return;
                     }
                     let e = errno();
-                    if e == c::EINTR || e == c::ECONNABORTED {
-                        // Interrupted, or the connection aborted before it
+                    if e == c::EINTR || lost_connection(e) {
+                        // Interrupted, or the connection lost before it
                         // was taken: take the next.
                         continue;
                     }
@@ -883,13 +915,13 @@ mod imp {
                         job.status = status(e);
                         return;
                     }
-                    if !wait(job, handle, false) {
+                    if !wait(job, &mut waits, false) {
                         return;
                     }
                 }
             }
             READ | RECEIVE_FROM => {
-                let Some((fd, handle)) = socket_of(job, &mut w) else { return };
+                let Some((fd, mut waits)) = socket_of(job, &mut w) else { return };
                 let max = number(w.next()).clamp(1, 16 << 20) as usize;
                 job.reserve(max + 64);
                 loop {
@@ -933,13 +965,13 @@ mod imp {
                         job.status = status(e);
                         return;
                     }
-                    if !wait(job, handle, false) {
+                    if !wait(job, &mut waits, false) {
                         return;
                     }
                 }
             }
             WRITE | SEND_TO => {
-                let Some((fd, handle)) = socket_of(job, &mut w) else { return };
+                let Some((fd, mut waits)) = socket_of(job, &mut w) else { return };
                 let to = if job.op == SEND_TO {
                     let rest = a.iter().position(|b| *b == b' ').map_or(&a[a.len()..], |i| &a[i + 1..]);
                     let Some(addr) = parse_addr(rest) else {
@@ -977,7 +1009,7 @@ mod imp {
                         job.status = status(e);
                         return;
                     }
-                    if !wait(job, handle, true) {
+                    if !wait(job, &mut waits, true) {
                         return;
                     }
                 }
