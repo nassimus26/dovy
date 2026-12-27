@@ -2310,9 +2310,9 @@ impl Pinned {
 /// python-build-standalone, from one release, with the newest patch of
 /// each version in it. `DOVY_PYTHON_SOURCE` names another place with the
 /// same files, a `file://` directory included.
-const STANDALONE: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20241206";
-const STANDALONE_TAG: &str = "20241206";
-const STANDALONE_VERSIONS: &[&str] = &["3.13.1", "3.12.8", "3.11.11", "3.10.16", "3.9.21"];
+const STANDALONE: &str = "https://github.com/astral-sh/python-build-standalone/releases/download/20251014";
+const STANDALONE_TAG: &str = "20251014";
+const STANDALONE_VERSIONS: &[&str] = &["3.13.9", "3.12.12", "3.11.14", "3.10.19", "3.9.24"];
 
 /// The platform of a target, as the relocatable builds name it.
 fn standalone_triple(target: &str) -> Option<&'static str> {
@@ -2362,6 +2362,11 @@ fn standalone_file(source: &str, version: &str, triple: &str) -> Result<(String,
             STANDALONE_VERSIONS.iter().map(|v| v.rsplit_once('.').map_or(*v, |p| p.0)).collect::<Vec<_>>().join(", ")
         )
     })?;
+    if triple == "aarch64-pc-windows-msvc" && ["3.9.", "3.10."].iter().any(|old| full.starts_with(old)) {
+        return Err(format!(
+            "[python] version = \"{version}\": dovy provides Python 3.11 and later for Windows on Arm; write a later one, or \"system\""
+        ));
+    }
     Ok((format!("cpython-{full}+{STANDALONE_TAG}{suffix}"), full.to_string()))
 }
 

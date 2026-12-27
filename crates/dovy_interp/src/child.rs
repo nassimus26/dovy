@@ -228,6 +228,70 @@ unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
+/// Give `cmd`, which starts `program`, its arguments. For a batch file on
+/// Windows they are written as the runtime writes them (chapter 17.2):
+/// `cmd.exe` reads the line before the file does, so every argument is
+/// quoted, where Rust quotes only those that need it.
+#[cfg(windows)]
+pub(crate) fn add_args(cmd: &mut Command, program: &str, args: &[String]) {
+    use std::os::windows::process::CommandExt;
+    let lower = program.to_ascii_lowercase();
+    if !(lower.ends_with(".bat") || lower.ends_with(".cmd")) {
+        cmd.args(args);
+        return;
+    }
+    for arg in args {
+        if arg.contains(['\r', '\n']) {
+            // It would end the command: Rust refuses to start the program.
+            cmd.arg(arg);
+        } else {
+            cmd.raw_arg(batch_arg(arg));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn add_args(cmd: &mut Command, _program: &str, args: &[String]) {
+    cmd.args(args);
+}
+
+/// `arg` in the command line of a batch file: in quotes, a quote written
+/// twice after twice its backslashes, and `%` followed by an empty
+/// variable, so that no name after it is replaced.
+#[cfg(any(windows, test))]
+fn batch_arg(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        match c {
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', slashes));
+                out.push_str("\"\"");
+            }
+            '%' => out.push_str("%%cd:~,%"),
+            _ => out.push(c),
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    out.extend(std::iter::repeat_n('\\', slashes));
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::batch_arg;
+
+    #[test]
+    fn arguments_of_a_batch_file_are_quoted() {
+        assert_eq!(batch_arg("plain"), "\"plain\"");
+        assert_eq!(batch_arg("a\"b"), "\"a\"\"b\"");
+        assert_eq!(batch_arg("50%"), "\"50%%cd:~,%\"");
+        assert_eq!(batch_arg("dir\\"), "\"dir\\\\\"");
+        assert_eq!(batch_arg(""), "\"\"");
+    }
+}
+
 /// `cmd` starts its program in a group of its own (a process group on
 /// Unix; the interpreter has no job for it on Windows, where only the
 /// program itself is ended).
@@ -361,7 +425,7 @@ fn start(a: &str) -> Answer {
         return (INVALID_DATA * 10000, Vec::new());
     };
     let mut cmd = Command::new(&program);
-    cmd.args(&args);
+    add_args(&mut cmd, &program, &args);
     if clear {
         cmd.env_clear();
     }

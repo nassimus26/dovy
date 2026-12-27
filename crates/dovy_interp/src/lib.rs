@@ -3160,7 +3160,7 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         return (7 * 10000, Vec::new());
     };
     let mut cmd = Command::new(&program);
-    cmd.args(&args);
+    child::add_args(&mut cmd, &program, &args);
     if clear {
         cmd.env_clear();
     }
