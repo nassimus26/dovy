@@ -231,7 +231,7 @@ internal fun collectDecls(tree: Tree): List<Decl> {
     return out
 }
 
-const DECLARING: List<Kind> = [Kind.FUN_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL, Kind.EXTEND_DECL, Kind.TYPE_ALIAS, Kind.ANNOTATION_DECL, Kind.CONST_DECL, Kind.LET_DECL, Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.VARIANT, Kind.VARIANT_FIELD, Kind.TEST_DECL]
+const DECLARING: List<Kind> = [Kind.FUN_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL, Kind.EXTEND_DECL, Kind.TYPE_ALIAS, Kind.ANNOTATION_DECL, Kind.FACT_DECL, Kind.CONST_DECL, Kind.LET_DECL, Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.VARIANT, Kind.VARIANT_FIELD, Kind.TEST_DECL]
 
 fun walkDecls(tree: Tree, node: Int, parent: Int, out: inout List<Decl>) {
     for child in tree.nodes(node) {
@@ -1210,7 +1210,7 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
         if token < 0 {
             return null
         }
-        let decl = ancestorOf(tree, token, [Kind.FUN_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL, Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.VARIANT, Kind.CONST_DECL, Kind.LET_DECL, Kind.TYPE_ALIAS, Kind.ANNOTATION_DECL])
+        let decl = ancestorOf(tree, token, [Kind.FUN_DECL, Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.TRAIT_DECL, Kind.FIELD, Kind.BODY_FIELD, Kind.PROPERTY, Kind.VARIANT, Kind.CONST_DECL, Kind.LET_DECL, Kind.TYPE_ALIAS, Kind.ANNOTATION_DECL, Kind.FACT_DECL])
         if decl < 0 {
             return null
         }

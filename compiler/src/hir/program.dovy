@@ -265,6 +265,16 @@ pub class Program {
     pub var contracts: Map<Int, List<Clause>> = [:]
     // The functions a clause calls (32.7).
     pub var predicates: Set<Int> = Set()
+    // The facts that packages declare (13.6), those the parameters and
+    // results of functions name (`func * 4096 + position`, and by
+    // function), the functions marked `@Gives`, and `sql.Loaded` or -1.
+    pub var namedFacts: List<FactDef> = []
+    pub var paramFacts: Map<Int, Tags> = [:]
+    pub var retFacts: Map<Int, Tags> = [:]
+    pub var givers: Set<Int> = Set()
+    pub var loadedFact: Int = -1
+    // The prelude's `List`, `Map`, `Set` and `Array`.
+    pub var collections: List<Int> = []
     pub var params: List<GenericParam> = []
     pub var lateShared: List<LateShared> = []
     pub var traits: List<TraitDef> = []
@@ -675,5 +685,48 @@ pub class Program {
         }
         return null
     }
+
+    // `Loaded("orders")`; `params` names what a parameter gives.
+    pub fun showFact(f: NamedFact, params: List<String>): String {
+        let name = namedFacts[f.fact].name
+        if f.args.isEmpty {
+            return name
+        }
+        var args: List<String> = []
+        for a in f.args {
+            args.add(
+                if a.kind == GIVEN_TEXT {
+                    "\"${a.text}\""
+                } else if a.kind == GIVEN_NUMBER {
+                    "${a.number}"
+                } else if a.kind == GIVEN_FLAG {
+                    if a.number != 0 { "true" } else { "false" }
+                } else {
+                    if a.number < params.count { params[a.number] } else { "..." }
+                },
+            )
+        }
+        return "$name(${args.join(", ")})"
+    }
+
+    // `own`, the facts of a row, on the rows that a `ty` holds: the
+    // elements of the list in a `Result<List<Customer>>`.
+    pub fun onRows(ty: Type, own: Tags): Tags {
+        let inner = types.inner(ty)
+        if inner != null {
+            return self.onRows(inner, own)
+        }
+        let args = types.argsOf(ty)
+        if args.isEmpty {
+            return own
+        }
+        var below: List<Tags> = []
+        for a in args {
+            below.add(self.onRows(a, own))
+        }
+        return Tags(false, KNOWN_NO, [], below)
+    }
+
+    pub fun parameterNames(f: Int): List<String> = funcs[f].params.map { p -> p.name }
 }
 

@@ -85,6 +85,10 @@ the design of the language": facts about values (chapter 32, lane
 `claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15; built in both compilers: `lower/borrow` and `mir/moved` make the loans and the moves, `mir/effects` proves), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
+Named facts (13.6: `fact`, `T[f]`, `@Gives`) are in `named.rs` and `check/named.rs` of
+`dovy_hir`, `hir/named.dovy` and `check/named.dovy` of the other compiler: a tree `Tags`
+beside each type, found when asked for, checked once the body is whole. Left: facts in a
+bound, a fact a member needs, `target.gives`, `dovy audit` and the editor, map literals.
 What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
@@ -5797,4 +5801,4 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   the two compilers on them, build `dovyc` and run `check` and `check --facts`
   with both; `DOVY_LOWER_ONLY=opaque_` limits `selfhost_lower`.
 - Left: `xs is Sorted` inside a clause, a predicate on an `inout` parameter,
-  the arm `Sorted ->`, and the named facts of 13.6.
+  and the arm `Sorted ->`.

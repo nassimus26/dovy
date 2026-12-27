@@ -12,7 +12,7 @@ import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32, SHARED, effectsOf}
 import hir.{Form, closestName, reflects, resultHelp, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_TRAIT_INIT, SOURCE_FIELD_SETTER}
-import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
+import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS, ITEM_FACT, Tags}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM, CHECKS, namesSwapped}
 import hir.{article}
@@ -1151,13 +1151,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var partLocals: List<Int> = []
     // The method `remoteMethodWhy` found.
     internal var remoteFunc: Int = -1
-    // The relations known to be loaded (chapter 24.6): on locals, newest
-    // last, and on expressions.
-    internal var loadedLocals: List<Int> = []
-    internal var loadedPaths: List<List<String>> = []
-    internal var exprLoaded: Map<Int, List<String>> = [:]
+    // The facts of the values of locals and expressions (13.6), the
+    // lambdas a `return` leaves, by their first local, and the loaded
+    // relations read as their rows (24.6), by name.
+    internal var tagged: Map<Int, Tags> = [:]
+    internal var exprTags: Map<Int, Tags> = [:]
+    internal var leftEarly: Set<Int> = Set()
     internal var unwrapped: Map<Int, String> = [:]
-    internal var forLoaded: List<String>? = null
+    // What the parameters of the lambda about to be checked have, and the
+    // element of the list a `for` walks.
+    internal var lambdaFacts: List<Tags> = []
+    internal var forFacts: Tags? = null
+    // The call whose arguments are about to be checked: its function and
+    // its receiver, or -1.
+    internal var callingFunc: Int = -1
+    internal var callingOn: Int = -1
     // What `annotationCall` read.
     internal var annOn: Int = -1
     internal var annOwner: Int = -1
@@ -1545,6 +1553,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if deferred.count > 0 {
             self.checkAssigned()
         }
+        self.settleFacts()
         ck.hasResult(func)
         self.settleAsks()
         var r = 0
@@ -1740,7 +1749,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             position += 1
         }
-        self.loadedParams(decl)
+        self.ownFacts()
         let fb = tree.child(decl, Kind.FUN_BODY)
         if fb < 0 {
             return
@@ -2719,10 +2728,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if not mutable {
-            let paths = self.loadedOf(init)
-            if paths != null {
-                self.noteLoaded(local, paths)
-            }
+            self.tagFrom(local, init)
         }
         return Stmt(S_LET, local, init, -1)
     }
@@ -3144,7 +3150,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         forPat = -1
-        forLoaded = null
+        forFacts = null
         self.readLabel(node)
         var parts: List<Int> = []
         for n in tree.nodes(node) {
@@ -4078,6 +4084,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     return errorExpr(start, end)
                 }
             }
+            let asked = self.asksFacts(item.id)
+            if asked != null {
+                error(start, "`$name` needs `$asked`, which a call through a function value does not check", end, "call it in a lambda: `{ ... -> $name(...) }`")
+                return errorExpr(start, end)
+            }
             let cb = self.cCallback(item.id, expect, start, end)
             if cb != -2 {
                 if self.hasClause(item.id, false) {
@@ -4094,6 +4105,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if item.kind == ITEM_ANNOTATION {
             error(start, "`$name` is an annotation", end, "write it before a declaration: `@$name`")
+            return errorExpr(start, end)
+        }
+        if item.kind == ITEM_FACT {
+            error(start, "`$name` is a fact", end, "a type names it: `Type[$name]` (13.6)")
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ALIAS {
@@ -5208,6 +5223,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let e = mk(E_RETURN, NEVER, node)
         e.a = v
         let made = body.exprs.count - 1
+        if lambdaStarts.count > 0 {
+            leftEarly.add(lambdaStarts[lambdaStarts.count - 1])
+        }
         if lambdaStarts.count == 0 {
             returns.add(made)
         }
@@ -5858,6 +5876,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `{ params -> body }`, typed from the function type expected here.
     internal fun lambda(node: Int, expect: Expect): Int {
+        let facts = lambdaFacts
+        lambdaFacts = []
         let query = self.sqlLambdaTarget(expect)
         if query != null {
             return self.sqlLambda(node, query)
@@ -6019,6 +6039,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         loops = []
         lambdaStarts.add(first)
         lambdaCaptures.add([])
+        for (i, t) in facts.indexed() {
+            if i < params.count {
+                self.tag(params[i], t)
+            }
+        }
         var parts: List<Stmt> = []
         for ta in takenApart {
             // With an unknown type the names are still bound, as errors.
@@ -6262,7 +6287,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 list = pieces
             }
         }
-        forLoaded = self.loadedOf(list)
+        forFacts = self.elementFacts(list)
         return forEachOf(node, name, list, parts)
     }
 
@@ -6363,6 +6388,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if forPat >= 0 {
             let p = forPat
             forPat = -1
+            let facts = forFacts
+            forFacts = null
+            if facts != null {
+                self.tag(v, facts)
+            }
             lets = self.letPattern(p, elem, v, false)
         }
         var b = -1
@@ -6677,6 +6707,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if item.kind == ITEM_ANNOTATION {
             error(nameAt, "`$name` is an annotation, not a function", nameAt + name.byteCount, "write it before a declaration: `@$name(...)`")
+            return errorExpr(start, end)
+        }
+        if item.kind == ITEM_FACT {
+            error(start, "`$name` is a fact", end, "a type names it: `Type[$name]` (13.6)")
             return errorExpr(start, end)
         }
         if item.kind == ITEM_ALIAS {
@@ -8591,6 +8625,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             inf.unify(types, r, h)
         }
         cVarargs = self.cVariadic(f)
+        callingFunc = f
+        callingOn = receiver
         var written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
         written = self.fillFunctionNames(f, written, start, end)
         written = self.fillCallSites(f, written, start, end)
@@ -8655,7 +8691,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 callTargs = []
             }
         }
-        let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
         self.holdArguments(f, written.items, written.places)
         if callee == f and self.hasClause(f, false) {
             written = self.pledge(f, receiver, written, inf, start, end)
@@ -8673,11 +8708,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.places = written.places
         e.more = defaults
         e.tys = callTargs
-        let id = body.exprs.count - 1
-        if loads != null {
-            exprLoaded[id] = loads
-        }
-        return id
+        return body.exprs.count - 1
     }
 
     // An `inout` argument that is an element of a collection, `xs[i]` or
@@ -9315,6 +9346,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var trailingAt = -1
         let cVar = cVarargs
         cVarargs = false
+        let calling = callingFunc
+        let callingRecv = callingOn
+        callingFunc = -1
         // A wrapped function's hidden call site is never written, so the
         // last parameter is the one before it.
         var shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
@@ -9525,6 +9559,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     coerce(v, pt2)
                 }
             } else {
+                if ek == Kind.LAMBDA {
+                    lambdaFacts = self.factsForLambda(calling, callingRecv, index, given)
+                }
                 v = expr(e, want(pt))
             }
             if given[index] >= 0 {
@@ -9550,6 +9587,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             openInf = inf.copy()
             let de = deferredExpr[d]
             let dk = tree.kinds[de]
+            if dk == Kind.LAMBDA or dk == Kind.BLOCK {
+                lambdaFacts = self.factsForLambda(calling, callingRecv, index, given)
+            }
             let v = if dk == Kind.LAMBDA or dk == Kind.BLOCK then lambda(de, want(pt)) else expr(de, hintOf(pt))
             openInf = null
             inf.unify(types, pt, ty(v))

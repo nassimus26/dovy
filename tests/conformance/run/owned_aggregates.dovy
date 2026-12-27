@@ -68,7 +68,7 @@ fun main(): Result<Unit> {
     let read = orders.getWithLinesById(1)?
     let tea = read.lines[0]
     let changed = read.copy(lines = sql.loaded([
-        tea.copy(quantity = 3, options = sql.loaded([tea.options.value[0]])),
+        tea.copy(quantity = 3, options = sql.loaded([tea.options[0]])),
         Line(0, 0, "honey", 1, sql.loaded([LineOption(0, 0, "raw")])),
     ]), note = sql.loaded(null))
     orders.save(changed)?

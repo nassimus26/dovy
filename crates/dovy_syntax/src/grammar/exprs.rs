@@ -404,7 +404,9 @@ fn cast(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         if p.at(QUESTION) {
             p.bump(QUESTION);
         }
+        let outer = std::mem::replace(&mut p.tested_type, true);
         type_(p);
+        p.tested_type = outer;
         lhs = m.complete(p, CAST_EXPR);
     }
     Some(lhs)

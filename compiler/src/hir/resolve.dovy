@@ -280,6 +280,7 @@ extend Collector {
     internal fun resolveType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
         let kind = tree.kinds[node]
         if kind == Kind.PATH_TYPE {
+            self.strayFacts(file, tree, node)
             return pathType(file, tree, node, selfAdt)
         }
         if kind == Kind.SELF_TYPE {

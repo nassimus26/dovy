@@ -56,6 +56,7 @@ pub mod live;
 pub mod manifest;
 mod mapper;
 mod marks;
+pub mod named;
 mod names;
 pub mod native;
 mod packages;
@@ -368,6 +369,14 @@ pub struct Hir {
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
     /// The functions a clause calls (32.7).
     pub(crate) predicates: std::collections::HashSet<FuncId>,
+    /// The facts that packages declare (13.6), those the parameters and
+    /// results of functions name, and the functions marked `@Gives`.
+    pub named_facts: Vec<named::FactDef>,
+    pub(crate) param_facts: std::collections::HashMap<(FuncId, usize), named::Tags>,
+    pub(crate) ret_facts: std::collections::HashMap<FuncId, named::Tags>,
+    pub(crate) givers: std::collections::HashSet<FuncId>,
+    /// `sql.Loaded`, the fact of a loaded relation (24.6).
+    pub(crate) loaded_fact: Option<u32>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,
