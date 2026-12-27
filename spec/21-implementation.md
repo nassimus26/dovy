@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the [roadmap](roadmap.md), keeping the architecture of this chapter: the Dovy-written compiler is in `compiler/`, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust compiler (the `selfhost` test compares their syntax trees). It is built with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
+Dovy has two compilers. The Rust compiler bootstraps the compiler written in Dovy in `compiler/` ([21.11](#2111-self-hosting)). Each stage must agree with the corresponding Rust stage. For example, the `selfhost` test compares their syntax trees. The architecture has three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
 
 ## 21.1 Pipeline
 
@@ -153,7 +153,7 @@ The internal calling convention and layouts are not stable. The stable boundarie
 - **Scheduler.** Work-stealing, with one carrier thread per core and one run queue per thread.
 - **Fiber stacks.** Each fiber gets a reserved virtual stack; physical memory is committed as it is used ([Q8](decisions.md#q8)). On Linux and macOS compiled code tests the stack at the start of each function and stacks need no guard page ([9.6](09-errors.md), [11.1](11-concurrency.md)); on Windows each has one.
 - **I/O.** `io_uring` on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with `epoll` and the I/O thread pool as the fallback for older kernels, `kqueue` on macOS, IOCP on Windows. Buffers are reference-counted `Bytes` slices, so data is not copied between the kernel, the parser and the handler ([27.10](27-performance.md#2710-web-and-io)).
-- **Preemption.** Fibers yield at I/O, at `await`, at lock and channel operations, and at a check on every loop back-edge and function entry ([11.1](11-concurrency.md#how-fibers-are-scheduled)).
+- **Preemption.** A program that starts fibers polls at function entry and loop back-edges. Counted loops may poll once per 1,024 iterations. Programs that start no fibers omit these polls ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)). Yielding does not deliver cancellation ([11.4](11-concurrency.md#114-cancellation-and-timeouts)).
 - **Timers.** A hierarchical timer wheel per thread.
 - **Foreign calls.** On the carrier thread's own stack, with a replacement carrier started when a call runs long.
 - **Allocator.** Per-thread free lists with size classes; large objects from the OS, page-aligned, on huge pages when asked for ([17.10](17-standard-library.md#1710-files-bytes-and-memory-for-systems-software)). Allocations charged to a `memory.Budget` are counted against it.

@@ -7,7 +7,9 @@ A Dovy program can load Dovy source while it runs and run it without being rebui
 ## 31.1 Principles
 
 - **The same language.** A script is Dovy source, with the grammar, types, standard library and tools of every other Dovy file. There is no second syntax to learn, document or tool, and a function can move between a script and the application unchanged.
-- **Checked before it runs.** A script is parsed and type-checked against the host's API when it is loaded. A mistake is reported with its file, line and the same message `dovy check` gives, and nothing of the script runs. A script never fails halfway because a name was misspelt.
+- **Checked before it runs (full language).** A script is parsed and type-checked against the host's API when it is loaded. A mistake is reported with its file, line and the same message `dovy check` gives, and nothing of the script runs. A script never fails halfway because a name was misspelt.
+
+  **Stage 1 limitation.** The compact interpreter checks names, arities, imports and host API access at load time. Some type errors appear only during execution, after earlier host calls may have taken effect. See [31.10](#3110-how-it-is-built) for the two engines.
 - **Nothing by default.** A script reaches only what the host gives it: the functions and types of the host's API, the standard library packages the host allows, and the files, hosts and clock it is granted. Everything else is refused when the script is loaded, not when the line is reached.
 - **Bounded.** Every call into a script has limits on time, memory, tasks and call depth. Reaching one stops the script, not the program.
 - **The host never fails because of a script.** Every call returns a `Result` whose error is a `ScriptFailure`, which keeps the script's stack trace. A script's bug, failure or limit never unwinds through the host's frames.
@@ -70,27 +72,31 @@ pub fun onDealChanged(deal: Deal) {
 ## 31.4 Loading and calling
 
 ```kotlin dovy
-import script
+import script.{Allow, Limits, ScriptHost, ScriptFailure, ScriptValue}
 
 let host = ScriptHost(
-    api = CrmForScripts(repo, mail),
+    api = crmScriptApi(CrmForScripts(repo, mail)),
     allow = Allow(packages = ["json", "regex", "math", "time", "text"]),
-    limits = Limits(time = 200.ms, memory = 16.mb, tasks = 8, depth = 500),
+    limits = Limits(time = 200ms, memory = 16_000_000, tasks = 8, depth = 500),
 )
 
-let rules = host.load(Path("rules/big-deals.dovy"))?        // parsed and checked here; Err(ScriptError) lists every problem
+let rules = host.load("rules/big-deals.dovy")?        // load-time diagnostics depend on the engine
 let onChange = rules.function<(Deal) -> Unit>("onDealChanged")?   // the signature is checked against the script's
-onChange(deal)?                                                  // Result<Unit, ScriptFailure>
+let done: Result<Unit, ScriptFailure> = onChange.call1(deal)
 
 // One script implementing an interface of the host
-let exporter = host.load<Exporter>(Path("exporters/markdown.dovy"))?   // a Plugged<Exporter>, as for a plugin
+let exporter = host.loadAs<any Exporter>("exporters/markdown.dovy")?
 
 // Formulas: one expression, with named inputs
-let price = host.eval<Money>("base * (1 + margin) - discount", vars = ["base": base, "margin": 0.2, "discount": d])?
+let price = host.eval("base * (1.0 + margin) - discount", [
+    "base": ScriptValue.float(100.0),
+    "margin": ScriptValue.float(0.2),
+    "discount": ScriptValue.float(5.0),
+])?
 ```
 
 - **Errors and failures.** Loading returns `Err(ScriptError)` with every diagnostic of the check, as `dovy check` would print them. A call returns `Err(ScriptFailure)` when the script fails (a `fail`, a bug such as an index out of range, a failure of the host function it called) or reaches a limit, with the kind (`Failure`, `Limit(LimitKind)`, `Cancelled`) and the script's stack trace by file and line. A script's own `Result` errors are values like any other.
-- **Plugin interfaces.** `host.load<I>` accepts any `@PluginInterface` trait, so a host that takes plugins takes scripts implementing the same interface. Members are called through `Plugged<I>` as in [23.9](23-targets-and-execution.md#plugins).
+- **Plugin interfaces.** `host.loadAs<any Exporter>(path)` checks the script against the host’s `@PluginInterface` trait. A distinct name keeps `load` unambiguous.
 - **Built so far.** `script.function<F>(name)` checks the function's parameter and result types against `F` when it is taken and gives a `TypedFunction`, whose `call0` to `call4` take the host's own values and give the type the call is expected to give (`let done: Result<Unit, ScriptFailure> = onChange.call1(deal)`), in both engines; a function type cannot yet be the type of the handle, so the call names its arity. A script implements a `@PluginInterface` trait through `host.loadAs<any Exporter>(path)` (and `compileAs`), named apart from `load` since a name is not overloaded by type: the compiler writes `<Trait>FromScript(source)` for every `@PluginInterface` trait (both compilers, the same text), whose methods without a body call the script's functions of their names, and loading checks each against the trait's signature. Until `Plugged<I>` exists (23.9 is not built), a failure of the script inside a method fails the method. Tests: `tests/conformance/run/script_typed.dovy`, `script_plugin.dovy`.
 - **Sources other than files.** `host.compile(name, source)` loads a script from a string (a database row, an editor in the application's own UI); the name appears in diagnostics and traces.
 - **Fibers.** A call runs on the caller's fiber. A script may start tasks with `async` and use channels; they live in a `TaskScope` that belongs to the call, so none outlives it, and the `tasks` limit bounds how many run at once.
@@ -135,7 +141,8 @@ rules.onReload { change -> log.info("rules: ${change.loaded} loaded, ${change.re
 
 for script in rules.all() {
     if script.function<(Deal) -> Unit>("onDealChanged") is Ok(onChange) {
-        onChange(deal).ok()
+        let done: Result<Unit, ScriptFailure> = onChange.call1(deal)
+        done.ok()
     }
 }
 ```
@@ -271,7 +278,7 @@ A page's `print` (and `page.write`) goes into the response.
 - **Template pages.** A request for `/x` also finds `x.dhtml` (`x.dovy` first when both exist; `/x.php` runs either, and `/x.html` runs `x.dhtml` when no `x.html` file exists). A template is HTML that the server turns into a page script before checking it: `{{ e }}` writes `e` as text escaped for HTML (`null` writes nothing), `{{{ e }}}` writes it as it is, `{% if c %}`, `{% else if c %}`, `{% else %}`, `{% for p in e %}`, `{% while c %}` and `{% end %}` (also `endif`, `endfor`, `endwhile`) wrap text, `{% include "p.dhtml" %}` puts another template in place (a path from the template's folder, or from the site's root with a leading `/`; never out of the site, at most 16 deep, never itself), `{% import x %}` imports and any other `{% code %}` is Dovy code over one line or several; `{# ... #}` is left out. `import page` is implied. A line that holds only `{% %}` and `{# #}` marks and blanks leaves nothing in the output. A template whose file name starts with `_` is a part, never answered as a page and not checked on its own. Each line of the page script remembers the template file and line it came from, so check errors and failure traces name the template's line. The script is kept in memory and in the site's `.cache/templates/` (written aside then renamed), with the modification time and size of the template and of every part it includes, and made again when one changes. `.dhtml` files are never served as files.
 - **The `page` API.** The request: `method()`, `path()`, `url()` (path and query), `host()`, `isHttps()`, `remoteAddress()`, `query(name)`, `form(name)`, `param(name)` (form, then query), `queryAll(name)` and `formAll(name)` (every value of a repeated name, `tags[]` included), `params()`, `body()`, `header(name)`, `cookie(name)`. The response: `write(text)`, `status(code)`, `setHeader(name, value)` (refusing line breaks and the headers that frame the response), `setCookie(name, value, maxAge)` (always `HttpOnly` and `SameSite=Lax`, `Secure` over HTTPS), `setScriptCookie(name, value, maxAge)` (the same without `HttpOnly`, for the page's JavaScript: the one opt-out, named so that it shows in review), `deleteCookie(name)`, `redirect(url)`, `escape(text)`, `log(text)`.
 - **Sessions.** `session(name)` gives the value a page stored with `setSession(name, value)`, of any type a script has (numbers stay numbers, lists and maps stay lists and maps); `removeSession(name)`, `endSession()`, and `renewSession()`, which gives the session a new id with the same values, to call when a visitor signs in so an id planted before is worth nothing after. `flash(name, message)` keeps a message for the next request only, `takeFlash(name)` reads and removes it. Names starting with `_` are the server's. Sessions are JSON files under `.sessions/` named by a random id in the `DOVYSESSID` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS), and expire after `sessionTtl`.
-- **Forms and passwords.** `csrfToken()` is a random token kept in the session, `csrfField()` the hidden input holding it, and `checkCsrf()` is true when the request sends it back (form field `_csrf` or header `X-CSRF-Token`). `hashPassword(password)` gives `pbkdf2-sha256$ROUNDS$SALT$KEY` (120,000 rounds, a random 16-byte salt) and `verifyPassword(password, hash)` checks one in constant time, or a bcrypt hash from PHP's `password_hash` (`$2y$...`, through `crypto.bcrypt`), so the users of a site moved from PHP keep signing in; `passwordNeedsRehash(hash)` is true for a hash to make again with `hashPassword` at the next sign-in (bcrypt, or fewer rounds than today's).
+- **Forms and passwords.** `csrfToken()` is a random token kept in the session, `csrfField()` the hidden input holding it, and `checkCsrf()` is true when the request sends it back (form field `_csrf` or header `X-CSRF-Token`). `hashPassword(password)` gives `pbkdf2-sha256$ROUNDS$SALT$KEY` (600,000 rounds for new hashes, a random 16-byte salt) and `verifyPassword(password, hash)` checks one in constant time, or a bcrypt hash from PHP's `password_hash` (`$2y$...`, through `crypto.bcrypt`), so the users of a site moved from PHP keep signing in; `passwordNeedsRehash(hash)` is true for a hash to make again with `hashPassword` at the next sign-in (bcrypt, or fewer rounds than today's, including earlier 120,000-round hashes).
 - **Uploads.** A `multipart/form-data` request's files are kept for the request only: `uploads()` lists them (`field`, `name`, `type`, `size`), `upload(field)` gives one or null, `saveUpload(field, path)` copies it into a folder the site may write (31.5), and `safeFileName(name)` makes a visitor's file name safe to keep. A malformed body answers `400`.
 - **Mail.** `mail(to, subject, text)` sends through the SMTP server of `[mail]` in site.toml (`host`, `port`, `security` = `starttls`, `tls` or `none`, `username`, `password`, `from`, and `per_request`, the most a request may send, 5 by default, at most 50); one address per call, refusing line breaks.
 - **Files of the site.** A page may `import "lib/helpers.dovy"`: the path is relative to the page's folder (`/` for the site's root, never out of it), and the file holds declarations only (functions, constants, types, imports), which join the page's. A page is checked again when one of its files changes.
