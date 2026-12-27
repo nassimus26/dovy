@@ -3015,13 +3015,22 @@ that compares their dumps.
    crates/dovy_hir/src/packages.rs, `moduleRefusal` in
    compiler/src/hir/packages.dovy). Tests: `cargo test -p dovy_cli --test
    build -- modules_import the_service_packages`. `batch`,
-   `outbox` and `kv` run on real servers in `cargo test -p dovy_cli --test
+   `outbox`, `kv`, `vector`, `geo`, `graph` and `timeseries` run on real servers in `cargo test -p dovy_cli --test
    models_sql`, when `DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` name them
-   (CI names none). The gateway streams, keeps connections
+   (CI names none; SQLite always runs, and a `dovy-db` node was tried
+   by giving its address as `DOVY_POSTGRES_URL`). The gateway streams, keeps connections
    (`http.Pool`, std/http/pool.dovy) and carries WebSockets
    (`http.tunnel`). Left: HTTP/2 to the services; two processes fighting
    over one batch run, tried only in one process; publishing the packages
    in the index.
+   Paused by the owner on 27 December at 10:20, for the language upgrade.
+   Open, nobody on it: `ConcurrentMap` as an open-addressed table with 16
+   stripes (local branch `claude/concurrent-map-table`, not timed: reads
+   within 1.3 times a plain `Map` is the target, not met so far); context
+   switches under 50 ns; `mir(instance)`; in Dovy-DB, plain indexes on
+   several columns and queries inside `from`; an index through `pgvector`
+   for `packages/vector`; the repository traits of 24.6 over `kv`,
+   `vector`, `graph` and `timeseries`.
    What is where: `db-drivers/migrate/src/` (files.dovy: step files,
    sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
    trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
@@ -4013,7 +4022,7 @@ that compares their dumps.
    `Checker`, and the call becomes the prelude's
    `__compileAssertion(ok, message)`. Tested by the `compiles` project of
    `selfhost_test` (both compilers, same report).
-   Aspects (13.6, Phase 7 row at 90% on 26 Dec): a use of a wrapping annotation
+   Aspects (13.6, Phase 7 row at 95% on 27 Dec): a use of a wrapping annotation
    (declared `on Function`, with a Wrap apply) on a class or value is
    allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
    off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
@@ -4026,8 +4035,12 @@ that compares their dumps.
    function kind, composed annotations (`annotation Service = [A, B]`),
    `call.receiver`/`call.proceedWith`/`target.declaringType`, and the
    wrappers in the editor (`run/wrapping_everywhere`,
-   `run/composed_annotations`, `errors/wrapping_refused`). Left: static
-   functions of generic types, some built-in annotations in a composed one.
+   `run/composed_annotations`, `errors/wrapping_refused`). 27 Dec: static
+   functions of generic types, and routes, providers and GraphQL operations
+   in a composed one (`BROUGHT`, `run/composed_routes`). Left:
+   `@Repository`, `@Query` and `@Derive` there, read from the syntax.
+   This lane is paused since 27 Dec, 10:20 (owner's decision); its rows left
+   open: Your own annotations (88%), Aspects (95%), Fluent assertions (94%).
    Spec examples of syntax designed but not parsed yet (composed
    annotations, object expressions, `for ... where`, validation forms,
    multi-key `with`, `bench` with a parameter) are tagged

@@ -632,7 +632,7 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
             cx.not_yet(at.0, at.1, "an annotation that registers an extension");
             return None;
         }
-        FuncKind::Static { adt } if wrap && cx.hir.adts[adt.0 as usize].generics.is_empty() => None,
+        FuncKind::Static { .. } if wrap => None,
         FuncKind::Free => None,
         FuncKind::Method { adt, .. } if wrap => Some(adt),
         FuncKind::Method { .. } => {
@@ -640,9 +640,7 @@ fn shape(cx: &mut Cx, f: FuncId, at: (usize, TextRange), wrap: bool) -> Option<S
             return None;
         }
         _ => {
-            let what = if matches!(def.kind, FuncKind::Static { .. }) && wrap {
-                "acts on a static function of a generic type"
-            } else if matches!(def.kind, FuncKind::Static { .. }) {
+            let what = if matches!(def.kind, FuncKind::Static { .. }) {
                 "registers a static function"
             } else {
                 "acts on a trait member"

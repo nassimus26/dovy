@@ -1,0 +1,10 @@
+csv all
+200 text/csv: sku,qty|a,1|b,2|
+csv some
+200 text/csv: sku,qty|c,3|
+add add
+200 application/json: {"sku":"p","qty":5}
+made clock
+12
+change bump
+{"data":{"bump":2}}

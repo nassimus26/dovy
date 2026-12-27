@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Composed annotations that list the built-in ones of routes, providers
+// and GraphQL (chapters 13.6 and 24.5): a route's path is the composed
+// one's argument, or its default.
+
+import graphql
+import http
+import http.{Request, Response}
+import json
+import web
+
+annotation Logged(tag: String) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("$tag ${target.name}")
+        call.proceed()
+    }
+}
+
+// A route that answers in CSV and says so.
+annotation CsvGet(path: String = "/all") = [Get(path), Produces(Format.Csv), Logged("csv")]
+
+annotation Add(path: String) = [Post(path), Logged(tag = "add")]
+
+annotation Api = [Controller("/api")]
+
+annotation Made = [Provides, Logged("made")]
+
+annotation Change = [Mutation, Logged("change")]
+
+@Derive(Json, Csv)
+value Item(sku: String, qty: Int)
+
+@Api
+shared class Items() {
+    @CsvGet
+    fun all(): List<Item> = [Item("a", 1), Item("b", 2)]
+
+    @CsvGet("/some")
+    fun some(): List<Item> = [Item("c", 3)]
+
+    @Add("/items")
+    fun add(@Body item: Item): Item = Item(item.sku, item.qty + 1)
+}
+
+class Clock(pub at: Int)
+
+@Made
+fun clock(): Clock = Clock(12)
+
+@Component
+class Shop(pub clock: Clock)
+
+@GraphQL
+shared class Graph() {
+    var n: Int = 0
+
+    @Query
+    fun count(): Int = n
+
+    @Change
+    fun bump(by: Int): Int {
+        n += by
+        return n
+    }
+}
+
+fun show(r: Response) {
+    let text = (r.bodyText().ok() ?? "").replace("\r", "").replace("\n", "|")
+    print("${r.status} ${r.header("Content-Type")}: $text")
+}
+
+fun main() {
+    let router = Items().router()
+    show(router.handle(Request("GET", "/api/all")))
+    show(router.handle(Request("GET", "/api/some")))
+    show(router.handle(Request("POST", "/api/items", body = "{\"sku\":\"p\",\"qty\":4}".bytes())))
+    print(wire<Shop>().clock.at)
+    print(json.encode(Graph().execute("mutation { bump(by: 2) }")))
+}
