@@ -43,7 +43,7 @@ import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperL
 import syntax
 import driver.{compatibilityReport, summariesWithPaths, render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
-import syntax.Tree
+import syntax.{Kind, Tree}
 import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
 import gpucode.{embedKernels, offsetAt}
 import os
@@ -1437,6 +1437,20 @@ fun functionNames(program: Program): List<(String, String)> {
 // `--effects NAME`, `--costs NAME` with `--deep` and `--counts`, and `--facts [NAME]`.
 internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal counts: Bool = false, internal factsOf: String? = null, internal json: Bool = false)
 
+// Whether `file` writes `@NoFail`, on a function or in a function type. Its
+// name in a string or a comment asks for no proof.
+fun marksNoFail(file: Tree): Bool {
+    if not file.text.contains("NoFail") {
+        return false
+    }
+    for i in 0..<file.count {
+        if file.kinds[i] == Kind.ANNOTATION and file.textOf(i).contains("NoFail") {
+            return true
+        }
+    }
+    return false
+}
+
 // Check `unit` without lowering it, printing what checking found, as
 // `dovy test` checks the program without its tests first.
 internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false, asked: Reports = Reports(), types: Bool = false): Result<Unit, String> {
@@ -1453,7 +1467,7 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     saved.layout.factsOf = asked.factsOf
     // Nothing is made to run: what cannot fail is found only for what tells
     // it, `@NoFail` and the listings of effects and costs.
-    saved.layout.onlyChecked = asked.effectsOf == "" and asked.costsOf == "" and not texts.any { it.contains("NoFail") }
+    saved.layout.onlyChecked = asked.effectsOf == "" and asked.costsOf == "" and not saved.files.any { marksNoFail(it) }
     saved.layout.costsCounts = asked.counts
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
     // `--effects NAME`: what the lock proofs found, when they ran.
@@ -1944,6 +1958,7 @@ fun watched(request: BuildRequest): Result<Unit, String> {
             let start = __monotonicNanos()
             let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
             saved.layout.release = request.release
+            saved.layout.onlyChecked = true
             let _ = session.unitBodies(saved.files, saved.layout)
             let took = __monotonicNanos() - start
             let errors = session.errors
