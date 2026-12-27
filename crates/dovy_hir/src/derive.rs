@@ -996,7 +996,13 @@ pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
     let f = required?;
     // A `mut fun` cannot be called through `any`, which is all a lambda
     // gives; `Self` would be the hidden class, which a lambda cannot name.
-    if f.children().any(|n| matches!(n.kind(), ANNOTATION | MODIFIERS | TYPE_PARAMS | WHERE_CLAUSE))
+    // The effects the method is held to are those of the function (34.4).
+    let marked = f.children().filter(|n| n.kind() == ANNOTATION).collect::<Vec<_>>();
+    if marked.iter().any(|a| a.text().to_string().trim() != "@NoSuspend") {
+        return None;
+    }
+    let marks = if marked.is_empty() { "" } else { "@NoSuspend " };
+    if f.children().any(|n| matches!(n.kind(), MODIFIERS | TYPE_PARAMS | WHERE_CLAUSE))
         || f.descendants_with_tokens().any(|t| t.kind() == SELF_TYPE_KW)
     {
         return None;
@@ -1020,7 +1026,7 @@ pub(crate) fn lambda_impl_decl(decl: &SyntaxNode) -> Option<String> {
         names.push(pname);
     }
     Some(format!(
-        "class __Lambda_{name}{params_text}(__f: ({}) -> {ret}) : {name}{args} {{\n    fun {fname}({}): {ret} = __f({})\n}}\n",
+        "class __Lambda_{name}{params_text}(__f: {marks}({}) -> {ret}) : {name}{args} {{\n    fun {fname}({}): {ret} = __f({})\n}}\n",
         types.join(", "),
         written.join(", "),
         names.join(", ")

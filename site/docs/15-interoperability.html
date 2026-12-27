@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Interoperability: Python, Rust, Go and C · Dovy documentation</title>
-<meta name="description" content="Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a…">
+<meta name="description" content="Use the libraries that already exist, in C, Python, Rust or Go: one command adds a library, and one import uses it, with types checked by the compiler.">
 <link rel="canonical" href="https://dovy.cc/docs/15-interoperability.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/15-interoperability.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Interoperability: Python, Rust, Go and C · Dovy documentation">
-<meta property="og:description" content="Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a…">
+<meta property="og:description" content="Use the libraries that already exist, in C, Python, Rust or Go: one command adds a library, and one import uses it, with types checked by the compiler.">
 <meta property="og:url" content="https://dovy.cc/docs/15-interoperability.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Interoperability: Python, Rust, Go and C",
-  "description": "Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a…",
+  "description": "Use the libraries that already exist, in C, Python, Rust or Go: one command adds a library, and one import uses it, with types checked by the compiler.",
   "url": "https://dovy.cc/docs/15-interoperability.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,10 +126,20 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Interoperability: Python, Rust, Go and C</h1>
-<p class="hero-lead">Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one <code>import</code> uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone; Go packages are imported by their path and compiled into the program by the Go toolchain. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or <code>learn</code> for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.</p>
+<p class="hero-lead">Use the libraries that already exist, in C, Python, Rust or Go: one command adds a library, and one <code>import</code> uses it, with types checked by the compiler.</p>
 </header>
+<p>It also works the other way: your Dovy code can be called from Python, C, C++, Rust and Go.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one <code>import</code> uses it, with types the compiler checks.</p>
+<ul>
+<li>C libraries are called directly, with no glue code;</li>
+<li>Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program;</li>
+<li>Rust crates are added by name and called safely, with no C layer written by anyone;</li>
+<li>Go packages are imported by their path and compiled into the program by the Go toolchain.</li>
+</ul>
+<p>Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or <code>learn</code> for scikit-learn, the program gets the native one by itself.</p>
+<p>Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.</p>
 <p>This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs.</p>
-<details class="more"><summary>Read more</summary>
 <p>The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.</p>
 </details>
 <h2 id="choosing-a-bridge">Choosing a bridge</h2>
@@ -141,12 +151,17 @@
 <tr><td>Python code you own and want faster or typed</td><td><code>dovy migrate --from python</code>, function by function</td><td>None once moved</td></tr>
 <tr><td>A Go package or module</td><td><code>dovy add --go github.com/google/uuid</code>, then <code>import go "github.com/google/uuid"</code>; Go's standard library needs no <code>add</code></td><td>A cgo call: tens of nanoseconds; strings and slices copied</td></tr>
 <tr><td>A C library, or a system API</td><td><code>dovy add --c sqlite3</code>, then <code>import c "sqlite3.h"</code>, or <code>@Foreign</code> declarations</td><td>A direct call, as from C</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>You have</th><th>Use</th><th>Cost per call</th></tr>
 <tr><td>Dovy code that Python programs should use</td><td>A library with <code>[lib] type = "python"</code> and <code>@Export</code></td><td>A Python call into native code</td></tr>
 <tr><td>Dovy code that C, C++ or Rust should call</td><td><code>@Export("name")</code> with C types</td><td>A direct call</td></tr>
 <tr><td>Dovy code that Go should call</td><td>A C library with <code>[lib] go = "example.com/name"</code>: a Go package is written beside it</td><td>A cgo call</td></tr>
 <tr><td>A Java library (planned, Phase 6)</td><td><code>[java-dependencies]</code>, then <code>import java "org.apache.pdfbox.pdmodel"</code></td><td>A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile</td></tr>
 <tr><td>Dovy code that Java or Kotlin should call (planned, Phase 7)</td><td>A library with <code>[lib] type = "java"</code> and <code>@Export</code>: a jar over Java's Foreign Function and Memory API (<a href="../spec/15-interop.html#155-java">15.5</a>)</td><td>A direct native call from the JVM</td></tr>
 </table></div>
+</details>
 <h2 id="calling-python">Calling Python</h2>
 <p><code>import py "module" as name</code> binds a Python module, imported on first use. Values coming from Python have the type <code>dyn</code>: members, calls, indexing, operators and keyword arguments go through to Python, and <code>as</code> converts lists, tuples, sets and dicts to Dovy collections. The <code>python</code> package gives the interpreter itself: <code>python.eval</code>, <code>python.exec</code>, <code>python.module</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "math"
@@ -193,7 +208,7 @@ fun main() {
         Err(e) -&gt; print(e.message)
     }
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Ok(4)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">Ok(4)
 error: ValueError: math domain error
 4
 4
@@ -211,12 +226,14 @@ ValueError: 7 is odd</code></pre></div>
 <tr><td>A Python object</td><td><code>dyn</code>: calls, members, indexing, operators</td><td><code>.toInt()</code>, <code>.show()</code>, <code>as</code></td></tr>
 <tr><td>A Python exception</td><td>An error with <code>type</code>, <code>message</code> and <code>traceback</code></td><td><code>?</code>, <code>match</code></td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <ul>
 <li>A Python exception becomes an error that <code>?</code> returns, with Python's type, message and traceback. Through a bare <code>dyn</code> call with no <code>?</code>, it fails the program like any unhandled failure.</li>
 <li><code>for</code> walks Python iterators and generators, and <code>use</code> enters a context manager as <code>with</code> does.</li>
 <li>Typed bindings come from <code>.pyi</code> stubs: their functions return <code>Result</code> with the stub's types, their classes become Dovy types with their methods, <code>tuple[A, B]</code> becomes a Dovy tuple, and the compiler checks every call.</li>
 <li>Fibers take turns on the interpreter (it has one lock), so Python calls from many fibers are safe; with a free-threaded Python build, they run in parallel.</li>
 </ul>
+</details>
 <h3 id="typed-numpy">Typed NumPy</h3>
 <p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>.</p>
 <p>The <code>python.numpy</code> package types NumPy instead: import it by its name, or add NumPy with <code>dovy add --python numpy --typed</code>, which writes <code>typed = true</code> on its line, and <code>import py "numpy" as np</code> gives that package, with the names it lacks still taken from Python (<code>np.median(a.py)</code>).</p>
@@ -230,6 +247,7 @@ ValueError: 7 is odd</code></pre></div>
 <li>From <code>numpy.linalg</code>: <code>inv</code>, <code>solve</code>, <code>det</code> and <code>svd</code> return a <code>Result</code>, since a singular matrix is an ordinary outcome. <code>norm</code> returns a plain number.</li>
 <li>Any other NumPy error, such as shapes that do not broadcast, fails the program with NumPy's own message (<code>numpy.add: ValueError: operands could not be broadcast together...</code>), as a <code>Tensor</code> does. <code>numpy.ready()</code> checks that NumPy can be imported, and <code>a.py</code> gives the array as a <code>dyn</code> for the rest of NumPy.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.numpy
 import tensor.{Tensor, matrix}
 
@@ -257,16 +275,17 @@ fun main() {
     print(numpy.einsum("ij,ij-&gt;", [a, a]).item())
     print(numpy.inv(numpy.zeros([2, 2])).ok() == null)
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[2, 3] float64 owns its data: false, writable: false
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">[2, 3] float64 owns its data: false, writable: false
 1 100
 [2, 2] [2] 0
 [8, 14] det near 5: true
 [2, 2] [2] [2, 2]
 91
 true</code></pre></div>
+</details>
 <h3 id="python-dependencies">Python dependencies</h3>
 <p>One command adds a package, with everything it needs:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --python python-dateutil
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy add --python python-dateutil
 Added python python-dateutil &gt;=2.9
   python   3.13.9 (pinned; none was set)
   resolve  python-dateutil 2.9.0.post0, six 1.17.0
@@ -276,14 +295,15 @@ Added python python-dateutil &gt;=2.9
 <p>It writes the manifest entry, pins an interpreter when the project has none, resolves and installs with <a href="https://docs.astral.sh/uv/">uv</a>, which <code>dovy</code> fetches once, locks each wheel with its hash, and takes the package's types.</p>
 <p>The environment is the project's own: the system's Python, an activated virtual environment and <code>PYTHONPATH</code> play no part in it.</p>
 <p>A requirement (<code>pandas@2.2</code>, <code>"pandas&gt;=2.2,&lt;3"</code>), <code>--extras sql,excel</code> and <code>--index URL</code> go with it, and <code>dovy remove --python pandas</code> undoes it. <code>installer = "pip"</code> in <code>[python]</code> uses pip instead. The resulting <code>dovy.toml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[python]
 version = "3.13"               # a pinned interpreter that dovy downloads; "system" uses the installed one
 
 [python-dependencies]
 numpy = "&gt;=2.0"</code></pre></div>
-<p>Packages are installed into a private environment of the project, pinned with their hashes in <code>dovy.lock</code>, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed. <code>dovy python</code> runs the project's interpreter in that environment.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Packages are installed into a private environment of the project, pinned with their hashes in <code>dovy.lock</code>, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed.</p>
+<p><code>dovy python</code> runs the project's interpreter in that environment.</p>
 <p>Imports are typed whenever a source of types exists.</p>
-<details class="more"><summary>Read more</summary>
 <p>A stub in the project's <code>stubs/</code> directory comes first, then the package's own stubs, typeshed's <code>types-*</code> package, which <code>dovy add</code> takes by itself, and last the package's source, which <code>dovy</code> reads without running it: annotations, <code>bool</code> and <code>str</code> defaults, docstrings, and the signatures that compiled functions hold as text.</p>
 <p>What none of them types is <code>dyn</code>, as is a function whose source gives no type at all.</p>
 <p>A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: <code>generate-stubs = false</code> on the dependency leaves that package untyped.</p>
@@ -507,13 +527,13 @@ true
 5
 144</div></div>
 <h3 id="c-dependencies">C dependencies</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[c-dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[c-dependencies]
 sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }    # built for each target
 zstd    = { conan = "zstd/1.5.6", header = "zstd.h" }
 duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", header = "duckdb.h" }
 png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }</code></pre></div>
 <p><code>dovy add --c</code> writes such a line, finds or builds the library, and prints the import to use:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --c libpng@1.6                        # installed on this machine
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy add --c libpng@1.6                        # installed on this machine
 $ dovy add --c sqlite3 --vcpkg                   # built by vcpkg
 $ dovy add --c zstd/1.5.6                        # from Conan
 $ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1</code></pre></div>
@@ -521,7 +541,7 @@ $ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1</code></pre></d
 <p>C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in <code>dovy.lock</code>. Variadic functions (<code>printf</code>), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.</p>
 <h2 id="calling-rust">Calling Rust</h2>
 <p>A crate is added by name (<code>dovy add --rust serde_json</code>), and its API is used with its own types:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[rust]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[rust]
 version = "system"
 
 [rust-dependencies]
@@ -551,12 +571,13 @@ fun main(): Result&lt;Unit&gt; {
     }
     return Ok(())
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">https://dovy.cc
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">https://dovy.cc
 See &lt;dovy.cc&gt;/docs and &lt;localhost.&gt;
 dovy
 3
 line 1: key must be a string at line 1 column 2</code></pre></div>
 <p><code>dovy</code> resolves the crates with Cargo and builds them with Cargo, all in one static library linked into the executable. It reads each crate's public API from rustdoc and writes the bridge, so nobody writes an <code>extern "C"</code> layer or a header. It works on macOS, Linux and the BSDs, with <code>dovy</code> and <code>dovyc</code> alike.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Rust</th><th>Dovy</th></tr>
 <tr><td>Numbers, <code>bool</code>, <code>char</code></td><td>The same types; <code>usize</code> and <code>isize</code> are <code>Int</code>, checked when a value does not fit; <code>i128</code> and <code>u128</code> are <code>BigInt</code></td></tr>
@@ -588,6 +609,7 @@ line 1: key must be a string at line 1 column 2</code></pre></div>
 <li><strong>Names of your own</strong> go in <code>[rust-instances]</code>: <code>"Floats = Stack&lt;f64&gt;"</code> names a type <code>Floats</code>. A function listed there, <code>"largest&lt;i64&gt;"</code>, gets a name of its own, <code>largest_i64</code>.</li>
 </ul>
 <p>The generated package, in <code>target/&lt;profile&gt;/rust/</code>, ends with the list of what it leaves out, with the reason for each item; <code>dovy bind rust regex::bytes</code> writes it to <code>bindings/bytes/</code>, to read it or to start a wrapper from.</p>
+</details>
 <h3 id="the-rust-toolchain">The Rust toolchain</h3>
 <p>Rust does not have to be installed. <code>[rust] version = "1.100"</code> asks for a release: the installed Rust is used when it is that one, else <code>dovy</code> downloads it from Rust's own server, once, into <code>~/.dovy/cache/rust</code>, with the standard library of the target.</p>
 <details class="more"><summary>Read more</summary>
@@ -596,7 +618,7 @@ line 1: key must be a string at line 1 column 2</code></pre></div>
 </details>
 <p><code>dovy build --target linux-x64-musl</code> builds the crates for that target too, and gives the C compiler of the target to the build scripts that compile C.</p>
 <h3 id="rust-dependencies">Rust dependencies</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[rust]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[rust]
 version = "1.100"            # a pinned toolchain that dovy downloads; "system" uses the installed one
 
 [rust-dependencies]
@@ -639,6 +661,10 @@ dovy.cc 2</div></div>
 <tr><td><code>func F() (T, error)</code></td><td><code>fun F(): Result&lt;T, golang.GoError&gt;</code>; the error's <code>message</code>, its Go <code>type</code> and the error itself as <code>value</code></td></tr>
 <tr><td>Several results</td><td>A tuple</td></tr>
 <tr><td><code>context.Context</code> first</td><td>Left out: <code>context.Background()</code> is passed</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Go</th><th>Dovy</th></tr>
 <tr><td><code>...T</code></td><td><code>List&lt;T&gt;</code></td></tr>
 <tr><td><code>func</code> parameters and results</td><td>Dovy functions <code>shared (A) -&gt; R</code>; a parameter is nullable, <code>null</code> being <code>nil</code></td></tr>
 <tr><td>Channels (direction from the type or from Go's source)</td><td><code>Channel&lt;T&gt;</code> of those types or of handles</td></tr>
@@ -654,24 +680,25 @@ dovy.cc 2</div></div>
 <li><strong>Generics.</strong> A generic function or type is bound for each instance <code>[go] instantiate</code> names: <code>"slices.Max[[]int]"</code> gives <code>slices.Max_ints(xs)</code>, <code>"slices.Index[[]string] as IndexOf"</code> names it, and type arguments Go infers from a constraint like <code>S ~[]E</code> may be left out.</li>
 <li><strong>What is left out.</strong> The end of each generated binding lists what was left out and why.</li>
 </ul>
+</details>
 <h3 id="go-dependencies">Go dependencies</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[go]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[go]
 version = "1.23.4"                                 # optional: pins the Go release, which Go fetches by itself
 instantiate = ["slices.Max[[]int]"]                # optional: instances of generic Go functions and types
 
 [go-dependencies]
 "github.com/google/uuid" = "v1.6.0"                # from the Go module proxy
 "example.com/geom"       = { path = "go/geom" }    # a module of the project</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --go github.com/google/uuid
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy add --go github.com/google/uuid
 Added go github.com/google/uuid v1.6.0
   use  import go "github.com/google/uuid"</code></pre></div>
 <p><code>dovy add --go &lt;package&gt;[@version]</code> finds the module holding the package and writes its version; <code>--path</code> adds a local module. Checksums go into <code>dovy.lock</code> as <code>[[foreign]]</code> entries of kind <code>go</code>: commit it, and a module that changed on its server fails the build. <code>dovy vendor</code> copies the modules into <code>vendor/go</code>, and <code>--offline</code> keeps Go off the network. A build that changes no Go file, module or Go version does not run Go at all.</p>
 <h3 id="go-calling-dovy">Go calling Dovy</h3>
 <p>A Dovy C library with a Go module path also writes a Go package:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[lib]
 type = "c"
 go = "example.com/mathlib"</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="go">package main
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>go</em></div><pre><code class="go">package main
 
 import (
 	"fmt"
@@ -708,30 +735,31 @@ fun main() {
     print(sk.r2_score(price, model.predict(size)))
 }</code></pre></div>
 <p><code>sk</code> is Dovy's own <code>learn</code> under scikit-learn's names, so this program is one executable with no Python beside it. Keyword parameters are camelCase (<code>max_iter</code> is <code>maxIter</code>), and functions work written either way.</p>
+<details class="deep"><summary>Read more</summary>
 <p>A name <code>learn</code> does not have goes to the Python package, and the compiler says so:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package</code></pre></div>
 <p>You decide how far this goes, for each package or for the whole project:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[package]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[package]
 name = "app"
 prefer-native = true        # false: always use the Python packages
 
 [python-dependencies]
 scikit-learn = { version = "&gt;=1.5", native = "only" }   # a missing name is an error</code></pre></div>
 <p>A package of your own can replace a Python one. It says so in its <code>dovy.toml</code>, and has the module's names in one of its packages:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[package]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[package]
 name = "slugs"
 
 [provides]
 python = { package = "python-slugify", module = "slugify", facade = "compat" }</code></pre></div>
 <p>A project that depends on <code>slugs</code> then writes <code>python-slugify = { version = "&gt;=8", native = "slugs" }</code>, and its <code>import py "slugify"</code> is <code>slugs.compat</code>.</p>
 <p><code>dovy add --python</code> writes this for you, and installs nothing:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --python scikit-learn
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy add --python scikit-learn
 Added python scikit-learn, served by Dovy's own learn
   native   learn.compat.sklearn; the Python package is installed only for a name it lacks
   use      import py "sklearn"
            `--no-native` takes the Python package instead</code></pre></div>
 <p>With <code>native = false</code> a package stays in Python. <code>dovy tree --native</code> shows what goes where:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy tree --native
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy tree --native
 scikit-learn: `learn`, as learn.compat.sklearn
     native   KMeans, accuracy_score
     python   SVC</code></pre></div>
@@ -754,7 +782,8 @@ fun main(): Result&lt;Unit&gt; {
     return Ok(Unit)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 200 {"page":2}</div></div>
-<p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed. <code>httpx</code> runs on <code>http</code> too, with <code>httpx.Client(baseUrl = "...")</code> and redirects followed only when asked (<code>followRedirects = true</code>), and <code>tomllib.loads</code> runs on <code>toml</code>. <code>hashlib</code>, <code>hmac</code>, <code>secrets</code> and <code>base64</code> run on <code>crypto</code>: <code>hashlib.sha256(data).hexdigest()</code> and <code>hmac.new(key, data, hashlib.sha256)</code> need no Python, and <code>base64.b64decode(text)</code> gives a <code>Result</code>.</p>
+<p>What <code>requests</code> raises in Python is an <code>Err</code> here, so a failed request cannot be missed. <code>httpx</code> runs on <code>http</code> too, with <code>httpx.Client(baseUrl = "...")</code> and redirects followed only when asked (<code>followRedirects = true</code>), and <code>tomllib.loads</code> runs on <code>toml</code>.</p>
+<p><code>hashlib</code>, <code>hmac</code>, <code>secrets</code> and <code>base64</code> run on <code>crypto</code>: <code>hashlib.sha256(data).hexdigest()</code> and <code>hmac.new(key, data, hashlib.sha256)</code> need no Python, and <code>base64.b64decode(text)</code> gives a <code>Result</code>.</p>
 <p><code>re</code> runs on Dovy's <code>Regex</code>, and a pattern means what it means in Python:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "re"
 
@@ -767,12 +796,16 @@ fun main() {
 }</code></pre></div>
 <p><code>match</code> is a keyword of Dovy, so <code>re.match</code> is <code>re.match_</code>, and <code>re.sub</code> given a function is <code>re.subWith</code>. A pattern with a back-reference (<code>\1</code> in the pattern itself) needs Python's <code>re</code>: in return, no pattern can take more than time linear in the text.</p>
 <p>The details are in <a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>.</p>
+</details>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong><code>unsafe</code> stays small.</strong> Wrap each foreign call in a safe function that checks its inputs and turns error codes into <code>Result</code>s; keep <code>unsafe</code> out of application code, where review can find it with a search.</li>
 <li><strong>Ownership across the boundary.</strong> Memory that C allocated is freed by C (<code>stdlib.free</code>), and a pointer into a Dovy value is valid only during the call it was passed to. Copy what you keep.</li>
 <li><strong>Strings.</strong> <code>toC()</code> makes a NUL-terminated copy for the call; C strings that come back must be read before C frees them.</li>
 <li><strong>Python errors are values only with <code>?</code> or <code>match</code>.</strong> A bare <code>dyn</code> call that raises fails the program, by design: handle errors where a module may raise.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Python is single-threaded by default.</strong> Heavy work in Python serializes your fibers on its lock; move hot loops to Dovy, or use a free-threaded build.</li>
 <li><strong>Versions.</strong> Pin the Python version and the packages in <code>dovy.toml</code>; error messages and behaviour change between versions (<code>math.sqrt(-1.0)</code> says "math domain error" before 3.14 and "expected a nonnegative input" since).</li>
 <li><strong>Rust types that are not <code>Send</code></strong> stay on the thread that made them: the compiler refuses to store one in a <code>shared</code> object or pass it to another fiber, and a call from another thread fails with a message.</li>
@@ -784,6 +817,7 @@ fun main() {
 </details></li>
 <li><strong>Shipping.</strong> A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

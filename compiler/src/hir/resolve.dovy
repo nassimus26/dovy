@@ -7,7 +7,7 @@
 // cannot be resolved is the error type, on which nothing more is said.
 
 import syntax.{Tree, Kind}
-import types.{Type, TraitRef, Bind, TypeKind, primitive, paramType, sizeType, adtType, intBits}
+import types.{Type, TraitRef, Bind, TypeKind, primitive, paramType, sizeType, adtType, intBits, marksText, SHARED, NO_SUSPEND, NO_ALLOC, NO_FAIL}
 import types.{ERROR, UNIT, BOOL, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64}
 
 // A tuple has at most this many elements.
@@ -240,9 +240,18 @@ extend Collector {
             if failed or result.kind == TypeKind.Error {
                 return ERROR
             }
-            let f = program.types.function(params, result, tree.token(node, Kind.SHARED_KW) >= 0)
-            let annotation = tree.child(node, Kind.ANNOTATION)
-            return if annotation >= 0 then convention(file, tree, annotation, f) else f
+            let shared = tree.token(node, Kind.SHARED_KW) >= 0
+            var annotations: List<Int> = []
+            for n in tree.nodes(node) {
+                if tree.kinds[n] == Kind.ANNOTATION {
+                    annotations.add(n)
+                }
+            }
+            if annotations.count == 1 and functionMark(tree, annotations[0]) == 0 {
+                return convention(file, tree, annotations[0], program.types.function(params, result, shared))
+            }
+            let marks = self.functionMarks(file, tree, annotations) ?? return ERROR
+            return program.types.marked(params, result, marks | (if shared then SHARED else 0))
         }
         problem(file, tree, node, "this kind of type is not compiled yet")
         return ERROR
@@ -875,10 +884,35 @@ extend Collector {
         return ok
     }
 
+    // The marks written before a function type, or null after an error.
+    fun functionMarks(file: Int, tree: Tree, annotations: List<Int>): Int? {
+        var out = 0
+        for a in annotations {
+            let mark = functionMark(tree, a)
+            if mark == 0 {
+                problem(file, tree, a, "only `@NoSuspend`, `@NoAlloc` and `@NoFail` go together before a function type", "they say what its functions never do (chapter 34)")
+                return null
+            }
+            let text = marksText(mark).trim()
+            // Proved on the lowered program, which does not know the others
+            // yet: accepted unchecked, they would promise what nobody proved.
+            if mark != NO_SUSPEND {
+                problem(file, tree, a, "`$text` in a function type is not checked here yet", "write `$text` on the functions instead")
+                return null
+            }
+            if (out & mark) != 0 {
+                problem(file, tree, a, "`$text` is written twice")
+                return null
+            }
+            out = out | mark
+        }
+        return out
+    }
+
     // `@Convention(C) (A) -> R`: a C function pointer.
     fun convention(file: Int, tree: Tree, annotation: Int, f: Type): Type {
         if squeezed(tree.textOf(annotation)) != "@Convention(C)" {
-            problem(file, tree, annotation, "the annotation of a function type is `@Convention(C)`", "it makes the type a C function pointer (chapter 15.2)")
+            problem(file, tree, annotation, "the annotations of a function type are `@NoSuspend`, `@NoAlloc`, `@NoFail` and `@Convention(C)`", "the first three say what its functions never do (chapter 34); the last makes it a C function pointer (chapter 15.2)")
             return ERROR
         }
         let cfn = preludeAdt("CFunction")
@@ -958,4 +992,12 @@ internal fun Collector.checkDyn() {
             problem(p.file, p.tree, p.node, "`${def.name}` cannot be used as a type: $why", "an `any ${def.name}` value does not know its type; use a type parameter: `<T: ${def.name}>`")
         }
     }
+}
+
+// The mark an annotation of a function type names (chapter 34), or 0.
+fun functionMark(tree: Tree, annotation: Int): Int = match squeezed(tree.textOf(annotation)) {
+    "@NoSuspend" -> NO_SUSPEND
+    "@NoAlloc" -> NO_ALLOC
+    "@NoFail" -> NO_FAIL
+    else -> 0
 }

@@ -127,6 +127,10 @@
 <tr><td><code>cache[key] = value</code>, <code>set(key, value)</code></td><td>Puts a value with the cache's time to live</td></tr>
 <tr><td><code>put(key, value, ttl = null)</code></td><td>Puts a value with its own time to live</td></tr>
 <tr><td><code>getOrLoad(key) { ... }</code></td><td>The value, loading and keeping it when missing; the load runs outside the lock and once per key at a time</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Member</th><th>What it does</th></tr>
 <tr><td><code>getOrLoadIf(key, keep) { ... }</code></td><td>The same, keeping the loaded value only when <code>keep</code> returns true</td></tr>
 <tr><td><code>getOrTry(key) { ... }</code></td><td>For a load returning <code>Result</code>: keeps only <code>Ok</code> results and returns errors as they are</td></tr>
 <tr><td><code>invalidate(key): Bool</code></td><td>Drops an entry; true when there was one</td></tr>
@@ -137,6 +141,7 @@
 <tr><td><code>stats(): CacheStats</code></td><td>What the cache has done since it was made or last reset</td></tr>
 <tr><td><code>resetStats()</code></td><td>Starts the counts again</td></tr>
 </table></div>
+</details>
 <h2 id="cachestats">CacheStats</h2>
 <p><code>CacheStats(hits, misses, evictions, expirations, size)</code>, with <code>hitRate</code>, the hits over all lookups (0 before the first lookup).</p>
 <h2 id="memoize">memoize</h2>

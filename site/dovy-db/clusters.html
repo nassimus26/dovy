@@ -143,9 +143,8 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <li><strong>The first layout matters only once.</strong> After the first start, each node reads its ranges from its own logs, and the layout others learn comes from the ranges' agreed entries (splits, moves, replica changes), newest generation first.</li>
 <li><strong>A node with no ranges is a gateway.</strong> It takes transactions and SQL sessions and sends each read and each commit to the ranges' leaders.</li>
 </ul>
-<p><code>start</code> also takes the knobs for log compaction (<code>keepEntries</code>, <code>compactEvery</code>), for automatic splits (<code>splitAbove</code> rows, <code>splitLoad</code> requests a second, looked at every <code>splitEvery</code>)…</p>
-<details class="more"><summary>Read more</summary>
-<p>…a busy range is split at the middle of the keys its leader was asked for, or, when more than half of them name one key, just before and just after that key, so the hot key has a range of its own that <code>rebalance(by: Balance.Load)</code> can move, for intent resolution (<code>resolveAfter</code>) and for the time a commit waits for a majority (<code>commitTimeout</code>).</p>
+<details class="deep"><summary>Read more</summary>
+<p><code>start</code> also takes the knobs for log compaction (<code>keepEntries</code>, <code>compactEvery</code>), for automatic splits (<code>splitAbove</code> rows, <code>splitLoad</code> requests a second, looked at every <code>splitEvery</code>); a busy range is split at the middle of the keys its leader was asked for, or, when more than half of them name one key, just before and just after that key, so the hot key has a range of its own that <code>rebalance(by: Balance.Load)</code> can move, for intent resolution (<code>resolveAfter</code>) and for the time a commit waits for a majority (<code>commitTimeout</code>).</p>
 </details>
 <h2 id="transactions-and-sql">Transactions and SQL</h2>
 <p><code>db.begin()</code> gives a <code>ClusterTransaction</code> with <code>get</code>, <code>scan</code>, <code>put</code>, <code>delete</code>, <code>commit</code> and <code>rollback</code>. <code>db.transact { t -&gt; ... }</code> runs a body and retries it on <code>40001</code>. Every cluster transaction is serializable:</p>
@@ -154,8 +153,8 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <li>A commit in one range is one Raft entry. Across ranges it is a two-phase commit: prepares to every range, then decisions, with the first written range as the anchor that holds the outcome.</li>
 <li>A transaction that cannot commit because another got in the way fails with <code>40001</code>. Cluster transactions never wait on locks: <code>for update</code> and table locks are accepted and change nothing, because commit-time validation already gives the same guarantee.</li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <p>SQL runs on a cluster unchanged: <code>Session(db)</code> takes any <code>Store</code>, and <code>PgServer.start(db, ...)</code> serves the PostgreSQL wire protocol from any node. Aggregates are folded on the range leaders where the rows are, and joins run where the rows are.</p>
-<details class="more"><summary>Read more</summary>
 <p>A statement with one join of two tables on equal columns of one type is repartitioned: every node that holds ranges takes a share of the join values (a CRC-32C of the value's encoding, modulo the number of nodes), asks each range's leader of both tables for the rows of its share only, and joins them by hash; the node that asked gets back only the joined rows, and every span the shares read counts for the transaction's serializable check.</p>
 <p>Joins of other shapes push the key set of one side down to the other's ranges, then join by hash on the node that asked.</p>
 </details>
@@ -168,10 +167,15 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <tr><td><code>db.move(range, from, to)</code></td><td>Moves one replica: the new node copies the range from its leader, then joins its group by joint consensus</td></tr>
 <tr><td><code>db.addReplica(range, to)</code>, <code>db.removeReplica(range, from)</code></td><td>Changes one range's replicas</td></tr>
 <tr><td><code>db.replicate(start, end, factor)</code></td><td>Sets the replication factor of a span of keys; SQL <code>alter table t set replicas = 5</code> does this for a table</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Call</th><th>What it does</th></tr>
 <tr><td><code>db.keepOn(start, end, group, factor)</code></td><td>Keeps a span of keys on the nodes of one group, and nothing else there; SQL <code>alter table t set node_group = 'side'</code> (<a href="queues-expiry-counters.html#on-nodes-of-their-own">why and how</a>)</td></tr>
 <tr><td><code>db.split(range, at)</code></td><td>Splits a range at a key; the halves keep their rows and their versions</td></tr>
 <tr><td><code>db.stats(range)</code></td><td>Rows, bytes and recent load of a range, from its leader</td></tr>
 </table></div>
+</details>
 <h3 id="by-themselves-as-nodes-join-and-are-lost">By themselves, as nodes join and are lost</h3>
 <p>Each node joins the cluster with <code>labels = databaseLabels(id)</code> (the label <code>dovydb</code> and its Raft id, and its group if it has one) and calls <code>db.rebalanceOnMembership(grace, every, by)</code>. Then nobody calls the steps above by hand:</p>
 <ul>
@@ -180,13 +184,13 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <p>The coordinating node drains it: each range it held gets a new replica on the live node holding the fewest ranges and drops the lost one, so every range has its replication factor again. A node that restarts, or is cut off for less than <code>grace</code>, moves nothing.</p>
 </details></li>
 </ul>
+<details class="deep"><summary>Read more</summary>
 <p>A range keeps serving while it is repaired as long as a majority of its replicas is alive, so a range that must survive a lost node needs three replicas.</p>
-<details class="more"><summary>Read more</summary>
 <p>Until the members' views agree, two nodes may both coordinate; a move already made does nothing, so the work is safe to run twice.</p>
 <p>The watch is <code>cluster.rebalancing</code> of the standard library (29.6), which Dovy-Cache and Dovy-Stream use for their shards and partitions too.</p>
 <p>Tested by a node that joins under writes and takes its share, then a node lost under writes whose ranges come back to three replicas on the others, with every acknowledged commit on every live node.</p>
-</details>
 <p>A node told about a split or a move after a client used the old layout answers <code>MOVED</code>. The client learns the new layout and the transaction fails with <code>40001</code>, so <code>transact</code> runs it again.</p>
+</details>
 <h2 id="failures">Failures</h2>
 <ul>
 <li><strong>A replica's node is lost.</strong> Its ranges keep a majority as long as fewer than half of each range's replicas are gone, and with <code>rebalanceOnMembership</code> their lost replicas are made again on the live nodes.<details class="more"><summary>Read more</summary>

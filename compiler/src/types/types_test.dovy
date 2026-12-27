@@ -39,7 +39,7 @@ test "the parts of a built type are read back" {
     assert t.paramsOf(f) == [INT, STR]
     assert (t.resultOf(f) ?? ERROR) == BOOL
     assert t.isShared(f)
-    assert not t.isShared(t.withShared(f, false))
+    assert not t.isShared(t.withMarks(f, 0))
     assert (t.dynOf(t.dynamic(TraitRef(1, [INT])))?.id ?? -1) == 1
 }
 

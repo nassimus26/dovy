@@ -122,6 +122,10 @@
 <tr><td><code>shading</code></td><td><code>Shading.Pbr</code></td><td><code>Unlit</code> (base colour), <code>Lambert</code> (diffuse) or <code>Pbr</code> (Cook-Torrance: GGX distribution, Smith geometry, Schlick Fresnel)</td></tr>
 <tr><td><code>lights</code></td><td><code>Light.studio()</code></td><td>Directional and point lights (<code>Light.point(position, color, intensity, range)</code>); <code>fromCamera</code> lights turn with the camera, as in a viewer</td></tr>
 <tr><td><code>ambient</code></td><td>0.25</td><td>Light from everywhere, so that unlit sides are not black</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>environment</code></td><td>none</td><td>Light from the surroundings, <code>Environment.of(picture)</code>, in place of <code>ambient</code></td></tr>
 <tr><td><code>showEnvironment</code></td><td>false</td><td>Draw the environment behind the mesh, in place of <code>background</code></td></tr>
 <tr><td><code>cullBackFaces</code></td><td>false</td><td>Skip faces seen from behind (two-sided otherwise)</td></tr>
@@ -131,12 +135,11 @@
 <tr><td><code>model</code></td><td>identity</td><td>A matrix applied to the mesh before drawing</td></tr>
 </table></div>
 <p>Shading is done in linear light and the result converted to sRGB; vertex colours stand in for the material's base colour, and a base colour texture multiplies it, sampled bilinear and repeated at the perspective-correct texture coordinate.</p>
-<details class="more"><summary>Read more</summary>
 <p>Triangles are clipped at the near plane, rasterized with a depth buffer and perspective-correct interpolation, and edges shared by two triangles are filled exactly once, so there are no cracks or doubled pixels along them.</p>
-</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{render, Camera, RenderOptions, DrawMode, Shading}
 
 let edges = render(mesh, Camera.of(mesh), RenderOptions(mode = DrawMode.SolidWireframe, shading = Shading.Lambert, samples = 2))</code></pre></div>
+</details>
 <h2 id="lights-and-surroundings">Lights and surroundings</h2>
 <p>A light is directional (<code>direction</code> towards it) or a point light (<code>position</code>), in the camera's space when <code>fromCamera</code>, else in the world's.</p>
 <details class="more"><summary>Read more</summary>
@@ -144,16 +147,18 @@ let edges = render(mesh, Camera.of(mesh), RenderOptions(mode = DrawMode.SolidWir
 <p>Every light adds Lambert's diffuse term, and with <code>Shading.Pbr</code> the Cook-Torrance specular term (GGX distribution, Smith geometry, Schlick's Fresnel) of the material's metallic and roughness.</p>
 </details>
 <p><code>Environment.of(picture, intensity)</code> turns an equirectangular picture of the surroundings (twice as wide as high; u goes round from -z through +x, v from the top down) into image-based lighting, once: nine spherical harmonics of the light a diffuse surface gets, and the picture prefiltered for six roughnesses from mirror to fully rough, 64 by 32 texels each.</p>
-<details class="more"><summary>Read more</summary>
+<details class="deep"><summary>Read more</summary>
 <p>Shading reads the harmonics at the normal and the prefiltered picture in the mirror direction, scaled by Karis's fit of the BRDF's integral (the split sum); a mirror shows the surroundings, a rough metal a blur of them.</p>
 <p><code>Environment.uniform(color)</code> is the same light from everywhere. The GPU path (<code>Op.Scene</code>) is handed the same data and lights the model the same way.</p>
-</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy3d.{render, Camera, RenderOptions, Environment, Light, Vec3}
 import image
 
 let sky = Environment.of(image.read("sky.png")?)
 let shot = render(mesh, Camera.of(mesh), RenderOptions(environment = sky, lights = [Light.point(Vec3(2, 3, 2), intensity = 8)]))</code></pre></div>
-<p>With <code>showEnvironment = true</code> the picture also shows behind the mesh, where it covers nothing, in each pixel's direction (<code>environment.background(direction)</code>). It is drawn from the sharpest of the environment's levels, 64 by 32 texels, so it looks soft: it is a setting for the mesh, not a photograph. The viewport draws it on the GPU too (Vulkan's scene pipeline, and the reference rasterizer's image on Metal and Direct3D 12).</p>
+<p>With <code>showEnvironment = true</code> the picture also shows behind the mesh, where it covers nothing, in each pixel's direction (<code>environment.background(direction)</code>).</p>
+<p>It is drawn from the sharpest of the environment's levels, 64 by 32 texels, so it looks soft: it is a setting for the mesh, not a photograph.</p>
+<p>The viewport draws it on the GPU too (Vulkan's scene pipeline, and the reference rasterizer's image on Metal and Direct3D 12).</p>
+</details>
 <h2 id="screen-shapes-for-other-renderers">Screen shapes for other renderers</h2>
 <p><code>project(mesh, camera, options)</code> does the same work up to the screen and stops there: it returns the visible triangles, each shaded with one colour and sorted from far to near, and the edges and points in screen coordinates.</p>
 <details class="more"><summary>Read more</summary>

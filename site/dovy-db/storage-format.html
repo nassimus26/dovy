@@ -142,12 +142,14 @@
 </details></li>
 <li><strong>It compresses.</strong> Immutable blocks can be compressed whole (planned, see below), and column chunks are already encoded per column; pages that are rewritten in place compress poorly and fragment.</li>
 </ol>
+<details class="deep"><summary>Read more</summary>
 <p>The costs, accepted knowingly:</p>
 <ul>
 <li><strong>Read amplification</strong>: a point read may look in the memtable and in several tables. Bloom filters (10 bits per key, about 1% false positives) skip the tables that do not hold the key, and a block index finds the one block to read.</li>
 <li><strong>Space amplification</strong> until compaction runs: overwritten and deleted keys stay in older tables for a while.</li>
 <li><strong>Write amplification from compaction</strong>: each key is rewritten each time it is merged. Compaction is size-tiered (see below), so a key is rewritten about as many times as the database doubles in size.</li>
 </ul>
+</details>
 <h2 id="alternatives-considered">Alternatives considered</h2>
 <div class="table"><table>
 <tr><th>Design</th><th>Used by</th><th>Why not, for Dovy-DB</th></tr>
@@ -165,15 +167,12 @@
 <tr><td><code>wal-NNNNNN.log</code></td><td>Log segments. A new one starts at each open, flush and <code>rotateLog</code></td></tr>
 <tr><td><code>NNNNNN.sst</code></td><td>Tables, immutable once written</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
 <p><strong>Log records.</strong> Each committed transaction is one record: its length (4 bytes) and CRC-32C (4 bytes), then the commit timestamp, wall-clock time (for point-in-time recovery) and its changes (key, and value or deletion).</p>
-<details class="more"><summary>Read more</summary>
 <p>A commit returns after its record is written and <code>fdatasync</code> ended, in a fiber beside the engine; the records of commits that arrive while a sync is running wait in memory and share the next one (group commit, <a href="log-sync.html">how the log is synced</a>).</p>
-</details>
 <p><strong>Tables.</strong> Entries <code>(key, commit timestamp) -&gt; value or deletion</code> sorted by key, then newest timestamp first, in data blocks of about 4 KiB; each block ends with its CRC-32C.</p>
-<details class="more"><summary>Read more</summary>
 <p>After the data blocks come an index block (the last key, offset and length of each data block), the Bloom filter (whole bytes, 7 probes), and a 40-byte footer with the index and filter positions and a magic number.</p>
 <p>A table is opened by reading the footer, then the index and filter, all checked.</p>
-</details>
 <p><strong>Compaction.</strong> When there are more than <code>maxTables</code> tables (4 by default), the newest tables are merged into one (size-tiered).</p>
 <ul>
 <li>Small tables from recent flushes merge often. A big old table is rewritten only once the tables above it add up to its size.</li>
@@ -184,17 +183,12 @@
 </ul>
 <p>Leveled compaction is planned.</p>
 <p><strong>Column tables</strong> are not a separate file format.</p>
-<details class="more"><summary>Read more</summary>
 <p>A chunk of up to 65,536 rows is stored as keys of the same engine: per column, the encoded values (run lengths, a dictionary, bit packing from the minimum, or plain, whichever is smallest) and their statistics (minimum, maximum, null count).</p>
 <p>The row-format delta store and the delete marks are keys too, so column tables get snapshots, locks, recovery and backups from the engine unchanged, and a scan reads only the keys of the columns it names.</p>
-</details>
 <p><strong>Recovery.</strong> Open reads the manifest, opens the tables it names, removes files it does not name (half-written tables, staging files a crash left), then replays the log segments in order.</p>
-<details class="more"><summary>Read more</summary>
 <p>A record that is short or fails its checksum ends the newest segment (the write a crash cut short, never acknowledged): that tail is cut off before anything new is written.</p>
 <p>A bad record in a segment that later segments follow is damage, and opening fails with <code>XX001</code> rather than replaying around a gap. A block that fails its checksum is reported, never read as data. Tested in <code>db/core/src/crash_test.dovy</code>.</p>
-</details>
 <p><strong>Direct I/O for the log.</strong> With <code>Options(directLog = true)</code> log segments are opened with direct I/O (<code>O_DIRECT</code>, or <code>F_NOCACHE</code> on macOS), so commits do not fill the page cache the tables' block cache already covers.</p>
-<details class="more"><summary>Read more</summary>
 <p>Direct writes cover whole 4096-byte blocks: each record is written with the bytes of the block it starts in, padded with zeros to the end of its last block, and the segment keeps that partial block in memory to write again with the next record.</p>
 <p>Recovery stops at a record header of length 0 whose rest of the segment is all zeros: that is padding, not a torn write, so a padded segment that later segments follow is not damage.</p>
 <p>Where the file system refuses direct I/O (tmpfs on older kernels, some network file systems) the segment is written buffered, as by default.</p>
@@ -213,11 +207,16 @@
 <tr><td>Bulk load, row table (100000)</td><td>107520 rows/s</td><td>972407 rows/s</td><td>0.1x (was 0.01x)</td></tr>
 <tr><td>Bulk load, column table (100000)</td><td>75163 rows/s</td><td>972407 rows/s</td><td>0.08x</td></tr>
 <tr><td>Point reads by key (50000)</td><td>142355/s</td><td>398214/s</td><td>0.36x (was 0.04x)</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Workload (rows)</th><th>Dovy-DB</th><th>SQLite</th><th>Ratio</th></tr>
 <tr><td>Range scan and sum, row table (100000)</td><td>6/s</td><td>307/s</td><td>0.02x</td></tr>
 <tr><td>Range scan and sum, column table (100000)</td><td>14/s</td><td>307/s</td><td>0.05x</td></tr>
 <tr><td>SQL sum with a range, column table (100000)</td><td>14/s (under 1/s before grouping by hash)</td><td>323/s</td><td>0.04x</td></tr>
 </table></div>
-<p>What is left is mostly above the engine: a scan still builds a list of every row and decodes each into values, and the SQL path evaluates row by row. Next: streaming scans, aggregates pushed into the column scan, and a batch call for many reads in one round trip to the engine.</p>
+<p>What is left is mostly above the engine: a scan still builds a list of every row and decodes each into values, and the SQL path evaluates row by row.</p>
+<p>Next: streaming scans, aggregates pushed into the column scan, and a batch call for many reads in one round trip to the engine.</p>
 <p>Third run (2026-12-11, release build of main 19e6093: rows skip unused columns, integers read eight bytes at a time and packed columns unpacked through a bit buffer, flushed blocks kept in the block cache, table keys built in one buffer, and flushes that leave out deletions with nothing under them, which a column table's moved delta rows used to leave for every scan to step over):</p>
 <div class="table"><table>
 <tr><th>Workload (rows)</th><th>Dovy-DB</th><th>SQLite</th><th>Ratio</th></tr>
@@ -230,7 +229,8 @@
 <tr><td>Range scan and sum, column table (100000)</td><td>159/s</td><td>326/s</td><td>0.49x</td></tr>
 <tr><td>SQL sum with a range, column table (100000)</td><td>89/s</td><td>326/s</td><td>0.27x</td></tr>
 </table></div>
-<p>A point read now costs about 16,000 instructions, of which about 6,000 are the round trip to the engine's fiber and 3,800 the lookup itself. Row scans still pay for a list of entries per table and a reference count per value; streaming scans are the next step for them.</p>
+<p>A point read now costs about 16,000 instructions, of which about 6,000 are the round trip to the engine's fiber and 3,800 the lookup itself.</p>
+<p>Row scans still pay for a list of entries per table and a reference count per value; streaming scans are the next step for them.</p>
 <p>Fourth run (2026-12-11 evening, release build of main e806563: table scans and aggregates run inside the engine with rows streamed from the cached blocks, aggregates folded during the scan without building rows, and column chunks with no null filtered as plain integers):</p>
 <div class="table"><table>
 <tr><th>Workload (rows)</th><th>Dovy-DB</th><th>SQLite</th><th>Ratio</th></tr>
@@ -243,7 +243,9 @@
 <tr><td>Range scan and sum, column table (100000)</td><td>198/s</td><td>337/s</td><td>0.59x</td></tr>
 <tr><td>SQL sum with a range, column table (100000)</td><td>208/s</td><td>337/s</td><td>0.62x</td></tr>
 </table></div>
-<p>The SQL sum is now faster than the scan through the table API, since it folds as it scans while the scan still returns every row. Point reads vary by about 10% between runs on this machine. The gaps left are bulk loads (each row goes through the engine fiber) and row scans (each row's values are decoded and counted).</p>
+<p>The SQL sum is now faster than the scan through the table API, since it folds as it scans while the scan still returns every row. Point reads vary by about 10% between runs on this machine.</p>
+<p>The gaps left are bulk loads (each row goes through the engine fiber) and row scans (each row's values are decoded and counted).</p>
+</details>
 <h2 id="when-to-revisit">When to revisit</h2>
 <ul>
 <li>If point-read latency stays far behind a B-tree after the block cache and leveled compaction land, add a read-optimised layer (a B-tree index over the newest level) rather than replace the engine.</li>

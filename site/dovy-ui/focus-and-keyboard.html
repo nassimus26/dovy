@@ -124,11 +124,16 @@
 <tr><td>Arrow keys follow structure</td><td>Left and right in a row, up and down in a column, by row and column in a grid; geometry only where you ask for it with <code>Directional.Spatial</code></td></tr>
 <tr><td>Focus belongs to identity</td><td>Focus survives a redraw, a reorder of a list and a move of a keyed component. There is no <code>FocusNode</code></td></tr>
 <tr><td>Focus always lands somewhere</td><td>When the focused component goes away, focus moves to its neighbour in the group, then to the group itself</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Rule</th><th>What it means</th></tr>
 <tr><td>Dialogs trap and give back</td><td>Tab cycles inside a dialog, sheet, menu or popover; closing it returns focus to what opened it</td></tr>
 <tr><td>Autofocus after layout</td><td><code>Modifier.autofocus()</code> acts in the first frame, after layout; two in one window is a warning</td></tr>
 <tr><td>One order for everyone</td><td>The screen reader reads in the same order as Tab</td></tr>
 <tr><td>Shortcuts are commands</td><td><code>commands { Command(...) }</code>, resolved from the focused component up to the window, with <code>Mod</code> meaning <code>Cmd</code> or <code>Ctrl</code></td></tr>
 </table></div>
+</details>
 <h2 id="focus-from-code">Focus from code</h2>
 <p>Focus can be moved from any code of the window, to any element, through a handle or a query (<a href="coming-from-flutter.html#acting-on-any-element">Direct manipulation</a>). An element that is off screen in a lazy list is built and scrolled into view first, and elements from other packages are reached the same way, by their label or role:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">Button("Edit title") { ui.find(byLabel("Title")).first()?.focus() }

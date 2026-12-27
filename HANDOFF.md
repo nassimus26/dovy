@@ -106,6 +106,14 @@ only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` 
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
 and recorded runs (33.4, but for `--record-key`, `--secrets` and `@Secret`) are built, and its 24 review
 cases are the conformance programs to write as the rest is.
+Chapter 34 (effects in function types) is built for parking in both
+compilers: `crates/dovy_hir/src/marks.rs` and
+`compiler/src/check/marks.dovy` prove `@NoSuspend` for functions, trait and
+`open` methods and function types, and `dovy check --effects` without a name
+lists a project. Left: `@NoAlloc` and `@NoFail` in function types and in the
+listing, which belong to `crates/dovy_mir/src/effects.rs` and
+`compiler/src/mir/effects.dovy`, after `@NoCopy` lands there; and the
+known gap of the lock proof at the end of 34.9.
 GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
 and replay rules; its ninth, which found no design problem left, asked which are
 covered in full. By case number:
@@ -5350,6 +5358,19 @@ review, and two of its findings were withdrawn). State:
   page (`benchmarks.html`) shows every benchmark, these included.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
+- **Short first, "Read more" for the rest** (owner, 27 Dec: "all docs must be
+  fixed"). Every documentation page shows a short, plain version, and folds
+  the detail. The short versions are hand-written in `spec/short/`,
+  `docs/short/` and `<product>/docs/short/`, one file per page: `## Intro` for
+  the opening, then `## 33.4` or the exact title of an unnumbered heading;
+  `{example}` and `{table}` stand for the section's next code block and
+  table. A section without one shows its opening, cut by the generator
+  (`past_the_opening`), except in the tutorials and the installation pages,
+  whose steps all show. When you add or change a section, update its short
+  version; the render fails on a key whose heading no longer exists. Never
+  shorten the rules in `spec/*.md` themselves for the site's sake.
+- Give each code block its language: `code_class` in the generator chooses
+  the colours (`site/common.js`) from it, and guesses for a block without one.
 
 ## Releases and packages
 

@@ -150,7 +150,7 @@ fun main(): Result&lt;Unit&gt; {
 <p>The package binds librdkafka, the C library Kafka clients of many languages wrap. Install it, then depend on the package:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install librdkafka        # macOS
 sudo apt install librdkafka-dev   # Debian and Ubuntu</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 kafka = { path = "packages/kafka" }</code></pre></div>
 <p>Settings are librdkafka's configuration properties, by name. Every call that waits parks its fiber, never a thread, and returns a <code>Result</code>.</p>
 <h3 id="produce">Produce</h3>

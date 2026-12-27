@@ -107,7 +107,8 @@ impl Key<'_> {
             out.push('?');
         } else if let Some((params, ret)) = self.tys.fn_of(ty) {
             let params = params.to_vec();
-            out.push_str(if self.tys.fn_is_shared(ty) { "shared (" } else { "(" });
+            out.push_str(&self.tys.fn_marks(ty).text());
+            out.push('(');
             self.list(&params, out);
             out.push_str(")->");
             self.ty(ret, out);
@@ -236,10 +237,10 @@ pub fn type_source(hir: &Hir, ty: Ty, own: &str, packages: &mut Vec<String>) -> 
         format!("{}.{name}", alias(path))
     };
     if let Some((params, ret)) = tys.fn_of(ty) {
-        let shared = if tys.fn_is_shared(ty) { "shared " } else { "" };
+        let marks = tys.fn_marks(ty).text();
         let params = params.iter().map(|p| type_source(hir, *p, own, packages)).collect::<Option<Vec<_>>>()?;
         let ret = type_source(hir, ret, own, packages)?;
-        return Some(format!("{shared}({}) -> {ret}", params.join(", ")));
+        return Some(format!("{marks}({}) -> {ret}", params.join(", ")));
     }
     let (name, args) = if let Some(tr) = tys.dyn_of(ty) {
         let def = &hir.traits[tr.trait_.0 as usize];

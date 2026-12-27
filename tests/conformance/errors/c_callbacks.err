@@ -12,13 +12,13 @@ error: the result is a `String`, which cannot cross to C
    |     ^^^^^
    |
 help: C sees numbers, `Bool`, `Char`, `Ptr<T>`, `c.Str`, their nullable pointer forms and `@Layout(C)` values; pass text as `c.Str` and other data through `Ptr`
-error: the annotation of a function type is `@Convention(C)`
+error: the annotations of a function type are `@NoSuspend`, `@NoAlloc`, `@NoFail` and `@Convention(C)`
   --> c_callbacks.dovy:14:14
    |
 14 | fun swift(f: @Convention(Swift) (c.Int) -> c.Int) {}
    |              ^^^^^^^^^^^^^^^^^^
    |
-help: it makes the type a C function pointer (chapter 15.2)
+help: the first three say what its functions never do (chapter 34); the last makes it a C function pointer (chapter 15.2)
 error: a C function cannot take or give a `String`
   --> c_callbacks.dovy:16:13
    |

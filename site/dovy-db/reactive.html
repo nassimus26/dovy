@@ -140,6 +140,10 @@
 <tr><td>Live query</td><td><code>table.live(db, select, ranges)</code></td><td>the query's result now, then each change of it</td></tr>
 <tr><td>Live SQL</td><td><code>session.live("select ... where ...")</code></td><td>a live query from SQL, with its column names</td></tr>
 <tr><td>Live aggregate</td><td><code>table.liveAggregate(db, query, ranges)</code></td><td>the groups of <code>count</code>, <code>sum</code>, <code>min</code> and <code>max</code> over a live query's rows, again at each change, with the commit token</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Level</th><th>Call</th><th>Gives</th></tr>
 <tr><td>Live SQL aggregate</td><td><code>session.liveAggregate("select state, count(*), sum(n) from t where ... group by state")</code></td><td>the result's rows again at each change of the rows it folds, with the commit token: group columns and <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> of columns</td></tr>
 <tr><td>Live documents</td><td><code>collection.live(db, filter)</code></td><td><code>DocEvent.Snapshot</code>, then <code>Added</code>, <code>Changed</code> and <code>Removed</code> documents matching a document filter, sealed fields opened</td></tr>
 <tr><td>Live places</td><td><code>index.live(db, region)</code></td><td><code>GeoEvent.Snapshot</code> of the places in a <code>GeoRegion</code> (a circle, a box or a polygon), then each place that <code>Entered</code> it, <code>Moved</code> inside it or <code>Left</code> it, in plain and encrypted geo indexes</td></tr>
@@ -148,12 +152,14 @@
 <tr><td>Graph watch</td><td><code>graph.watch(db, since)</code></td><td><code>GraphChange</code>: each node and edge a commit sets or removes, a removed edge with its ends and type</td></tr>
 <tr><td>Vector watch</td><td><code>index.watch(db, since)</code></td><td><code>VectorChange</code>: each vector a commit adds, replaces (<code>Set</code>, with its values and payload) or removes</td></tr>
 </table></div>
-<p>A watch starts now unless it is given a commit token (<code>since</code>). It gives the commits after that token, starting with those the log still holds, so a reader that stops can go on later from the last token it handled (<code>watch.token</code>). A token older than the log fails with SQLSTATE 55000, as for the change feed.</p>
+<p>A watch starts now unless it is given a commit token (<code>since</code>). It gives the commits after that token, starting with those the log still holds, so a reader that stops can go on later from the last token it handled (<code>watch.token</code>).</p>
+<p>A token older than the log fails with SQLSTATE 55000, as for the change feed.</p>
+</details>
 <h2 id="listen-and-notify">LISTEN and NOTIFY</h2>
 <p>Over the PostgreSQL wire protocol, <code>LISTEN channel</code>, <code>UNLISTEN channel</code> (or <code>*</code>) and <code>NOTIFY channel, 'payload'</code> work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a <code>NotificationResponse</code>) between transactions, before its next ready message. Channel names are lowercased unless quoted.</p>
 <h2 id="subscribe-over-the-wire">SUBSCRIBE over the wire</h2>
 <p>A client of the PostgreSQL wire protocol follows a live query with <code>SUBSCRIBE</code>, in the simple query protocol and outside a transaction block:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">SUBSCRIBE (select id, state from jobs where state = 'ready');
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>SQL</em></div><pre><code class="sql">SUBSCRIBE (select id, state from jobs where state = 'ready');
 SUBSCRIBE TO jobs UP TO 120;
 COPY (SUBSCRIBE (select id, state from jobs where state = 'ready')) TO STDOUT;</code></pre></div>
 <p>The answer is a <code>COPY</code> out in the text format, one line per row: the commit token, <code>1</code> for a row that comes in or <code>-1</code> for one that goes, then the row's columns.</p>
@@ -170,6 +176,7 @@ COPY (SUBSCRIBE (select id, state from jobs where state = 'ready')) TO STDOUT;</
 <li><code>Removed(id, token)</code>: the row matched and is deleted or no longer matches.</li>
 </ul>
 <p>A commit that touches rows outside the result gives nothing. Applying the events in order to the snapshot gives exactly the result the query gives at each commit token. A commit's events come together, in key order, so a reader that wants whole commits groups them by token.</p>
+<details class="deep"><summary>Read more</summary>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let jobs = session.live("select id, state from jobs where state = 'ready' and prio &gt;= 5")?
 for e in jobs.events() {
     match e {
@@ -179,7 +186,9 @@ for e in jobs.events() {
         LiveEvent.Removed(id, _) -&gt; remove(id)
     }
 }</code></pre></div>
-<p>A live SQL query reads one table and filters by a conjunction of <code>column = value</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>, the filters the engine decides exactly while it scans. It has no joins, grouping or locking clauses, and takes <code>order by</code> only with <code>limit</code> (a live top-n, below). Others are refused with SQLSTATE 0A000.</p>
+<p>A live SQL query reads one table and filters by a conjunction of <code>column = value</code>, <code>&lt;=</code>, <code>&gt;=</code>, <code>between</code> and <code>in</code>, the filters the engine decides exactly while it scans.</p>
+<p>It has no joins, grouping or locking clauses, and takes <code>order by</code> only with <code>limit</code> (a live top-n, below). Others are refused with SQLSTATE 0A000.</p>
+</details>
 <h2 id="live-top-n">Live top-n</h2>
 <p>With <code>order by</code> and <code>limit</code> (and an optional <code>offset</code>), a live query keeps a window of the result: a leaderboard, the newest ten orders, the five cheapest offers.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let leaders = session.live("select player, points from scores where season = 2026 order by points desc limit 10")?

@@ -132,9 +132,13 @@
 <li><strong>One binary, consensus built in.</strong> Each partition is a Raft group on Dovy's cluster runtime. There is no ZooKeeper, no separate controller quorum, and nothing else to run.</li>
 <li><strong>Rebalancing without an operator.</strong> Partitions and their replicas move when a node joins or is lost, watched through SWIM membership as Dovy-DB does for its ranges, each move a pair of Raft membership changes (<a href="clusters.html">Clusters</a>).</li>
 <li><strong>The storage of a database.</strong> Partitions are logs on Dovy-DB's write-ahead log: checksummed record by record, cut cleanly at a torn tail after a crash, with group commit, tested by crashing at every byte offset.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><strong>Old data on object storage.</strong> Closed segments move to S3-compatible storage and are still read by consumers that ask for them (<a href="retention-and-tiered-storage.html">Retention and tiered storage</a>).</li>
 <li><strong>Fibers, not threads.</strong> Every connection, fetch and replication stream is a fiber, so a node serves many thousands of clients without a thread each.</li>
 </ul>
+</details>
 <h2 id="competes-with">Competes with</h2>
 <p>Apache Kafka and Redpanda. Throughput and latency are measured against Kafka on the same machines and published with the cases Dovy loses.</p>
 <aside class="licence" aria-label="Licence">
