@@ -9,7 +9,7 @@
 
 **Write it like Python or Kotlin. Run it faster than C. Ship it as one file.**
 
-*Readable or fast? Stop choosing: Dovy gives you both.*
+*Power, clarity or speed? Dovy refuses to choose.*
 
 Dovy is a statically typed, compiled language for code that has to be quick to write *and* fast to run: AI and numeric work, web services, and the systems underneath them. One language, from the first script to the production cluster.
 
