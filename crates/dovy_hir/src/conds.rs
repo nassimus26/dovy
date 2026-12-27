@@ -189,7 +189,23 @@ pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole
 
 /// The annotations that change nothing of the fields of the type, or of the
 /// field, that they are on.
-const SAYING: &[&str] = &["Data", "Deprecated", "Experimental", "Hidden", "Key", "MustUse", "Suppress", "When"];
+const SAYING: &[&str] = &[
+    "AsObject",
+    "Data",
+    "Deprecated",
+    "Derive",
+    "Experimental",
+    "Hidden",
+    "Id",
+    "Key",
+    "MustUse",
+    "Name",
+    "Positional",
+    "Skip",
+    "Strict",
+    "Suppress",
+    "When",
+];
 
 /// Whether an annotation on the declaration may have the compiler make or
 /// change the values of its fields.

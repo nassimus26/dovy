@@ -185,12 +185,16 @@ impl BodyCk<'_> {
             }
             _ => return Vec::new(),
         };
-        parts.into_iter().filter(|&(e, c)| !self.meets_already(e, c)).collect()
+        parts.into_iter().filter(|&(e, c)| !self.settled.contains(&e) && !self.meets_already(e, c)).collect()
     }
 
     /// `e` is made by the compiler: its parts meet their conditions.
     pub(super) fn hold_parts(&mut self, e: ExprId) {
-        for (part, c) in self.asked_parts(self.kind(e)) {
+        let asked = self.asked_parts(self.kind(e));
+        if !asked.is_empty() {
+            self.name_parts(e);
+        }
+        for (part, c) in asked {
             self.hold(part, c);
         }
     }
@@ -379,21 +383,22 @@ impl BodyCk<'_> {
         let Ask { value, cond, tmp } = ask;
         let (ty, range) = (self.ty(value), self.range(value));
         let cond = self.cx.hir.conds[cond as usize].clone();
-        let what = match cond.subject {
-            Subject::It | Subject::Float => "it",
-            Subject::Count => "its count",
-            Subject::Bytes => "its byteCount",
-        };
+        // A decoder that makes the value is told, then nothing is made.
+        let noted = self.parts.remove(&value).and_then(|field| {
+            let test = self.test_of(tmp, ty, &cond, range);
+            self.note_unmet(&field, test, &cond, range)
+        });
         let test = self.test_of(tmp, ty, &cond, range);
         let read = self.read_subject(tmp, ty, cond.subject, range);
-        let text =
-            format!("this is not {} `{}`, which meets `{}`: {what} is ", article(&cond.name), cond.name, cond.text);
+        let text = Self::unmet_text(&cond);
         let message =
             self.alloc(ExprKind::Interp(vec![InterpPart::Text(text), InterpPart::Expr(read)]), Ty::Str, range);
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
         let moved = ExprId(self.body.exprs.len() as u32);
-        let stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }, Stmt::Expr(check)];
+        let mut stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }];
+        stmts.extend(noted);
+        stmts.push(Stmt::Expr(check));
         let whole = Expr { kind: ExprKind::Block { stmts, tail: Some(tail) }, ty, span: self.body.expr(value).span };
         let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
         self.body.exprs.push(old);
@@ -412,7 +417,7 @@ impl BodyCk<'_> {
 
     /// Whether `tmp` meets the condition: an `or` of the intervals of its
     /// numbers, each written with the ends its type does not already give.
-    fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
+    pub(super) fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
         if let Some(bounds) = &cond.bounds {
             return self.bounds_test(tmp, ty, bounds, range);
         }
@@ -471,10 +476,15 @@ impl BodyCk<'_> {
         if self.cx.hir.param_conds.is_empty() {
             return;
         }
+        let ctor = matches!(self.cx.hir.funcs[func.0 as usize].kind, crate::FuncKind::Ctor { .. });
         for &(i, arg) in written {
             // A variable passed `inout` keeps its own condition.
             let inout = self.cx.hir.funcs[func.0 as usize].params[i].inout;
             if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)).filter(|_| !inout) {
+                if ctor {
+                    let name = self.cx.hir.funcs[func.0 as usize].params[i].name.clone();
+                    self.part_of(arg, name);
+                }
                 self.hold(arg, c);
             }
         }
