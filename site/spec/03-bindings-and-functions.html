@@ -283,6 +283,7 @@ normalize(&amp;v)</code></pre></div>
 
 debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug logging is on</code></pre></div>
 <p>A <code>lazy</code> parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how <code>require</code>, <code>assert</code> messages, <code>??</code>-like helpers and the logging functions avoid work that is not needed. A <code>lazy</code> parameter cannot be <code>inout</code> or variadic.</p>
+<p>This is the one place where a call does not show how an argument is treated, while <code>inout</code> shows itself with <code>&amp;</code>. The difference is deliberate. An <code>inout</code> argument lets the callee change the caller's variable, so the caller must see it. A <code>lazy</code> argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says <code>lazy</code>, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case (<a href="decisions.html">decision of 2026-12-27</a>).</p>
 <ul>
 <li>The argument may be passed on to another <code>lazy</code> parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A <code>lazy</code> parameter has no default value.</li>
 <li>Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.</li>

@@ -1359,7 +1359,7 @@ class TodoApi(repo: any TodoRepo) {
 @Derive(Config)
 value AppConfig(port: Int = 8080, databaseUrl: String)
 
-@Provides fun config() = Config.load<AppConfig>()
+@Provides fun appConfig() = config.load<AppConfig>()
 @Provides fun pool(c: AppConfig) = Pool.connect(c.databaseUrl)
 
 fun main(): Result<Unit> = Server(port = 8080, openapi = true).serve(wire<TodoApi>()?)
@@ -1857,7 +1857,7 @@ fun index<K, V>(items: List<V>, key: (V) -> K): Map<K, V>
 - Type arguments are inferred at call sites. They can be given explicitly: `parse<Int>(text)`. A method's own type arguments are given the same way, after its name: `box.map<String>(f)`, and `m.go<Int>(1)` for a method of a trait called through a bound; the type's or the trait's own parameters are not repeated there.
 - A type parameter may have a default: `Result<T, E = any Error>`.
 - Generic code is specialized per type in every build, so `List<Point>` is flat and calls are direct ([21.5](https://dovy.cc/spec/21-implementation.md#215-generics)).
-- Because each type gets its own copy, a generic function cannot call itself with a larger type each time: `fun grow<T>(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)` would need a copy for `Wrap<T>`, `Wrap<Wrap<T>>` and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as a `dyn` trait value or a class instead.
+- Because each type gets its own copy, a generic function cannot call itself with a larger type each time: `fun grow<T>(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)` would need a copy for `Wrap<T>`, `Wrap<Wrap<T>>` and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as an `any Trait` value or a class instead.
 - `Array<T, N>` shows the one kind of non-type parameter: a compile-time integer, declared `N: Int` (2.8).
 - There are no associated types. A trait that needs a related type takes it as a parameter: `Iterator<T>`.
 
@@ -1936,14 +1936,15 @@ Operator overloading is part of the language. A type gets an operator by impleme
 | `a & b` `a \| b` `a ^ b` `~a` `a << n` `a >> n` | `BitAnd` `BitOr` `BitXor` `BitNot` `Shl` `Shr` | |
 | `a += b` and the other compound forms | `AddAssign` and the like, optional | `addAssign` |
 | `a == b` `a != b` | `Eq`, or `Equal<Rhs, Out>` | `eq` |
-| `a < b` `a <= b` `a > b` `a >= b` | `Ord`, or `Compare<Rhs, Out>` | `lt` `le` `gt` `ge` |
+| `a < b` `a <= b` `a > b` `a >= b` | `Ord`, or `Compare<Rhs, Out>` | `compare` for `Ord`; `lt` `le` `gt` `ge` for `Compare` |
 | `a[i]`, `a[i, j]` | `Index<I, Out>` | `get` |
 | `a[i] = v` | `IndexSet<I, V>` | `set` |
 | `x in a` | `Contains<T>` | `contains` |
 
-- **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times with different right operands: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`. `Out` is an output parameter (above), so `a * b` always selects exactly one implementation. The members of the implementations share a name (`mul`); a direct call such as `m.mul(x)` selects by the type of `x`, as the operator does.
+- **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times with different right operands: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`. `Out` is an output parameter (above), so `a * b` always selects exactly one implementation. The members of the implementations share a name (`mul`). Only the operator selects by the type of its right operand: where a type has several implementations, a direct call `m.mul(x)` is an error that says to write the operator or to name the trait ([4.7](https://dovy.cc/spec/04-type-members.md#47-extending-a-type)).
 - **The scalar may be on the left.** `2.0 * matrix` works when `f64` implements `Mul<Matrix, Matrix>`, which the package declaring `Matrix` is allowed to provide.
 - **Compound assignment** uses `AddAssign` if the type implements it, and otherwise means `a = a + b`. For value types the compiler performs that in place when the storage is not shared.
+- **`Ord` has one member**, `compare(other)`, and `a < b` on a type with `Ord` is `a.compare(b) < 0`, likewise the three others ([4.8](https://dovy.cc/spec/04-type-members.md#ordering-deriveord)). The floats are the exception: their operators follow IEEE 754 and their `compare` is the total order ([25.9](https://dovy.cc/spec/25-semantics.md#259-floating-point)).
 - **Element-wise comparison.** `Eq` and `Ord` return `Bool`. A type such as a tensor implements `Equal` and `Compare` instead, with its own result type, so `a < b` gives a tensor of booleans. A type implements one family or the other, never both.
 - **Several indices** form a tuple: `m[i, j]` calls `get((i, j))`. Ranges are valid indices, so `t[0..<3, .., 2]` is a slice.
 - There are no user-defined operator symbols, and precedence is fixed.
@@ -2176,6 +2177,8 @@ debug("state: ${expensiveDump()}")     // expensiveDump runs only if debug loggi
 ```
 
 A `lazy` parameter receives its argument unevaluated. The argument is evaluated the first time the parameter is read, and at most once. The call site looks like any other call. This is how `require`, `assert` messages, `??`-like helpers and the logging functions avoid work that is not needed. A `lazy` parameter cannot be `inout` or variadic.
+
+This is the one place where a call does not show how an argument is treated, while `inout` shows itself with `&`. The difference is deliberate. An `inout` argument lets the callee change the caller's variable, so the caller must see it. A `lazy` argument can only run later, once, or not at all, and what it does is still written at the call: the declaration says `lazy`, and the editor and the generated documentation show it. The wording of principle 3 was narrowed to this case ([decision of 2026-12-27](https://dovy.cc/spec/decisions.md)).
 
 - The argument may be passed on to another `lazy` parameter, which stays unevaluated, and a lambda may keep the parameter and read it later. A `lazy` parameter has no default value.
 - Status: implemented. The call allocates the argument's closure and its cache; removing that allocation when the callee does not let the parameter escape is a later optimization.
@@ -2548,7 +2551,7 @@ Not yet: traits for built-in types with type parameters (`extend<T> (T, T) : Des
 | `hash()` (`Hash`) | Generated | Generated | Always together with `Eq`, over the same fields |
 | `show()` (`Show`) | Generated: `Point(x=1, y=2)` | Generated | Generated: type name and identity. With `@Data`: `Customer(id=1, name=Ada)` |
 | `copy(field = ...)` | Generated | | With `@Data` |
-| Destructuring `let Point(x, y) = p` | Generated | In patterns | With `@Data` |
+| Destructuring `let Point(x, y) = p` | Generated | In patterns | By the header fields the code can see ([8.2](https://dovy.cc/spec/08-control-flow.md#82-match)); the tuple form `let (x, y) = p` with `@Data` ([2.7](https://dovy.cc/spec/02-types.md#27-tuples)) |
 | `T.default()` (`Default`) | With `@Derive(Default)` | | With `@Derive(Default)` |
 | `T.builder()` | With `@Builder` | | With `@Builder` |
 | Ordering (`Ord`) | With `@Derive(Ord)` | With `@Derive(Ord)` | Only if implemented |
@@ -2655,7 +2658,7 @@ fun main() {
 
 - `@Soa value P(...)` declares `PSoa`, a value type with one public `List` per header field, named as the field: `ps.x` is a `List<f64>`.
 - `PSoa` implements `Growable<P>`: `ps[i]` makes a `P` from the columns, `ps[i] = p` writes each field to its column, and `add`, `removeLast`, `insert`, `removeAt`, `clear`, `count`, `first`, `last` and `for p in ps` work as on a `List<P>`. `PSoa.of(list)` and `ps.toList()` convert, and `show()` prints the elements as a list does.
-- The columns always have the same length; change their lengths only through `PSoa`'s own members. Writing an element of a column, `ps.x[i] = v`, is the point.
+- The columns have the same length as long as their lengths change only through `PSoa`'s own members, which is what those members assume. Writing an element of a column, `ps.x[i] = v`, is the point. Growing or shrinking one column on its own, `ps.x.add(v)`, is not refused by the compiler: `count` is then the first column's, and reading an element that a shorter column lacks fails as any index out of range does ([9.6](https://dovy.cc/spec/09-errors.md#96-bugs-fail-require-assert)).
 - Generic value types work: `@Soa value Tagged<T>(tag: T, weight: Int)` declares `TaggedSoa<T>`.
 - `@Soa` on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.
 - Status: the companion is named `PSoa` until nested types can be named from outside (then `P.Soa`).
@@ -2663,6 +2666,7 @@ fun main() {
 ### Ordering: `@Derive(Ord)`
 
 - `@Derive(Ord)` generates `compare(other)`, returning a negative number, `0` or a positive number. `<`, `<=`, `>` and `>=` on the type call it.
+- A float field is compared by its `compare`, the total order of [25.9](https://dovy.cc/spec/25-semantics.md#259-floating-point), not by its IEEE operators. So `<` on a derived type orders `-0.0` before `0.0` and gives `NaN` a place, where `<` on the two floats alone would not; `==` on the type stays its generated equality, which follows IEEE.
 - A value or class compares its header fields in order, the first difference deciding. `null` comes before any other value, and `false` before `true`.
 - An enum compares by variant first, in declaration order, then by the variant's fields.
 - Every field's type must itself have an order. If one has none, `@Derive(Ord)` does not compile and names the field.
@@ -3649,7 +3653,7 @@ fun loadUser(id: Int): Result<User> {
 
 1. The temporaries of the current statement that are already built (the results of `a()` and `b()` when `c()` fails) are released, in reverse order of creation.
 2. The `use` bindings of every block being left are closed, innermost block first and in reverse order within a block; a `Finish` among them is abandoned, not finished ([9.7](#97-deterministic-cleanup)).
-3. The function's other locals are released, in reverse order of declaration.
+3. The function's other locals that are still held are released, in reverse order of declaration. A local already released at its last use ([25.5](https://dovy.cc/spec/25-semantics.md#255-order-of-evaluation-and-initialization)) is not touched again.
 
 Nothing that was built is leaked, and nothing that was not built is released. The same order applies to `return`, `break`, a failure and cancellation.
 
@@ -3693,7 +3697,7 @@ enum ConfigError : Error {
 ```
 
 - An error is any type that implements `Error`. Enums are the usual choice, since `match` can then handle each case.
-- `any Error` holds any error; `any Error?` means `(any Error)?`, as for every `any` type. In dev builds it records a stack trace at the point where the concrete error was converted.
+- `any Error` holds any error; `any Error?` means `(any Error)?`, as for every `any` type. Where it came from is its error return trace, recorded the same way in every build mode ([above](#error-return-traces)); no stack trace is taken when an error is converted.
 - `e.cause` chains errors. `r.context("...")` wraps an error with a message and keeps the original as the cause.
 - `e is ConfigError` and `e as? ConfigError` recover the concrete type from an `any Error`.
 
@@ -3755,7 +3759,7 @@ fun copy(from: Path, to: Path): Result<Unit> {
 }           // success: output is finished, then input closed. Any error: output is abandoned
 ```
 
-- `use` binds a `Closeable` and calls `close()` when the block ends: on normal exit, on `return`, on `?`, on `break`, on a failure and on cancellation.
+- `use` binds a `Closeable` and calls `close()` when the block ends: on normal exit, on `return`, on `?`, on `break`, on a failure and on cancellation. One runtime is the exception: in a `freestanding` program a failure ends the program at once and runs no `close()` ([23.8](https://dovy.cc/spec/23-targets-and-execution.md#238-embedded-and-freestanding-programs)); every other exit closes as here.
 - Several `use` bindings close in reverse order.
 - Only a class can implement `Closeable`: a value is copied and has no last reference, so there is no one moment to close it.
 - `close()` runs at most once per object, whichever of `use`, an explicit call or the last release reaches it first; later calls do nothing.
@@ -3906,15 +3910,15 @@ A task belongs to the call that started it, and lives inside the block that hold
 
 ### Who owns a task
 
-- `async { }` starts a task owned by the **call** running the expression, and held by the **block** holding the `Task` value: the variable's block, or the expression's statement when the value is not kept.
+- `async { }` starts a task owned by the **call** running the expression, and held by the **block** holding the `Task` value: the variable's block, or, when the value is not kept, the block the expression's statement stands in. A task started as a statement runs beside the statements after it and is awaited where that block ends, not where its own statement does.
 - A `Task` cannot be stored in a field, returned or sent to another fiber, so it cannot outlive its call. The compiler checks this (`errors/tasks.dovy`); Java checks the same thing at run time with `StructureViolationException`.
 - A task may be kept in a local collection, such as `List<Task<T>>`: the collection then holds it, and its end is the task's end.
 - Long-lived background work uses `spawn`, which needs an explicit owner:
 
 ```kotlin dovy
-shared class Mailer(scope: TaskScope) {
+shared class Mailer(scope: TaskScope, queue: Channel<Mail>) {
     pub fun start() {
-        scope.spawn { while true { deliver(queue.receive()) } }
+        scope.spawn { for mail in queue { deliver(mail) } }     // ends when the queue is closed and empty
     }
 }
 ```
@@ -4067,7 +4071,8 @@ What the compiler checks:
 - A lambda given where a `shared (A) -> R` is expected captures only shareable values and no `var`. A `shared` function can be used where a plain one is expected, not the reverse. This is how a value that holds functions, such as a router's handlers, is shared between fibers.
 - A top-level `lazy let` and a `static lazy let` must be shareable ([3.2](https://dovy.cc/spec/03-bindings-and-functions.md#32-constants-and-top-level-bindings)).
 - Generic code needs no annotation. The compiler works out which type parameters a function hands to another fiber, through the calls it makes, the values it stores and the traits it goes through, and each call that gives one of them a type that is not shareable is an error: "`later` hands its `T` to other fibers, so it must be safe to share, and `Tally` is not". `parMap`, `parEach` and the concurrent stages of `Seq` follow the same rule for their elements (`errors/shared_handed.dovy`).
-- What a task makes and gives up may be of any type: the result of an `async` block or of a `parMap` belongs to the fiber that receives it. The compiler takes this on trust: a task that keeps another reference to the object it returns, in a function it started for example, is not reported.
+- **A task's result may be of any type**, shareable or not: `async { buildTree() }` gives its tree to the fiber that awaits it, and `parMap` gives each block's result to its caller. This is the one way an object changes owner ([10.12](https://dovy.cc/spec/10-memory.md#1012-owners-the-cycle-collector-and-destruction)), and nothing in it is taken on trust. A task can leave a reference behind only in something that outlives it: a task or a thread it started, a `shared` function it handed over, a shared object, a channel, a global or a context value. Each of these holds only shareable values, by the rules above, which are checked inside a task's body as everywhere else. So once the task has ended, a plain object it made can be reached through its result and through nothing else. The `Task` stays with the fiber that started it ([11.3](#113-structured-concurrency)), so one fiber receives the result and becomes its only owner. `unsafe` code and foreign code are outside this argument, as they are outside every guarantee of [10.7](https://dovy.cc/spec/10-memory.md#107-safety-guarantees).
+- **Status.** The result of a task has no check of its own: its safety is the checks above. No conformance program yet tries to keep a reference to a result by each of those ways; `errors/task_result_kept.dovy` is to be written, one case for each.
 - What crosses machines must also be **transferable**, a stricter property derived the same way: data that means the same on another machine, never an object with identity or a lock ([29.3](https://dovy.cc/spec/29-distributed-execution.md#293-what-may-cross-machines)).
 
 The result: no data races in safe code, and no ownership annotations in ordinary code.
@@ -4182,6 +4187,8 @@ for job in jobs {              // ends when the channel is closed and empty
 }
 ```
 
+The producer is started as a statement, so the block around these lines holds it ([11.3](#113-structured-concurrency)): it fills the channel while the loop below empties it, and is awaited where that block ends.
+
 | Operation | Behaviour |
 |---|---|
 | `send(x)` | Parks while the channel is full |
@@ -4233,10 +4240,16 @@ shared class Inventory {
     pub fun available(sku: Sku): Int = stock.read { it[sku] ?? 0 }
 
     pub fun restock(sku: Sku, n: Int) {
-        stock.write { map -> map[sku] = (map[sku] ?? 0) + n }
+        stock.write { map ->                       // one writer; the block gives the new map
+            var next = map
+            next[sku] = (next[sku] ?? 0) + n
+            next
+        }
     }
 }
 ```
+
+The block of `read` receives the value. The block of `write` receives it and gives the new one, as `update` does on an `Atomic`: a block's parameter is not a variable, so nothing is assigned through it ([3.4](https://dovy.cc/spec/03-bindings-and-functions.md#34-parameters-and-arguments)). The lock hands its value to the block for the call and keeps no reference of its own meanwhile, so `var next = map` is a move and the change is made in place.
 
 `Inventory` has no `var` fields, so it has no object lock of its own. Its methods lock exactly what they touch, for as long as they need. This is the fine-grained alternative to the automatic lock of 11.6.
 
@@ -4257,7 +4270,7 @@ shared class Inventory {
 ### Waiting for a condition
 
 ```kotlin dovy
-shared class BoundedQueue<T: Share>(capacity: Int) {
+shared class BoundedQueue<T>(capacity: Int) {
     var items: Deque<T> = Deque()
 
     pub fun put(item: T) {
@@ -4272,7 +4285,7 @@ shared class BoundedQueue<T: Share>(capacity: Int) {
 }
 ```
 
-Inside a `shared class`, `waitUntil { condition }` releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered `send` does once its item is in place, so there is no `notify` to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. Fibers waiting at the same `waitUntil` of an object, on a condition that reads only the object (its fields, with literals, operators on numbers, booleans, characters and strings, `if`, and `count` or `isEmpty` of a list, map or set), would all find the same answer: the runtime wakes the first of them, in the order they came, and the next one when that fiber's method returns or waits, so the cost of a change is one wake-up for each such `waitUntil`, however many fibers wait there. A condition that reads a parameter or a local, or calls anything else, is a condition of the fiber's own, checked by each. A method that starts with such a `waitUntil` has changed nothing when it waits, and wakes no one. `Condition` with explicit `wait`, `signal` and `signalAll` is available for use with a `Lock`.
+Inside a `shared class`, `waitUntil { condition }` releases the object's lock, parks, and resumes with the lock held once the condition is true. The runtime re-checks waiting conditions whenever another method of the object returns, and when a method that may have changed the object starts to wait, as an unbuffered `send` does once its item is in place, so there is no `notify` to forget. A wait that follows a condition only checked again wakes no one, so two waiters cannot wake each other forever. Fibers waiting at the same `waitUntil` of an object, on a condition that reads only the object (its fields, with literals, operators on numbers, booleans, characters and strings, `if`, and `count` or `isEmpty` of a list, map or set), would all find the same answer: the runtime wakes the first of them, in the order they came, and the next one when that fiber's method returns or waits, so the cost of a change is one wake-up for each such `waitUntil`, however many fibers wait there. A condition that reads a parameter or a local, or calls anything else, is a condition of the fiber's own, checked by each. A method that starts with such a `waitUntil` has changed nothing when it waits, and wakes no one. `Condition` with explicit `wait`, `signal` and `signalAll` is available for use with a `Lock`. `BoundedQueue<T>` writes no bound on `T`: a queue of plain objects stays with the fiber that made it, and one that is shared holds shareable items, which the compiler checks where `T` is given ([11.6](#116-shared-class)).
 
 ### Concurrent collections
 
@@ -4358,7 +4371,7 @@ locale.with(Locale.French) { render(page) }   // rebinding for an inner block
 - **Only what is safe to share is shared.** A value, or an instance of a `shared class`, reaches every task started in the block. A plain object, or a value holding one, stays with the fiber that bound it: a task started there reads the key as unbound, and may bind an object of its own. So two fibers never hold one plain object, and a library may still keep its fiber's window or connection in a key. A counter that tasks update together is an `Atomic` or a `shared class`, bound like any value (`run/context_own_fiber.dovy`).
 - **`@Requires(key)` on a function** states that it must run where the key is bound, and `@Requires(a, b)` names up to three. The compiler checks every call: it stands in a function with the same `@Requires`, or inside `key.with(...) { }` or `with(key.to(...)) { }`, or it is an error (`errors/context_requires.dovy`). A function that binds a key around the blocks it is given says so with `@Binds(key)`, and its blocks count. Calls the compiler cannot see (function values, `any Trait`, code the compiler writes, such as a route's) are checked as the function starts, and fail. A key here is any top-level `lazy let` of a type implementing `ContextBound`, whose `isBound` answers for it.
 - **The caller and the transaction are such keys.** `@Requires(security.signedIn)` is a function called only for a caller who has signed in: inside `@Auth` or `actingAs { }` (24.12). `@Requires(sql.openTransaction)` is one called only inside `db.transaction { }` or a `@Transactional` method, and `sql.openTransaction.require()` is the database whose transaction is open, without passing it through every call (`run/context_transaction.dovy`). A `Database` stays with its fiber, so a task started inside is not in the transaction.
-- **Unstructured escapes keep the value.** A task started with `detached` or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; `clearingContext { ... }` runs code with no values bound, for a job that must not inherit a request's identity.
+- **Unstructured escapes keep the value.** A task given to a scope that outlives the block (`scope.spawn`, [11.3](#113-structured-concurrency)) or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; `clearingContext { ... }` runs code with no values bound, for a job that must not inherit a request's identity.
 - **Across nodes.** Keys made with `cluster.travelling` go with remote tasks (29.4), and a key with a default does when it is given one: `DefaultKey(Locale.English, cluster.travelling<Locale>("locale"))`; others stay on their node and read as unbound there.
 - **Tests** bind values the same way, and `testContext(key.to(v)) { ... }` is `with` under a name that reads well in a test.
 
@@ -4405,7 +4418,7 @@ The model of this chapter extends to a cluster of machines running the same prog
 | `scope.spawn { }` | `scope.spawn(on = placement) { }`, owned by the same local scope and cancelled with it |
 | A `shared class` instance | `Remote<T>`: the object stays on its home machine, other machines send it calls |
 | `Channel<T>` | The same `Channel<T>`, with ends on two machines and backpressure across the network |
-| Shareable (`Share`) | Transferable (`Transfer`) |
+| Shareable: derived, with no bound to write ([11.5](#115-what-may-cross-fibers)) | Transferable: derived the same way, and written as the bound `Transfer` in generic code ([29.3](https://dovy.cc/spec/29-distributed-execution.md#293-what-may-cross-machines)) |
 | Object locks, proved free of parking and lock-order cycles | Unchanged and local: a remote call parks, so the parking proof already forbids one under a lock |
 | `Supervisor` | `Supervisor(on = placement)` |
 
@@ -5125,7 +5138,7 @@ Levels are listed loosest first; each refers to the next tighter one.
 Expr          = OrExpr ;
 OrExpr        = AndExpr { "or" AndExpr } ;
 AndExpr       = NotExpr { "and" NotExpr } ;
-NotExpr       = [ "not" ] Equality ;
+NotExpr       = "not" NotExpr | Equality ;
 Equality      = Comparison [ ( "==" | "!=" | "===" | "!==" ) Comparison ] ;
 Comparison    = RangeExpr [ ( "<" | "<=" | ">" | ">=" | "in" | "not" "in" ) RangeExpr
                           | ( "is" | "is" "not" ) Pattern ] ;
@@ -6118,7 +6131,7 @@ fun load(): Result<Unit> {
     let small = unzip(fs.readBytes("labels.zip")?)?  // Map<String, Bytes>
     unpackZip(fs.readBytes("model.zip")?, "model")?
     fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
-    return Ok(())
+    return Ok(Unit)
 }
 ```
 
@@ -6161,7 +6174,7 @@ fun prepare(): Result<Unit> {
     print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
     let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
     ff.write("small.mp4", frames, fps = 2.5)?
-    return Ok(())
+    return Ok(Unit)
 }
 ```
 
