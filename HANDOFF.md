@@ -5277,7 +5277,7 @@ review, and two of its findings were withdrawn). State:
 - **With the threads that own them:** chapters 19, 32 and 33, 29.11, the
   inferred summaries (11.6, 21.3, and the escape checks of 9.7 and 10.10).
 - **Left:** chapters 12 to 18, 20, 21, 23, 26 and 29 to 31 of the report's
-  tables; `Config.load` in 19.7; 29.3 still says generic code writes the
+  tables; `Config.load` in 19.4; 29.3 still says generic code writes the
   shareable property as a bound, which 11.5 no longer has; the rows of
   `spec/decisions.md` after its licence line (from line 701) belong in the
   table above it; most "Not yet" lists of chapter 24 are not in 25.10.
