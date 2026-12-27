@@ -107,6 +107,15 @@ jobs:
           if grep -E "^(android-(arm64|x64)|wasm32-web) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
           if grep -E "^wasm32-wasi .*does not carry" "$RUNNER_TEMP/targets.txt"; then echo "::warning::no wasm32-wasi runtime in this release"; fi
           cd "$RUNNER_TEMP" && "$dovy" new hello && cd hello && "$dovy" check
+      # `dovy-monitor` is a release build, which needs clang 15 or later;
+      # Ubuntu 22.04, kept for its older glibc, has 14 by default.
+      - name: clang 15
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-15 >/dev/null
+          clang-15 --version
+          echo "DOVY_CLANG=$(command -v clang-15)" >> "$GITHUB_ENV"
       - name: Package
         shell: bash
         run: |

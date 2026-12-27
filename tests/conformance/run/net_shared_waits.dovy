@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Several fibers may wait on one socket: each piece of data, each
 // connection and the end of the stream reach them all, whichever comes.
 import net.{TcpListener, TcpStream}
