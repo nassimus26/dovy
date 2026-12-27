@@ -57,6 +57,7 @@ Contextual words, which are keywords only in the position where they are meaning
 value   type   shared   open   by   use   get   set   init   it
 lazy    test   bench    comptime    annotation    on    select    after    from
 seq     blocking    field    any    some    dyn    out     read
+requires    ensures
 ```
 
 `value` is contextual on purpose: it is one of the most common variable names in real code. There is no `interface` and no `abstract` keyword: `trait` covers both ([chapter 5](05-traits-and-inheritance.md)).
@@ -165,7 +166,8 @@ There are no semicolons. A line break ends a statement unless one of these holds
 
 - the line ends with a binary operator, a comma, `=`, `->` or an opening bracket;
 - the next line starts with `.`, `?.`, a closing bracket, or a binary operator that cannot also begin an expression or a pattern (so not `-`, `..`, `..<` or `is`);
-- the break is inside `()` or `[]`.
+- the break is inside `()` or `[]`;
+- the next line starts with `requires` or `ensures` after a function's signature or another such clause, or with the `{` or `=` of the body after the last clause ([32.6](32-facts.md#326-across-functions-requires-and-ensures); a design, not built).
 
 ```kotlin dovy
 let names = users
