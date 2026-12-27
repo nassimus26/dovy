@@ -173,6 +173,22 @@ internal class Marks(internal pass: LockPass) {
         return "parks as ${names.join(" and ")} ${if names.count == 1 then "does" else "do"}"
     }
 
+    // How `f` may park by itself, or null, and the parameters it parks as
+    // when it does not.
+    internal fun summary(f: Int): (String?, List<String>) {
+        if why[f] != null {
+            return (breach(f) ?? "", [])
+        }
+        var names: List<String> = []
+        let o = opens[f]
+        if o != null {
+            for k in o.keys.sorted() {
+                names.add(param(f, k))
+            }
+        }
+        return (null, names)
+    }
+
     // The first parameter `n` may call, or -1.
     fun firstOpen(n: Int): Int {
         let o = opens[n] ?? return -1

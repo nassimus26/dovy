@@ -2121,6 +2121,9 @@ pub class Collected(c: Collector) {
         return true
     }
 
+    // Whether `file` is of the project checked, not of a dependency.
+    pub fun inProject(file: Int): Bool = file < c.files.count and (file >= c.layout.fileScope.count or c.layout.fileScope[file] == 0)
+
     // Whether `file` is in a package of the standard library.
     pub fun inStd(file: Int): Bool = file < c.pkgs.filePkg.count and c.pkgs.names[c.pkgs.pkgOf(file)].startsWith("std.")
 }

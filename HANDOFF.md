@@ -85,26 +85,22 @@ the design of the language": facts about values (chapter 32, lane
 `claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15; built in both compilers: `lower/borrow` and `mir/moved` make the loans and the moves, `mir/effects` proves), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
-Chapter 32 was revised the same day after an outside review (GPT, on
-commit 8c1fa71f): no contract is trusted in release builds, a value of a
+What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
 values check their `requires` on entry, and the proof procedure is fixed
-step by step. A second review (commit e1eb98c0) gave the chapter its one
-rule: a fact holds only while the value in use is the value that was
+step by step. Its one rule: a fact holds only while the value in use is the value that was
 checked (no facts on thread-safe collections, on classes, or from the
 annotations of 24.1; changes in place only through callees that cannot
-fail or park). The decision log has one row for each. After a third GPT review
-and four passes by Opus 5.6, the latter judged the text ready to be
-frozen, and GPT did too in its fifth review (27 Dec, commits 0a1fb1a4 and
-99d94147); the owner asked for that validation before the site was
-regenerated. Further changes to the chapter should come from
+fail or park). The decision log has one row for each. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
-runs, compatibility checking) is a design frozen the same way on 27 Dec;
-only `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
+runs, compatibility checking) is a frozen design;
+`check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility` but for
+contracts (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
+`dovy check --summaries` prints), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
-and recorded runs (33.4) are built, and its 24 review
+and recorded runs (33.4) are built, and its 24
 cases are the conformance programs to write as the rest is.
 Chapter 34 (effects in function types) is built in both compilers.
 `crates/dovy_hir/src/marks.rs` and `compiler/src/check/marks.dovy` prove
@@ -116,8 +112,7 @@ types of function values and of the methods called through a table
 two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
 11.6 the function values a call hands to a function that calls them. Nothing
 is left of the design.
-GPT's eighth review (27 Dec) listed 15 cases for the cancellation, test-runner
-and replay rules; its ninth, which found no design problem left, asked which are
+The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
 - **Covered.** 1, 2, 3 and 4 (a timeout nobody sees; an outer limit, and a
@@ -129,14 +124,14 @@ covered in full. By case number:
   recorded once and last) and 15 (a wrong key): `tests/recorded_order.rs`. 13 (a
   change that comes before its turn is held back before it is made) and 14 (a
   replay in which no fiber can go on): `tests/recorded_turns.rs`.
+  5 (a test that ends in its grace period stays failed), 6 (two tests past their
+  own limits both stay failed) and 7 (a neighbour stopped before its limit runs
+  again): `selfhost_test`'s `tests_that_never_stop_are_ended_from_outside`, in both
+  test commands. 8 and 9 (`unresponsive-cancellation`: a `break` before the check
+  gives no warning, a `continue` past it does): `tests/warnings/unresponsive_cancellation.dovy`,
+  whose lines ending in `// warned` `tests/lints.rs` checks, with those of `check_then_act.dovy`.
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
-- **No test yet**, owed with the designs they test: 5 (a test that ends in its
-  grace period stays failed), 6 (two tests past their own limits both stay failed), 7 (a
-  neighbour stopped before its limit runs again), 8 and 9 (the lint
-  `unresponsive-cancellation`: a `break` before the check gives no warning, a
-  `continue` past it does).
 
-5 to 9 are with the lane of the lints and the test runner.
 The first stage of chapter 32 is on `main` in both compilers
 (`run/type_condition*`, `errors/type_condition*`). The proof procedure of 32.9,
 which the second stage needs, is written for both compilers but is not on `main` yet.
@@ -4288,7 +4283,7 @@ that compares their dumps.
    (`pool.rs`, `HUGE_FROM`;
    check `bench/manifest.toml` programs' peak against a run with
    `GLIBC_TUNABLES` set before changing it again). Quiet-machine tables are the dated files in
-   `bench/results/2026-12-22-*`, made by the lane's one Opus worker (a
+   `bench/results/2026-12-22-*`, made by the lane's one worker (a
    child cloud session), which is now on the compiler's SIMD lowering
    (`Simd.shuffle` with constant indices, `Mask.select`). The port's model:
    5.45 s and 10.54 s an update against PyTorch's 7.63 s and 14.60 s, half

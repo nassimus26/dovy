@@ -17,6 +17,8 @@ pub class EffectsListed(pub func: Int, pub name: String, pub marks: String, pub 
 // called `name`.
 pub class EffectsReport(pub project: Bool, pub name: String) {
     pub var of: List<EffectsListed> = []
+    // What `dovy check --compatibility` reads (33.5), in place of the list.
+    pub var summaries: String? = null
 
     // The functions with a body, which the lowered program may have.
     pub fun asked(): List<Int> = of.filter { it.body }.map { it.func }
@@ -37,6 +39,10 @@ pub class EffectsReport(pub project: Bool, pub name: String) {
     }
 
     pub fun text(): String {
+        let given = summaries
+        if given != null {
+            return given
+        }
         var out = StringBuilder()
         for one in of {
             var lines: List<String> = []

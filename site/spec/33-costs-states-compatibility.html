@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>33. Costs, finished objects, recorded runs and compatibility · Dovy specification</title>
-<meta name="description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and recorded runs work today; the rest is designed and not bui…">
+<meta name="description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs, the check-then-act warning, dovy check --compatibility for si…">
 <link rel="canonical" href="https://dovy.cc/spec/33-costs-states-compatibility.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/spec/33-costs-states-compatibility.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="33. Costs, finished objects, recorded runs and compatibility · Dovy specification">
-<meta property="og:description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and recorded runs work today; the rest is designed and not bui…">
+<meta property="og:description" content="Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs, the check-then-act warning, dovy check --compatibility for si…">
 <meta property="og:url" content="https://dovy.cc/spec/33-costs-states-compatibility.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "33. Costs, finished objects, recorded runs and compatibility",
-  "description": "Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs and recorded runs work today; the rest is designed and not bui…",
+  "description": "Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. @NoCopy, copy(), dovy check --costs, the check-then-act warning, dovy check --compatibility for si…",
   "url": "https://dovy.cc/spec/33-costs-states-compatibility.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -133,17 +133,17 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Specification</a></p>
 <h1>33. Costs, finished objects, recorded runs and compatibility</h1>
-<p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code> and recorded runs work today; the rest is designed and not built yet.</p>
+<p class="hero-lead">Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. <code>@NoCopy</code>, <code>copy()</code>, <code>dovy check --costs</code>, the <code>check-then-act</code> warning, <code>dovy check --compatibility</code> for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
-<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, and recorded runs (33.4), which are built in both compilers.</p>
+<p>Everything in this chapter is a <strong>design</strong>, except <code>@NoCopy</code>, <code>copy()</code> and <code>dovy check --costs</code> (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, the lint <code>check-then-act</code> (33.3) and <code>dovy check --compatibility</code> without contracts (33.5), both built in both, and recorded runs (33.4), which are built in both compilers.</p>
 <p>It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: <code>@NoCopy</code> (33.1) and <code>@Live</code> (33.2). No syntax is added.</p>
 </details>
 <div class="table"><table>
 <tr><th>Section</th><th>What it adds</th><th>Kind</th></tr>
 <tr><td>33.1</td><td><code>dovy check --costs</code>, <code>@NoCopy</code></td><td>A report, and one annotation that checks</td></tr>
 <tr><td>33.2</td><td>A method that needs a live object is not called on a finished one</td><td>A compile error, and one annotation for the author of a type</td></tr>
-<tr><td>33.3</td><td>The lint <code>check-then-act</code> of 11.6, made exact</td><td>A warning</td></tr>
+<tr><td>33.3</td><td>The lint <code>check-then-act</code></td><td>A warning</td></tr>
 <tr><td>33.4</td><td><code>dovy run --record</code>, <code>dovy replay</code></td><td>A tool</td></tr>
 <tr><td>33.5</td><td><code>dovy check --compatibility</code></td><td>A report, and what <code>dovy release</code> refuses</td></tr>
 </table></div>
@@ -188,7 +188,7 @@
 <tr><td><code>grows with</code></td><td>Its size is not constant, and the report names what it grows with</td><td>A copy of the buffer: <code>data.count</code> elements</td></tr>
 </table></div>
 <p>Here <code>backup</code> still holds the list, so adding to <code>data</code> copies it first:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">fun append(record: Record) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun append(record: Record) {
     var data = loadRecords()
     let backup = data
     data.add(record)
@@ -269,7 +269,7 @@ append (store.dovy:12)
 </details>
 <h3 id="nocopy"><code>@NoCopy</code></h3>
 <p>Write <code>@NoCopy</code> on a function to have the compiler refuse any hidden copy of a buffer in it, or in anything it calls.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@NoCopy
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@NoCopy
 fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
     for i in 0..&lt;samples.count {
         samples[i] = samples[i] * gain
@@ -300,7 +300,7 @@ fun normalize(samples: inout List&lt;f32&gt;, gain: f32) {
 </details>
 <h2 id="332-a-method-that-needs-a-live-object">33.2 A method that needs a live object</h2>
 <p>The author of a type marks with <code>@Live</code> the methods that need an object still in use. Calling one after the object was certainly closed is then a compile error.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class File : Closeable {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class File : Closeable {
     @Live pub fun readAll(): Result&lt;Bytes&gt; { ... }
     @Live pub fun write(data: Bytes): Result&lt;Unit&gt; { ... }
     pub fun path(): Path { ... }
@@ -324,7 +324,10 @@ fun reply(response: Response, a: Page, b: Page) {
 fun settle(tx: Tx): Result&lt;Unit&gt; {
     match tx.commit() {
         Ok(_) -&gt; Ok(Unit)
-        Err(e) -&gt; { tx.rollback(); Err(e) }     // accepted: nothing here says the commit succeeded
+        Err(e) -&gt; {
+            tx.rollback()     // accepted: nothing here says the commit succeeded
+            Err(e)
+        }
     }
 }</code></pre></div>
 <ul>
@@ -361,7 +364,7 @@ fun settle(tx: Tx): Result&lt;Unit&gt; {
 </details>
 <h2 id="333-a-test-and-an-action-in-two-steps">33.3 A test and an action in two steps</h2>
 <p>Testing a shared object and then changing it takes two steps, and another fiber can act between them. The compiler warns about it.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">shared class Account(pub(read) var balance: Int) {
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Account(pub(read) var balance: Int) {
     pub fun withdraw(n: Int) { balance -= n }
     pub fun withdrawIfCovered(n: Int): Bool {
         if balance &lt; n then return false
@@ -375,29 +378,36 @@ fun pay(account: Account, n: Int) {
         account.withdraw(n)
     }
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 3;
-  another fiber can change `account` between the two.
-  do both in one method of `Account`, or hold its lock over both: locked(account) { ... }</code></pre></div>
-<p><strong>How to fix it:</strong> do both in one method of the class, hold the lock with <code>locked(account) { ... }</code>, or use an operation that does both at once, such as <code>putIfAbsent</code> or <code>pop</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: check-then-act: `account.balance` is tested here and `account.withdraw` changes `account` on line 12; another fiber can change `account` between the two
+help: do both in one method of `Account`, or hold its lock over both: `locked(account, account) { ... }`; `@Suppress("check-then-act")` on the function keeps it as it is</code></pre></div>
+<p><strong>How to fix it:</strong> do both in one method of the class, hold the lock with <code>locked(account, account) { ... }</code>, or use an operation that does both at once, such as <code>putIfAbsent</code> or <code>pop</code>.</p>
 <details class="deep"><summary>Read more</summary>
-<p><a href="11-concurrency.html#116-shared-class">11.6</a> already has this lint: "two calls on the same <code>shared class</code> instance where the result of the first decides the second". <a href="32-facts.html#321-conditions">32.1</a> refuses for the same reason to treat <code>account.balance &gt;= n</code> as a fact.</p>
-<p>This section makes the lint exact, so that both compilers report the same places, and extends it to the thread-safe collections. It stays a <strong>warning</strong>: the compiler does not know the meaning of the test, and some of these are intended.</p>
-<p><strong>What a method reads and writes.</strong> The summary of a method of a <code>shared class</code> (11.6) holds two sets of the class's fields: those it may read and those it may write, through any call. A <code>let</code> field of a plain type is in neither, since it cannot change.</p>
-<p>An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as 28.4 classes the operation.</p>
+<p>Each call on a <code>shared class</code> is atomic, and two calls are not one (<a href="11-concurrency.html#116-shared-class">11.6</a>): between a test and the action it decides, another fiber can change the object. The compiler warns where it sees the two.</p>
+<p>It stays a <strong>warning</strong>: the compiler does not know the meaning of the test, and some of these are intended.</p>
+<p><strong>What a method reads and writes.</strong> The compiler keeps for each method of a <code>shared class</code> two sets of the class's <code>var</code> fields: those it may read and those it may write, through any call, on this object or another of its class.</p>
+<p>An operation on a field that is an atomic or a thread-safe collection counts as a read or a write of that field, as <a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a> classes the operation.</p>
 <p><strong>When it is reported.</strong> All of these hold:</p>
 <ol>
-<li>a value is read from a <code>shared class</code> instance or a thread-safe collection (<a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a>) through a name: a <code>var</code> field, a method with an empty write set, or a reading operation of 28.4 (<code>count</code>, <code>isEmpty</code>, <code>contains</code>, <code>get</code>, <code>first</code>, <code>peek</code>);</li>
-<li>that value decides whether a later call runs: it is the condition of an <code>if</code>, a <code>while</code>, a <code>require</code> or a <code>match</code>, or part of it, directly or through a <code>let</code> it was stored in (<code>let b = account.balance; if b &gt;= n { ... }</code>);</li>
-<li>the call that it guards is made through the same name and may write something the first read: for a <code>shared class</code>, its write set meets the read set of the test; for a thread-safe collection, it is a writing operation of 28.4;</li>
-<li>the call does not itself report whether it acted.<details class="more"><summary>Read more</summary>
-<p>It does when it is an operation of 28.4 whose result says so (<code>pop</code>, <code>push</code> on a bounded queue, <code>putIfAbsent</code>, <code>remove</code>, <code>compareAndSet</code>), or a method whose result is a <code>Bool</code>, a <code>T?</code> or a <code>Result</code>, and that result is tested: in a condition, a <code>match</code>, <code>?</code> or <code>??</code>.</p>
-<p><code>let job = queue.pop()</code> and then a test of <code>job</code> is the correct way to write it. A method that returns something else, a receipt for instance, is reported like one that returns nothing.</p>
-<p>The lint does not know what a result means: a method that always acts and returns a <code>Bool</code> about something else (<code>withdrawAndIsEmpty</code>) escapes it when that result is tested, a false negative that is accepted for a lint;</p>
+<li>A value is read from a <code>shared class</code> instance or a thread-safe collection of 28.4 (the atomics included) through a name: a <code>var</code> field, a method that writes nothing, or a reading operation of 28.4 (<code>count</code>, <code>isEmpty</code>, <code>contains</code>, <code>get</code>, <code>first</code>, <code>peek</code>, <code>load</code>).<details class="more"><summary>Read more</summary>
+<p>A name is a local that is never assigned, a parameter, <code>self</code> or a <code>lazy let</code>, followed by fields that cannot change: <code>jobs.waiting</code> is one, and so always the same object.</p>
 </details></li>
-<li>the lock of the object that is read is not held over both: the two are not inside <code>locked(x) { ... }</code> for that same name, and not inside a locked method of its class called on it. Holding the lock of another instance of the class does not count.</li>
+<li>That value decides whether a later call runs.<details class="more"><summary>Read more</summary>
+<p>It is the condition of an <code>if</code>, a <code>while</code>, a <code>require</code> or a <code>match</code>, or part of it, directly or through a <code>let</code> it was stored in (<code>let b = account.balance; if b &gt;= n { ... }</code>).</p>
+<p>The call is inside what the condition guards, or after it when a branch leaves (<code>if not account.covers(n) then return</code>). What a loop's body decides ends with the turn. An <code>assert</code> states what is already true and is not a test here.</p>
+</details></li>
+<li>The call is made through the same name and may write something the test read: for a <code>shared class</code>, the fields it writes meet the fields read; for a thread-safe collection, it is a writing operation of 28.4.</li>
+<li>The call does not itself say whether it acted.<details class="more"><summary>Read more</summary>
+<p>It does when its result is a <code>Bool</code>, a <code>T?</code> or a <code>Result</code>, and that result is tested (in a condition, a <code>match</code>, <code>?</code> or <code>??</code>) or returned to the caller, who can test it: <code>pop</code>, <code>push</code> on a bounded queue, <code>putIfAbsent</code>, <code>compareAndSet</code>, <code>withdrawIfCovered</code>.</p>
+<p><code>let job = queue.pop()</code> and then a test of <code>job</code> is the correct way to write it. The compiler does not know what a result means, so a method that always acts and returns a <code>Bool</code> about something else escapes the warning.</p>
+</details></li>
+<li>The lock of the object that is read is not held over both: the two are not inside <code>locked(x, y) { ... }</code> with that name, nor inside a method of its class that holds the lock.<details class="more"><summary>Read more</summary>
+<p>An object reached through one whose lock is held (<code>account.history</code> inside <code>locked(account, account)</code>) counts as held too. Holding the lock of another instance of the class does not count, and a task started inside holds none of them.</p>
+</details></li>
 </ol>
-<p><strong>What it suggests.</strong> For a thread-safe collection, the single operation of 28.4 that does both: <code>putIfAbsent</code>, <code>getOrPut</code>, <code>compute</code>, <code>replace(k, old, new)</code>, <code>compareAndSet</code>, or <code>pop</code> and a test of its result. For a <code>shared class</code>, a method of the class, or <code>locked</code>.</p>
-<p>It is silenced with <code>@Suppress("check-then-act")</code>, like any lint (<a href="18-tooling.html#184-lints">18.4</a>). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.</p>
+<p>There is one warning for a test and one for a call, however many of the others there are. Only the project being checked is looked at, not its dependencies.</p>
+<p><strong>What it suggests.</strong> For a thread-safe collection, the single operation of 28.4 that does both: <code>putIfAbsent</code>, <code>getOrPut</code>, <code>compute</code>, <code>compareAndSet</code>, or <code>pop</code> and a test of its result.</p>
+<p>For a <code>shared class</code>, a method of the class, or <code>locked</code>, which takes two objects: <code>locked(account, account)</code> holds the lock of one.</p>
+<p><code>@Suppress("check-then-act")</code> on the function or its type silences it, like any lint (<a href="18-tooling.html#184-lints">18.4</a>). It does not look for deadlocks: lock-order cycles are already compile errors (11.6), and waits that never end are outside it.</p>
 </details>
 <h2 id="334-recorded-runs">33.4 Recorded runs</h2>
 <p>Record a run that fails, then replay it as often as you like, under the debugger. Your code does not change, and a run that is not recorded costs nothing extra.</p>
@@ -532,28 +542,54 @@ unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
 </details>
 <h2 id="335-compatibility-checked-by-the-compiler">33.5 Compatibility checked by the compiler</h2>
 <p><code>dovy check --compatibility TAG</code> compares your package with an earlier version and tells you whether the next one must be a major version.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">// 1.4.0
-pub type Port = Int where it in 1..65535
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1.4.0
+pub fun price(n: Int): Int = n * 2
 
-// 1.5.0
-pub type Port = Int where it in 1024..65535</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --compatibility v1.4.0
-breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
-          a caller that passes 1 compiled and is now refused
-1 breaking change: the next version is 2.0.0</code></pre></div>
+pub enum State { Open, Closed }</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// now
+pub fun price(n: Int): Int {
+    sleep(1ms)
+    return n * 2
+}
+
+pub enum State { Open, Closed, Lost }
+
+@NoAlloc
+pub fun half(n: Int): Int = n / 2</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy check --compatibility 1.4.0
+breaking     price: may now park: price → `sleep`
+             a caller that holds a lock, or is marked `@NoSuspend`, stops compiling
+note         State.Lost: added
+             a `match` that names every case, with no `else`, stops compiling
+compatible   half: added
+1 breaking change: the next version is 2.0.0
+compared: signatures, annotations, and which functions park or take a lock; not what they compute</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// 1.4.0
+pub type Port = Int where it in 1..65535</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">breaking     net/Port: the condition changed from `it in 1..65535` to `it in 1024..65535`
+             a caller that passes 1 compiled and is now refused</code></pre></div>
 <p>Each difference gets one of three verdicts:</p>
 <ul>
 <li><strong>Compatible:</strong> everything callers did before still works.</li>
 <li><strong>Breaking:</strong> a call that was accepted can now be refused. <code>dovy release</code> then asks for the matching version.</li>
 <li><strong>Not decided:</strong> the tool cannot tell. It counts as breaking unless you name the declaration with <code>--compatible NAME</code>.</li>
 </ul>
-<p>Only signatures, conditions and contracts are compared. A change of behaviour that no contract states is not seen.</p>
+<p>It compares signatures, the annotations that promise something, and which functions wait or take a lock. It does not see that a function now computes something else.</p>
 <details class="deep"><summary>Read more</summary>
-<p><code>dovy release</code> already compares a package's public API with its previous version tag and refuses a breaking change without the version that chapter 12 asks for, the major one, or the minor one before 1.0 (<a href="26-evolution.html#261-what-is-versioned">26.1</a>, <a href="12-modules-and-packages.html">12</a>).</p>
-<p>That comparison is of signatures: a removed declaration or a changed signature is breaking, and this section leaves it as it is, types and nullability included.</p>
-<p>With chapter 32 a signature also carries conditions and contracts, and 11.6 already makes a function's summary part of the interface.</p>
-<p><code>dovy check --compatibility TAG</code> prints the whole comparison without releasing anything, and this section says what counts for conditions, contracts, summaries and the annotations that check.</p>
-<p>A changed signature stays breaking; what the table adds is when a changed condition or contract is not.</p>
+<p><code>dovy check --compatibility TAG</code> compares a package's public API with an earlier version, given by its tag or its number (<code>1.4.0</code>), and gives each difference a verdict. Nothing is changed or released.</p>
+<p><code>dovy release</code> makes the same comparison with the last version, and refuses a breaking change without the version that chapter 12 asks for: the major one, or the minor one before 1.0 (<a href="26-evolution.html#261-what-is-versioned">26.1</a>, <a href="12-modules-and-packages.html">12</a>).</p>
+<p><strong>What is compared.</strong> Every <code>pub</code> and <code>protected</code> declaration under <code>src/</code>, tests left out: functions, types and their members, properties, constants, and the members of <code>extend</code> blocks. A type removed is one difference, not one for each of its members.</p>
+<p>Three things are read of each:</p>
+<ul>
+<li><strong>Its signature</strong>, types and nullability included. A declaration removed or with another signature is breaking.</li>
+<li><strong>The annotations that promise or ask something</strong>, by the table below. Another annotation that differs is a changed signature. <code>@Deprecated</code> and <code>@Suppress</code> are always compatible.</li>
+<li><strong>What its body may do</strong> (<a href="11-concurrency.html#116-shared-class">11.6</a>): park, park as a parameter does, take a lock.<details class="more"><summary>Read more</summary>
+<p>Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.</p>
+</details></li>
+</ul>
+<p><strong>What is built.</strong> All of the above, in both compilers, and the condition of a <code>pub</code> type, for the conditions that <a href="32-facts.html#3216-what-is-built">32.16</a> reads today: comparisons of <code>it</code> or <code>it.count</code> with constants.</p>
+<p>The rows of the table on contracts and predicates are a design, and come with the contracts of <a href="32-facts.html">chapter 32</a>; so is the row of notes on what a function newly may do. An <code>extend</code> block that no longer implements a trait is not reported yet.</p>
+<p><strong>Conditions and contracts.</strong> With chapter 32 a signature also carries conditions, and a changed one is not always breaking:</p>
 <p><strong>The rule for a condition.</strong> Let <em>old</em> and <em>new</em> be the two conditions on the same thing. "<em>a</em> implies <em>b</em>" is decided by the procedure of <a href="32-facts.html#329-what-is-proved">32.9</a>, so every compiler gives the same answer, and it has three outcomes: proved, disproved, and not decided.</p>
 <p><strong>What is assumed.</strong></p>
 <p>An implication is asked under the <em>standing assumptions</em>, and a witness must meet them too, so that no value a legal caller could never produce decides anything: the conditions of the types of every place named, <code>count &gt;= 0</code> for every count, and the relations 32.6 gives between a place, its value on entry and the result.</p>
@@ -592,15 +628,14 @@ breaking  net.Port: the condition changed from `it in 1..65535` to `it in 1024..
 <tr><td><code>@Live</code> on a method (33.2)</td><td>Adding it is breaking: a caller can now be refused. Removing it is compatible</td></tr>
 <tr><td><code>@MustConsume</code> on a type, <code>@Consumes</code> on a method</td><td>Adding <code>@MustConsume</code> is breaking.<details class="more"><summary>Read more</summary><ul><li>Removing <code>@Consumes</code> from a method of a <code>@MustConsume</code> type is breaking.</li><li>Adding <code>@Consumes</code> is breaking when the type has a <code>@Live</code> method, since a call after it can now be refused, and compatible otherwise.</li><li>Removing <code>@MustConsume</code> is compatible</li></ul></details></td></tr>
 <tr><td>A method added to a <code>pub</code> trait with no default body</td><td>Breaking: every implementation in another package stops compiling</td></tr>
+<tr><td>A case added to a <code>pub</code> enum</td><td>A <strong>note</strong>: a <code>match</code> in another package that names every case, with no <code>else</code>, stops compiling (<a href="08-control-flow.html#82-match">8.2</a>). It is not breaking, so that an enum can grow in a minor version, as it could before</td></tr>
+<tr><td>Any other declaration added</td><td>Compatible</td></tr>
 <tr><td>Anything else that differs</td><td>Breaking, as chapter 12 says of a changed signature</td></tr>
 </table></div>
-<p><strong>Three verdicts, and notes.</strong> Each difference is <code>compatible</code>, <code>breaking</code>, or <code>not decided</code> with the reason (the procedure reached a limit; a predicate's body changed; a declaration the build cannot see). <code>dovy release</code> refuses <code>breaking</code> without the version bump.</p>
-<p>Notes are printed and written into the release notes, and refuse nothing.</p>
-<p>It treats <code>not decided</code> as breaking too, unless the release names the declaration with <code>--compatible NAME</code>, which is written into the release notes: the author's word, visible to users, never the tool's silence.</p>
-<p><strong>What it does not check.</strong> Behaviour that no condition states: a function that returns different values within its <code>ensures</code> is compatible as far as the tool can tell, and the report says "no behavioural change is checked beyond contracts".</p>
-<p>Performance and layout are outside the guarantee already (26.3).</p>
-<p>The comparison reads the two versions' package metadata (signatures, conditions, contracts, summaries).</p>
-<p>Where the old tag has none, or one written by a compiler whose summaries are computed differently, the old version is checked again from its source to produce it. No new syntax is needed.</p>
+<p><strong>Three verdicts, and notes.</strong> Each difference is <code>breaking</code>, <code>compatible</code>, or <code>not decided</code> with the reason, such as an old version that does not compile here. <code>dovy release</code> refuses <code>breaking</code> without the version it needs.</p>
+<p>It refuses <code>not decided</code> too, unless the release answers for it with <code>--compatible NAME</code>, where NAME is the one the report gives: the author's word, which goes into the message of the version's tag for users to read.</p>
+<p>A note refuses nothing, and goes into the tag's message too.</p>
+<p><strong>What it does not check.</strong> What a function computes: one that returns different values is compatible as far as the tool can tell, and the report says so on its last line. Performance and layout are outside the guarantee already (26.3).</p>
 </details>
 <h2 id="336-what-is-left-out-on-purpose">33.6 What is left out on purpose</h2>
 <p>Some checks were considered and left out, because they would make every program harder to write or give an answer that changes from one compiler to another.</p>

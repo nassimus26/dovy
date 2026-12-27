@@ -1,0 +1,1353 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Two lints about concurrency, over a program that has no error, as
+// lints.rs reports them, at the same places.
+//
+// - `check-then-act` (chapter 33.3): a value read from a `shared class`
+//   instance or a thread-safe collection decides whether a later call on
+//   the same name runs, and that call may write what was read. Another
+//   fiber can come between the two.
+// - `unresponsive-cancellation` (chapter 11.4): a loop with no visible
+//   bound inside a `timeout`, a task or a test, with a path from one turn
+//   to the next that meets no cancellation point.
+//
+// Neither changes what a program means. Where the compiler cannot see
+// something, they are silent rather than wrong.
+
+import hir.{Collected, Program, Problem, FuncKind, AdtKind, ON_FUNC, ON_ADT, SOURCE_LAZY_GETTER}
+import types.{Type, TypeKind, TypeTable, UNIT, BOOL, NEVER}
+
+const CHECK: String = "check-then-act"
+const UNRESPONSIVE: String = "unresponsive-cancellation"
+
+// The operations of 28.4 that change a collection or an atomic; every
+// other one reads.
+const WRITES: List<String> = [
+    "include",
+    "set",
+    "put",
+    "putIfAbsent",
+    "getOrPut",
+    "compute",
+    "merge",
+    "replace",
+    "remove",
+    "removeIf",
+    "removeWhere",
+    "removeAt",
+    "removeFirst",
+    "removeLast",
+    "insert",
+    "putAll",
+    "addAll",
+    "clear",
+    "add",
+    "addFirst",
+    "addLast",
+    "push",
+    "pop",
+    "offer",
+    "steal",
+    "pollFirst",
+    "pollLast",
+    "store",
+    "swap",
+    "update",
+    "getAndUpdate",
+    "getAndAdd",
+    "compareAndSet",
+    "sub",
+    "increment",
+    "decrement",
+    "reset",
+    "write",
+    "close",
+]
+
+// What is around a loop that something may ask to stop.
+const NOWHERE: Int = 0
+const IN_TIMEOUT: Int = 1
+const IN_TASK: Int = 2
+const IN_TEST: Int = 3
+
+// A loop with no visible bound, in the body of `func`.
+value LoopAt(internal func: Int, internal expr: Int, internal place: Int)
+
+// Both lints over the project checked, in the order of the source: what
+// its dependencies do is for their own checks to say.
+internal fun lints(ck: Checker): List<Problem> {
+    let pass = LintPass(ck)
+    let cx = ck.cx
+    var tests: Set<Int> = []
+    for t in cx.tests() {
+        tests.add(t.func)
+    }
+    var f = 0
+    while f < ck.program.funcs.count {
+        let here = f
+        f += 1
+        let body = ck.bodies[here] ?? continue
+        let file = cx.source(here).file
+        if body.root < 0 or pass.standard(file) or not cx.inProject(file) {
+            continue
+        }
+        if not pass.quiet(here, CHECK) {
+            checkThenAct(pass, here, body)
+        }
+        if not pass.quiet(here, UNRESPONSIVE) {
+            pass.unboundedLoops(
+                here,
+                body,
+                body.root,
+                if tests.contains(here) then IN_TEST else NOWHERE,
+            )
+        }
+    }
+    Meets(pass).report()
+    var out: List<Problem> = []
+    for p in pass.found.sortedWith({ a, b -> order(a, b) }) {
+        if out.count > 0 {
+            // An expanded body can be checked more than once at one place.
+            let last = out[out.count - 1]
+            if last.file == p.file and last.start == p.start and last.end == p.end and last.message == p.message {
+                continue
+            }
+        }
+        out.add(p)
+    }
+    return out
+}
+
+fun order(a: Problem, b: Problem): Int {
+    if a.file != b.file {
+        return a.file - b.file
+    }
+    return if a.start != b.start then a.start - b.start else a.end - b.end
+}
+
+// `withdraw` of `Account.withdraw`.
+fun short(name: String): String {
+    var at = name.byteCount
+    while at > 0 and name.__byte(at - 1) != 46 {
+        at -= 1
+    }
+    return name.__slice(at, name.byteCount)
+}
+
+// The expression under the wrappers the checker puts around a value.
+fun bare(body: Body, e: Int): Int {
+    var at = e
+    while true {
+        let x = body.exprs[at]
+        if x.kind != E_LIFT and x.kind != E_TO_DYN and x.kind != E_UPCAST and x.kind != E_DOWNCAST and x.kind != E_NON_NULL {
+            return at
+        }
+        at = x.a
+    }
+    return at
+}
+
+// The local a place starts at, `node` of `node.next.value`, or -1.
+fun rootOf(body: Body, e: Int): Int {
+    let x = body.exprs[bare(body, e)]
+    if x.kind == E_LOCAL {
+        return x.a
+    }
+    return if x.kind == E_FIELD then rootOf(body, x.a) else -1
+}
+
+// What a function may read and write of the fields of shared classes, a
+// field being its class times 65,536 plus its place.
+class ReadsWrites {
+    internal var reads: Set<Int> = []
+    internal var writes: Set<Int> = []
+
+    // Adds what `other` does; whether that is new.
+    internal fun take(other: ReadsWrites): Bool {
+        var changed = false
+        for r in other.reads {
+            if not reads.contains(r) {
+                reads.add(r)
+                changed = true
+            }
+        }
+        for w in other.writes {
+            if not writes.contains(w) {
+                writes.add(w)
+                changed = true
+            }
+        }
+        return changed
+    }
+}
+
+// A function reached while summaries are made, and its next callee.
+value Reached(internal func: Int, internal at: Int)
+
+class LintPass(internal ck: Checker) {
+    internal let cx: Collected = ck.cx
+    internal let program: Program = ck.program
+    internal let types: TypeTable = ck.program.types
+    internal var found: List<Problem> = []
+    internal var loops: List<LoopAt> = []
+    // Of one body alone, with the functions it calls.
+    var direct: Map<Int, ReadsWrites> = [:]
+    var calls: Map<Int, List<Int>> = [:]
+    var whole: Map<Int, ReadsWrites> = [:]
+
+    internal fun standard(file: Int): Bool = isStdPkg(cx, cx.pkgOf(file))
+
+    internal fun prelude(f: Int): Bool = cx.isPrelude(cx.source(f).file)
+
+    // Whether `@Suppress(lint)` is on the function or its type.
+    internal fun quiet(f: Int, lint: String): Bool {
+        let home = funcAdt(ck, f)
+        return suppressed(cx, ON_FUNC, f, 0, lint) or (home >= 0 and suppressed(cx, ON_ADT, home, 0, lint))
+    }
+
+    // The shared class `t` is, or -1.
+    internal fun sharedClass(t: Type): Int {
+        let a = types.adtOf(t)
+        return if a >= 0 and program.adts[a].kind == AdtKind.Class and program.adts[a].shared then a else -1
+    }
+
+    // The atomic or the thread-safe collection of `sync` `t` is (28.4),
+    // or -1.
+    internal fun collection(t: Type): Int {
+        let a = sharedClass(t)
+        return if a >= 0 and cx.adtPkg(a) != cx.preludePkg() and cx.pkgName(cx.adtPkg(a)) == "std.sync" then a else -1
+    }
+
+    internal fun locks(adt: Int): Bool {
+        for f in program.adts[adt].fields {
+            if f.mutable {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun isMethod(f: Int): Bool {
+        let k = program.funcs[f].kind
+        return k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Member or k == FuncKind.Extension or k == FuncKind.Getter
+    }
+
+    // Whether a call changes its receiver in place: a `mut fun`.
+    internal fun mutates(f: Int): Bool {
+        let def = program.funcs[f]
+        if def.kind == FuncKind.Member {
+            let members = program.traits[def.owner].members
+            return def.index < members.count and members[def.index].mutates
+        }
+        return def.kind == FuncKind.MutMethod
+    }
+
+    // The functions a call may run: a trait's member runs that of the
+    // receiver's type when it is known, or else some implementation.
+    internal fun targets(f: Int, receiver: Type?): List<Int> {
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Member {
+            return [f]
+        }
+        let known = if receiver != null then types.adtOf(receiver) else -1
+        if known >= 0 and not program.adts[known].open {
+            for imp in program.adts[known].impls {
+                if imp.traitRef.id == def.owner and def.index < imp.funcs.count {
+                    return [imp.funcs[def.index]]
+                }
+            }
+        }
+        var seen: Set<Int> = []
+        for a in program.adts {
+            for imp in a.impls {
+                if imp.traitRef.id == def.owner and def.index < imp.funcs.count {
+                    seen.add(imp.funcs[def.index])
+                }
+            }
+        }
+        var out: List<Int> = []
+        for g in seen {
+            out.add(g)
+        }
+        return out.sorted()
+    }
+
+    // Whether `f`, called on the thread-safe collection `adt`, changes it:
+    // 1 or 0, or -1 when it is not an operation of the standard library.
+    internal fun operation(f: Int, adt: Int): Int {
+        if not standard(cx.source(f).file) {
+            return -1
+        }
+        let name = short(program.funcs[f].name)
+        // `max` and `min` of a collection only read it.
+        let atomic = program.adts[adt].name == "Atomic" and (name == "max" or name == "min")
+        return if WRITES.contains(name) or atomic then 1 else 0
+    }
+
+    // The field of a shared class that a change to the place `e` writes,
+    // `self.state` for `self.state.n = 3`, or -1.
+    internal fun fieldOf(body: Body, e: Int): Int {
+        let x = body.exprs[bare(body, e)]
+        if x.kind != E_FIELD {
+            return -1
+        }
+        let t = body.exprs[x.a].ty
+        let shared = sharedClass(t)
+        if shared >= 0 {
+            return fieldKey(shared, x.b)
+        }
+        let a = types.adtOf(t)
+        if a >= 0 and program.adts[a].kind == AdtKind.Class {
+            return -1
+        }
+        return fieldOf(body, x.a)
+    }
+
+    fun collect(body: Body, e: Int, own: ReadsWrites, into: Set<Int>): Set<Int> {
+        var to = into
+        let x = body.exprs[e]
+        if x.kind == E_FIELD {
+            let a = sharedClass(body.exprs[x.a].ty)
+            if a >= 0 and x.b >= 0 and x.b < program.adts[a].fields.count and program.adts[a].fields[x.b].mutable {
+                own.reads.add(fieldKey(a, x.b))
+            }
+        } else if x.kind == E_CALL {
+            if x.b >= 0 {
+                let t = body.exprs[bare(body, x.b)].ty
+                let c = collection(t)
+                let op = if c >= 0 then operation(x.a, c) else -1
+                let field = fieldOf(body, x.b)
+                if op >= 0 {
+                    // An operation on a field that is a collection is a
+                    // read or a write of the field.
+                    if field >= 0 {
+                        if op == 1 { own.writes.add(field) } else { own.reads.add(field) }
+                    }
+                } else {
+                    for g in targets(x.a, t) {
+                        to.add(g)
+                    }
+                }
+                if field >= 0 and mutates(x.a) {
+                    own.writes.add(field)
+                }
+            } else {
+                to.add(x.a)
+            }
+            let params = program.funcs[x.a].params
+            for i in x.more {
+                if i < params.count and params[i].fallback >= 0 {
+                    to.add(params[i].fallback)
+                }
+            }
+            var i = 0
+            while i < x.items.count {
+                let p = x.places[i]
+                if p < params.count and params[p].isInout {
+                    let field = fieldOf(body, x.items[i])
+                    if field >= 0 {
+                        own.writes.add(field)
+                    }
+                }
+                i += 1
+            }
+        } else if x.kind == E_BLOCK {
+            var assigned: Set<Int> = []
+            for s in x.stmts {
+                if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                    if s.kind == S_ASSIGN {
+                        assigned.add(s.a)
+                    }
+                    let field = fieldOf(body, s.a)
+                    if field >= 0 {
+                        own.writes.add(field)
+                        if s.kind == S_COMPOUND {
+                            own.reads.add(field)
+                        }
+                    }
+                }
+            }
+            for c in children(body, e) {
+                // The field assigned is written, not read; what leads to
+                // it is read.
+                let at = body.exprs[c]
+                to = collect(body, if at.kind == E_FIELD and assigned.contains(c) then at.a else c, own, to)
+            }
+            return to
+        }
+        for c in children(body, e) {
+            to = collect(body, c, own, to)
+        }
+        return to
+    }
+
+    fun callsOf(f: Int): List<Int> {
+        let known = calls[f]
+        if known != null {
+            return known
+        }
+        let own = ReadsWrites()
+        var out: List<Int> = []
+        let body = ck.bodies[f]
+        if body != null and body.root >= 0 {
+            for g in collect(body, body.root, own, []) {
+                out.add(g)
+            }
+        }
+        direct[f] = own
+        calls[f] = out
+        return out
+    }
+
+    // The summary of `f` and of every function it reaches: each is its own
+    // with those of its callees, to a fixed point, callees first.
+    fun of(f: Int): ReadsWrites {
+        let made = whole[f]
+        if made != null {
+            return made
+        }
+        var reached: List<Int> = []
+        var seen: Set<Int> = [f]
+        var path: List<Reached> = [Reached(f, 0)]
+        while path.count > 0 {
+            let top = path[path.count - 1]
+            let to = callsOf(top.func)
+            if top.at < to.count {
+                path[path.count - 1] = Reached(top.func, top.at + 1)
+                let c = to[top.at]
+                if whole[c] == null and not seen.contains(c) {
+                    seen.add(c)
+                    path.add(Reached(c, 0))
+                }
+            } else {
+                reached.add(top.func)
+                let _ = path.removeLast()
+            }
+        }
+        for g in reached {
+            let mine = ReadsWrites()
+            let own = direct[g]
+            if own != null {
+                let _ = mine.take(own)
+            }
+            whole[g] = mine
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for g in reached {
+                let mine = whole[g] ?? continue
+                for c in callsOf(g) {
+                    let theirs = whole[c] ?? continue
+                    if mine.take(theirs) {
+                        changed = true
+                    }
+                }
+            }
+        }
+        return whole[f] ?? ReadsWrites()
+    }
+
+    // The fields of the receiver's own class that a call may read and
+    // write: what it does to another class's objects is not about this one.
+    internal fun ofCall(f: Int, t: Type): ReadsWrites {
+        let out = ReadsWrites()
+        let own = sharedClass(t)
+        if own < 0 {
+            return out
+        }
+        for g in targets(f, t) {
+            let s = of(g)
+            for r in s.reads {
+                if r / 65536 == own {
+                    out.reads.add(r)
+                }
+            }
+            for w in s.writes {
+                if w / 65536 == own {
+                    out.writes.add(w)
+                }
+            }
+        }
+        return out
+    }
+
+    // The line of `start` in `file`, from 1.
+    internal fun lineOf(file: Int, start: Int): Int {
+        let text = cx.files[file].text
+        var line = 1
+        var i = 0
+        while i < start and i < text.byteCount {
+            if text.__byte(i) == 10 {
+                line += 1
+            }
+            i += 1
+        }
+        return line
+    }
+
+    // Finds the loops with no visible bound in `e`, inside `place`.
+    internal fun unboundedLoops(f: Int, body: Body, e: Int, place: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_ASYNC {
+            for c in children(body, x.a) {
+                unboundedLoops(f, body, c, IN_TASK)
+            }
+            return
+        }
+        if x.kind == E_CALL and program.funcs[x.a].name == "timeout" and program.funcs[x.a].kind == FuncKind.Free and prelude(x.a) {
+            for a in x.items {
+                unboundedLoops(f, body, a, if body.exprs[a].kind == E_LAMBDA then IN_TIMEOUT else place)
+            }
+            return
+        }
+        if x.kind == E_WHILE and place != NOWHERE and not iterates(body, x.b) and not bounded(body, x.a, x.a, x.b) {
+            loops.add(LoopAt(f, e, place))
+        }
+        for c in children(body, e) {
+            unboundedLoops(f, body, c, place)
+        }
+    }
+
+    // Whether a loop is a `for` over something with an `iterator()`: the
+    // checker writes `let x = it.next() ?? break` first in its body.
+    fun iterates(body: Body, inner: Int): Bool {
+        let b = body.exprs[inner]
+        if b.kind != E_BLOCK or b.stmts.count == 0 or b.stmts[0].kind != S_LET or b.stmts[0].b < 0 {
+            return false
+        }
+        let init = body.exprs[b.stmts[0].b]
+        if init.kind != E_ELVIS {
+            return false
+        }
+        let next = body.exprs[init.a]
+        if next.kind != E_CALL or next.b < 0 {
+            return false
+        }
+        let it = body.exprs[next.b]
+        return it.kind == E_LOCAL and body.locals[it.a].name == "<iterator>"
+    }
+
+    // Whether the condition shows a bound: it reads something other than a
+    // `Bool`, through a local, that the loop changes.
+    fun bounded(body: Body, part: Int, cond: Int, inner: Int): Bool {
+        let x = body.exprs[part]
+        if x.kind == E_LOGIC {
+            let first = bounded(body, x.a, cond, inner)
+            return if x.c == 0 then first or bounded(body, x.b, cond, inner) else first and bounded(body, x.b, cond, inner)
+        }
+        if x.kind == E_LAMBDA {
+            return false
+        }
+        if x.kind == E_LOCAL or x.kind == E_FIELD {
+            let l = rootOf(body, part)
+            if l >= 0 {
+                return x.ty != BOOL and (changes(body, cond, l, true) or changes(body, inner, l, false))
+            }
+        }
+        for c in children(body, part) {
+            if bounded(body, c, cond, inner) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isObject(body: Body, e: Int, inCond: Bool): Bool {
+        let a = types.adtOf(body.exprs[bare(body, e)].ty)
+        return a >= 0 and program.adts[a].kind == AdtKind.Class and not (inCond and program.adts[a].shared)
+    }
+
+    // Whether `e` may change what `l` leads to: it assigns it, calls a
+    // method that changes it in place, or gives an object to a call. In
+    // the condition itself a call on a shared object only looks at it.
+    fun changes(body: Body, e: Int, l: Int, inCond: Bool): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if (s.kind == S_ASSIGN or s.kind == S_COMPOUND) and rootOf(body, s.a) == l {
+                    return true
+                }
+            }
+        } else if x.kind == E_CALL {
+            if x.b >= 0 and rootOf(body, x.b) == l and (mutates(x.a) or isObject(body, x.b, inCond)) {
+                return true
+            }
+            let params = program.funcs[x.a].params
+            var i = 0
+            while i < x.items.count {
+                let p = x.places[i]
+                if rootOf(body, x.items[i]) == l and ((p < params.count and params[p].isInout) or isObject(body, x.items[i], inCond)) {
+                    return true
+                }
+                i += 1
+            }
+        }
+        for c in children(body, e) {
+            if changes(body, c, l, inCond) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// ---- check-then-act (33.3) ----
+
+// What names an object: a local that is never assigned or a global, then
+// fields that cannot change, `l3.0.2`, with its text. Two names that are
+// equal are one object.
+value Named(internal key: String, internal text: String)
+
+// A read that a condition is made of: `reads` holds the fields, and is
+// empty for a thread-safe collection.
+class Tested(internal name: Named, internal text: String, internal start: Int, internal end: Int, internal adt: Int, internal reads: Set<Int>) {
+    internal var reported = false
+}
+
+fun checkThenAct(pass: LintPass, f: Int, body: Body) {
+    // Nothing to find without a call on a shared object.
+    var any = false
+    for x in body.exprs {
+        let on = if x.kind == E_FIELD then x.a else if x.kind == E_CALL then x.b else -1
+        if on >= 0 and pass.sharedClass(body.exprs[bare(body, on)].ty) >= 0 {
+            any = true
+            break
+        }
+    }
+    if not any {
+        return
+    }
+    let c = ActCheck(pass, body, pass.cx.source(f).file)
+    c.prepare(body.root)
+    let def = pass.program.funcs[f]
+    if def.ret != UNIT {
+        c.gives(body.root)
+    }
+    c.mark(body.root)
+    // A method of a class with a lock holds it for the whole call.
+    var held: List<String> = []
+    if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 {
+        let a = pass.program.adts[def.owner]
+        if a.kind == AdtKind.Class and a.shared and pass.locks(def.owner) {
+            for p in body.params {
+                if body.locals[p].isSelf {
+                    held.add("l$p")
+                    break
+                }
+            }
+        }
+    }
+    c.walk(body.root, held)
+}
+
+class ActCheck(pass: LintPass, body: Body, file: Int) {
+    let program: Program = pass.program
+    // What each `let` of one value was given.
+    var inits: Map<Int, Int> = [:]
+    var assigned: Set<Int> = []
+    // The expressions whose value is tested, or given to the caller.
+    var tested: Set<Int> = []
+    // The tests that decide whether the code being walked runs.
+    var active: List<Tested> = []
+    // While a condition's reads are collected.
+    var seen: Set<Int> = []
+    var tests: List<Tested> = []
+
+    // Which locals are assigned, and what the others were given.
+    internal fun prepare(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if (s.kind == S_LET or s.kind == S_USE) and s.b >= 0 {
+                    inits[s.a] = s.b
+                } else if (s.kind == S_ASSIGN or s.kind == S_COMPOUND) and body.exprs[s.a].kind == E_LOCAL {
+                    assigned.add(body.exprs[s.a].a)
+                }
+            }
+        } else if x.kind == E_CALL {
+            let params = program.funcs[x.a].params
+            var i = 0
+            while i < x.items.count {
+                let p = x.places[i]
+                if p < params.count and params[p].isInout and body.exprs[x.items[i]].kind == E_LOCAL {
+                    assigned.add(body.exprs[x.items[i]].a)
+                }
+                i += 1
+            }
+        }
+        for c in children(body, e) {
+            prepare(c)
+        }
+    }
+
+    // What the `let` read at `e` was given, or -1.
+    fun given(e: Int): Int {
+        let x = body.exprs[e]
+        return if x.kind == E_LOCAL and not assigned.contains(x.a) then inits[x.a] ?? -1 else -1
+    }
+
+    // Marks what is tested: conditions, the subjects of `match`, and what
+    // `?`, `??` and `?.` look at.
+    internal fun mark(e: Int) {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_IF or k == E_WHILE or k == E_TRY or k == E_ELVIS or k == E_SAFE_ACCESS {
+            whole(x.a)
+        } else if k == E_MATCH {
+            if x.a >= 0 {
+                whole(x.a)
+            }
+            for a in x.arms {
+                if a.guard >= 0 {
+                    whole(a.guard)
+                }
+            }
+        } else if k == E_BUILTIN and (x.a == BI_REQUIRE or x.a == BI_ASSERT) and x.items.count > 0 {
+            whole(x.items[0])
+        } else if k == E_RETURN and x.a >= 0 {
+            gives(x.a)
+        } else if k == E_LAMBDA {
+            let r = pass.types.resultOf(x.ty)
+            if r != null and r != UNIT {
+                gives(x.a)
+            }
+        }
+        for c in children(body, e) {
+            mark(c)
+        }
+    }
+
+    // Everything a condition is made of is tested, through the `let`s it
+    // names.
+    fun whole(e: Int) {
+        if tested.contains(e) {
+            return
+        }
+        tested.add(e)
+        let init = given(e)
+        if init >= 0 {
+            whole(init)
+        }
+        for c in children(body, e) {
+            whole(c)
+        }
+    }
+
+    // The value of `e` goes to the caller, who can test it.
+    internal fun gives(e: Int) {
+        tested.add(e)
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_BLOCK or k == E_RETURN {
+            if x.a >= 0 {
+                gives(x.a)
+            }
+        } else if k == E_IF {
+            gives(x.b)
+            if x.c >= 0 {
+                gives(x.c)
+            }
+        } else if k == E_MATCH {
+            for a in x.arms {
+                gives(a.body)
+            }
+        } else if k == E_LIFT or k == E_TO_DYN or k == E_UPCAST {
+            gives(x.a)
+        } else if k == E_ELVIS {
+            gives(x.a)
+            gives(x.b)
+        } else if k == E_LOCAL {
+            let init = given(e)
+            if init >= 0 {
+                gives(init)
+            }
+        }
+    }
+
+    // The name `at` is, or null.
+    fun name(at: Int): Named? {
+        let x = body.exprs[bare(body, at)]
+        if x.kind == E_LOCAL {
+            if assigned.contains(x.a) {
+                return null
+            }
+            let def = body.locals[x.a]
+            return Named("l${x.a}", if def.isSelf then "self" else def.name)
+        }
+        if x.kind == E_FIELD {
+            let base = name(x.a) ?? return null
+            let a = pass.types.adtOf(body.exprs[x.a].ty)
+            if a < 0 or x.b < 0 or x.b >= program.adts[a].fields.count or program.adts[a].fields[x.b].mutable {
+                return null
+            }
+            return Named("${base.key}.${x.b}", "${base.text}.${program.adts[a].fields[x.b].name}")
+        }
+        if x.kind == E_CALL and x.b < 0 and x.items.count == 0 and pass.cx.source(x.a).kind == SOURCE_LAZY_GETTER {
+            return Named("g${x.a}", short(program.funcs[x.a].name))
+        }
+        return null
+    }
+
+    fun isHeld(held: List<String>, key: String): Bool {
+        for h in held {
+            if key == h or key.startsWith("$h.") {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun addTest(at: Int, base: Int, member: String, adt: Int, reads: Set<Int>, held: List<String>) {
+        let n = name(base) ?? return
+        if isHeld(held, n.key) {
+            return
+        }
+        let x = body.exprs[at]
+        tests.add(Tested(n, "${n.text}.$member", x.start, x.end, adt, reads))
+    }
+
+    // The reads of `e`, a condition, from shared objects, at `at` when
+    // they come through a `let` named there.
+    fun reads(e: Int, at: Int, held: List<String>) {
+        if seen.contains(e) {
+            return
+        }
+        seen.add(e)
+        let x = body.exprs[e]
+        let shown = if at >= 0 then at else e
+        if x.kind == E_LAMBDA {
+            return
+        }
+        if x.kind == E_FIELD {
+            let a = pass.sharedClass(body.exprs[bare(body, x.a)].ty)
+            if a >= 0 and x.b >= 0 and x.b < program.adts[a].fields.count and program.adts[a].fields[x.b].mutable {
+                addTest(shown, x.a, program.adts[a].fields[x.b].name, a, [fieldKey(a, x.b)], held)
+            }
+        } else if x.kind == E_CALL and x.b >= 0 and pass.isMethod(x.a) {
+            let t = body.exprs[bare(body, x.b)].ty
+            let a = pass.sharedClass(t)
+            if a >= 0 and name(x.b) != null {
+                let member = short(program.funcs[x.a].name)
+                let c = pass.collection(t)
+                if c >= 0 {
+                    if pass.operation(x.a, c) == 0 {
+                        addTest(shown, x.b, member, c, [], held)
+                    }
+                } else {
+                    let s = pass.ofCall(x.a, t)
+                    if s.writes.count == 0 and s.reads.count > 0 {
+                        addTest(shown, x.b, member, a, s.reads, held)
+                    }
+                }
+            }
+        } else if x.kind == E_LOCAL {
+            let init = given(e)
+            if init >= 0 {
+                reads(init, shown, held)
+            }
+        }
+        for c in children(body, e) {
+            reads(c, at, held)
+        }
+    }
+
+    fun testsOf(conds: List<Int>, held: List<String>): List<Tested> {
+        seen = []
+        tests = []
+        for c in conds {
+            reads(c, -1, held)
+        }
+        return tests
+    }
+
+    // Whether `e` never goes on to what follows it.
+    fun leaves(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if x.ty == NEVER or k == E_RETURN or k == E_BREAK or k == E_CONTINUE or (k == E_BUILTIN and x.a == BI_FAIL) {
+            return true
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_EXPR and leaves(s.a) {
+                    return true
+                }
+            }
+            return x.a >= 0 and leaves(x.a)
+        }
+        if k == E_IF {
+            return x.c >= 0 and leaves(x.b) and leaves(x.c)
+        }
+        if k == E_MATCH {
+            for a in x.arms {
+                if not leaves(a.body) {
+                    return false
+                }
+            }
+            return x.arms.count > 0
+        }
+        return false
+    }
+
+    fun truncate(count: Int) {
+        if active.count > count {
+            active = active.take(count)
+        }
+    }
+
+    // The branches of a decision made by `on`: each is walked with these
+    // tests active, and they stay so after it when a branch leaves.
+    fun branches(on: List<Tested>, all: List<Int>, held: List<String>) {
+        let base = active.count
+        var after: List<Tested> = []
+        var left = false
+        for b in all {
+            active.addAll(on)
+            walk(b, held)
+            if leaves(b) {
+                left = true
+            } else {
+                var i = base + on.count
+                while i < active.count {
+                    after.add(active[i])
+                    i += 1
+                }
+            }
+            truncate(base)
+        }
+        if left {
+            active.addAll(on)
+        }
+        active.addAll(after)
+    }
+
+    // Code that ends without leaving what is around it: what it decides
+    // ends with it.
+    fun scoped(e: Int, held: List<String>) {
+        let base = active.count
+        walk(e, held)
+        truncate(base)
+    }
+
+    internal fun walk(e: Int, held: List<String>) {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_IF {
+            walk(x.a, held)
+            let on = testsOf([x.a], held)
+            branches(on, if x.c >= 0 then [x.b, x.c] else [x.b], held)
+        } else if k == E_MATCH {
+            var conds: List<Int> = []
+            var all: List<Int> = []
+            if x.a >= 0 {
+                conds.add(x.a)
+            }
+            for a in x.arms {
+                if a.guard >= 0 {
+                    conds.add(a.guard)
+                }
+                all.add(a.body)
+            }
+            for c in conds {
+                walk(c, held)
+            }
+            branches(testsOf(conds, held), all, held)
+        } else if k == E_BUILTIN and x.a == BI_REQUIRE {
+            for a in x.items {
+                walk(a, held)
+            }
+            if x.items.count > 0 {
+                active.addAll(testsOf([x.items[0]], held))
+            }
+        } else if k == E_WHILE {
+            let base = active.count
+            walk(x.a, held)
+            active.addAll(testsOf([x.a], held))
+            walk(x.b, held)
+            truncate(base)
+        } else if k == E_FOR_EACH {
+            walk(x.a, held)
+            scoped(x.b, held)
+        } else if k == E_FOR_RANGE {
+            walk(x.a, held)
+            walk(x.b, held)
+            scoped(x.d, held)
+        } else if k == E_LAMBDA {
+            scoped(x.a, held)
+        } else if k == E_ASYNC {
+            // Another fiber: it holds none of the locks held here.
+            if body.exprs[x.a].kind == E_LAMBDA {
+                scoped(body.exprs[x.a].a, [])
+            }
+        } else if k == E_CALL {
+            if x.b >= 0 {
+                acts(e, x)
+            }
+            let def = program.funcs[x.a]
+            var under = held
+            if def.name == "locked" and pass.prelude(x.a) {
+                for a in x.items {
+                    let n = name(a)
+                    if n != null {
+                        under.add(n.key)
+                    }
+                }
+            } else if x.b >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and program.adts[def.owner].shared and pass.locks(def.owner) {
+                let n = name(x.b)
+                if n != null {
+                    under.add(n.key)
+                }
+            }
+            if x.b >= 0 {
+                walk(x.b, held)
+            }
+            for a in x.items {
+                walk(a, if body.exprs[a].kind == E_LAMBDA then under else held)
+            }
+        } else {
+            for c in children(body, e) {
+                walk(c, held)
+            }
+        }
+    }
+
+    // The call `e`, when it may write what an active test read, and says
+    // nothing of whether it did.
+    fun acts(e: Int, x: Expr) {
+        if active.count == 0 or not pass.isMethod(x.a) {
+            return
+        }
+        let t = body.exprs[bare(body, x.b)].ty
+        if pass.sharedClass(t) < 0 {
+            return
+        }
+        let n = name(x.b) ?? return
+        var any = false
+        for a in active {
+            any = any or (a.name.key == n.key and not a.reported)
+        }
+        if not any {
+            return
+        }
+        let result = pass.types.adtOf(x.ty)
+        let says = x.ty == BOOL or x.ty.kind == TypeKind.Nullable or (result >= 0 and result == program.result)
+        if says and tested.contains(e) {
+            return
+        }
+        let member = short(program.funcs[x.a].name)
+        let c = pass.collection(t)
+        if c >= 0 {
+            if pass.operation(x.a, c) == 1 {
+                report(x, n, member, true, [])
+            }
+        } else {
+            report(x, n, member, false, pass.ofCall(x.a, t).writes)
+        }
+    }
+
+    // Reports the first test on `n` that read what is written: one act,
+    // one warning, and no test is reported twice.
+    fun report(act: Expr, n: Named, member: String, collection: Bool, writes: Set<Int>) {
+        var first = true
+        for t in active {
+            if t.reported or t.name.key != n.key {
+                continue
+            }
+            var meets = collection
+            for w in writes {
+                meets = meets or t.reads.contains(w)
+            }
+            if not meets {
+                continue
+            }
+            t.reported = true
+            if not first {
+                continue
+            }
+            first = false
+            let line = pass.lineOf(file, act.start)
+            let object = t.name.text
+            let class_ = program.adts[t.adt].name
+            let help = if collection {
+                single(class_, member)
+            } else if pass.locks(t.adt) {
+                "do both in one method of `$class_`, or hold its lock over both: `locked($object, $object) { ... }`"
+            } else {
+                // Without a `var` field it has no lock to hold.
+                "do both in one operation of its field, in a method of `$class_`"
+            }
+            pass.found.add(Problem(file, t.start, t.end, "$CHECK: `${t.text}` is tested here and `${n.text}.$member` changes `$object` on line $line; another fiber can change `$object` between the two", "$help; `@Suppress(\"$CHECK\")` on the function keeps it as it is"))
+        }
+    }
+}
+
+// The operation of 28.4 that does in one step what a test and `member` do
+// in two.
+fun single(class_: String, member: String): String {
+    if class_ == "Atomic" {
+        return "do both in one step with `compareAndSet` or `update`"
+    }
+    if class_ == "AtomicArray" or class_ == "SeqLock" or class_ == "Counter" {
+        return "do both in one step with `update`, or in an `Atomic`"
+    }
+    if class_.endsWith("Map") and ["set", "put", "putIfAbsent", "putAll", "replace", "merge"].contains(member) {
+        return "do both in one step with `putIfAbsent`, `getOrPut` or `compute`"
+    }
+    if member == "add" or member == "push" or member == "offer" {
+        return "call `$member` alone and test its result, on a collection with a capacity if its size is the limit"
+    }
+    return "call `$member` alone and test its result"
+}
+
+// ---- unresponsive-cancellation (11.4) ----
+
+// How code entered without having met a cancellation point can be left
+// still without one: to what follows it, from the function, and to the end
+// (`breaks`) or the next turn (`continues`) of the loop that many further
+// out, a bit each.
+value Ways(internal next: Bool, internal ret: Bool, internal breaks: Int, internal continues: Int) {
+    // The ways of this and of `other`, running after it or beside it.
+    internal fun with(other: Ways, on: Bool): Ways = Ways(on, ret or other.ret, breaks | other.breaks, continues | other.continues)
+
+    internal fun beside(other: Ways): Ways = self.with(other, next or other.next)
+
+    internal fun stopped(): Ways = Ways(false, ret, breaks, continues)
+
+    // What goes on after a loop whose turn has these ways.
+    internal fun afterLoop(ends: Bool): Ways = Ways(ends or breaks & 1 != 0, ret, breaks >> 1, continues >> 1)
+}
+
+const ON: Ways = Ways(true, false, 0, 0)
+const NONE: Ways = Ways(false, false, 0, 0)
+
+// The summary "may return without meeting a cancellation point" of each
+// function asked for, by whether the functions it is given do (the key is
+// twice the function, plus one when they do): solved from nothing up, so a
+// function that never returns has it false.
+class Meets(pass: LintPass) {
+    var known: Map<Int, Bool> = [:]
+    var changed = true
+
+    internal fun report() {
+        if pass.loops.count == 0 {
+            return
+        }
+        var turns: List<Bool> = []
+        while changed {
+            changed = false
+            turns = []
+            for l in pass.loops {
+                let body = pass.ck.bodies[l.func] ?? continue
+                let x = body.exprs[l.expr]
+                let turn = seq(body, [x.a, x.b], false)
+                turns.add(turn.next or turn.continues & 1 != 0)
+            }
+            for key in known.keys {
+                if known[key] == true {
+                    continue
+                }
+                let body = pass.ck.bodies[key / 2] ?? continue
+                let w = ways(body, body.root, key % 2 == 1)
+                if w.next or w.ret {
+                    known[key] = true
+                    changed = true
+                }
+            }
+        }
+        var i = 0
+        for l in pass.loops {
+            let body = pass.ck.bodies[l.func] ?? continue
+            let turns_ = turns[i]
+            i += 1
+            if not turns_ {
+                continue
+            }
+            let x = body.exprs[l.expr]
+            let who = if l.place == IN_TIMEOUT {
+                "the `timeout` around it cannot stop it"
+            } else if l.place == IN_TASK {
+                "cancelling its task cannot stop it"
+            } else {
+                "the test's time limit cannot stop it"
+            }
+            let end = body.exprs[x.a].end
+            pass.found.add(Problem(pass.cx.source(l.func).file, x.start, if end > x.start then end else x.start, "$UNRESPONSIVE: this loop can go from one turn to the next without a cancellation point, so $who", "call `checkCancelled()` on every path to the next turn; `@Suppress(\"$UNRESPONSIVE\")` on the function keeps it as it is"))
+        }
+    }
+
+    fun seq(body: Body, all: List<Int>, given: Bool): Ways {
+        var w = ON
+        for e in all {
+            if not w.next {
+                break
+            }
+            let o = ways(body, e, given)
+            w = w.with(o, o.next)
+        }
+        return w
+    }
+
+    // The ways of `e`; `given`: whether the functions the body was given
+    // may return without meeting a cancellation point.
+    fun ways(body: Body, e: Int, given: Bool): Ways {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LAMBDA {
+            return ON
+        }
+        // The block that starts a task waits for it at its end.
+        if k == E_ASYNC or k == E_CALL_C or (k == E_BUILTIN and x.a == BI_WAIT_UNTIL) {
+            return NONE
+        }
+        if k == E_AWAIT {
+            return ways(body, x.a, given).stopped()
+        }
+        if k == E_RETURN {
+            let w = if x.a >= 0 then ways(body, x.a, given) else ON
+            return Ways(false, w.ret or w.next, w.breaks, w.continues)
+        }
+        if k == E_BREAK {
+            return Ways(false, false, 1 << depth(x), 0)
+        }
+        if k == E_CONTINUE {
+            return Ways(false, false, 0, 1 << depth(x))
+        }
+        if k == E_TRY {
+            let w = ways(body, x.a, given)
+            return Ways(w.next, w.ret or w.next, w.breaks, w.continues)
+        }
+        if k == E_BUILTIN and x.a == BI_FAIL {
+            return seq(body, x.items, given).stopped()
+        }
+        // The message is made only on failure.
+        if k == E_BUILTIN and (x.a == BI_REQUIRE or x.a == BI_ASSERT) {
+            return seq(body, x.items.take(1), given)
+        }
+        if k == E_ELVIS or k == E_LOGIC or k == E_SAFE_ACCESS {
+            let w = ways(body, x.a, given)
+            if not w.next {
+                return w
+            }
+            let o = ways(body, if k == E_SAFE_ACCESS then x.c else x.b, given)
+            return w.with(o, true)
+        }
+        if k == E_IF {
+            let w = ways(body, x.a, given)
+            if not w.next {
+                return w
+            }
+            let o = ways(body, x.b, given).beside(if x.c >= 0 then ways(body, x.c, given) else ON)
+            return w.with(o, o.next)
+        }
+        if k == E_MATCH {
+            let w = if x.a >= 0 then ways(body, x.a, given) else ON
+            if not w.next {
+                return w
+            }
+            var all = NONE
+            for a in x.arms {
+                all = all.beside(seq(body, if a.guard >= 0 then [a.guard, a.body] else [a.body], given))
+            }
+            return w.with(all, all.next)
+        }
+        if k == E_WHILE {
+            let c = ways(body, x.a, given)
+            let cond = body.exprs[x.a]
+            let always = cond.kind == E_LIT and cond.lit.kind == L_BOOL and cond.lit.int == 1
+            return seq(body, [x.a, x.b], given).afterLoop(c.next and not always)
+        }
+        if k == E_FOR_EACH or k == E_FOR_RANGE {
+            let w = seq(body, if k == E_FOR_EACH then [x.a] else [x.a, x.b], given)
+            if not w.next {
+                return w
+            }
+            let o = ways(body, if k == E_FOR_EACH then x.b else x.d, given).afterLoop(true)
+            return w.with(o, true)
+        }
+        if k == E_CALL_VALUE {
+            let w = seq(body, children(body, e), given)
+            // A function given to this one: what the caller gave.
+            let callee = body.exprs[bare(body, x.a)]
+            let param = callee.kind == E_LOCAL and body.params.contains(callee.a)
+            return if param and given then w else w.stopped()
+        }
+        if k == E_CALL {
+            let w = seq(body, children(body, e), given)
+            return if w.next and passes(body, x, given) then w else w.stopped()
+        }
+        return seq(body, children(body, e), given)
+    }
+
+    fun depth(x: Expr): Int = if x.a < 0 then 0 else if x.a > 31 then 31 else x.a
+
+    // Whether the call `x` may return without meeting a cancellation point.
+    fun passes(body: Body, x: Expr, given: Bool): Bool {
+        var gives = true
+        for a in x.items {
+            if body.exprs[bare(body, a)].ty.kind == TypeKind.Fn and not returns(body, a, given) {
+                gives = false
+            }
+        }
+        var next = true
+        let params = pass.program.funcs[x.a].params
+        for i in x.more {
+            if i < params.count and params[i].fallback >= 0 and not function(params[i].fallback, false) {
+                next = false
+            }
+        }
+        let to = pass.targets(x.a, if x.b >= 0 then body.exprs[bare(body, x.b)].ty else null)
+        for t in to {
+            if not function(t, gives) {
+                next = false
+            }
+        }
+        return next and to.count > 0
+    }
+
+    // Whether the function value `e`, given to a call, may return without
+    // meeting a cancellation point; one that is not written there is taken
+    // to meet one.
+    fun returns(body: Body, e: Int, given: Bool): Bool {
+        let x = body.exprs[bare(body, e)]
+        if x.kind == E_LAMBDA {
+            let w = ways(body, x.a, given)
+            return w.next or w.ret
+        }
+        return x.kind == E_LOCAL and given and body.params.contains(x.a)
+    }
+
+    fun function(f: Int, given: Bool): Bool {
+        let own = pass.prelude(f)
+        if own and ["checkCancelled", "sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"].contains(pass.program.funcs[f].name) {
+            return false
+        }
+        if pass.cx.isForeign(f) {
+            return false
+        }
+        // Read already, a `lazy let` runs nothing.
+        if pass.cx.source(f).kind == SOURCE_LAZY_GETTER {
+            return true
+        }
+        let body = pass.ck.bodies[f]
+        // The compiler's own functions meet none but those above; any
+        // other without a body is code it cannot see.
+        if body == null or body.root < 0 {
+            return own
+        }
+        for x in body.exprs {
+            if x.kind == E_BUILTIN and x.a == BI_INTRINSIC {
+                return own
+            }
+        }
+        let key = f * 2 + (if given then 1 else 0)
+        let v = known[key]
+        if v != null {
+            return v
+        }
+        known[key] = false
+        changed = true
+        return false
+    }
+}

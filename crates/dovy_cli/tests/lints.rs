@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The lints about concurrency (chapters 11.4 and 33.3) warn on the lines
+//! that end in `// warned` of their programs, and on no other. That the
+//! compiler written in Dovy gives the same warnings, word for word, is
+//! `selfhost.rs`'s `the_dovy_compiler_warns_as_the_rust_compiler_does`.
+
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn the_lints_warn_where_the_programs_say() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/warnings");
+    for lint in ["check-then-act", "unresponsive-cancellation"] {
+        let name = format!("{}.dovy", lint.replace('-', "_"));
+        let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+        let marked: Vec<usize> =
+            text.lines().enumerate().filter(|(_, l)| l.ends_with("// warned")).map(|(i, _)| i + 1).collect();
+        assert!(marked.len() > 5, "{name} marks {} lines", marked.len());
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["check", &name])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs dovy");
+        let report = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{report}");
+        let lines: Vec<&str> = report.lines().collect();
+        let mut warned: Vec<usize> = Vec::new();
+        for (i, l) in lines.iter().enumerate().filter(|(_, l)| l.starts_with("warning: ")) {
+            assert!(l.starts_with(&format!("warning: {lint}: ")), "{name} has another warning: {l}");
+            let at = lines[i + 1].trim_start().trim_start_matches("--> ").trim_start_matches(name.as_str());
+            warned.push(at.split(':').nth(1).unwrap().parse().unwrap());
+        }
+        warned.sort_unstable();
+        assert_eq!(warned, marked, "{name}: the lines warned about, and those marked");
+    }
+}
