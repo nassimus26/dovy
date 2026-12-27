@@ -3613,10 +3613,10 @@ that compares their dumps.
    "dovy-cppbridge 5" / "dovyc-cppbridge 5"), both compilers, same text.
    Operators (`op_method` / `cppOpMethod`): member, friend (FriendDecl) and
    free operators whose first operand is a bound class become methods
-   (`add`..`shr`, `neg`, `bitNot`, `__less`, `equals`, `get`, `call`), safe
-   (`pub fun`, what C++ throws fails the call); the class implements the
-   trait of the first of each (`Add<P, R>` only when the param type is
-   exact; `<` gives `Ord` with a generated `compare`). Ownership: every
+   (`add`..`shr`, `neg`, `bitNot`, `lessThan`, `equals`, `get`, `call`),
+   `unsafe` and giving a `Result` like the others; the class implements no
+   operator trait (27 Dec, cache keys 6), and a C++ `show` is `show2`, since
+   `print` calls `show()` from safe code. Ownership: every
    object Dovy makes is held through `dovy_cpp_own` (a shared_ptr whose
    deleter `dovy_cpp_owner` can be released); a `unique_ptr` param (value or
    `&&`) is `dovy_cpp_take<T>(h)`, which refuses with std::logic_error when
@@ -5287,8 +5287,15 @@ review, and two of its findings were withdrawn). State:
   `detached`), chapters 2 to 10, 22, 27 and 28, and chapter 24 from 24.3 to
   its end, which the review had not read (thread "project-thread-t1514u").
   One row of `spec/decisions.md` sums the rules these state.
-- **Waiting for the owner**, six choices between two rules: tensors on a
-  device (14.7, 27.6 against 27.7), Go handles (15.11), C++ operators (15.6),
+- **Built, both compilers (27 Dec):** Go handles stay on one fiber
+  (`golang.GoValue` is a `shared class` for its atomic count, which
+  `gohandles.rs` / `hir/gohandles.dovy` treat as not shareable;
+  `golang.SharedGoValue`, for the types of `[go] concurrent`, is), and C++
+  operators are named `unsafe` methods. Tests: `selfhost_go`
+  `both_compilers_keep_a_go_value_on_its_fiber`, `errors/cpp_operators`,
+  `errors/unsafe_show`.
+- **Waiting for the owner**, four choices between two rules: tensors on a
+  device (14.7, 27.6 against 27.7),
   password hashing (17.8, 24.12, 31.11), `@Id` (24.2, 24.6), and the `5s`
   against `200.ms` literals (also `90.days` in 24.6).
 - **With the threads that own them:** chapters 19, 32 and 33, 29.11, the

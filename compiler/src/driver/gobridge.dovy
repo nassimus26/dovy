@@ -209,7 +209,17 @@ value GoModule(version: String, path: String)
 // `[go] instantiate` of the manifest in `dir`: the instances of generic Go
 // functions and types to bind, as `path.Name[T1, T2]`, maybe followed by
 // `as DovyName`.
-fun goInstantiations(dir: String): Result<List<String>, String> {
+fun goInstantiations(dir: String): Result<List<String>, String> = goStrings(dir, "instantiate", "slices.Max[[]int]")
+
+// `[go] concurrent` of the manifest in `dir`: the Go types whose values
+// fibers may share, since Go documents them as safe for concurrent use, as
+// `path.Type`, and the functions whose returned funcs they may, as
+// `path.Func` or `path.Type.Method`.
+fun goConcurrent(dir: String): Result<List<String>, String> = goStrings(dir, "concurrent", "net/http.Client")
+
+// The list of strings `key` of `[go]` in the manifest in `dir`, like
+// `example`.
+fun goStrings(dir: String, key: String, example: String): Result<List<String>, String> {
     let path = joinPath(dir, "dovy.toml")
     let text = fs.readText(path).ok() ?? return Ok([])
     let tree = match toml.parse(text) {
@@ -218,8 +228,8 @@ fun goInstantiations(dir: String): Result<List<String>, String> {
     }
     let table = tableOf(tree) ?? return Ok([])
     let go = tableOf(memberOf(table, "go")) ?? return Ok([])
-    let list = memberOf(go, "instantiate") ?? return Ok([])
-    let bad = "$path: [go] instantiate must be a list of strings, like `[\"slices.Max[[]int]\"]`"
+    let list = memberOf(go, key) ?? return Ok([])
+    let bad = "$path: [go] $key must be a list of strings, like `[\"$example\"]`"
     var out: List<String> = []
     match list {
         JsonValue.Array(items) -> {
@@ -669,7 +679,11 @@ internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
         Ok(l) -> l
         Err(e) -> return Err("$shown: `import go`: $e")
     }
-    let stampText = "${goHash(GO_GENERATOR)}\n$version $goos $goarch $triple\n$gomodText\n${goHash(sums)}\n${local.build()}\n${shownWanted.build()}\n$vendorState\n$insts\n"
+    let concurrent = if root == "" then [] else match goConcurrent(root) {
+        Ok(l) -> l
+        Err(e) -> return Err("$shown: `import go`: $e")
+    }
+    let stampText = "${goHash(GO_GENERATOR)}\n$version $goos $goarch $triple\n$gomodText\n${goHash(sums)}\n${local.build()}\n${shownWanted.build()}\n$vendorState\n$insts\n$concurrent\n"
     let stamp = joinPath(dir, "stamp")
     var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(archive) and isFile(joinPath(dir, GO_MODULES))
     for (_, p) in wanted {
@@ -695,6 +709,10 @@ internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
         for i in insts {
             args.add("-inst")
             args.add(i)
+        }
+        for c in concurrent {
+            args.add("-concurrent")
+            args.add(c)
         }
         for (t, p) in wanted {
             args.add("$t=$p")

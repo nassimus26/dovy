@@ -37,6 +37,7 @@ pub mod facts;
 pub mod foreign;
 mod formats;
 pub mod fused;
+mod gohandles;
 mod graphql;
 pub mod half;
 pub mod incremental;
@@ -941,7 +942,7 @@ impl Hir {
                     return Some(true);
                 }
                 match def.kind {
-                    AdtKind::Class if !def.shared => Some(false),
+                    AdtKind::Class if !def.shared || def.confined => Some(false),
                     AdtKind::Class if def.trusted || args.is_empty() => Some(true),
                     _ => None,
                 }
@@ -953,7 +954,9 @@ impl Hir {
     /// The help for a value of `ty` that is not safe to share: `plain`,
     /// unless `ty` is a `shared class` given a type that is not.
     pub fn share_help(&self, ty: Ty, plain: &'static str) -> &'static str {
-        if self.adt_of(ty).is_some_and(|(id, _)| self.adt(id).shared) {
+        if let Some(help) = gohandles::help(self, ty) {
+            help
+        } else if self.adt_of(ty).is_some_and(|(id, _)| self.adt(id).shared) {
             "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances"
         } else {
             plain
@@ -995,7 +998,7 @@ impl Hir {
                     // it is: `Store<Node>` of a plain `Node` hands that
                     // `Node`, counted without atomics, to every fiber
                     // (chapter 11.6).
-                    AdtKind::Class if !def.shared => false,
+                    AdtKind::Class if !def.shared || def.confined => false,
                     AdtKind::Class if def.trusted || args.is_empty() => true,
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
@@ -1497,6 +1500,9 @@ pub struct AdtDef {
     /// as a context key does. Any other generic `shared class` is safe to
     /// share only when its fields are, with the types it is given.
     pub trusted: bool,
+    /// A Go handle's class, which stays on one fiber though it is written
+    /// `shared class` (chapter 15.11, `gohandles`).
+    pub confined: bool,
     /// An `open class`, which other classes may extend (chapter 5.6).
     pub open: bool,
     /// The superclass, with the type's own parameters in its arguments.

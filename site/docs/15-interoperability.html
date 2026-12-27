@@ -666,13 +666,16 @@ dovy.cc 2</div></div>
 <div class="table"><table>
 <tr><th>Go</th><th>Dovy</th></tr>
 <tr><td><code>...T</code></td><td><code>List&lt;T&gt;</code></td></tr>
-<tr><td><code>func</code> parameters and results</td><td>Dovy functions <code>shared (A) -&gt; R</code>; a parameter is nullable, <code>null</code> being <code>nil</code></td></tr>
+<tr><td><code>func</code> parameters and results</td><td>Dovy functions <code>(A) -&gt; R</code>; a parameter is <code>shared</code> and nullable, <code>null</code> being <code>nil</code></td></tr>
 <tr><td>Channels (direction from the type or from Go's source)</td><td><code>Channel&lt;T&gt;</code> of those types or of handles</td></tr>
-<tr><td>Structs, pointers, interfaces, other values</td><td>A <code>shared</code> class holding the Go value (<code>url.URL</code>, <code>strings.Builder</code>), nullable where Go allows <code>nil</code></td></tr>
+<tr><td>Structs, pointers, interfaces, other values</td><td>A handle class holding the Go value (<code>url.URL</code>, <code>strings.Builder</code>), nullable where Go allows <code>nil</code></td></tr>
 </table></div>
 <ul>
 <li><strong>Go values stay in Go.</strong> A handle class holds a <code>cgo.Handle</code>, so Go's collector keeps the value while Dovy holds it, and frees it when the Dovy object goes away or <code>close()</code> is called.<details class="more"><summary>Read more</summary>
 <p>Methods are methods, struct fields have getters and setters (<code>u.Host()</code>, <code>u.setHost("x")</code>), <code>T.zero()</code> makes a zero value, and printing one prints what <code>fmt.Print</code> prints.</p>
+</details></li>
+<li><strong>One fiber.</strong> Most Go types may not be used by two goroutines at once, so a Go value stays on the fiber that has it: capturing one in <code>async</code>, in a <code>shared</code> lambda or in a list that crosses fibers is a compile error.<details class="more"><summary>Read more</summary>
+<p>Read what the task needs first (<code>let host = u.Host()</code>), or make the value inside the task, which may return it. For a type Go documents as safe for concurrent use, name it in <code>[go] concurrent</code>.</p>
 </details></li>
 <li><strong>Errors and panics.</strong> An <code>error</code> result is a <code>Result</code>, so <code>?</code> passes it on and <code>errors.Is(e.value, io.EOF())</code> works. A panic, a nil dereference included, fails the calling fiber with <code>Go panic: ...</code> and Go's stack; <code>catchFailure</code> catches it.</li>
 <li><strong>Fibers.</strong> A Go call is a foreign call: it pins its fiber for the call and runs on the carrier's C stack, and a long call gets a replacement carrier, so many fibers call Go in parallel. All Go code of a program shares one Go runtime.</li>
@@ -685,6 +688,7 @@ dovy.cc 2</div></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[go]
 version = "1.23.4"                                 # optional: pins the Go release, which Go fetches by itself
 instantiate = ["slices.Max[[]int]"]                # optional: instances of generic Go functions and types
+concurrent = ["net/http.Client"]                   # optional: types safe for concurrent use, whose values may cross fibers
 
 [go-dependencies]
 "github.com/google/uuid" = "v1.6.0"                # from the Go module proxy

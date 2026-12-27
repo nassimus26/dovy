@@ -632,6 +632,20 @@ extend Collector {
     fun part(expr: String, ty: Type): String =
         if program.types.isFunction(ty) then "<function>" else "\${$expr}"
 
+    // `print` and `"${x}"` call a type's own `show()`, in safe code too.
+    internal fun safeShow(id: Int) {
+        let m = members[id]["show"] ?? return
+        if m.kind != METHOD or program.funcs[m.id].owner != id or program.funcs[m.id].params.count != 0 or program.funcs[m.id].ret != STR {
+            return
+        }
+        let spot = funcSpots[m.id] ?? return
+        let mods = spot.tree.child(spot.node, Kind.MODIFIERS)
+        if mods >= 0 and spot.tree.token(mods, Kind.UNSAFE_KW) >= 0 {
+            let name = spot.tree.child(spot.node, Kind.NAME)
+            program.problems.add(Problem(spot.file, spot.tree.starts[name], spot.tree.ends[name], "`show()` cannot be `unsafe`: `print` and text call it from safe code", "give the `unsafe` method another name"))
+        }
+    }
+
     // The generated `show()` of each type that does not write one.
     fun shows(all: List<Shown>) {
         for a in all {
@@ -645,6 +659,7 @@ extend Collector {
                 members[id] = all
             }
             if members[id].containsKey("show") {
+                self.safeShow(id)
                 continue
             }
             let def = program.adts[id]

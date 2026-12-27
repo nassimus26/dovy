@@ -10,7 +10,7 @@
 // safe to share.
 
 import types.{Type, TypeKind, TypeTable, Bind}
-import hir.{AdtKind, FuncDef, FuncKind, Program, Collected}
+import hir.{AdtKind, FuncDef, FuncKind, Program, Collected, holdsGo, GO_HELP}
 
 // The prelude's functions that run their function argument, or what
 // follows them, in other fibers, on elements the caller may still hold:
@@ -214,6 +214,9 @@ class SharePass(ck: Checker) {
         let def = program.adts[id]
         let args = types.argsOf(t)
         let isClass = def.kind == AdtKind.Class
+        if def.confined {
+            return false
+        }
         if isClass and (not def.shared or def.trusted or args.count == 0) {
             return def.shared
         }
@@ -370,7 +373,7 @@ class SharePass(ck: Checker) {
                 let b = ck.bodies[g.func] ?? continue
                 let x = b.exprs[g.at]
                 let id = types.adtOf(a.ty)
-                let help = if id >= 0 and program.adts[id].shared then "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances" else "make the class a `shared class`, or give a value with what is needed"
+                let help = if holdsGo(program, a.ty) then GO_HELP else if id >= 0 and program.adts[id].shared then "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances" else "make the class a `shared class`, or give a value with what is needed"
                 errors.add(BodyError(cx.source(g.func).file, x.start, "`${program.funcs[a.func].name}` hands its `${program.params[a.param].name}` to other fibers, so it must be safe to share, and `${types.show(a.ty, ck.names)}` is not", end = x.end, help = help))
             }
         }

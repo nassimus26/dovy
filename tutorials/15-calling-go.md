@@ -267,7 +267,7 @@ hello
 
 What happened:
 
-- `Scale` takes a `(shared (String, f64) -> f64)?`: Go calls the lambda for each shape, and `null` would be Go's `nil`. It is `shared` because Go may call it from any goroutine, so it may capture `factor`, a `let`, but not a `var`. A lambda for a Go func whose last result is an `error` returns a `Result`, and `Err(golang.error("why"))` is the error Go gets. A Go func that Go returns is a Dovy function too, which calls Go.
+- `Scale` takes a `(shared (String, f64) -> f64)?`: Go calls the lambda for each shape, and `null` would be Go's `nil`. It is `shared` because Go may call it from any goroutine, so it may capture `factor`, a `let`, but not a `var`. A lambda for a Go func whose last result is an `error` returns a `Result`, and `Err(golang.error("why"))` is the error Go gets. A Go func that Go returns is a Dovy function too, which calls Go and stays on the fiber that has it, like any Go value.
 - `Sides` returns a `Channel<Int>`: a goroutine moves what Go sends into it, and closes it when Go closes its channel, which ends the `for`. A `Channel` passed where Go takes a `<-chan T` goes the other way.
 - `Read` takes `buf` as `inout Bytes`: Go writes into it, and the bytes come back to `buf`. `NewReader` takes a plain `Bytes`: the bridge reads Go's source, and a `[]byte` that Go never writes, through every function it is passed to, is not `inout`.
 
@@ -303,6 +303,7 @@ go = "example.com/mathlib"
 - A Go `func` parameter takes a `shared` Dovy lambda or `null`, a Go func result is a Dovy function, a Go channel whose direction is known is a `Channel<T>`, and a `[]byte` parameter Go writes into is `inout Bytes` (`&buf`), which gets what Go wrote.
 - Generic Go functions and types are bound for the instances `[go] instantiate` names.
 - An `error` result is a `Result<T, golang.GoError>`; a panic fails the fiber.
+- A Go value stays on one fiber, unless `[go] concurrent` names its type.
 - Every Go package of a program shares one Go runtime, built into the executable.
 
 ---

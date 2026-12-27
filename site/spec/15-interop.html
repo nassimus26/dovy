@@ -675,7 +675,7 @@ fun area(): Result&lt;f64&gt; = unsafe {
     r.scale(2)?
     Ok(r.area()?)                        // 24.0; `delete` when the block ends
 }</code></pre></div>
-<p><code>import cpp</code> binds the classes, methods and functions of a C++ header, with <code>std::string</code>, <code>std::vector</code> and the smart pointers. A C++ object is freed when you close it, or when nothing uses it any more.</p>
+<p><code>import cpp</code> binds the classes, methods and functions of a C++ header, with <code>std::string</code>, <code>std::vector</code> and the smart pointers. A C++ operator is a named method: <code>a.add(b)</code> for <code>a + b</code>. A C++ object is freed when you close it, or when nothing uses it any more.</p>
 <details class="deep"><summary>Read more</summary>
 <p><code>import cpp "shapes.hpp" as shapes</code> binds a practical subset of a C++ header: classes with their methods, constructors and destructors, explicitly instantiated templates, <code>std::string</code>, <code>std::vector</code>, <code>std::unique_ptr</code> and <code>std::shared_ptr</code>.</p>
 <p>Templates in general and multiple inheritance are outside the subset; the supported route for those is a thin wrapper written in C++. clang++ reads the header, and the bindings call it through <code>extern "C"</code> shims that <code>dovy</code> writes and compiles with clang++, so nothing has to be written by hand on either side.</p>
@@ -703,10 +703,12 @@ fun area(): Result&lt;f64&gt; = unsafe {
 <li><strong>Namespaces.</strong> <code>import cpp "shapes.hpp::geo" as geo</code> is the namespace <code>geo</code> of the header's bindings, under its C++ names: <code>geo.Point</code> is the header's <code>geo::Point</code> even when another namespace's <code>Point</code> took that name in the whole package (<code>geo::detail</code> for a nested one).<details class="more"><summary>Read more</summary>
 <p>The package lists each namespace's names at its end. A short name in a signature is looked up in the enclosing namespaces first, as C++ does.</p>
 </details></li>
-<li><strong>Operators in the current generators (known deviation, 25.10).</strong> A C++ operator of a bound class, a member, a friend or a free function whose left operand is the class, is a method that implements the Dovy operator's trait (<a href="04-type-members.html#49-operators-on-your-own-types">4.9</a>)…<details class="more"><summary>Read more</summary>
-<p>…<code>+</code> is <code>add</code> (<code>Add&lt;Vec, Vec&gt;</code>, so <code>a + b</code> works), and so are <code>-</code>, <code>*</code>, <code>/</code>, <code>%</code>, <code>&amp;</code>, <code>|</code>, <code>^</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code>, unary <code>-</code> (<code>Neg</code>) and <code>~</code> (<code>BitNot</code>); <code>&lt;</code> makes the class <code>Ord</code>, which gives <code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code> and <code>&gt;=</code>; <code>==</code> is <code>equals</code>, <code>[]</code> is <code>get</code> (so <code>v[0]</code> works) and <code>()</code> is <code>call</code>.</p>
-<p>The generated method currently omits <code>unsafe</code>. The caller cannot rely on Dovy safety inside it. A thrown exception fails the call.</p>
-<p>An operator whose left operand is not a bound class (<code>2.0 * v</code>), <code>!=</code>, <code>&gt;</code> and the others derived from <code>&lt;</code> or <code>==</code>, assignments such as <code>+=</code>, <code>++</code>, <code>&amp;&amp;</code> and conversions are left out, with why.</p>
+<li><strong>Operators.</strong> A C++ operator of a bound class, a member, a friend or a free function whose left operand is the class, is a named method…<details class="more"><summary>Read more</summary>
+<p>…<code>+</code> is <code>add</code>, so <code>a.add(b)?</code> is C++'s <code>a + b</code>, and <code>-</code> is <code>sub</code>, <code>*</code> <code>mul</code>, <code>/</code> <code>div</code>, <code>%</code> <code>rem</code>, <code>&amp;</code> <code>bitAnd</code>, <code>|</code> <code>bitOr</code>, <code>^</code> <code>bitXor</code>, <code>&lt;&lt;</code> <code>shl</code>, <code>&gt;&gt;</code> <code>shr</code>, unary <code>-</code> <code>neg</code>, <code>~</code> <code>bitNot</code>, <code>&lt;</code> <code>lessThan</code>, <code>==</code> <code>equals</code>, <code>[]</code> <code>get</code> and <code>()</code> <code>call</code>. A second one of the same operator gets a number, <code>mul2</code>.</p>
+<p>Like the class's other methods, each is <code>unsafe</code> and gives a <code>Result</code> unless it is <code>noexcept</code>.</p>
+<p>The class implements none of the operator traits (<a href="04-type-members.html#49-operators-on-your-own-types">4.9</a>), so Dovy's <code>a + b</code> and <code>a &lt; b</code> do not call C++, and neither does generic code bounded by <code>Add</code> or <code>Ord</code>: such a call would show no <code>unsafe</code> where it is made.</p>
+<p>To have the operators, write a type of your own around the class, whose <code>add</code> calls the C++ one in <code>unsafe</code> and is right for every operand.</p>
+<p>An operator whose left operand is not a bound class (<code>2.0 * v</code>), <code>!=</code>, <code>&gt;</code> and the others C++ derives from <code>&lt;</code> or <code>==</code>, assignments such as <code>+=</code>, <code>++</code>, <code>&amp;&amp;</code> and conversions are left out, with why.</p>
 </details></li>
 <li><strong>Ownership.</strong> A <code>std::unique_ptr</code> parameter, by value or <code>&amp;&amp;</code>, gives the object to C++: the call takes it from the Dovy object, which is closed after the call.<details class="more"><summary>Read more</summary>
 <p>An object C++ shares (it came as a <code>std::shared_ptr</code>), or one with another open handle (a view of it as another class), cannot be given, and the call gives <code>Err(CppError)</code> with type <code>std::logic_error</code>, saying why.</p>
@@ -721,14 +723,14 @@ fun area(): Result&lt;f64&gt; = unsafe {
 <li><strong>Exceptions.</strong> A function that may throw, any not declared <code>noexcept</code>, gives a <code>Result</code> (<a href="09-errors.html#93-result">9.3</a>): the shim catches what the C++ code throws, and its binding returns <code>Err(CppError)</code>, which holds its <code>what()</code> (<code>text</code>, also <code>message</code>) and its C++ type (<code>type</code>, <code>std::out_of_range</code>, empty for what is not a <code>std::exception</code>).<details class="more"><summary>Read more</summary>
 <p>A <code>noexcept</code> function gives its value. A constructor C++ writes implicitly and <code>implement</code> give a <code>Result</code> too; nothing unwinds through the boundary. What the shim finds itself, as a null pointer given back for an object, fails the call (a <code>fail</code>, <a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>).</p>
 </details></li>
-<li><strong>Safety.</strong> Every C++ entry point requires <code>unsafe</code> (<a href="#159-safety-at-the-boundary">15.9</a>). Where an operator trait requires a safe method, expose the foreign operation as a named <code>unsafe</code> method instead. A safe trait implementation requires a wrapper that upholds its contract for every input.</li>
-<li><strong>What is not.</strong> The operators above that Dovy has no trait for, templates without an explicit instance, variadic functions, references and pointers C++ may write through, and references returned (who owns them is not known) are left out; the package lists each with why, and using one says so.</li>
+<li><strong>Safety.</strong> Every C++ entry point requires <code>unsafe</code> (<a href="#159-safety-at-the-boundary">15.9</a>), operators included. <code>show()</code> is the text Dovy gives each class, which <code>print</code> asks for in safe code, so a C++ method of that name is <code>show2</code>.</li>
+<li><strong>What is not.</strong> The operators named above as left out, templates without an explicit instance, variadic functions, references and pointers C++ may write through, and references returned (who owns them is not known) are left out; the package lists each with why, and using one says so.</li>
 <li><strong>Cached.</strong> The bindings and the compiled shims are kept in <code>target/&lt;profile&gt;/cpp/</code> and made again only when the header or a file it includes changes. The standard library's headers it includes are read once into a precompiled header beside them, which keeps clang++'s description of the header small.</li>
 <li><strong><code>dovy bind cpp shapes.hpp</code></strong> writes the package <code>import cpp</code> makes and the shims it calls to disk, in <code>bindings/shapes/</code> (<code>-o DIR</code>, <code>--as NAME</code> for the package's name, <code>-I DIR</code> for the headers it includes), to read them or to start a curated wrapper with its own documentation from; using a header never needs it.</li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> <code>import cpp</code> and <code>dovy bind cpp</code> are implemented in both compilers, the same bindings byte for byte (<code>run/cpp_import.dovy</code>, <code>run/cpp_types.dovy</code>, <code>run/cpp_callbacks.dovy</code>, <code>run/cpp_results.dovy</code>, <code>run/cpp_more.dovy</code>, <code>errors/cpp_import.dovy</code>, <code>errors/cpp_types.dovy</code>, <code>errors/cpp_callbacks.dovy</code>, <code>errors/cpp_results.dovy</code>, <code>errors/cpp_more.dovy</code>, the <code>bind/cpp</code> and <code>bind/cpptypes</code> fixtures of <code>dovyc_lays_out_the_units_of_dovy</code>, <code>dovyc_binds_a_cpp_header_as_dovy_does</code>), with enums, <code>std::shared_ptr</code>, explicit template instances and inheritance as traits (22 December 2026), <code>std::function</code> callbacks, virtual functions overridden from Dovy and downcasts, <code>Result</code>s for what C++ throws, <code>std::optional</code> and vectors of bound classes, operators as Dovy's operator traits, <code>std::unique_ptr</code> given to C++, namespaces as packages and maps, on Linux, where clang++ and libstdc++ are tested; macOS (libc++) and Windows are linked but not run here.</p>
+<p><strong>Status:</strong> <code>import cpp</code> and <code>dovy bind cpp</code> are implemented in both compilers, the same bindings byte for byte (<code>run/cpp_import.dovy</code>, <code>run/cpp_types.dovy</code>, <code>run/cpp_callbacks.dovy</code>, <code>run/cpp_results.dovy</code>, <code>run/cpp_more.dovy</code>, <code>errors/cpp_import.dovy</code>, <code>errors/cpp_types.dovy</code>, <code>errors/cpp_callbacks.dovy</code>, <code>errors/cpp_results.dovy</code>, <code>errors/cpp_more.dovy</code>, <code>errors/cpp_operators.dovy</code>, the <code>bind/cpp</code> and <code>bind/cpptypes</code> fixtures of <code>dovyc_lays_out_the_units_of_dovy</code>, <code>dovyc_binds_a_cpp_header_as_dovy_does</code>), with enums, <code>std::shared_ptr</code>, explicit template instances and inheritance as traits (22 December 2026), <code>std::function</code> callbacks, virtual functions overridden from Dovy and downcasts, <code>Result</code>s for what C++ throws, <code>std::optional</code> and vectors of bound classes, operators as named methods, <code>std::unique_ptr</code> given to C++, namespaces as packages and maps, on Linux, where clang++ and libstdc++ are tested; macOS (libc++) and Windows are linked but not run here.</p>
 <p>Not yet: references and pointers C++ writes through, a callback taking or giving a bound class, and cross builds.</p>
 </details>
 <h2 id="157-webassembly-and-javascript">15.7 WebAssembly and JavaScript</h2>
@@ -770,12 +772,12 @@ fun area(): Result&lt;f64&gt; = unsafe {
 <tr><td>Python, Java</td><td>Memory safety; types are checked when they are not known before</td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
-<p>The table states the required guarantees. Current exceptions include C++ operator methods, unchecked sharing of Go handles and the timing of the Rust <code>Send</code> check (<a href="25-semantics.html#2510-conformance-suite">25.10</a>).</p>
+<p>The table states the required guarantees. The current exception is the timing of the Rust <code>Send</code> check (<a href="25-semantics.html#2510-conformance-suite">25.10</a>).</p>
 <div class="table"><table>
 <tr><th>Language</th><th>What the compiler can still guarantee</th></tr>
 <tr><td>C, C++</td><td>Nothing inside the call; it requires <code>unsafe</code></td></tr>
 <tr><td>Rust</td><td>Memory safety, through the generated bridge</td></tr>
-<tr><td>Go</td><td>Memory safety, through the generated bridge: Go values stay in Go behind handles, and a Go panic is caught at the boundary</td></tr>
+<tr><td>Go</td><td>Memory safety, through the generated bridge: Go values stay in Go behind handles, and a Go panic is caught at the boundary.<details class="more"><summary>Read more</summary><ul><li>No data races on a Go value from Dovy: a handle stays on one fiber, unless the project declares its type safe for concurrent use</li></ul></details></td></tr>
 <tr><td>Python, Java</td><td>Memory safety; types are checked at run time unless stubs or signatures are known</td></tr>
 </table></div>
 <p>Objects handed to foreign code must be shareable or pinned for the duration of the call, so the data-race guarantee holds as long as the foreign code keeps its side of the contract.</p>
@@ -955,7 +957,7 @@ Added go github.com/google/uuid v1.6.0
 <tr><td><code>[]byte</code></td><td><code>Bytes</code>, copied; a parameter Go may write into is <code>inout Bytes</code>, so that what Go writes reaches the caller's bytes</td></tr>
 <tr><td><code>[]T</code>, <code>map[K]V</code> of the types above</td><td><code>List&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, copied</td></tr>
 <tr><td>A named type over a basic type (<code>time.Weekday</code>)</td><td><code>pub type Weekday = Int</code>, with its methods as functions <code>Weekday_String(d)</code></td></tr>
-<tr><td>A <code>func</code> whose parameters and results are numbers, <code>Bool</code>, <code>Char</code>, <code>String</code>, <code>Bytes</code>, handles, or slices and maps of those, the last result maybe an <code>error</code>, the last parameter maybe variadic</td><td>A Dovy function <code>shared (A, B) -&gt; R</code> (<code>List&lt;T&gt;</code> for <code>...T</code>), with <code>Result&lt;R, golang.GoError&gt;</code> for the <code>error</code>; nullable as a parameter (<code>null</code> is <code>nil</code>)</td></tr>
+<tr><td>A <code>func</code> whose parameters and results are numbers, <code>Bool</code>, <code>Char</code>, <code>String</code>, <code>Bytes</code>, handles, or slices and maps of those, the last result maybe an <code>error</code>, the last parameter maybe variadic</td><td>A Dovy function <code>(A, B) -&gt; R</code> (<code>List&lt;T&gt;</code> for <code>...T</code>), with <code>Result&lt;R, golang.GoError&gt;</code> for the <code>error</code>. As a parameter it is <code>shared</code> and nullable (<code>null</code> is <code>nil</code>)</td></tr>
 <tr><td>A channel of numbers, <code>Bool</code>, <code>Char</code>, <code>String</code>, <code>Bytes</code>, handles or <code>struct{}</code> whose direction is known</td><td><code>Channel&lt;T&gt;</code> (<code>Channel&lt;Unit&gt;</code> for <code>struct{}</code>), its values moved by a goroutine</td></tr>
 <tr><td>A struct, pointer, interface, channel used both ways, or other value</td><td>A handle class: <code>uuid.UUID</code>, <code>strings.Builder</code>, <code>golang.GoValue</code> for types of unbound packages</td></tr>
 <tr><td><code>error</code> as the last result</td><td><code>Result&lt;T, golang.GoError&gt;</code>, whose <code>message</code> is <code>Error()</code>, <code>type</code> the Go type (<code>*fs.PathError</code>), and <code>value</code> the error itself, for <code>errors.Is</code> and <code>errors.As</code></td></tr>
@@ -965,8 +967,7 @@ Added go github.com/google/uuid v1.6.0
 </table></div>
 <ul>
 <li>A handle holds the Go value in a <code>cgo.Handle</code>, so Go's collector keeps it alive while Dovy holds it, and frees it when the handle is closed or dropped.<details class="more"><summary>Read more</summary>
-<p>A pointer, interface, map, channel or func may be <code>nil</code>, so its type is nullable. The current generator emits <code>shared</code> handles without a lock or a concurrency check.</p>
-<p>Keep a handle and all aliases on one fiber unless the Go library explicitly permits concurrent use, including its lifetime operations. A recovered panic does not prevent a race (<a href="25-semantics.html#2510-conformance-suite">25.10</a>).</p>
+<p>A pointer, interface, map, channel or func may be <code>nil</code>, so its type is nullable. A handle stays on the fiber that has it, unless its type is declared safe for concurrent use (below).</p>
 <p>Handles of a named type are classes of the binding: methods are methods, exported struct fields are getters <code>Name()</code> and setters <code>setName(v)</code>, and <code>X.zero()</code> makes a zero value.</p>
 <p><code>show()</code> and string templates print what <code>fmt.Print</code> prints, and <code>same(other)</code> compares two Go values with <code>==</code>.</p>
 </details></li>
@@ -992,7 +993,7 @@ print(buf.decodeUtf8())    // hel</code></pre></div>
 <p>Its <code>Err(e)</code> is the Go <code>error</code> it returns: <code>e.value</code> when the <code>GoError</code> came from Go (so <code>filepath.SkipDir</code> works), else <code>errors.New(e.text)</code>; <code>golang.error("text")</code> makes one.</p>
 <p>A failure in it becomes a Go panic, <code>Dovy failure: &lt;message&gt;</code>, which unwinds the Go code and, when it reached the Dovy call on the same goroutine, fails the calling fiber like any Go panic.</p>
 <p>The Dovy function stays alive while Go holds the func value, and is forgotten after Go's collector frees it (<code>golang.liveCallbacks()</code> counts them). <code>null</code> passes Go's <code>nil</code>, so func parameters are nullable: <code>(shared (Int) -&gt; Int)?</code>, a trailing lambda included.</p>
-<p>A Go func that a function returns is a Dovy <code>shared</code> function that calls it, holding its handle until the last copy goes; calling a nil one fails.</p>
+<p>A Go func that a function returns is a Dovy function that calls it, holding its handle until the last copy goes; calling a nil one fails. It stays on its fiber like a handle, so it is not <code>shared</code> unless <code>[go] concurrent</code> names what returns it.</p>
 <p>A func type's lists and maps are copied each way like other lists and maps, and its variadic parameter is a list: Go's <code>f("n", 1, 2)</code> reaches the Dovy function as <code>("n", [1, 2])</code>, and a variadic Go func Dovy holds is called with a list.</p>
 <p>A func type with a func parameter or result is not bound yet.</p>
 </details></li>
@@ -1032,11 +1033,27 @@ instantiate = [
 <ul>
 <li>A Go panic becomes a failure of the fiber that made the call.</li>
 <li>Fibers that call Go run at the same time.</li>
-<li><strong>Keep a Go object in the fiber that created it.</strong> The compiler does not check this yet.</li>
+<li><strong>A Go object stays in the fiber that has it.</strong> The compiler refuses to share it, unless <code>[go] concurrent</code> in <code>dovy.toml</code> names its type as safe for concurrent use.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
-<p><strong>Required sharing rule.</strong> A Go handle is confined to its fiber unless the binding explicitly guarantees concurrent use of the underlying value and safe coordination of calls with close. The restriction follows aliases, containers, callbacks and task results.</p>
-<p>Creating a second handle for the same value does not establish independence. This restriction is not yet enforced.</p>
+<ul>
+<li><strong>A Go value stays on one fiber.</strong> Most Go types may not be used by two goroutines at once, and Go does not check it.<details class="more"><summary>Read more</summary>
+<p>So a handle is not shareable (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>), and neither is what holds one: a list or a value with a handle in it, a <code>Channel</code> of handles, a <code>golang.GoError</code>, a Go func a function returned.</p>
+<p>An <code>async</code> block, a <code>shared</code> callback, a <code>shared class</code> field or <code>parMap</code> that would take one to a second fiber is a compile error.</p>
+<p>Give the task what it needs from the value instead (<code>let host = u.Host()</code>), or make the value in the task: as for any type, a task's result may be a handle, which goes to the fiber that awaits it.</p>
+</details></li>
+<li><strong>Types that are safe for concurrent use.</strong> Where Go documents a type as safe for use by several goroutines, as it does for <code>http.Client</code>, <code>sql.DB</code> and <code>regexp.Regexp</code>, the root manifest says so, and its handles may then cross fibers:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[go]
+concurrent = [
+    "net/http.Client",                           # a type: its handles are shareable
+    "example.com/gn.Pair_string_int",            # an instance of a generic type, by its Dovy name
+    "example.com/geom.Scaler",                   # a function: the Go funcs it returns are `shared`
+    "example.com/geom.Shape.Area",               # a method, the same
+]</code></pre></div>
+<p>The compiler takes the project's word for it, so this list is where to look for a race in Go code. It names Go types, not the packages' versions: read the type's documentation again after an upgrade.</p>
+<p>Closing a handle while another fiber calls it is safe: the call finishes with the value it has, or fails because the handle is closed.</p>
+<p>An entry that names a package not imported, a type or function that does not exist, a function that returns no func or a type whose values are copied fails the build with the reason.</p>
 <ul>
 <li>A Go <strong>panic</strong> never crosses into Dovy: every bridge function recovers it, and the calling fiber fails with <code>Go panic: &lt;value&gt;</code> and Go's stack, which <code>catchFailure</code> catches like any failure (9.6).<details class="more"><summary>Read more</summary>
 <p>A nil dereference in Go is such a panic too: Dovy's fault handler passes faults that are not stack overflows to Go's.</p>
@@ -1059,7 +1076,7 @@ go = "example.com/mathlib"</code></pre></div>
 <h3 id="status">Status</h3>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li>Implemented, in both compilers: <code>import go</code>, <code>[go-dependencies]</code> with versions and paths, <code>[go] version</code>, <code>dovy add --go</code>, <code>dovy remove --go</code>, checksums in <code>dovy.lock</code>, <code>dovy vendor</code>, <code>[go] instantiate</code> for generic functions and types, the types, handles, errors and panics above, Dovy functions as Go funcs and nil funcs, Go funcs returned as Dovy functions, channels as <code>Channel&lt;T&gt;</code> (bidirectional ones by what Go's source does with them, handles as elements), <code>[]byte</code> parameters as <code>inout Bytes</code> only where Go's source may write them, shareable handle classes, <code>--offline</code>, the stamp that skips Go, Go packages of C libraries, func types with lists, maps and variadic parameters, cross builds through clang (<code>linux-arm64</code> and <code>windows-x64-gnu</code> tested from Linux by <code>cross.rs</code> <code>go_programs_build_for_other_targets</code>); tested on Linux with Go 1.24 (<code>selfhost_go</code>).</li>
+<li>Implemented, in both compilers: <code>import go</code>, <code>[go-dependencies]</code> with versions and paths, <code>[go] version</code>, <code>dovy add --go</code>, <code>dovy remove --go</code>, checksums in <code>dovy.lock</code>, <code>dovy vendor</code>, <code>[go] instantiate</code> for generic functions and types, the types, handles, errors and panics above, Dovy functions as Go funcs and nil funcs, Go funcs returned as Dovy functions, channels as <code>Channel&lt;T&gt;</code> (bidirectional ones by what Go's source does with them, handles as elements), <code>[]byte</code> parameters as <code>inout Bytes</code> only where Go's source may write them, handles kept on one fiber with <code>[go] concurrent</code> for the types that need not be, <code>--offline</code>, the stamp that skips Go, Go packages of C libraries, func types with lists, maps and variadic parameters, cross builds through clang (<code>linux-arm64</code> and <code>windows-x64-gnu</code> tested from Linux by <code>cross.rs</code> <code>go_programs_build_for_other_targets</code>); tested on Linux with Go 1.24 (<code>selfhost_go</code>).</li>
 <li>Not yet: generic functions and types used without <code>[go] instantiate</code> (Dovy generics are compiled per type, but Go's are bound before the Dovy program is checked); func types taking or returning funcs; musl targets; Windows with the MSVC tools (through a Go DLL, above).</li>
 </ul>
 </details>

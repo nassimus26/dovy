@@ -318,7 +318,7 @@ hello</div></div>
 <ul>
 <li><code>Scale</code> takes a <code>(shared (String, f64) -&gt; f64)?</code>: Go calls the lambda for each shape, and <code>null</code> would be Go's <code>nil</code>.<details class="more"><summary>Read more</summary>
 <p>It is <code>shared</code> because Go may call it from any goroutine, so it may capture <code>factor</code>, a <code>let</code>, but not a <code>var</code>. A lambda for a Go func whose last result is an <code>error</code> returns a <code>Result</code>, and <code>Err(golang.error("why"))</code> is the error Go gets.</p>
-<p>A Go func that Go returns is a Dovy function too, which calls Go.</p>
+<p>A Go func that Go returns is a Dovy function too, which calls Go and stays on the fiber that has it, like any Go value.</p>
 </details></li>
 <li><code>Sides</code> returns a <code>Channel&lt;Int&gt;</code>: a goroutine moves what Go sends into it, and closes it when Go closes its channel, which ends the <code>for</code>. A <code>Channel</code> passed where Go takes a <code>&lt;-chan T</code> goes the other way.</li>
 <li><code>Read</code> takes <code>buf</code> as <code>inout Bytes</code>: Go writes into it, and the bytes come back to <code>buf</code>. <code>NewReader</code> takes a plain <code>Bytes</code>: the bridge reads Go's source, and a <code>[]byte</code> that Go never writes, through every function it is passed to, is not <code>inout</code>.</li>
@@ -345,6 +345,7 @@ go = "example.com/mathlib"</code></pre></div>
 <li>A Go <code>func</code> parameter takes a <code>shared</code> Dovy lambda or <code>null</code>, a Go func result is a Dovy function, a Go channel whose direction is known is a <code>Channel&lt;T&gt;</code>, and a <code>[]byte</code> parameter Go writes into is <code>inout Bytes</code> (<code>&amp;buf</code>), which gets what Go wrote.</li>
 <li>Generic Go functions and types are bound for the instances <code>[go] instantiate</code> names.</li>
 <li>An <code>error</code> result is a <code>Result&lt;T, golang.GoError&gt;</code>; a panic fails the fiber.</li>
+<li>A Go value stays on one fiber, unless <code>[go] concurrent</code> names its type.</li>
 <li>Every Go package of a program shares one Go runtime, built into the executable.</li>
 </ul>
 <aside class="licence" aria-label="Licence">

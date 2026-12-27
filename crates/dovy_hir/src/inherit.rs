@@ -149,6 +149,9 @@ pub(crate) fn inherit(cx: &mut Cx, id: AdtId, file: usize) -> Option<Inherited> 
     }
     // A subclass of a shared class is shared (chapter 5.6).
     cx.hir.adts[id.0 as usize].shared |= pdef.shared;
+    // A subclass of a Go handle's class is one, but for `SharedGoValue`.
+    cx.hir.adts[id.0 as usize].confined =
+        pdef.confined && crate::gohandles::confined(cx.pkgs.name_of(file), &name) != Some(false);
     let ty = cx.resolve_type(file, &tnode, Some(id));
     let (_, args) = cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec()))?;
     let subst: Vec<_> = pdef.generics.iter().copied().zip(args.iter().copied()).collect();
@@ -528,6 +531,7 @@ fn parent_init(cx: &mut Cx, adt: AdtId, adts: &[AdtSyntax]) {
         impls: Vec::new(),
         shared: false,
         trusted: false,
+        confined: false,
         open: false,
         parent: None,
         inherited: 0,

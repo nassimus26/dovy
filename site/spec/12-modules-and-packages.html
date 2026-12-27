@@ -663,6 +663,7 @@ geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 [go]
 version = "1.23.4"                                  # optional: a Go release Go's toolchain management fetches; the installed go otherwise
 instantiate = ["slices.Max[[]int]"]                 # optional: instances of generic Go functions and types to bind (15.11)
+concurrent = ["net/http.Client"]                    # optional: Go types documented as safe for concurrent use, whose values may cross fibers (15.11)
 
 [go-dependencies]
 "github.com/google/uuid" = "v1.6.0"                 # a Go module, from the Go module proxy; bound by the bridge of 15.11
