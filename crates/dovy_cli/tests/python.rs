@@ -1411,6 +1411,14 @@ fn tokenizers_are_trained_saved_and_typed() {
     if !python() || !has_modules(&["tokenizers"]) {
         return;
     }
+    let old = Command::new(interpreter())
+        .args(["-c", "import sys, tokenizers; sys.exit(not tokenizers.__version__.startswith('0.'))"])
+        .status()
+        .unwrap();
+    if !old.success() {
+        eprintln!("skipped: tokenizers 1.0 or newer, which `python.huggingface` refuses");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let out = run(
         dir.path(),
@@ -1436,6 +1444,36 @@ fun main() {
     assert_eq!(
         text(&out.stdout),
         "\n\n\n[the, cat, sat] 3 [1, 1, 1] [(0, 3), (4, 7), (8, 11)]\nthe cat sat\ntrue\ntrue\ntrue true\ntrue\n"
+    );
+}
+
+/// `python.huggingface` names the versions of `tokenizers` it can use when
+/// another is installed. The module is a stand-in that has a version alone.
+#[test]
+fn another_version_of_tokenizers_is_refused_by_name() {
+    if !python() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tokenizers.py"), "__version__ = \"1.0.1\"\n").unwrap();
+    let out = run(
+        dir.path(),
+        "hf.dovy",
+        r#"import python
+import python.huggingface
+
+fun main() {
+    _ = python.exec("import sys; sys.path.insert(0, '.')")
+    print(huggingface.ready().err()?.message)
+    print(huggingface.trainBpe(["a cat"], vocabSize = 60).err()?.message == huggingface.ready().err()?.message)
+    print(huggingface.tokenizerFile("tok.json").isOk())
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "ImportError: python.huggingface needs tokenizers 0.19 to 0.23, and 1.0.1 is installed: 1.0 has no training and no offsets; write tokenizers = \">=0.19,<1\" in [python-dependencies]\ntrue\nfalse\n"
     );
 }
 

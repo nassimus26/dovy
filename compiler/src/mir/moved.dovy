@@ -619,7 +619,7 @@ fun seenIn(f: Function): SeenLocals {
     return seen
 }
 
-fun operandsOf(rv: Rvalue): List<Operand> = match rv {
+internal fun operandsOf(rv: Rvalue): List<Operand> = match rv {
     Rvalue.Use(o)             -> [o]
     Rvalue.Splat(o)           -> [o]
     Rvalue.Un(_, _, o, _)     -> [o]
