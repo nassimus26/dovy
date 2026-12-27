@@ -1,0 +1,380 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The page a program built for `wasm32-web` runs in (chapter 23.5): its
+// JavaScript values, functions and modules, and `fetch`. A `Js` holds a
+// value of the page until the last reference to it goes away. What
+// JavaScript throws is a `JsError`; a promise is waited for with
+// `settled()`, which parks the fiber and lets the others run.
+//
+//     import browser.{document, fetch}
+//
+//     let user = fetch("/api/users/7")?.text()?
+//     document().call("querySelector", ["#name"])?.set("textContent", user)
+//
+// Built for another target, the first use fails.
+
+// The page's side, in the loader (`loader.js`): what each operation does
+// is written there, beside its number.
+@When(os = "web")
+@Foreign
+unsafe fun dovy_js(op: i32, a: i32, b: i32, c: i32): i32
+@When(os = "web")
+@Foreign
+unsafe fun dovy_js_number(value: i32): f64
+@When(os = "web")
+@Foreign
+unsafe fun dovy_js_of(value: f64): i32
+@When(os = "web")
+@Foreign
+unsafe fun dovy_js_put(data: Ptr<u8>?, count: i32, isText: i32): i32
+@When(os = "web")
+@Foreign
+unsafe fun dovy_js_take(value: i32, to: Ptr<u8>?)
+@When(os = "web")
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@When(os = "web")
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+const DROP: Int = 0
+const GLOBAL: Int = 1
+const GET: Int = 2
+const SET: Int = 3
+const CALL: Int = 4
+const NEW: Int = 5
+const KIND: Int = 6
+const ARRAY: Int = 7
+const PUSH: Int = 8
+const ENCODE: Int = 9
+const SIZE: Int = 10
+const SETTLE: Int = 11
+const CALLBACK: Int = 12
+const SAME: Int = 13
+const MODULE: Int = 14
+const OBJECT: Int = 15
+const FLAG: Int = 16
+
+@When(os = "web")
+fun page(op: Int, a: Int = 0, b: Int = 0, c: Int = 0): Int = Int(unsafe { dovy_js(i32(op), i32(a), i32(b), i32(c)) })
+
+@When(not (os == "web"))
+fun page(op: Int, a: Int = 0, b: Int = 0, c: Int = 0): Int =
+    if op == DROP then 0 else fail("the `browser` package works in a page: build with `--target wasm32-web`")
+
+/// The kinds of JavaScript's values.
+pub enum JsKind {
+    Undefined
+    Null
+    Bool
+    Number
+    Text
+    Function
+    Object
+}
+
+/// What JavaScript threw, or what a promise was rejected with: its text,
+/// and the value itself.
+pub value JsError(pub text: String, pub value: Js) : Error {
+    pub get message: String = text
+    pub fun show(): String = text
+}
+
+/// What can be given to JavaScript: a `Js`, a `String`, a number, a
+/// `Bool`, and `Bytes`, which become a `Uint8Array` of their own.
+pub trait ToJs {
+    fun js(): Js
+}
+
+/// A value of the page. The page keeps it while Dovy holds it.
+pub shared class Js(internal handle: Int) : Closeable, ToJs {
+    /// Lets the page forget the value; doing it again does nothing.
+    pub fun close() {
+        _ = page(DROP, handle)
+    }
+
+    pub fun js(): Js = self
+
+    /// What the value is.
+    pub get kind: JsKind = match page(KIND, handle) {
+        0    -> JsKind.Undefined
+        1    -> JsKind.Null
+        2    -> JsKind.Bool
+        3    -> JsKind.Number
+        4    -> JsKind.Text
+        5    -> JsKind.Function
+        else -> JsKind.Object
+    }
+
+    /// Whether it is `null` or `undefined`.
+    pub get isNull: Bool = page(KIND, handle) < 2
+
+    /// Its property `name`; `undefined` when it has none. A getter that
+    /// throws fails the caller.
+    pub fun get(name: String): Js = made(page(GET, handle, name.js().handle)).unwrap()
+
+    /// Its element `index`.
+    pub fun at(index: Int): Js = made(page(GET, handle, index.js().handle)).unwrap()
+
+    /// Sets its property `name`.
+    pub fun set(name: String, value: any ToJs) {
+        let n = name.js()
+        let v = value.js()
+        _ = made(page(SET, handle, n.handle, v.handle)).unwrap()
+    }
+
+    /// Calls its method `name`.
+    pub fun call(name: String, args: List<any ToJs> = []): Result<Js, JsError> {
+        let f = get(name)
+        let list = jsArray(args)
+        return made(page(CALL, f.handle, handle, list.handle))
+    }
+
+    /// Calls it, a function.
+    pub fun invoke(args: List<any ToJs> = []): Result<Js, JsError> {
+        let list = jsArray(args)
+        return made(page(CALL, handle, 0, list.handle))
+    }
+
+    /// `new` on it, a class.
+    pub fun construct(args: List<any ToJs> = []): Result<Js, JsError> {
+        let list = jsArray(args)
+        return made(page(NEW, handle, list.handle))
+    }
+
+    /// What it settles to, for a promise; the fiber waits, and others run.
+    /// Any other value is given back.
+    pub fun settled(): Result<Js, JsError> {
+        let done = Channel<Int>(capacity = 1)
+        let id = waiting.add(done)
+        _ = page(SETTLE, handle, id)
+        return made(done.receive() ?? fail("the page ended"))
+    }
+
+    /// Runs `handler` with each event `name` of it, on a fiber of its own.
+    /// Gives the listener, for `removeEventListener`.
+    pub fun on(name: String, handler: shared (Js) -> Unit): Js {
+        let f = jsFunction { args ->
+            handler(args.at(0))
+            null
+        }
+        _ = self.call("addEventListener", [name, f]).unwrap()
+        return f
+    }
+
+    /// Its text, as `String(value)` gives it.
+    pub fun text(): String = self.bytes().decodeUtf8() ?? ""
+
+    /// Its number, as `Number(value)` gives it; not a number is `NaN`.
+    pub fun number(): f64 = numberOf(handle)
+
+    /// Whether JavaScript takes it for true.
+    pub fun bool(): Bool = page(FLAG, handle) == 1
+
+    /// The bytes of an `ArrayBuffer` or of a view of one, copied; for
+    /// anything else those of its text, in UTF-8.
+    pub fun bytes(): Bytes {
+        let b = Js(page(ENCODE, handle))
+        return copied(b.handle, page(SIZE, b.handle))
+    }
+
+    /// Whether both are the same value (`===`).
+    pub fun same(other: Js): Bool = page(SAME, handle, other.handle) == 1
+}
+
+extend String : ToJs {
+    pub fun js(): Js = Js(put(self.bytes(), 1))
+}
+
+extend Bytes : ToJs {
+    pub fun js(): Js = Js(put(self, 0))
+}
+
+extend Int : ToJs {
+    pub fun js(): Js = f64(self).js()
+}
+
+extend f64 : ToJs {
+    pub fun js(): Js = Js(ofNumber(self))
+}
+
+extend Bool : ToJs {
+    pub fun js(): Js = Js(page(FLAG, -1, if self then 1 else 0))
+}
+
+/// The page's global object: `window` in a page.
+pub fun window(): Js = Js(page(GLOBAL))
+
+/// The page's document.
+pub fun document(): Js = window().get("document")
+
+/// An array of JavaScript with `items`.
+pub fun jsArray(items: List<any ToJs> = []): Js {
+    let list = Js(page(ARRAY))
+    for item in items {
+        let v = item.js()
+        _ = page(PUSH, list.handle, v.handle)
+    }
+    return list
+}
+
+/// An object of JavaScript with `members`.
+pub fun jsObject(members: Map<String, any ToJs> = [:]): Js {
+    let o = Js(page(OBJECT))
+    for (name, value) in members {
+        o.set(name, value)
+    }
+    return o
+}
+
+/// A function JavaScript can call, which runs `body` with the array of its
+/// arguments on a fiber of its own, where it may wait: the page gets a
+/// promise of what `body` gives. `body` lives as long as the page.
+pub fun jsFunction(body: shared (Js) -> Js?): Js = Js(page(CALLBACK, functions.add(body)))
+
+/// The module of JavaScript at `address`, seen from the page's own; its
+/// exports are its properties.
+pub fun jsModule(address: String): Result<Js, JsError> {
+    let a = address.js()
+    return Js(page(MODULE, a.handle)).settled()
+}
+
+/// The answer to a request of `fetch`.
+pub class FetchResponse(pub js: Js) {
+    /// The status, such as 200 or 404.
+    pub get status: Int = Int(js.get("status").number())
+    /// Whether the status is one of 200 to 299.
+    pub get isOk: Bool = js.get("ok").bool()
+
+    /// The header `name`, or null.
+    pub fun header(name: String): String? {
+        let v = js.get("headers").call("get", [name]).ok() ?? return null
+        return if v.isNull then null else v.text()
+    }
+
+    /// The body as text.
+    pub fun text(): Result<String, JsError> = Ok(js.call("text")?.settled()?.text())
+
+    /// The body's bytes.
+    pub fun bytes(): Result<Bytes, JsError> = Ok(js.call("arrayBuffer")?.settled()?.bytes())
+}
+
+/// Requests `url` with the browser's `fetch`, and waits for the answer's
+/// headers. An answer of any status is one; what fails is a request that
+/// got none. `body` is a `String` or `Bytes`.
+pub fun fetch(url: String, method: String = "GET", headers: Map<String, String> = [:], body: any ToJs? = null): Result<FetchResponse, JsError> {
+    let options = jsObject(["method": method])
+    let h = jsObject()
+    for (name, value) in headers {
+        h.set(name, value)
+    }
+    options.set("headers", h)
+    if body != null {
+        options.set("body", body)
+    }
+    return Ok(FetchResponse(window().call("fetch", [url, options])?.settled()?))
+}
+
+// A value the page gave, or below zero what it threw.
+fun made(n: Int): Result<Js, JsError> {
+    if n >= 0 {
+        return Ok(Js(n))
+    }
+    let thrown = Js(-n - 1)
+    return Err(JsError(thrown.text(), thrown))
+}
+
+@When(os = "web")
+fun put(data: Bytes, isText: Int): Int {
+    let list = data.toList()
+    unsafe {
+        let held = __bufferHold(list)
+        let n = dovy_js_put(held, i32(list.count), i32(isText))
+        __bufferRelease(held)
+        return Int(n)
+    }
+}
+
+@When(not (os == "web"))
+fun put(data: Bytes, isText: Int): Int = page(ARRAY)
+
+@When(os = "web")
+fun copied(handle: Int, count: Int): Bytes {
+    var out: List<u8> = []
+    if count == 0 {
+        return Bytes.empty()
+    }
+    unsafe {
+        let p = malloc(count) ?? fail("no memory for $count bytes")
+        dovy_js_take(i32(handle), p)
+        for i in 0..<count {
+            out.add(p.offset(i).read())
+        }
+        free(p)
+    }
+    return Bytes.of(out)
+}
+
+@When(not (os == "web"))
+fun copied(handle: Int, count: Int): Bytes = Bytes.empty()
+
+@When(os = "web")
+fun numberOf(handle: Int): f64 = unsafe { dovy_js_number(i32(handle)) }
+
+@When(not (os == "web"))
+fun numberOf(handle: Int): f64 = 0.0
+
+@When(os = "web")
+fun ofNumber(n: f64): Int = Int(unsafe { dovy_js_of(n) })
+
+@When(not (os == "web"))
+fun ofNumber(n: f64): Int = page(ARRAY)
+
+// The promises waited for, and the functions the page can call, by number.
+shared class Waiting() {
+    var next: Int = 0
+    var channels: Map<Int, Channel<Int>> = [:]
+
+    fun add(c: Channel<Int>): Int {
+        next += 1
+        channels[next] = c
+        return next
+    }
+
+    fun take(id: Int): Channel<Int>? {
+        let c = channels[id]
+        channels.remove(id)
+        return c
+    }
+}
+
+shared class Functions() {
+    var bodies: List<shared (Js) -> Js?> = []
+
+    fun add(f: shared (Js) -> Js?): Int {
+        bodies.add(f)
+        return bodies.count - 1
+    }
+
+    fun at(id: Int): shared (Js) -> Js? = bodies[id]
+}
+
+lazy let waiting: Waiting = Waiting()
+lazy let functions: Functions = Functions()
+
+@When(os = "web")
+@Export("dovy_js_settled")
+fun jsSettled(id: i32, value: i32) {
+    waiting.take(Int(id))?.send(Int(value))
+}
+
+// The page keeps what is given back until it has read it: `close` comes
+// after the call.
+@When(os = "web")
+@Export("dovy_js_called")
+fun jsCalled(id: i32, args: i32): i32 {
+    let body = functions.at(Int(id))
+    let result = body(Js(Int(args))) ?? return -1
+    return i32(page(PUSH, -1, result.handle))
+}

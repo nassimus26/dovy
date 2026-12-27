@@ -1,0 +1,16 @@
+7.5
+3.0
+true true
+{"name":"Zoé","age":7,"ok":true,"tags":["a",1,false]}
+true true
+true SyntaxError
+3.0 [1, 2, 255]
+meanwhile
+done
+Error: too late
+42.5
+ping
+200 true text/plain true
+POST dovy ping
+404
+b.txt

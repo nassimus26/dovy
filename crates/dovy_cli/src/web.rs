@@ -4,6 +4,8 @@
 //! What a build for `wasm32-web` writes (chapter 23.5): the program as
 //! `<name>.wasm`, `<name>.js` that loads and runs it, `<name>.d.ts` with
 //! the types of what it exports, and `<name>.html`, a page that shows it.
+//! For `wasm32-wasi` it is the program alone, a module that a host of WASI
+//! preview 1 runs.
 
 use std::path::Path;
 
@@ -51,15 +53,46 @@ pub fn link(
         cmd.args(["-O2", "--strip-all"]);
     }
     cmd.arg(object).arg(runtime).arg("-o").arg(output);
+    run(cmd)?;
+    let file = output.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    write(&output.with_extension("js"), &loader(file))?;
+    write(&output.with_extension("d.ts"), &declarations(program))?;
+    write(&output.with_extension("html"), &page(name, file))
+}
+
+/// Bytes of the one stack of a program for WASI, on which its tasks run
+/// too; the engine keeps the calls themselves elsewhere.
+const WASI_STACK: u32 = 8 << 20;
+
+/// The program for `wasm32-wasi`: `_start` runs it, and the functions it
+/// exports can be called after that. What it declares with `@Foreign` and
+/// the runtime does not have is an error here.
+pub fn link_wasi(
+    object: &Path,
+    runtime: &Path,
+    output: &Path,
+    program: &Program,
+    release: bool,
+) -> Result<(), String> {
+    let mut cmd = crate::toolchain::wasm_ld()?;
+    cmd.args(["--gc-sections", "--fatal-warnings", "--stack-first", "--export=_start"]);
+    cmd.arg("-z").arg(format!("stack-size={WASI_STACK}"));
+    cmd.args(exports(program).map(|f| format!("--export={f}")));
+    if release {
+        cmd.args(["-O2", "--strip-all"]);
+    }
+    cmd.arg(object).arg(runtime).arg("-o").arg(output);
+    run(cmd)
+}
+
+/// Run the linker.
+fn run(mut cmd: std::process::Command) -> Result<(), String> {
     let shown = format!("{cmd:?}");
     let out = cmd.output().map_err(|e| format!("cannot run the WebAssembly linker: {e}"))?;
     if !out.status.success() {
         return Err(format!("linking failed\n  command: {shown}\n{}", String::from_utf8_lossy(&out.stderr)));
     }
-    let file = output.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-    write(&output.with_extension("js"), &loader(file))?;
-    write(&output.with_extension("d.ts"), &declarations(program))?;
-    write(&output.with_extension("html"), &page(name, file))
+    Ok(())
 }
 
 fn exports(program: &Program) -> impl Iterator<Item = &str> {
@@ -79,47 +112,84 @@ fn js_text(s: &str) -> String {
 /// no interface leaves empty.
 fn page(title: &str, file: &str) -> String {
     let title = title.replace('&', "&amp;").replace('<', "&lt;");
-    let file = js_text(file);
-    format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{title}</title>\n\
-         <style>html,body{{margin:0;height:100%}}#dovy-ui{{width:100vw;height:100vh;font:16px sans-serif}}</style>\n\
-         </head>\n<body>\n<div id=\"dovy-ui\"></div>\n<script type=\"module\">\n\
-         import {{ start }} from \"./{file}.js\";\nglobalThis.dovyProgram = await start();\n</script>\n</body>\n</html>\n"
-    )
+    include_str!("../../dovy_runtime_web/src/page.html")
+        .replace("__DOVY_TITLE__", &title)
+        .replace("__DOVY_NAME__", &js_text(file))
+}
+
+/// `--prerender` (chapter 30.7): build the program at `path` for this
+/// machine, let `uiweb.run` write its first frame in a window of `size`
+/// (`DOVY_PRERENDER`), and put that in the page of `output`.
+pub fn prerender(path: Option<&Path>, size: &str, scratch: &Path, output: &Path) -> Result<(), String> {
+    let sides = size.split_once('x').and_then(|(w, h)| Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?)));
+    if sides.is_none_or(|(w, h)| w == 0 || h == 0) {
+        return Err(format!("`--prerender={size}`: write the window's size as 1280x800"));
+    }
+    let dir = std::path::absolute(scratch.join("prerender")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let (exe, frame) = (dir.join(if cfg!(windows) { "program.exe" } else { "program" }), dir.join("frame.html"));
+    let _ = std::fs::remove_file(&frame);
+    let dovy = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
+    let mut build = std::process::Command::new(dovy);
+    build.arg("build").arg("-o").arg(&exe).args(path);
+    let built = build.status().map_err(|e| format!("cannot build the program for this machine: {e}"))?;
+    if !built.success() {
+        return Err("`--prerender` runs the program on this machine, where it does not build".into());
+    }
+    let mut program = std::process::Command::new(&exe)
+        .env("DOVY_PRERENDER", &frame)
+        .env("DOVY_PRERENDER_SIZE", size)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    // It ends by itself, unless `main` has more to do after the page.
+    let mut start = std::time::Instant::now();
+    let mut seen = false;
+    let ended = loop {
+        if let Some(status) = program.try_wait().map_err(|e| e.to_string())? {
+            break Some(status);
+        }
+        if !seen && frame.is_file() {
+            (seen, start) = (true, std::time::Instant::now());
+        }
+        if start.elapsed().as_secs() >= if seen { 5 } else { 60 } {
+            let _ = program.kill();
+            let _ = program.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let written = std::fs::read_to_string(&frame).ok();
+    let Some((title, inner)) = written.as_deref().filter(|_| ended.is_none_or(|s| s.success())).and_then(|t| t.split_once('\n'))
+    else {
+        return Err(match ended {
+            Some(s) if !s.success() => format!("`--prerender`: the program failed on this machine ({s})"),
+            _ => "`--prerender`: the program did not call `uiweb.run` on this machine, which writes the first frame".into(),
+        });
+    };
+    let html = output.with_extension("html");
+    let page = std::fs::read_to_string(&html).map_err(|e| format!("cannot read {}: {e}", html.display()))?;
+    write(&html, &with_first_frame(&page, title, inner))
+}
+
+/// `page` with the title and the first frame of the program in its place.
+fn with_first_frame(page: &str, title: &str, inner: &str) -> String {
+    let (before, rest) = page.split_once("<title>").unwrap_or((page, ""));
+    let rest = rest.split_once("</title>").map_or(rest, |(_, r)| r);
+    format!("{before}<title>{title}</title>{rest}")
+        .replacen("<div id=\"dovy-ui\"></div>", &format!("<div id=\"dovy-ui\">{inner}</div>"), 1)
 }
 
 /// TypeScript declarations of the loader and of the program's `@Export`
 /// functions, whose parameters are those of their C declarations: a
 /// 64-bit integer is a `bigint`, a pointer an address in the memory.
 fn declarations(program: &Program) -> String {
-    let mut out = String::from(
-        "// Written by `dovy build --target wasm32-web`.\n\n\
-         /** The functions the program exports (`@Export`). */\nexport interface Exports {\n",
-    );
+    let mut functions = String::new();
     for (name, p) in exports(program).zip(&program.prototypes) {
         let params: Vec<String> = p.params.iter().map(|(ty, n)| format!("{n}_: {}", ts_type(ty))).collect();
-        out.push_str(&format!("  {name}({}): {};\n", params.join(", "), ts_type(&p.ret)));
+        functions.push_str(&format!("  {name}({}): {};\n", params.join(", "), ts_type(&p.ret)));
     }
-    out.push_str(
-        "}\n\n\
-         export interface Options {\n  \
-           source?: string | URL | Response | BufferSource | WebAssembly.Module;\n  \
-           imports?: Record<string, Function> | ((program: Program) => Record<string, Function>);\n  \
-           write?: (fd: 1 | 2, line: string) => void;\n  parks?: boolean;\n}\n\n\
-         export interface Program {\n  \
-           status: number | null;\n  readonly parks: boolean;\n  readonly memory: Uint8Array;\n  \
-           onexit?: (status: number) => void;\n  \
-           /** Call an exported function, which may wait. */\n  \
-           call<K extends keyof Exports>(name: K, ...args: Parameters<Exports[K]>): Promise<ReturnType<Exports[K]>>;\n  \
-           /** Call one with a text, which it gets as a C string. */\n  \
-           callText(name: keyof Exports, text: string): Promise<unknown>;\n  \
-           /** The text at an address, which ends in a zero byte. */\n  text(at: number): string;\n}\n\n\
-         export class DovyExit extends Error {\n  status: number;\n}\n\n\
-         export function load(options?: Options): Promise<Program>;\n\
-         export function start(options?: Options): Promise<Program>;\n",
-    );
-    out
+    include_str!("../../dovy_runtime_web/src/loader.d.ts").replace("  // __DOVY_EXPORTS__\n", &functions)
 }
 
 /// The type JavaScript sees for the C type `ty`.
@@ -145,6 +215,13 @@ mod tests {
         assert!(l.contains("const NAME = \"my-app\";"), "{}", &l[..200]);
         assert!(!l.contains("__DOVY_NAME__"));
         assert!(page("A < B & C", "my-app").contains("<title>A &lt; B &amp; C</title>"));
+    }
+
+    #[test]
+    fn a_prerendered_page_holds_the_first_frame() {
+        let p = with_first_frame(&page("app", "app"), "A &amp; B", "<img>");
+        assert!(p.contains("<title>A &amp; B</title>"), "{p}");
+        assert!(p.contains("<div id=\"dovy-ui\"><img></div>\n<script"), "{p}");
     }
 
     #[test]

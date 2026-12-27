@@ -298,6 +298,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("validation", "validation/rules.dovy", include_str!("../../../std/validation/rules.dovy")),
     ("validation", "validation/translations.dovy", include_str!("../../../std/validation/translations.dovy")),
     ("validation", "validation/validation.dovy", include_str!("../../../std/validation/validation.dovy")),
+    ("browser", "browser/browser.dovy", include_str!("../../../std/browser/browser.dovy")),
     ("web", "web/web.dovy", include_str!("../../../std/web/web.dovy")),
     ("web", "web/openapi.dovy", include_str!("../../../std/web/openapi.dovy")),
     ("xml", "xml/xml.dovy", include_str!("../../../std/xml/xml.dovy")),

@@ -91,6 +91,17 @@ pub fn web(triple: &str) -> bool {
     triple == "wasm32-unknown-unknown"
 }
 
+/// Whether `triple` is WebAssembly for a host with a system interface
+/// (`wasm32-wasi`).
+pub fn wasi(triple: &str) -> bool {
+    triple.starts_with("wasm32-wasi")
+}
+
+/// Whether `triple` is one of WebAssembly's.
+pub fn wasm(triple: &str) -> bool {
+    triple.starts_with("wasm32")
+}
+
 /// The runtime library for `triple`, if this `dovy` carries one.
 pub fn runtime(triple: &str) -> Result<&'static [u8], String> {
     RUNTIMES.iter().find(|(t, _)| *t == triple).map(|(_, bytes)| *bytes).ok_or_else(|| {

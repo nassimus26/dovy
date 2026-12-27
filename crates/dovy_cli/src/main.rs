@@ -499,6 +499,12 @@ struct BuildArgs {
     /// optimizes with that profile.
     #[arg(long, value_name = "record|PATH")]
     pgo: Option<String>,
+    /// For `wasm32-web`: put the first frame of a Dovy-UI program in its
+    /// page, as an image and static HTML, for search engines and until the
+    /// program is loaded (chapter 30.7). The program is built for this
+    /// machine too and run once for it. The size is the window's.
+    #[arg(long, value_name = "WIDTHxHEIGHT", num_args = 0..=1, require_equals = true, default_missing_value = "1280x800")]
+    prerender: Option<String>,
     /// List what the binary contains, by package, by runtime component and
     /// by function, with what made each one reachable (chapter 23.7).
     #[arg(long)]
@@ -1869,6 +1875,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             .into());
         }
     }
+    if args.prerender.is_some() && !targets::web(targets::current()) {
+        return Err("`--prerender` is for a page: add `--target wasm32-web`".to_string().into());
+    }
     if args.timings {
         timings::enable();
     }
@@ -2001,6 +2010,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
     emit(&unit, &program, &exe, args.release, &extra)?;
+    if let Some(size) = &args.prerender {
+        timings::time("prerender", || web::prerender(args.path.as_deref(), size, &unit.out_dir, &exe))?;
+    }
     if args.release {
         python::ship(&unit, &exe)?;
         if let Some(p) = unit.python_home.as_ref().filter(|_| python::used(&unit)) {
@@ -2151,6 +2163,9 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    if targets::wasi(targets::current()) {
+        return Ok(timings::time("link", || web::link_wasi(&obj_path, &runtime, exe, program, release))?);
+    }
     if targets::web(targets::current()) {
         return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
     }
@@ -2213,7 +2228,7 @@ fn emit_object(
     }
     // A watch's dev build is hot (30.8): whole, by Cranelift, with every
     // function exported for the patches built after it.
-    let web = targets::web(target);
+    let web = targets::wasm(target);
     let hot = !release && !web && hot::applies(unit);
     if hot {
         options.hot = dovy_codegen::Hot::Exports;

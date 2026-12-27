@@ -10,9 +10,14 @@
 //! does it, so `park` calls a function of the page that gives a promise,
 //! and the engine goes on with the fiber when the promise is kept. Each
 //! fiber has its own stack in linear memory for what its frames keep
-//! there. In an engine without it, a fiber cannot park: a task runs, whole,
-//! when it is awaited, and what would have to wait fails with a message
-//! that says so.
+//! there.
+//!
+//! In an engine without it, and under WASI, a fiber cannot leave the stack.
+//! One that has to wait runs the tasks that did not start yet on top of
+//! itself, each until it is done or waits in turn, and under WASI stops the
+//! program until the next sleep is over. That serves an `await`, a producer
+//! that fills a channel, a lock and `sleep`; two fibers that take turns are
+//! out of its reach, and the wait fails with a message that says so.
 
 use crate::{W, fail, heap, host, rc};
 use alloc::boxed::Box;
@@ -148,13 +153,22 @@ fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
 
 // ----------------------------------------------------------------- parking
 
+#[cfg(not(target_os = "wasi"))]
 const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or later)";
+#[cfg(target_os = "wasi")]
+const NO_PARK: &[u8] = b"tasks that take turns waiting for each other cannot run on WebAssembly without a browser: a task here runs until it is done, on top of the one that waits";
 
 /// Stop the running fiber until [`wake`]; the caller said in `parked`
 /// what it waits for.
 fn park() {
     let f = me();
     check_stack(f);
+    if !host::can_park() {
+        if !nest(f) {
+            fail::fail_plain(NO_PARK);
+        }
+        return;
+    }
     // SAFETY: `f` lives while it is parked.
     unsafe {
         while (*f).parked != Park::None {
@@ -162,6 +176,32 @@ fn park() {
             resumed(f);
         }
     }
+}
+
+/// Where `f` cannot leave the stack: run the others on top of it until it
+/// is woken; false when nothing here can wake it.
+fn nest(f: *mut Fiber) -> bool {
+    // SAFETY: `f` is the running fiber, and lives below what it runs.
+    unsafe {
+        while (*f).parked != Park::None {
+            dovy_web_tick();
+            if (*f).parked == Park::None {
+                break;
+            }
+            if let Some(&next) = fresh().front() {
+                run_here(next);
+                continue;
+            }
+            match next_due() {
+                Some(at) if host::SLEEPS => host::sleep_until(at),
+                // Woken, but below `f` on the stack: it waits for `f`.
+                _ if READY > 0 || !host::SLEEPS => return false,
+                _ => fail::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one"),
+            }
+        }
+    }
+    resumed(f);
+    true
 }
 
 /// `f` goes on.
@@ -255,9 +295,9 @@ fn check_stack(f: *mut Fiber) {
     }
 }
 
-/// The failure of a wait that cannot be made here, or 0.
+/// The failure of a sleep that cannot be made here, or 0.
 fn unable() -> W {
-    if host::can_park() { 0 } else { fail::new_failure(NO_PARK) }
+    if host::can_park() || host::SLEEPS { 0 } else { fail::new_failure(NO_PARK) }
 }
 
 /// The failure of the running fiber if it is cancelled, or 0.
@@ -385,13 +425,17 @@ pub extern "C" fn dovy_web_tick() {
     alarm();
 }
 
-fn alarm() {
+/// When the next sleep is over or the next timeout is due.
+fn next_due() -> Option<u64> {
     let asleep = sleepers().iter().filter_map(|&f| match unsafe { (*f).parked } {
         Park::Sleep(at) => Some(at),
         _ => None,
     });
-    let next = asleep.chain(timers().iter().map(|t| t.1)).min();
-    host::alarm(match next {
+    asleep.chain(timers().iter().map(|t| t.1)).min()
+}
+
+fn alarm() {
+    host::alarm(match next_due() {
         // A little late rather than a little early, which would only ask
         // again.
         Some(at) => (at.saturating_sub(host::now()) as f64 / 1e6).max(0.0) + 0.01,
@@ -574,9 +618,6 @@ fn wait(f: *mut Fiber, held: bool) {
         if (*f).done {
             return;
         }
-        if !host::can_park() {
-            fail::fail_plain(NO_PARK);
-        }
         (*f).waiter = me();
         current().parked = Park::Wait(f, held);
         park();
@@ -758,6 +799,8 @@ pub extern "C" fn dovy_rt_sleep_value(nanos: i64) -> W {
     if nanos <= 0 {
         if host::can_park() {
             give_way();
+        } else if let Some(&next) = fresh().front() {
+            run_here(next);
         }
         return cancelled();
     }
@@ -879,9 +922,6 @@ unsafe fn acquire(m: *mut Monitor, depth: u64) {
     // SAFETY: guaranteed by the caller: the lock of a live object.
     unsafe {
         while (*m).owner != 0 {
-            if !host::can_park() {
-                fail::fail_plain(NO_PARK);
-            }
             link(&raw mut (*m).queue, me());
             current().parked = Park::Lock;
             park();
@@ -951,10 +991,6 @@ fn monitor_wait(obj: W, again: bool) -> W {
     if c != 0 {
         return c;
     }
-    let u = unable();
-    if u != 0 {
-        return u;
-    }
     let m = monitor(obj);
     // SAFETY: the running fiber holds the lock of a live object.
     unsafe {
@@ -963,7 +999,14 @@ fn monitor_wait(obj: W, again: bool) -> W {
         give_back(m, !again);
         link(&raw mut (*m).waiting, me());
         current().parked = Park::Condition(m);
-        park();
+        if host::can_park() {
+            park();
+        } else if !nest(me()) {
+            current().parked = Park::None;
+            unlink(&raw mut (*m).waiting, me());
+            acquire(m, depth);
+            return fail::new_failure(NO_PARK);
+        }
         acquire(m, depth);
     }
     cancelled()
@@ -1014,9 +1057,6 @@ pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
                     host::exit(crate::FAILURE_STATUS);
                 }
                 1 => {
-                    if !host::can_park() {
-                        fail::fail_plain(NO_PARK);
-                    }
                     link(&raw mut (*o).queue, me());
                     current().parked = Park::Lock;
                     park();

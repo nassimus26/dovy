@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The runtime of a Dovy program in a page (chapter 23.5): the functions
-//! compiled code calls (`dovy_mir::RuntimeFn`), for `wasm32-web`.
+//! compiled code calls (`dovy_mir::RuntimeFn`), for `wasm32-web`, and for
+//! `wasm32-wasi`.
 //!
 //! The memory layout is that of the 64-bit targets: a stored reference is
 //! 8 bytes, a string its first word and its length, a list's block a
@@ -11,8 +12,10 @@
 //! [`W`] here, whose value is an address of the module's memory, or for a
 //! string's first word the bytes of a short text.
 //!
-//! There is one thread. Files, sockets, processes and the environment do
-//! not exist: `fs` answers that they are not supported.
+//! There is one thread. In a page, files, sockets, processes and the
+//! environment do not exist: `fs` answers that they are not supported. The
+//! same runtime built for `wasm32-wasi` has files, arguments, the
+//! environment and the standard input from WASI (`wasi.rs`).
 
 #![no_std]
 // Every address of an exported function comes from compiled code, which
@@ -31,6 +34,8 @@ mod rc;
 #[path = "../../dovy_runtime/src/search.rs"]
 mod search;
 mod text;
+#[cfg(target_os = "wasi")]
+mod wasi;
 
 use rc::{ATOMIC, BUFFERED, Header, IMMORTAL, STRONG, WEAK};
 use text::copy_short;
@@ -89,16 +94,35 @@ pub extern "C" fn dovy_rt_set_exit_status(code: i64) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_arg_count() -> i64 {
+    #[cfg(target_os = "wasi")]
+    return wasi::args().len() as i64;
+    #[cfg(not(target_os = "wasi"))]
     0
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_arg_at(out: W, _: i64) {
+pub extern "C" fn dovy_rt_arg_at(out: W, _index: i64) {
+    #[cfg(target_os = "wasi")]
+    if let Some(a) = wasi::args().get(_index as usize) {
+        return whole_text(out, a);
+    }
     new_str(out, 0, |_| {});
+}
+
+/// The text `bytes`, with U+FFFD for what is not UTF-8.
+#[cfg(target_os = "wasi")]
+fn whole_text(out: W, bytes: &[u8]) {
+    let t = alloc::string::String::from_utf8_lossy(bytes);
+    new_str(out, t.len(), |b| b.copy_from_slice(t.as_bytes()));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_read_line(out: W) -> u8 {
+    #[cfg(target_os = "wasi")]
+    if let Some(l) = wasi::line() {
+        whole_text(out, l.strip_suffix(b"\r").unwrap_or(&l));
+        return 1;
+    }
     new_str(out, 0, |_| {});
     0
 }
@@ -1016,19 +1040,24 @@ pub extern "C" fn dovy_rt_err_trace(out: W) {
 // --------------------------------------------------------- files and the rest
 
 /// The operations of `dovy_runtime`'s `fs.rs` a page has an answer to.
+#[cfg(not(target_os = "wasi"))]
 const ENV: i64 = 21;
+#[cfg(not(target_os = "wasi"))]
 const TERMINAL: i64 = 27;
 const TARGET: i64 = 29;
 const CPU_COUNT: i64 = 30;
 const ENTROPY: i64 = 56;
+#[cfg(not(target_os = "wasi"))]
 const NOT_FOUND: i64 = 1;
+#[cfg(not(target_os = "wasi"))]
 const UNSUPPORTED: i64 = 8;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_fs(out: W, op: i64, _a: W, _b: W) {
+pub extern "C" fn dovy_rt_fs(out: W, op: i64, a: W, b: W) {
     let f = fiber::current();
     f.fs_status = 0;
     let text: &[u8] = match op % 1000 {
+        TARGET if cfg!(target_os = "wasi") => b"wasm32-wasip1",
         TARGET => b"wasm32-unknown-unknown",
         CPU_COUNT => b"1",
         ENTROPY => {
@@ -1036,7 +1065,17 @@ pub extern "C" fn dovy_rt_fs(out: W, op: i64, _a: W, _b: W) {
             host::random(&mut bytes);
             return number(out, u64::from_le_bytes(bytes) >> 1, false);
         }
+        #[cfg(target_os = "wasi")]
+        short => match wasi::run(short, Str::at(a).bytes(), Str::at(b).bytes(), op / 1000 & 1 == 0) {
+            Ok(bytes) => return new_str(out, bytes.len(), |to| to.copy_from_slice(&bytes)),
+            Err(status) => {
+                f.fs_status = status;
+                b""
+            }
+        },
+        #[cfg(not(target_os = "wasi"))]
         op => {
+            let _ = (a, b);
             f.fs_status = 10000 * if op == ENV || op == TERMINAL { NOT_FOUND } else { UNSUPPORTED };
             b""
         }

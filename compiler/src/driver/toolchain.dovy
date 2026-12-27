@@ -342,7 +342,9 @@ pub fun toolchainFor(triple: String): Result<Toolchain, String> {
     tc.cross = true
     let name = targetNameOf(triple)
     if triple.startsWith("wasm32") {
-        return Err("building for $name arrives with the WebAssembly targets (Phase 7 of the roadmap)")
+        // No C library: LLVM's `clang` and its linker for WebAssembly.
+        tc.clang = llvmTool("clang") ?? return Err(missingTool("clang", name))
+        return Ok(tc)
     }
     if isAndroid(triple) {
         // The NDK's clang, which links with its own lld, and its sysroot.

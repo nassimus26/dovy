@@ -15,7 +15,7 @@ This guide covers the targets, building for another platform, what the language 
 | `linux-x64-musl`, `linux-arm64-musl` | Linux, fully static | ✅ |
 | `windows-x64`, `windows-arm64` | Windows, with MSVC | ✅ Built and tested on every change |
 | `wasm32-web` | WebAssembly for the browser | 🔄 Runs, from a release after 0.5.0 or a `dovy` built with its runtime |
-| `wasm32-wasi` | WebAssembly for WASI runtimes | 🎯 Next |
+| `wasm32-wasi` | WebAssembly for WASI runtimes | 🔄 Runs, from a release after 0.5.1 or a `dovy` built with its runtime |
 | iOS, Android | Mobile, with Dovy-UI | 🎯 Planned |
 | Embedded | Boards and small devices (`embedded` and `freestanding` profiles) | 🎯 Planned |
 

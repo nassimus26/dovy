@@ -17,6 +17,10 @@ import http.{Server, Router, WebSocket, WsMessage, HttpError, Response, Listenin
 import json
 import json.{JsonValue}
 import time.{Instant}
+@When(not (os == "web"))
+import fs
+@When(not (os == "web"))
+import os
 
 /// Where the page's script and socket are served.
 pub const HOST_SCRIPT: String = "/dovy-ui/host.js"
@@ -39,7 +43,18 @@ pub value DomNode(
     text: String,
     focusable: Bool,
     box: Rect,
+    /// The outermost scrolling container it is in, whose elements the page
+    /// moves together.
+    group: DomGroup? = null,
 )
+
+/// A scrolling container of the page: its element's key and its box.
+pub value DomGroup(id: String, box: Rect)
+
+// The elements that scroll what they hold, and those over the rest, which
+// no container they were opened from moves.
+internal lazy let SCROLLING: List<String> = ["Scroll", "LazyList", "LazyColumn", "LazyRow", "LazyGrid", "DataTable"]
+internal lazy let FLOATING: List<String> = ["Popup", "Dialog"]
 
 // The tag, input type and role of the DOM element for `n`, or null when the
 // element has no place in the semantic layer.
@@ -85,7 +100,24 @@ internal fun acts(tag: String, role: String): Bool =
 pub fun domNodes(w: Window): List<DomNode> {
     var out: List<DomNode> = []
     var pressed: List<Rect> = []
+    var group: DomGroup? = null
+    var groupDepth = 0
+    var overDepth = -1
     for n in w.inspect() {
+        if group != null and n.depth <= groupDepth {
+            group = null
+        }
+        if overDepth >= 0 and n.depth <= overDepth {
+            overDepth = -1
+        }
+        if overDepth < 0 and group != null and FLOATING.contains(n.type) {
+            overDepth = n.depth
+        }
+        let holder = if overDepth < 0 then group else null
+        if group == null and SCROLLING.contains(n.type) {
+            group = DomGroup(n.handle.key, n.bounds)
+            groupDepth = n.depth
+        }
         if n.depth == 0 or not n.visible or n.bounds.w <= 0 or n.bounds.h <= 0 {
             continue
         }
@@ -122,7 +154,7 @@ pub fun domNodes(w: Window): List<DomNode> {
             attrs.add(("aria-multiline", "true"))
         }
         let text = if tag == "input" and type == "password" then "" else (n.text ?? "")
-        out.add(DomNode(h.key, tag, type, objectOf(attrs), text, h.focusable, n.bounds))
+        out.add(DomNode(h.key, tag, type, objectOf(attrs), text, h.focusable, n.bounds, holder))
     }
     return out
 }
@@ -192,9 +224,16 @@ internal fun num(v: f32): String {
 
 /// The changes that turn the DOM layer `before` into `after`, as one
 /// message for the page: elements put (added or changed) and removed, the
-/// order when the set changed, and the focused element.
+/// order when the set changed, and the focused element. The elements of a
+/// scrolling container are placed from its content's corner, so that a
+/// scroll sends the place of that corner and what came into view.
 pub class DomDiff() {
-    internal var known: Map<String, DomNode> = [:]
+    // What the page was told of each element, and its box then.
+    internal var known: Map<String, String> = [:]
+    internal var boxes: Map<String, Rect> = [:]
+    // Each container's message, and where its content's corner is.
+    internal var groups: Map<String, String> = [:]
+    internal var corners: Map<String, (f32, f32)> = [:]
     internal var order: List<String> = []
     internal var focus: String = "\u{0}"
     internal var titleSent: String = "\u{0}"
@@ -204,12 +243,48 @@ pub class DomDiff() {
     pub fun next(nodes: List<DomNode>, focused: String?, title: String): String? {
         var ops: List<String> = []
         var ids: List<String> = []
-        var now: Map<String, DomNode> = [:]
+        var now: Map<String, String> = [:]
+        var places: Map<String, Rect> = [:]
+        var grouped: Map<String, String> = [:]
+        var moved: Map<String, (f32, f32)> = [:]
+        var changed: List<String> = []
+        for n in nodes {
+            // The first element that was there and moved tells how far they
+            // all went; one that stays (a list's fixed heading) does not.
+            let g = n.group ?? continue
+            let had = boxes[n.id] ?? continue
+            let corner = corners[g.id] ?? continue
+            if (moved[g.id] ?? corner) == corner {
+                moved[g.id] = (corner.0 + n.box.x - had.x, corner.1 + n.box.y - had.y)
+            }
+        }
         for n in nodes {
             ids.add(n.id)
-            now[n.id] = n
-            if known[n.id] != n {
-                ops.add(putOp(n))
+            let g = n.group
+            var corner: (f32, f32) = (0, 0)
+            if g != null {
+                corner = moved[g.id] ?? (g.box.x, g.box.y)
+                moved[g.id] = corner
+                if grouped[g.id] == null {
+                    let b = g.box
+                    let op = "{\"id\":${quoted(g.id)},\"box\":[${num(b.x)},${num(b.y)},${num(b.w)},${num(b.h)}],\"at\":[${num(corner.0 - b.x)},${num(corner.1 - b.y)}]}"
+                    grouped[g.id] = op
+                    if groups[g.id] != op {
+                        changed.add(op)
+                    }
+                }
+            }
+            let op = putOp(n, corner)
+            now[n.id] = op
+            places[n.id] = n.box
+            if known[n.id] != op {
+                ops.add(op)
+            }
+        }
+        var gone: List<String> = []
+        for id in groups.keys {
+            if grouped[id] == null {
+                gone.add(quoted(id))
             }
         }
         for id in order {
@@ -219,13 +294,19 @@ pub class DomDiff() {
         }
         let f = focused ?? ""
         let reordered = ids != order
-        if ops.isEmpty and not reordered and f == focus and title == titleSent {
+        if ops.isEmpty and changed.isEmpty and gone.isEmpty and not reordered and f == focus and title == titleSent {
             return null
         }
         let out = StringBuilder()
         out.append("{\"t\":\"dom\",\"ops\":[")
         out.append(ops.join(","))
         out.append("]")
+        if not changed.isEmpty {
+            out.append(",\"groups\":[${changed.join(",")}]")
+        }
+        if not gone.isEmpty {
+            out.append(",\"gone\":[${gone.join(",")}]")
+        }
         if reordered {
             out.append(",\"order\":[")
             out.append(ids.map { quoted(it) }.join(","))
@@ -240,6 +321,9 @@ pub class DomDiff() {
         }
         out.append("}")
         known = now
+        boxes = places
+        groups = grouped
+        corners = moved
         order = ids
         focus = f
         titleSent = title
@@ -247,9 +331,12 @@ pub class DomDiff() {
     }
 }
 
-internal fun putOp(n: DomNode): String {
+// An element for the page, placed from the corner of what holds it.
+internal fun putOp(n: DomNode, corner: (f32, f32)): String {
     let b = n.box
-    return "{\"op\":\"put\",\"id\":${quoted(n.id)},\"tag\":${quoted(n.tag)},\"type\":${quoted(n.type)},\"attrs\":${n.attrs},\"text\":${quoted(n.text)},\"focusable\":${n.focusable},\"box\":[${num(b.x)},${num(b.y)},${num(b.w)},${num(b.h)}]}"
+    let g = n.group
+    let holder = if g == null then "" else ",\"in\":${quoted(g.id)}"
+    return "{\"op\":\"put\",\"id\":${quoted(n.id)},\"tag\":${quoted(n.tag)},\"type\":${quoted(n.type)},\"attrs\":${n.attrs},\"text\":${quoted(n.text)},\"focusable\":${n.focusable}$holder,\"box\":[${num(b.x - corner.0)},${num(b.y - corner.1)},${num(b.w)},${num(b.h)}]}"
 }
 
 /// A frame for the page: the 32-byte header (kind 1, the whole frame's
@@ -702,7 +789,10 @@ pub fun prerender(
     scale: f32 = 1,
     socket: String = "",
     content: () -> Unit,
-): String {
+): String = page(title, firstFrame(title, width, height, scale, content), socket)
+
+// The first frame as an image and its DOM layer, for the page's element.
+internal fun firstFrame(title: String, width: Int, height: Int, scale: f32, content: () -> Unit): String {
     let ui = Window(title, content)
     ui.width = f32(width)
     ui.height = f32(height)
@@ -716,7 +806,7 @@ pub fun prerender(
         out.append(staticElement(n))
     }
     out.append("</div>")
-    return page(title, out.build(), socket)
+    return out.build()
 }
 
 // One element of the DOM layer as static HTML.
@@ -794,7 +884,17 @@ pub fun run(
     port: Int = 8080,
     host: String = "127.0.0.1",
     content: shared () -> Unit,
-): Result<Unit, HttpError> = serve(title, port, host, content)
+): Result<Unit, HttpError> {
+    let to = os.env("DOVY_PRERENDER") ?? return serve(title, port, host, content)
+    // `dovy build --prerender` runs this program for the page's first
+    // frame: the title on a line, then what the page's element holds.
+    let size = (os.env("DOVY_PRERENDER_SIZE") ?? "").split("x")
+    let width = size.first?.toInt() ?? 1280
+    let height = size.last?.toInt() ?? 800
+    let name = escapeHtml(title).split("\n").join(" ")
+    fs.writeText(to, "$name\n${firstFrame(title, width, height, 1, content)}").ok() ?? fail("cannot write $to")
+    return Ok(())
+}
 
 /// Serves `content` to browsers until the process ends (`startWeb`).
 pub fun serve(

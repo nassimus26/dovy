@@ -164,7 +164,8 @@ fn unknown_or_uncarried_targets_say_why() {
     let o = dovy(dir, &dir.join("home"), &["build", "--target", "plan9-x64", "a.dovy"]);
     assert!(stderr(&o).contains("unknown target `plan9-x64`"), "{}", stderr(&o));
     let o = dovy(dir, &dir.join("home"), &["build", "--target", "wasm32-wasi", "a.dovy"]);
-    assert!(!o.status.success());
+    // CI's `dovy` carries that runtime.
+    assert!(o.status.success() || stderr(&o).contains("wasm32-wasi"), "{}", stderr(&o));
 }
 
 /// The C libraries of a project, built from Git with CMake, from an

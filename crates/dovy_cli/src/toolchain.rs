@@ -47,12 +47,9 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: None, sysroot: None });
     }
     let name = crate::targets::name_of(triple);
-    if crate::targets::web(triple) {
+    if crate::targets::wasm(triple) {
         let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: Some(clang), sysroot: None });
-    }
-    if triple.starts_with("wasm32") {
-        return Err(format!("building for {name} arrives with the WebAssembly targets (Phase 7 of the roadmap)"));
     }
     if crate::targets::ios(triple) {
         return ios_toolchain(triple);
@@ -120,7 +117,7 @@ pub fn wasm_ld() -> Result<Command, String> {
         c.args(["-flavor", "wasm"]);
         return Ok(c);
     }
-    Err(missing("wasm-ld", "wasm32-web"))
+    Err(missing("wasm-ld", crate::targets::name_of(crate::targets::current())))
 }
 
 /// iOS and iPadOS: Xcode's clang and the iPhoneOS or iPhoneSimulator SDK,

@@ -2026,8 +2026,9 @@ that compares their dumps.
      small and announced here first; the D3D12 back end changed none of
      them.
      WEB TARGET (23 Dec, branch claude/ui-web-shell-f09b28): the program
-     runs in the page. `dovy build --target wasm32-web` in the Rust
-     compiler; dovyc has none of it. Pieces: `dovy_codegen_llvm/src/
+     runs in the page. `dovy build --target wasm32-web`, in both
+     compilers since 26 Dec (dovyc: `codegen/wasm.dovy`,
+     `driver/web.dovy`, copies of the loader in `driver/web/`). Pieces: `dovy_codegen_llvm/src/
      wasm.rs`, a text pass over the finished IR: every `ptr` value is an
      i64 (the 64-bit layouts stay), C and the page get i32; a Dovy
      function's or `dovy_rt_*`'s pointer is i64 on both sides, so a new
@@ -2048,6 +2049,15 @@ that compares their dumps.
      CI runs it in the "cross builds from linux-x64" job (main and runs
      started by hand). Releases after 0.5.0 carry the runtime
      (release.yml, build-musl.sh; 24 Dec); 0.5.0's binaries do not.
+     26 Dec: `wasm32-wasi` is the same runtime built for wasip2 but
+     importing WASI preview 1 (`wasi.rs`, `host.rs` `mod system`), one
+     stack, waits nested (`nest` in `fiber.rs`); test `--test wasi`,
+     run by Node (`tests/web/wasi.mjs`); dovyc's is `--test
+     selfhost_wasm`. `std/browser` is the page's JavaScript (`page()` in
+     `loader.js`; an operation's number is its place in the table there
+     and a constant in `browser.dovy`). `--prerender` runs the native
+     program with DOVY_PRERENDER. Left: typed bindings, `import js`,
+     components, taking turns on WASI, traces, C libraries, workers.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw

@@ -154,6 +154,23 @@ fn conformance_programs_run_in_node() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
 
+/// The package `browser`: the page's values, promises, callbacks, events
+/// and `fetch`.
+#[test]
+fn a_program_uses_the_page() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-browser");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    let out = dir.join("browser.wasm");
+    let source = root().join("tests/web/browser.dovy");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let o = node("browser.mjs", &[out.with_extension("js").to_str().unwrap()], true);
+    let want = std::fs::read_to_string(root().join("tests/web/browser.out")).unwrap();
+    assert_eq!(text(&o.stdout), want, "{}", text(&o.stderr));
+}
+
 #[test]
 fn a_page_calls_exports() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-exports");
@@ -208,8 +225,14 @@ fn an_application_runs_in_the_page() {
     let app = root().join("tests/web/app");
     let app = app.to_str().unwrap();
     let out = dir.join("webapp.wasm");
-    let o = dovy(&["build", "--release", "--size-report", "--target", "wasm32-web", "-o", out.to_str().unwrap(), app]);
+    let args = ["build", "--release", "--size-report", "--prerender=800x600", "--target", "wasm32-web", "-o"];
+    let o = dovy(&[&args[..], &[out.to_str().unwrap(), app]].concat());
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    // Before any script runs the page has its title, picture and texts.
+    let html = std::fs::read_to_string(out.with_extension("html")).unwrap();
+    for want in ["<title>Hello</title>", "<img class=\"dovy-prerendered\"", ">Dovy-UI in the page</h2>", ">Click</button>"] {
+        assert!(html.contains(want), "no {want:?} in the page:\n{}", &html[html.len() - 2000..]);
+    }
     eprint!("{}", text(&o.stdout));
     let Some(chrome) = chrome() else {
         skipped("Chrome is not installed (DOVY_CHROME names it)");
@@ -230,12 +253,12 @@ fn an_application_runs_in_the_page() {
     let runs = [(dir.to_str().unwrap(), "?renderer=cpu"), (dir.to_str().unwrap(), ""), (&address, "?renderer=cpu")];
     let seen: Vec<Output> = runs
         .iter()
-        .chain(&[(dir.to_str().unwrap(), "?renderer=cpu&nopark")])
+        .chain(&[(dir.to_str().unwrap(), "?renderer=cpu&nopark"), (dir.to_str().unwrap(), "?renderer=webgl")])
         .map(|(at, query)| node("page.mjs", &[chrome.to_str().unwrap(), at, query], true))
         .collect();
     let _ = server.kill();
     let _ = server.wait();
-    for (query, o) in ["?renderer=cpu", "", "?renderer=cpu (server)", "?renderer=cpu&nopark"].iter().zip(seen) {
+    for (query, o) in ["?renderer=cpu", "", "?renderer=cpu (server)", "?renderer=cpu&nopark", "?renderer=webgl"].iter().zip(seen) {
         let got = text(&o.stdout);
         eprintln!("{query}\n{got}");
         assert!(o.status.success(), "{query}: {got}{}", text(&o.stderr));
@@ -250,6 +273,10 @@ fn an_application_runs_in_the_page() {
         }
         if query.contains("cpu") {
             assert!(got.contains(&pixels), "the canvas is not the native frame ({pixels}):\n{got}");
+        }
+        // A Mac's Chrome draws with WebGL 2 whether or not it has a window.
+        if query.contains("webgl") && cfg!(target_os = "macos") {
+            assert!(got.contains("renderer webgl"), "{got}");
         }
         assert_eq!(got.contains("waited yes"), !query.contains("nopark"), "{got}");
     }
