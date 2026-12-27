@@ -148,6 +148,27 @@ pub fn select(triple: &str, chip: Option<&str>, board: &Board) -> Result<(), Str
     }
 }
 
+/// The program that starts what is built for the chip, with its arguments:
+/// QEMU for a board it emulates, and otherwise `probe-rs`, which writes the
+/// flash through a debug probe and shows what the program prints.
+pub fn runner() -> Option<Vec<String>> {
+    let chip = CHOSEN.get()?.chip;
+    let machine = match chip.name {
+        "qemu-virt" => "virt",
+        n if n.starts_with("mps2") || n == "microbit" => n,
+        n => return Some(["probe-rs", "run", "--chip", n].map(String::from).to_vec()),
+    };
+    let (qemu, more) = match chip.target.starts_with("riscv32") {
+        true => ("qemu-system-riscv32", &["-bios", "none"][..]),
+        false => ("qemu-system-arm", &[][..]),
+    };
+    let mut words = vec![qemu, "-M", machine];
+    words.extend(more);
+    words.extend(["-display", "none", "-monitor", "none", "-serial", "null"]);
+    words.extend(["-semihosting-config", "enable=on,target=native", "-kernel"]);
+    Some(words.into_iter().map(String::from).collect())
+}
+
 /// The linker's script. The stack is at the start of the memory, so that
 /// one that overflows leaves it and faults.
 fn script(chosen: &Chosen) -> String {
@@ -189,9 +210,10 @@ SECTIONS {{
     )
 }
 
-/// Whether the program has no heap and no tasks.
+/// Whether the program has no heap and no tasks: that of a `freestanding`
+/// project, and not its tests.
 fn bare() -> bool {
-    dovy_hir::facts::runtime() == "freestanding"
+    dovy_hir::facts::bare_main()
 }
 
 /// The runtime functions a `freestanding` program calls whose place others
@@ -236,6 +258,15 @@ pub fn link(object: &Path, runtime: &Path, output: &Path, release: bool) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_started_by_the_emulator_of_its_board() {
+        assert!(runner().is_none());
+        select("thumbv7em-none-eabi", Some("mps2-an386"), &Board::default()).unwrap();
+        let words = runner().unwrap();
+        assert_eq!(words[..3], ["qemu-system-arm", "-M", "mps2-an386"]);
+        assert_eq!(words.last().unwrap(), "-kernel");
+    }
 
     #[test]
     fn a_chip_goes_with_a_microcontroller() {

@@ -438,3 +438,53 @@ fn a_program_runs_on_a_riscv() {
     eprintln!("lamp on fe310: {bytes} bytes");
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
+
+/// `dovy run` and `dovy test` start a board's programs in its emulator, and
+/// say what is missing for a chip.
+#[test]
+fn a_board_runs_and_tests_a_project() {
+    let Some(dir) = ready("board-tests") else { return };
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let dovy = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        let o = c.args(args).current_dir(&dir).env("NO_COLOR", "1").output().expect("dovy runs");
+        (text(&o.stdout), text(&o.stderr), o.status.code())
+    };
+    let half = "pub fun half(n: Int): Int = n / 2\n\n";
+    write(
+        "src/half_test.dovy",
+        "test \"halves\" {\n    assert half(8) == 4\n    let t = async { half(6) }\n    assert await t == 3\n}\n\n\
+           test \"the target\" {\n    assert Target.os() == \"none\"\n}\n",
+    );
+    for (runtime, target, chip) in [
+        ("embedded", "thumbv7em-none", "mps2-an386"),
+        ("freestanding", "thumbv7em-none", "mps2-an386"),
+        ("embedded", "riscv32imac-none", "qemu-virt"),
+    ] {
+        let toml = format!(
+            "[package]\nname = \"half\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"{runtime}\"\n\n\
+             [target.{target}]\nchip = \"{chip}\"\n"
+        );
+        write("dovy.toml", &toml);
+        write(
+            "src/main.dovy",
+            &format!(
+                "{half}fun main() {{\n    print(\"on\")\n    print(if half(4) == 2 then \"two\" else \"no\")\n}}\n"
+            ),
+        );
+        let (out, err, status) = dovy(&["run", "--target", target]);
+        assert!(out == "on\ntwo\n" && status == Some(0), "{runtime} {chip}: {status:?}\n{out}{err}");
+        let (out, err, status) = dovy(&["test", "--target", target]);
+        assert!(
+            err.contains("ok. 2 passed, 0 failed") && status == Some(0),
+            "{runtime} {chip}: {status:?}\n{out}{err}"
+        );
+    }
+    write("src/main.dovy", &half.replace("/ 2", "/ 3"));
+    let (_, err, status) = dovy(&["test", "--target", "riscv32imac-none"]);
+    assert!(err.contains("FAIL test \"halves\"") && status == Some(1), "{status:?}\n{err}");
+    // A chip needs a probe, which this machine has not.
+    let (_, err, status) = dovy(&["run", "--target", "riscv32imac-none", "--chip", "fe310"]);
+    assert!(err.contains("`probe-rs` starts programs on this chip") && status == Some(1), "{status:?}\n{err}");
+}

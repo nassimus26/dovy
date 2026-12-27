@@ -2010,7 +2010,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         // `dovy run --watch` runs a program of another system under the
         // program that runs its tests (Wine for Windows, 19.12).
         let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
-        if for_run && targets::cross() && !runs_here {
+        // On a microcontroller, an emulator or a probe starts it, which is
+        // known once the chip is.
+        if for_run && targets::cross() && !runs_here && !targets::board(targets::current()) {
             return Err(format!(
                 "`dovy run` runs programs for this machine ({}); build for {name} with `dovy build --target {name}`, \
                  then run the program there",
@@ -2040,6 +2042,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
     })?;
     board::select(targets::current(), args.chip.as_deref(), &unit.board)?;
+    if for_run && targets::board(targets::current()) {
+        let _ = STARTED_BY.set(test::runner_program(&unit.runners)?);
+    }
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
     if unit.package_only {
@@ -2574,8 +2579,22 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
+/// The program that starts the one `dovy run` built for a microcontroller,
+/// with its arguments.
+static STARTED_BY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
-    let mut command = std::process::Command::new(exe);
+    let mut command = match STARTED_BY.get().and_then(|words| words.split_first()) {
+        Some((program, words)) => {
+            if !args.is_empty() {
+                return Err("a program on a microcontroller takes no arguments".to_string().into());
+            }
+            let mut c = std::process::Command::new(program);
+            c.args(words).arg(exe);
+            c
+        }
+        None => std::process::Command::new(exe),
+    };
     // The program's configuration reads the profiles the build was for
     // (24.3): `--profile`, `DOVY_PROFILE`, the manifest's, else `dev`.
     command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));

@@ -57,6 +57,10 @@ pub struct TestArgs {
     /// dovy.toml, or qemu or wine when installed).
     #[arg(long, value_name = "NAME")]
     pub target: Option<String>,
+    /// The chip whose memory the tests are laid out in, for a target with
+    /// no operating system (chapter 23.8), instead of that of `dovy.toml`.
+    #[arg(long, value_name = "NAME")]
+    pub chip: Option<String>,
     /// Build the test runner and stop: its path is printed.
     #[arg(long)]
     pub no_run: bool,
@@ -136,6 +140,7 @@ pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
         coverage_min: None,
         doc: false,
         target: None,
+        chip: None,
         no_run: args.no_run,
         group: None,
         package: None,
@@ -286,6 +291,19 @@ pub(crate) fn runner_program(runners: &[(String, Vec<String>)]) -> Result<Vec<St
     let on_path = |program: &str| {
         std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(program).is_file()))
     };
+    // A microcontroller (23.8): what starts a program on the chip.
+    if targets::board(targets::current())
+        && let Some(words) = crate::board::runner()
+    {
+        if on_path(&words[0]) {
+            return Ok(words);
+        }
+        return Err(format!(
+            "`{}` starts programs on this chip, and it is not installed; install it, or name another program in \
+             dovy.toml, `[target.{name}]` then `runner = \"...\"`",
+            words[0]
+        ));
+    }
     let known = known_runners(targets::host_name(), name, &|dir| Path::new(dir).is_dir());
     let Some(known) = known else { return Ok(Vec::new()) };
     if let Some(found) = known.iter().find(|words| on_path(&words[0])) {
@@ -361,6 +379,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let mut unit = project::load(dir, target, &tmp, &deps)?;
     let Some(root) = unit.root.clone() else { return Err("`dovy test` runs in a project".to_string().into()) };
     // What runs the tests of another target, found before anything is built.
+    crate::board::select(target, args.chip.as_deref(), &unit.board)?;
     let through = if args.no_run { Vec::new() } else { runner_program(&unit.runners)? };
     let mut test_files: Vec<bool> = unit.files.iter().map(|f| is_test_file(&unit, f)).collect();
     // The examples in the documentation of the project's own files are
@@ -434,7 +453,12 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     // The test view, with the runner.
     let parses = unit.parses();
     let tests = tests_kept(&parses);
-    let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
+    // A microcontroller has one processor, and little memory for stacks.
+    let at_once = match crate::targets::board(target) {
+        true => 1,
+        false => std::thread::available_parallelism().map_or(4, |n| n.get()),
+    };
+    let jobs = args.jobs.unwrap_or(at_once).max(1);
     // `--changed`: only the tests the uncommitted changes can affect.
     let changed = if args.changed { Some(crate::changed::changed(&unit, &root)?) } else { None };
     if let Some(c) = &changed {
