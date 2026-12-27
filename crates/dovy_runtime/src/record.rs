@@ -79,12 +79,26 @@
 //! values against its digests. A replay needs the key and stops at the
 //! start without it.
 //!
-//! `crates/dovy_cli/src/replay.rs` reads the same format.
+//! **An encrypted recording** (`--record-key FILE`, whose 32 bytes come in
+//! `DOVY_RECORD_KEY=FILE`) holds the same bytes in sealed parts:
+//!
+//! ```text
+//! "DOVYCRYPT\n"  format: u32 (1)  start: 8 random bytes
+//! parts, each:   size: u32  the bytes, encrypted  tag: 16 bytes
+//! ```
+//!
+//! A part is sealed with ChaCha20-Poly1305 under the key of FILE. Its
+//! nonce is `start`, then the part's number (u32, from 0), so no part can
+//! be moved, and the 22 bytes before the parts are authenticated with
+//! each. A file cut between two parts reads as a recording that was cut.
+//!
+//! `crates/dovy_cli/src/replay.rs` and `compiler/src/replay.dovy` read the
+//! same formats.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use crate::diag::Text;
-use crate::{fiber, sys};
+use crate::{fiber, seal, sys};
 
 const OFF: u8 = 0;
 const RECORDING: u8 = 1;
@@ -99,6 +113,12 @@ pub(crate) fn on() -> bool {
 
 const MAGIC: &[u8] = b"DOVYTRACE\n";
 const FORMAT: u32 = 2;
+/// An encrypted recording: what it starts with, its format, the size of
+/// what comes before its parts, and the largest part.
+const SEALED_MAGIC: &[u8] = b"DOVYCRYPT\n";
+const SEALED_FORMAT: u32 = 1;
+const SEALED_HEAD: usize = 22;
+const PART: usize = ROOM;
 /// What the header holds a digest of, under the recording's key: a replay
 /// given another key says so at the start, not at the first operation.
 const KEY_CHECK: &[u8] = b"dovy recording key";
@@ -241,6 +261,13 @@ struct State {
     /// Recording: operations not written yet.
     buf: *mut u8,
     len: usize,
+    /// An encrypted recording: its key, what comes before its parts, the
+    /// number of the next one, and room for one with its size and tag;
+    /// null when the recording is not encrypted.
+    seal_key: [u8; 32],
+    head: [u8; SEALED_HEAD],
+    parts: u32,
+    part: *mut u8,
     /// Bytes in the file, and the most it may hold (0 for no limit).
     written: u64,
     limit: u64,
@@ -285,6 +312,10 @@ static mut STATE: State = State {
     path_len: 0,
     buf: core::ptr::null_mut(),
     len: 0,
+    seal_key: [0; 32],
+    head: [0; SEALED_HEAD],
+    parts: 0,
+    part: core::ptr::null_mut(),
     written: 0,
     limit: 0,
     data: core::ptr::null(),
@@ -458,9 +489,45 @@ fn flush() {
     }
 }
 
-/// Append `bytes` to the file. A recording that cannot be written is
-/// given up, and the program goes on.
+/// The nonce of part `n` of an encrypted recording that starts with `head`.
+fn part_nonce(head: &[u8; SEALED_HEAD], n: u32) -> [u8; 12] {
+    let mut nonce = [0u8; 12];
+    nonce[..8].copy_from_slice(&head[SEALED_HEAD - 8..]);
+    nonce[8..].copy_from_slice(&n.to_le_bytes());
+    nonce
+}
+
+/// Append `bytes` to the recording, in sealed parts when it is encrypted.
 fn write_out(bytes: &[u8]) {
+    if state().part.is_null() {
+        append(bytes);
+        return;
+    }
+    for piece in bytes.chunks(PART) {
+        let s = state();
+        // SAFETY: `part` holds `PART` bytes, a size and a tag, and
+        // `BUSY` is held.
+        let room = unsafe { core::slice::from_raw_parts_mut(s.part, PART + 4 + seal::TAG) };
+        let end = 4 + piece.len();
+        room[..4].copy_from_slice(&(piece.len() as u32).to_le_bytes());
+        room[4..end].copy_from_slice(piece);
+        let tag = seal::seal(&s.seal_key, &part_nonce(&s.head, s.parts), &s.head, &mut room[4..end]);
+        room[end..end + seal::TAG].copy_from_slice(&tag);
+        // No two parts of a recording have one number: it ends at the last.
+        let Some(next) = s.parts.checked_add(1) else {
+            MODE.store(OFF, Ordering::Relaxed);
+            return;
+        };
+        s.parts = next;
+        if !append(&room[..end + seal::TAG]) {
+            return;
+        }
+    }
+}
+
+/// Append `bytes` to the file. A recording that cannot be written is
+/// given up, and the program goes on: `false`.
+fn append(bytes: &[u8]) -> bool {
     let s = state();
     // SAFETY: `path` holds `path_len` bytes.
     let path = unsafe { core::slice::from_raw_parts(s.path, s.path_len) };
@@ -470,15 +537,18 @@ fn write_out(bytes: &[u8]) {
             sys::write_stderr(path);
             sys::write_stderr(b": the run goes on without it\n");
         }
-        return;
+        return false;
     }
     s.written += bytes.len() as u64;
+    true
 }
 
 /// Whether an operation of `size` bytes still fits: when the recording
 /// reaches its limit, it ends instead. `BUSY` held.
 fn fits(kind: u8, size: u64) -> bool {
     let s = state();
+    // Each sealed part has its size and its tag.
+    let size = if s.part.is_null() { size } else { size + (size / PART as u64 + 1) * (4 + seal::TAG as u64) };
     let full = s.limit != 0 && kind < ENDED && s.written + s.len as u64 + size + LAST_ROOM as u64 > s.limit;
     if full {
         last(LIMIT, 0, b"");
@@ -628,20 +698,91 @@ pub(crate) fn init() {
         v.and_then(|v| core::str::from_utf8(v).ok()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0)
     };
     let limit = number(taken(b"DOVY_RECORD_LIMIT\0"));
+    let sealed = taken(b"DOVY_RECORD_KEY\0");
     let until = number(taken(b"DOVY_REPLAY_UNTIL\0"));
     let s = state();
     if let Some(path) = replay {
         s.path = path.as_ptr().cast_mut();
         s.path_len = path.len();
         s.until = until;
-        load(path);
+        let sealed = sealed.is_some_and(|file| {
+            s.seal_key = sealing_key(file);
+            true
+        });
+        load(path, sealed);
     } else if let Some(path) = record {
         s.path = path.as_ptr().cast_mut();
         s.path_len = path.len();
         s.limit = limit;
         s.buf = sys::alloc(ROOM);
+        if let Some(file) = sealed {
+            s.seal_key = sealing_key(file);
+            s.head[..SEALED_MAGIC.len()].copy_from_slice(SEALED_MAGIC);
+            s.head[SEALED_MAGIC.len()..SEALED_HEAD - 8].copy_from_slice(&SEALED_FORMAT.to_le_bytes());
+            s.part = sys::alloc(PART + 4 + seal::TAG);
+            // Without them two recordings could share their nonces.
+            if s.part.is_null() || !sys::random_bytes(&mut s.head[SEALED_HEAD - 8..]) {
+                sys::write_stderr(b"dovy: cannot encrypt the recording: the system gives no random bytes\n");
+                sys::exit(crate::FAILURE_STATUS);
+            }
+        }
         start(path, build);
     }
+}
+
+/// The key of encrypted recordings in the file at `path` (with a final
+/// NUL past its end): 32 bytes, or the program does not start.
+fn sealing_key(path: &[u8]) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    let mut whole = false;
+    let status = crate::fs::own_file(crate::fs::OWN_READ, path, b"", &mut |bytes| {
+        if bytes.len() == key.len() {
+            key.copy_from_slice(bytes);
+            whole = true;
+        }
+    });
+    if status != 0 || !whole {
+        sys::write_stderr(b"dovy: ");
+        sys::write_stderr(path);
+        sys::write_stderr(b" is not a key of `--record-key`, which is a file of 32 bytes\n");
+        sys::exit(crate::FAILURE_STATUS);
+    }
+    key
+}
+
+/// Decrypt the encrypted recording in `bytes` where it lies, and move its
+/// parts together at the start: their size, or why it cannot be read. A
+/// part cut short ends it, as an operation cut short does.
+fn unsealed(key: &[u8; 32], bytes: &mut [u8]) -> Result<usize, &'static [u8]> {
+    let Some(head) = bytes.get(..SEALED_HEAD).and_then(|h| <[u8; SEALED_HEAD]>::try_from(h).ok()) else {
+        return Err(b"is cut in its header");
+    };
+    if head[SEALED_MAGIC.len()..SEALED_HEAD - 8] != SEALED_FORMAT.to_le_bytes() {
+        return Err(b"was written by a newer dovy");
+    }
+    let (mut at, mut to, mut n) = (SEALED_HEAD, 0, 0u32);
+    while let Some(size) = bytes.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes) {
+        let (from, end) = (at + 4, at + 4 + size as usize);
+        if size as usize <= PART && end + seal::TAG > bytes.len() {
+            break;
+        }
+        let mut tag = [0u8; seal::TAG];
+        if size as usize <= PART {
+            tag.copy_from_slice(&bytes[end..end + seal::TAG]);
+        }
+        if size as usize > PART || !seal::open(key, &part_nonce(&head, n), &head, &mut bytes[from..end], &tag) {
+            return Err(if n == 0 {
+                b"is encrypted with another key than the one `--record-key` names"
+            } else {
+                b"was changed after it was written"
+            });
+        }
+        bytes.copy_within(from..end, to);
+        to += size as usize;
+        at = end + seal::TAG;
+        n = n.wrapping_add(1);
+    }
+    Ok(to)
 }
 
 /// `path` with `.key` after it: where a recording's key is.
@@ -684,6 +825,9 @@ fn start(path: &[u8], build: &[u8]) {
         u64::from_le_bytes(key[8..].try_into().unwrap_or([0; 8])),
     ];
     MODE.store(RECORDING, Ordering::Relaxed);
+    if !s.part.is_null() {
+        append(&s.head);
+    }
     put(MAGIC);
     put(&FORMAT.to_le_bytes());
     put(&STAGE.to_le_bytes());
@@ -707,8 +851,9 @@ fn start(path: &[u8], build: &[u8]) {
     flush();
 }
 
-/// Read the recording at `path` and take its hash keys and arguments.
-fn load(path: &[u8]) {
+/// Read the recording at `path`, encrypted when `sealed`, and take its
+/// hash keys and arguments.
+fn load(path: &[u8], sealed: bool) {
     let refuse = |why: &[u8]| -> ! {
         sys::write_stderr(b"dovy replay: ");
         sys::write_stderr(path);
@@ -727,6 +872,20 @@ fn load(path: &[u8]) {
     });
     if status != 0 || state().data.is_null() {
         refuse(b"cannot be read");
+    }
+    if data().starts_with(SEALED_MAGIC) {
+        if !sealed {
+            refuse(b"is encrypted: `--record-key FILE` names its key");
+        }
+        let s = state();
+        // SAFETY: `load` copied the `size` bytes, and nothing else has them.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(s.data.cast_mut(), s.size) };
+        match unsealed(&s.seal_key, bytes) {
+            Ok(size) => s.size = size,
+            Err(why) => refuse(why),
+        }
+    } else if sealed {
+        refuse(b"is not encrypted, and `--record-key` is for one that is");
     }
     let bytes = data();
     if !bytes.starts_with(MAGIC) {
