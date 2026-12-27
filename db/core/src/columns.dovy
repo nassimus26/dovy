@@ -1877,15 +1877,28 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // the transaction `kv`, which then removes this table's keys: online
     // conversion at one snapshot.
     pub fun convert(kv: any Kv, name: String, to: Storage): Result<Table, DbError> {
-        let target = Table(name, columns, to)
         let (rows, _) = scan(kv)?
+        return moved(kv, Table(name, columns, to), rows, { Ok(it) })
+    }
+
+    // The rows of this table with other columns, as a table named `name`:
+    // each row is what `change` makes of it, in `to`'s order, and keeps
+    // its id and the time it expires.
+    pub fun reshape(kv: any Kv, name: String, to: List<Column>, expiry: Expiry?, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
+        let (rows, _) = scan(kv, packed = true)?
+        return moved(kv, Table(name, to, storage, expiry), rows, change)
+    }
+
+    fun moved(kv: any Kv, target: Table, rows: List<Row>, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
+        let timed = mayExpire(kv)?
         var ids = List<Int>()
         var values = List<List<Datum>>()
         for r in rows {
             target.seen(kv, r.id)
-            let stored = target.sealRow(kv, r.values)?
-            if to == Storage.Rows {
-                kv.kvPut(target.keyOf("", r.id), encodeRow(stored))?
+            let stored = target.sealRow(kv, change(r.values)?)?
+            if target.storage == Storage.Rows {
+                let w: any Kv = if timed { writerOf(kv, r.id)? } else { kv }
+                w.kvPut(target.keyOf("", r.id), encodeRow(stored))?
             } else {
                 ids.add(r.id)
                 values.add(stored)
