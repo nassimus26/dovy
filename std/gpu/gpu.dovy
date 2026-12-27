@@ -1312,7 +1312,13 @@ pub class GpuBuffer<T: CLayout>(pub device: Device, address: Int, pub count: Int
 /// has none). A text is empty when the build had no way to make it
 /// (PTX needs LLVM's NVPTX target in `clang` or `llc`, the code objects
 /// its AMDGPU target and `ld.lld`).
-pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "", pub spirv: String = "")
+///
+/// A device keeps what it loaded by `id`, the kernel's package and name,
+/// since kernels of two packages may have one name; by its name for code
+/// written by hand, whose name is then its own.
+pub value KernelCode(pub name: String, pub ptx: String, pub msl: String, pub hsaco: String = "", pub spirv: String = "", pub id: String = "") {
+    internal fun key(): String = if id == "" then name else id
+}
 
 const ARGS_BLOCK: Int = 512
 
@@ -1609,14 +1615,15 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
     // The kernel's function, its module loaded from its PTX (or its AMD
     // code object) once.
     internal fun function(code: KernelCode): Result<Ptr<Unit>?, GpuError> {
-        let found = functions[code.name]
+        let key = code.key()
+        let found = functions[key]
         if found != null {
             return Ok(found)
         }
         if code.ptx == "" and not hip {
             return Err(GpuError("kernel `${code.name}` has no PTX: the build found no LLVM with the NVPTX target"))
         }
-        let known = modules[code.name]
+        let known = modules[key]
         unsafe {
             let cell = malloc(u64(8)) ?? fail("out of memory")
             var module: Ptr<Unit>? = null
@@ -1630,7 +1637,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
                         return Err(e)
                     }
                 }
-                modules[code.name] = module
+                modules[key] = module
             } else {
                 let load = table.cast<CuModuleLoadDataFn>().offset(6).read()
                 let image = cString(code.ptx)
@@ -1641,7 +1648,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
                     return Err(GpuError("kernel `${code.name}` did not load: ${describeStatus(table, status)}"))
                 }
                 module = cell.cast<Ptr<Unit>?>().read()
-                modules[code.name] = module
+                modules[key] = module
             }
             let get = table.cast<CuModuleGetFunctionFn>().offset(7).read()
             let entry = cString(code.name)
@@ -1650,7 +1657,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
             let f = cell.cast<Ptr<Unit>?>().read()
             free(cell)
             check(table, status, "cuModuleGetFunction")?
-            functions[code.name] = f
+            functions[key] = f
             return Ok(f)
         }
     }

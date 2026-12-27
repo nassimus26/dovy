@@ -25,9 +25,11 @@
   layer.style.cssText = "position:absolute;left:0;top:0;right:0;bottom:0";
   const style = document.createElement("style");
   style.textContent =
-    ".dovy-dom>*{position:absolute;margin:0;padding:0;border:0;background:transparent;" +
+    ".dovy-group{position:absolute;overflow:clip}.dovy-group>div{position:absolute;left:0;top:0}" +
+    ".dovy-dom [data-id]{position:absolute;margin:0;padding:0;border:0;background:transparent;" +
     "color:transparent;caret-color:transparent;outline:none;font:inherit;box-sizing:border-box;" +
-    "white-space:pre;overflow:hidden;appearance:none;-webkit-appearance:none}";
+    "white-space:pre;overflow:hidden;appearance:none;-webkit-appearance:none}" +
+    ".dovy-dom input::selection,.dovy-dom textarea::selection{background:transparent;color:transparent}";
   document.head.appendChild(style);
   // A prerendered first frame and its static DOM layer, shown until the
   // live ones arrive.
@@ -39,14 +41,69 @@
   let ctx = null;
   let gpu = null;
   const nodes = new Map();
+  // The scrolling containers: an element that clips, and in it the one
+  // that holds their elements and is moved, whole, by a scroll.
+  const groups = new Map();
   let ws = null;
   let scale = 1;
   let ownFocus = false;
   let composing = false;
+  // A text field holds the program's text and caret, since what types into
+  // it edits what it finds there: the accents, corrections and suggestions
+  // of an on-screen keyboard. `told` is what both sides know of a field.
+  // What changes a field is numbered (`edits`), so that an answer from
+  // before the last one leaves the field alone.
+  const told = new WeakMap();
+  let edits = 0;
+  // The Backspace or Delete whose effect the field is about to show.
+  let erasing = "";
   const host = (window.dovyUi = { frames: 0, nodes, send: null, connected: false });
 
   function send(m) {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(m));
+  }
+  function edit(m) {
+    send(Object.assign(m, { n: ++edits }));
+  }
+
+  // The field `el` shows what the program holds.
+  function show(el, text, from, to) {
+    told.set(el, { text, from, to });
+    if (el.value !== text) el.value = text;
+    if (document.activeElement === el && (el.selectionStart !== from || el.selectionEnd !== to)) {
+      el.setSelectionRange(from, to);
+    }
+  }
+
+  // What was done to the field since both sides knew it, as one edit:
+  // `from` to `to` of the old text became `s`. The caret says which of
+  // several equal letters was typed.
+  function changed(el) {
+    const old = told.get(el).text, now = el.value;
+    if (old === now) return null;
+    const low = (s, i) => (s.charCodeAt(i) & 0xfc00) === 0xdc00;
+    const caret = el.selectionEnd ?? now.length;
+    let end = 0;
+    while (end < Math.min(now.length - caret, old.length) && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
+    while (end > 0 && (low(old, old.length - end) || low(now, now.length - end))) end--;
+    const most = Math.min(old.length, now.length) - end;
+    let from = 0;
+    while (from < most && old[from] === now[from]) from++;
+    while (from > 0 && (low(old, from) || low(now, from))) from--;
+    return { from, to: old.length - end, s: now.slice(from, now.length - end) };
+  }
+
+  function sync(el, key) {
+    const was = told.get(el), c = changed(el);
+    if (!c) return;
+    // At the caret, where the program's own caret may be ahead of what the
+    // field shows: said without a place.
+    // (A key held down may take whole words: those are edits.)
+    if (key && c.s === "" && (c.to - c.from <= 2 || was.from !== was.to)) edit({ t: "key", key });
+    else if (c.from === was.from && c.to === was.to) edit({ t: "text", s: c.s });
+    else edit({ t: "edit", from: c.from, to: c.to, s: c.s });
+    const at = c.from + c.s.length;
+    told.set(el, { text: el.value, from: at, to: at });
   }
   host.send = send;
 
@@ -470,17 +527,50 @@
     if (op.tag === "input" || op.tag === "textarea") {
       el.autocomplete = "off";
       el.spellcheck = false;
-      el.addEventListener("compositionstart", () => { composing = true; });
-      el.addEventListener("compositionupdate", (e) => send({ t: "compose", s: e.data || "" }));
+      // The program does not give a password: that field is empty, and
+      // carries what is typed.
+      const secret = op.type === "password";
+      told.set(el, { text: "", from: 0, to: 0 });
+      let shown = false;
+      el.addEventListener("compositionstart", (e) => {
+        composing = true;
+        // A keyboard may compose again a word that is there, before the
+        // caret: the program gets that as edits (`input`).
+        const { text, from, to } = told.get(el);
+        shown = secret || (el.selectionStart === from && el.selectionEnd === to && (e.data || "") === text.slice(from, to));
+      });
+      el.addEventListener("compositionupdate", (e) => {
+        if (shown) edit({ t: "compose", s: e.data || "" });
+      });
       el.addEventListener("compositionend", (e) => {
         composing = false;
-        send({ t: "text", s: e.data || "" });
-        el.value = "";
+        const s = e.data || "", was = told.get(el);
+        if (shown) {
+          edit(s ? { t: "text", s } : { t: "compose", s });
+          const at = was.from + s.length;
+          if (s) told.set(el, { text: was.text.slice(0, was.from) + s + was.text.slice(was.to), from: at, to: at });
+        }
+        shown = false;
+        if (secret) {
+          el.value = "";
+          told.set(el, { text: "", from: 0, to: 0 });
+        } else sync(el);
       });
       el.addEventListener("input", (e) => {
-        if (composing || e.isComposing) return;
-        if (e.data) send({ t: "text", s: e.data });
-        el.value = "";
+        const key = erasing;
+        erasing = "";
+        if (composing || e.isComposing) {
+          if (!shown) sync(el);
+        } else if (secret) {
+          if (e.data) edit({ t: "text", s: e.data });
+          el.value = "";
+        } else sync(el, key);
+      });
+      // The browser puts its own caret where a pointer goes down, in text
+      // it lays out its own way; the program's stays.
+      el.addEventListener("click", () => {
+        const t = told.get(el);
+        if (!secret && !composing) show(el, t.text, t.from, t.to);
       });
     }
     // A click with no pointer behind it (a screen reader, Enter on the
@@ -497,11 +587,15 @@
     return el;
   }
 
+  function place(el, box) {
+    el.style.left = box[0] + "px";
+    el.style.top = box[1] + "px";
+    el.style.width = box[2] + "px";
+    el.style.height = box[3] + "px";
+  }
+
   function apply(el, op) {
-    el.style.left = op.box[0] + "px";
-    el.style.top = op.box[1] + "px";
-    el.style.width = op.box[2] + "px";
-    el.style.height = op.box[3] + "px";
+    place(el, op.box);
     for (const [k, v] of Object.entries(op.attrs || {})) {
       if (v === null || v === false) el.removeAttribute(k);
       else el.setAttribute(k, v === true ? "" : v);
@@ -509,8 +603,8 @@
     if (op.tag !== "input" && op.tag !== "textarea") {
       if (el.textContent !== (op.text || "")) el.textContent = op.text || "";
     } else {
-      // The text is the program's; the element only carries what is typed.
-      if (document.activeElement !== el) el.value = "";
+      // The focused field's text comes with its caret (`field`).
+      if (document.activeElement !== el) show(el, op.text || "", 0, 0);
       el.setAttribute("aria-valuetext", op.text || "");
     }
     if (op.focusable) el.tabIndex = 0;
@@ -520,6 +614,18 @@
   function dom(m) {
     if (staticLayer) { staticLayer.remove(); staticLayer = null; }
     if (m.title !== undefined) document.title = m.title;
+    for (const g of m.groups || []) {
+      let el = groups.get(g.id);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "dovy-group";
+        el.append(document.createElement("div"));
+        groups.set(g.id, el);
+        layer.appendChild(el);
+      }
+      place(el, g.box);
+      el.firstChild.style.transform = `translate(${g.at[0]}px,${g.at[1]}px)`;
+    }
     for (const op of m.ops || []) {
       let el = nodes.get(op.id);
       if (op.op === "del") {
@@ -530,19 +636,39 @@
         if (el) el.remove();
         el = make(op);
         nodes.set(op.id, el);
-        layer.appendChild(el);
       }
+      const holder = op.in === undefined ? layer : groups.get(op.in).firstChild;
+      if (el.parentNode !== holder) holder.appendChild(el);
       apply(el, op);
+    }
+    for (const id of m.gone || []) {
+      groups.get(id)?.remove();
+      groups.delete(id);
     }
     // Tree order is reading order.
     if (m.order) {
       const active = document.activeElement;
-      let i = 0;
+      const next = new Map();
+      // `el` comes after what was put in its parent before it.
+      const put = (el) => {
+        const parent = el.parentNode;
+        const at = next.has(parent) ? next.get(parent) : parent.firstChild;
+        if (at === el) next.set(parent, el.nextSibling);
+        else {
+          parent.insertBefore(el, at);
+          next.set(parent, at);
+        }
+      };
+      const placed = new Set();
       for (const id of m.order) {
         const el = nodes.get(id);
         if (!el) continue;
-        if (layer.children[i] !== el) layer.insertBefore(el, layer.children[i] || null);
-        i++;
+        const group = el.parentNode === layer ? null : el.parentNode.parentNode;
+        if (group && !placed.has(group)) {
+          placed.add(group);
+          put(group);
+        }
+        put(el);
       }
       // Moving an element takes its focus away: give it back.
       if (active && active !== document.activeElement && layer.contains(active)) {
@@ -558,6 +684,10 @@
         el.focus({ preventScroll: true });
         ownFocus = false;
       }
+    }
+    if (m.field) {
+      const el = nodes.get(m.field.id);
+      if (el && !composing && m.field.n === edits) show(el, m.field.s, m.field.from, m.field.to);
     }
   }
 
@@ -620,12 +750,20 @@
     if (!key && primary && /^[a-zA-Z]$/.test(e.key)) key = e.key.toUpperCase();
     const field = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
     if (key === "Space" && field && !primary) key = undefined;
+    // The field erases a letter by itself, as its keyboard expects, and says
+    // so once it did (`input`).
+    erasing = "";
+    if (field && told.get(e.target)?.text && !primary && !e.shiftKey && !e.altKey &&
+      (key === "Backspace" && e.target.selectionEnd > 0 || key === "Delete" && e.target.selectionStart < e.target.value.length)) {
+      erasing = key;
+      return;
+    }
     if (key) {
       e.preventDefault();
-      send({ t: "key", key, primary, shift: e.shiftKey, alt: e.altKey });
+      edit({ t: "key", key, primary, shift: e.shiftKey, alt: e.altKey });
     } else if (!field && !primary && e.key.length === 1) {
       e.preventDefault();
-      send({ t: "text", s: e.key });
+      edit({ t: "text", s: e.key });
     }
   });
 

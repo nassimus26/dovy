@@ -1778,8 +1778,8 @@ mod imp {
         exe.push_utf8(b".exe\0");
         // SAFETY: the strings are zero-ended and `buf` has room for `ROOM`
         // units.
-        let n =
-            unsafe { SearchPathW(path.p, file.p, exe.p, ROOM as u32, buf.as_mut_ptr(), core::ptr::null_mut()) } as usize;
+        let n = unsafe { SearchPathW(path.p, file.p, exe.p, ROOM as u32, buf.as_mut_ptr(), core::ptr::null_mut()) }
+            as usize;
         if n == 0 || n >= ROOM {
             return None;
         }

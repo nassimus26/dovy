@@ -20,9 +20,6 @@ fun shortName(name: String): String {
     return parts[parts.count - 1]
 }
 
-// The launcher of kernel `name`: `launchName`.
-pub fun launcherName(name: String): String = if name == "" then "launch" else "launch${name.take(1).upper()}${name.drop(1)}"
-
 // The placeholder a stub gives until the build puts the text there.
 pub fun placeholder(what: String, kernel: String): String = "@@dovy-kernel:$what:$kernel@@"
 
@@ -50,20 +47,36 @@ pub fun offsetAt(text: String, line: Int, col: Int): Int {
     return at
 }
 
-// Replace the text the stub function `stub` gives with `text`.
-fun patch(program: Program, stub: Int, ph: String, text: String) {
+// Replace the text the stub function `stub` gives with `text`; whether it
+// gave the placeholder `ph`.
+fun patch(program: Program, stub: Int, ph: String, text: String): Bool {
+    // The block header (16 bytes, 32 digits after the `x`), then the text;
+    // a byte for an empty one, whose address stays inside the constant, not
+    // one past its end, which a linker may take for the start of its
+    // neighbour.
+    let bytes = if text.isEmpty then "00" else hexOf(text).drop(1)
+    let old = hexOf(ph).drop(1)
     let f = program.functions[stub]
     var data = -1
+    var sized = false
     for b in f.blocks {
         for s in b.stmts {
             match s.kind {
                 Stmt.Assign(p, rv) -> match rv {
                     Rvalue.Use(o) -> match o {
                         Operand.Const(c) -> match c {
-                            Const.DataAt(d, _) -> { data = d }
+                            Const.DataAt(d, at) -> {
+                                data = d
+                                // Kernels of one name in two packages give
+                                // one placeholder: the first has replaced it.
+                                if program.data[d].drop(33) != old {
+                                    s.kind = Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.DataAt(program.data.count, at))))
+                                }
+                            }
                             Const.Int(n, t) -> {
                                 if t == MTy.Ptr and n == ph.byteCount {
                                     s.kind = Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.Int(text.byteCount, MTy.Ptr))))
+                                    sized = true
                                 }
                             }
                             else -> {}
@@ -76,15 +89,21 @@ fun patch(program: Program, stub: Int, ph: String, text: String) {
             }
         }
     }
-    if data >= 0 {
-        // The block header (16 bytes, 32 digits after the `x`), then the
-        // text; a byte for an empty one, whose address stays inside the
-        // constant, not one past its end, which a linker may take for the
-        // start of its neighbour.
-        let bytes = if text.isEmpty then "00" else hexOf(text).drop(1)
-        program.data[data] = program.data[data].take(33) + bytes
+    if data < 0 {
+        return false
     }
+    let made = program.data[data].take(33) + bytes
+    if program.data[data].drop(33) == old {
+        program.data[data] = made
+    } else {
+        program.data.add(made)
+    }
+    return sized
 }
+
+// A stub that keeps its placeholder would have a driver read that as a
+// kernel's code.
+fun unmade(program: Program, stub: Int, name: String): Refusal = Refusal("internal compiler error: no code was made for kernel `$name`", program.functions[stub].loc)
 
 // The tool that turns LLVM IR into PTX here: `DOVY_LLC`, else `llc`, else
 // `clang` (or `DOVY_CLANG`), if it has the NVPTX target; and whether it is
@@ -291,11 +310,12 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
 pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
     let emit = os.env("DOVY_EMIT_KERNELS") ?? ""
     let mathPath = fs.join(prelude, "../../dovy_codegen_gpu/math/math.ll")
-    var byName: Map<String, Int> = [:]
+    // Each stub, by its file and name.
+    var stubs: Map<String, Int> = [:]
     for i in 0..<program.functions.count {
         let short = shortName(textOf(program.functions[i].name))
-        if byName[short] == null {
-            byName[short] = i
+        if short.startsWith("__kernel") {
+            stubs["${program.functions[i].loc.file} $short"] = i
         }
     }
     var refused: List<Refusal> = []
@@ -305,8 +325,11 @@ pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
             continue
         }
         let name = short.drop(12)
-        let launcher = byName[launcherName(name)] ?? continue
-        let id = kernelOf(program, launcher) ?? continue
+        let id = kernelOf(program, i, name)
+        if id == null {
+            refused.add(unmade(program, i, name))
+            continue
+        }
         let code = match compileKernel(program, id, name, emit, mathPath) {
             Ok(c) -> c
             Err(r) -> {
@@ -314,12 +337,10 @@ pub fun embedKernels(program: Program, prelude: String): List<Refusal> {
                 continue
             }
         }
-        patch(program, i, placeholder("ptx", name), code.ptx)
-        let stubs = [("Msl", "msl", code.msl), ("Hsaco", "hsaco", code.hsaco), ("Spirv", "spirv", code.spirv)]
-        for (stub, what, text) in stubs {
-            let f = byName["__kernel${stub}_$name"]
-            if f != null {
-                patch(program, f, placeholder(what, name), text)
+        for (stub, what, text) in [("Ptx", "ptx", code.ptx), ("Msl", "msl", code.msl), ("Hsaco", "hsaco", code.hsaco), ("Spirv", "spirv", code.spirv)] {
+            let f = stubs["${program.functions[i].loc.file} __kernel${stub}_$name"] ?? continue
+            if not patch(program, f, placeholder(what, name), text) {
+                refused.add(unmade(program, f, name))
             }
         }
     }

@@ -338,6 +338,7 @@ fun annotationArgs(a: Analysis, file: Int, offset: Int): List<Item> {
         return []
     }
     var name = ""
+    var nameAt = 0
     var i = ann
     while i < tree.afters[ann] {
         if tree.isToken(i) {
@@ -346,6 +347,7 @@ fun annotationArgs(a: Analysis, file: Int, offset: Int): List<Item> {
             }
             if tree.kinds[i] == Kind.IDENT {
                 name = tree.textOf(i)
+                nameAt = tree.starts[i]
             }
         }
         i += 1
@@ -354,8 +356,11 @@ fun annotationArgs(a: Analysis, file: Int, offset: Int): List<Item> {
         return []
     }
     let given = namedIn(tree, args)
-    for d in a.program.annotationDefs {
-        if d.name == name {
+    // The one the name refers to; by name while the program does not say.
+    let o = a.occAt(file, nameAt)
+    let known = if o != null and o.target.kind == T_ANNOTATION then o.target.a else -1
+    for (k, d) in a.program.annotationDefs.indexed() {
+        if k == known or known < 0 and d.name == name {
             var out: List<Item> = []
             for p in d.params {
                 if not given.contains(p.name) {

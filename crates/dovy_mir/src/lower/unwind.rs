@@ -51,6 +51,7 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__dedicatedLeave" => RuntimeFn::DedicatedLeave,
         "__simEnter" => RuntimeFn::SimEnter,
         "__simLeave" => RuntimeFn::SimLeave,
+        "__clockGroup" | "__clockSettle" => RuntimeFn::ClockGroup,
         "__pinLeave" => RuntimeFn::CallbackLeave,
         "__bufferRelease" => RuntimeFn::BufferRelease,
         "__cRelease" => RuntimeFn::CRelease,

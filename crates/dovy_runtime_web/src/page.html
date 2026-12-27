@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__DOVY_TITLE__</title>
+<style>html,body{margin:0;height:100%}#dovy-ui{width:100vw;height:100vh;font:16px sans-serif}</style>
+</head>
+<body>
+<div id="dovy-ui"></div>
+<script type="module">
+import { start } from "./__DOVY_NAME__.js";
+globalThis.dovyProgram = await start();
+</script>
+</body>
+</html>

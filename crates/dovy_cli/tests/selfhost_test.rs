@@ -320,6 +320,9 @@ impl Sides {
 
     fn command(&self, command: &str, project: &str, args: &[&str]) -> (Output, Output) {
         let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            // Its warnings about functions too large to verify are the
+            // development build's alone: dovyc has no such check.
+            .env("DOVY_VERIFY_MIR", "0")
             .arg(command)
             .args(args)
             .current_dir(self.rust.join(project))
@@ -548,6 +551,35 @@ test "every failed check is reported" {
     assertThat(xs).contains(5)
 }
 "#,
+    ),
+];
+
+/// A project whose dovy.toml says how its tests compare (19.3).
+const COMPARED: &[(&str, &str)] = &[
+    ("compared/dovy.toml", include_str!("compared/dovy.toml")),
+    ("compared/src/main.dovy", "fun main() {}\n"),
+    ("compared/src/main_test.dovy", include_str!("compared/main_test.dovy")),
+    (
+        "miscompared/dovy.toml",
+        "[package]\nname = \"mc\"\nversion = \"0.1.0\"\n\n[test.recursive-comparison]\nignore-type = []\n",
+    ),
+    ("miscompared/src/main.dovy", "fun main() {}\n"),
+    ("miscompared/src/main_test.dovy", "test \"one\" { assert true }\n"),
+];
+
+/// A project whose tests turn wrapping annotations off and replace them
+/// (13.6), and one with what is refused there.
+const SWAPS: &[(&str, &str)] = &[
+    ("swaps/dovy.toml", "[package]\nname = \"sp\"\nversion = \"0.1.0\"\n"),
+    ("swaps/src/main.dovy", include_str!("swaps/main.dovy")),
+    ("swaps/src/main_test.dovy", include_str!("swaps/main_test.dovy")),
+    ("swaps/src/marks/marks.dovy", include_str!("swaps/marks.dovy")),
+    ("refused/dovy.toml", "[package]\nname = \"rf\"\nversion = \"0.1.0\"\n"),
+    ("refused/src/main.dovy", include_str!("swaps/refused.dovy")),
+    ("refused/src/main_test.dovy", include_str!("swaps/refused_test.dovy")),
+    (
+        "program/main.dovy",
+        "annotation Quiet on Function {\n    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }\n}\n\nfun main() {\n    disabling(Quiet) { print(1) }\n}\n",
     ),
 ];
 
@@ -818,6 +850,39 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     assert!(bytes.iter().any(|b| near_bytes(*b, 3856)) && bytes.iter().any(|b| near_bytes(*b, 26728)), "{bytes:?}");
     sides.bench("bench", &["making"]);
 
+    // Saved results (19.14): `--save`, `--compare` and `--check`.
+    let checked = |args: &[&str], passes: bool, wanted: &str| {
+        let (want, got) = sides.command("bench", "bench", args);
+        for (side, out) in [("rust", &want), ("dovy", &got)] {
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.success(), passes, "{side} {args:?}: {text}");
+            assert!(text.contains(wanted), "{side} {args:?} does not say `{wanted}`: {text}");
+        }
+    };
+    checked(&["making", "--dev", "--check"], false, "no results are saved as `baseline`: `dovy bench --save baseline`");
+    checked(&["making", "--dev", "--save", "a/b"], false, "`a/b` is no name for saved results");
+    checked(&["making", "--dev", "--save", "baseline"], true, "100 squares");
+    checked(&["making", "--dev", "--check", "--regress", "100000%"], true, "against `baseline`");
+    for side in [&sides.rust, &sides.dovy] {
+        // Before, 100 squares took two allocations.
+        let at = side.join("bench/target/bench/baseline.tsv");
+        let text = std::fs::read_to_string(&at).unwrap();
+        let lines: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let mut f: Vec<&str> = l.split('\t').collect();
+                assert_eq!(f.len(), 11, "{l}");
+                if f[2] == "100 squares" {
+                    f[8] = "2";
+                }
+                f.join("\t")
+            })
+            .collect();
+        std::fs::write(&at, lines.join("\n") + "\n").unwrap();
+    }
+    checked(&["making", "--dev", "--check", "--regress", "100000"], false, "allocates 10 per run, not 2");
+    checked(&["making", "--dev", "--compare", "baseline"], true, "making lists: 100 squares");
+
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
     for side in [&sides.rust, &sides.dovy] {
         for (name, text) in COMPILES {
@@ -847,6 +912,34 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         assert_eq!(read(&sides.rust).expect(name), read(&sides.dovy).expect(name), "{name}");
     }
     assert!(sides.same("compiles", &[]).contains("5 passed, 3 failed;"));
+
+    // `disabling` and `replacing` (13.6), and what they refuse.
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in SWAPS.iter().chain(COMPARED) {
+            let at = side.join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+    let report = sides.same("swaps", &[]);
+    assert!(report.contains("4 passed, 0 failed;") && !report.contains("warning"), "{report}");
+    let report = sides.same("refused", &[]);
+    for expected in [
+        "`@Mark` does not wrap functions, so a test cannot change it",
+        "`one` is not an annotation",
+        "`@Needs` cannot take the place of `@Plus`: nothing gives its parameter `tag`",
+        "`Plus` is an annotation",
+    ] {
+        assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+    }
+    let report = sides.same("compared", &[]);
+    assert!(report.contains("1 passed, 1 failed;") && report.contains("2 fields differ"), "{report}");
+    let report = sides.same("miscompared", &[]);
+    assert!(report.contains("[test.recursive-comparison]: unknown key `ignore-type`"), "{report}");
+    let (want, got) = sides.command("check", "program", &["main.dovy"]);
+    let report = plain(&want.stderr, &sides.rust);
+    assert_eq!(report, plain(&got.stderr, &sides.dovy), "`disabling` in a program");
+    assert!(report.contains("an annotation is turned off or replaced in a test only"), "{report}");
 
     // `expand` (13.9): the file, then the members its annotations generated.
     for side in [&sides.rust, &sides.dovy] {

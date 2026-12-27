@@ -497,6 +497,8 @@ const IMPURE: &[(&str, &str)] = &[
     ("__wallNanos", "reads the clock"),
     ("__cpuNanos", "reads the clock"),
     ("__sleepFor", "waits"),
+    ("__clockSettle", "waits"),
+    ("__clockGroup", "changes shared state"),
     ("__cancelTask", "cancels a task"),
     ("readLine", "reads the input"),
     ("__printError", "prints"),

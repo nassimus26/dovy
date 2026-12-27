@@ -105,7 +105,11 @@ fun main() {
 
     // The scheduler, the process and the build.
     print("carriers: ${filed.scheduler.carriers >= 1 and filed.scheduler.runQueues.count == filed.scheduler.carriers}")
-    print("cpu time: ${filed.process.cpuTime.nanos > 0}")
+    // Windows counts it in steps of about 16 ms: a program this short may
+    // have none yet, so it works until it has.
+    let until = __monotonicNanos() + 5000000000
+    while runtime.stats().process.cpuTime.nanos == 0 and __monotonicNanos() < until {}
+    print("cpu time: ${runtime.stats().process.cpuTime.nanos > 0}")
     print("started: ${filed.process.startWallNanos > 0 and filed.process.startWallNanos <= __wallNanos()}")
     print("version: ${filed.build.version != ""}")
     print("target: ${filed.build.target.contains("-")}")

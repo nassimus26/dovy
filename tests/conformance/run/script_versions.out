@@ -1,0 +1,21 @@
+[1, 2]
+-- Auto
+old: version 1, Ok(80000) [tag:d1: big]
+new: version 2, Ok(8000000) [tag:d1: big EUR]
+plain: version 2, Ok(8000000) [:]
+mixed.dovy:5: error: `crm.tag` takes 1 argument, not 2
+unserved.dovy:1: error: the script is written for `crm` version 3; this host serves versions 1 and 2
+-- Full
+old: version 1, Ok(80000) [tag:d1: big]
+new: version 2, Ok(8000000) [tag:d1: big EUR]
+plain: version 2, Ok(8000000) [:]
+mixed.dovy:5: error: too many arguments: `crm.tag` takes 1 argument
+unserved.dovy:1: error: the script is written for `crm` version 3; this host serves versions 1 and 2
+-- check and complete follow the version
+0
+[`crm.tag` takes 1 argument, not 2]
+false
+[cents, currency]
+-- only an earlier version of the same API
+`crm` version 2 is not earlier than version 1
+`serving` takes an earlier version of `crm`, not `billing`

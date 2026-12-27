@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts in a running program (chapter 31.3, versions): a host that changed
+// its API keeps the scripts written for the version before. `serving` gives
+// the current API an earlier version, whose functions the host writes over
+// what it has today; a script names its version in its first lines and is
+// checked against it, and called through it, in both engines.
+
+import script.{ScriptHost, ScriptApi, ScriptValue, Engine, RunState}
+
+// What the application has today: an amount in cents, with a currency.
+fun amountNow(id: String): (Int, String) = if id == "d1" then (8_000_000, "EUR") else (1_000, "USD")
+
+fun main() {
+    // Version 1 gave an amount in whole units and had no currency.
+    let v1 = ScriptApi("crm", version = 1)
+        .function("amount", ["id: String"], result = "Int") { call -> Ok(ScriptValue.int(amountNow(call.string(0)?).0 / 100)) }
+        .function("tag", ["id: String"]) { call ->
+            call.run.values["tag:${call.string(0)?}"] = ScriptValue.text("big")
+            Ok(ScriptValue.Null)
+        }
+    // Version 2 gives a record, and `tag` takes a label.
+    let v2 = ScriptApi("crm", version = 2)
+        .record("Money", ["cents: Int", "currency: String"])
+        .function("amount", ["id: String"], result = "Money") { call ->
+            let (cents, cur) = amountNow(call.string(0)?)
+            Ok(ScriptValue.record("Money", ["cents": ScriptValue.int(cents), "currency": ScriptValue.text(cur)]))
+        }
+        .function("tag", ["id: String", "label: String"]) { call ->
+            call.run.values["tag:${call.string(0)?}"] = ScriptValue.text(call.string(1)?)
+            Ok(ScriptValue.Null)
+        }
+    let api = v2.serving(v1)
+    print(api.versions)
+
+    let old = """
+        // script: crm 1
+        import crm
+
+        pub fun review(id: String): Int {
+            let a = crm.amount(id)
+            if a > 50_000 {
+                crm.tag(id)
+            }
+            return a
+        }
+        """
+    let new = """
+        // script: crm 2
+        import crm
+
+        pub fun review(id: String): Int {
+            let m = crm.amount(id)
+            if m.cents > 5_000_000 {
+                crm.tag(id, "big \${m.currency}")
+            }
+            return m.cents
+        }
+        """
+    // A script that names no version is written for the current one.
+    let plain = """
+        import crm
+
+        pub fun review(id: String): Int = crm.amount(id).cents
+        """
+    // Version 2 called by a script that says it is written for version 1.
+    let mixed = """
+        // script: crm 1
+        import crm
+
+        pub fun review(id: String): Int {
+            crm.tag(id, "big")
+            return crm.amount(id)
+        }
+        """
+    let unserved = "// script: crm 3\nimport crm\npub fun review(id: String): Int = 1\n"
+
+    for engine in [Engine.Auto, Engine.Full] {
+        print("-- $engine")
+        let host = ScriptHost(api = api, engine = engine)
+        for (name, src) in [("old", old), ("new", new), ("plain", plain), ("mixed", mixed), ("unserved", unserved)] {
+            match host.compile("$name.dovy", src) {
+                Ok(s) -> {
+                    let run = RunState()
+                    print("$name: version ${s.version}, ${s.call("review", [ScriptValue.text("d1")], run)} ${run.values}")
+                }
+                Err(e) -> print(e.message)
+            }
+        }
+    }
+
+    print("-- check and complete follow the version")
+    let host = ScriptHost(api = api)
+    print(host.check(old).count)
+    print(host.check(mixed).map { it.message })
+    let at = "// script: crm 1\nimport crm\nlet a = crm.amount(\"d1\")\nprint(a.".byteCount
+    print(host.complete("// script: crm 1\nimport crm\nlet a = crm.amount(\"d1\")\nprint(a.", at).map { it.label }.contains("cents"))
+    let at2 = "import crm\nlet a = crm.amount(\"d1\")\nprint(a.".byteCount
+    print(host.complete("import crm\nlet a = crm.amount(\"d1\")\nprint(a.", at2).map { it.label })
+
+    print("-- only an earlier version of the same API")
+    print(catchFailure { _ = v1.serving(v2) }.err()?.message ?? "no failure")
+    print(catchFailure { _ = v2.serving(ScriptApi("billing", version = 1)) }.err()?.message ?? "no failure")
+}
