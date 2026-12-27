@@ -1,0 +1,9 @@
+6
+9
+[1, 4]
+[3, 2, 1]
+4
+5
+4
+`wrong` ensures `isEven(n) and result >= s.lo`: result is 0, s.lo is 2
+`wrong` ensures `isEven(n) and result >= s.lo`: result is 3, s.lo is 2

@@ -39,7 +39,7 @@ error: this part of the condition of `Whole` is not read yet
 13 | type Whole = Int where it < 1.5
    |                        ^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: no value meets the condition of `Nothing`
   --> type_condition_floats.dovy:14:26
    |
@@ -53,28 +53,28 @@ error: the condition of `Long` compares `it.count` with numbers, and `String` is
 16 | type Long = String where it.count > 3
    |                          ^^^^^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Letters` is not read yet
   --> type_condition_floats.dovy:17:49
    |
 17 | type Letters = String where it.byteCount > 0 or it.count > 0
    |                                                 ^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Same` is not read yet
   --> type_condition_floats.dovy:18:26
    |
 18 | type Same = String where it == "a"
    |                          ^^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: the condition of `Text` compares `it.byteCount` with numbers, and `List<Int>` is not a `String`
   --> type_condition_floats.dovy:20:29
    |
 20 | type Text = List<Int> where it.byteCount > 0
    |                             ^^^^^^^^^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this is never a `Probability`: it is 1.5
   --> type_condition_floats.dovy:28:18
    |

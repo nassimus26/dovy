@@ -11,10 +11,11 @@
 
 use std::rc::Rc;
 
-use dovy_syntax::SyntaxKind::*;
 use smallvec::smallvec;
 
-use super::{COUNTED, Named, Reader, Said, form_of};
+use dovy_syntax::SyntaxKind::*;
+
+use super::{COUNTED, Named, Reader, Said, form_of, no_field, old_of};
 use crate::check::known::Linear;
 use crate::check::prove::{BY_TYPE, Exact, Fact, Facts, Form, Ineq};
 use crate::ty::IntTy;
@@ -88,16 +89,19 @@ fn type_of(base: &str) -> Option<Ty> {
     }
 }
 
-/// The types of a question are given by name, with no field.
-fn no_field(_: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
-    Err(Default::default())
-}
-
 /// Reads one clause given as text.
 fn read(r: &mut Reader, text: &str) -> Option<Said> {
     let tree = dovy_syntax::parse(&format!("fun f() requires {text}\n{{}}\n")).syntax();
     let clause = tree.descendants().find(|n| n.kind() == CONTRACT)?;
     r.condition(&clause.children().next()?).ok()
+}
+
+/// Whether the clause calls a predicate (32.7): only the same text says the
+/// same of it.
+fn opaque(text: &str) -> bool {
+    let tree = dovy_syntax::parse(&format!("fun f() requires {text}\n{{}}\n")).syntax();
+    let clause = tree.descendants().find(|n| n.kind() == CONTRACT);
+    clause.is_some_and(|c| c.descendants().any(|n| n.kind() == CALL_EXPR && old_of(&n).is_none()))
 }
 
 /// The comparisons of a clause, each as `a - b`.
@@ -106,6 +110,7 @@ fn compared(said: &Said, out: &mut Vec<Linear>) {
         Said::All(parts) | Said::Any(parts) => parts.iter().for_each(|p| compared(p, out)),
         Said::Not(a) => compared(a, out),
         Said::Compare(_, a, b) => out.extend(a.minus(b)),
+        Said::Call(_) => {}
         // No type of a float is read here.
         Said::Bound(..) => {}
     }
@@ -140,6 +145,15 @@ pub fn implied(q: &Question, back: bool) -> Answer {
 }
 
 fn ask(q: &Question, back: bool) -> Option<Answer> {
+    let (from, to) = if back { (&q.new, &q.old) } else { (&q.old, &q.new) };
+    if to.iter().any(|t| opaque(t) && !from.contains(t) && !q.assumed.contains(t)) {
+        return None;
+    }
+    // Where a predicate is part of what is assumed, numbers alone show
+    // nothing to the contrary.
+    let conds = q.params.iter().chain(&q.result).flat_map(|w| &w.conds);
+    let shows = !from.iter().chain(&q.assumed).chain(conds).any(|t| opaque(t));
+
     let hir = Hir::default();
     // A parameter of another type is left out: a clause that names it is
     // one that cannot be read.
@@ -148,7 +162,9 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
     let result = q.result.as_ref().and_then(|w| type_of(&w.base));
     let mut r = Reader::new(&hir, &no_field, &TYPES, &params, result, q.ensures);
-    let all = |r: &mut Reader, texts: &[String]| texts.iter().map(|t| read(r, t)).collect::<Option<Vec<Said>>>();
+    let all = |r: &mut Reader, texts: &[String]| {
+        texts.iter().filter(|t| !opaque(t)).map(|t| read(r, t)).collect::<Option<Vec<Said>>>()
+    };
     // The places are numbered in this order, whichever way is asked.
     let (old, new) = (all(&mut r, &q.old)?, all(&mut r, &q.new)?);
     // A `requires` is said of what an `inout` parameter held on entry.
@@ -164,7 +180,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     // The conditions of the types: of the parameters, then of the result.
     let wholes = known.iter().enumerate().map(|(i, k)| (Some(i), k.0)).chain(q.result.iter().map(|w| (None, w)));
     for (param_at, w) in wholes {
-        for text in &w.conds {
+        for text in w.conds.iter().filter(|t| !opaque(t)) {
             let it = [param("it", &w.base)?];
             let mut r = Reader::new(&hir, &no_field, &TYPES, &it, None, false);
             let said = read(&mut r, text)?;
@@ -198,6 +214,9 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     }
     if to.iter().all(|f| facts.prove(f).proved) {
         return Some(Answer::Implied);
+    }
+    if !shows {
+        return None;
     }
 
     // A quotient is not a number to choose.

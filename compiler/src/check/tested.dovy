@@ -19,7 +19,7 @@
 
 import syntax.{Kind, Tree}
 import types.{TypeKind, BOOL, NEVER}
-import hir.{Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, placeSum}
+import hir.{Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, placeSum, isOpaque}
 
 const KNOWN: String = "known-condition"
 
@@ -191,6 +191,12 @@ extend FactFlow {
         // A comparison of constants is a switch: `if LEVEL > 2`.
         if holds != null and not placesIn(holds).isEmpty {
             let other = contraryOf(holds)
+            if isOpaque(holds) {
+                let (said, why) = saidBefore(holds, other, exact)
+                st = here
+                tests.found.add(KnownTest(start, end, kind, said, why, false))
+                return said
+            }
             let yes = st.facts.prove(holds)
             let no = st.facts.prove(other)
             if yes.proved and no.proved {
@@ -214,6 +220,17 @@ extend FactFlow {
         st = here
         tests.found.add(KnownTest(start, end, kind, verdict, facts, written))
         return verdict
+    }
+
+    // The same of a test `f` that calls a predicate (32.7), whose contrary
+    // is `other`: known where the predicate said it of the same values.
+    fun saidBefore(f: Form, other: Form, exact: Bool): (Int, List<(String, Int)>) {
+        let yes = st.knows(f)
+        let no = st.knows(other)
+        if yes and not no and exact {
+            return (ALWAYS, self.saidOfCalls(f))
+        }
+        return if no and not yes then (NEVER_SO, self.saidOfCalls(other)) else (OPEN, [])
     }
 
     // --------------------------------------------------- null and Bool
@@ -368,7 +385,9 @@ extend FactFlow {
         }
     }
 
-    fun saysYesOrNo(p: Int): Bool = places[p].key.kind == K_NULL or places[p].key.kind == K_FLAG
+    // The call of a predicate is a place that is not one of these.
+    fun saysYesOrNo(p: Int): Bool =
+        p < places.count and (places[p].key.kind == K_NULL or places[p].key.kind == K_FLAG)
 
     // Whether `f` is about null or a `Bool`, not about numbers.
     internal fun isYesOrNo(f: Form): Bool = placesIn(f).any({ p -> saysYesOrNo(p) })

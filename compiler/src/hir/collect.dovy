@@ -4393,6 +4393,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         parentParts()
         fieldsKnown = true
         self.readClauses()
+        self.resolvePredicates()
         self.inheritContracts()
         resolveBounds()
         resolveDefaults()

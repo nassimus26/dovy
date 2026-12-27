@@ -44,6 +44,16 @@ struct Read<'n> {
     part: Option<(BinOp, i64)>,
 }
 
+/// What a test of `c` reads for each of its names: a local that is the
+/// number itself or, with `false`, that has it as its part.
+fn divided<'n>(reads: &[(LocalId, bool)], c: &'n Clause) -> Vec<Read<'n>> {
+    let from = |(&(local, whole), n): (&(LocalId, bool), &'n Named)| {
+        let path: &[usize] = if whole { &[] } else { &n.path };
+        Read { local, path, count: n.count && !whole, ty: n.ty, part: n.part }
+    };
+    reads.iter().zip(&c.named).map(from).collect()
+}
+
 /// Whether `func` has a clause of this kind.
 pub(super) fn has_clause(hir: &crate::Hir, func: FuncId, ensures: bool) -> bool {
     hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
@@ -78,7 +88,9 @@ impl BodyCk<'_> {
         let mut pledges: Vec<_> = std::mem::take(&mut self.pledges).into_iter().collect();
         pledges.sort_by_key(|p| p.0.0);
         for (at, pledge) in pledges {
-            let clauses = self.clauses(pledge.func, false);
+            let (opaque, clauses): (Vec<_>, Vec<_>) =
+                self.clauses(pledge.func, false).into_iter().partition(|c| !c.calls.is_empty());
+            opaque.iter().for_each(|c| self.not_known(c, &pledge));
             self.check_pledge(at, &clauses, &pledge);
         }
         let mut ends: Vec<_> = std::mem::take(&mut self.ends).into_iter().collect();
@@ -210,7 +222,8 @@ impl BodyCk<'_> {
                     reads.push((local, true));
                 }
             }
-            stmts.extend(self.clause_check(pledge.func, c, &reads, range));
+            let whole = |i: Option<usize>| Some(pledge.args[i?]?.0);
+            stmts.extend(self.clause_check(pledge.func, c, &reads, &whole, range));
         }
         self.body.exprs[at.0 as usize].kind = ExprKind::Block { stmts, tail: None };
     }
@@ -252,7 +265,9 @@ impl BodyCk<'_> {
                     (None, None) => {}
                 }
             }
-            out.extend(self.clause_check(self.func, c, &reads, range));
+            let own = self.own_params();
+            let whole = |i: Option<usize>| i.map_or(tmp, |i| Some(own[i]));
+            out.extend(self.clause_check(self.func, c, &reads, &whole, range));
         }
         out
     }
@@ -377,20 +392,35 @@ impl BodyCk<'_> {
         }
     }
 
-    /// What a clause names is read from `reads`, a local that is the number
-    /// itself or, with `false`, that has it as its part:
-    /// `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
-    fn clause_check(&mut self, func: FuncId, c: &Clause, reads: &[(LocalId, bool)], range: TextRange) -> Option<Stmt> {
+    /// The clause `c` as a test: what it names is read from `reads`, a local
+    /// that is the number itself or, with `false`, that has it as its part,
+    /// and `whole` holds what its predicates are called with.
+    pub(super) fn clause_test(
+        &mut self,
+        c: &Clause,
+        reads: &[(LocalId, bool)],
+        whole: &dyn Fn(Option<usize>) -> Option<LocalId>,
+        range: TextRange,
+    ) -> Option<ExprId> {
         if reads.len() != c.named.len() {
             return None;
         }
-        let from = |(&(local, whole), n): (&(LocalId, bool), _)| {
-            let n: &Named = n;
-            let path: &[usize] = if whole { &[] } else { &n.path };
-            Read { local, path, count: n.count && !whole, ty: n.ty, part: n.part }
-        };
-        let divided: Vec<Read> = reads.iter().zip(&c.named).map(from).collect();
-        let test = self.said_test(&c.said, &divided, range);
+        let calls = c.calls.iter().map(|call| self.clause_call(call, whole, range)).collect::<Option<Vec<_>>>()?;
+        let divided = divided(reads, c);
+        Some(self.said_test(&c.said, &divided, &calls, range))
+    }
+
+    /// `require(clause, "`f` requires `a <= b`: a is 3, b is 1")`.
+    fn clause_check(
+        &mut self,
+        func: FuncId,
+        c: &Clause,
+        reads: &[(LocalId, bool)],
+        whole: &dyn Fn(Option<usize>) -> Option<LocalId>,
+        range: TextRange,
+    ) -> Option<Stmt> {
+        let test = self.clause_test(c, reads, whole, range)?;
+        let divided = divided(reads, c);
         let word = if c.ensures { "ensures" } else { "requires" };
         let mut parts = Vec::new();
         let mut before = format!("`{}` {word} `{}`", self.short_name(func), c.text);
@@ -442,19 +472,20 @@ impl BodyCk<'_> {
         if count { self.count_member(read, range) } else { read }
     }
 
-    fn said_test(&mut self, said: &Said, reads: &[Read], range: TextRange) -> ExprId {
+    fn said_test(&mut self, said: &Said, reads: &[Read], calls: &[ExprId], range: TextRange) -> ExprId {
         match said {
             Said::All(parts) | Said::Any(parts) => {
                 let logic = if matches!(said, Said::All(_)) { Logic::And } else { Logic::Or };
-                let a = self.said_test(&parts[0], reads, range);
-                let b = self.said_test(&parts[1], reads, range);
+                let a = self.said_test(&parts[0], reads, calls, range);
+                let b = self.said_test(&parts[1], reads, calls, range);
                 self.alloc(ExprKind::Logic(logic, a, b), Ty::Bool, range)
             }
             Said::Not(a) => {
-                let a = self.said_test(a, reads, range);
+                let a = self.said_test(a, reads, calls, range);
                 self.alloc(ExprKind::Unary(crate::UnOp::Not, a), Ty::Bool, range)
             }
             Said::Compare(op, a, b) => self.compare(*op, a, b, reads, range),
+            Said::Call(k) => calls[*k],
             Said::Bound(op, at, x) => {
                 let read = self.read_named(&reads[*at], range);
                 let x = self.alloc(ExprKind::Lit(Lit::Float(*x)), self.ty(read), range);
