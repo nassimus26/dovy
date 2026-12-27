@@ -98,6 +98,20 @@ fn a_check_that_every_call_proves_is_left_out() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A test whose answer is known leaves nothing in the program (32.10), in a
+/// dev build too: neither the test nor the code that never runs.
+#[test]
+fn the_code_behind_a_settled_test_is_left_out() {
+    let out = std::env::temp_dir().join(format!("dovy-settled-{}", std::process::id()));
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/conformance/run/settled_tests.dovy");
+    let built = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", program, "-o"]).arg(&out).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let binary = std::fs::read(&out).unwrap();
+    let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(holds("live noisy or") && !holds("DEAD"));
+    std::fs::remove_file(&out).unwrap();
+}
+
 /// `--facts --json` on facts/data.dovy gives facts/data.json, laid out here
 /// for reading.
 #[test]

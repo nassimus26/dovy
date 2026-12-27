@@ -5,16 +5,16 @@
 // patterns, and the built-in operations, as in
 // crates/dovy_mir/src/lower.rs.
 
+import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL, BI_TO_C, BI_FROM_C}
+import check.{B_EQ, B_GE, B_LE, B_LT}
 import check.{Body, Expr, Pat, Lit}
 import check.{E_LOCAL, E_FIELD, E_BLOCK, E_CALL}
-import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
-import check.{B_EQ, B_GE, B_LE, B_LT}
-import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL, BI_TO_C, BI_FROM_C}
+import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
-import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, Const, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
 import mir.{localPlace, runtimeSymbol, hexOf, textOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS, OBJECT_HEADER, TYPE_INFO_WORDS}
+import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 
 extend Lower {
     // Room for the digits of a number shown in a function's own memory.
@@ -116,6 +116,9 @@ extend FnLower {
         }
         // A check of the compiler's own that every call proves.
         if b == BI_REQUIRE and body.proved.contains(e) {
+            return Val.None
+        }
+        if b == BI_REQUIRE and self.always(args[0], 1) {
             return Val.None
         }
         if b == BI_REQUIRE or b == BI_ASSERT {
@@ -483,6 +486,9 @@ extend FnLower {
         let result = if rm != null then temp(rm) else null
         let join = newBlock()
         for arm in x.arms {
+            if body.neverTaken.contains(arm.pat) {
+                continue
+            }
             let next = newBlock()
             if arm.pat >= 0 and x.a >= 0 {
                 matchPat(arm.pat, place, sty, next)
@@ -504,16 +510,16 @@ extend FnLower {
     fun placeIn(v: Val, m: MTy?): Place? {
         match v {
             Val.Mem(p) -> return p
-            Val.Op(o) -> {
+            Val.Op(o)  -> {
                 match o {
                     Operand.Copy(p) -> return p
-                    else -> {}
+                    else            -> {}
                 }
                 let t = temp(m ?? MTy.I64)
                 assign(t, Rvalue.Use(o))
                 return t
             }
-            Val.None -> return null
+            Val.None   -> return null
         }
     }
 

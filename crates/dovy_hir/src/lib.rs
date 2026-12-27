@@ -1662,6 +1662,10 @@ pub struct Body {
     /// check: `xs[i]`, read or written, integer arithmetic, conversions,
     /// and `x += 1` by its `x`. In order.
     pub proved: Vec<ExprId>,
+    /// The tests with the one answer they can give, and the patterns that
+    /// never match, which are not in the program made (32.10). In order.
+    pub settled: Vec<(ExprId, bool)>,
+    pub never_taken: Vec<PatId>,
 }
 
 impl Body {

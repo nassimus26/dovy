@@ -17,9 +17,9 @@
 // facts live and die as those of numbers do, and never join them: a
 // condition of a type is proved as without them.
 
+import hir.{Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, placeSum}
 import syntax.{Kind, Tree}
 import types.{TypeKind, BOOL, NEVER}
-import hir.{Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, placeSum}
 
 const KNOWN: String = "known-condition"
 
@@ -44,7 +44,14 @@ pub value KnownTest(
     internal written: Bool,
 ) {
     internal fun moved(delta: Int): KnownTest =
-        KnownTest(start + delta, end + delta, kind, verdict, facts.map { f -> (f.0, f.1 + delta) }, written)
+        KnownTest(
+            start + delta,
+            end + delta,
+            kind,
+            verdict,
+            facts.map { f -> (f.0, f.1 + delta) },
+            written,
+        )
 }
 
 // The tests of a body, as they are read.
@@ -52,6 +59,10 @@ internal class TestsSeen {
     // Whether they are noted.
     internal var wanted = false
     internal var found: List<KnownTest> = []
+    // What each condition, and each pattern of an arm, was found to give
+    // wherever it was read.
+    internal var answers: Map<Int, Int> = [:]
+    internal var arms: Map<Int, Int> = [:]
     // The text of the test being read: its parts that stand for all of it,
     // as the two comparisons of `x in 1..9`, are not tests.
     internal var wholeStart = -1
@@ -136,6 +147,7 @@ extend FactFlow {
         if needed {
             tests.needed = outerStart >= 0
             tests.found.add(KnownTest(x.start, x.end, T_TEST, OPEN, [], false))
+            tests.answers[e] = OPEN
             return t
         }
         let told = tests.told
@@ -147,6 +159,8 @@ extend FactFlow {
         let asked = t.holds
         let holds = if asked != null and t.yes.agrees(before, asked) then asked else null
         let verdict = note(x.start, x.end, tests.kind, before, holds, exact)
+        // Code read twice must give it both times.
+        tests.answers[e] = if (tests.answers[e] ?? verdict) == verdict then verdict else OPEN
         return match verdict {
             ALWAYS   -> TestSplit(t.yes, t.no.never(), t.holds, t.fails)
             NEVER_SO -> TestSplit(t.yes.never(), t.no, t.holds, t.fails)
@@ -176,7 +190,23 @@ extend FactFlow {
         let takesAll = later.any({ b -> b.guard < 0 and (b.pat < 0 or body.pats[b.pat].kind == P_WILD or body.pats[b.pat].kind == P_BIND) })
         if takesAll {
             let p = body.pats[a.pat]
-            let _ = note(p.start, p.end, T_ARM, st, says, false)
+            let verdict = note(p.start, p.end, T_ARM, st, says, false)
+            tests.arms[a.pat] = if (tests.arms[a.pat] ?? verdict) == verdict then verdict else OPEN
+        }
+    }
+
+    // Keeps the conditions with one answer, and the patterns that never
+    // match, for the program made.
+    internal fun keepAnswers() {
+        for (e, v) in tests.answers {
+            if v != OPEN {
+                body.settled[e] = if v == ALWAYS then 1 else 0
+            }
+        }
+        for (p, v) in tests.arms {
+            if v == NEVER_SO {
+                body.neverTaken.add(p)
+            }
         }
     }
 
@@ -523,11 +553,11 @@ fun isTestAt(tree: Tree, t: KnownTest): Bool {
 
 fun saidOfTest(pass: LintPass, file: Int, t: KnownTest): Problem {
     let what = match {
-        t.kind == T_ARM                                -> "this arm is never taken"
-        t.kind == T_REQUIRE and t.verdict == NEVER_SO  -> "this `require` always fails"
-        t.kind == T_REQUIRE                            -> "this `require` always holds"
-        t.verdict == NEVER_SO                          -> "this test is always false"
-        else                                           -> "this test is always true"
+        t.kind == T_ARM                               -> "this arm is never taken"
+        t.kind == T_REQUIRE and t.verdict == NEVER_SO -> "this `require` always fails"
+        t.kind == T_REQUIRE                           -> "this `require` always holds"
+        t.verdict == NEVER_SO                         -> "this test is always false"
+        else                                          -> "this test is always true"
     }
     let help = match {
         t.kind == T_ARM       -> "remove the arm"

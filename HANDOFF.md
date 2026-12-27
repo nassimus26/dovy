@@ -105,7 +105,9 @@ kind of fact reaches it with no more work. `check/flow/near.rs` and
 `check/near.dovy` choose the names worth following when a body has nothing else
 to prove; a new source of facts about a name says so there too. The quick fix, the
 clean-up of a whole file and `dovy fix` remove such tests (`lsp/known.rs` of
-`dovy_cli`, `lsp_known.dovy`).
+`dovy_cli`, `lsp_known.dovy`). A test the lint finds is in no build, dev builds
+included (32.10): `Body.settled` and `Body.never_taken`, read by
+`lower/settled.rs` of `dovy_mir` and `lower/settled.dovy`.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`

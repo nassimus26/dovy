@@ -267,6 +267,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     flow.value(root);
     flow.keep_word();
     let tested = std::mem::take(&mut flow.tests.found);
+    let (settled, never_taken) = flow.tests.settled();
     flow.ask_callers();
     let mut proved: Vec<ExprId> = flow.proofs.iter().filter(|i| *i.1).map(|i| *i.0).collect();
     proved.sort_unstable_by_key(|e| e.0);
@@ -292,6 +293,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
     ck.body.proved = proved;
     ck.check_the_rest();
     ck.body.tested = tested;
+    ck.body.settled = settled;
+    ck.body.never_taken = never_taken;
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
