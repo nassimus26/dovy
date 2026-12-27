@@ -1,0 +1,18 @@
+// `@NoCount` (10.15): what an operation that makes a collection gives is
+// owned, and returning it moves it. For a list this is accepted, for a map
+// it is not, even an empty one of numbers.
+@NoCount
+fun list(): List<Int> {
+    var xs: List<Int> = []
+    return xs
+}
+
+@NoCount
+fun map(): Map<Int, Int> {
+    var m: Map<Int, Int> = [:]
+    return m
+}
+
+fun main() {
+    print(list().count + map().count)
+}

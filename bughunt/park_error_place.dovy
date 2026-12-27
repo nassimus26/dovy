@@ -1,0 +1,14 @@
+// 11.6: the place of the error is the call `slow(n)`. `dovyc` takes the
+// whole of `slow(n) ?? 0`.
+fun slow(n: Int): Int? {
+    sleep(1ms)
+    return n
+}
+
+shared class Store(var n: Int = 0) {
+    pub fun read(): Int = slow(n) ?? 0
+}
+
+fun main() {
+    print(Store().read())
+}
