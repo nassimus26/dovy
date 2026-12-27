@@ -38,7 +38,7 @@ xgboost = ">=2.0"
 lightgbm = ">=4.0"
 onnx = ">=1.16"
 onnxruntime = ">=1.18"
-tokenizers = ">=0.19"
+tokenizers = ">=0.19,<1"       # 1.0 has no training and no offsets
 opencv-python-headless = ">=4.10"
 ```
 
