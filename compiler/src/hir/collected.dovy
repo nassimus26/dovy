@@ -1481,6 +1481,19 @@ pub class Collected(c: Collector) {
     // Whether the packages `a` and `b` are of one project, not the prelude.
     pub fun oneProject(a: Int, b: Int): Bool = c.pkgs.oneProject(a, b)
 
+    // Whether `file` is of the project checked, not of the standard library
+    // or a dependency.
+    pub fun ownFile(file: Int): Bool {
+        let pkg = pkgOf(file)
+        let name = pkgName(pkg)
+        var root = 0
+        while root < c.pkgs.names.count and c.pkgs.names[root] != "" {
+            root += 1
+        }
+        let from = if root < c.pkgs.names.count then root else 0
+        return not name.startsWith("std.") and not name.contains(".std.") and oneProject(from, pkg)
+    }
+
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.
     pub fun derivesFormat(adt: Int): Bool {
@@ -1788,6 +1801,9 @@ pub class Collected(c: Collector) {
 
     // Whether the project is a library, which has no `fun main`.
     pub get library: Bool = c.layout.library
+
+    // Whether the program is built for a recorded run (chapter 33.4).
+    pub get recorded: Bool = c.layout.recorded
 
     pub get effectsOf: String = c.layout.effectsOf
 

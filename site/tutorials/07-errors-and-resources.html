@@ -170,7 +170,7 @@ Err(NotANumber(text=oops))
 </ul>
 <p>There are no exceptions: a function that can fail says so in its type, and the compiler makes sure every error is handled or passed on.</p>
 <p>When <code>main</code> itself returns <code>Result&lt;Unit&gt;</code> and ends with an <code>Err</code>, the program prints the error and the way it came, from where the <code>Err</code> was made through each <code>?</code> that passed it on, then exits with status 1:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: 'oops' is not a number
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: 'oops' is not a number
   at parsePercent  main.dovy:20
   at average       main.dovy:30
   at main          main.dovy:45</code></pre></div>

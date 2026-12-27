@@ -3,34 +3,79 @@
 
 // ------------------------------------------------------------ highlighting
 
-const KEYWORDS = new Set(("fun let var if else match for in while return enum value class trait " +
-  "shared async await import pub internal extend where true false null not and or is as any some " +
-  "unsafe use break continue then").split(" "));
+const words = (s) => new Set(s.split(" "));
+const KEYWORDS = {
+  dovy: words("fun let var if else match for in while return enum value class trait const mut inout static super self " +
+    "shared async await import pub protected internal extend override where true false null not and or is as any some " +
+    "unsafe use break continue then weak assert"),
+  sql: words("select from where and or not null is in as on set insert into values update delete create alter drop table " +
+    "index view collection key space replication publication subscription join left right inner outer group order by having limit offset " +
+    "primary references foreign unique default check constraint with using returning begin commit rollback if exists " +
+    "asc desc distinct union all case when then else end add column to for grant revoke subscribe between like true false"),
+  code: words("import from export const let var function return if else for while class interface extends implements public private " +
+    "protected static final void int long char double float struct new def with as in is not and or None True False true false null async await try except"),
+  go: words("package import func return var const type struct interface if else for range go defer map chan switch case module require nil true false"),
+  sh: words("git cd cargo export dovy curl docker podman pip npm brew sudo"),
+};
+// Words that are keywords only where the next word is the name of what they
+// declare: `type Port = ...`, but `x.type` and `type = 1`.
+const DECLARES = /^(?:type|open|annotation|comptime|seq|get|set|init|lazy|blocking)(?=\s+(?:@?[A-Za-z_]))/;
+const NAMED = /^(?:(?:test|bench)(?=\s+")|(?:init|get|set)(?=\s*\{))/;
 
 function highlight(el) {
   const src = el.textContent;
-  const lang = el.className;
-  let out = "";
-  let i = 0;
+  const lang = el.classList[0] || "";
+  const dovy = lang === "dovy";
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const span = (cls, s) => `<span class="tok-${cls}">${esc(s)}</span>`;
+  if (lang === "" || lang === "plain") return;
+  if (lang === "out" || lang === "console") {
+    // What a program or the compiler prints: only the marks that help to
+    // read it, since its words are not code.
+    el.innerHTML = src.split("\n").map((line) => {
+      const m = line.match(/^(\s*)(error(?:\[\w+\])?|failure|warning|help|note|FAIL)(?=[: ])/);
+      if (m) return m[1] + span(/^(warning|help|note)/.test(m[2]) ? "warn" : "err", m[2]) + esc(line.slice(m[0].length));
+      const cmd = line.match(/^(\S*\$ )(.*?)(\s+#\s.*)?$/);
+      if (cmd) return span("com", cmd[1]) + `<b class="tok-cmd">${esc(cmd[2])}</b>` + (cmd[3] ? span("com", cmd[3]) : "");
+      return esc(line);
+    }).join("\n");
+    return;
+  }
+  const hash = lang === "sh" || lang === "conf";
+  const comment = hash ? /^#[^\n]*/ : lang === "sql" ? /^--[^\n]*/ : lang === "markup" ? /^(?:<!--[\s\S]*?-->|\{#[\s\S]*?#\})/ :
+    lang === "ebnf" ? /^\(\*[\s\S]*?\*\)/ : /^(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/)/;
+  const known = KEYWORDS[lang];
+  let out = "";
+  let i = 0;
+  let before = "";
   while (i < src.length) {
     const rest = src.slice(i);
     let m;
-    if ((m = rest.match(lang === "sh" ? /^#[^\n]*/ : /^\/\/[^\n]*/))) {
+    if ((m = rest.match(comment)) && (!hash || /^$|\s/.test(src[i - 1] || ""))) {
       out += span("com", m[0]);
-    } else if ((m = rest.match(/^"(?:[^"\\\n]|\\.)*"/))) {
+    } else if ((m = rest.match(/^r?"""[\s\S]*?"""/)) || (m = rest.match(dovy ? /^r?"(?:[^"\\\n]|\\.)*"/ : /^"(?:[^"\\\n]|\\.)*"/))) {
       out += span("str", m[0]);
-    } else if (lang === "dovy" && (m = rest.match(/^@[A-Za-z]+/))) {
+    } else if ((lang === "sql" || lang === "code" || lang === "ebnf") && (m = rest.match(/^'(?:[^'\\\n]|\\.)*'/))) {
+      out += span("str", m[0]);
+    } else if ((dovy || lang === "code") && (m = rest.match(/^@[A-Za-z]\w*/))) {
       out += span("ann", m[0]);
-    } else if ((m = rest.match(/^\d+(?:\.\d+)?[a-z]?/))) {
+    } else if (lang === "markup" && (m = rest.match(/^<\/?[A-Za-z][\w-]*|^\/?>/)) && !(m[0] === ">" && src[i - 1] === " ")) {
+      out += span("kw", m[0]);
+    } else if (lang === "conf" && /(^|\n)[ \t]*$/.test(src.slice(0, i)) && (m = rest.match(/^\[[^\]\n]+\]+|^[\w."-]+(?=\s*[=:])/))) {
+      out += span(m[0][0] === "[" ? "kw" : "ty", m[0]);
+    } else if (dovy && (m = rest.match(DECLARES) || rest.match(NAMED)) && !/[\w.]/.test(src[i - 1] || "")) {
+      out += span("kw", m[0]);
+    } else if ((m = rest.match(/^(?:0[xXbo][\dA-Fa-f_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?[A-Za-z%]*)/))) {
       out += span("num", m[0]);
     } else if ((m = rest.match(/^[A-Za-z_]\w*/))) {
       const w = m[0];
-      if (lang === "dovy" && KEYWORDS.has(w)) out += span("kw", w);
-      else if (lang === "dovy" && /^[A-Z]/.test(w)) out += span("ty", w);
-      else if (lang === "sh" && /^(git|cd|cargo|export|dovy)$/.test(w)) out += span("kw", w);
+      const after = src[i - 1] === ".";
+      if (known && !after && known.has(lang === "sql" ? w.toLowerCase() : w)) out += span("kw", w);
+      else if ((dovy || lang === "code" || lang === "go") && (/^[A-Z]/.test(w) || (dovy && /^[iuf](?:8|16|32|64|128)$/.test(w)))) out += span("ty", w);
+      else if (dovy && before === "fun") out += span("fn", w);
+      else if (lang === "ebnf" && /^\s*=/.test(rest.slice(w.length))) out += span("ty", w);
       else out += esc(w);
+      before = w;
     } else {
       m = [rest[0]];
       out += esc(m[0]);
@@ -207,7 +252,7 @@ if (navToggle) {
 // (the same command with DOVY_SCRIPT_WORKER set); the others are marked
 // as needing the compiler.
 {
-  const blocks = [...document.querySelectorAll(".code-card pre code.dovy")];
+  const blocks = [...document.querySelectorAll(".code-card pre code.dovy:not(.frag)")];
   const fnv = (text) => {
     let h = 0xcbf29ce484222325n;
     for (const b of new TextEncoder().encode(text)) {

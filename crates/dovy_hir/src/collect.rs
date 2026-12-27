@@ -1265,10 +1265,16 @@ impl Cx {
                     return Ty::Error;
                 }
                 let shared = node.children_with_tokens().any(|t| t.kind() == SHARED_KW);
-                let f = self.hir.fn_shared(params, ret, shared);
-                match node.children().find(|n| n.kind() == ANNOTATION) {
-                    Some(a) => self.convention(file, &a, f),
-                    None => f,
+                let written: Vec<SyntaxNode> = node.children().filter(|n| n.kind() == ANNOTATION).collect();
+                if let [a] = &written[..]
+                    && crate::marks::mark_of(a).is_none()
+                {
+                    let f = self.hir.fn_shared(params, ret, shared);
+                    return self.convention(file, a, f);
+                }
+                match crate::marks::written(self, file, &written) {
+                    Some(marks) => self.hir.fn_marked(params, ret, crate::FnMarks { shared, ..marks }),
+                    None => Ty::Error,
                 }
             }
             _ => {
@@ -1285,8 +1291,8 @@ impl Cx {
             self.error(
                 file,
                 annotation.text_range(),
-                "the annotation of a function type is `@Convention(C)`",
-                Some("it makes the type a C function pointer (chapter 15.2)".into()),
+                "the annotations of a function type are `@NoSuspend`, `@NoAlloc`, `@NoFail` and `@Convention(C)`",
+                Some("the first three say what its functions never do (chapter 34); the last makes it a C function pointer (chapter 15.2)".into()),
             );
             return Ty::Error;
         }
@@ -2632,11 +2638,12 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
 
 fn not_shareable(cx: &mut Cx, file: usize, range: TextRange, class: &str, ty: Ty) {
     let shown = cx.hir.show(ty);
+    let help = crate::gohandles::help(&cx.hir, ty);
     cx.error(
         file,
         range,
         format!("a field of the `shared class` `{class}` must be safe to share, and `{shown}` is not"),
-        Some("use a `shared class`, a value, or a collection of them".into()),
+        Some(help.unwrap_or("use a `shared class`, a value, or a collection of them").into()),
     );
 }
 
@@ -2773,6 +2780,7 @@ fn builtin_result(cx: &mut Cx) {
         impls: Vec::new(),
         shared: false,
         trusted: false,
+        confined: false,
         open: false,
         parent: None,
         inherited: 0,
@@ -3255,6 +3263,7 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
             && kind == AdtKind::Class
             && cx.pkgs.pkg_of(file) == cx.pkgs.prelude
             && !HANDS_ITEMS.contains(&name.as_str()),
+        confined: crate::gohandles::confined(cx.pkgs.name_of(file), &name) == Some(true),
         open: false,
         parent: None,
         inherited: 0,
@@ -5345,6 +5354,7 @@ fn trait_header(
         impls: Vec::new(),
         shared: false,
         trusted: false,
+        confined: false,
         open: false,
         parent: None,
         inherited: 0,

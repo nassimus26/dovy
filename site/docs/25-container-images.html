@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Container images · Dovy documentation</title>
-<meta name="description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub. Every build of Dovy and of its products runs on the smallest Linux image: built on m…">
+<meta name="description" content="Dovy and its products are ready as container images, for x64 and arm64, on GitHub, Quay.io and Docker Hub.">
 <link rel="canonical" href="https://dovy.cc/docs/25-container-images.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/25-container-images.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Container images · Dovy documentation">
-<meta property="og:description" content="Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub. Every build of Dovy and of its products runs on the smallest Linux image: built on m…">
+<meta property="og:description" content="Dovy and its products are ready as container images, for x64 and arm64, on GitHub, Quay.io and Docker Hub.">
 <meta property="og:url" content="https://dovy.cc/docs/25-container-images.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Container images",
-  "description": "Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub. Every build of Dovy and of its products runs on the smallest Linux image: built on m…",
+  "description": "Dovy and its products are ready as container images, for x64 and arm64, on GitHub, Quay.io and Docker Hub.",
   "url": "https://dovy.cc/docs/25-container-images.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,9 +126,14 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Container images</h1>
-<p class="hero-lead">Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub. <strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with <code>dovy</code> are fully static, so they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.</p>
+<p class="hero-lead">Dovy and its products are ready as container images, for x64 and arm64, on GitHub, Quay.io and Docker Hub.</p>
 </header>
+<p>They are very small: a program built with Dovy runs in an empty image, with nothing else inside.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, with every release from 0.3.0. They are on three registries: the GitHub Container Registry, Quay.io and Docker Hub.</p>
+<p><strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build with <code>dovy</code> are fully static, so they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program: no shell, no package manager, nothing to patch but the program itself.</p>
 <p>The images are OCI images: Docker, Podman, containerd, Kubernetes and every other OCI runtime run them.</p>
+</details>
 <h2 id="the-images">The images</h2>
 <div class="table"><table>
 <tr><th>Image</th><th>What it is</th><th>Ports</th><th>Tags</th></tr>
@@ -155,7 +160,7 @@ cd hello &amp;&amp; docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run<
 <p>Use it in CI, or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.5.2</code>).</p>
 <h2 id="your-program-on-an-empty-image">Your program on an empty image</h2>
 <p>A program built on <code>dovy:alpine</code> is static, so its own image needs nothing else:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FROM ghcr.io/nassimus26/dovy:alpine AS build
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dockerfile</em></div><pre><code class="conf">FROM ghcr.io/nassimus26/dovy:alpine AS build
 WORKDIR /work
 COPY . .
 RUN dovy build --release -o /app
@@ -176,13 +181,16 @@ psql "host=localhost user=dovy password=secret"</code></pre></div>
 <tr><td>TLS</td><td><code>--tls-cert FILE --tls-key FILE</code> (PEM chain, PKCS#8 key), and <code>--require-tls</code> to refuse plain connections</td></tr>
 <tr><td>Stop</td><td><code>docker stop</code> sends SIGTERM: the server stops accepting, then syncs the database</td></tr>
 </table></div>
-<p>A cluster runs the same image on each node, with its id, its cluster address and the seeds; it waits for <code>--nodes</code> nodes before it serves. Ranges keep 3 replicas (<code>--replicas</code>), are split as they grow, and move by themselves when a node joins or is lost for <code>--lost-after</code> seconds (10). A node added later takes <code>--join</code>:</p>
+<details class="deep"><summary>Read more</summary>
+<p>A cluster runs the same image on each node, with its id, its cluster address and the seeds; it waits for <code>--nodes</code> nodes before it serves.</p>
+<p>Ranges keep 3 replicas (<code>--replicas</code>), are split as they grow, and move by themselves when a node joins or is lost for <code>--lost-after</code> seconds (10). A node added later takes <code>--join</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d --name db1 --network dovy -v db1:/data -e DOVY_DB_PASSWORD=secret ghcr.io/nassimus26/dovy-db \
   --listen 0.0.0.0:5432 --data /data --node-id 1 --cluster db1:7700 --seeds db1:7700 --nodes 3
 # db2 and db3 the same, with --node-id 2 / 3 and --cluster db2:7700 / db3:7700
 docker run -d --name db4 --network dovy -v db4:/data -e DOVY_DB_PASSWORD=secret ghcr.io/nassimus26/dovy-db \
   --listen 0.0.0.0:5432 --data /data --node-id 4 --cluster db4:7700 --seeds db1:7700,db2:7700 --join</code></pre></div>
 <p>Every node answers SQL. <a href="../dovy-db/clusters.html">Clusters</a> explains ranges, rebalancing and failover.</p>
+</details>
 <h2 id="dovy-cache">Dovy-Cache</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --port 6379 --requirepass secret
 redis-cli -a secret PING</code></pre></div>

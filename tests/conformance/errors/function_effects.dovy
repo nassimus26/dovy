@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@NoSuspend` by the one rule of 34.1: a function value a marked function
+// calls, itself or by handing it on, must have the mark in its type; a mark
+// on a trait's method or an `open` one holds what implements or replaces it
+// (34.4); what an `open` call may reach counts.
+
+@NoSuspend
+fun apply(f: () -> Unit) {
+    f()
+}
+
+class Holder(pub let h: () -> Unit)
+
+fun each(f: () -> Unit) {
+    f()
+}
+
+@NoSuspend
+fun viaField(x: Holder) {
+    each(x.h)
+}
+
+@NoSuspend
+fun viaList(xs: List<() -> Unit>) {
+    xs.forEach { h -> h() }
+}
+
+trait Sink {
+    @NoSuspend
+    fun put(x: Int)
+}
+
+class Slow : Sink {
+    fun put(x: Int) {
+        sleep(1ms)
+    }
+}
+
+open class Base {
+    pub open fun go() {
+        print(1)
+    }
+}
+
+class Sub : Base() {
+    pub override fun go() {
+        sleep(1ms)
+    }
+}
+
+@NoSuspend
+fun viaOpen(b: Base) {
+    b.go()
+}
+
+open class Meter {
+    @NoSuspend
+    pub open fun read(): Int = 1
+}
+
+class Remote : Meter() {
+    pub override fun read(): Int {
+        sleep(1ms)
+        return 2
+    }
+}
+
+@NoSuspend
+fun total(m: Meter): Int = m.read()
+
+fun main() {
+    apply { sleep(1ms) }
+    viaField(Holder({ sleep(1ms) }))
+    viaList([{ sleep(1ms) }])
+    viaOpen(Sub())
+    Slow().put(1)
+    print(total(Remote()))
+}

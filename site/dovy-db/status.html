@@ -133,6 +133,10 @@
 <tr><td>Transactions</td><td>ACID transactions over every data model; serializable, repeatable read and read committed on one node; PostgreSQL's row, table and advisory locks with <code>nowait</code>, <code>skip locked</code> and lock timeouts; deadlock detection; savepoints</td><td><a href="transactions.html">Transactions</a></td></tr>
 <tr><td>Distributed transactions</td><td>Serializable transactions across ranges and nodes, by two-phase commit over Raft-replicated ranges; intents of a lost coordinator resolved once</td><td><a href="clusters.html">Clusters</a></td></tr>
 <tr><td>Data models</td><td>Row and column tables, documents, key-value, vectors (exact and HNSW), full text, geospatial data, graphs, time series, mixed in one transaction and one SQL statement</td><td><a href="data-models.html">Data models</a></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Area</th><th>What works</th><th>Page</th></tr>
 <tr><td>Full-text search</td><td>Inverted indexes kept with the rows, English and French, trigrams, phrases, prefixes, misspelt words, BM25, highlights, facets, live queries; PostgreSQL's <code>tsvector</code>, <code>tsquery</code> and <code>gin</code> in SQL; hybrid ranking with vectors; sharded on a cluster</td><td><a href="full-text-search.html">Full-text search</a></td></tr>
 <tr><td>Geospatial data</td><td>Every kind of geometry in two dimensions, WKT, WKB and GeoJSON, <code>geometry</code> and <code>geography</code> columns, over 70 of PostGIS's functions, reference systems, a spatial index; no overlays (<code>ST_Union</code>, <code>ST_Intersection</code>), heights or spheroid</td><td><a href="geospatial.html">Geospatial data</a></td></tr>
 <tr><td>SQL and the wire protocol</td><td>A SQL subset with joins, aggregates, indexes, constraints and locking clauses; <code>alter table ... add column</code> without rewriting the rows; PostgreSQL's wire protocol with TLS and SCRAM-SHA-256</td><td><a href="sql-reference.html">SQL reference</a></td></tr>
@@ -145,6 +149,7 @@
 <tr><td>Reactive</td><td>Key, row, graph and vector watches; live SQL, live documents, live aggregates, live top-n, live geo regions and time-series windows, on one database and over a cluster; <code>LISTEN</code>/<code>NOTIFY</code> and <code>SUBSCRIBE</code> over the wire protocol</td><td><a href="reactive.html">Reactive API</a></td></tr>
 <tr><td>Fault and stress tests</td><td>Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters<details class="more"><summary>Read more</summary><ul><li>deterministic simulations replayable from a seed; the <code>db/stress</code> campaign: bank invariants, an isolation checker, lock storms, SQL and pgbench over the wire, a kill -9 loop, cluster chaos with node joins, crashes, losses, partitions, a power cut of every node and crashes during splits and moves, with an integrity pass and a progress watchdog on every run</li></ul></details></td><td><a href="testing.html">Testing</a></td></tr>
 </table></div>
+</details>
 <h2 id="beyond-step-51">Beyond step 5.1</h2>
 <div class="table"><table>
 <tr><th>Item</th><th>Status</th></tr>

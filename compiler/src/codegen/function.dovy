@@ -1121,7 +1121,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             }
             return
         }
-        if symbol == "dovy_rt_atomic_load" or symbol == "dovy_rt_atomic_store" or symbol == "dovy_rt_atomic_swap" or symbol == "dovy_rt_atomic_cas" or symbol == "dovy_rt_atomic_add" {
+        if not m.program.recorded and (symbol == "dovy_rt_atomic_load" or symbol == "dovy_rt_atomic_store" or symbol == "dovy_rt_atomic_swap" or symbol == "dovy_rt_atomic_cas" or symbol == "dovy_rt_atomic_add") {
             // An element of a `List<Int>`'s block, changed by one atomic
             // instruction rather than a call (chapter 28.4).
             let list = vals[0].text

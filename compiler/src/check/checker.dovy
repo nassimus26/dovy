@@ -9,7 +9,7 @@
 // so that the bodies that are ported can be compared with the Rust ones.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
+import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32, SHARED, effectsOf}
 import hir.{closestName, reflects, resultHelp, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_TRAIT_INIT, SOURCE_FIELD_SETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
@@ -4204,19 +4204,30 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun coerce(e: Int, w: Type) {
         let got = ty(e)
         let target = strip(w)
-        // A `shared` function where a plain one is expected; a named
-        // function, which captures nothing, where a `shared` one is.
-        if got.kind == TypeKind.Fn and target.kind == TypeKind.Fn and got != target and types.function(types.paramsOf(got), types.resultOf(got) ?? ERROR, false) == types.function(types.paramsOf(target), types.resultOf(target) ?? ERROR, false) {
-            let toShared = types.isShared(target)
+        // A `shared` or marked function where a plain one is expected; a
+        // named function, which captures nothing, where a `shared` one is,
+        // and any lambda where a marked one is: the pass over the call graph
+        // holds it to the marks of its type (chapter 34).
+        if got.kind == TypeKind.Fn and target.kind == TypeKind.Fn and got != target and types.withMarks(got, 0) == types.withMarks(target, 0) {
+            let has = types.marksOf(got)
+            let needs = types.marksOf(target)
             let x = body.exprs[e]
-            if not toShared or (x.kind == E_LAMBDA and x.places.count == 0) {
-                body.exprs[e].ty = target
+            let written = x.kind == E_LAMBDA
+            let shares = (needs & SHARED) == 0 or (has & SHARED) != 0 or (written and x.places.count == 0)
+            if shares and (written or (effectsOf(needs) & ~has) == 0) {
+                if written or (effectsOf(has) & ~needs) == 0 {
+                    body.exprs[e].ty = target
+                } else {
+                    // The value keeps the marks this place does not ask
+                    // for, for the pass to see.
+                    wrap(e, E_BLOCK, target)
+                }
                 if w != target {
                     lift(e, w)
                 }
                 return
             }
-            error(x.start, "expected `${show(target)}`, found `${show(got)}`", x.end, "a function value is `shared` when it is written as a lambda where a `shared` function is expected")
+            error(x.start, "expected `${show(target)}`, found `${show(got)}`", x.end, if shares then "a function value gets a mark such as `@NoSuspend` where a lambda or the name of a function is given to a type that has it" else "a function value is `shared` when it is written as a lambda where a `shared` function is expected")
             return
         }
         // Any static value is a `dyn` (chapter 2.15).
@@ -5782,14 +5793,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let end = tree.ends[node]
         let h = expect.hint
         let wantTy: Type? = if h != null then types.inner(h) ?? h else null
-        var shared = false
+        // `shared` and the effects it is held to (chapter 34).
+        var marks = 0
         var wantParams: List<Type?>? = null
         var wantRet: Type? = null
         var partialRet: Type? = null
         let open = openInf
         openInf = null
         if wantTy != null and isFn(wantTy) {
-            shared = types.isShared(wantTy)
+            marks = types.marksOf(wantTy)
             var ps: List<Type?> = []
             for t in types.paramsOf(wantTy) {
                 let unknown = open != null and open.open(types, t)
@@ -5960,10 +5972,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if not ok {
             return errorExpr(start, end)
         }
-        if shared {
+        if (marks & SHARED) != 0 {
             self.checkSharedCaptures(captures, start)
         }
-        let e = alloc(E_LAMBDA, types.function(ptys, r, shared), start, end)
+        let e = alloc(E_LAMBDA, types.marked(ptys, r, marks), start, end)
         e.items = params
         e.a = b
         e.places = captures

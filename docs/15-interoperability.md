@@ -586,11 +586,12 @@ How Go's types arrive:
 | Several results | A tuple |
 | `context.Context` first | Left out: `context.Background()` is passed |
 | `...T` | `List<T>` |
-| `func` parameters and results | Dovy functions `shared (A) -> R`; a parameter is nullable, `null` being `nil` |
+| `func` parameters and results | Dovy functions `(A) -> R`; a parameter is `shared` and nullable, `null` being `nil` |
 | Channels (direction from the type or from Go's source) | `Channel<T>` of those types or of handles |
-| Structs, pointers, interfaces, other values | A `shared` class holding the Go value (`url.URL`, `strings.Builder`), nullable where Go allows `nil` |
+| Structs, pointers, interfaces, other values | A handle class holding the Go value (`url.URL`, `strings.Builder`), nullable where Go allows `nil` |
 
 - **Go values stay in Go.** A handle class holds a `cgo.Handle`, so Go's collector keeps the value while Dovy holds it, and frees it when the Dovy object goes away or `close()` is called. Methods are methods, struct fields have getters and setters (`u.Host()`, `u.setHost("x")`), `T.zero()` makes a zero value, and printing one prints what `fmt.Print` prints.
+- **One fiber.** Most Go types may not be used by two goroutines at once, so a Go value stays on the fiber that has it: capturing one in `async`, in a `shared` lambda or in a list that crosses fibers is a compile error. Read what the task needs first (`let host = u.Host()`), or make the value inside the task, which may return it. For a type Go documents as safe for concurrent use, name it in `[go] concurrent`.
 - **Errors and panics.** An `error` result is a `Result`, so `?` passes it on and `errors.Is(e.value, io.EOF())` works. A panic, a nil dereference included, fails the calling fiber with `Go panic: ...` and Go's stack; `catchFailure` catches it.
 - **Fibers.** A Go call is a foreign call: it pins its fiber for the call and runs on the carrier's C stack, and a long call gets a replacement carrier, so many fibers call Go in parallel. All Go code of a program shares one Go runtime.
 - **Buffers.** A `[]byte` parameter that Go writes into is `inout Bytes` (`r.Read(&buf)`); one Go only reads is a plain `Bytes` (`bytes.NewReader(data)`). The bridge decides by reading Go's source, through the functions it calls, and keeps `inout` when unsure.
@@ -603,6 +604,7 @@ How Go's types arrive:
 [go]
 version = "1.23.4"                                 # optional: pins the Go release, which Go fetches by itself
 instantiate = ["slices.Max[[]int]"]                # optional: instances of generic Go functions and types
+concurrent = ["net/http.Client"]                   # optional: types safe for concurrent use, whose values may cross fibers
 
 [go-dependencies]
 "github.com/google/uuid" = "v1.6.0"                # from the Go module proxy

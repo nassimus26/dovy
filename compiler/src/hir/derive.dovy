@@ -338,12 +338,21 @@ pub fun lambdaImplText(tree: Tree, decl: Int): String {
     if f < 0 {
         return ""
     }
+    var marks = ""
     // A `mut fun` cannot be called through `any`, which is all a lambda
     // gives; `Self` would be the hidden class, which a lambda cannot name.
     for n in tree.nodes(f) {
         let k = tree.kinds[n]
-        if k == Kind.ANNOTATION or k == Kind.MODIFIERS or k == Kind.TYPE_PARAMS or k == Kind.WHERE_CLAUSE {
+        if k == Kind.MODIFIERS or k == Kind.TYPE_PARAMS or k == Kind.WHERE_CLAUSE {
             return ""
+        }
+        // The effects the method is held to are those of the function
+        // (34.4).
+        if k == Kind.ANNOTATION {
+            if tree.textOf(n).trim() != "@NoSuspend" {
+                return ""
+            }
+            marks = "@NoSuspend "
         }
     }
     var k = f
@@ -391,5 +400,5 @@ pub fun lambdaImplText(tree: Tree, decl: Int): String {
         tys.add(tree.textOf(t))
         pnames.add(tree.textOf(pn))
     }
-    return "class __Lambda_$name$paramsText(__f: (${tys.join(", ")}) -> $ret) : $name$args {\n    fun ${tree.textOf(fnameAt)}(${written.join(", ")}): $ret = __f(${pnames.join(", ")})\n}\n"
+    return "class __Lambda_$name$paramsText(__f: $marks(${tys.join(", ")}) -> $ret) : $name$args {\n    fun ${tree.textOf(fnameAt)}(${written.join(", ")}): $ret = __f(${pnames.join(", ")})\n}\n"
 }

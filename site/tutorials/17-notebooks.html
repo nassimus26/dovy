@@ -122,36 +122,36 @@ jupyter lab</code></pre></div>
 var limit = 15.0</code></pre></div>
 <p>The next cell uses them. When a cell ends with an expression, its value is shown under it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">readings.filter { r -&gt; r &gt; limit }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[19.8, 15.1]</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">[19.8, 15.1]</code></pre></div>
 <p>A <code>var</code> is the same variable in every cell, and in every closure that uses it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let over: () -&gt; Int = { readings.filter { r -&gt; r &gt; limit }.count }
 limit = 13.0
 over()</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">4</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">4</code></pre></div>
 <h2 id="each-cell-runs-once">Each cell runs once</h2>
 <p>Reading a large file, asking a server or training a model happens when its cell runs, and not again. This cell stands for such work; the ones after it use what it made:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">print("reading a large file...")
 sleep(200ms)
 let words = "the quick brown fox jumps over the lazy dog".split(" ")</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">reading a large file...</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">reading a large file...</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">words.filter { w -&gt; w.byteCount == 5 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[quick, brown, jumps]</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">[quick, brown, jumps]</code></pre></div>
 <p>A resource opened with <code>use</code> in a cell stays open too, until its name is bound again or the kernel stops.</p>
 <h2 id="change-a-function-as-you-go">Change a function as you go</h2>
 <p>Declare a function or a type again and the cells after it use the new one:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun score(word: String): Int = word.byteCount
 score("quick")</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">5</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">5</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun score(word: String): Int = word.byteCount * 10
 score("quick")</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">50</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">50</code></pre></div>
 <p>A value whose type is declared again is let go, since it was made with the old one: make it again from the new type.</p>
 <h2 id="a-mistake-costs-nothing">A mistake costs nothing</h2>
 <p>A cell that does not compile, or fails while it runs, shows why, and the names it would have bound are not kept. Everything from the earlier cells is still there:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let sixth = readings[5]</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">index out of range</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">index out of range</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">readings.count</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">5</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">5</code></pre></div>
 <h2 id="work-that-goes-on-between-cells">Work that goes on between cells</h2>
 <p>A task started in <code>TaskScope.root</code> belongs to the session, not to its cell. It keeps running while you write the next one:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{Atomic}
@@ -166,7 +166,7 @@ TaskScope.root.spawn {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let before = samples.load()
 sleep(100ms)
 samples.load() &gt; before</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">true</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">true</code></pre></div>
 <p>What such a task prints between cells appears under the last cell that ran.</p>
 <h2 id="show-more-than-text">Show more than text</h2>
 <p>Figures from <code>python.matplotlib</code> are drawn under the cell, and pandas and Polars frames are shown as tables. A type of your own is shown your way when it implements <code>jupyter.Rich</code>:</p>

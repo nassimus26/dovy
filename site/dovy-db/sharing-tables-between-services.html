@@ -126,7 +126,7 @@
 <h1>Sharing a table between services</h1>
 <p class="hero-lead">One service owns a table. Other services need a copy of it in their own database, kept up to date. Dovy-DB does the copying; this page is about <strong>who decides what</strong>.</p>
 </header>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">   accounts service (owner)                         billing service (consumer)
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">   accounts service (owner)                         billing service (consumer)
   ┌────────────────────────────────┐               ┌──────────────────────────────────┐
   │ config/app.toml                │               │ config/app.toml                  │
   │   [subscribers.billing]   ① ───┼── password ──▶│   [sources.accounts]             │
@@ -148,7 +148,7 @@
 </details>
 <h2 id="who-does-what-in-three-steps">Who does what, in three steps</h2>
 <p><strong>① The owner's configuration lists the databases it shares with.</strong> Each one gets a name and a password. The name is how the owner's code refers to it, and the role that database connects as.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># accounts: config/app.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf"># accounts: config/app.toml
 [subscribers.billing]
 password = "${env:BILLING_SYNC_PASSWORD}"
 
@@ -159,6 +159,7 @@ password = "${file:/run/secrets/shipping-sync}"</code></pre></div>
 @Published("customers", version = 1, to = ["billing", "shipping"])
 @Table("customers")
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p><strong>③ The consumer's annotation names the source and where it keeps the copy.</strong> <code>from</code> is the owner, <code>@Table</code> is the consumer's own table name, chosen freely. The fields are the columns it keeps, and <code>filter</code> the rows.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// billing
 @Table("customers")
@@ -170,6 +171,7 @@ value BillingCustomer(@Id id: Int, name: String, @Computed("lower(email)") email
 @Replicated(from = "accounts", publication = "customers", version = 1, filter = "city is not null")
 value Recipient(@Id id: Int, name: String, city: String?)</code></pre></div>
 <p>That is all. The owner never learns where billing stores its copy, and billing never sees the owner's tables: only the publication's columns.</p>
+</details>
 <h2 id="side-by-side">Side by side</h2>
 <div class="table"><table>
 <tr><th></th><th>Owner (accounts)</th><th>Consumer (billing)</th></tr>
@@ -199,7 +201,7 @@ fun serve(db: Database, cfg: AccountsConfig): Result&lt;PgServer&gt; {
 }</code></pre></div>
 <p><code>customerV1Publication()</code> is <code>create or replace publication</code>: run at every start, it creates the version the first time, does nothing when nothing changed, takes a new query behind the same columns, and sets exactly the databases of <code>to</code>. A changed contract (other columns, another key) is refused: publish <code>version = 2</code> beside it.</p>
 <h2 id="the-consumers-code">The consumer's code</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># billing: config/app.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf"># billing: config/app.toml
 [sources.accounts]
 url = "postgresql://billing@accounts-db:5432/accounts"
 password-from = "env:ACCOUNTS_SYNC_PASSWORD"</code></pre></div>
@@ -257,7 +259,7 @@ fun follow(db: Database, cfg: BillingConfig): Result&lt;Replications&gt; {
 </details>
 <h2 id="run-it">Run it</h2>
 <p><a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a> is the system above: <code>accounts</code>, <code>billing</code> and <code>shipping</code>, three programs with three databases, and <code>accounts_contracts</code>, the package of the owner's publication types that all three compile against. <code>./run.sh</code> builds and starts them, prints each copy as it changes, then writes the data map:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">accounts: publishes customers v1 to billing, shipping
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">accounts: publishes customers v1 to billing, shipping
 accounts: serving on port 5541
 shipping: recipients = [1 Ada Paris, 3 Cy Lyon]
 billing: customers = [1 Ada ada@example.org, 2 Bob bob@example.org]

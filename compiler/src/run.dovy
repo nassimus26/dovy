@@ -12,7 +12,7 @@ import fs
 import os
 
 // The options of a build that take a value.
-const VALUED: List<String> = ["-o", "--std", "--prelude", "--runtime", "--target", "--pgo", "--cpu", "--group", "-p", "--package"]
+internal const VALUED: List<String> = ["-o", "--std", "--prelude", "--runtime", "--target", "--pgo", "--cpu", "--group", "-p", "--package"]
 
 // `dovyc run [PATH] [OPTIONS] [-- ARGS]`: the program's exit status, or
 // 1 when it does not build or does not start.
@@ -21,6 +21,9 @@ internal fun runCommand(args: List<String>): Int {
     var program: List<String> = []
     var named = false
     var watching = false
+    // `--record [FILE]` and `--record-limit SIZE` (chapter 33.4).
+    var recording: String? = null
+    var limit: String? = null
     var i = 1
     while i < args.count {
         let a = args[i]
@@ -33,6 +36,34 @@ internal fun runCommand(args: List<String>): Int {
             i += 1
             continue
         }
+        if a == "--record" {
+            i += 1
+            recording = ""
+            if i < args.count and not args[i].startsWith("-") {
+                recording = args[i]
+                i += 1
+            }
+            continue
+        }
+        if a.startsWith("--record=") {
+            recording = a.drop(9)
+            i += 1
+            continue
+        }
+        if a == "--record-limit" or a.startsWith("--record-limit=") {
+            if a == "--record-limit" {
+                i += 1
+                if i >= args.count {
+                    printError("error: `--record-limit` needs a value")
+                    return 2
+                }
+                limit = args[i]
+            } else {
+                limit = a.drop(15)
+            }
+            i += 1
+            continue
+        }
         build.add(a)
         if VALUED.contains(a) and i + 1 < args.count {
             i += 1
@@ -41,6 +72,22 @@ internal fun runCommand(args: List<String>): Int {
             named = true
         }
         i += 1
+    }
+    if limit != null and recording == null {
+        printError("error: `--record-limit` is for a recorded run: add `--record`")
+        return 2
+    }
+    if recording != null and watching {
+        printError("error: `--record` records one run: it does not go with `--watch`")
+        return 1
+    }
+    var file = recording ?? ""
+    if not named and (file.endsWith(".dovy") or file != "" and fs.isDirectory(file)) {
+        // `dovyc run --record main.dovy`: the word after `--record` is the
+        // program, not a recording to write over it.
+        build.insert(1, file)
+        file = ""
+        named = true
     }
     if not named {
         // The project around the current directory.
@@ -55,6 +102,24 @@ internal fun runCommand(args: List<String>): Int {
             return 2
         }
     }
+    let wrong = oneProgram(request)
+    if wrong != null {
+        return wrong
+    }
+    // A single file builds in a directory of this run, so that runs side
+    // by side never write each other's objects; it is removed at the end.
+    let scratch = runScratch()
+    let status = if recording != null then recordedRun(request, scratch, file, limit, program) else if watching then watchedRun(request, scratch, program) else built(request, scratch, program)
+    removeAll(scratch)
+    return status
+}
+
+internal fun runScratch(): String = fs.join(fs.join(os.tempDir(), "dovy-run"), "${__monotonicNanos()}")
+
+// Whether `request` names one program for this machine, a member of a
+// workspace chosen with `-p` included; else the exit status, once the
+// reason is printed.
+internal fun oneProgram(request: BuildRequest): Int? {
     if request.group != null {
         printError("error: `dovy run` runs one program; choose it with `-p`")
         return 1
@@ -79,17 +144,7 @@ internal fun runCommand(args: List<String>): Int {
         printError("error: `dovy run` runs programs for this machine (${targetName(os.target())}); build for $name with `dovy build --target $name`, then run the program there")
         return 1
     }
-    // A single file builds in a directory of this run, so that runs side
-    // by side never write each other's objects; it is removed at the end.
-    let scratch = fs.join(fs.join(os.tempDir(), "dovy-run"), "${__monotonicNanos()}")
-    if watching {
-        let status = watchedRun(request, scratch, program)
-        removeAll(scratch)
-        return status
-    }
-    let status = built(request, scratch, program)
-    removeAll(scratch)
-    return status
+    return null
 }
 
 // How long a kept build may go unused before it is removed, and how old
@@ -213,21 +268,28 @@ fun built(request: BuildRequest, scratch: String, program: List<String>): Int {
             kept.keep(exe)
         }
     }
+    // A program a signal ended has no exit status.
+    let status = started(exe, program, [:]) ?? return 1
+    return if status < 0 then 1 else status
+}
+
+// Run the program at `exe` with `more` added to its environment: its exit
+// status, minus the signal that ended it, or null when it did not start,
+// which is printed.
+internal fun started(exe: String, program: List<String>, more: Map<String, String?>): Int? {
     // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
-    var env: Map<String, String?> = [:]
+    var env = more
     if os.env("DOVY_PROFILE") == null {
         env["DOVY_PROFILE"] = "dev"
     }
-    let started = match os.start(exe, program, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
+    let child = match os.start(exe, program, env = env, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit) {
         Ok(p)  -> p
         Err(e) -> {
             printError("error: cannot run $exe: ${e.message}")
-            return 1
+            return null
         }
     }
-    let status = started.wait().ok() ?? -1
-    // A program a signal ended has no exit status.
-    return if status < 0 then 1 else status
+    return child.wait().ok() ?? -1
 }
 
 // How long a program asked to end has before it is ended by force.

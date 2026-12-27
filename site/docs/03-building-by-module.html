@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Building by module · Dovy documentation</title>
-<meta name="description" content="Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…">
+<meta name="description" content="Dovy is one repository with several products: the language, the database, the interface toolkit, the AI packages. Build only the ones you need.">
 <link rel="canonical" href="https://dovy.cc/docs/03-building-by-module.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/03-building-by-module.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Building by module · Dovy documentation">
-<meta property="og:description" content="Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…">
+<meta property="og:description" content="Dovy is one repository with several products: the language, the database, the interface toolkit, the AI packages. Build only the ones you need.">
 <meta property="og:url" content="https://dovy.cc/docs/03-building-by-module.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Building by module",
-  "description": "Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…",
+  "description": "Dovy is one repository with several products: the language, the database, the interface toolkit, the AI packages. Build only the ones you need.",
   "url": "https://dovy.cc/docs/03-building-by-module.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -126,15 +126,24 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Building by module</h1>
-<p class="hero-lead">Dovy is one repository with several products in it: the language (the <code>dovy</code> tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a <strong>module</strong> that you build only when you need it. Building the language never builds the database or the UI, and a program that uses the database never pulls in the UI.</p>
+<p class="hero-lead">Dovy is one repository with several products: the language, the database, the interface toolkit, the AI packages. Build only the ones you need.</p>
 </header>
+<p>It is the same in your own project: a program contains only the modules it uses.</p>
+<details class="deep"><summary>Read more</summary>
+<p>Dovy is one repository with several products in it: the language (the <code>dovy</code> tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI).</p>
+<p>Each product is a <strong>module</strong> that you build only when you need it. Building the language never builds the database or the UI, and a program that uses the database never pulls in the UI.</p>
 <p>This holds at two levels: when you build this repository, and when your own project uses one of the modules.</p>
+</details>
 <h2 id="1-the-modules-of-this-repository">1. The modules of this repository</h2>
 <div class="table"><table>
 <tr><th>Module</th><th>Directory</th><th>What it is</th><th>Built by</th></tr>
 <tr><td><code>core</code></td><td><code>crates/</code>, <code>std/</code></td><td>The <code>dovy</code> tool: compiler, runtime, package manager, language server, and the standard library compiled into it</td><td>Cargo</td></tr>
 <tr><td><code>db-drivers</code></td><td><code>db-drivers/</code></td><td>The drivers of other vendors' databases: <code>db-drivers/postgres</code> (PostgreSQL), <code>db-drivers/mysql</code> (MySQL and MariaDB), <code>db-drivers/mongo</code> (MongoDB, with its document repositories in <code>mongo.docs</code>), <code>db-drivers/sqlite</code> (SQLite, through the system's library).<details class="more"><summary>Read more</summary><ul><li>The standard library keeps the vendor-neutral APIs they implement: <code>sql</code> and <code>data</code></li></ul></details></td><td><code>dovy</code></td></tr>
 <tr><td><code>db</code></td><td><code>db/</code></td><td>Dovy-DB (<a href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/01-sharded-database.md">design</a>, <a href="../dovy-db/index.html">docs</a>)<details class="more"><summary>Read more</summary><ul><li><code>db/core</code> (storage engine, transactions, locks, catalog), <code>db/sql</code> (the relational model), <code>db/server</code> (the PostgreSQL server, with TLS and passwords), <code>db/documents</code> (the document model), <code>db/vectors</code> (vector search), <code>db/search</code> (full-text search), <code>db/hybrid</code> (text and vectors in one ranking), <code>db/geo</code> (geospatial data), <code>db/graph</code> (graphs), <code>db/timeseries</code> (time series), <code>db/keyspaces</code> (key-value with indexes), <code>db/migrate</code> (schema versioning), <code>db/s3</code> (backups in S3 and compatible object stores)</li></ul></details></td><td><code>dovy</code></td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Module</th><th>Directory</th><th>What it is</th><th>Built by</th></tr>
 <tr><td><code>stream</code></td><td><code>stream/</code></td><td>Dovy-Stream (<a href="../dovy-stream/index.html">docs</a>), Phase 5: <code>stream/broker</code> (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), <code>stream/server</code> (the <code>dovy-stream</code> command)</td><td><code>dovy</code></td></tr>
 <tr><td><code>ui</code></td><td><code>ui/</code></td><td>Dovy-UI (<a href="../spec/30-user-interfaces.html">chapter 30</a>), Phase 5</td><td><code>dovy</code></td></tr>
 <tr><td><code>ai</code></td><td><code>ai/</code></td><td>Dovy-AI, Phase 5</td><td><code>dovy</code></td></tr>
@@ -144,8 +153,10 @@
 <tr><td><code>keystores</code></td><td><code>packages/keystore-*</code></td><td>Key stores (Java key stores)</td><td><code>dovy</code></td></tr>
 <tr><td><code>ml-native</code></td><td><code>packages/xgboost</code>, <code>packages/lightgbm</code>, <code>packages/onnxruntime</code></td><td>XGBoost, LightGBM and ONNX Runtime through their C APIs, and <code>ml</code> layers exported to ONNX: models run with no Python</td><td><code>dovy</code></td></tr>
 </table></div>
-<p><code>core</code> is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's <a href="https://github.com/nassimus26/dovy/blob/main/dovy.toml"><code>dovy.toml</code></a> as a <a href="../spec/12-modules-and-packages.html">workspace</a> with one group per module. The <code>dovy</code> tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as <code>ui/</code> before Phase 5, is a module with no packages, and building it does nothing.</p>
-<p><strong>The rule between modules.</strong> <code>core</code> depends on no other module. Every other module depends on <code>core</code> and on the modules it declares, through <code>path</code> dependencies in its packages' <code>dovy.toml</code>, never by reaching into another module's files. A test fails when a package depends on a module it has not declared, so no module grows a hidden dependency that would make you build more than you asked for.</p>
+<p><code>core</code> is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's <a href="https://github.com/nassimus26/dovy/blob/main/dovy.toml"><code>dovy.toml</code></a> as a <a href="../spec/12-modules-and-packages.html">workspace</a> with one group per module.</p>
+<p>The <code>dovy</code> tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as <code>ui/</code> before Phase 5, is a module with no packages, and building it does nothing.</p>
+<p><strong>The rule between modules.</strong> <code>core</code> depends on no other module. Every other module depends on <code>core</code> and on the modules it declares, through <code>path</code> dependencies in its packages' <code>dovy.toml</code>, never by reaching into another module's files.</p>
+<p>A test fails when a package depends on a module it has not declared, so no module grows a hidden dependency that would make you build more than you asked for.</p>
 <div class="table"><table>
 <tr><th>Module</th><th>May depend on</th></tr>
 <tr><td><code>db-drivers</code></td><td><code>core</code></td></tr>
@@ -155,7 +166,9 @@
 <tr><td><code>hosting</code></td><td><code>db-drivers</code> (the MySQL driver, for sites' databases)</td></tr>
 <tr><td><code>3d</code></td><td><code>ui</code> (only <code>3d/ui</code> and its examples: the <code>dovy3d</code> package depends on <code>core</code> alone)</td></tr>
 </table></div>
-<p>Building or testing the <code>db</code> group needs librdkafka (<code>sudo apt install librdkafka-dev</code>, <code>brew install librdkafka</code>). The <code>ml-native</code> group needs the three libraries it binds (<code>brew install xgboost lightgbm onnxruntime</code>; on Linux, the distribution's packages or the shared libraries of the official releases in <code>/usr/local/lib</code>).</p>
+<p>Building or testing the <code>db</code> group needs librdkafka (<code>sudo apt install librdkafka-dev</code>, <code>brew install librdkafka</code>).</p>
+<p>The <code>ml-native</code> group needs the three libraries it binds (<code>brew install xgboost lightgbm onnxruntime</code>; on Linux, the distribution's packages or the shared libraries of the official releases in <code>/usr/local/lib</code>).</p>
+</details>
 <h2 id="2-building">2. Building</h2>
 <p><code>build.sh</code> builds <code>core</code> with Cargo, then the modules named, with the <code>dovy</code> it just built:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./build.sh                  # core only: the dovy tool, at target/release/dovy
@@ -170,21 +183,24 @@ dovy test --group db,ui     # the tests of two modules
 dovy check --group ai       # the errors of a module, with nothing built
 dovy build --group all -j 2 # two packages at a time (the default is one for each processor)
 dovy build -p dovydb_sql    # one package, and the packages it depends on</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>A package outside the group that a member depends on is built as that member's dependency, never as a target of its own: <code>dovy build -p dovydb_sql</code> builds <code>db/core</code> because the SQL package needs it, and nothing else.</p>
 <p><code>dovy test --group db</code> builds the tests of the group's packages at once, then runs them one package after the other, in order: two packages' tests never run together, so they may use the same port or file.</p>
 <p><strong>Tests.</strong> <code>cargo test --workspace</code> tests <code>core</code> and, through <code>crates/dovy_cli/tests/build.rs</code>, every module, which is what continuous integration runs. To test <code>core</code> without a module, name the modules you want in <code>DOVY_MODULES</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">DOVY_MODULES=core cargo test --workspace      # the language only
 DOVY_MODULES=core,db cargo test --workspace   # the language and the database</code></pre></div>
 <p>Without <code>DOVY_MODULES</code>, every module is tested.</p>
+</details>
 <h2 id="3-using-a-module-in-your-own-project">3. Using a module in your own project</h2>
 <p>A module is a set of packages, so a project uses one by depending on the packages it needs, like any other dependency (<a href="../spec/12-modules-and-packages.html">chapter 12.4</a>). Nothing is installed beside the <code>dovy</code> tool, and a project that does not depend on a module never downloads or compiles it.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 # Dovy-DB embedded in the program: the engine and the relational model.
 dovydb     = { git = "github.com/nassimus26/dovy", dir = "db/core", version = "0.1" }
 dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "db/sql", version = "0.1" }</code></pre></div>
 <p>A program that talks to another vendor's database depends on its driver the same way, and keeps writing against <code>sql</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
 postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", version = "0.1" }</code></pre></div>
+<details class="deep"><summary>Read more</summary>
 <p>Versions of a package in a subdirectory are tags such as <code>db/core/v0.1.0</code>; until the first ones are published, depend on a commit or on a local checkout (<code>{ path = "../dovy/db/core" }</code>).</p>
 <p>Three things keep a program from paying for what it does not use, inside a module as well as between modules:</p>
 <ul>
@@ -196,14 +212,15 @@ postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", ve
 <li><strong>Linking.</strong> Only the code a program can reach is linked. <code>dovy build --size-report</code> shows what each package added to the executable.</li>
 </ul>
 <p>Where one package has optional parts that do not deserve packages of their own, it declares them as <code>[features]</code> (<a href="../spec/12-modules-and-packages.html#127-features-and-conditional-compilation">chapter 12.7</a>) and the program enables the ones it wants, such as the Dovy-DB server's data models (<code>--features sql,documents</code>) or Dovy-UI's targets.</p>
+</details>
 <h2 id="modules-that-keep-their-distance">Modules that keep their distance</h2>
 <p>As a program grows, say which of its own packages may import which, in <code>dovy.toml</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[modules]
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[modules]
 orders = ["catalog"]
 billing = ["orders"]
 catalog = []</code></pre></div>
 <p><code>billing</code> may now import <code>orders</code>, and the compiler refuses an import the other way:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: the module `orders` may not import `billing`
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: the module `orders` may not import `billing`
  --&gt; src/orders/orders.dovy:1:17
 help: if it should, say so in [modules] of dovy.toml: `orders = ["catalog", "billing"]`</code></pre></div>
 <p>A module sees the package of another, not the packages inside it: <code>billing</code> imports <code>orders</code>, never <code>orders.storage</code>. The root package, which puts the modules together, and tests import anything. When <code>billing</code> must act on something <code>orders</code> did, let it handle an <a href="11-application-services.html#events">event</a> instead of being called.</p>

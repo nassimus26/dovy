@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `print` and text call a type's `show()` from safe code, so it cannot
+// be `unsafe` (chapter 10.8); a `show` that takes arguments, which they
+// never call, can.
+
+open class Handle(n: Int) {
+    pub unsafe fun show(): String = "handle ${n}"
+}
+
+class Small(n: Int) : Handle(n)
+
+class Wide(n: Int) {
+    pub unsafe fun show(width: Int): String = "${n + width}"
+}
+
+fun main() {
+    print(Small(1))
+}

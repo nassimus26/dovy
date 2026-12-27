@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `@Foreign(writes = false)` refuses (chapter 33.4): a result that is
+// an address, a function C can call, and a value that is no literal.
+
+const QUIET = false
+
+@Foreign(writes = false)
+unsafe fun getenv(name: c.Str): c.Str?
+
+@Foreign(writes = false)
+unsafe fun atexit(f: @Convention(C) () -> Unit): c.Int
+
+@Foreign("abs", writes = QUIET)
+unsafe fun cAbs(n: c.Int): c.Int
+
+fun main() {
+}
