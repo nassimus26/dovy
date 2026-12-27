@@ -736,9 +736,9 @@ mod tests {
     fn closures_that_hold_no_function_are_acyclic() {
         let source = |held: &str, field: &str| {
             format!(
-                "class Box(pub var kept: {held})\nfun use(f: () -> Int): Int = f()\n@NoInline\n\
-                 fun later(b: Box): () -> Int = {{ if b.kept == null {{ 1 }} else {{ 2 }} }}\n\
-                 fun main() {{\n    let b = Box({field})\n    let f = later(b)\n    print(use(f))\n}}\n"
+                "class Box(pub var kept: {held})\nfun use(f: () -> Int): Int = f()\n\
+                 fun main() {{\n    let b = Box({field})\n    \
+                 let f: () -> Int = {{ if b.kept == null {{ 1 }} else {{ 2 }} }}\n    print(use(f))\n}}\n"
             )
         };
         let cyclic = |text: &str| {
