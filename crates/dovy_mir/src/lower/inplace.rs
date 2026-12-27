@@ -110,7 +110,9 @@ impl FnLower<'_, '_> {
         // `replace` takes the value: taking it here as well counted a
         // local's reference twice.
         let v = self.expr(value);
-        self.check_index_against(n, index);
+        if !self.proved(e) {
+            self.check_index_against(n, index);
+        }
         if let Some(p) = self.elem_place(block, index, elem) {
             self.replace(p, v, elem);
         }

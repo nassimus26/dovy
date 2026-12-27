@@ -6,6 +6,7 @@
 //! that decide it.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dovy_syntax::TextRange;
 
@@ -40,6 +41,21 @@ pub(crate) fn text_at(range: TextRange) -> String {
     format!("\u{1}{}-{}\u{1}", u32::from(range.start()), u32::from(range.end()))
 }
 
+/// Whether the bodies are only checked: which operations are proved not to
+/// fail then matters to the listing alone.
+static ONLY_CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// Says that nothing is built from the next check, which then leaves those
+/// proofs out.
+pub fn only_check() {
+    ONLY_CHECKED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the operations that can fail are to be proved.
+pub(crate) fn of_checks() -> bool {
+    asked() || !ONLY_CHECKED.load(Ordering::Relaxed)
+}
+
 pub(crate) fn asked() -> bool {
     REPORT.lock().unwrap().is_some()
 }
@@ -65,10 +81,10 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
     found.dedup_by(|a, b| a.file == b.file && a.range == b.range && a.name == b.name && a.needs == b.needs);
     if found.is_empty() {
         return Some(if name.is_empty() {
-            "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n".into()
+            "nothing to prove: no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition\n".into()
         } else {
             format!(
-                "no index, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n"
+                "no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition, in a function called `{name}`\n"
             )
         });
     }

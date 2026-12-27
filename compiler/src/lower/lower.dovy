@@ -208,6 +208,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // A function is `@NoCount`, or `--counts` is asked for: what is counted is named (`Function.kept`).
     internal let namesKept: Bool = cx.costsCounts or cx.program.annotations.any { u -> cx.program.annotationDefs[u.ann].builtin and cx.program.annotationDefs[u.ann].name == "NoCount" }
     internal var selfReturning: Map<Int, Bool> = [:]
+    // `List.getUnchecked` and `List.__setUnchecked`, once a proved index
+    // has asked for them.
+    internal var uncheckedGet = -1
+    internal var uncheckedSet = -1
     // Per symbol, the functions that asked for it, in order.
     internal var symbols: Map<String, List<String>> = [:]
     internal var dataIds: Map<String, Int> = [:]

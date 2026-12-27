@@ -7,9 +7,10 @@
 //! code made here. The sums of places both work with are here too.
 
 use dovy_syntax::TextRange;
+use smallvec::smallvec;
 
 use super::BodyCk;
-use super::prove::{Exact, Form, Ineq};
+use super::prove::{Exact, Form, Ineq, Terms};
 use crate::conds::{LEAST, MOST, Set, Subject};
 use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
 
@@ -17,17 +18,17 @@ use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, Loc
 /// in order, no coefficient zero.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Linear {
-    pub terms: Vec<(usize, i64)>,
+    pub terms: Terms,
     pub k: i128,
 }
 
 impl Linear {
     pub(crate) fn constant(k: i128) -> Linear {
-        Linear { terms: Vec::new(), k }
+        Linear { terms: Terms::new(), k }
     }
 
     pub(crate) fn place(p: usize) -> Linear {
-        Linear { terms: vec![(p, 1)], k: 0 }
+        Linear { terms: smallvec![(p, 1)], k: 0 }
     }
 
     /// `None` when a number passes what the procedure holds.

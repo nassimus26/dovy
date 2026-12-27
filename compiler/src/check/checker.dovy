@@ -8575,11 +8575,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
-        if callee == f {
-            self.holdArguments(f, written.items, written.places)
-            if self.hasClause(f, false) {
-                written = self.pledge(f, written, inf, start, end)
-            }
+        self.holdArguments(f, written.items, written.places)
+        if callee == f and self.hasClause(f, false) {
+            written = self.pledge(f, written, inf, start, end)
         }
         var defaults: List<Int> = []
         for i in 0..<fd.params.count {

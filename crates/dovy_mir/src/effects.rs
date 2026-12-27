@@ -855,6 +855,8 @@ fn trap(kind: TrapKind) -> &'static str {
 /// What an operation that may fail is.
 fn failing(rv: &Rvalue) -> Option<&'static str> {
     match rv {
+        // Proved not to (32.10).
+        Rvalue::Bin(.., site) | Rvalue::Un(.., site) | Rvalue::Cast { site, .. } if *site == crate::PROVED => None,
         Rvalue::Bin(op, Num::Int { .. }, ..) => match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul => Some("an integer overflow"),
             // A constant divisor other than 0 and -1 cannot fail, nor a

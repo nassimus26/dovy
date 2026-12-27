@@ -10,6 +10,7 @@
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
+use smallvec::smallvec;
 
 use crate::check::prove::{Exact, Form, Ineq};
 
@@ -136,11 +137,11 @@ pub(crate) fn read(node: &SyntaxNode) -> Result<(Subject, Set, Form), TextRange>
 
 /// `place 0 <= n`, and `n <= place 0`.
 fn at_most(n: i128) -> Form {
-    Form::One(Ineq { terms: vec![(0, 1)], k: Exact::new(n) })
+    Form::One(Ineq { terms: smallvec![(0, 1)], k: Exact::new(n) })
 }
 
 fn at_least(n: i128) -> Form {
-    Form::One(Ineq { terms: vec![(0, -1)], k: Exact::new(-n) })
+    Form::One(Ineq { terms: smallvec![(0, -1)], k: Exact::new(-n) })
 }
 
 /// The same for a condition given as text, or `None` when this stage does

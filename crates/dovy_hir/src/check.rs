@@ -8878,6 +8878,7 @@ impl<'a> BodyCk<'a> {
         // A reflective function: its expansion for these types.
         } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
+            self.hold_arguments(func, &written);
             if self.cx.hir.contracts.contains_key(&func) {
                 self.error_help(
                     range,
