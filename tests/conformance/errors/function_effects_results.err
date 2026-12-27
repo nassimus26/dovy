@@ -1,0 +1,8 @@
+error: this function is given as `@NoFail (Int) -> Int`, but may fail: an integer overflow (function_effects_results.dovy:6)
+ --> function_effects_results.dovy:6:37
+  |
+6 | fun pick(): @NoFail (Int) -> Int = ({ it + 1 })
+  |                                     ^
+  |
+help: handle the case that fails (or use `wrappingAdd` and the like for arithmetic), or take `@NoFail` out of the type
+error: could not compile `function_effects_results`: 1 error

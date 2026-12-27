@@ -282,7 +282,7 @@ extend FnLower {
             term(Terminator.Return)
             return true
         }
-        if free and name == "__fs" {
+        if free and (name == "__fs" or name == "__fsNow") {
             let out = retPlace() ?? return false
             runtimeCall(null, RuntimeFn.Fs, [Operand.Addr(out), Operand.Copy(paramPlace(0)), Operand.Addr(paramPlace(1)), Operand.Addr(paramPlace(2))])
             term(Terminator.Return)

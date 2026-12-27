@@ -604,7 +604,9 @@ class ReadSteps(marks: Marks, func: Int, body: Body) {
                 }
             }
         }
-        into.add(Step(MARK_CALL, "", marks.pass.targets(x.a, body, x.b, body.direct.contains(e)), given))
+        let direct = body.direct.contains(e)
+        let to = if marks.pass.bound(x.a, body, x.b, direct) then [x.a] else marks.pass.targets(x.a, body, x.b, direct)
+        into.add(Step(MARK_CALL, "", to, given))
     }
 
     // The function value a parameter's default gives, when it is one

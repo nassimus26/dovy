@@ -710,6 +710,26 @@ error: `mix` is `@NoFail`, but may fail: mix → an integer overflow (main.dovy:
 
 Arithmetic that may overflow is a failure; `wrappingAdd`, `wrappingMul` and the like are not. Both marks can stand before a function type and on a trait's method, as `@NoSuspend` can: `f: @NoAlloc (f32) -> f32`. `dovy check --effects NAME` says what a function may do, and through which call.
 
+**Calls you do not write count too.** Putting an object in a string calls its `show()`, the first read of a `lazy let` runs what computes it, and letting go of the last reference to an object runs its `close()`. If one of them may wait, it is refused under a lock, and in a `@NoSuspend` function, as a call you write is:
+
+```text
+error: `Pool.keep` holds the lock of `Pool` and `Line.close`, which letting go of an object runs, may park (Line.close → `sleep`)
+```
+
+The fix is to hand the old object back, so that the caller lets go of it after the lock is freed:
+
+```kotlin dovy
+shared class Pool {
+    var last: Line? = null
+
+    pub fun swap(line: Line): Line? {
+        let old = last
+        last = line
+        return old
+    }
+}
+```
+
 **No lock-order cycles.** While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:
 
 ```text
