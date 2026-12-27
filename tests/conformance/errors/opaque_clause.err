@@ -1,91 +1,91 @@
 error: `a` is an `Account`, whose content can change, so what `isRich` says of it is not kept
-  --> opaque_clause.dovy:25:36
+  --> opaque_clause.dovy:28:36
    |
-25 | fun rich(a: Account): Int requires isRich(a) = 1
+28 | fun rich(a: Account): Int requires isRich(a) = 1
    |                                    ^^^^^^^^^
    |
 help: a predicate is called on numbers, strings, enums, plain collections, value types and classes with only `let` fields, and not on a type parameter (32.5)
 error: `s` is an `any Shape`, whose content can change, so what `isBig` says of it is not kept
-  --> opaque_clause.dovy:27:37
+  --> opaque_clause.dovy:30:37
    |
-27 | fun big(s: any Shape): Int requires isBig(s) = 1
+30 | fun big(s: any Shape): Int requires isBig(s) = 1
    |                                     ^^^^^^^^
    |
 help: a predicate is called on numbers, strings, enums, plain collections, value types and classes with only `let` fields, and not on a type parameter (32.5)
 error: `xs` is a `List<T>`, whose content can change, so what `isSorted` says of it is not kept
-  --> opaque_clause.dovy:29:45
+  --> opaque_clause.dovy:32:45
    |
-29 | fun find<T: Ord>(xs: List<T>): Int requires isSorted(xs) = 1
+32 | fun find<T: Ord>(xs: List<T>): Int requires isSorted(xs) = 1
    |                                             ^^^^^^^^^^^^
    |
 help: a predicate is called on numbers, strings, enums, plain collections, value types and classes with only `let` fields, and not on a type parameter (32.5)
 error: `all` is a `List<Account>`, whose content can change, so what `isSorted` says of it is not kept
-  --> opaque_clause.dovy:31:47
+  --> opaque_clause.dovy:34:47
    |
-31 | fun richest(all: List<Account>): Int requires isSorted(all) = 1
+34 | fun richest(all: List<Account>): Int requires isSorted(all) = 1
    |                                               ^^^^^^^^^^^^^
    |
 help: a predicate is called on numbers, strings, enums, plain collections, value types and classes with only `let` fields, and not on a type parameter (32.5)
 error: `size` returns `Int`, and a predicate returns a `Bool`
-  --> opaque_clause.dovy:33:34
+  --> opaque_clause.dovy:36:34
    |
-33 | fun number(n: Int): Int requires size(n) = 1
+36 | fun number(n: Int): Int requires size(n) = 1
    |                                  ^^^^^^^
    |
 help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
 error: cannot find the function `isGood`
-  --> opaque_clause.dovy:35:35
+  --> opaque_clause.dovy:38:35
    |
-35 | fun unknown(n: Int): Int requires isGood(n) = 1
+38 | fun unknown(n: Int): Int requires isGood(n) = 1
    |                                   ^^^^^^^^^
    |
 help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
 error: `isNow` takes 1 argument, and this gives 0
-  --> opaque_clause.dovy:37:31
+  --> opaque_clause.dovy:40:31
    |
-37 | fun few(n: Int): Int requires isNow() = 1
+40 | fun few(n: Int): Int requires isNow() = 1
    |                               ^^^^^^^
    |
 help: a clause gives every argument
 error: `isNow` takes an `Int`, and `s` is a `String`
-  --> opaque_clause.dovy:39:35
+  --> opaque_clause.dovy:42:35
    |
-39 | fun text(s: String): Int requires isNow(s) = 1
+42 | fun text(s: String): Int requires isNow(s) = 1
    |                                   ^^^^^^^^
    |
 help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
 error: `xs.contains` is a member of a value, and a clause calls a function
-  --> opaque_clause.dovy:41:41
+  --> opaque_clause.dovy:44:41
    |
-41 | fun member(xs: List<Int>): Int requires xs.contains(1) = 1
+44 | fun member(xs: List<Int>): Int requires xs.contains(1) = 1
    |                                         ^^^^^^^^^^^^^^
    |
 help: a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: `isOrdered(xs)` (32.7)
 error: a clause calls a predicate on the function's parameters, and `n + 1` is not one
-  --> opaque_clause.dovy:43:37
+  --> opaque_clause.dovy:46:37
    |
-43 | fun sum(n: Int): Int requires isNow(n + 1) = 1
+46 | fun sum(n: Int): Int requires isNow(n + 1) = 1
    |                                     ^^^^^
    |
 help: a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: `isOrdered(xs)` (32.7)
 error: `result` is what the function gives, which a `requires` cannot name
-  --> opaque_clause.dovy:45:39
+  --> opaque_clause.dovy:48:39
    |
-45 | fun early(n: Int): Int requires isNow(result) = 1
+48 | fun early(n: Int): Int requires isNow(result) = 1
    |                                       ^^^^^^
    |
 help: a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: `isOrdered(xs)` (32.7)
 error: `isAsked` asks something of its arguments, so a clause cannot call it yet
-  --> opaque_clause.dovy:47:33
+  --> opaque_clause.dovy:50:33
    |
-47 | fun asked(n: Int): Int requires isAsked(n) = 1
+50 | fun asked(n: Int): Int requires isAsked(n) = 1
    |                                 ^^^^^^^^^^
    |
 help: write a predicate that takes any value, and gives `false` where it does not hold
 error: `Fixed` is not a function
-  --> opaque_clause.dovy:49:32
+  --> opaque_clause.dovy:52:32
    |
-49 | fun type(n: Int): Int requires Fixed(n) = 1
+52 | fun type(n: Int): Int requires Fixed(n) = 1
    |                                ^^^^^^^^
    |
 help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)

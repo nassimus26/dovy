@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the operations of the prelude ensure (chapter 32.6): the count of a
+// list, a map or a set after an operation that changes it, and the result
+// of `min`, `max` and `clamp` on integers. It follows
+// crates/dovy_hir/src/check/flow/stated.rs of the compiler written in Rust.
+
+import hir.{Exact, Form, exact, Linear, constantSum}
+
+// The count of a collection after an operation, from the one before it:
+// `By` so many more, `Within` the first to the second more, `LastGone` one
+// less or none when there was none, `NoMore` than before, `Zero`, and
+// `Plus` what the argument has.
+internal enum Counted {
+    By(n: Int)
+    Within(lo: Int, hi: Int)
+    LastGone
+    NoMore
+    Zero
+    Plus
+}
+
+// What the member of a list, or else of a map or a set, does to its count.
+internal fun countedAfter(member: String, onList: Bool): Counted? {
+    if member == "clear" {
+        return Counted.Zero
+    }
+    if not onList {
+        return match member {
+            "set" | "add" | "include" | "update" -> Counted.Within(0, 1)
+            "remove"                             -> Counted.Within(-1, 0)
+            else                                 -> null
+        }
+    }
+    return match member {
+        "add" | "include" | "insert"                                       -> Counted.By(1)
+        "removeAt"                                                         -> Counted.By(-1)
+        "set" | "swap" | "sort" | "sortWith" | "sortDescending" | "sortBy" -> Counted.By(0)
+        "reserve" | "store" | "storePartial" | "scatter"                   -> Counted.By(0)
+        "removeLast"                                                       -> Counted.LastGone
+        "removeWhere"                                                      -> Counted.NoMore
+        "addAll"                                                           -> Counted.Plus
+        else                                                               -> null
+    }
+}
+
+// How many more `how` leaves, when that is one number.
+internal fun countedBy(how: Counted): Exact? = match how {
+    By(n) -> exact(n)
+    else  -> null
+}
+
+// What `how` says of the count `new`, which was `old`. `more` is the count
+// of the argument.
+internal fun countedSays(how: Counted, new: Linear, old: Linear, more: Linear?): Form? {
+    let none = constantSum(exact(0))
+    return match how {
+        By(n)          -> new.equals(old.plus(constantSum(exact(n))) ?? return null)
+        Within(lo, hi) -> Form.All(
+            [old.atMost(new, -lo) ?? return null, new.atMost(old, hi) ?? return null],
+        )
+        LastGone       -> {
+            let less = old.plus(constantSum(exact(-1))) ?? return null
+            let some =
+                Form.All([none.atMost(old, -1) ?? return null, new.equals(less) ?? return null])
+            Form.Any(
+                [
+                    some,
+                    Form.All([old.equals(none) ?? return null, new.equals(none) ?? return null]),
+                ],
+            )
+        }
+        NoMore         -> new.atMost(old, 0)
+        Zero           -> new.equals(none)
+        Plus           -> new.equals(old.plus(more ?? return null) ?? return null)
+    }
+}
+
+fun eitherForm(a: Form?, b: Form?): Form? = Form.Any([a ?? return null, b ?? return null])
+
+fun sumBelow(a: Linear?, b: Linear?): Form? = (a ?? return null).atMost(b ?? return null, 0)
+
+// What `min`, `max` or `clamp` ensures of its result `r`, given its
+// arguments in the order of its parameters.
+internal fun boundedSays(name: String, r: Linear, v: List<Linear?>): List<Form?> {
+    if name == "clamp" and v.count == 3 {
+        let x = v[0]
+        let low = v[1]
+        let high = v[2]
+        // It is `x`, unless `x` is outside.
+        return [
+            sumBelow(low, r),
+            sumBelow(r, high),
+            eitherForm(sumBelow(r, low), sumBelow(r, x)),
+            eitherForm(sumBelow(high, r), sumBelow(x, r)),
+        ]
+    }
+    if v.count != 2 {
+        return []
+    }
+    let a = v[0]
+    let b = v[1]
+    if name == "min" {
+        return [sumBelow(r, a), sumBelow(r, b), eitherForm(sumBelow(a, r), sumBelow(b, r))]
+    }
+    return [sumBelow(a, r), sumBelow(b, r), eitherForm(sumBelow(r, a), sumBelow(r, b))]
+}

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What a clause cannot call (32.7), and types whose content can change (32.5).
 
 class Account(pub var balance: Int)

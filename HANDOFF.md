@@ -163,7 +163,12 @@ digest only: a new source of settings must read with it too. The cost in
 33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
 still to be measured on a quiet machine.
 
-Left on hidden settings (24.3, 33.4), found by reading `std/config/config.dovy` and not yet tested: a `@Hidden` field of a value held in a map or a list (`Map<String, Pool>`) is not masked by `config.explain` nor left out of a recording; `config.explain` shows a visible setting built from a hidden one (`url = "http://me:${token}@host"`); a variable named directly by both a hidden and a visible setting is recorded in clear by the visible one; the error of a placeholder that names nothing quotes a part of a hidden value that holds `${`; the check of configuration files does not warn of plain text in a hidden group (`meta.rs`, `configmeta.dovy`). `@Fixed` on a group is not handed on either.
+Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
+hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
+answers for `explain`, errors and recordings, and `hide` marks a setting made of
+a hidden one. Left: `dovy check` does not warn of plain text in a hidden field of
+a value held in a map or a list, and it refuses a table for a variant that holds
+values, which `config.load` reads.
 
 ## Where progress is recorded
 

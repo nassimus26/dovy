@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A type whose condition calls a predicate is entered only by a test the
 // program writes (32.7).
 

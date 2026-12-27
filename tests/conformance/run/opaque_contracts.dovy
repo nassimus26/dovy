@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Predicates in clauses (32.7): what one said is carried with the value
 // through `let`, `if`, `match`, loops, lambdas and calls, and is run only
 // where the program or an `ensures` writes it.
