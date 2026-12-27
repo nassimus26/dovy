@@ -3030,6 +3030,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                             self.func.fields.insert(tl, !f.mutable);
                             self.func.field_at.insert(tl, OBJECT_HEADER + off);
                         }
+                        self.l.know_field(&mut self.func, tl, OBJECT_HEADER + off, bt, index);
                         Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + off, ty: mty })
                     }
                 }
@@ -3570,6 +3571,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let fty = self.l.field_ty(ty, i);
                     let v = self.take(v, fty);
                     if let Some((off, mty)) = self.l.field(ty, i) {
+                        self.l.know_field(&mut self.func, pl, OBJECT_HEADER + off, ty, i);
                         self.store(obj.field(OBJECT_HEADER + off, mty), v);
                     }
                 }
@@ -4037,6 +4039,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         offset: OBJECT_HEADER + off,
                         ty: mty,
                     });
+                    if let Some(p) = fp {
+                        self.l.know_field(&mut self.func, tl, p.offset, ty, *i);
+                    }
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }

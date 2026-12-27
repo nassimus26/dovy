@@ -62,6 +62,8 @@ pub(crate) struct LetGo<'a> {
     gives: Vec<bool>,
     /// The program has no heap (`freestanding`).
     pub(crate) bare: bool,
+    /// What each function lets go of with a lambda.
+    pub(crate) lambdas: crate::lambdas::Ends,
 }
 
 impl<'a> LetGo<'a> {
@@ -79,7 +81,8 @@ impl<'a> LetGo<'a> {
         let keeps: HashSet<FuncId> =
             program.functions.iter().enumerate().filter(|(_, f)| swaps(f)).map(|(i, _)| FuncId(i as u32)).collect();
         let bodies = program.functions.iter().map(|f| Body::new(f, &keeps)).collect();
-        let mut out = LetGo { program, bodies, gives: vec![true; program.functions.len()], bare: false };
+        let mut out =
+            LetGo { program, bodies, gives: vec![true; program.functions.len()], bare: false, lambdas: Vec::new() };
         // Taken to be so until one of what it returns is not.
         loop {
             let mut changed = false;
@@ -113,6 +116,14 @@ impl<'a> LetGo<'a> {
                 }
                 Base::Deref(_) => true,
             }
+    }
+
+    /// Whether what `f` reads at `p` is held by something else too: it is
+    /// that one's end that may end an object.
+    pub(crate) fn borrowed(&self, f: FuncId, p: &Place) -> bool {
+        let i = f.0 as usize;
+        self.bodies[i].kept.contains(&(p.base, p.offset))
+            || matches!(p.base, Base::Local(l) if self.local(i, l, p.offset, &mut Vec::new()))
     }
 
     /// Whether what the local `l` of the function `f` holds at `offset` is

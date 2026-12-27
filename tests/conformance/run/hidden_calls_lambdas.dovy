@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: a lambda let go of counts for what that lambda holds, not
+// for what others of the same type do.
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("closed $n")
+    }
+}
+
+fun reader(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+fun plain(n: Int): () -> Int {
+    return { n }
+}
+
+fun still(n: Int): shared () -> Int {
+    return { n }
+}
+
+fun same(f: () -> Int): () -> Int = f
+
+@NoSuspend
+fun local(n: Int): Int {
+    let f: @NoSuspend () -> Int = { n + 1 }
+    return f()
+}
+
+// The caller holds the line still.
+@NoSuspend
+fun reads(line: Line): Int {
+    let f: @NoSuspend () -> Int = { line.n }
+    return f() + twice { line.n }
+}
+
+fun twice(f: @NoSuspend () -> Int): Int = f() + f()
+
+// The same function gives back what it is given.
+@NoSuspend
+fun through(n: Int) {
+    let f = same(plain(n))
+}
+
+// The caller holds it still.
+@NoSuspend
+fun borrowed(f: @NoSuspend () -> Int): Int {
+    let g = f
+    return 1
+}
+
+@NoSuspend
+fun handed(): () -> Int = reader(4)
+
+shared class Screen(var draw: shared () -> Int) {
+    pub fun set(f: shared () -> Int) {
+        draw = f
+    }
+
+    pub fun shown(): Int = 1
+}
+
+// A field of the same type in another class.
+class Button(pub var onClick: () -> Int) {}
+
+fun main() {
+    let f = reader(1)
+    print(f() + same(f)())
+    print(local(1))
+    print(reads(Line(10)))
+    through(2)
+    print(borrowed({ 3 }))
+    print(handed()())
+    let s = Screen(still(5))
+    s.set(still(6))
+    print(s.shown())
+    let b = Button(reader(7))
+    b.onClick = plain(8)
+    print(b.onClick())
+}
