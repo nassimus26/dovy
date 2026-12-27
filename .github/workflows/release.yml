@@ -80,11 +80,21 @@ jobs:
       # (`wasm32-web`, 23.5), which needs only LLVM's clang and wasm-ld.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown,wasm32-wasip2
+          targets: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown
+      # `wasm32-wasi` is new and must not hold a release back: without its
+      # runtime the release goes out all the same, with a warning.
+      - name: WASI target
+        continue-on-error: true
+        run: rustup target add wasm32-wasip2
       - name: Build
+        shell: bash
         env:
           DOVY_RUNTIME_TARGETS: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown,wasm32-wasip2
-        run: cargo build --release --locked -p dovy_cli
+        run: |
+          cargo build --release --locked -p dovy_cli || {
+            echo "::warning::the build failed with the wasm32-wasi runtime; building without it"
+            DOVY_RUNTIME_TARGETS="${DOVY_RUNTIME_TARGETS%,wasm32-wasip2}" cargo build --release --locked -p dovy_cli
+          }
       - name: Smoke test
         shell: bash
         run: |
@@ -94,7 +104,8 @@ jobs:
           # The Android and web runtimes are carried: only the NDK, clang or
           # wasm-ld may be missing.
           "$dovy" targets > "$RUNNER_TEMP/targets.txt" 2>&1 || true
-          if grep -E "^(android-(arm64|x64)|wasm32-(web|wasi)) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
+          if grep -E "^(android-(arm64|x64)|wasm32-web) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
+          if grep -E "^wasm32-wasi .*does not carry" "$RUNNER_TEMP/targets.txt"; then echo "::warning::no wasm32-wasi runtime in this release"; fi
           cd "$RUNNER_TEMP" && "$dovy" new hello && cd hello && "$dovy" check
       - name: Package
         shell: bash

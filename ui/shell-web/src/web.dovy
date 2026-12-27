@@ -12,7 +12,7 @@
 // window per tab, over a WebSocket; `prerender` writes a page that shows the first
 // frame and its DOM before any script runs.
 
-import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped, Insets}
+import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped, Insets, TextModel}
 import http.{Server, Router, WebSocket, WsMessage, HttpError, Response, Listening, base64Encode}
 import json
 import json.{JsonValue}
@@ -237,10 +237,11 @@ pub class DomDiff() {
     internal var order: List<String> = []
     internal var focus: String = "\u{0}"
     internal var titleSent: String = "\u{0}"
+    internal var fieldSent: String = ""
 
     /// The message for `nodes` with `focused` and `title`, or null when
-    /// nothing changed.
-    pub fun next(nodes: List<DomNode>, focused: String?, title: String): String? {
+    /// nothing changed. `field` is the focused text field (`fieldState`).
+    pub fun next(nodes: List<DomNode>, focused: String?, title: String, field: String = ""): String? {
         var ops: List<String> = []
         var ids: List<String> = []
         var now: Map<String, String> = [:]
@@ -294,7 +295,7 @@ pub class DomDiff() {
         }
         let f = focused ?? ""
         let reordered = ids != order
-        if ops.isEmpty and changed.isEmpty and gone.isEmpty and not reordered and f == focus and title == titleSent {
+        if ops.isEmpty and changed.isEmpty and gone.isEmpty and not reordered and f == focus and title == titleSent and field == fieldSent {
             return null
         }
         let out = StringBuilder()
@@ -319,6 +320,9 @@ pub class DomDiff() {
         if title != titleSent {
             out.append(",\"title\":${quoted(title)}")
         }
+        if field != fieldSent and field != "" {
+            out.append(",\"field\":$field")
+        }
         out.append("}")
         known = now
         boxes = places
@@ -327,8 +331,23 @@ pub class DomDiff() {
         order = ids
         focus = f
         titleSent = title
+        fieldSent = field
         return out.build()
     }
+}
+
+// The focused text field for the page: its text, its selection in UTF-16
+// units as the page counts, and the number of the page's last edit it holds;
+// empty without one. A password stays here.
+internal fun fieldState(w: Window, edits: Int): String {
+    let f = w.focusedElement ?? return ""
+    if not f.editable {
+        return ""
+    }
+    let text = f.text ?? return ""
+    let s = f.selection
+    let (a, b) = TextModel(text, s?.start ?? 0, s?.end ?? 0).selection
+    return "{\"id\":${quoted(f.key)},\"n\":$edits,\"from\":$a,\"to\":$b,\"s\":${quoted(text)}}"
 }
 
 // An element for the page, placed from the corner of what holds it.
@@ -592,6 +611,8 @@ internal class Tab(internal link: any PageLink, internal ui: Window, internal ho
     internal var size: (Int, Int) = (0, 0)
     internal let diff: DomDiff = DomDiff()
     internal var handles: Map<String, Handle> = [:]
+    // The number of the page's last edit (`fieldState`).
+    internal var edits: Int = 0
     internal var lastTick: Instant = Instant.now()
     internal var lastBlink: Instant = Instant.now()
     internal var caretShown: Bool = true
@@ -602,6 +623,7 @@ internal class Tab(internal link: any PageLink, internal ui: Window, internal ho
     // Handles one message from the page.
     internal fun handle(text: String) {
         let v = json.parse(text).ok() ?? return
+        edits = max(edits, Int(numberOf(v, "n")))
         match textOf(v, "t") {
             "down"     -> ui.send(InputEvent.PointerDown(numberOf(v, "x"), numberOf(v, "y")))
             "move"     -> ui.send(InputEvent.PointerMove(numberOf(v, "x"), numberOf(v, "y")))
@@ -616,6 +638,16 @@ internal class Tab(internal link: any PageLink, internal ui: Window, internal ho
                 ui.send(InputEvent.Drop(numberOf(v, "x"), numberOf(v, "y"), Dropped(files = files, text = textOf(v, "s"))))
             }
             "text"     -> ui.send(InputEvent.TextInput(textOf(v, "s")))
+            // UTF-16 units `from` to `to` of the focused field became `s`.
+            "edit"     -> {
+                let f = ui.focusedElement ?? return
+                if not f.editable {
+                    return
+                }
+                let m = TextModel(f.text ?? "", 0, 0)
+                f.selectText(m.fieldIndex(Int(numberOf(v, "from"))), m.fieldIndex(Int(numberOf(v, "to"))))
+                ui.send(InputEvent.TextInput(textOf(v, "s")))
+            }
             "compose"  -> ui.send(InputEvent.Compose(textOf(v, "s")))
             "key"      -> {
                 let k = keyNamed(textOf(v, "key")) ?? return
@@ -714,7 +746,7 @@ internal class Tab(internal link: any PageLink, internal ui: Window, internal ho
             }
         }
         handles = hs
-        let m = diff.next(nodes, focused, ui.title)
+        let m = diff.next(nodes, focused, ui.title, fieldState(ui, edits))
         if m != null {
             link.send(m)?
             host.sentDom()

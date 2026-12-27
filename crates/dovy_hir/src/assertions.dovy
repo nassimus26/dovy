@@ -791,7 +791,7 @@ extend<T> Subject<() -> T> {
 /// `isEqualTo`. The two may be of different types, whose fields are then
 /// matched by name.
 pub class RecursiveComparison<T>(pub actual: T, pub description: String = "") {
-    internal let options: __Comparing = __Comparing()
+    internal let options: __Comparing = __startComparing()
 
     /// Leaves out the fields at these paths (`"id"`, `"customer.createdAt"`).
     pub fun ignoringFields(paths: String...): RecursiveComparison<T> {
@@ -894,6 +894,30 @@ class __Comparing() {
     internal var tolerance = 0.0
     internal var timeTolerance: Duration? = null
     internal var rules: List<any __SameRule> = []
+}
+
+// `[test.recursive-comparison]` of `dovy.toml`: what each comparison of a
+// test starts with.
+value __ComparedAs(fields: List<String>, types: List<String>, matching: List<String>, anyOrder: Bool, strict: Bool, tolerance: f64, time: Duration?)
+
+lazy let __comparedKey: ContextKey<__ComparedAs> = ContextKey<__ComparedAs>()
+
+/// Runs a test of a project whose `dovy.toml` has
+/// `[test.recursive-comparison]` (19.3).
+pub fun __comparedAs(fields: List<String>, types: List<String>, matching: List<String>, anyOrder: Bool, strict: Bool, tolerance: f64, time: Duration?, body: () -> Result<Unit>): Result<Unit> =
+    __comparedKey.with(__ComparedAs(fields, types, matching, anyOrder, strict, tolerance, time), body)
+
+fun __startComparing(): __Comparing {
+    let options = __Comparing()
+    let from = __comparedKey.get() ?? return options
+    options.ignored = from.fields
+    options.ignoredTypes = from.types
+    options.patterns = from.matching.map { p -> Regex(p) }
+    options.unordered = from.anyOrder
+    options.strict = from.strict
+    options.tolerance = from.tolerance
+    options.timeTolerance = from.time
+    return options
 }
 
 // A comparison of the program's own, for values of one type.
