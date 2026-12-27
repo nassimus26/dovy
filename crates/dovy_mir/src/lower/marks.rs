@@ -1,16 +1,27 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! What the proof of `@NoAlloc` and `@NoFail` needs from lowering (chapter
-//! 34): the marks a function is held to, and, for the calls through
-//! function values and method tables, what their types say.
+//! What the proofs of [`crate::effects`] need from lowering (chapters 11.6
+//! and 34): the marks a function is held to and the lock it holds, what is
+//! let go of where, and, for the calls through function values and method
+//! tables, what their types say.
 
 use dovy_hir as hir;
-use dovy_hir::{ExprId, ExprKind, Ty};
+use dovy_hir::{ExprId, ExprKind, FnMarks, Ty};
 
+use super::closure::Slot;
 use super::{FnLower, Lower};
-use crate::effects::{Held, Known, Marks, What};
-use crate::{MTy, Place};
+use crate::effects::{Held, Known, Lock, Marks, What};
+use crate::{FuncId, Function, MTy, Operand, Place, TypeInfoId};
+
+/// What a reference let go of was to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum LetGo {
+    /// The block of a value of this type.
+    Value(Ty),
+    /// The cell of a captured `var` of this type.
+    Cell(Ty),
+}
 
 impl Lower<'_> {
     /// The marks of the function `f`.
@@ -18,21 +29,128 @@ impl Lower<'_> {
         let held = |by: Option<&hir::FuncId>| {
             by.map(|by| if *by == f { Held::Own } else { Held::As(self.hir.func(*by).name.clone()) })
         };
+        let def = self.hir.func(f);
+        let parks = def.span.file == self.hir.prelude_file && hir::effects::PARKS.contains(&def.name.as_str());
+        // The classes of the prelude, and the generic ones of the standard
+        // library, hold what the program gives them under locks of their
+        // own: a channel, a `ConcurrentMap`.
+        let own = |a: &hir::AdtId| {
+            let file = self.hir.func(self.hir.adt(*a).ctor).span.file;
+            let std = self.hir.file_packages.get(file).is_some_and(|p| p.starts_with("std."));
+            file != self.hir.prelude_file && !(std && !self.hir.adt(*a).generics.is_empty())
+        };
+        let lock = hir::effects::lock_of(self.hir, f)
+            .filter(own)
+            .map(|a| Lock { class: self.hir.adt(a).name.clone(), parks: self.hir.parks_locked.contains(&f) });
         Marks {
             no_alloc: held(self.no_alloc.get(&f)),
             no_fail: held(self.no_fail.get(&f)),
+            no_suspend: held(self.no_suspend.get(&f)),
             no_count: self.hir.has_builtin(hir::Annotated::Func(f), "NoCount").then_some(Held::Own),
             no_copy: self.hir.no_copy.contains(&f),
             of: Some(f.0),
+            parks: parks.then(|| def.name.clone()),
+            lock,
+            object: self.object_of(f),
             ..Marks::default()
         }
     }
 
-    /// The marks of a lambda of type `ty`.
-    pub(super) fn lambda_marks(&self, ty: Ty) -> Marks {
+    /// The class with a lock whose method `f` is.
+    fn object_of(&self, f: hir::FuncId) -> Option<u32> {
+        hir::effects::lock_of(self.hir, f).map(|a| a.0)
+    }
+
+    /// The marks of a lambda of type `ty`, written in `owner`.
+    pub(super) fn lambda_marks(&mut self, owner: hir::FuncId, ty: Ty) -> Marks {
         let marks = self.tys.fn_marks(ty);
         let held = |on: bool| on.then(|| Held::Type(self.show(ty)));
-        Marks { no_alloc: held(marks.no_alloc), no_fail: held(marks.no_fail), ..Marks::default() }
+        let (no_alloc, no_fail, no_suspend) = (held(marks.no_alloc), held(marks.no_fail), held(marks.no_suspend));
+        let object = self.object_of(owner);
+        Marks { no_alloc, no_fail, no_suspend, object, lambda: self.fn_key(ty), ..Marks::default() }
+    }
+
+    /// The number of a function type, whatever is written before it.
+    pub(super) fn fn_key(&mut self, ty: Ty) -> Option<u32> {
+        match self.tys.fn_with_marks(ty, FnMarks::default()) {
+            Ty::Fn(id) => Some(id.0),
+            _ => None,
+        }
+    }
+
+    /// In `func`, the reference `o` is let go of.
+    pub(super) fn know_release(&mut self, func: &mut Function, o: Operand, what: LetGo) {
+        let Operand::Copy(p) = o else { return };
+        // What a `with` sets is its caller's still when its frame ends.
+        let (LetGo::Value(ty) | LetGo::Cell(ty)) = what;
+        let adt = self.tys.adt_of(self.tys.inner(ty).unwrap_or(ty)).map(|(a, _)| self.hir.adt(a).name.as_str());
+        if matches!(adt, Some("ContextHeldValue" | "ContextCell")) || func.name.starts_with("ContextCell.") {
+            return;
+        }
+        let next = self.let_go.len() as u32;
+        let id = *self.let_go_ids.entry(what).or_insert(next);
+        if id == next {
+            self.let_go.push(what);
+        }
+        let one = (p.base, p.offset, id);
+        if !func.marks.releases.contains(&one) {
+            func.marks.releases.push(one);
+        }
+    }
+
+    /// A lambda of type `ty` holds `slots`.
+    pub(super) fn know_closure(&mut self, ty: Ty, slots: &[Slot]) {
+        let Some(info) = self.env_info(slots) else { return };
+        let ty = self.tys.fn_with_marks(ty, FnMarks::default());
+        if !self.closures.contains(&(ty, info)) {
+            self.closures.push((ty, info));
+        }
+    }
+
+    /// Once every type is known: what letting go of each kind of value may
+    /// run. A function value may be any lambda of its type, an `any Trait`
+    /// whatever the program puts in one, and an instance of an `open`
+    /// class one of a subclass.
+    pub(super) fn find_let_go(&mut self) {
+        let infos: Vec<(Ty, TypeInfoId)> = self.infos.iter().filter_map(|(t, i)| Some((*t, (*i)?))).collect();
+        for what in self.let_go.clone() {
+            let blocks: Vec<TypeInfoId> = match what {
+                LetGo::Cell(ty) => self.envs.get(&vec![Slot::Val(ty)]).copied().flatten().into_iter().collect(),
+                LetGo::Value(ty) => {
+                    let ty = self.tys.inner(ty).unwrap_or(ty);
+                    match ty {
+                        // What a lambda holds is not known from its type.
+                        Ty::Fn(_) => Vec::new(),
+                        Ty::Dyn(_) => {
+                            let held = self.vtables.keys().filter(|(_, t)| *t == ty).map(|(c, _)| *c);
+                            held.filter_map(|c| self.infos.get(&c).copied().flatten()).collect()
+                        }
+                        _ => {
+                            let own = self.infos.get(&ty).copied().flatten();
+                            let below = |i: TypeInfoId| {
+                                let mut at = Some(i);
+                                while let Some(k) = at {
+                                    if Some(k) == own {
+                                        return true;
+                                    }
+                                    at = self.program.type_infos[k.0 as usize].parent;
+                                }
+                                false
+                            };
+                            infos.iter().map(|(_, i)| *i).filter(|i| own.is_some() && below(*i)).collect()
+                        }
+                    }
+                }
+            };
+            let mut runs: Vec<FuncId> = Vec::new();
+            for i in blocks {
+                let info = &self.program.type_infos[i.0 as usize];
+                runs.extend(info.close.into_iter().chain(info.drop));
+            }
+            runs.sort_by_key(|f| f.0);
+            runs.dedup();
+            self.program.let_go.push(runs);
+        }
     }
 
     /// `f` and the methods that replace it.
@@ -53,24 +171,30 @@ impl Lower<'_> {
 }
 
 impl FnLower<'_, '_> {
-    pub(super) fn know(&mut self, at: Place, no_alloc: bool, no_fail: bool, what: What) {
-        self.func.marks.known.push(Known { base: at.base, offset: at.offset, no_alloc, no_fail, what });
+    pub(super) fn know(&mut self, at: Place, marks: FnMarks, what: What) {
+        self.func.marks.known.push(Known { base: at.base, offset: at.offset, marks, what });
     }
 
     /// The method `f` is called through `at`.
     pub(super) fn know_method(&mut self, at: Place, f: hir::FuncId, what: What) {
-        let (no_alloc, no_fail) = (self.l.no_alloc.contains_key(&f), self.l.no_fail.contains_key(&f));
-        self.know(at, no_alloc, no_fail, what);
+        let marks = FnMarks {
+            no_alloc: self.l.no_alloc.contains_key(&f),
+            no_fail: self.l.no_fail.contains_key(&f),
+            no_suspend: self.l.no_suspend.contains_key(&f),
+            ..FnMarks::default()
+        };
+        self.know(at, marks, what);
     }
 
     /// The value at `at` has this type: worth knowing for a function type
     /// with a mark.
     pub(super) fn know_value(&mut self, at: Place, ty: Ty) {
         let marks = self.l.tys.fn_marks(self.l.tys.inner(ty).unwrap_or(ty));
-        if (marks.no_alloc || marks.no_fail)
+        if (marks.no_alloc || marks.no_fail || marks.no_suspend)
             && !self.func.marks.known.iter().any(|k| k.base == at.base && k.offset == at.offset)
         {
-            self.know(at, marks.no_alloc, marks.no_fail, What::Value(None));
+            let key = self.l.fn_key(self.l.tys.inner(ty).unwrap_or(ty));
+            self.know(at, marks, What::Value(None, key));
         }
     }
 
@@ -84,10 +208,12 @@ impl FnLower<'_, '_> {
             }
             _ => None,
         };
-        let marks = self.l.tys.fn_marks(self.ty(callee));
+        let ty = self.ty(callee);
+        let marks = self.l.tys.fn_marks(ty);
         let known = &mut self.func.marks.known;
         known.retain(|k| k.base != at.base || k.offset != at.offset);
-        self.know(at, marks.no_alloc, marks.no_fail, What::Value(name));
+        let key = self.l.fn_key(ty);
+        self.know(at, marks, What::Value(name, key));
     }
 
     /// The variables of a function type: those with a mark, and those that

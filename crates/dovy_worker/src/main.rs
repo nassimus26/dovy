@@ -228,7 +228,11 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
     if !breaches.is_empty() {
         for b in &breaches {
             let f = &program.functions[b.func.0 as usize];
-            let (file, range, _) = named(&f.loc, &f.name);
+            // The function's name, or the call in it that is at fault.
+            let (file, range, _) = match &b.at {
+                Some(at) => named(at, "\0"),
+                None => named(&f.loc, &f.name),
+            };
             eprint!(
                 "{}",
                 diag::render(&diag::Diagnostic {

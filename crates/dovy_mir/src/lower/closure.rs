@@ -144,6 +144,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // A cell made again (in a loop) replaces the one before.
         if self.cell_locals.contains(&l) {
             let old = Operand::Copy(Place::local(l, MTy::Ptr));
+            self.l.know_release(&mut self.func, old, super::marks::LetGo::Cell(lty));
             self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Release), args: vec![old] });
         }
         self.assign(Place::local(l, MTy::Ptr), Rvalue::Use(cell));
@@ -164,6 +165,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let env = if stored {
             let shared = self.l.tys.fn_is_shared(ty);
             let (ptr, offsets) = self.alloc_env_shared(&slots, shared);
+            self.l.know_closure(ty, &slots);
             let Base::Local(pl) = ptr.base else { unreachable!() };
             for ((c, slot), off) in captures.iter().zip(&slots).zip(offsets) {
                 let Some((off, mty)) = off else { continue };
@@ -245,7 +247,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let local_tys: Vec<Ty> = body.locals.iter().map(|x| l.tys.subst(x.ty, &subst)).collect();
         let ret_ty = l.tys.fn_of(expr_tys[e.0 as usize]).expect("a function type").1;
         let ret = l.mty(ret_ty);
-        let marks = l.lambda_marks(expr_tys[e.0 as usize]);
+        let marks = l.lambda_marks(owner, expr_tys[e.0 as usize]);
         let shown: Vec<String> = targs.iter().map(|t| l.show(*t)).collect();
         let plain: String = shown.join("_").chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let loc = l.loc(body.expr(e).span);

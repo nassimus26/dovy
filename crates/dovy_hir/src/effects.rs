@@ -735,9 +735,9 @@ fn replaced(hir: &Hir) -> HashMap<FuncId, Vec<FuncId>> {
 /// The class whose lock a method holds for its whole call: a method or
 /// property of a `shared class` with a `var` field.
 /// The functions of the prelude that park by themselves.
-pub(crate) const PARKS: [&str; 5] = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"];
+pub const PARKS: [&str; 5] = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"];
 
-pub(crate) fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
+pub fn lock_of(hir: &Hir, f: FuncId) -> Option<AdtId> {
     match hir.funcs[f.0 as usize].kind {
         FuncKind::Method { adt, .. } if locks(hir, adt) && !hir.unlocked.contains(&f) => Some(adt),
         _ => None,

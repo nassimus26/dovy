@@ -163,6 +163,9 @@ pub fun placingNode(): Cluster = here() ?? joinedNode.get() ?? fail("`spawn(on =
 shared class JoinedNode() {
     var node: Cluster? = null
 
+    // Letting go of a node closes it, which waits for its tasks: nothing
+    // else is asked of this object then.
+    @ParksLocked
     internal fun offer(c: Cluster) {
         if node == null {
             node = c
@@ -171,6 +174,8 @@ shared class JoinedNode() {
 
     internal fun get(): Cluster? = node
 
+    // As `offer`.
+    @ParksLocked
     internal fun forget(id: String) {
         let n = node ?? return
         if n.node.id == id {

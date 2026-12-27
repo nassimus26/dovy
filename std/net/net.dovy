@@ -336,7 +336,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     // Release the socket: a fiber waiting on it wakes and finds it closed.
     // A second call does nothing.
     fun close() {
-        __fs(CLOSE, "$handle", "")
+        __fsNow(CLOSE, "$handle", "")
     }
 }
 
@@ -463,7 +463,7 @@ pub shared class TcpListener(internal handle: Int, pub address: String) : Closea
 
     // Stop listening; a second call does nothing.
     fun close() {
-        __fs(CLOSE, "$handle", "")
+        __fsNow(CLOSE, "$handle", "")
     }
 }
 
@@ -511,6 +511,6 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
 
     // Release the socket; a second call does nothing.
     fun close() {
-        __fs(CLOSE, "$handle", "")
+        __fsNow(CLOSE, "$handle", "")
     }
 }
