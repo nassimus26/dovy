@@ -10,6 +10,7 @@ use dovy_syntax::TextRange;
 use smallvec::smallvec;
 
 use super::BodyCk;
+use super::opaque::CALLED;
 use super::prove::{Exact, Form, Ineq, Terms};
 use crate::conds::{LEAST, MOST, Set, Subject};
 use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
@@ -88,17 +89,22 @@ pub(crate) fn compared(op: BinOp, a: &Linear, b: &Linear) -> Option<Form> {
 
 /// `form`, a condition over place 0, said of `it`.
 pub(super) fn said_of(form: &Form, it: &Linear) -> Option<Form> {
-    said_with(form, std::slice::from_ref(it))
+    said_with(form, std::slice::from_ref(it), &[])
 }
 
-/// `form`, a condition over the places 0, 1 and on, said of `each`.
-pub(super) fn said_with(form: &Form, each: &[Linear]) -> Option<Form> {
-    let all = |parts: &[Form]| parts.iter().map(|p| said_with(p, each)).collect::<Option<Vec<_>>>();
+/// `form`, a condition over the places 0, 1 and on, said of `each`, and its
+/// calls of predicates of `calls`.
+pub(super) fn said_with(form: &Form, each: &[Linear], calls: &[usize]) -> Option<Form> {
+    let all = |parts: &[Form]| parts.iter().map(|p| said_with(p, each, calls)).collect::<Option<Vec<_>>>();
     Some(match form {
         Form::One(i) => {
             let mut sum = Linear::default();
             for &(p, c) in &i.terms {
-                sum = sum.plus(&each[p].times(c.into())?)?;
+                let part = match p.checked_sub(CALLED) {
+                    Some(k) => Linear::place(calls[k]),
+                    None => each[p].clone(),
+                };
+                sum = sum.plus(&part.times(c.into())?)?;
             }
             sum.at_most(&Linear::constant(i.k.number()?), 0)?
         }

@@ -2589,6 +2589,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::wrap::generate(&mut cx);
     crate::quote::finish(&mut cx);
     crate::reflect::detect(&mut cx);
+    crate::check::opaque::resolve(&mut cx);
     cx
 }
 

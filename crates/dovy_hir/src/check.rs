@@ -17,6 +17,7 @@ pub(crate) mod known;
 mod lanes;
 mod late;
 mod loaded;
+pub(crate) mod opaque;
 mod pattern;
 pub(crate) mod prove;
 mod reflect;
@@ -6085,6 +6086,17 @@ impl<'a> BodyCk<'a> {
                             known::article(&cname)
                         ),
                         format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
+                    );
+                    return self.error_expr(range);
+                }
+                if let Some(c) = self.clauses(f, false).into_iter().find(|c| !c.calls.is_empty()) {
+                    self.error_help(
+                        range,
+                        format!(
+                            "`{name}` requires `{}`, which only the program tests, so `{name}` is not used as a value",
+                            c.text
+                        ),
+                        format!("call it in a lambda, where the test is known: `{{ ... -> {name}(...) }}`"),
                     );
                     return self.error_expr(range);
                 }

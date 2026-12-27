@@ -1,0 +1,56 @@
+// A `requires` with a predicate is a fact at the call, or an error: the
+// compiler never runs the predicate there (32.7).
+
+fun isOrdered(xs: List<Int>): Bool = true
+
+fun isShort(s: String, most: Int): Bool = s.byteCount <= most
+
+fun sorted(xs: List<Int>): List<Int> ensures isOrdered(result) = xs
+
+fun search(xs: List<Int>, target: Int): Int requires isOrdered(xs) = target
+
+fun both(xs: List<Int>, n: Int): Int requires isOrdered(xs) and n > 0 = n
+
+fun label(s: String): String requires isShort(s, 5) = s
+
+fun grow(raw: List<Int>): Int {
+    var xs = sorted(raw)
+    xs.add(1)
+    return search(xs, 1)
+}
+
+fun branch(raw: List<Int>, sure: Bool): Int {
+    var xs = raw
+    if sure { xs = sorted(raw) }
+    return search(xs, 1)
+}
+
+fun turns(raw: List<Int>): Int {
+    var xs = sorted(raw)
+    var sum = 0
+    for i in 1..3 {
+        sum += search(xs, i)
+        xs.add(i)
+    }
+    return sum
+}
+
+fun later(raw: List<Int>): Int {
+    var xs = sorted(raw)
+    let run = { -> search(xs, 1) }
+    xs = raw
+    return run()
+}
+
+fun main() {
+    let raw = [2, 1]
+    print(search(raw, 1))
+    print(search([2, 1], 1))
+    let direct = search
+    let xs = sorted(raw)
+    print(both(xs, raw.count))
+    let s = "a name"
+    if isShort(s, 6) { print(label(s)) }
+    if not isOrdered(raw) { print(search(raw, 2)) }
+    if isOrdered(raw) or raw.count < 5 { print(search(raw, 2)) }
+}

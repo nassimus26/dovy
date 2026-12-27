@@ -11,6 +11,8 @@
 
 use std::rc::Rc;
 
+use smallvec::smallvec;
+
 use dovy_syntax::SyntaxKind::*;
 
 use super::{Named, Reader, Said, form_of};
@@ -89,6 +91,7 @@ fn compared(said: &Said, out: &mut Vec<Linear>) {
         Said::All(parts) | Said::Any(parts) => parts.iter().for_each(|p| compared(p, out)),
         Said::Not(a) => compared(a, out),
         Said::Compare(_, a, b) => out.extend(a.minus(b)),
+        Said::Call(_) => {}
     }
 }
 
@@ -127,7 +130,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     let known: Vec<(&Whole, Param)> = q.params.iter().filter_map(|w| Some((w, param(&w.name, &w.base)?))).collect();
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
     let result = q.result.as_ref().and_then(|w| type_of(&w.base));
-    let mut r = Reader { hir: &hir, list: Some(LIST), params: &params, result, named: Vec::new() };
+    let mut r = Reader { hir: &hir, list: Some(LIST), params: &params, result, named: Vec::new(), calls: Vec::new() };
     let mut all = |texts: &[String]| texts.iter().map(|t| read(&mut r, t)).collect::<Option<Vec<Said>>>();
     // The places are numbered in this order, whichever way is asked.
     let (old, new, assumed) = (all(&q.old)?, all(&q.new)?, all(&q.assumed)?);
@@ -143,7 +146,8 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     for (param_at, w) in wholes {
         for text in &w.conds {
             let it = [param("it", &w.base)?];
-            let mut r = Reader { hir: &hir, list: Some(LIST), params: &it, result: None, named: Vec::new() };
+            let mut r =
+                Reader { hir: &hir, list: Some(LIST), params: &it, result: None, named: Vec::new(), calls: Vec::new() };
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
             let Some(p) = named.iter().position(|n| *n == Named { param: param_at, count: of.count }) else { continue };
@@ -153,8 +157,8 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
             lines.extend(own.into_iter().map(|l| Linear { terms: l.terms.iter().map(|t| (p, t.1)).collect(), k: l.k }));
         }
     }
-    let at_least = |p: usize, n: i128| Form::One(Ineq { terms: vec![(p, -1)], k: Exact::new(-n) });
-    let at_most = |p: usize, n: i128| Form::One(Ineq { terms: vec![(p, 1)], k: Exact::new(n) });
+    let at_least = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, -1)], k: Exact::new(-n) });
+    let at_most = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, 1)], k: Exact::new(n) });
     given.extend((0..named.len()).filter(|&p| named[p].count).map(|p| at_least(p, 0)));
 
     let whole = |n: &Named| n.param.map_or(q.result.as_ref(), |i| Some(known[i].0));

@@ -1,0 +1,159 @@
+// Predicates in clauses (32.7): what one said is carried with the value
+// through `let`, `if`, `match`, loops, lambdas and calls, and is run only
+// where the program or an `ensures` writes it.
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] then return false
+    }
+    return true
+}
+
+/// Whether `a` and `b` hold the same elements, each as many times.
+fun isPermutation(a: List<Int>, b: List<Int>): Bool {
+    if a.count != b.count then return false
+    var seen = Map<Int, Int>()
+    for x in a { seen[x] = (seen[x] ?? 0) + 1 }
+    for x in b {
+        let left = seen[x] ?? 0
+        if left == 0 then return false
+        seen[x] = left - 1
+    }
+    return true
+}
+
+fun isShort(s: String, most: Int): Bool = s.byteCount <= most
+
+fun isOdd(n: Int): Bool = n % 2 != 0
+
+fun allAbove<T: Ord>(xs: List<T>, least: T): Bool = xs.all { it > least }
+
+fun sorted(xs: List<Int>): List<Int>
+    ensures result.count == xs.count
+    ensures isOrdered(result)
+    ensures isPermutation(result, xs)
+{
+    var out: List<Int> = []
+    for x in xs {
+        var at = out.count
+        while at > 0 and out[at - 1] > x { at -= 1 }
+        out.insert(at, x)
+    }
+    return out
+}
+
+fun wrong(xs: List<Int>): List<Int> ensures isOrdered(result) = xs
+
+fun half(n: Int, xs: List<Int>): Int
+    ensures not isOdd(result) or n > 100
+{
+    return if n > 0 then n / 2 else 0
+}
+
+fun search(xs: List<Int>, target: Int): Int?
+    requires isOrdered(xs)
+{
+    var low = 0
+    var high = xs.count
+    while low < high {
+        let mid = low + (high - low) / 2
+        if xs[mid] == target then return mid
+        if xs[mid] < target { low = mid + 1 } else { high = mid }
+    }
+    return null
+}
+
+// The fact of the parameter meets the clause of `search`.
+fun has(xs: List<Int>, target: Int): Bool requires isOrdered(xs) = search(xs, target) != null
+
+fun label(s: String): String requires isShort(s, 5) = "[$s]"
+
+fun code(n: Int, s: String): Int requires isOdd(n) and isShort(s, 3) and n > 0 = n + s.byteCount
+
+fun either(n: Int): Int requires isOdd(n) or n > 10 = n
+
+fun positive(xs: List<Int>): Int requires allAbove(xs, 0) = xs.count
+
+value Table(rows: List<Int>, name: String)
+
+fun lookups(table: List<Int>, targets: List<Int>) {
+    require(isOrdered(table))
+    for t in targets {
+        print(search(table, t) ?? -1)
+    }
+    let lookup = { t: Int -> search(table, t) }
+    print(lookup(7) ?? -1)
+}
+
+fun joined(raw: List<Int>, up: Bool): Int {
+    let xs = if up then sorted(raw) else sorted([3, 1])
+    let first = search(xs, 3) ?? -1
+    var ys = sorted(raw)
+    if up {
+        ys.add(0)
+        ys = sorted(ys)
+    }
+    let zs = match raw.count {
+        0 -> sorted([])
+        1 -> sorted([9])
+        _ -> ys
+    }
+    return first * 100 + (search(ys, 3) ?? -1) * 10 + (search(zs, 9) ?? -1)
+}
+
+fun again(raw: List<Int>): Int {
+    var xs = raw
+    var found = 0
+    while found < 3 {
+        xs.add(found)
+        if not isOrdered(xs) {
+            xs = sorted(xs)
+        }
+        found += if has(xs, found) then 1 else 5
+    }
+    return found
+}
+
+fun failed(block: () -> Unit) {
+    match catchFailure(block) {
+        Ok(_)  -> print("no failure")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let raw = [5, 3, 9, 7]
+    let xs = sorted(raw)
+    print(search(xs, 7) ?? -1)
+    let same = xs
+    print(has(same, 4))
+    print(search(sorted(raw), 9) ?? -1)
+    lookups([1, 7, 8], [8, 2])
+    print(joined(raw, true))
+    print(joined(raw, false))
+    print(again([4]))
+    if isOrdered(raw) {
+        print(search(raw, 1) ?? -1)
+    } else {
+        print("not ordered")
+    }
+    let t = Table(xs, "small")
+    if isOrdered(t.rows) and isShort(t.name, 5) {
+        print(search(t.rows, 3) ?? -1)
+        print(label(t.name))
+    }
+    let n = 7
+    if not isOdd(n) or not isShort("abc", 3) then return
+    let s = "ab"
+    require(isShort(s, 3))
+    print(code(n, s))
+    print(either(n))
+    let zero = 0
+    if allAbove(raw, zero) { print("above") }
+    require(allAbove(raw, 0))
+    print(positive(raw))
+    print(half(8, raw))
+    failed { print(wrong(raw).count) }
+    failed { print(half(6, raw)) }
+    failed { require(isOrdered(raw)) }
+}

@@ -44,7 +44,9 @@ impl BodyCk<'_> {
         let mut pledges: Vec<_> = std::mem::take(&mut self.pledges).into_iter().collect();
         pledges.sort_by_key(|p| p.0.0);
         for (at, pledge) in pledges {
-            let clauses = self.clauses(pledge.func, false);
+            let (opaque, clauses): (Vec<_>, Vec<_>) =
+                self.clauses(pledge.func, false).into_iter().partition(|c| !c.calls.is_empty());
+            opaque.iter().for_each(|c| self.not_known(c, &pledge));
             self.check_pledge(at, &clauses, &pledge);
         }
         let mut ends: Vec<_> = std::mem::take(&mut self.ends).into_iter().collect();
@@ -128,7 +130,9 @@ impl BodyCk<'_> {
             };
             reads.push((local, n.count));
         }
-        let test = self.said_test(&c.said, &reads, range);
+        let whole = |i: Option<usize>| i.map_or(result, |i| params.get(i).copied().flatten());
+        let calls = c.calls.iter().map(|call| self.clause_call(call, whole, range)).collect::<Option<Vec<_>>>()?;
+        let test = self.said_test(&c.said, &reads, &calls, range);
         let word = if c.ensures { "ensures" } else { "requires" };
         // One piece of text before each value, as the other compiler has.
         let mut text = format!("`{}` {word} `{}`", self.short_name(func), c.text);
@@ -163,19 +167,20 @@ impl BodyCk<'_> {
         if count { self.member_of(read, "count", range, range) } else { read }
     }
 
-    fn said_test(&mut self, said: &Said, reads: &[(LocalId, bool)], range: TextRange) -> ExprId {
+    fn said_test(&mut self, said: &Said, reads: &[(LocalId, bool)], calls: &[ExprId], range: TextRange) -> ExprId {
         match said {
             Said::All(parts) | Said::Any(parts) => {
                 let logic = if matches!(said, Said::All(_)) { Logic::And } else { Logic::Or };
-                let a = self.said_test(&parts[0], reads, range);
-                let b = self.said_test(&parts[1], reads, range);
+                let a = self.said_test(&parts[0], reads, calls, range);
+                let b = self.said_test(&parts[1], reads, calls, range);
                 self.alloc(ExprKind::Logic(logic, a, b), Ty::Bool, range)
             }
             Said::Not(a) => {
-                let a = self.said_test(a, reads, range);
+                let a = self.said_test(a, reads, calls, range);
                 self.alloc(ExprKind::Unary(crate::UnOp::Not, a), Ty::Bool, range)
             }
             Said::Compare(op, a, b) => self.compare(*op, a, b, reads, range),
+            Said::Call(k) => calls[*k],
         }
     }
 

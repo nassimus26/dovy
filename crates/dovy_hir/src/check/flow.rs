@@ -8,12 +8,13 @@
 //! meet keep what both prove. Each value that must meet a type's condition
 //! is settled on the way (`known.rs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use super::BodyCk;
 use super::contract::Pledge;
 use super::known::{Ask, Linear, compared, said_of, said_with, span, span_text};
+use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Clause, Named};
@@ -81,10 +82,14 @@ impl Key {
 
 /// What is known at a point of the body.
 #[derive(Clone, Default)]
-struct State {
+pub(super) struct State {
     /// The point can be reached.
-    live: bool,
-    facts: Facts,
+    pub live: bool,
+    pub facts: Facts,
+    /// The facts with an opaque part (`opaque.rs`), and the values that
+    /// locals and their fields hold, where one was read.
+    pub said: Facts,
+    pub values: BTreeMap<(LocalId, Vec<usize>), Arg>,
     /// For each place, a number that is new each time the place changes.
     stamps: Vec<u32>,
     /// The places whose type's facts are recorded.
@@ -103,7 +108,7 @@ impl State {
 
     fn with(mut self, f: &Option<Form>) -> State {
         if let Some(f) = f {
-            self.facts.add(f);
+            self.learn(f);
         }
         self
     }
@@ -127,9 +132,9 @@ struct Frame {
     continues: Vec<State>,
 }
 
-struct Flow<'c, 'a> {
-    ck: &'c mut BodyCk<'a>,
-    st: State,
+pub(super) struct Flow<'c, 'a> {
+    pub ck: &'c mut BodyCk<'a>,
+    pub st: State,
     places: Vec<Place>,
     /// The last stamp given.
     stamp: u32,
@@ -149,7 +154,8 @@ struct Flow<'c, 'a> {
     loops: Vec<Frame>,
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
-    trying: usize,
+    pub trying: usize,
+    pub opaque: Opaque,
     /// The operations that can fail, and whether each is proved not to:
     /// `x += 1` by `x`.
     proofs: HashMap<ExprId, bool>,
@@ -167,6 +173,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     changed_by(ck, root, &mut temps);
     temps.retain(|&l| is_temp(ck, l));
     shared.append(&mut temps);
+    let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty(), ..Opaque::default() };
     let mut flow = Flow {
         ck,
         st: State { live: true, ..State::default() },
@@ -178,6 +185,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         lambda: 0,
         loops: Vec::new(),
         trying: 0,
+        opaque,
         proofs: HashMap::new(),
     };
     for a in asks {
@@ -402,7 +410,7 @@ impl Flow<'_, '_> {
     }
 
     /// Whether only the code in sight changes `l` (32.1).
-    fn is_place(&self, l: LocalId) -> bool {
+    pub(super) fn is_place(&self, l: LocalId) -> bool {
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
         !(self.ck.lazy_locals.contains(&l) || self.shared.contains(&l) || (mutable && l.0 < self.lambda))
     }
@@ -414,6 +422,18 @@ impl Flow<'_, '_> {
         if !list && !matches!(ty, Ty::Int(_)) {
             return None;
         }
+        let (l, path) = self.field_path(e)?;
+        let p = if list {
+            self.place(Key::FieldCount(l, path), 0, i64::MAX.into())
+        } else {
+            self.place_typed(Key::Field(l, path), ty)
+        };
+        self.places[p].seen.get_or_insert(e);
+        Some(Linear::place(p))
+    }
+
+    /// The local and the fields `e` reads, when it is a place here.
+    pub(super) fn field_path(&self, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
         let mut path = Vec::new();
         let mut at = e;
         let l = loop {
@@ -432,13 +452,7 @@ impl Flow<'_, '_> {
             }
         };
         path.reverse();
-        let p = if list {
-            self.place(Key::FieldCount(l, path), 0, i64::MAX.into())
-        } else {
-            self.place_typed(Key::Field(l, path), ty)
-        };
-        self.places[p].seen.get_or_insert(e);
-        Some(Linear::place(p))
+        Some((l, path))
     }
 
     fn is_list(&self, ty: Ty) -> bool {
@@ -470,6 +484,7 @@ impl Flow<'_, '_> {
 
     /// `l` begins, holding `v` where that is known.
     fn declare(&mut self, l: LocalId, v: Option<Linear>) {
+        self.forget(l, &[]);
         let ty = self.ck.body.locals[l.0 as usize].ty;
         if is_temp(self.ck, l) {
             if let Some(v) = v.filter(|_| !self.shared.contains(&l)) {
@@ -494,6 +509,7 @@ impl Flow<'_, '_> {
 
     /// `l` now holds `v`, where that is known (32.5).
     fn assign(&mut self, l: LocalId, v: Option<Linear>) {
+        self.forget(l, &[]);
         let ty = self.ck.body.locals[l.0 as usize].ty;
         match self.read(l, ty) {
             Some(at) => self.assign_place(at, v),
@@ -540,6 +556,7 @@ impl Flow<'_, '_> {
 
     fn change(&mut self, place: usize, by: Option<i128>) {
         self.st.facts.change(place, by);
+        self.st.said.change(place, None);
         self.new_stamp(place);
         self.say_type(place);
     }
@@ -556,6 +573,7 @@ impl Flow<'_, '_> {
     /// nothing is known of it, of its parts and of what it is a part of, but
     /// for its count when a built-in operation says how that moved.
     fn changed(&mut self, (l, path): (LocalId, &[usize]), count: Option<i128>) {
+        self.forget(l, path);
         for p in 0..self.places.len() {
             let Some((of, own)) = self.places[p].key.path() else { continue };
             if of == l && (own.starts_with(path) || path.starts_with(own)) {
@@ -576,7 +594,14 @@ impl Flow<'_, '_> {
         if !a.live || !b.live {
             return if a.live || !b.live { a } else { b };
         }
-        let mut out = State { live: true, facts: a.facts.meet(&b.facts), stamps: a.stamps.clone(), known: a.known };
+        let mut out = State {
+            live: true,
+            facts: a.facts.meet(&b.facts),
+            stamps: a.stamps.clone(),
+            known: a.known,
+            ..State::default()
+        };
+        self.meet_opaque(&a, &b, &mut out);
         out.stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
         for p in 0..out.stamps.len() {
             if a.stamp(p) != b.stamp(p) {
@@ -687,7 +712,7 @@ impl Flow<'_, '_> {
             }
             _ => {
                 self.value(e);
-                None
+                self.predicate(e)
             }
         }
     }
@@ -703,7 +728,9 @@ impl Flow<'_, '_> {
     /// sum of places, where it is one.
     fn value(&mut self, e: ExprId) -> Option<Linear> {
         self.here(self.ck.body.expr(e).span);
+        self.opaque.given.remove(&e);
         let mut v = self.computed(e);
+        self.note_value(e);
         self.here(self.ck.body.expr(e).span);
         // While a loop is read for its candidates nothing is settled.
         let asks = if self.trying == 0 { self.asks.remove(&e) } else { self.asks.get(&e).cloned() };
@@ -798,17 +825,21 @@ impl Flow<'_, '_> {
                 let t = self.test(cond);
                 self.go_to(t.yes);
                 self.value(then);
+                self.gives(then);
                 let end = std::mem::take(&mut self.st);
                 self.go_to(t.no);
                 if let Some(els) = els {
                     self.value(els);
+                    self.gives(els);
                 }
                 let other = std::mem::take(&mut self.st);
                 self.st = self.meet(end, other);
+                self.given_by_branches(e);
                 None
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.matched(scrutinee, &arms);
+                self.given_by_branches(e);
                 None
             }
             ExprKind::Elvis { value: a, default: b } | ExprKind::SafeAccess { base: a, access: b, .. } => {
@@ -1068,6 +1099,7 @@ impl Flow<'_, '_> {
             Stmt::Let { local, init } => {
                 let v = init.and_then(|i| self.value(i));
                 self.declare(local, v);
+                self.holds((local, Vec::new()), init);
             }
             Stmt::Expr(e) => {
                 self.value(e);
@@ -1079,6 +1111,13 @@ impl Flow<'_, '_> {
             Stmt::Assign { target, value } => {
                 let v = self.value(value);
                 self.stored(target, v);
+                let at = match *self.ck.kind(target) {
+                    ExprKind::Local(l) => Some((l, Vec::new())),
+                    _ => self.field_path(target),
+                };
+                if let Some(at) = at {
+                    self.holds(at, Some(value));
+                }
             }
             Stmt::CompoundAssign { target, op, value } => {
                 let ty = self.ck.ty(target);
@@ -1098,6 +1137,9 @@ impl Flow<'_, '_> {
                 self.values(&parts);
                 let ty = self.ck.ty(target);
                 if let Some(at) = self.read_field(target, ty) {
+                    if let Some((l, path)) = self.field_path(target) {
+                        self.forget(l, &path);
+                    }
                     self.assign_place(at, v);
                 } else if let Some((l, path)) = part_of(self.ck, target) {
                     self.changed((l, &path), None);
@@ -1112,6 +1154,9 @@ impl Flow<'_, '_> {
         let outside = self.st.clone();
         let places = &self.places;
         self.st.facts.list.retain(|f| f.places().into_iter().all(|p| places[p].fixed));
+        self.st.said.list.retain(|f| f.places().into_iter().all(|p| p >= CALLED || places[p].fixed));
+        let locals = &self.ck.body.locals;
+        self.st.values.retain(|k, _| !locals[k.0.0 as usize].mutable);
         self.st.known = 0;
         self.catch_up();
         self.st.live = true;
@@ -1154,6 +1199,7 @@ impl Flow<'_, '_> {
                 self.go_to(t.yes);
             }
             self.value(a.body);
+            self.gives(a.body);
             ends.push(std::mem::take(&mut self.st));
             rest = other;
         }
@@ -1268,6 +1314,17 @@ impl Flow<'_, '_> {
                 facts: Facts { list: standing.iter().map(|s| s.0.clone()).collect(), now: entry.facts.now },
                 stamps: entry.stamps.clone(),
                 known: first,
+                // What a predicate said is of a value, which no turn changes.
+                said: Facts {
+                    list: entry.said.list.iter().filter(|f| !moves(f)).cloned().collect(),
+                    now: entry.said.now,
+                },
+                values: entry
+                    .values
+                    .iter()
+                    .filter(|(k, _)| !roots.contains(&k.0))
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect(),
             };
             for &p in &changed {
                 flow.new_stamp(p);
@@ -1372,9 +1429,10 @@ impl Flow<'_, '_> {
         for c in self.ck.clauses(self.ck.func, false) {
             self.st.facts.now = c.range.start().into();
             if let Some(each) = self.parameters(&c, None)
-                && let Some(f) = said_with(&c.form, &each)
+                && let Some(calls) = self.calls_of(&c, |f, i| f.own_value(i?))
+                && let Some(f) = said_with(&c.form, &each, &calls)
             {
-                self.st.facts.add(&f);
+                self.st.learn(&f);
             }
         }
     }
@@ -1410,7 +1468,12 @@ impl Flow<'_, '_> {
                 }
                 each.extend(self.read(l, ty));
             }
-            let goal = (each.len() == c.named.len()).then(|| said_with(&c.form, &each)).flatten();
+            if !c.calls.is_empty() {
+                let each = (each.len() == c.named.len()).then_some(each);
+                self.pledged_opaque(&c, pledge, each);
+                continue;
+            }
+            let goal = (each.len() == c.named.len()).then(|| said_with(&c.form, &each, &[])).flatten();
             if !self.settled(&c, pledge.func, goal, &each, pledge.call, "") {
                 unproved.push(c);
             }
@@ -1432,7 +1495,9 @@ impl Flow<'_, '_> {
         let mut unproved = Vec::new();
         for c in self.ck.clauses(self.ck.func, true) {
             let each = self.parameters(&c, what.as_ref());
-            let goal = each.as_ref().and_then(|each| said_with(&c.form, each));
+            let given = self.opaque.given.get(&e).copied();
+            let calls = self.calls_of(&c, |f, i| i.map_or(given, |i| f.own_value(i)));
+            let goal = each.as_ref().zip(calls).and_then(|(each, calls)| said_with(&c.form, each, &calls));
             let label = format!("ensures {}", c.text);
             if !self.settled(&c, self.ck.func, goal, &each.unwrap_or_default(), self.ck.range(e), &label) {
                 unproved.push(c);
@@ -1458,9 +1523,13 @@ impl Flow<'_, '_> {
         range: dovy_syntax::TextRange,
         label: &str,
     ) -> bool {
-        let proved = goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        let opaque = goal.as_ref().filter(|g| is_opaque(g));
+        let proved = goal.as_ref().is_some_and(|g| self.st.knows(g));
         if self.trying == 0 && facts_report::asked() {
-            let (proved, facts) = self.reasons(goal.as_ref());
+            let (proved, facts) = match opaque {
+                Some(g) => (proved, self.said_of(g)),
+                None => self.reasons(goal.as_ref()),
+            };
             let mut entry = self.ck.entry(range, "", c.text.clone(), proved, facts);
             entry.label = label.to_string();
             facts_report::record(entry);
@@ -1468,14 +1537,14 @@ impl Flow<'_, '_> {
         if proved {
             return true;
         }
-        if goal.as_ref().is_some_and(|g| self.st.facts.prove(&g.contrary()).proved) {
+        if goal.as_ref().is_some_and(|g| self.st.knows(&g.contrary())) {
             if self.trying == 0 {
                 self.never_holds(c, func, each, range);
             }
             return true;
         }
         if let Some(g) = goal {
-            self.st.facts.add(&g);
+            self.st.learn(&g);
         }
         false
     }
@@ -1505,6 +1574,8 @@ impl Flow<'_, '_> {
         let ty = self.ck.ty(e);
         let numeric = matches!(ty, Ty::Int(_)) || self.is_list(ty);
         let result = numeric.then(|| self.unnamed(e, ty));
+        self.note_value(e);
+        let given = self.opaque.given.get(&e).copied();
         for c in self.ck.clauses(func, true) {
             let mut each = Vec::new();
             for n in &c.named {
@@ -1522,8 +1593,14 @@ impl Flow<'_, '_> {
                     None => blank(self),
                 });
             }
-            if let Some(f) = said_with(&c.form, &each) {
-                self.st.facts.add(&f);
+            let value = |f: &mut Self, i: Option<usize>| match i {
+                Some(i) => args.iter().find(|a| a.0 == i).and_then(|a| f.opaque.given.get(&a.1).copied()),
+                None => given,
+            };
+            if let Some(calls) = self.calls_of(&c, value)
+                && let Some(f) = said_with(&c.form, &each, &calls)
+            {
+                self.st.learn(&f);
             }
         }
         result
@@ -1570,9 +1647,10 @@ impl Flow<'_, '_> {
         (proof.is_some(), said)
     }
 
-    fn shown(&self, f: &Form) -> String {
+    pub(super) fn shown(&self, f: &Form) -> String {
         let all = |parts: &[Form], by: &str| parts.iter().map(|p| self.shown(p)).collect::<Vec<_>>().join(by);
         match f {
+            Form::One(i) if i.terms.iter().any(|t| t.0 >= CALLED) => self.shown_call(i),
             Form::One(i) if i.k.number() == Some(-1) && i.terms.iter().any(|t| t.1 > 0) && i.terms.len() > 1 => {
                 self.shown_line(i, "<", 1)
             }
