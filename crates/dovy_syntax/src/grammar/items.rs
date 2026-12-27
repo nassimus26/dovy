@@ -351,8 +351,27 @@ fn fun_decl(p: &mut Parser<'_>) -> SyntaxKind {
     if p.at(WHERE_KW) {
         where_clause(p);
     }
+    contracts(p);
     fun_body(p);
     FUN_DECL
+}
+
+/// `requires 0 <= from and from <= to`, `ensures result >= 0` (32.6): each
+/// on the line of the signature or on one of its own.
+fn contracts(p: &mut Parser<'_>) {
+    loop {
+        let word = if p.at_contextual(REQUIRES_KW) {
+            REQUIRES_KW
+        } else if p.at_contextual(ENSURES_KW) {
+            ENSURES_KW
+        } else {
+            return;
+        };
+        let m = p.start();
+        p.bump_remap(word);
+        exprs::head_expr(p);
+        m.complete(p, CONTRACT);
+    }
 }
 
 /// `= expr`, a block, or nothing (a required method in a trait).
