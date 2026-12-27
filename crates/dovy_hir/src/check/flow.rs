@@ -20,6 +20,8 @@ use crate::contracts::{Clause, Named};
 use crate::facts_report;
 use crate::{BinOp, Builtin, ExprId, ExprKind, FuncId, FuncKind, Lit, LocalId, Logic, PatId, PatKind, Stmt, Ty, UnOp};
 
+mod tested;
+
 /// The candidates a loop keeps at most, the rounds that strike them, and
 /// how deep a loop is that still has any (32.4).
 const MOST_CANDIDATES: usize = 32;
@@ -32,6 +34,10 @@ enum Key {
     Local(LocalId),
     /// The count of the list a local holds.
     Count(LocalId),
+    /// 1 where what a local holds is null, and 1 where it is `true`, else 0
+    /// (`tested.rs`).
+    Null(LocalId),
+    Flag(LocalId),
     /// The quotient, or the remainder, of a sum by a constant: the sum,
     /// with the stamps its places had.
     Quotient(Linear, Vec<u32>, i64),
@@ -63,6 +69,9 @@ struct Place {
 struct State {
     /// The point can be reached.
     live: bool,
+    /// It can only be reached by a test that never gives this answer:
+    /// that was said there, and nothing is said here.
+    idle: bool,
     facts: Facts,
     /// For each place, a number that is new each time the place changes.
     stamps: Vec<u32>,
@@ -129,13 +138,17 @@ struct Flow<'c, 'a> {
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     trying: usize,
+    /// The tests of the body are noted, with what is known of them.
+    tests: tested::Tests,
 }
 
 /// Settles every value of the body that must meet a condition.
 pub(super) fn settle(ck: &mut BodyCk) {
     let asks = std::mem::take(&mut ck.asks);
     let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty();
-    let Some(root) = ck.body.root.filter(|_| !asks.is_empty() || contracts || facts_report::asked()) else { return };
+    let tests = tested::Tests::of(ck);
+    let needed = !asks.is_empty() || contracts || facts_report::asked() || tests.wanted;
+    let Some(root) = ck.body.root.filter(|_| needed) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
     changed_by_lambdas(ck, root, &mut shared);
     let mut temps = Vec::new();
@@ -153,6 +166,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         lambda: 0,
         loops: Vec::new(),
         trying: 0,
+        tests,
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -165,6 +179,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     }
     flow.required();
     flow.value(root);
+    let tested = std::mem::take(&mut flow.tests.found);
     // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
     for value in order {
@@ -177,6 +192,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         }
     }
     ck.check_the_rest();
+    ck.body.tested = tested;
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
@@ -266,7 +282,7 @@ impl Flow<'_, '_> {
         }
         let mutable = |l: &LocalId| self.ck.body.locals[l.0 as usize].mutable;
         let fixed = match &key {
-            Key::Local(l) | Key::Count(l) => !mutable(l),
+            Key::Local(l) | Key::Count(l) | Key::Null(l) | Key::Flag(l) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
             Key::Value(_) => true,
         };
@@ -362,6 +378,7 @@ impl Flow<'_, '_> {
 
     /// `l` begins, holding `v` where that is known.
     fn declare(&mut self, l: LocalId, v: Option<Linear>) {
+        self.forget(l);
         let ty = self.ck.body.locals[l.0 as usize].ty;
         if is_temp(self.ck, l) {
             if let Some(v) = v.filter(|_| !self.shared.contains(&l)) {
@@ -445,6 +462,7 @@ impl Flow<'_, '_> {
                 self.change(p, count);
             }
         }
+        self.forget(l);
     }
 
     // ------------------------------------------------------------ branches
@@ -458,7 +476,13 @@ impl Flow<'_, '_> {
         if !a.live || !b.live {
             return if a.live || !b.live { a } else { b };
         }
-        let mut out = State { live: true, facts: a.facts.meet(&b.facts), stamps: a.stamps.clone(), known: a.known };
+        let mut out = State {
+            live: true,
+            idle: a.idle && b.idle,
+            facts: a.facts.meet(&b.facts),
+            stamps: a.stamps.clone(),
+            known: a.known,
+        };
         out.stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
         for p in 0..out.stamps.len() {
             if a.stamp(p) != b.stamp(p) {
@@ -473,7 +497,7 @@ impl Flow<'_, '_> {
     /// of them says what it says.
     fn either(&mut self, a: (State, Option<Form>), b: (State, Option<Form>)) -> (State, Option<Form>) {
         let ((a, f), (b, g)) = (a, b);
-        let one = match (f, g) {
+        let one = match self.of_one_kind(f, g) {
             (Some(f), Some(g)) if a.live && b.live && a.agrees(&b, &f) && a.agrees(&b, &g) => {
                 Some(Form::Any(vec![f, g]))
             }
@@ -483,8 +507,8 @@ impl Flow<'_, '_> {
         (st, one)
     }
 
-    /// Evaluates the condition `e`.
-    fn test(&mut self, e: ExprId) -> Test {
+    /// Evaluates the parts of the condition `e`; `test` does it all.
+    fn split(&mut self, e: ExprId) -> Test {
         match *self.ck.kind(e) {
             ExprKind::Lit(Lit::Bool(b)) => {
                 let st = std::mem::take(&mut self.st);
@@ -569,7 +593,7 @@ impl Flow<'_, '_> {
             }
             _ => {
                 self.value(e);
-                None
+                self.yes_or_no(e)
             }
         }
     }
@@ -752,7 +776,7 @@ impl Flow<'_, '_> {
                 None
             }
             ExprKind::Builtin(Builtin::Require | Builtin::Assert, args) if !args.is_empty() => {
-                let t = self.test(args[0]);
+                let t = self.test_required(args[0], matches!(self.ck.kind(e), ExprKind::Builtin(Builtin::Require, _)));
                 // The message is made only when the condition fails.
                 self.go_to(t.no);
                 self.values(&args[1..]);
@@ -865,6 +889,7 @@ impl Flow<'_, '_> {
             Stmt::Let { local, init } => {
                 let v = init.and_then(|i| self.value(i));
                 self.declare(local, v);
+                self.begins(local, init);
             }
             Stmt::Expr(e) => {
                 self.value(e);
@@ -876,6 +901,7 @@ impl Flow<'_, '_> {
             Stmt::Assign { target, value } => {
                 let v = self.value(value);
                 self.stored(target, v);
+                self.assigned(target, value);
             }
             Stmt::CompoundAssign { target, op, value } => {
                 let ty = self.ck.ty(target);
@@ -924,7 +950,7 @@ impl Flow<'_, '_> {
         let v = scrutinee.and_then(|s| self.value(s)).map(|v| (self.stamps_of(&v), v));
         let mut rest = std::mem::take(&mut self.st);
         let mut ends = Vec::new();
-        for a in arms {
+        for (n, a) in arms.iter().enumerate() {
             self.go_to(rest);
             let v = v.as_ref().filter(|(s, v)| self.still(v, s)).map(|(_, v)| v.clone());
             if let Some(p) = a.pat {
@@ -934,6 +960,7 @@ impl Flow<'_, '_> {
                 Some(p) => self.pattern(p, v.as_ref()),
                 None => (Some(Form::All(Vec::new())), true),
             };
+            self.arm(a, says.as_ref(), &arms[n + 1..]);
             let fails = says.as_ref().filter(|_| whole).map(Form::contrary);
             let mut other = self.st.clone().with(&fails);
             // A pattern that says nothing and says it all always matches.
@@ -1042,7 +1069,7 @@ impl Flow<'_, '_> {
         }
         let (entry, first) = (std::mem::take(&mut self.st), self.places.len());
         let changed: Vec<usize> = (0..first)
-            .filter(|&p| matches!(self.places[p].key, Key::Local(l) | Key::Count(l) if roots.contains(&l)))
+            .filter(|&p| self.local_of(p).is_some_and(|l| roots.contains(&l)))
             .collect();
         let of_type: Vec<Form> = changed.iter().flat_map(|&p| self.type_facts(p)).collect();
         let moves = |f: &Form| changed.iter().any(|&p| f.names(p));
@@ -1053,7 +1080,7 @@ impl Flow<'_, '_> {
         for f in &entry.facts.list {
             if !moves(f) {
                 standing.push((f.clone(), false));
-            } else if matches!(f.form, Form::One(_)) && left > 0 && !of_type.contains(&f.form) {
+            } else if matches!(f.form, Form::One(_)) && !self.is_yes_or_no(f) && left > 0 && !of_type.contains(&f.form) {
                 left -= 1;
                 standing.push((f.clone(), true));
             }
@@ -1062,6 +1089,7 @@ impl Flow<'_, '_> {
             flow.places.truncate(first);
             flow.st = State {
                 live: entry.live,
+                idle: entry.idle,
                 facts: Facts { list: standing.iter().map(|s| s.0.clone()).collect(), now: entry.facts.now },
                 stamps: entry.stamps.clone(),
                 known: first,
@@ -1370,6 +1398,7 @@ impl Flow<'_, '_> {
     fn shown(&self, f: &Form) -> String {
         let all = |parts: &[Form], by: &str| parts.iter().map(|p| self.shown(p)).collect::<Vec<_>>().join(by);
         match f {
+            Form::One(i) if self.is_yes_or_no(f) => self.shown_yes_or_no(i),
             Form::One(i) if i.k.number() == Some(-1) && i.terms.iter().any(|t| t.1 > 0) && i.terms.len() > 1 => {
                 self.shown_line(i, "<", 1)
             }
@@ -1437,6 +1466,7 @@ impl Flow<'_, '_> {
         match &self.places[p].key {
             Key::Local(l) => self.ck.body.locals[l.0 as usize].name.clone(),
             Key::Count(l) => format!("{}.count", self.ck.body.locals[l.0 as usize].name),
+            Key::Null(l) | Key::Flag(l) => self.ck.body.locals[l.0 as usize].name.clone(),
             Key::Quotient(a, _, k) => of(a, "/", *k),
             Key::Remainder(a, _, k) => of(a, "%", *k),
             Key::Value(Unnamed::Start) => "the start".into(),

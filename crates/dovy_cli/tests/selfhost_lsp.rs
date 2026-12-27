@@ -1082,6 +1082,40 @@ fn lints_about_a_class_kind_read_the_whole_program() {
     c.finish();
 }
 
+const KNOWN_TESTS: &str = r#"type Port = Int where 1 <= it and it <= 65535
+
+fun open(port: Port, name: String?): Int {
+    let debug = false
+    if debug { print("opening") }
+    if port > 0 { print("open") }
+    if name != null {
+        if name != null { print(name) }
+    }
+    return port
+}
+
+fun main() {
+    print(open(80, "a"))
+}
+"#;
+
+#[test]
+fn a_test_whose_answer_is_known_is_shown() {
+    let (_dir, root) = project(KNOWN_TESTS);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "known tests");
+    c.initialize(&root, json!({}));
+    c.open(&doc, KNOWN_TESTS);
+    c.diagnostics("tests whose answer is known", &doc);
+    let text = format!("// Ports.\n\n{}", KNOWN_TESTS.replace("port > 0", "port > 1"));
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": text }] }),
+    );
+    c.diagnostics("the same after an edit", &doc);
+    c.finish();
+}
+
 #[test]
 fn migrated_code_shows_its_original() {
     let dir = tempfile::tempdir().unwrap();

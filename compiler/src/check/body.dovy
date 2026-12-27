@@ -210,6 +210,8 @@ pub class Body {
     // loop written must be used when a lambda captures the list's
     // variable, which could then change it from anywhere.
     pub var liveLanes: List<LiveLanes> = []
+    // The tests of the body, for the lint `known-condition` (18.4).
+    pub var tested: List<KnownTest> = []
 }
 
 // A lanes loop `live` over the variable `list`, and the loop as written.

@@ -875,6 +875,9 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
     for l in &mut body.locals {
         l.def = l.def.map(mv);
     }
+    for t in &mut body.tested {
+        t.shift(delta);
+    }
     for d in diags {
         d.range = mv(d.range);
     }

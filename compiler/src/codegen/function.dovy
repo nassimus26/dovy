@@ -173,7 +173,7 @@ fun constStep(op: BinOp, a: String, b: String): (String, Int)? {
     if op == BinOp.Add and la == null and lb != null {
         return (a, lb)
     }
-    if op == BinOp.Add and la != null and lb == null {
+    if op == BinOp.Add and la != null {
         return (b, la)
     }
     if op == BinOp.Sub and la == null and lb != null and lb != INT_MIN {

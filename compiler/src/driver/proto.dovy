@@ -1238,7 +1238,7 @@ fun protoGenerate(files: List<ProtoFile>, target: String): Result<String, String
                     kindText = ", streaming its responses"
                 } else if ins and not outs {
                     kindText = ", streaming its requests"
-                } else if ins and outs {
+                } else if ins {
                     kindText = ", streaming both ways"
                 }
                 methods.append("    // `rpc ${r.name}` of `${s.full}`$kindText.\n    fun $fname($param): $ret\n")

@@ -1155,6 +1155,65 @@ fn lints_about_a_class_kind_read_the_whole_program() {
     assert!(c.child.wait().unwrap().success());
 }
 
+const KNOWN_TESTS: &str = r#"type Port = Int where 1 <= it and it <= 65535
+
+fun open(port: Port, name: String?): Int {
+    let debug = false
+    if debug { print("opening") }
+    if port > 0 { print("open") }
+    if name != null {
+        if name != null { print(name) }
+    }
+    return port
+}
+
+fun main() {
+    print(open(80, "a"))
+}
+"#;
+
+/// A test whose answer is known is a warning, and moves with the code; one
+/// that a `let` with its value written there decides is information.
+#[test]
+fn a_test_whose_answer_is_known_is_shown() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, KNOWN_TESTS).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": KNOWN_TESTS } }),
+    );
+    let known = |diags: &[Value]| -> Vec<(u64, u64, u64)> {
+        let known = diags.iter().filter(|d| d["code"] == "known-condition");
+        let place = |d: &Value| (d["range"]["start"]["line"].as_u64(), d["range"]["start"]["character"].as_u64());
+        let mut all: Vec<_> =
+            known.map(|d| (place(d).0.unwrap(), place(d).1.unwrap(), d["severity"].as_u64().unwrap())).collect();
+        all.sort_unstable();
+        all
+    };
+    let diags = c.diagnostics(&doc);
+    assert_eq!(known(&diags), [(4, 7, 3), (5, 7, 2), (7, 11, 2)], "{diags:?}");
+    let port = diags.iter().find(|d| d["range"]["start"]["line"] == 5).unwrap();
+    let message = port["message"].as_str().unwrap();
+    assert!(message.contains("this test is always true: `1 <= port` is known from line 3"), "{message}");
+
+    // Lines added above, and one test that now asks something.
+    let text = format!("// Ports.\n\n{}", KNOWN_TESTS.replace("port > 0", "port > 1"));
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": text }] }),
+    );
+    let diags = c.diagnostics(&doc);
+    assert_eq!(known(&diags), [(6, 7, 3), (9, 11, 2)], "{diags:?}");
+
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 /// A file `dovy migrate` wrote: each part's source-map comment leads to
 /// the original's lines (chapters 16.8 and 18.5).
 #[test]

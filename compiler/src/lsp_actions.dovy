@@ -31,6 +31,10 @@ internal fun problemsOf(a: Analysis, checked: Checked): List<LspProblem> {
     for d in checked.warnings {
         addChecker(a, d, 2, &out)
     }
+    // What is true and may be wanted as it is: only shown here.
+    for d in checked.hints {
+        addChecker(a, d, 3, &out)
+    }
     var lints: List<LspProblem> = []
     unusedBindings(a, &lints)
     largeTuples(a, &lints)
@@ -64,10 +68,13 @@ fun addChecker(a: Analysis, d: Problem, severity: Int, out: inout List<LspProble
     }
     let p = LspProblem(d.file, d.start, end, d.message, if d.help == "" then null else d.help, severity)
     p.unnecessary = d.message.endsWith("is imported but never used") or d.message.startsWith("nothing from")
-    // The checker's whole-program lint of chapter 18.4: an open class
-    // without fields that no code constructs.
+    // The checker's lints of chapter 18.4 that read more than one file: an
+    // open class without fields that no code constructs, and a test whose
+    // answer is known.
     if d.message.endsWith("that is never constructed") {
         p.code = "open-class-could-be-trait"
+    } else if d.message.startsWith("known-condition: ") {
+        p.code = "known-condition"
     }
     out.add(p)
 }

@@ -106,7 +106,7 @@ pub(crate) fn check(hir: &Hir, files: &[Parse], file_scope: &[usize]) -> Vec<Dia
 }
 
 /// Whether `@Suppress(lint)` is on the function or its type.
-fn suppressed(hir: &Hir, f: FuncId, lint: &str) -> bool {
+pub(crate) fn suppressed(hir: &Hir, f: FuncId, lint: &str) -> bool {
     let on = |owner: Annotated| {
         hir.annotations_on(owner)
             .any(|u| hir.builtin_name(u.ann) == Some("Suppress") && hir.annotation_str(u, 0).as_deref() == Some(lint))

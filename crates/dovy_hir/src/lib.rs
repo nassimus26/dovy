@@ -69,6 +69,7 @@ mod security;
 mod sharing;
 mod signatures;
 mod swaps;
+pub mod tested;
 pub mod switches;
 pub mod testing;
 mod tx;
@@ -575,6 +576,8 @@ pub struct Hir {
     pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.
     pub warnings: Vec<Diagnostic>,
+    /// What only an editor shows: true, and maybe wanted as it is.
+    pub hints: Vec<Diagnostic>,
     /// The remote tasks the compiler made, `on.run(node) { ... }`
     /// (chapter 29.4), for the cluster manifest (29.8).
     pub remote_tasks: Vec<RemoteTask>,
@@ -1636,6 +1639,8 @@ pub struct Body {
     /// variable, and the loop as written, which lowering takes instead
     /// when a lambda captures the variable.
     pub live_lanes: Vec<(ExprId, LocalId, ExprId)>,
+    /// The tests of the body, for the lint `known-condition` (18.4).
+    pub tested: Vec<tested::Tested>,
 }
 
 impl Body {
@@ -2544,6 +2549,7 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        tested::check(&mut cx.hir, all, layout.file_scope);
     }
     cx.hir.warnings
 }
@@ -2825,6 +2831,7 @@ pub(crate) fn check_parses(
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        tested::check(&mut cx.hir, all, layout.file_scope);
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)

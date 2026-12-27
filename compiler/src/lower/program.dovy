@@ -852,6 +852,8 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
 pub class Checked {
     pub var errors: List<Problem> = []
     pub var warnings: List<Problem> = []
+    // What only an editor shows.
+    pub var hints: List<Problem> = []
     pub var program: Program? = null
     // The checker, with every body it checked: what the language server
     // reads names and types from.
@@ -933,6 +935,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         computed = known == 0 and found.count == 0
         report.errors = inOrder(report.errors)
         report.warnings = finishWarnings(ck, report.errors.count)
+        report.hints = cx.program.hints
         if session != null and session.refuses(report.errors) {
             return report
         }

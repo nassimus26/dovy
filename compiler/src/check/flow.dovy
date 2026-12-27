@@ -31,6 +31,10 @@ const K_COUNT = 1
 const K_QUOTIENT = 2
 const K_REMAINDER = 3
 const K_VALUE = 4
+// 1 where what a local holds is null, and 1 where it is `true`, else 0
+// (`tested.dovy`).
+internal const K_NULL = 5
+internal const K_FLAG = 6
 
 // What a value that is none of the others is: the ends of a `for`, or with
 // a number from 0 up, the expression that gave it.
@@ -39,18 +43,19 @@ const THE_END = -3
 // Where a fact stands that a place's integer type gives.
 const BY_TYPE = -1
 
-value PlaceKey(kind: Int, local: Int, of: Linear? = null, stamps: List<Int> = [], by: Int = 0)
+internal value PlaceKey(internal kind: Int, internal local: Int, internal of: Linear? = null, internal stamps: List<Int> = [], internal by: Int = 0)
 
 // A place, by its number: the order in which they first appear (32.9, 1).
 // A `let` or a `var` is numbered after its value, where its scope begins.
 // `fixed`: nothing changes it once it has its value, and a lambda keeps
 // its facts.
-value PlaceDef(key: PlaceKey, least: Exact, most: Exact?, fixed: Bool)
+internal value PlaceDef(internal key: PlaceKey, internal least: Exact, internal most: Exact?, internal fixed: Bool)
 
 // What is known at a point of the body: whether it can be reached, the
 // facts, for each place a number that is new each time the place changes,
-// and how many places have their type's facts recorded.
-value Point(live: Bool, facts: Known, stamps: List<Int>, known: Int) {
+// and how many places have their type's facts recorded. `idle`: it can only
+// be reached by a test that never gives this answer, which was said there.
+internal value Point(internal live: Bool, internal facts: Known, internal stamps: List<Int>, internal known: Int, internal idle: Bool = false) {
     pub fun stamp(place: Int): Int = if place < stamps.count then stamps[place] else 0
 
     // Whether no place of `f` differs between the two states.
@@ -72,6 +77,12 @@ value Point(live: Bool, facts: Known, stamps: List<Int>, known: Int) {
         return out
     }
 
+    pub fun never(): Point {
+        var out = self
+        out.idle = true
+        return out
+    }
+
     pub fun dead(): Point {
         var out = self
         out.live = false
@@ -83,7 +94,7 @@ fun noPoint(): Point = Point(false, Known(), [], 0)
 
 // A condition that was evaluated: the state where it holds and the one
 // where it does not, and what it says itself, where it says something.
-value TestSplit(yes: Point, no: Point, holds: Form?, fails: Form?) {
+internal value TestSplit(internal yes: Point, internal no: Point, internal holds: Form?, internal fails: Form?) {
     pub fun turned(): TestSplit = TestSplit(no, yes, fails, holds)
 }
 
@@ -171,10 +182,12 @@ extend BodyCk {
     // Settles every value of the body that must meet a condition.
     internal fun settleAsks() {
         let settled = asks.isEmpty and pledges.isEmpty and ends.isEmpty
-        if body.root < 0 or (settled and not isListed()) {
+        let wanted = wantsTests()
+        if body.root < 0 or (settled and not isListed() and not wanted) {
             return
         }
         let flow = FactFlow(self)
+        flow.tests.wanted = wanted
         for a in asks {
             var here = flow.asks[a.target] ?? []
             here.add(a)
@@ -203,6 +216,7 @@ extend BodyCk {
         }
         asks = []
         checkTheRest()
+        body.tested = flow.tests.found
     }
 
     // Where the function's name is written.
@@ -251,10 +265,10 @@ extend BodyCk {
     }
 }
 
-class FactFlow(ck: BodyCk) {
-    let body: Body = ck.body
-    var st: Point = Point(true, Known(), [], 0)
-    var places: List<PlaceDef> = []
+internal class FactFlow(internal ck: BodyCk) {
+    internal let body: Body = ck.body
+    internal var st: Point = Point(true, Known(), [], 0)
+    internal var places: List<PlaceDef> = []
     // The last stamp given.
     var stamp = 0
     // The values of the compiler's own temporaries.
@@ -264,14 +278,16 @@ class FactFlow(ck: BodyCk) {
     pub var asks: Map<Int, List<Ask>> = [:]
     // The variables a lambda changes, and the compiler's temporaries that
     // are written more than once: never a place (32.5).
-    var captured: List<Int> = []
+    internal var captured: List<Int> = []
     // The first local of the innermost lambda: a variable declared before
     // it can change while the lambda does not run.
-    var lambda = 0
+    internal var lambda = 0
     var loops: List<LoopRead> = []
     // How many loops are being read for their candidates only, when
     // nothing is reported or changed.
-    var trying = 0
+    internal var trying = 0
+    // The tests of the body are noted, with what is known of them.
+    internal var tests: TestsSeen = TestsSeen()
 
     // ------------------------------------------------------------ changes
 
@@ -354,13 +370,13 @@ class FactFlow(ck: BodyCk) {
         }
     }
 
-    fun isTemp(l: Int): Bool = not body.locals[l].mutable and body.locals[l].name == "<temp>"
+    internal fun isTemp(l: Int): Bool = not body.locals[l].mutable and body.locals[l].name == "<temp>"
 
     // ------------------------------------------------------------- places
 
     // The number of the place `key`, a new one with what its type says when
     // it was not seen before.
-    fun place(key: PlaceKey, least: Exact, most: Exact?): Int {
+    internal fun place(key: PlaceKey, least: Exact, most: Exact?): Int {
         var fixed = true
         if key.kind != K_VALUE {
             for i in 0..<places.count {
@@ -430,13 +446,13 @@ class FactFlow(ck: BodyCk) {
         st.facts.now = at
     }
 
-    fun goTo(to: Point) {
+    internal fun goTo(to: Point) {
         st = to
         catchUp()
     }
 
     // The state here, which is left.
-    fun leave(): Point {
+    internal fun leave(): Point {
         let out = st
         st = noPoint()
         return out
@@ -499,6 +515,7 @@ class FactFlow(ck: BodyCk) {
 
     // `l` begins, holding `v` where that is known.
     pub fun declare(l: Int, v: Linear?) {
+        self.forget(l)
         let local = body.locals[l]
         if isTemp(l) {
             if v != null and not captured.contains(l) {
@@ -579,7 +596,7 @@ class FactFlow(ck: BodyCk) {
         }
     }
 
-    fun change(place: Int, by: Exact?) {
+    internal fun change(place: Int, by: Exact?) {
         st.facts.change(place, by)
         newStamp(place)
         sayType(place)
@@ -602,6 +619,7 @@ class FactFlow(ck: BodyCk) {
                 change(p, count)
             }
         }
+        self.forget(l)
     }
 
     // ----------------------------------------------------------- branches
@@ -625,14 +643,13 @@ class FactFlow(ck: BodyCk) {
                 stamps[p] = stamp
             }
         }
-        return Point(true, a.facts.meet(b.facts), stamps, a.known)
+        return Point(true, a.facts.meet(b.facts), stamps, a.known, a.idle and b.idle)
     }
 
     // Where one of two conditions decided: what both prove, and that one
     // of them says what it says.
     fun either(a: Said, b: Said): Said {
-        let f = a.form
-        let g = b.form
+        let (f, g) = self.ofOneKind(a.form, b.form)
         var one: Form? = null
         if f != null and g != null and a.at.live and b.at.live and a.at.agrees(b.at, f) and a.at.agrees(b.at, g) {
             one = Form.Any([f, g])
@@ -640,15 +657,15 @@ class FactFlow(ck: BodyCk) {
         return Said(meet(a.at, b.at).knowing(one), one)
     }
 
-    // Evaluates the condition `e`.
-    fun test(e: Int): TestSplit {
+    // Evaluates the parts of the condition `e`; `test` does it all.
+    internal fun split(e: Int): TestSplit {
         let x = body.exprs[e]
         if x.kind == E_LIT and x.lit.kind == L_BOOL {
             let at = leave()
             return if x.lit.int != 0 then TestSplit(at, at.dead(), null, null) else TestSplit(at.dead(), at, null, null)
         }
         if x.kind == E_UNARY and x.b == U_NOT {
-            return test(x.a).turned()
+            return self.test(x.a).turned()
         }
         if x.kind == E_LOGIC {
             return logic(x)
@@ -658,7 +675,7 @@ class FactFlow(ck: BodyCk) {
             for s in x.stmts {
                 stmt(s)
             }
-            return test(x.a)
+            return self.test(x.a)
         }
         if x.kind == E_MATCHES {
             let v = valueOf(x.a)
@@ -678,10 +695,10 @@ class FactFlow(ck: BodyCk) {
     // `a or b` is `not (not a and not b)`.
     fun logic(x: Expr): TestSplit {
         let isOr = x.c == 1
-        let a = test(x.a)
+        let a = self.test(x.a)
         let first = if isOr then a.turned() else a
         goTo(first.yes)
-        let b = test(x.b)
+        let b = self.test(x.b)
         let second = if isOr then b.turned() else b
         let f = first.holds
         let g = second.holds
@@ -720,7 +737,7 @@ class FactFlow(ck: BodyCk) {
             return null
         }
         valueOf(e)
-        return null
+        return self.yesOrNo(e)
     }
 
     fun compared(op: Int, a: Linear, b: Linear): Form? {
@@ -813,7 +830,7 @@ class FactFlow(ck: BodyCk) {
             return v.times(-1)
         }
         if k == E_LOGIC or (k == E_UNARY and x.b == U_NOT) {
-            let t = test(e)
+            let t = self.test(e)
             st = meet(t.yes, t.no)
             return null
         }
@@ -890,7 +907,7 @@ class FactFlow(ck: BodyCk) {
     fun branching(e: Int, x: Expr) {
         let k = x.kind
         if k == E_IF {
-            let t = test(x.a)
+            let t = self.test(x.a)
             goTo(t.yes)
             valueOf(x.b)
             let end = leave()
@@ -937,7 +954,7 @@ class FactFlow(ck: BodyCk) {
                 }
             }
         } else if k == E_BUILTIN and (x.a == BI_REQUIRE or x.a == BI_ASSERT) and not x.items.isEmpty {
-            let t = test(x.items[0])
+            let t = self.testRequired(x.items[0], x.a == BI_REQUIRE)
             // The message is made only when the condition fails.
             goTo(t.no)
             values(x.items.drop(1))
@@ -1052,6 +1069,7 @@ class FactFlow(ck: BodyCk) {
     fun stmt(s: Stmt) {
         if s.kind == S_LET {
             declare(s.a, if s.b >= 0 then valueOf(s.b) else null)
+            self.begins(s.a, s.b)
         } else if s.kind == S_EXPR {
             valueOf(s.a)
         } else if s.kind == S_USE {
@@ -1060,6 +1078,7 @@ class FactFlow(ck: BodyCk) {
         } else if s.kind == S_ASSIGN {
             let v = valueOf(s.b)
             stored(s.a, v)
+            self.assigned(s.a, s.b)
         } else {
             let t = body.exprs[s.a].ty
             let v = values([s.a, s.b])
@@ -1118,7 +1137,8 @@ class FactFlow(ck: BodyCk) {
         let had = if subject == null then null else stamped(subject)
         var rest = leave()
         var ends: List<Point> = []
-        for arm in x.arms {
+        for n in 0..<x.arms.count {
+            let arm = x.arms[n]
             goTo(rest)
             let v = if had != null and still(had) then had.sum else null
             if arm.pat >= 0 {
@@ -1126,6 +1146,7 @@ class FactFlow(ck: BodyCk) {
             }
             let says = if arm.pat >= 0 then pattern(arm.pat, v) else PatternSays(Form.All([]), true)
             let form = says.form
+            self.noteArm(arm, form, x.arms.drop(n + 1))
             rest = st.knowing(if form != null and says.whole then contraryOf(form) else null)
             // A pattern that says nothing and says it all always matches.
             if form != null and says.whole and sameForm(form, Form.All([])) {
@@ -1136,7 +1157,7 @@ class FactFlow(ck: BodyCk) {
                 bind(arm.pat, v)
             }
             if arm.guard >= 0 {
-                let t = test(arm.guard)
+                let t = self.test(arm.guard)
                 rest = meet(rest, t.no)
                 goTo(t.yes)
             }
@@ -1236,7 +1257,7 @@ class FactFlow(ck: BodyCk) {
     // which the loop ends by itself. `ends` are those of a range.
     fun turn(x: Expr, ends: List<Linear>): Point {
         if x.kind == E_WHILE {
-            let t = test(x.a)
+            let t = self.test(x.a)
             goTo(t.yes)
             valueOf(x.b)
             return t.no
@@ -1269,7 +1290,7 @@ class FactFlow(ck: BodyCk) {
         var ofType: List<Form> = []
         for p in 0..<first {
             let key = places[p].key
-            if (key.kind == K_LOCAL or key.kind == K_COUNT) and roots.contains(key.local) {
+            if (key.kind == K_LOCAL or key.kind == K_COUNT or key.kind == K_NULL or key.kind == K_FLAG) and roots.contains(key.local) {
                 moved.add(p)
                 for f in typeFacts(p) {
                     ofType.add(f)
@@ -1328,7 +1349,7 @@ class FactFlow(ck: BodyCk) {
             let at = entry.facts.lines[k]
             if not moved.any({ p -> namesPlace(f, p) }) {
                 out.add(Standing(f, at, false))
-            } else if left > 0 and isOne(f) and not ofType.any({ g -> sameForm(f, g) }) {
+            } else if left > 0 and isOne(f) and not self.isYesOrNo(f) and not ofType.any({ g -> sameForm(f, g) }) {
                 left -= 1
                 out.add(Standing(f, at, true))
             }
@@ -1351,7 +1372,7 @@ class FactFlow(ck: BodyCk) {
             places.removeLast()
         }
         let known = Known(standing.map { s -> s.form }, standing.map { s -> s.at }, entry.facts.now)
-        st = Point(entry.live, known, entry.stamps, first)
+        st = Point(entry.live, known, entry.stamps, first, entry.idle)
         for p in moved {
             newStamp(p)
             sayType(p)
@@ -1588,7 +1609,7 @@ class FactFlow(ck: BodyCk) {
 
     // Whether `goal` is proved, with the facts of the proof, or those that
     // are known where there is none, and where each was learned.
-    fun reasons(goal: Form?): (Bool, List<(String, Int)>) {
+    internal fun reasons(goal: Form?): (Bool, List<(String, Int)>) {
         let facts = st.facts.facts
         var shownAt: List<Int> = []
         var proved = false
@@ -1646,7 +1667,7 @@ class FactFlow(ck: BodyCk) {
     }
 
     fun shown(f: Form): String = match f {
-        Form.One(i)     -> if i.k == exact(-1) and i.places.count > 1 and i.coeffs.any({ c -> c > 0 }) then shownLine(
+        Form.One(i)     -> if self.isYesOrNo(f) then self.shownYesOrNo(i) else if i.k == exact(-1) and i.places.count > 1 and i.coeffs.any({ c -> c > 0 }) then shownLine(
             i,
             "<",
             1,
@@ -1714,7 +1735,7 @@ class FactFlow(ck: BodyCk) {
         return if k.isNegative() then "$out - ${k.negated().decimal()}" else "$out + ${k.decimal()}"
     }
 
-    fun shownPlace(p: Int): String {
+    internal fun shownPlace(p: Int): String {
         let key = places[p].key
         let of = key.of
         if of != null {
@@ -1722,7 +1743,7 @@ class FactFlow(ck: BodyCk) {
             let whole = if of.coeffs == [1] and of.k == exact(0) then sum else "($sum)"
             return "$whole ${if key.kind == K_QUOTIENT then "/" else "%"} ${key.by}"
         }
-        if key.kind == K_LOCAL {
+        if key.kind == K_LOCAL or key.kind == K_NULL or key.kind == K_FLAG {
             return body.locals[key.local].name
         }
         if key.kind == K_COUNT {

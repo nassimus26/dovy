@@ -63,14 +63,22 @@ pub struct Action {
 /// Every problem of the program's files: the checker's, then the lints.
 pub fn problems(a: &Analysis) -> Vec<Problem> {
     let mut out: Vec<Problem> = Vec::new();
-    let checker = a.diags.iter().map(|d| (d, 1)).chain(a.hir.warnings.iter().map(|d| (d, 2)));
+    let warnings = a.hir.warnings.iter().map(|d| (d, 2));
+    // What is true and may be wanted as it is: only shown here.
+    let hints = a.hir.hints.iter().map(|d| (d, 3));
+    let checker = a.diags.iter().map(|d| (d, 1)).chain(warnings).chain(hints);
     for (d, severity) in checker {
         if a.files.get(d.file).is_some_and(|f| f.user) {
             let unnecessary =
                 d.message.ends_with("is imported but never used") || d.message.starts_with("nothing from");
-            // The checker's whole-program lint of chapter 18.4: an open
-            // class without fields that no code constructs.
-            let code = d.message.ends_with("that is never constructed").then_some("open-class-could-be-trait");
+            // The checker's lints of chapter 18.4 that read more than one
+            // file: an open class without fields that no code constructs,
+            // and a test whose answer is known.
+            let code = if d.message.ends_with("that is never constructed") {
+                Some("open-class-could-be-trait")
+            } else {
+                d.message.starts_with("known-condition: ").then_some("known-condition")
+            };
             out.push(Problem {
                 file: d.file,
                 range: d.range,
