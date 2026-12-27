@@ -111,6 +111,9 @@ fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             if p.at(LT) && at_type_args(p) {
                 type_args(p);
             }
+            if at_facts(p) {
+                fact_list(p);
+            }
             PATH_TYPE
         }
         _ => {
@@ -120,6 +123,31 @@ fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         }
     };
     Some(m.complete(p, kind))
+}
+
+/// `[Loaded("orders")]` after the name of a type: the facts of its values
+/// (13.6). After `as` and `is` a bracket reads an element, as in
+/// `x as Table[0]`, so a name must follow it, then what a fact can hold.
+fn at_facts(p: &Parser<'_>) -> bool {
+    p.at(L_BRACK) && !p.at_line_break() && !p.tested_type && p.nth_at(1, IDENT)
+}
+
+fn fact_list(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(L_BRACK);
+    while p.at(IDENT) {
+        let f = p.start();
+        path(p);
+        if p.at(L_PAREN) {
+            exprs::arg_list(p);
+        }
+        f.complete(p, FACT_USE);
+        if !p.eat(COMMA) {
+            break;
+        }
+    }
+    p.expect(R_BRACK);
+    m.complete(p, FACT_LIST);
 }
 
 /// The lookahead index after the group in parentheses that starts at `n`.

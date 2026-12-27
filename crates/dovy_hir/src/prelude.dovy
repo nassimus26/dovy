@@ -7356,6 +7356,10 @@ pub annotation Transactional(propagation: Propagation = Propagation.Required, is
 /// load first.
 pub annotation Loaded(first: String, second: String = "", third: String = "", fourth: String = "") on Parameter
 
+/// The function establishes the facts of its package that its result type
+/// names, `Order[Paid]`: the package answers for them (13.6).
+pub annotation Gives on Function
+
 /// Guide inlining; mark as rarely called.
 pub annotation Inline on Function
 pub annotation NoInline on Function

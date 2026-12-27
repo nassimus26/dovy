@@ -80,7 +80,12 @@ impl BodyCk<'_> {
             } else if let Some(t) = sty {
                 if let Some(p) = kids.first().filter(|n| is_pattern(n.kind())) {
                     let errors = self.cx.diags.len();
-                    pat = Some(self.top_pattern(p, t, null_seen));
+                    let top = self.top_pattern(p, t, null_seen);
+                    if let Some(s) = scrutinee {
+                        let t = self.tags_of(s);
+                        self.tag_pattern(top, &t);
+                    }
+                    pat = Some(top);
                     if self.cx.diags.len() > errors {
                         bad.push(arms.len());
                     }
@@ -972,6 +977,7 @@ impl BodyCk<'_> {
             return out;
         }
         self.bind_parts(p, src, &mut Vec::new(), &mut out);
+        self.tag_lets(&out);
         out
     }
 

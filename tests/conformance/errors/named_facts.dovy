@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Named facts (chapter 13.6): what a value is not known to have is an
+// error where it is asked for.
+
+value Order(id: Int, note: String, total: Int)
+
+value Cart(orders: List<Order>)
+
+fact Paid on Order depends total
+
+fact Sealed on Order
+
+fact Checked(field: String) on Order depends field
+
+fact Wrong on Order depends price
+
+fact Given(at: Float) on Order
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+@Gives
+fun seal(o: Order): Order[Sealed] = o
+
+@Gives
+fun check(o: Order, field: String): Order[Checked(field)] = o
+
+@Gives
+fun nothing(o: Order): Order = o
+
+fun ship(o: Order[Paid]): Int = o.id
+
+fun open(o: Order[Sealed]): Int = o.id
+
+fun noted(o: Order[Checked("note")]): String = o.note
+
+fun shipAll(all: List<Order[Paid]>): Int = all.count
+
+fun Order[Paid].receipt(): String = "receipt"
+
+fun claimed(o: Order): Order[Paid] = o
+
+fun early(o: Order[Paid], other: Order): Order[Paid] {
+    if o.id > 3 {
+        return other
+    }
+    return o
+}
+
+fun misnamed(o: Order[Payed]): Int = o.id
+
+fun aType(o: Order[Cart]): Int = o.id
+
+fun onCart(c: Cart[Paid]): Int = c.orders.count
+
+fun noField(o: Order[Checked("notes")]): Int = o.id
+
+fun noArgument(o: Order[Checked]): Int = o.id
+
+fun notText(o: Order[Checked(3)]): Int = o.id
+
+fun changing(o: inout Order[Paid]) {
+    o.total = 0
+}
+
+trait Desk {
+    fun take(o: Order): Int
+    fun give(id: Int): Order[Paid]
+}
+
+value Strict(name: String) : Desk {
+    fun take(o: Order[Paid]): Int = o.id
+    fun give(id: Int): Order = Order(id, name, 1)
+}
+
+fun main() {
+    let o = Order(1, "one", 5)
+    print(ship(o))
+    print(o.receipt())
+    let paid = pay(o)
+    print(ship(paid))
+    // A copy that changes what the fact depends on.
+    print(ship(paid.copy(total = 9)))
+    print(ship(paid.copy(note = "gift")))
+    // One that says nothing of what it depends on: any change.
+    print(open(seal(o).copy(note = "gift")))
+    print(noted(check(o, "note")))
+    print(noted(check(o, "total")))
+    let which = o.note
+    print(noted(check(o, which)))
+    // What only one branch gives.
+    let one = if o.id > 0 { paid } else { o }
+    print(ship(one))
+    // What only some elements have.
+    print(shipAll([paid, o]))
+    // A `var` may hold another value later.
+    var last = paid
+    print(ship(last))
+    last = o
+    // What a lambda gives back is not what it was first given.
+    let summed = [o].fold(paid) { acc, x ->
+        print(ship(acc))
+        x
+    }
+    print(ship(summed))
+    print(Cart([paid]).orders.map { ship(it) })
+    let f = ship
+    let kept: Order[Paid] = paid
+    print(Paid)
+}
