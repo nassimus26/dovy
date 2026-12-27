@@ -315,7 +315,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 | Classical signatures and key exchange | Ed25519, ECDSA P-256 and P-384, RSA-PSS for verification and legacy use, X25519, ECDH P-256 |
 | Post-quantum | ML-KEM-768 and ML-KEM-1024 (FIPS 203) for key encapsulation; ML-DSA-65 and ML-DSA-87 (FIPS 204) for signatures |
 | Hybrid key exchange | X25519 + ML-KEM-768, used by default in TLS 1.3 |
-| Passwords | Argon2id by default, scrypt and bcrypt for verification of migrated hashes |
+| Passwords | Target default: Argon2id. Until available, `security.Passwords` and hosted pages use PBKDF2-HMAC-SHA-256 with 600,000 iterations for new hashes. Each verifier must continue to read its own historical formats. |
 | Randomness | `crypto.random`, from the operating system's secure source |
 | Certificates | X.509 parsing, and chain validation as a separate step, PEM and DER; PKCS#8, PKCS#12 and PKCS#7 key stores (17.11) |
 
@@ -339,7 +339,7 @@ The rule: **Dovy writes its own code wherever behaviour must be identical everyw
 
 Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.
 
-Not yet in `crypto`: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt, X.509 parsing, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
+X.509 parsing is available in `crypto.x509`. Not yet in `crypto`: SHAKE and BLAKE2b, Argon2id, scrypt, `crypto.legacy`, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine `dovy` runs on.*
 
 ## 17.9 Stability
 
@@ -461,7 +461,7 @@ On the standard input `read(max)` and `readBytes(max)` give what has arrived, at
 
 **Walking a tree.** `fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)` is a lazy `Seq` over everything under `root`, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is `Entry(path, kind, depth)` or `Failed(path, error)`: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with `followLinks = true` a directory already on the current path, known by its device and file number, is reported as `Failed` with `LinkLoop` instead of being entered again. `skip = { entry -> ... }` prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.
 
-**Memory.** `memory.Budget(limit = 8.gib)` bounds the memory of one part of a program ([10.10](10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's `pressure`, which the caches charged to it give back as they work, then `relieve` ([28.3](28-collections-and-streams.md#283-the-collections)).
+**Memory.** `memory.Budget(limit = 8 * 1024 * 1024 * 1024)` bounds the memory of one part of a program ([10.10](10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's `pressure`, which the caches charged to it give back as they work, then `relieve` ([28.3](28-collections-and-streams.md#283-the-collections)).
 
 ## 17.11 Reading what is not trusted
 

@@ -282,8 +282,8 @@ pub enum RemoteTaskState {
     Requested,
     /// Its node confirmed that it stopped.
     Acknowledged,
-    /// Its lease ran out unrenewed, so its node has stopped it; whether its
-    /// effects happened is unknown.
+    /// Its lease expired without confirmation. It may still be running,
+    /// and its effects are unknown.
     LeaseExpired,
     /// Its node was lost before it answered, and the lease has not run out
     /// yet: it may still be running.
@@ -460,9 +460,9 @@ fun runBefore(msg: TaskMsg): Result<Bytes, String> {
 }
 
 // Runs a remote task under the lease of the node that sent it (29.4): on
-// a fiber of its own, cancelled once that node is declared lost, so no
-// work outlives the node that owns it, or when its caller cancels it. A
-// failure in the task is its result, not the node's.
+// a fiber of its own. Lease expiry or caller cancellation requests a stop.
+// Closing the scope waits for cooperative termination. The parent may have
+// stopped waiting already. A failure in the task is its result, not the node's.
 internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
     let msg = match binary.decode<TaskMsg>(r.payload) {
         Ok(m) -> m
