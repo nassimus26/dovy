@@ -208,3 +208,34 @@
   }
 = compatible json/Shape.side: what it requires changed from `n > 0` to `n >= 1`
 =     every call it accepted is still accepted
+
+# what an inout parameter holds at the end
+- pub fun f(n: inout Int) ensures n > old(n) {}
++ pub fun f(n: inout Int) ensures n >= old(n) {}
+= breaking json/f: what it ensures changed from `n > old(n)` to `n >= old(n)`
+=     a caller can now see `n` = -9223372036854775808 and `old(n)` = -9223372036854775808, which it ruled out
+
+# the same, said otherwise
+- pub fun f(xs: inout List<Int>) ensures xs.count == old(xs.count) + 1 {}
++ pub fun f(xs: inout List<Int>) ensures xs.count - 1 == old(xs.count) {}
+= compatible json/f: what it ensures changed from `xs.count == old(xs.count) + 1` to `xs.count - 1 == old(xs.count)`
+=     everything it promised still holds
+
+# an ensures that the requires makes certain on entry
+- pub fun f(n: inout Int) requires n > 0 ensures n > old(n) {}
++ pub fun f(n: inout Int) requires n > 0 ensures n > old(n) and old(n) > 0 {}
+= compatible json/f: what it ensures changed from `n > old(n)` to `n > old(n) and old(n) > 0`
+=     everything it promised still holds
+
+# but not at the end
+- pub fun f(n: inout Int) requires n > 0 ensures n < old(n) and n > 0 {}
++ pub fun f(n: inout Int) requires n > 0 ensures n < old(n) {}
+= breaking json/f: what it ensures changed from `n < old(n) and n > 0` to `n < old(n)`
+=     a caller can now see `n` = -9223372036854775808 and `old(n)` = 1, which it ruled out
+
+# a stronger requires of an inout parameter
+- pub fun f(n: inout Int) requires n > 0 {}
++ pub fun f(n: inout Int) requires n > 1 {}
+=
+= breaking json/f: what it requires changed from `n > 0` to `n > 1`
+=     a call with `n` = 1 was accepted and is now refused

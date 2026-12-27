@@ -275,7 +275,8 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
 /// The type written `ty` as a clause compares it: what it is made of, and
 /// the conditions on the way there.
 fn whole(of: &Surface, path: &str, name: &str, ty: &str) -> Whole {
-    let mut out = Whole { name: name.into(), base: ty.into(), conds: Vec::new() };
+    let (inout, ty) = ty.strip_prefix("inout ").map_or((false, ty), |ty| (true, ty));
+    let mut out = Whole { name: name.into(), base: ty.into(), conds: Vec::new(), inout };
     let package = path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
     for _ in 0..20 {
         let head = out.base.split(" <").next().unwrap_or_default().to_string();
@@ -318,6 +319,7 @@ fn contracts(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
             new: now,
             assumed: if ensures { was.fun.requires.clone() } else { Vec::new() },
             params: was.fun.params.iter().map(|(n, t)| whole(old, path, n, t)).collect(),
+            ensures,
             result: ensures.then(|| whole(new, path, "result", &is.fun.ret)),
         };
         let at = |found: &[(String, String)]| {

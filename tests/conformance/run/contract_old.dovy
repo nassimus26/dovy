@@ -1,0 +1,191 @@
+// `old(...)` and `inout` parameters in a clause (32.6): `n` is what the
+// parameter holds where the function ends, and `old(n)` what it held on
+// entry. The caller's variable is known by the clause after the call.
+
+fun bump(n: inout Int)
+    requires n < 1000
+    ensures n == old(n) + 1
+{
+    n += 1
+}
+
+fun push(xs: inout List<Int>, x: Int)
+    ensures xs.count == old(xs.count) + 1
+{
+    xs.add(x)
+}
+
+fun lie(xs: inout List<Int>, x: Int)
+    ensures xs.count == old(xs.count) + 1
+{
+    if x > 0 {
+        fill(&xs, x)
+        return
+    }
+    fill(&xs, 1 - x)
+}
+
+fun fill(xs: inout List<Int>, times: Int) {
+    for i in 0..<times {
+        xs.add(i)
+    }
+}
+
+fun add(n: inout Int, by: Int) {
+    n += by
+}
+
+fun twice(n: inout Int): Int
+    requires n > 0 and n < 1000
+    ensures result == old(n)
+    ensures n == 2 * old(n)
+{
+    let was = n
+    n += was
+    return was
+}
+
+fun early(n: inout Int, text: String): Result<Int, String>
+    ensures n > old(n)
+{
+    add(&n, text.byteCount)
+    let v = parsed(text)?
+    n += 1
+    return Ok(v)
+}
+
+fun parsed(text: String): Result<Int, String> {
+    let n = text.toInt() ?? return Err("no number")
+    return Ok(n)
+}
+
+fun first(n: inout Int, x: Int?): Int?
+    ensures n >= old(n)
+{
+    n += 1
+    let v = x?
+    n += v
+    return v
+}
+
+fun taken(a: Int, n: inout Int)
+    ensures n == a + 1
+{
+    n = a + 1
+}
+
+value Box(items: List<Int>, size: Int)
+
+fun main() {
+    var i = 5
+    bump(&i)
+    print(i)
+    var xs = [1, 2]
+    push(&xs, 3)
+    print(xs[2])
+    print(twice(&i))
+    print(i)
+    taken(i, &i)
+    print(i)
+    var b = Box([1], 7)
+    push(&b.items, 4)
+    bump(&b.size)
+    print(b)
+    var ys = [1, 2, 3]
+    bump(&ys[1])
+    print(ys)
+    print(first(&i, null))
+    print(first(&i, 3))
+    print(i)
+    told { discard(first(&ys[0], -5)) }
+    told { bump(&ys[0]) }
+    ys[0] = 5000
+    told { bump(&ys[0]) }
+    lies(0)
+    lies(-1)
+    lies(1)
+    lies(2)
+    print(early(&i, "4"))
+    print(early(&i, "four"))
+    told { discard(early(&ys[0], "")) }
+    var few = [1]
+    fillTo(&few, 4)
+    print(few[3])
+    print(Tank(9).drain(&i))
+    let s: any Sink = Tank(2)
+    print(s.drain(&i))
+    print(i)
+    print(swapped([5, 6]))
+    told {
+        var u: u64 = 18446744073709551615
+        grow(&u)
+    }
+}
+
+fun lies(x: Int) {
+    told {
+        var xs = [7]
+        lie(&xs, x)
+        print(xs.count)
+    }
+}
+
+fun told(f: () -> Unit) {
+    let done = catchFailure { f() }
+    match done {
+        Ok(_)  -> print("ok")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun discard<T>(x: T) {}
+
+// What a loop does to the count of a list, checked at the end.
+fun fillTo(xs: inout List<Int>, count: Int)
+    ensures xs.count >= old(xs.count) and xs.count >= count
+{
+    while xs.count < count {
+        push(&xs, 0)
+    }
+}
+
+trait Sink {
+    fun drain(n: inout Int): Int
+        requires n > 0
+        ensures n < old(n)
+}
+
+value Tank(size: Int) : Sink {
+    fun drain(n: inout Int): Int
+        ensures result == n
+    {
+        n -= 1
+        if n > size {
+            n = size
+        }
+        return n
+    }
+}
+
+// An exact sum, in a type wider than `Int`.
+fun grow(n: inout u64)
+    ensures n == old(n) + 1
+{
+    n = n.wrappingAdd(1)
+}
+
+fun exchange(a: inout Int, b: inout Int)
+    ensures a == old(b)
+    ensures b == old(a)
+{
+    let c = a
+    a = b
+    b = c
+}
+
+fun swapped(xs: List<Int>): (Int, Int) {
+    var a = xs[0]
+    var b = xs[1]
+    exchange(&a, &b)
+    return (a, b)
+}
