@@ -28,7 +28,7 @@ A **place** names a value that only the code in sight can change:
 
 - a parameter, a `let`, `self`, a `var` local that no lambda changes (32.5), `it` in a type's condition (32.2), `result` in `ensures` (32.6);
 - a place followed by a field: any field when the place holds a value type, a `let` field when it holds a class;
-- a place followed by `count` when it holds a plain collection, which is a value ([28.1](28-collections-and-streams.md)), by `byteCount` (`String`, `Bytes`), or by `start` and `end` of a range.
+- a place followed by `count` when it holds a plain collection, which is a value ([28.1](28-collections-and-streams.md)), by `byteCount` (`String`, `Bytes`), or by `lower` and `upper` of a range, each once it is known not to be null.
 
 What makes a place is a stable observation: two reads of it give the same answer unless the function being read changed it in between. A number, a string, a plain collection and a value type are such, and so is a `let` field of a class, which is read through a reference that cannot be re-pointed. That is not so for a collection that drops entries by itself: a `WeakMap` loses an entry when its key is freed ([28.3](28-collections-and-streams.md)), with no assignment and no other fiber, so its `count` is not a place, and the same holds for any collection that evicts. Nor for the thread-safe collections ([28.4](28-collections-and-streams.md#284-thread-safe-collections)), which are shared objects: another fiber can remove the last element between `xs.count > 0` and `xs[0]`, so their `count` is not a place and gives no fact. Nor is the `count` of a value whose type is a type parameter, since the bound `Collection` does not say which kind it is. A program takes a snapshot into a `let` (`let now = queue.toList()`) and reasons about that.
 
@@ -39,7 +39,7 @@ What makes a place is a stable observation: two reads of it give the same answer
 | Emptiness | `xs.isEmpty` and `xs.isNotEmpty`, read as `xs.count == 0` and `xs.count > 0`, or `byteCount` for a `String` |
 | Float bounds | A float place compared with a float constant: `0.0 <= it and it <= 1.0`. No arithmetic on floats |
 | Null and type | `x == null`, `x != null`, `x is T`, `x is not T` |
-| Enum cases | `x == Color.red`, `x is Shape.circle`, and their negations |
+| Enum cases | `x == Color.Red`, `x is Shape.Circle`, and their negations |
 | Flags | A `Bool` place, alone or negated |
 | Logic | `and`, `or`, `not`, parentheses |
 | Opaque conditions | A call of a predicate function on places (32.7), or a named fact of [13.6](13-annotations-and-comptime.md#136-annotations-that-act) |
@@ -129,7 +129,7 @@ A fact is in force from the point that establishes it to the end of the scope of
 | A constant | Its value. A list literal has its count: `["Ada"]` has `count == 1`. An `Array<T, N>` has `count == N` |
 | `let y = e`, with `e` built from the arithmetic of 32.1 | `y == e`, for as long as the places of `e` are unchanged. `let b = a` gives `b` every fact of `a` |
 | `x = e` on a `var` | `x == e`, when `e` does not name `x` |
-| `if c { A } else { B }`, `c ? a : b`, `if c then` | `c` in `A`, `not c` in `B`. After an `if` whose branch never completes (`return`, `break`, `continue`, `fail`), the other branch's fact |
+| `if c { A } else { B }`, `if c then a else b` | `c` in `A`, `not c` in `B`. After an `if` whose branch never completes (`return`, `break`, `continue`, `fail`), the other branch's fact |
 | `a and b`, `a or b` | `b` is checked knowing `a`, or knowing `not a` |
 | `while c { }` | `c` in the body; `not c` after a loop that has no `break` |
 | `for i in a..<b`, `for i in a..b` | `a <= i and i < b`, or `i <= b`, where the ends are two new places that hold the values of `a` and `b` on entry: a body that changes `b` does not change them |
@@ -224,6 +224,8 @@ pub fun slice<T>(xs: List<T>, from: Int, to: Int): List<T>
     ...
 }
 ```
+
+Each clause starts with its word, on the line of the signature or on a line of its own, and ends with that line under the rules of [1.7](01-lexical.md#17-statement-termination). The body follows the last clause: a `{` there, on the same line or the next, starts the body and is never a trailing lambda. `requires` and `ensures` are keywords only there. In a function with an `ensures`, no parameter is named `result` or `old`.
 
 - **`requires`** is the caller's duty. It is proved or checked at each call, so a failure names the call that broke it, and it is a fact in the body. A parameter stands for the value its argument had when it was evaluated: in `bump(i, &i)`, with `ensures b == a + 1`, `a` is the old `i`, a place of its own, and no fact says `i == i + 1`; in `at(i, zero(&i))`, `k` is the `i` read first, not the `i` that `zero` left. The operands of an operator and of an index follow the same rule. No clause, `requires`, `ensures` or `old(...)`, names a `lazy` parameter: checking it would evaluate an argument the body may never read.
 - **`ensures`** is the function's duty. It is proved at each `return`, or checked there, in every build mode, and is a fact for the caller after the call. `result` names the result, and `old(e)` the value of `e` on entry, for an `inout` parameter or the receiver of a `mut fun`: `ensures count == old(count) + 1`. `e` is a number, a `Bool` or an enum case, so `old` copies a scalar and never a collection.
@@ -358,7 +360,7 @@ A compiler must not prove more. The optimizer may still remove more checks in a 
 - **Conversions.** `u16(port)` on a `Port` has no check. `u8(port)` keeps its check, and the listing says why: a port can be up to 65535.
 - **Division and remainder.** No zero test where `b != 0` is a fact.
 - **Overflow.** `a + b` has no check where the facts bound the sum inside the type.
-- **`match`.** A `match` over an integer is exhaustive without `else` when 32.9 proves that its arms cover what the facts allow: `match percent { in 0..49 -> ..., in 50..100 -> ... }`.
+- **`match`.** A `match` over an integer is exhaustive without `else` when 32.9 proves that its arms cover what the facts allow: `match percent { 0..49 -> ..., 50..100 -> ... }`.
 - **`@NoFail`.** A proved condition cannot fail, so it does not count against `@NoFail`. This replaces the present rule, where what counts depends on what lowering happened to remove.
 - **Null and type.** `x.name` after `x != null`, and a member of `Circle` after `x is Circle`, as today.
 
@@ -422,7 +424,7 @@ note: this is an error because `unproved-condition` is denied in dovy.toml
 
 - "Known" lists the facts about the places of the condition, each with the line that gave it.
 - "Nearest" is the innermost point that every path to the condition passes through and where its places already have their values: the statement before it, the head of the enclosing `if`, or the function's signature.
-- The value of a `@Secret` field ([24.2](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
+- The value of a `@Hidden` field ([24.3](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
 - A check that fails at run time prints the condition, the values and the call: `` `slice` requires `to <= xs.count`: to is 12, xs.count is 9 (main.dovy:40) ``.
 
 ## 32.14 A sort, stated completely
@@ -531,9 +533,10 @@ Read from the code of both compilers on 2026-12-27 (Rust: `crates/`; Dovy: `comp
 | Integer ranges | Literals that do not fit are errors; conversions and arithmetic are checked at run time | Built. No range is known to the type checker | The same |
 | Checks removed in loops ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | One test before the loop, then a copy without checks; element ranges of local lists; counters | Built in lowering (`dovy_mir/src/lower/affine.rs`, `small.rs`, `counter.rs`, `range.rs`), for release speed. Nothing is proved for the language: a dev build keeps the checks | The same (`lower/affine.dovy`, `small.dovy`, `range.dovy`) |
 | `--explain` ([27.4](27-performance.md#274-checks-that-cost-nothing-in-hot-loops)) | Checks left in loops after optimization | Built (`dovy_codegen_llvm/src/residue.rs`) | Built (`codegen/residue.dovy`) |
-| Conditions, `where`, facts from integer comparisons, `requires`, `ensures`, opaque conditions, `dovy check --facts`, `unproved-condition` | This chapter | Not built | Not built |
+| Conditions on a type alias, first stage (32.2, 32.3, 32.8) | `where` on an alias of an integer type or of a `List`, comparing `it` or `it.count` with integer constants; facts from `if` conditions and early exits; proved, refused or checked | Built (`dovy_hir/src/conds.rs`, `check/known.rs`) for the parameters and results of top-level functions, their default values, and a `let` given its value. Everywhere else such a type is an error, "has a condition, which is not checked here yet" | The same (`hir/conds.dovy`, `check/known.dovy`) |
+| The rest of this chapter: the other conditions of 32.1, the other sources of facts, `x is Port`, `requires`, `ensures`, opaque conditions, the removal of proved checks, `dovy check --facts`, `unproved-condition` | This chapter | Not built | Not built |
 
-**Status:** a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
+**Status:** the first stage is built, the rest is a design. The order of work is in the [roadmap](roadmap.md#in-06-the-design-of-the-language).
 
 ## 32.17 What it costs to compile
 

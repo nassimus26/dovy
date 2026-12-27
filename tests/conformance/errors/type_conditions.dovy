@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2), first stage: what a condition may say,
+// where such a type may be written, and values that can never meet it.
+
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty<T> = List<T> where it.count > 0
+type Even = Int where it % 2 == 0
+type Short = String where it.count < 9
+type Named = Int where it > 0 and it.count > 0
+type Sized = List<Int> where it > 0
+type Nothing = Int where it < 0 and it > 0
+type Ratio = f64 where it >= 0
+
+value Server(port: Port)
+
+fun listen(port: Port) {}
+
+fun ports(): List<Port> = []
+
+fun zero(): Port = 0
+
+fun main() {
+    listen(0)
+    listen(-80)
+    let p: Port = 70000
+    let n = "5".toInt() ?? 0
+    if n > 65535 {
+        listen(n)
+    }
+    if n < 1 then return
+    listen(n)
+    let none: NonEmpty<Int> = []
+    var q: Port = 80
+    let r: Port? = null
+    print("$p $none $q $r")
+}

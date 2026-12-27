@@ -7,7 +7,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
 import hir.{AdtKind, isTypeNode, closestName}
-import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, MEMBER_VARIANT}
+import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED}
 
 // The names a pattern binds. Inside the second and later alternatives of
 // `a | b`, `first` holds what the first alternative bound, and each name
@@ -605,6 +605,8 @@ extend BodyCk {
                 p.target = to
                 return patId()
             }
+        } else if found != null and found.kind == ITEM_ALIAS and ck.cx.aliasCond(found.id) >= 0 {
+            error(nameAt, "`$name` has a condition, which is not checked here yet", nameEnd, UNCHECKED)
         } else if found != null and found.kind == ITEM_TRAIT {
             error(nameAt, "`$name` is a trait: a value is tested for a type, not for a trait", nameEnd, "test for the types that implement it")
         } else if t.kind == TypeKind.Error {
@@ -738,7 +740,13 @@ extend BodyCk {
         }
         let checked = expr(subject, INFER)
         let from = ty(checked)
-        let to = self.resolve(tnode)
+        let to = self.resolve(tnode, true)
+        // `x as Port`, `x as? Port`: the test of 32.2, not built yet.
+        let conditionOf = ck.cx.condFound()
+        if conditionOf >= 0 {
+            error(tree.starts[tnode], "`${program.conds[conditionOf].name}` has a condition, which is not checked here yet", tree.ends[tnode], UNCHECKED)
+            return errorExpr(start, end)
+        }
         if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
             return errorExpr(start, end)
         }

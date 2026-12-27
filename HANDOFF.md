@@ -135,8 +135,10 @@ covered in full. By case number:
   `unresponsive-cancellation`: a `break` before the check gives no warning, a
   `continue` past it does).
 
-5 to 9 are with the lane of the lints and the test runner. Stage-1 code for both compilers is on
-`claude/lang-facts-stage1`, not yet run on its conformance programs.
+5 to 9 are with the lane of the lints and the test runner.
+The first stage of chapter 32 is on `main` in both compilers
+(`run/type_condition*`, `errors/type_condition*`). The proof procedure of 32.9,
+which the second stage needs, is written for both compilers but is not on `main` yet.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`

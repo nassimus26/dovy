@@ -1241,20 +1241,35 @@ pub class Collected(c: Collector) {
     // own type parameters, and whether it has any.
     pub fun aliasType(id: Int): Type = c.aliasType(id)
 
+    // The condition of the alias `id` (32.2), among the program's, or -1.
+    pub fun aliasCond(id: Int): Int {
+        c.aliasType(id)
+        return c.aliases[id].cond
+    }
+
     pub fun aliasIsGeneric(id: Int): Bool = c.aliases[id].generics.count > 0
 
     // The type written at `node`, with the type parameters of `scope`
     // in reach and `selfAdt` (or -1) as `Self`.
     // `meta` names the types reflection gives in an expansion.
-    pub fun resolveType(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)? = null): Type {
+    pub fun resolveType(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)? = null, held: Bool = false): Type {
         let outer = c.scope
         let outerMeta = c.metaHook
         c.scope = scope
         c.metaHook = meta
-        let ty = c.resolveType(file, tree, node, selfAdt)
+        // `held`: the type may be an alias with a condition (32.2), given
+        // by `condFound` afterwards.
+        let ty = if held then c.resolveWithCond(file, tree, node, selfAdt) else c.resolveType(file, tree, node, selfAdt)
         c.scope = outer
         c.metaHook = outerMeta
         return ty
+    }
+
+    // The condition of the alias the last held type named, or -1.
+    pub fun condFound(): Int = c.condFound
+
+    pub fun clearCond() {
+        c.condFound = -1
     }
 
     // A trait named with its type arguments in a body, as `resolveType`; null
