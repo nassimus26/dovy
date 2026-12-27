@@ -237,6 +237,7 @@ extend BodyCk {
         flow.onEntry(signatureAt())
         flow.valueOf(body.root)
         flow.keepWord()
+        ck.leaveOpen(func, flow.waiting)
         for (e, proved) in flow.proofs {
             if proved {
                 body.proved.add(e)
@@ -250,7 +251,7 @@ extend BodyCk {
             for b in left {
                 let e = body.exprs[b.target]
                 let c = program.conds[b.cond]
-                listed("type", e, c.name, c.text, false, [], "")
+                let _ = listed("type", e, c.name, c.text, false, [], "")
                 checkHere(b)
             }
         }
@@ -356,15 +357,16 @@ extend BodyCk {
 
     // Whether the body is to be lowered and has an operation that a proof
     // can keep from being checked: an element of a list, arithmetic, a
-    // conversion (32.10).
+    // conversion (32.10). So can what is known at the call of a private
+    // function (32.6).
     fun provesChecks(): Bool {
         if ck.cx.onlyChecked {
             return false
         }
         for x in body.exprs {
-            if x.kind == E_CALL and x.b >= 0 {
+            if x.kind == E_CALL {
                 let name = program.funcs[x.a].name
-                if name == "List.get" or name == "List.set" {
+                if (x.b >= 0 and (name == "List.get" or name == "List.set")) or ck.asksCallers(x.a) {
                     return true
                 }
             } else if x.kind == E_BLOCK {
@@ -399,7 +401,7 @@ extend BodyCk {
 
     // Adds a line to the listing: the code of `e`, with the type `name` it
     // must be, if it is one, and the facts that decide it. `kind` and
-    // `limit` are those of `FactEntry`.
+    // `limit` are those of `FactEntry`. Gives where it stands there.
     internal fun listed(
         kind: String,
         e: Expr,
@@ -408,9 +410,7 @@ extend BodyCk {
         proved: Bool,
         facts: List<(String, Int)>,
         limit: String,
-    ) {
-        listedAt(kind, e.start, e.end, name, needs, proved, facts, limit, "")
-    }
+    ): Listed = listedAt(kind, e.start, e.end, name, needs, proved, facts, limit, "")
 
     // The same of `start..end` of the file, shown as `label` if it is one.
     internal fun listedAt(
@@ -423,21 +423,25 @@ extend BodyCk {
         facts: List<(String, Int)>,
         limit: String,
         label: String,
-    ) {
+    ): Listed {
         // Code the compiler writes has no line of its own to show.
         let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
             selfAdt >= 0 and program.lambdaClasses.contains(selfAdt)
         )
         if made {
-            return
+            return Listed()
         }
         let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit)
+        var at = Listed()
         if isListed() {
+            at.report = ck.factsListed.count
             ck.factsListed.add(entry)
         }
         if not proved and ck.cx.unproved != "allow" {
+            at.unproved = ck.unproved.count
             ck.unproved.add((func, entry))
         }
+        return at
     }
 }
 
@@ -473,6 +477,12 @@ class FactFlow(ck: BodyCk) {
     // The calls of a list's own operations that change a variable whose
     // type has a condition, each to be proved to keep it.
     pub var inPlace: Map<Int, Int> = [:]
+    // Whether the calls of the function may prove its checks, and the
+    // checks that wait for that.
+    let asksCallers: Bool = ck.ck.asksCallers(ck.func)
+    pub var waiting: Map<Int, WaitingCheck> = [:]
+    // Where the last condition stands in the listing.
+    var lastListed = Listed()
 
     // ------------------------------------------------------------ changes
 
@@ -1203,6 +1213,7 @@ class FactFlow(ck: BodyCk) {
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1])
         }
+        calledWith(e, x, v.drop(parts.count - x.items.count))
         let ensures = ck.hasClause(x.a, true)
         let olds = if ensures then before(x, parts.count - x.items.count, &v) else []
         let first = parts.count - x.items.count
@@ -1465,7 +1476,83 @@ class FactFlow(ck: BodyCk) {
         if ck.tells() and not (proof != null and proof.proved and proof.used.isEmpty) {
             let (_, facts, limit) = reasons(goal)
             let needs = if goal == null then words else if proved then shown(goal) else missing(goal, body.exprs[e])
-            ck.listed(kind, body.exprs[e], "", needs, proved, facts, limit)
+            lastListed = ck.listed(kind, body.exprs[e], "", needs, proved, facts, limit)
+        }
+        if not proved {
+            wait(e, leftOver(goal), lastListed)
+        }
+    }
+
+    // The call `x` of a private function, whose arguments were computed and
+    // are `v`: what is known there may prove its checks.
+    fun calledWith(e: Int, x: Expr, v: List<Linear?>) {
+        let whole = ck.ck
+        if trying > 0 or not st.live or not whole.asksCallers(x.a) {
+            return
+        }
+        var args: List<Linear?> = ck.program.funcs[x.a].params.map { _ -> null }
+        for i in 0..<v.count {
+            args[x.places[i]] = v[i]
+        }
+        whole.knownCall(x.a, ck.func, ck.file, x.start, x.end, st.facts, args)
+    }
+
+    // What is not proved here of `goal`, said of the parameters, for the
+    // calls of the function to prove: null when it names anything else.
+    fun leftOver(goal: Form?): List<Form>? {
+        if not asksCallers or trying > 0 or not st.live {
+            return null
+        }
+        return leftToCallers(st.facts, goal, ownPlaces(0))
+    }
+
+    // For each place, the parameter it is, which is the place `from` more,
+    // and null for one that changes or is anything else.
+    fun ownPlaces(from: Int): List<Linear?> {
+        let params = ck.ownParams()
+        return places.map { p ->
+            let l = p.key.local
+            let isWhole = p.key.kind == K_LOCAL or p.key.kind == K_COUNT
+            var at = -1
+            if isWhole and not body.locals[l].mutable {
+                for i in 0..<params.count {
+                    if params[i] == l {
+                        at = i
+                    }
+                }
+            }
+            if at < 0 then null else placeSum(at + from)
+        }
+    }
+
+    // The check `e` is made unless every call proves what is `left`.
+    fun wait(e: Int, left: List<Form>?, at: Listed) {
+        if not asksCallers or trying > 0 {
+            return
+        }
+        let was = waiting[e]
+        if was == null {
+            waiting[e] = WaitingCheck(left, at)
+        } else {
+            var all = was.left ?? []
+            all.addAll(left ?? [])
+            waiting[e] = WaitingCheck(if was.left == null or left == null then null else all, was.listed)
+        }
+    }
+
+    // The same of the checks that were just written after the expression
+    // `from`, one for each of `left`.
+    fun waitAll(from: Int, left: List<WaitingCheck>) {
+        var made: List<Int> = []
+        for e in from..<body.exprs.count {
+            if body.exprs[e].kind == E_BUILTIN and body.exprs[e].a == BI_REQUIRE {
+                made.add(e)
+            }
+        }
+        if made.count == left.count {
+            for i in 0..<made.count {
+                wait(made[i], left[i].left, left[i].listed)
+            }
         }
     }
 
@@ -1518,7 +1605,7 @@ class FactFlow(ck: BodyCk) {
         if ck.tells() {
             let (_, facts, limit) = reasons(goal)
             let cond = ck.program.conds[c]
-            ck.listed("type", x, cond.name, cond.text, proved, facts, limit)
+            let _ = ck.listed("type", x, cond.name, cond.text, proved, facts, limit)
         }
         if not proved {
             ck.mayBreak(e, x.a, x.b, c, true)
@@ -1918,7 +2005,10 @@ class FactFlow(ck: BodyCk) {
             if never {
                 ck.neverMeets(ask.target, ask.cond, knownOf(t, what, ask.cond))
             } else if not proved {
+                let left = leftOver(goal)
+                let from = body.exprs.count
                 ck.checkHere(ask)
+                waitAll(from, [WaitingCheck(left, lastListed)])
             }
         }
         // Checked once, it holds from here on.
@@ -2088,6 +2178,7 @@ class FactFlow(ck: BodyCk) {
     // clauses the callee requires are proved, refused or checked here.
     fun pledged(at: Int, p: Pledge) {
         var unproved: List<Clause> = []
+        var left: List<WaitingCheck> = []
         for c in ck.clausesOf(p.func, false) {
             var each: List<Linear> = []
             for n in c.named {
@@ -2107,13 +2198,17 @@ class FactFlow(ck: BodyCk) {
             }
             let all = parted(p.func, c, each)
             let goal = if all == null then null else saidWith(c.form, all)
+            let open = leftOver(goal)
             if not settled(c, p.func, goal, all ?? [], p.start, p.end, "") {
                 unproved.add(c)
+                left.add(WaitingCheck(open, lastListed))
             }
         }
         if trying == 0 {
             if not unproved.isEmpty {
+                let from = body.exprs.count
                 ck.checkPledge(at, unproved, p)
+                waitAll(from, left)
             }
             ck.pledges.remove(at)
         }
@@ -2184,7 +2279,7 @@ class FactFlow(ck: BodyCk) {
         if trying == 0 and ck.tells() {
             let (proved, facts, limit) = reasons(goal)
             let kind = if label == "" then "requires" else "ensures"
-            ck.listedAt(kind, start, end, "", c.text, proved, facts, limit, label)
+            lastListed = ck.listedAt(kind, start, end, "", c.text, proved, facts, limit, label)
         }
         if goal == null {
             return false
@@ -2271,22 +2366,7 @@ class FactFlow(ck: BodyCk) {
         if not st.live {
             return
         }
-        let params = ck.ownParams()
-        var each: List<Linear?> = []
-        for p in places {
-            let l = p.key.local
-            let isWhole = p.key.kind == K_LOCAL or p.key.kind == K_COUNT
-            var at = -1
-            if isWhole and not body.locals[l].mutable {
-                for i in 0..<params.count {
-                    if params[i] == l {
-                        at = i
-                    }
-                }
-            }
-            each.add(if at < 0 then null else placeSum(at + 1))
-        }
-        let says = saidAtEnd(st.facts, v, each)
+        let says = saidAtEnd(st.facts, v, ownPlaces(1))
         let before = results
         results = if before == null then says else before.meet(says)
     }
@@ -2348,7 +2428,7 @@ class FactFlow(ck: BodyCk) {
     fun list(ask: Ask, goal: Form?) {
         let (proved, facts, limit) = reasons(goal)
         let c = ck.program.conds[ask.cond]
-        ck.listed("type", body.exprs[ask.target], c.name, c.text, proved, facts, limit)
+        lastListed = ck.listed("type", body.exprs[ask.target], c.name, c.text, proved, facts, limit)
     }
 
     // Whether `goal` is proved, with the facts of the proof, or those that
@@ -2419,8 +2499,14 @@ class FactFlow(ck: BodyCk) {
             "<",
             1,
         ) else shownLine(i, "<=", 0)
-        Form.All(parts) -> parts.map({ p -> shown(p) }).join(" and ")
+        Form.All(parts) -> parts.map({ p -> shownInAnd(p) }).join(" and ")
         Form.Any(parts) -> parts.map({ p -> shown(p) }).join(" or ")
+    }
+
+    // `f` as a part of an `and`: an `or` stands in parentheses.
+    fun shownInAnd(f: Form): String = match f {
+        Form.Any(parts) if parts.count > 1 -> "(${shown(f)})"
+        else                               -> shown(f)
     }
 
     // `i` as it would be written: what is added on the left, what is taken

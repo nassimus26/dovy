@@ -1,0 +1,22 @@
+twelvePlaces ordered(p0, p11): proved
+thirteenPlaces ordered(p0, p12): checked
+sums sumOfTwelve(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11): checked
+sums sumOfTwelve(p0 + p12, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11): checked (limit: places)
+eightCases three(n): proved
+sixteenCases four(n): checked
+parts eight(z, p0, p1, p2, p3, p4, p5, p6, p7): checked
+parts nine(z, p0, p1, p2, p3, p4, p5, p6, p7, p8): checked (limit: cases)
+narrow ordered(0, a): checked
+wide ordered(0, a): checked (limit: inequalities)
+under ordered(2 * (n / 2147483647), 2 * (n / 2147483647) + 1): proved
+small ordered(n / 2147483647, n): proved
+large ordered(n / 2147483648, n): checked
+nested xs[a]: proved
+shrinking xs[i]: proved
+shrinking xs[i]: proved
+growing xs[i]: checked
+growing xs[i]: proved
+leaning xs[x]: proved
+struck xs[x]: checked
+exits xs[i]: proved
+search xs[mid]: proved

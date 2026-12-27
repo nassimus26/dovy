@@ -92,6 +92,10 @@ pub class Checker(pub cx: Collected) {
     // What each private function was found to say of its result, place 0,
     // and of its parameters, from place 1 (32.6).
     internal var said: Map<Int, Form> = [:]
+    // The checks of private functions that their calls may prove, and what
+    // is known at each call of one (callers.dovy).
+    internal var openChecks: List<OpenCheck> = []
+    internal var knownCalls: Map<Int, List<KnownCall>> = [:]
     // The functions whose bodies are being checked, innermost last, and of
     // each those whose word it read.
     internal var running: List<Int> = []

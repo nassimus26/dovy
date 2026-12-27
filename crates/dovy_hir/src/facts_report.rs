@@ -36,6 +36,14 @@ pub(crate) struct Entry {
     pub facts: Vec<(String, u32)>,
 }
 
+/// Where a condition stands in the listing, and among those the lint
+/// `unproved-condition` reports.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Listed {
+    pub report: Option<usize>,
+    pub unproved: Option<usize>,
+}
+
 /// One condition as data (`--facts --json`), its texts whole.
 pub struct Condition {
     pub file: usize,
@@ -89,11 +97,29 @@ pub(crate) fn asked() -> bool {
     REPORT.lock().unwrap().is_some()
 }
 
-pub(crate) fn record(entry: Entry) {
+/// Adds a condition to the listing, and gives where it stands there.
+pub(crate) fn record(entry: Entry) -> Option<usize> {
     if let Some((name, found)) = &mut *REPORT.lock().unwrap()
         && (name.is_empty() || entry.func == *name || entry.func.ends_with(&format!(".{name}")))
     {
         found.push(entry);
+        return Some(found.len() - 1);
+    }
+    None
+}
+
+/// The condition that stands at `at` in the listing is proved by the calls
+/// of its function, each in a file and at a place of it.
+pub(crate) fn proved_by_calls(at: usize, calls: impl Iterator<Item = (usize, u32)>) {
+    if let Some((_, found)) = &mut *REPORT.lock().unwrap()
+        && let Some(e) = found.get_mut(at)
+    {
+        e.proved = true;
+        e.limit = "";
+        let mut from: Vec<u32> = calls.filter(|c| c.0 == e.file).map(|c| c.1).collect();
+        from.sort_unstable();
+        from.dedup();
+        e.facts = from.into_iter().map(|at| ("the call".into(), at)).collect();
     }
 }
 
@@ -164,7 +190,7 @@ pub(crate) fn unproved(cx: &crate::collect::Cx, all: &[dovy_syntax::Parse], scop
         .iter()
         .filter(|(f, e)| {
             let own = texts.get(e.file).is_some_and(|t| !t.is_empty() && usize::from(e.range.end()) <= t.len());
-            own && !cx.hir.lint_suppressed(*f, LINT)
+            own && !e.proved && !cx.hir.lint_suppressed(*f, LINT)
         })
         .collect();
     let key = |e: &Entry| (e.file, e.range.start(), e.range.end());
@@ -215,7 +241,7 @@ pub fn take_report(files: &[(&str, &str)]) -> Option<String> {
             )
         });
     }
-    let line = |e: &Entry, at: usize| files[e.file].1[..at].matches('\n').count() + 1;
+    let line = |e: &Entry, at: usize| files[e.file].1.get(..at).unwrap_or("").matches('\n').count() + 1;
     let short = |text: &str| {
         let text = one_line(text);
         let short: String = text.chars().take(30).collect();

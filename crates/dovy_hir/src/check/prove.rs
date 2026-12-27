@@ -454,7 +454,7 @@ impl Form {
             Form::One(i) => {
                 let mut terms: Terms = i.terms.iter().map(|&(p, c)| (if p == from { to } else { p }, c)).collect();
                 terms.sort_unstable_by_key(|t| t.0);
-                Form::One(Ineq { terms, k: i.k.clone() })
+                Form::One(Ineq { terms, k: i.k })
             }
             Form::All(parts) => Form::All(all(parts)),
             Form::Any(parts) => Form::Any(all(parts)),

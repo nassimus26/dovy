@@ -1,0 +1,199 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The checks of a private function that every call of it proves (chapter
+//! 32.6): a condition that names only parameters, unchanged since entry, is
+//! asked of what is known at each call once every body is checked, and
+//! needs no check where all of them prove it.
+//!
+//! What is known at a call may rest on a check that is left out this way:
+//! that check is of a call made earlier, which proved it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use dovy_syntax::TextRange;
+
+use super::{Facts, Flow, Form, Key, Linear, said_with};
+use crate::check::contract::has_clause;
+use crate::collect::Cx;
+use crate::facts_report::{self, Listed};
+use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, Span};
+
+/// The checks of one function that its calls are asked to prove at most, in
+/// the order of the body.
+const MOST_ASKED: usize = 16;
+
+/// A check that is left out where every call proves `goal`, in which the
+/// place `i` is the parameter `i`.
+struct Open {
+    func: FuncId,
+    check: ExprId,
+    goal: Form,
+    /// Where it stands in the listing of the conditions.
+    listed: Listed,
+}
+
+/// What is known at a call, once its arguments are computed.
+struct Call {
+    from: FuncId,
+    at: Span,
+    facts: Facts,
+    /// By parameter, where it is given and known.
+    args: Vec<Option<Linear>>,
+}
+
+/// What the bodies checked so far leave to the calls of their functions.
+#[derive(Default)]
+pub(crate) struct Callers {
+    open: Vec<Open>,
+    calls: HashMap<FuncId, Vec<Call>>,
+}
+
+/// What a check still needs, or `None` when that is not said by the
+/// parameters alone, and where it is listed.
+pub(super) type Waiting = BTreeMap<u32, (Option<Vec<Form>>, Listed)>;
+
+/// Whether the calls of `func` can prove its checks.
+pub(super) fn asks_callers(cx: &Cx, func: FuncId) -> bool {
+    // The lint reports what is left, and keeps no body for the next check.
+    (cx.unproved_lint.is_some() || facts_report::of_checks() && !cx.incr.enabled)
+        && super::inferred::is_private(cx, func)
+        && !has_clause(&cx.hir, func, false)
+}
+
+/// The functions that run other than by a call written in a body: what
+/// implements a trait, a remote method and the functions of an annotation.
+fn called_otherwise(hir: &Hir) -> HashSet<FuncId> {
+    let impls = hir.adts.iter().flat_map(|a| &a.impls).chain(hir.builtin_impls.iter().map(|b| &b.1));
+    let mut out: HashSet<FuncId> = impls.flat_map(|i| i.funcs.iter().copied()).collect();
+    out.extend(hir.remote_classes.iter().flat_map(|c| c.1.iter().map(|m| m.1)));
+    for a in &hir.annotation_defs {
+        out.extend([a.include, a.message, a.field, a.apply].into_iter().flatten());
+        out.extend(a.rules.iter().map(|r| r.is_valid));
+        out.extend(a.codec.iter().flat_map(|c| [Some(c.encode), Some(c.decode), c.shape]).flatten());
+    }
+    out
+}
+
+/// Leaves out the checks that every call proves, once every body is
+/// checked.
+pub(in crate::check) fn settle_callers(cx: &mut Cx) {
+    let Callers { open, calls } = std::mem::take(&mut cx.callers);
+    if open.is_empty() {
+        return;
+    }
+    let mut kept = called_otherwise(&cx.hir);
+    let mut written: HashMap<FuncId, usize> = open.iter().map(|o| (o.func, 0)).collect();
+    for e in cx.hir.funcs.iter().filter_map(|f| f.body.as_ref()).flat_map(|b| &b.exprs) {
+        match e.kind {
+            ExprKind::Call { func, .. } => {
+                if let Some(n) = written.get_mut(&func) {
+                    *n += 1;
+                }
+            }
+            ExprKind::CCallback(func) => {
+                kept.insert(func);
+            }
+            _ => {}
+        }
+    }
+    // A call that was not read, such as one no path reaches, says nothing.
+    for (f, n) in &written {
+        let read: HashSet<(FuncId, TextRange)> =
+            calls.get(f).into_iter().flatten().map(|c| (c.from, c.at.range)).collect();
+        if *n == 0 || read.len() != *n {
+            kept.insert(*f);
+        }
+    }
+    for o in open.iter().filter(|o| !kept.contains(&o.func)) {
+        let calls = &calls[&o.func];
+        let proves = |c: &Call| {
+            let given = |p: &usize| c.args.get(*p).is_some_and(|a| a.is_some());
+            let each: Vec<Linear> = c.args.iter().map(|a| a.clone().unwrap_or_default()).collect();
+            o.goal.places().iter().all(given) && said_with(&o.goal, &each).is_some_and(|g| c.facts.prove(&g).proved)
+        };
+        if !calls.iter().all(proves) {
+            continue;
+        }
+        if !cx.incr.enabled
+            && let Some(body) = &mut cx.hir.funcs[o.func.0 as usize].body
+            && let Err(at) = body.proved.binary_search_by_key(&o.check.0, |e| e.0)
+        {
+            body.proved.insert(at, o.check);
+        }
+        if let Some(at) = o.listed.unproved {
+            cx.unproved[at].1.proved = true;
+        }
+        if let Some(at) = o.listed.report {
+            facts_report::proved_by_calls(at, calls.iter().map(|c| (c.at.file, c.at.range.start().into())));
+        }
+    }
+}
+
+impl Flow<'_, '_> {
+    /// The call `e` of `func`, whose arguments were computed and are `v`.
+    pub(super) fn called(&mut self, e: ExprId, func: FuncId, args: &[(usize, ExprId)], v: &[Option<Linear>]) {
+        if self.trying > 0 || !self.st.live || !asks_callers(self.ck.cx, func) {
+            return;
+        }
+        let mut each = vec![None; self.ck.cx.hir.funcs[func.0 as usize].params.len()];
+        for (&(i, _), v) in args.iter().zip(v) {
+            each[i] = v.clone();
+        }
+        let call = Call { from: self.ck.func, at: self.ck.body.expr(e).span, facts: self.st.facts.clone(), args: each };
+        self.ck.cx.callers.calls.entry(func).or_default().push(call);
+    }
+
+    /// What is not proved here of `goal`, said of the parameters: `None`
+    /// when it names anything else.
+    pub(super) fn left_to_callers(&self, goal: Option<&Form>) -> Option<Vec<Form>> {
+        let goal = goal.filter(|_| self.asks_callers && self.trying == 0 && self.st.live)?;
+        let params = self.ck.own_params();
+        let locals = &self.ck.body.locals;
+        let given = |p: usize| match self.places[p].key {
+            Key::Local(l) | Key::Count(l) if !locals[l.0 as usize].mutable => params.iter().position(|q| *q == l),
+            _ => None,
+        };
+        let each: Vec<Linear> =
+            (0..self.places.len()).map(|p| given(p).map(Linear::place).unwrap_or_default()).collect();
+        let parts = match goal {
+            Form::All(parts) => parts.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        let left = parts.iter().filter(|p| !self.st.facts.prove(p).proved);
+        left.map(|p| said_with(p, &each).filter(|_| p.places().into_iter().all(|p| given(p).is_some()))).collect()
+    }
+
+    /// The check `e` is made unless every call proves what is `left`.
+    pub(super) fn wait(&mut self, e: ExprId, left: Option<Vec<Form>>, listed: Listed) {
+        if !self.asks_callers || self.trying > 0 {
+            return;
+        }
+        let at = self.waiting.entry(e.0).or_insert_with(|| (Some(Vec::new()), listed));
+        at.0 = at.0.take().zip(left).map(|(mut all, left)| {
+            all.extend(left);
+            all
+        });
+    }
+
+    /// The same of the checks that were just written after the expression
+    /// `from`, one for each of `left`.
+    pub(super) fn wait_all(&mut self, from: usize, left: Vec<(Option<Vec<Form>>, Listed)>) {
+        let made = |e: &usize| matches!(self.ck.body.exprs[*e].kind, ExprKind::Builtin(Builtin::Require, _));
+        let made: Vec<usize> = (from..self.ck.body.exprs.len()).filter(made).collect();
+        if made.len() == left.len() {
+            for (e, (left, listed)) in made.into_iter().zip(left) {
+                self.wait(ExprId(e as u32), left, listed);
+            }
+        }
+    }
+
+    /// Leaves the checks of the body that only wait for its calls to them.
+    pub(super) fn ask_callers(&mut self) {
+        let func = self.ck.func;
+        let waiting = std::mem::take(&mut self.waiting).into_iter();
+        let left = waiting.filter_map(|(e, (left, listed))| Some((ExprId(e), Form::All(left?), listed)));
+        let open = left.take(MOST_ASKED).map(|(check, goal, listed)| Open { func, check, goal, listed });
+        self.ck.cx.callers.open.extend(open);
+    }
+}

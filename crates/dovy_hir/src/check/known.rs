@@ -332,11 +332,14 @@ impl BodyCk<'_> {
     }
 
     /// Adds `entry` to the listing, and to what is not proved.
-    pub(super) fn tell(&mut self, entry: crate::facts_report::Entry) {
+    pub(super) fn tell(&mut self, entry: crate::facts_report::Entry) -> crate::facts_report::Listed {
+        let mut at = crate::facts_report::Listed::default();
         if self.cx.unproved_lint.is_some() && !entry.proved {
+            at.unproved = Some(self.cx.unproved.len());
             self.cx.unproved.push((self.func, entry.clone()));
         }
-        crate::facts_report::record(entry);
+        at.report = crate::facts_report::record(entry);
+        at
     }
 
     /// A line of the listing of `dovy check --facts`: the code at `range`,

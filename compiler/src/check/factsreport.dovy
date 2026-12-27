@@ -137,7 +137,7 @@ pub fun factsFound(all: List<FactEntry>, displays: List<String>, texts: List<Str
 pub fun unprovedConditions(ck: Checker, texts: List<String>): List<Problem> {
     let scopes = ck.cx.fileScopes
     let own = ck.unproved.filter { u ->
-        u.1.file < scopes.count and scopes[u.1.file] == 0 and u.1.end <= texts[u.1.file].byteCount and not lintSuppressed(ck, u.0, UNPROVED)
+        not u.1.proved and u.1.file < scopes.count and scopes[u.1.file] == 0 and u.1.end <= texts[u.1.file].byteCount and not lintSuppressed(ck, u.0, UNPROVED)
     }
     return inOrder(own.map { u -> u.1 }).map { e -> unprovedProblem(e, texts[e.file]) }
 }
