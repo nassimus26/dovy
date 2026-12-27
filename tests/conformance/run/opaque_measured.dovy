@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// spec: 32.1, 32.7. A condition on a float or on a string can call a
-// predicate too, beside its bounds or alone.
+// A condition on a float or on a string can call a predicate too (32.1,
+// 32.7), beside its bounds or alone.
 
 fun isHalf(x: f64): Bool = x == 0.5 or x == 1.0 or x == 2.5 or x == 5.0
 
