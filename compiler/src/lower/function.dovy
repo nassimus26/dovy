@@ -1734,6 +1734,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     func.fields.add(LocalFlag(t.local, not l.hir.adts[adt].fields[x.b].mutable))
                     func.fieldAt.add(LocalNumber(t.local, OBJECT_HEADER + f.offset))
                 }
+                l.knowField(func, t.local, OBJECT_HEADER + f.offset, bt, x.b)
                 return Place(true, t.local, OBJECT_HEADER + f.offset, f.ty)
             }
             if wasReading {

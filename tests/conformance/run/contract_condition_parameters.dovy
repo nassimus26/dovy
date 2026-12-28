@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that states a `requires` and takes values of types with a
+// condition (32.2, 32.6): an argument is held to its type's condition once,
+// then to the clause. Integers, floats, counts, predicates, fields, values
+// left out, a method that calls one, `inout` and a call in a lambda.
+
+type Small = Int where it < 10
+
+type Share = Float where it >= 0.0 and it <= 1.0
+
+type Names = List<String> where it.count > 0
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+type Ordered = List<Int> where isOrdered(it)
+
+value Order(count: Small, share: Share)
+
+fun one(by: Small): Int
+    requires by > 0
+{
+    return by
+}
+
+fun part(share: Share, of: Int): Int
+    requires share > 0.0
+    requires of > 0
+{
+    return if share > 0.5 { of } else { 0 }
+}
+
+fun first(names: Names, at: Int = 0): String
+    requires at < names.count
+    requires at >= 0
+{
+    return names[at]
+}
+
+fun least(xs: Ordered): Int
+    requires xs.count > 0
+{
+    return xs[0]
+}
+
+fun stepped(from: Int, by: Small = 3): Int
+    requires by > 0
+    requires from < 1000
+{
+    return from + by
+}
+
+fun total(o: Order, more: Small): Int
+    requires more >= o.count
+{
+    return o.count + more
+}
+
+fun grow(n: inout Small, by: Small)
+    requires by > 0
+    requires n < 5
+    requires by < 5
+{
+    n = n + by
+}
+
+class Meter(pub var level: Small) {
+    pub fun raised(by: Int): Int
+        requires by > 0
+    {
+        return level + one(level) + by
+    }
+}
+
+fun read(text: String): Int {
+    print("read $text")
+    return text.toInt() ?? 0
+}
+
+fun main() {
+    print(one(3))
+    print(part(0.75, 8))
+    print(first(["a", "b"], 1))
+    print(first(["a"]))
+    let xs = [1, 2, 3]
+    let ordered = Ordered(xs)
+    print(least(ordered))
+    print(stepped(4))
+    print(stepped(4, by = 5))
+    let o = Order(4, 0.5)
+    print(total(o, 6))
+    print(one(o.count))
+    var n: Small = 2
+    grow(&n, 4)
+    print(n)
+    print(Meter(5).raised(2))
+    // Read once, tested once.
+    print(one(read("7")))
+    let f = { n: Int -> one(n) }
+    print(f(2))
+    print([1, 2].map { one(it) })
+}
