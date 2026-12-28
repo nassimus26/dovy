@@ -296,7 +296,7 @@ print(t.celsius)          // 30</code></pre></div>
 let p = Person("Ada", 36)
 p.age = 37                // runs the guard</code></pre></div>
 <p>The guard runs on every write, including the value passed to the constructor. Callers still write <code>p.age = 37</code>, so a guard can be added later without changing them.</p>
-<p>A write is an assignment, alone or in one that takes a tuple apart (<code>(p.age, n) = (38, 1)</code>), a change by a function that takes the field <code>inout</code> (<code>birthday(&amp;p.age)</code>), and a change of a part of the field: <code>c.pair.0 = 9</code>, <code>c.point.x += 1</code>, <code>c.list.add(1)</code>, <code>c.map["a"] = 1</code>.</p>
+<p>A write is an assignment, alone or in one that takes a tuple apart (<code>(p.age, n) = (38, 1)</code>), a change by a function that takes the field <code>inout</code> (<code>birthday(&amp;p.age)</code>), a write by reflection (<code>x.set(field, 37)</code>, <code>reflect(p).set("age", 37)</code>), and a change of a part of the field: <code>c.pair.0 = 9</code>, <code>c.point.x += 1</code>, <code>c.list.add(1)</code>, <code>c.map["a"] = 1</code>.</p>
 <p>For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole.</p>
 <p>The copy is made last, after the index, the arguments and the right side are computed: in <code>c.map["a"] = c.next()</code>, what <code>next()</code> changes in <code>c.map</code> is kept. A guard that fails leaves the field as it was.</p>
 <p>This has a cost for a collection: each change of a guarded <code>List</code>, <code>Map</code> or <code>Set</code> copies it. To make many changes, make them in a <code>var</code> and assign it once:</p>
