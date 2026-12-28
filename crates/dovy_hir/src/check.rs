@@ -10861,6 +10861,9 @@ impl<'a> BodyCk<'a> {
             return base;
         }
         let base = if name == "isLoaded" { self.relation_of(base) } else { base };
+        if name == "value" && self.already_rows(base, range) {
+            return base;
+        }
         if name == "value" && self.unloaded_relation(base) {
             return self.error_expr(range);
         }

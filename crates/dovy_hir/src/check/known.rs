@@ -318,6 +318,10 @@ impl BodyCk<'_> {
             self.hold_assigned(target, value);
             return Stmt::Assign { target, value };
         };
+        // The new value is made without `init`, whose rules are not read.
+        if self.refuse_ruled(target, Some(base)) {
+            return Stmt::Expr(value);
+        }
         self.hold_assigned(target, value);
         let (ty, range) = (self.ty(value), self.range(target).cover(self.range(value)));
         // It is computed before what stays as it is.

@@ -202,6 +202,10 @@ extend BodyCk {
         if self.constrainedField(ty(x.a), x.b) != null or self.reread(whole.local) < 0 {
             return plain
         }
+        // The new value is made without `init`, whose rules are not read.
+        if self.refuseRuled(target, whole.local) {
+            return Stmt(S_EXPR, value, -1, -1)
+        }
         let start = body.exprs[target].start
         let end = max(body.exprs[target].end, body.exprs[value].end)
         // It is computed before what stays as it is.

@@ -8475,6 +8475,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return of
         }
         let base = if name == "isLoaded" then self.relationOf(of) else of
+        if name == "value" and self.alreadyRows(base, end) {
+            return base
+        }
         if name == "value" and self.unloadedRelation(base) {
             return errorExpr(start, end)
         }

@@ -1,0 +1,29 @@
+error: `lo` cannot change on its own: a rule of `Span`'s `init` reads it
+  --> type_condition_rules.dovy:20:5
+   |
+20 |     s.lo = 5
+   |     ^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(lo = ...)`
+error: `lo` cannot change on its own: a rule of `Span`'s `init` reads it
+  --> type_condition_rules.dovy:22:5
+   |
+22 |     s.lo += 2
+   |     ^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(lo = ...)`
+error: `lo` cannot change on its own: a rule of `Span`'s `init` reads it
+  --> type_condition_rules.dovy:24:5
+   |
+24 |     p.span.lo = 3
+   |     ^^^^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(lo = ...)`
+error: `name` cannot change on its own: a rule of `Page`'s `init` reads it
+  --> type_condition_rules.dovy:26:5
+   |
+26 |     p.name = ""
+   |     ^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(name = ...)`
+error: could not compile `type_condition_rules`: 4 errors

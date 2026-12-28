@@ -30,7 +30,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::effects::{Breach, Effect, Found, From, Froms, Step, Steps};
-use crate::{Callee, FuncId, Loc, Program, RuntimeFn, Stmt};
+use crate::{Callee, FuncId, Function, Loc, Program, RuntimeFn, Stmt};
 
 /// The object a lock is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -107,6 +107,12 @@ struct Order<'a> {
     lambdas: &'a HashMap<u32, Vec<FuncId>>,
 }
 
+/// The class whose lock `f` takes, as a method of it: one of the program or
+/// of the standard library.
+pub(crate) fn lock_of(program: &Program, f: &Function) -> Option<u32> {
+    f.marks.object.filter(|a| f.marks.of.is_some() && program.locks.names.contains_key(a))
+}
+
 /// The function whose parameter or local `one` is.
 fn writer(one: &From) -> FuncId {
     match one {
@@ -133,6 +139,22 @@ impl<'a> Order<'a> {
         let marks = &self.program.functions[f.0 as usize].marks;
         let class = marks.object.filter(|a| marks.lock.is_some() && self.program.locks.names.contains_key(a));
         class.map(|a| (a, Whose::One(From::Param(f, 0)))).into_iter().collect()
+    }
+
+    /// The lock `f` runs its parameters under. A generic class of the
+    /// standard library, a `ConcurrentMap`, may let go of what the program
+    /// gave it under a lock of its own, which [`Order::held`] leaves out; a
+    /// function that the program gives it runs under that lock too.
+    fn held_for_given(&self, f: FuncId) -> Vec<Lock> {
+        let class = lock_of(self.program, &self.program.functions[f.0 as usize]);
+        class.map(|a| (a, Whose::One(From::Param(f, 0)))).into_iter().collect()
+    }
+
+    /// Whether `class` is one of those of the standard library, which the
+    /// program has no name for.
+    fn inner(&self, class: u32) -> bool {
+        let mut all = self.program.functions.iter().map(|f| &f.marks);
+        all.any(|m| m.object == Some(class) && m.of.is_some() && m.lock.is_none())
     }
 
     /// The other classes an object of `class` may be of.
@@ -205,7 +227,7 @@ impl<'a> Order<'a> {
         let mut out: Takes = Vec::with_capacity(self.program.functions.len());
         for (i, f) in self.program.functions.iter().enumerate() {
             let mut mine = BTreeMap::new();
-            if let Some(a) = f.marks.object.filter(|a| f.marks.of.is_some() && locks.names.contains_key(a)) {
+            if let Some(a) = lock_of(self.program, f) {
                 mine.insert((a, Whose::One(From::Param(FuncId(i as u32), 0))), Take::Written(f.name.clone()));
             }
             for (a, path) in f.marks.of.and_then(|n| locks.takes.get(&n)).into_iter().flatten() {
@@ -290,7 +312,7 @@ impl<'a> Order<'a> {
         let mut out: Under = Vec::with_capacity(program.functions.len());
         for (i, f) in program.functions.iter().enumerate() {
             let me = FuncId(i as u32);
-            let mut held = self.held(me);
+            let mut held = self.held_for_given(me);
             for (k, class) in f.marks.both.iter().enumerate() {
                 let class = class.filter(|a| program.locks.names.contains_key(a));
                 held.extend(class.map(|a| (a, Whose::One(From::Param(me, k)))));
@@ -302,7 +324,7 @@ impl<'a> Order<'a> {
             let mut new: Vec<((FuncId, usize), Vec<Lock>)> = Vec::new();
             for (i, steps) in self.steps.iter().enumerate() {
                 let me = FuncId(i as u32);
-                let own = self.held(me);
+                let own = self.held_for_given(me);
                 for (s, _) in steps {
                     for (ty, froms, locks) in self.given_under(&out, me, s, &own) {
                         let mut add = |param| new.push((param, locks.clone()));
@@ -524,7 +546,9 @@ pub(crate) fn cycles(
                 mine.or_else(|| locks.edges.get(&pair)).map(String::as_str)
             })
             .collect();
-        let both = if cycle.len() == 1 {
+        let both = if cycle.iter().any(|a| order.inner(*a)) {
+            "a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there"
+        } else if cycle.len() == 1 {
             "two instances of one class: take both with `locked(a, b) { ... }`, which orders them"
         } else {
             "take the locks in one order everywhere, or together with `locked(a, b) { ... }`"

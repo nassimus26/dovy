@@ -70,6 +70,9 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
         }
     }
 
+    // Whether a part of a TLS record came, which `read` does not give yet.
+    internal get hasPartial: Bool = secure?.hasPartial ?? false
+
     // A body that ends with the connection is whole only if TLS says so:
     // anyone on the way can end a connection.
     internal fun checkEnd(): Result<Unit, HttpError> {
@@ -133,6 +136,11 @@ internal class Wire(stream: Connection, internal limit: Int) {
 
     // Whether bytes already read wait to be taken.
     internal get hasBuffered: Bool = pending.count > at
+
+    // Whether nothing came that no one asked for, nor the end: an HTTP/1.1
+    // connection takes another request only then, since what is there would
+    // be read as its answer. It does not wait.
+    internal fun isQuiet(): Bool = not hasBuffered and __withoutWaiting { fill() } == null and not stream.hasPartial
 
     // Read more from the stream; false at its end.
     internal fun fill(): Result<Bool, HttpError> {
