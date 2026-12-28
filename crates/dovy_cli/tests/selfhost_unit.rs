@@ -819,7 +819,9 @@ fn both_compilers_hold_a_freestanding_program_to_it() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let exe = dovyc(&dir);
+    // On Windows without the `\\?\` of verbatim paths, which take no `/`.
     let top = root().canonicalize().unwrap();
+    let top = top.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(top);
     let toml = |runtime: &str, rest: &str| {
         format!("[package]\nname = \"bare\"\nversion = \"0.1.0\"\n\n[profile]\nruntime = \"{runtime}\"\n{rest}")
     };
