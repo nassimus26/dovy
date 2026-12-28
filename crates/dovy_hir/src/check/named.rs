@@ -865,8 +865,8 @@ impl BodyCk<'_> {
     }
 
     /// What a call of a `@Repository` trait's method loads on its rows:
-    /// the paths of its `@Load`; for `load(x, path)`, those of `x` and
-    /// `path`; for `insert(x)` and `save(x)`, those of `x`. `None` for any other call.
+    /// the paths of its `@Load`; for `load(x, path)`, `path` and those of
+    /// `x` that it does not read again; for `insert(x)` and `save(x)`, those of `x`. `None` for any other call.
     fn repository_loads(&mut self, func: FuncId, args: &[(usize, ExprId)]) -> Option<Tags> {
         let fact = self.cx.hir.loaded_fact?;
         let def = &self.cx.hir.funcs[func.0 as usize];
@@ -885,9 +885,18 @@ impl BodyCk<'_> {
                 Some(ExprKind::Lit(Lit::Str(p))) => p.clone(),
                 _ => return Some(Tags::default()),
             };
-            let new = loaded(fact, &[path], Known::Whole);
+            let new = loaded(fact, std::slice::from_ref(&path), Known::Whole);
             return Some(match had {
-                Some((ty, t)) => innermost(&self.cx.hir, ty, &t).also(&new),
+                Some((ty, t)) => {
+                    // The rows of the first relation are read again, without
+                    // what was loaded below them.
+                    let below = format!("{}.", path.split('.').next().unwrap_or_default());
+                    let mut kept = innermost(&self.cx.hir, ty, &t);
+                    kept.own.retain(|f| {
+                        f.fact != fact || !matches!(f.args.as_slice(), [Value::Text(p)] if p.starts_with(&below))
+                    });
+                    kept.also(&new)
+                }
                 None => new,
             });
         }
