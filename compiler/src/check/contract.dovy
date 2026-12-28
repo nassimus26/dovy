@@ -216,9 +216,10 @@ extend BodyCk {
         for c in clausesOf(func, false) {
             filledBy(c.said, c.named, &all)
         }
+        let params = ownParams()
         for i in all {
-            if i < body.params.count {
-                let l = body.params[i]
+            if i < params.count {
+                let l = params[i]
                 let t = types.inner(body.locals[l].ty)
                 if t != null and not body.locals[l].mutable {
                     self.narrow.add(Fact(l, t))

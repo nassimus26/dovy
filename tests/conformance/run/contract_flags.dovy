@@ -83,6 +83,14 @@ fun tried(what: String, act: () -> Int) {
     }
 }
 
+class Shelf(let n: Int) {
+    pub fun total(a: Int?, b: Int?): Int
+        requires b != null
+    {
+        return n + (a ?? 0) + b
+    }
+}
+
 fun main() {
     print(share(10, 2, true))
     print(share(10, 0, false))
@@ -115,4 +123,5 @@ fun main() {
     print(door.isOpen())
     door.toggle()
     print(door.isOpen())
+    print(Shelf(1).total(null, 2))
 }

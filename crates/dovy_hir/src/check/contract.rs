@@ -106,8 +106,9 @@ impl BodyCk<'_> {
         for c in self.clauses(self.func, false) {
             filled(&c.said, &c.named, &mut all);
         }
+        let params = self.own_params();
         for i in all {
-            let Some(&l) = self.body.params.get(i) else { continue };
+            let Some(&l) = params.get(i) else { continue };
             let local = &self.body.locals[l.0 as usize];
             if !local.mutable
                 && let Some(t) = self.cx.hir.inner(local.ty)
