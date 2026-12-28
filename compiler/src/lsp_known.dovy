@@ -36,15 +36,18 @@ internal fun withoutTests(a: Analysis, file: Int, problems: List<LspProblem>): C
     let c = Cleaner(a, file, tree)
     var roots: List<Int> = []
     for p in problems {
+        let node = nodeIn(a, file, p.start, p.end)
         if p.message.contains("this arm is never taken") {
             c.arms.add((p.start, p.end))
         } else {
             let never =
                 p.message.contains(" is always false") or p.message.contains(" always fails")
-            c.tests.add(KnownAnswer(p.start, p.end, not never))
+            // Of a `require`, the message says what the whole of it does.
+            let turned = p.message.contains("this `require` ") and negated(tree, node)
+            c.tests.add(KnownAnswer(p.start, p.end, never == turned))
         }
         var root = -1
-        var at = nodeIn(a, file, p.start, p.end)
+        var at = node
         while at >= 0 {
             if [Kind.FUN_BODY, Kind.BLOCK, Kind.LAMBDA].contains(tree.kinds[at]) {
                 root = at
@@ -65,6 +68,19 @@ internal fun withoutTests(a: Analysis, file: Int, problems: List<LspProblem>): C
         }
     }
     return if edits.isEmpty then null else Cleaned(edits, not c.look, not c.stays)
+}
+
+// Whether the condition around the test `n` says the contrary of it.
+fun negated(tree: Tree, n: Int): Bool {
+    var turned = false
+    var up = if n < 0 then -1 else tree.parents[n]
+    while up >= 0 and [Kind.PAREN_EXPR, Kind.PREFIX_EXPR, Kind.BIN_EXPR].contains(tree.kinds[up]) {
+        if tree.kinds[up] == Kind.PREFIX_EXPR and tree.token(up, Kind.NOT_KW) >= 0 {
+            turned = not turned
+        }
+        up = tree.parents[up]
+    }
+    return turned
 }
 
 // The edit that makes `new` of `old`, without the lines they share.

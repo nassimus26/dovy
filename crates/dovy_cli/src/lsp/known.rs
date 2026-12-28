@@ -67,14 +67,16 @@ pub fn without<'p>(a: &Analysis, file: usize, problems: impl Iterator<Item = &'p
     };
     let mut roots: Vec<SyntaxNode> = Vec::new();
     for p in problems {
+        let node = node_at(a, file, p.range);
         if p.message.contains("this arm is never taken") {
             c.arms.push(p.range);
         } else {
             let never = p.message.contains(" is always false") || p.message.contains(" always fails");
-            c.tests.push((p.range, !never));
+            // Of a `require`, the message says what the whole of it does.
+            let turned = p.message.contains("this `require` ") && node.as_ref().is_some_and(negated);
+            c.tests.push((p.range, never == turned));
         }
-        let root = node_at(a, file, p.range)
-            .and_then(|n| n.ancestors().filter(|x| matches!(x.kind(), FUN_BODY | BLOCK | LAMBDA)).last());
+        let root = node.and_then(|n| n.ancestors().filter(|x| matches!(x.kind(), FUN_BODY | BLOCK | LAMBDA)).last());
         if let Some(r) = root.filter(|r| !roots.contains(r)) {
             roots.push(r);
         }
@@ -89,6 +91,18 @@ pub fn without<'p>(a: &Analysis, file: usize, problems: impl Iterator<Item = &'p
         }
     }
     (!edits.is_empty()).then_some(Cleaned { edits, same: !c.look, whole: !c.stays })
+}
+
+/// Whether the condition around the test `n` says the contrary of it.
+fn negated(n: &SyntaxNode) -> bool {
+    let has = |x: &SyntaxNode, k| x.children_with_tokens().any(|c| c.kind() == k);
+    n.ancestors()
+        .skip(1)
+        .take_while(|x| matches!(x.kind(), PAREN_EXPR | PREFIX_EXPR | BIN_EXPR))
+        .filter(|x| x.kind() == PREFIX_EXPR && has(x, NOT_KW))
+        .count()
+        % 2
+        == 1
 }
 
 /// The edit that makes `new` of `old`, without the lines they share.

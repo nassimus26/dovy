@@ -296,7 +296,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     // The groups also tell what a loop that is tried has to read. Every
     // value to hold to a condition says something of what it names, and
     // they say nothing of what is kept of a `Bool` or of null.
-    let grouped = tests.near.is_none() && only_operations && !keeps_flags(ck) && (quiet || has_loop(ck));
+    let grouped = tests.near.is_none() && only_operations && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
     let near = if grouped { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
@@ -379,7 +379,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
 /// else.
 fn read_calls(ck: &mut BodyCk, asking: &HashSet<FuncId>) {
     let Some(root) = ck.body.root else { return };
-    let mut groups = if keeps_flags(ck) { None } else { near::Near::of(ck) };
+    let mut groups = if keeps_flags(&ck.cx.hir) { None } else { near::Near::of(ck) };
     if let Some(groups) = &mut groups {
         groups.leave_tests();
         groups.ask_calls(ck, asking);
@@ -422,8 +422,8 @@ fn begin<'c, 'a>(
     if let Some(groups) = groups.as_ref().filter(|_| narrow) {
         tests.matters = groups.matters(ck, root);
     }
-    let floats = keeps_floats(ck);
-    let flags = tests.near.is_none() && keeps_flags(ck);
+    let floats = keeps_floats(&ck.cx.hir);
+    let flags = tests.near.is_none() && keeps_flags(&ck.cx.hir);
     let asks_callers = callers::asks_callers(ck.cx, ck.func);
     let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
     let parts = parts::Parts::of(ck, flags);
@@ -711,17 +711,31 @@ fn has_loop(ck: &BodyCk) -> bool {
 
 /// Whether facts are kept of floats: without a condition on one, what is
 /// known of floats serves nothing else.
-fn keeps_floats(ck: &BodyCk) -> bool {
-    let of_types = ck.cx.hir.conds.iter().flat_map(|c| &c.sums);
-    ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Float)
-        || ck.cx.hir.contracts.values().flatten().chain(of_types).any(|c| c.named.iter().any(|n| n.float().is_some()))
+fn keeps_floats(hir: &crate::Hir) -> bool {
+    let of_types = hir.conds.iter().flat_map(|c| &c.sums);
+    hir.conds.iter().any(|c| c.subject == Subject::Float)
+        || hir.contracts.values().flatten().chain(of_types).any(|c| c.named.iter().any(|n| n.float().is_some()))
 }
 
 /// Whether a clause of the program asks whether a `Bool` is true, or a name
 /// null, or of what kind a value is.
-fn keeps_flags(ck: &BodyCk) -> bool {
-    let of_types = ck.cx.hir.conds.iter().flat_map(|c| &c.sums);
-    ck.cx.hir.contracts.values().flatten().chain(of_types).any(|c| c.named.iter().any(|n| n.asks.of_kind()))
+fn keeps_flags(hir: &crate::Hir) -> bool {
+    let of_types = hir.conds.iter().flat_map(|c| &c.sums);
+    hir.contracts.values().flatten().chain(of_types).any(|c| c.named.iter().any(|n| n.asks.of_kind()))
+}
+
+/// What the clauses and the conditions of a program make the reading of
+/// every body follow, those that name none of them too: a body kept from a
+/// check where this was the same was read as it would be now.
+pub(crate) fn follows(hir: &crate::Hir) -> Vec<String> {
+    // They are read by number.
+    let mut out: Vec<String> = hir.conds.iter().map(|c| format!("{} {}", c.name, c.text)).collect();
+    let mut predicates: Vec<&str> = hir.predicates.iter().map(|f| hir.func(*f).name.as_str()).collect();
+    predicates.sort_unstable();
+    out.extend(predicates.into_iter().map(str::to_string));
+    let kinds = kinds::tested_for(hir);
+    out.push(format!("{} {} {} {kinds:?}", keeps_floats(hir), keeps_flags(hir), hir.param_conds.is_empty()));
+    out
 }
 
 /// Whether `l` is a temporary of the compiler.
