@@ -1,0 +1,9 @@
+// 33.5, 11.6: letting go of a `Session` runs the `close()` of its private
+// `Socket`, which may now wait.
+class Socket : Closeable {
+    pub fun close() {}
+}
+
+pub class Session(pub let user: Int) {
+    let socket: Socket = Socket()
+}

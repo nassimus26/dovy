@@ -1,0 +1,4 @@
+// 33.5, 2.14: a trait's method is given a default body.
+pub trait Shape {
+    fun sides(): Int
+}

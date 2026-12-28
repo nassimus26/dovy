@@ -1,0 +1,12 @@
+import lib
+
+shared class Users(var last: Int = 0) {
+    pub fun visit(n: Int): Int {
+        last = lib.Session(n).user
+        return last
+    }
+}
+
+fun main() {
+    print(Users().visit(4))
+}

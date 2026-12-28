@@ -1,0 +1,6 @@
+// 33.5: a client uses `Circle.sides`, declared by a class that is not `pub`.
+open class Shape {
+    pub fun sides(): Int = 0
+}
+
+pub class Circle : Shape() {}

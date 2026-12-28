@@ -1,0 +1,9 @@
+import lib
+
+class Square : lib.Shape {
+    pub fun sides(): Int = 4
+}
+
+fun main() {
+    print(Square().sides())
+}

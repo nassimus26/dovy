@@ -1,0 +1,9 @@
+class Socket : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+pub class Session(pub let user: Int) {
+    let socket: Socket = Socket()
+}
