@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+type Small = Int where it < 10
+
+fun stepped(from: Int, by: Small = 3): Int
+    requires by> 0
+    requires from < 1000
+{
+    return from + by
+}
+
+fun other(): Int = 4
+
+fun main() {
+    print(stepped(other()))
+    print(stepped(other(), by = 5))
+}
