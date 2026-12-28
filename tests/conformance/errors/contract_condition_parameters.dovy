@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An argument is held to the condition of its parameter's type and to the
+// clauses of the function, each refused for its own reason (32.2, 32.6).
+
+type Small = Int where it < 10
+
+type Share = Float where it >= 0.0 and it <= 1.0
+
+value Order(count: Small)
+
+fun one(by: Small): Int
+    requires by > 0
+{
+    return by
+}
+
+fun part(share: Share): Int
+    requires share > 0.0
+{
+    return 1
+}
+
+fun main() {
+    print(one(12))
+    print(one(0))
+    print(part(1.5))
+    print(part(0.0))
+    let o = Order(0)
+    print(one(o.count))
+}
