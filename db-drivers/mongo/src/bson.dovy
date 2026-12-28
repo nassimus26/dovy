@@ -186,7 +186,8 @@ internal fun isOurs<T>(name: String): Bool {
 
 // A Dovy value as BSON, with the names and the rules of its JSON form. A
 // `Bson`, a `Document` or an `ObjectId` is kept as it is, wherever it is: in
-// a list, a map, a field of a value. Whole numbers are 64-bit integers.
+// a list, a map, a field of a value. Whole numbers are 64-bit integers, and
+// floats are doubles, 5.0 and infinity too.
 pub fun toBson<T>(x: T): Bson {
     comptime if isOurs<T>("Bson") {
         return x
@@ -202,6 +203,9 @@ pub fun toBson<T>(x: T): Bson {
         }
         let inner: T.inner = x
         return toBson<T.inner>(inner)
+    } else if T.name == "f64" or T.name == "f32" {
+        // JSON has no infinity and no NaN, and writes 5.0 as 5.
+        return Bson.Double(f64(x))
     } else if T.hasCodec(Format.Json) or T.asText or T.kind == Primitive {
         return fromJsonValue(json.toJson(x))
     } else if T.name == "List" {

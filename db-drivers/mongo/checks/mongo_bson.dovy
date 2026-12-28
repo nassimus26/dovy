@@ -61,6 +61,10 @@ fun nested(id: ObjectId): Result<Unit, mongo.MongoError> {
             [Bson.Int32(1), Bson.MinKey, Bson.ObjectId(id.bytes)],
         ).get("many")?.asList?.map { mongo.encode(Document().with("v", it)).hex() },
     )
+    let floats = mongo.toBson([5.0, -0.0, 1.0 / 0.0])
+    print(floats.asList?.map { mongo.encode(Document().with("v", it)).hex() })
+    let same: List<f64> = mongo.fromBson(floats)?
+    print(same)
     let some: Document? = b
     let none: Document? = null
     print("${Document().with("some", some).with("none", none).with("pair", (b, 2))}")
