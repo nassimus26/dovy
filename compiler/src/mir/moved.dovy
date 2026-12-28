@@ -26,14 +26,33 @@ const RELEASE_TEXT = "dovy_rt_release_str"
 const RELEASE_TRAIT = "dovy_rt_release_dyn"
 const ALLOC_ONE = "dovy_rt_alloc"
 
-pub fun lastUses(program: Program, f: Function) {
+// The locals released somewhere, which own what they hold. They are noted
+// before `moves`, which cancels releases: after it, a local whose reference
+// went to a new owner would look like a mere name of the local it was
+// copied from.
+internal fun ownersIn(f: Function): Set<Int> {
+    var owners: Set<Int> = Set()
+    for b in f.blocks {
+        for s in b.stmts {
+            let p = releasedBy(s.kind)
+            if p != null and not p.deref {
+                owners.add(p.local)
+            }
+        }
+    }
+    return owners
+}
+
+// `owners` are the locals that owned what they held before any release was
+// cancelled.
+pub fun lastUses(program: Program, f: Function, owners: Set<Int>) {
     nulls(f)
     let counts = f.blocks.any { b -> b.stmts.any { retainedBy(it.kind) != null } }
     if not counts {
         return
     }
     settle(f)
-    let seen = seenIn(f)
+    let seen = seenIn(f, owners)
     var b = 0
     while b < f.blocks.count {
         let block = f.blocks[b]
@@ -669,11 +688,11 @@ fun countedBy(s: Stmt, one: String, text: String, dynamic: String): Place? = mat
 }
 
 // What is known of the locals of a function as a whole.
-class SeenLocals {
+class SeenLocals(internal let owners: Set<Int>) {
+    // `owners`: the locals that owned what they held as lowering left the
+    // function.
     // The places released somewhere (`slotAt`): their locals own what they hold.
     internal var owns: Set<Int> = Set()
-    // The locals those are in.
-    internal var owners: Set<Int> = Set()
     // The locals whose address is kept in another.
     internal var addressed: Set<Int> = Set()
     // The locals that are only ever set and released.
@@ -770,8 +789,8 @@ fun ownerOf(f: Function, seen: SeenLocals, x: Int, b: Int, i: Int): Place {
     return own
 }
 
-fun seenIn(f: Function): SeenLocals {
-    let seen = SeenLocals()
+fun seenIn(f: Function, owners: Set<Int>): SeenLocals {
+    let seen = SeenLocals(owners)
     bindIn(seen, f)
     seen.made = madeIn(f)
     var read: Set<Int> = Set()
@@ -792,9 +811,6 @@ fun seenIn(f: Function): SeenLocals {
             let p = releasedBy(s.kind)
             if p != null {
                 seen.owns.add(slotAt(p))
-                if not p.deref {
-                    seen.owners.add(p.local)
-                }
                 if p.deref {
                     read.add(p.local)
                 } else {

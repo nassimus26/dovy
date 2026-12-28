@@ -230,8 +230,9 @@ pub fn lower_for(
             unoptimized.push(func.clone());
         }
         if !raw {
+            let owners = crate::moved::owners(&func);
             crate::opt::moves(&mut func);
-            crate::moved::last_uses(&l.program, &mut func);
+            crate::moved::last_uses(&l.program, &mut func, owners);
         }
         l.program.functions.push(func);
     }
