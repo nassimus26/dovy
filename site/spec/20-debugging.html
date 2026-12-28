@@ -342,6 +342,7 @@ size = "8 MB"      # a power of two from 1 MB to 64 MB, 2 MB when not given</cod
 <li>A program can drive its own profiler through <code>runtime.profile</code> (start, stop, dump, annotate the recording with spans), for example to record a single slow request.</li>
 <li>Continuous profiling: <code>otel.install(endpoint, serviceName, profiles = true)</code> sends the flight recorder's samples, waits and sampled allocations to a collector every interval, each once, so a fleet is profiled all the time at flight-recorder cost.<details class="more"><summary>Read more</summary>
 <p>The document is OTLP's <code>v1development</code> profiles in the JSON encoding, with the profiles <code>cpu</code>, <code>off_cpu</code> (the attribute <code>dovy.wait</code> says what was waited for) and <code>allocated_space</code>.</p>
+<p>On Windows, which has no flight recorder yet, <code>exportProfiles</code> returns an error that says so, and <code>install</code> says it once in the log and exports the rest.</p>
 </details></li>
 </ul>
 </details>
