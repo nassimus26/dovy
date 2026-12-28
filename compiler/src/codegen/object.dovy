@@ -101,6 +101,25 @@ internal class ObjFile(pub bytes: Bytes, pub format: ObjFormat) {
         return map
     }
 
+    // In an ELF object every section starts at address 0, and LLVM puts the
+    // functions it finds cold (one that never returns) in a section of
+    // their own: an address of the debug information then says where in
+    // its section the code is, and the same address names code of two
+    // functions. This is added to the addresses of a section of code, in
+    // the debug information and in the symbols alike, to keep them apart;
+    // nothing for the other formats, whose sections have addresses of
+    // their own.
+    pub fun apart(section: Int?): Int {
+        if format != ObjFormat.Elf or section == null {
+            return 0
+        }
+        let s = sectionByIndex(section)
+        if s == null or s.kind != SecKind.Text {
+            return 0
+        }
+        return section * 1099511627776
+    }
+
     // An absolute relocation of a symbol: its address and the addend.
     fun bySymbol(
         map: inout Map<Int, Reloc>,
@@ -113,7 +132,7 @@ internal class ObjFile(pub bytes: Bytes, pub format: ObjFormat) {
         if s == null {
             return false
         }
-        return add(&map, offset, Reloc(implicit, s.address + addend))
+        return add(&map, offset, Reloc(implicit, s.address + addend + apart(s.section)))
     }
 
     fun add(map: inout Map<Int, Reloc>, offset: Int, r: Reloc): Bool {
