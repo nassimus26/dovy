@@ -78,8 +78,9 @@ fn programs() -> Vec<PathBuf> {
         .filter(|p| p.extension().is_some_and(|e| e == "dovy"))
         .collect();
     run.sort();
-    // Always taken: a program one of the verifiers once refused wrongly.
-    let named = |p: &Path| p.ends_with("boxed_element.dovy");
+    // Always taken: a program one of the verifiers once refused wrongly,
+    // and the counts that closing a cycle keeps.
+    let named = |p: &Path| p.ends_with("boxed_element.dovy") || p.ends_with("cycles_last_use.dovy");
     let mut out: Vec<PathBuf> =
         run.into_iter().enumerate().filter(|(i, p)| all || i % 8 == 0 || named(p)).map(|(_, p)| p).collect();
     let mut bench: Vec<PathBuf> = std::fs::read_dir(root().join("bench/general"))

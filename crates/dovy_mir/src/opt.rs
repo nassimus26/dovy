@@ -25,11 +25,16 @@ use crate::{Base, BlockId, Callee, Function, LocalId, Operand, Place, RuntimeFn,
 /// handler of its own that releases `x` once less (the MIR verifier found
 /// the double release this prevents, on the failure path of a call that
 /// followed a move).
+///
+/// A value that is moved into what it holds, as in `a.next = a`, keeps its
+/// pair: once only a cycle names it, that release is what tells the
+/// collector of it (chapter 10.12).
 pub fn moves(func: &mut Function) {
     let addressed = addressed_locals(func);
     let mut lighter: HashMap<(BlockId, String), BlockId> = HashMap::new();
     for bi in 0..func.blocks.len() {
         let mut i = 0;
+        let mut origins = Origins::default();
         while i < func.blocks[bi].stmts.len() {
             if let Some((place, release)) = retained(&func.blocks[bi].stmts[i].kind)
                 && let Base::Local(l) = place.base
@@ -42,6 +47,7 @@ pub fn moves(func: &mut Function) {
                     }
                     .or_else(|| among_moves(rest, place, release))
                 }
+                && !(release == RuntimeFn::Release && origins.into_itself(&func.blocks[bi].stmts[i + 1..i + 1 + j], l))
             {
                 let mut retarget = Vec::new();
                 for k in raising {
@@ -62,8 +68,117 @@ pub fn moves(func: &mut Function) {
                     continue;
                 }
             }
+            origins.pass(&func.blocks[bi].stmts[i].kind);
             i += 1;
         }
+    }
+}
+
+/// Where the values of the locals of a block come from: each is a number,
+/// with the value it was copied or read from, and whether it is that value
+/// or a part of what it holds.
+#[derive(Default)]
+struct Origins {
+    now: HashMap<LocalId, usize>,
+    values: Vec<Option<(usize, bool)>>,
+}
+
+impl Origins {
+    fn value(&mut self, l: LocalId) -> usize {
+        *self.now.entry(l).or_insert_with(|| {
+            self.values.push(None);
+            self.values.len() - 1
+        })
+    }
+
+    /// Follows what the statement writes.
+    fn pass(&mut self, s: &Stmt) {
+        let (dst, src) = match s {
+            Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) => (dst, Some(src)),
+            Stmt::Copy { dst, src } => (dst, Some(src)),
+            Stmt::Assign(dst, _) | Stmt::Call { dest: Some(dst), .. } => (dst, None),
+            Stmt::Call { dest: None, .. } => return,
+        };
+        let Base::Local(to) = dst.base else { return };
+        let from = src.map(|p| match p.base {
+            Base::Local(l) => (self.value(l), p.offset == 0 && p.ty == dst.ty),
+            Base::Deref(l) => (self.value(l), false),
+        });
+        self.values.push(from);
+        self.now.insert(to, self.values.len() - 1);
+    }
+
+    /// The first value that `v` is a copy of.
+    fn first(&self, mut v: usize) -> usize {
+        while let Some((of, true)) = self.values[v] {
+            v = of;
+        }
+        v
+    }
+
+    /// Whether `stmts`, which move the value of `l` to a new owner, write
+    /// to what that value holds, or give a part of it to a call.
+    fn into_itself(&mut self, stmts: &[Statement], l: LocalId) -> bool {
+        let of = self.value(l);
+        let of = self.first(of);
+        // What the locals written in `stmts` were before.
+        let mut before: Vec<(LocalId, Option<usize>)> = Vec::new();
+        let mut found = false;
+        for s in stmts {
+            let used: Vec<LocalId> = match &s.kind {
+                Stmt::Assign(Place { base: Base::Deref(x), .. }, _)
+                | Stmt::Copy { dst: Place { base: Base::Deref(x), .. }, .. } => vec![*x],
+                // A count that is taken or given back stores nothing.
+                Stmt::Call { callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::Release), .. } => Vec::new(),
+                Stmt::Call { args, .. } => args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Operand::Copy(Place { base: Base::Local(x) | Base::Deref(x), .. }) => Some(*x),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            found = used.into_iter().any(|x| {
+                let mut v = self.now.get(&x).copied();
+                while let Some(at) = v {
+                    if self.first(at) == of {
+                        return true;
+                    }
+                    v = self.values[at].map(|(from, _)| from);
+                }
+                false
+            });
+            if found {
+                break;
+            }
+            let (Stmt::Assign(dst, _) | Stmt::Copy { dst, .. } | Stmt::Call { dest: Some(dst), .. }) = &s.kind else {
+                continue;
+            };
+            if let Base::Local(to) = dst.base {
+                before.push((to, self.now.get(&to).copied()));
+                let moved = match &s.kind {
+                    Stmt::Assign(_, Rvalue::Use(Operand::Copy(src))) | Stmt::Copy { src, .. } => {
+                        src.base == Base::Local(l)
+                    }
+                    _ => false,
+                };
+                if moved {
+                    // The new owner.
+                    self.values.push(None);
+                    self.now.insert(to, self.values.len() - 1);
+                } else {
+                    self.pass(&s.kind);
+                }
+            }
+        }
+        for (l, v) in before.into_iter().rev() {
+            match v {
+                Some(v) => self.now.insert(l, v),
+                None => self.now.remove(&l),
+            };
+        }
+        found
     }
 }
 
