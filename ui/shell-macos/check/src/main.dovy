@@ -8,11 +8,11 @@
 // or needs a privacy permission. Prints one line a check, and exits with 1
 // when one failed.
 
+import os
 import ui.*
+import uimetal.{Id}
 import uishellmac
 import uishellmac.{AppWindow, AlertStyle}
-import uimetal.{Id}
-import os
 
 class Model(
     pub name: State<String>,
@@ -33,12 +33,16 @@ fun Form(m: Model) {
         SecureField(m.secret, label = "Password")
         Row(gap = 8.dp) {
             ContextMenu(menu = { MenuItem("Rename") { m.log.value = m.log.peek() + "rename;" } }) {
-                Button("Click", modifier = Modifier.onDrag { Dropped(text = "carried") }) { m.clicks.value += 1 }
+                Button(
+                    "Click",
+                    modifier = Modifier.onDrag { Dropped(text = "carried") },
+                ) { m.clicks.value += 1 }
             }
             Switch(m.on, label = "Dark")
             Slider(m.level, label = "Volume", min = 0, max = 10, modifier = Modifier.width(100.dp))
         }
-        let take = Modifier.onDrop { d -> m.log.value = "drop ${d.files.join(",")}|${d.text}" } + Modifier.onPinch { p -> m.log.value = m.log.peek() + "${p.phase} ${p.scale};" }
+        let take =
+            Modifier.onDrop { d -> m.log.value = "drop ${d.files.join(",")}|${d.text}" } + Modifier.onPinch { p -> m.log.value = m.log.peek() + "${p.phase} ${p.scale};" }
         Column(modifier = Modifier.size(180.dp, 40.dp) + Modifier.label("Inbox") + Modifier.role(Role.Group) + take) {
             Text("Drop here")
         }
@@ -695,6 +699,74 @@ fun checkEmbedding(b: Bench) {
     }
 }
 
+// How far apart the content on the screen and the reference rasterizer's
+// frame are: the share of pixels more than `most` levels apart, in
+// thousandths. The rounded corners at the bottom are the window's own.
+fun apart(shown: (Int, Int, List<u8>), frame: Image, corner: Int, most: Int): Int {
+    let (w, h, px) = shown
+    let bar = h - frame.height
+    let want = frame.rgba()
+    var far = 0
+    var seen = 0
+    for y in 0..<frame.height - corner {
+        for x in corner..<w - corner {
+            let i = ((y + bar) * w + x) * 4
+            let j = (y * w + x) * 4
+            var worst = 0
+            for k in 0..<3 {
+                let d = Int(px[i + k]) - Int(want[j + k])
+                worst = max(worst, if d < 0 then -d else d)
+            }
+            seen += 1
+            if worst > most {
+                far += 1
+            }
+        }
+    }
+    return far * 1000 / max(seen, 1)
+}
+
+fun checkScreens(b: Bench) {
+    let rt = b.m.rt
+    let screens = b.m.items(rt.send(rt.cls("NSScreen"), "screens"))
+    let home = unsafe { rt.quad(b.win, rt.sel("frame")) }
+    // Each screen in turn, then the first again: a window goes back too.
+    var turns: List<Int> = []
+    for i in 0..<screens.count {
+        turns.add(i)
+    }
+    turns.add(0)
+    for i in turns {
+        let density = f32(unsafe { rt.getF(screens[i], rt.sel("backingScaleFactor")) })
+        b.r.check("on screen ${i + 1} of ${screens.count}, $density pixels a dp: drawn at its density, and shown so") {
+            let f = unsafe { rt.quad(screens[i], rt.sel("visibleFrame")) }
+            let _ = unsafe { rt.ff(b.win, rt.sel("setFrameOrigin:"), f.x + 40, f.y + 40) }
+            b.app.runFor(400ms)
+            b.r.that(b.app.scale == density, "drawn at ${b.app.scale}")
+            let frame = b.app.window.drawn(b.app.scale)
+            let shot = b.app.screenshot()
+            b.r.that(shot.width == Int((b.app.window.width * density).ceil()), "a frame ${shot.width} pixels wide")
+            b.r.that(shot.width == frame.width and shot.height == frame.height, "the frames' sizes")
+            if b.app.renderer == "metal" {
+                let hz = Int(rt.getU(screens[i], "maximumFramesPerSecond"))
+                b.r.that(b.app.pacer.interval == refreshInterval(f64(hz)), "a frame every ${b.app.pacer.interval} on a screen of $hz Hz")
+            }
+            let shown = b.m.shown(b.win)
+            if shown == null {
+                b.r.that(false, "no picture of the window")
+            } else {
+                b.r.that(shown.0 == frame.width, "shown ${shown.0} pixels wide, drawn ${frame.width}")
+                if shown.0 == frame.width {
+                    let far = apart(shown, frame, Int(20 * density), 12)
+                    b.r.that(far <= 2, "$far thousandths of what is shown are not the frame")
+                }
+            }
+        }
+    }
+    let _ = unsafe { rt.ff(b.win, rt.sel("setFrameOrigin:"), home.x, home.y) }
+    b.app.runFor(100ms)
+}
+
 fun checkWindow(b: Bench) {
     b.r.check("a window in the Dock stays open, and comes back drawn") {
         let _ = b.m.rt.send1(b.win, "miniaturize:", null)
@@ -786,6 +858,7 @@ fun main(): Result<Unit> {
         ("client", checkAccessibilityClient),
         ("device", checkDevice),
         ("embedding", checkEmbedding),
+        ("screens", checkScreens),
         ("window", checkWindow),
     ]
     for (name, run) in parts {
