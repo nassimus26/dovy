@@ -1156,7 +1156,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var knownOf: Map<Int, Int> = [:]
     // The conditions of the type arguments written at a call,
     // `emit<Port>(n)`, by its place and the function called (32.2).
-    internal var targsWritten: Map<(Int, Int, Int), List<Within>> = [:]
+    internal var targsWritten: Map<(Int, Int, Int), TargsWritten> = [:]
     // In the lambda of a typed query, the first local of its own, or -1:
     // the relations of its rows are read as their rows (24.6).
     internal var queryRows: Int = -1
@@ -6659,8 +6659,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(explicitAt, "type arguments are given only to a generic function or type")
         } else if wholes.any({ w -> not w.isNone }) and ty(e).kind != TypeKind.Error {
             let x = body.exprs[e]
-            if x.kind == E_CALL and x.tys == written {
-                targsWritten[(x.start, x.end, x.a)] = wholes
+            let made = if x.kind == E_CALL then ck.expansions[x.a] else null
+            if x.kind == E_CALL and (x.tys == written or (made != null and made.bindings.map({ b -> b.ty }) == written)) {
+                targsWritten[(x.start, x.end, x.a)] = TargsWritten(written, wholes)
             } else {
                 self.targsNotChecked(tree.starts[ta], tree.ends[ta])
             }
