@@ -11,7 +11,7 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 16:52: 2026-12-28, 18:15 Paris time, on `d0bb533d8` (main at `6236f9b15`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 16:52: 2026-12-28, 18:08 Paris time, on `d0bb533d8` (main at `6236f9b15`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
 The random programs are made by `fuzz.py`, `effects.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
