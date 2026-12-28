@@ -251,7 +251,10 @@ impl BodyCk<'_> {
             ExprKind::Field { base, index } => {
                 let adt = self.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
                 let field = adt.and_then(|a| self.cx.hir.adts[a.0 as usize].fields.get(index));
-                let (of, name) = (self.place_name(base), field.map_or("", |f| f.name.as_str()));
+                let nth = index.to_string();
+                let of_tuple = self.cx.hir.tuple_arity(self.ty(base)).is_some();
+                let name = if of_tuple { nth.as_str() } else { field.map_or("", |f| f.name.as_str()) };
+                let of = self.place_name(base);
                 if of.is_empty() { name.to_string() } else { format!("{of}.{name}") }
             }
             _ => String::new(),
@@ -308,10 +311,11 @@ impl BodyCk<'_> {
             let mut fields = Vec::new();
             for i in 0..self.cx.hir.adt(adt).fields.len() {
                 let kept = if i == index { None } else { self.reread(of) };
+                let nowhere = TextRange::empty(range.start());
                 fields.push(match kept {
                     Some(read) => {
                         let t = self.part_ty(ty, &[i]);
-                        self.alloc(ExprKind::Field { base: read, index: i }, t, range)
+                        self.alloc(ExprKind::Field { base: read, index: i }, t, nowhere)
                     }
                     None => made,
                 });

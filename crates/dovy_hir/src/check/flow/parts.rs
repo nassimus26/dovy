@@ -358,7 +358,7 @@ impl Flow<'_, '_> {
     }
 
     /// `base`, of the type `ty`, then the fields of `path`, or its count.
-    fn part_text(&self, base: String, ty: Ty, path: &[usize], asks: Asks) -> String {
+    pub(super) fn part_text(&self, base: String, ty: Ty, path: &[usize], asks: Asks) -> String {
         let (mut out, mut ty) = (base, ty);
         for &i in path {
             let Some((fields, _)) = fields_of(&self.ck.cx.hir, ty) else { break };

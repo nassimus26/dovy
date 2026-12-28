@@ -221,7 +221,9 @@ extend Collector {
         if inherited >= 0 {
             let first = program.conds[inherited]
             opaque = first.opaque
-            sums = first.sums + sums
+            let own = sums
+            sums = first.sums
+            sums.addAll(own)
             if first.subject == subject {
                 set = set.intersect(first.set)
                 form = Form.All([first.form, form])

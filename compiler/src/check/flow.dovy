@@ -366,7 +366,7 @@ extend BodyCk {
     // and is given back with the condition. Every other one is an error.
     fun changesInPlace(): Map<Int, Int> {
         var turns: Map<Int, Int> = [:]
-        let none = program.paramConds.count == 0 and not program.fieldConds
+        let none = program.paramConds.count == 0 and not program.fieldConds and knownOf.count == 0
         if none and not met.any({ m -> body.locals[m.local].mutable }) {
             return turns
         }
@@ -381,7 +381,9 @@ extend BodyCk {
                         continue
                     }
                     let asked = program.paramConds[x.a * 4096 + p] ?? -1
-                    let held = self.assignedCond(x.items[i])
+                    // `b.v` of a `Box<Port>` has the condition by its type.
+                    let by = self.assignedCond(x.items[i])
+                    let held = if by >= 0 then by else knownOf[x.items[i]] ?? -1
                     let whole = self.wholeHeld(x.items[i])
                     if asked != held {
                         broken.add(Broken(e, x.a, x.items[i], held, asked))
@@ -563,6 +565,8 @@ extend BodyCk {
 
 internal class FactFlow(internal ck: BodyCk) {
     internal let body: Body = ck.body
+    // Whether a type has a condition on its fields.
+    let byFields: Bool = ck.program.conds.any({ c -> c.subject == OF_FIELDS })
     internal var st: Point = Point(true, Known(), [], 0)
     internal var opaque: OpaqueCalls = OpaqueCalls(not ck.program.predicates.isEmpty)
     internal var places: List<PlaceDef> = []
@@ -946,8 +950,14 @@ internal class FactFlow(internal ck: BodyCk) {
         let x = body.exprs[e]
         let cond = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
         let p = placeTyped(PlaceKey(kind, l, path = of.path), t, cond)
-        if places[p].seen < 0 {
-            places[p].seen = e
+        if x.end > x.start {
+            if places[p].seen < 0 {
+                places[p].seen = e
+            }
+        } else if places[p].seen < 0 and places[p].named == "" {
+            // What the compiler reads again is written nowhere.
+            let local = body.locals[l]
+            places[p].named = self.partText(local.name, local.ty, of.path, countOrNumber(count))
         }
         return placeSum(p)
     }
@@ -1035,8 +1045,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 let at = read(l, local.ty)
                 let f = match {
                     ck.program.conds[m.cond].subject == OF_FIELDS -> fieldsAsked(m.cond, { n -> self.part(l, [], n) })
-                    at == null                                   -> null
-                    else                                         -> asked(m.cond, at)
+                    else                                         -> if at == null then null else asked(m.cond, at)
                 }
                 if f != null {
                     learn(f)
@@ -2390,7 +2399,9 @@ internal class FactFlow(internal ck: BodyCk) {
         if sums.isEmpty {
             return set
         }
-        return Form.All(if ck.program.conds[c].hasSet() then [set] + sums else sums)
+        var all: List<Form> = if ck.program.conds[c].hasSet() then [set] else []
+        all.addAll(sums)
+        return Form.All(all)
     }
 
     // The condition `c`, on the fields of a value, said of the parts that
@@ -2407,11 +2418,16 @@ internal class FactFlow(internal ck: BodyCk) {
         return Form.All(out)
     }
 
-    // The field `e` was read: what the type of the values it is a part of
-    // says of them.
+    // What is known of the fields of the value of `e`, just computed, and of
+    // the value it is a part of, by the condition of the type of each.
     fun wholeSays(e: Int) {
-        if body.exprs[e].kind != E_FIELD {
+        if not byFields {
             return
+        }
+        let x = body.exprs[e]
+        let own = ck.knownOf[e] ?? (if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e))
+        if own >= 0 and ck.program.conds[own].subject == OF_FIELDS {
+            learn(fieldsAsked(own, { n -> self.partOrNew(e, n) }))
         }
         let whole = ck.wholeHeld(e) ?? return
         learn(fieldsAsked(whole.cond, { n -> self.partOrNew(whole.local, n) }))
@@ -2468,8 +2484,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let what = v ?? (if hasNumber then ownPlace(ask.target, cond.counts, t) else null)
         let goal = match {
             cond.subject == OF_FIELDS -> fieldsAsked(ask.cond, { n -> self.partOrNew(ask.target, n) })
-            what == null              -> null
-            else                      -> asked(ask.cond, what)
+            else                      -> if what == null then null else asked(ask.cond, what)
         }
         // Code that no path reaches breaks nothing.
         let decided = not cond.isNumeric() or not st.live or (goal != null and st.facts.prove(goal).proved)

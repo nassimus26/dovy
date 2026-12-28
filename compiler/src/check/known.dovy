@@ -209,7 +209,7 @@ extend BodyCk {
                     continue
                 }
                 let base = self.reread(of)
-                let field = alloc(E_FIELD, self.partTy(t, [i]), start, end)
+                let field = alloc(E_FIELD, self.partTy(t, [i]), start, start)
                 field.a = base
                 field.b = i
                 fields.add(body.exprs.count - 1)
@@ -248,7 +248,8 @@ extend BodyCk {
             return ""
         }
         let adt = types.adtOf(body.exprs[x.a].ty)
-        let name = if adt >= 0 and x.b < program.adts[adt].fields.count then program.adts[adt].fields[x.b].name else ""
+        let field = if adt >= 0 and x.b < program.adts[adt].fields.count then program.adts[adt].fields[x.b].name else ""
+        let name = if program.tuples.contains(adt) then "${x.b}" else field
         let of = placeName(x.a)
         return if of == "" then name else "$of.$name"
     }
@@ -333,8 +334,10 @@ extend BodyCk {
         if cond.hasSet() or (cond.sums.isEmpty and cond.opaque.isEmpty) {
             test = numbersTest(tmp, t, cond, start, end)
         }
-        for c in cond.sums + cond.opaque {
-            let reads = c.named.map { _ -> PartRead(tmp, false) }
+        var clauses = cond.sums
+        clauses.addAll(cond.opaque)
+        for c in clauses {
+            let reads = c.named.map({ _ -> PartRead(tmp, false) })
             let one = self.clauseTest(c, reads, { _ -> tmp }, start, end) ?? continue
             if test >= 0 {
                 let both = alloc(E_LOGIC, BOOL, start, end)

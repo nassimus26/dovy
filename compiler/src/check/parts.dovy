@@ -66,7 +66,7 @@ internal fun heldType(n: ClauseName): Type = if n.asks == Asks.Count then UNIT e
 internal fun wholeName(asks: Asks): ClauseName =
     ClauseName(-1, asks, false, "", if isYesOrNoAsked(asks) then BOOL else INT)
 
-fun countOrNumber(count: Bool): Asks = if count then Asks.Count else Asks.Itself
+internal fun countOrNumber(count: Bool): Asks = if count then Asks.Count else Asks.Itself
 
 // Whether an `init` of these words may change the field `name`: it assigns
 // it or a part of it, gives it with `&`, or calls a method on it.
@@ -433,7 +433,7 @@ extend FactFlow {
 
     // `base`, of the type `t`, then the fields of `path`, or its
     // count.
-    fun partText(base: String, t: Type, path: List<Int>, asks: Asks): String {
+    internal fun partText(base: String, t: Type, path: List<Int>, asks: Asks): String {
         var out = base
         var ty = t
         for i in path {

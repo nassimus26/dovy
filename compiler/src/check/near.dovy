@@ -89,7 +89,7 @@ extend BodyCk {
     internal fun nearTests(): Near? {
         let near = Near(body.locals.count)
         // What a type says of sums is followed wherever it goes.
-        if program.conds.any({ c -> c.sums.isNotEmpty }) {
+        if program.conds.any({ c -> not c.sums.isEmpty }) {
             return null
         }
         for m in met {
@@ -160,7 +160,7 @@ extend BodyCk {
     // Whether facts are kept of floats: without a condition on one, what is
     // known of floats serves nothing else.
     internal fun keepsFloats(): Bool =
-        program.conds.any({ c -> c.subject == OF_FLOAT }) or program.contracts.values.any({ all ->
+        program.conds.any({ t -> t.subject == OF_FLOAT or t.sums.any { c -> c.named.any { n -> n.float >= 0 } } }) or program.contracts.values.any({ all ->
             all.any { c -> c.named.any { n -> n.float >= 0 } }
         })
 

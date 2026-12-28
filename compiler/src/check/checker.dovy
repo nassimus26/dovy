@@ -1149,6 +1149,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var writtenOn: Map<Int, Within> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
+    // In the lambda of a typed query, the first local of its own, or -1:
+    // the relations of its rows are read as their rows (24.6).
+    internal var queryRows: Int = -1
     internal var trusted: Set<Int> = Set()
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
@@ -8437,7 +8440,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return memberOf(b, name, nameAt, start, end)
     }
 
-    internal fun memberOf(base: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+    internal fun memberOf(of: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+        if name == "value" and queryRows >= 0 and self.isRowsOf(of) {
+            return of
+        }
+        let base = if name == "isLoaded" then self.relationOf(of) else of
         if name == "value" and self.unloadedRelation(base) {
             return errorExpr(start, end)
         }

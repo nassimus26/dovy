@@ -216,7 +216,7 @@ pub class TypeCond(
     pub var sums: List<Clause> = [],
 ) {
     // Whether it says something of numbers on its own.
-    pub fun isNumeric(): Bool = opaque.isEmpty or sums.isNotEmpty or hasSet()
+    pub fun isNumeric(): Bool = opaque.isEmpty or not sums.isEmpty or hasSet()
 
     // Whether some of it is a set of numbers.
     pub fun hasSet(): Bool = not sameForm(form, Form.All([]))
@@ -342,7 +342,9 @@ pub class CondReader(pub tree: Tree, pub base: CondBase = CondBase(BASE_OTHER)) 
         if tree.kinds[node] != Kind.BIN_EXPR or sides.count < 2 or tree.token(node, Kind.AND_KW) < 0 {
             return [node]
         }
-        return eachPart(sides[0]) + eachPart(sides[1])
+        var out = eachPart(sides[0])
+        out.addAll(eachPart(sides[1]))
+        return out
     }
 
     fun fail(node: Int): CondRead {
