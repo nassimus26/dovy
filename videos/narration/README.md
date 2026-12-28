@@ -482,16 +482,17 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   python plate_smart.py Dovy-Presentation.mp4 WORK/plate_smart.png
   node film_smart.mjs WORK meet          # then proof, needs, gone, ideas, tools, close
   python clip_smart.py WORK/meet clip-meet.mov Dovy-Presentation.mp4 GAPS WORK/smart-meet.wav 0.5
-  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333-88.766667=clip-smart.mov \
-    92.2-96.2=clip-ideas.mov 175.3-181.166667=clip-tools.mov 594.333333-599.766667=clip-close.mov
+  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333-96.2=clip-smart.mov \
+    175.3-181.166667=clip-tools.mov 594.333333-599.766667=clip-close.mov
   (cd WORK && python SCENES/subs_smart.py)      # writes preview.srt
   ```
 
   `GAPS` are the music-only stretches of the published file: `[[447.1,448.4],[193.15,194.2],[448.4,449.8],
-  [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is proof, needs and gone joined with ffmpeg's concat.
-  `WORK/plate_ideas.png`, `plate_tools.png` and `plate_tools_end.png` are the published frames at 95.0, 175.3 and
-  180.7 s (`tools` has its voice at 0.2, not 0.5); the sound of `clip-ideas.mov` has no VOICE and
-  `[92.2,96.15,1]` as its first gap.
+  [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is proof, needs, gone and ideas joined with ffmpeg's concat.
+  `ideas_smart.py VIDEO WORK plate` before filming `ideas` writes its background, and `ideas_smart.py VIDEO WORK` after
+  it makes `WORK/ideas-all`, the frames of `clip-ideas.mov`: the title of the published slide is 10 px higher from the
+  slide's first frame. `plate_tools.png` and `plate_tools_end.png` are the published frames at 175.3 and 180.7 s (`tools` has its voice at 0.2, not 0.5); the sound of `clip-ideas.mov` has no VOICE and
+  `[88.766667,96.15,1]` as its first gap.
 - The scenes are cut into the published file, already at its final speed, so the voice is played 1.0837 times faster
   and the pictures are drawn at that pace. The video is 10 min 57 s.
 - The model picks its tone by the length of the text: "Meet Dovy." voiced alone was brighter, higher and 2 dB louder
