@@ -19,6 +19,13 @@ use dovy_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 pub struct Surface {
     decls: BTreeMap<String, Vec<Decl>>,
     pub parts: BTreeMap<String, Part>,
+    /// Every type of a file, public or not, as one who is given a value of
+    /// it without its name sees it: itself, without its constructor, then
+    /// its public members. By its path and its file, since a private name
+    /// is its file's own.
+    pub types: BTreeMap<(String, String), Vec<(String, Decl)>>,
+    /// The traits among the declarations that nothing outside implements.
+    pub sealed: BTreeSet<String>,
 }
 
 /// A type or a function written in a file, by its path.
@@ -56,6 +63,13 @@ pub struct Decl {
     /// The condition of a type (32.2) as it is written, or nothing.
     pub cond: String,
     pub fun: Fun,
+    /// The words of the types a caller gets from it: what a function gives,
+    /// what a lambda it takes is given, the type of a field, the supertypes
+    /// of a type.
+    pub given: Vec<String>,
+    /// The type a caller holds: the type itself, or what a function or a
+    /// property gives, with `Int` for each type parameter.
+    pub held: Option<String>,
 }
 
 /// What a function's contract (32.6) speaks of, as it is written.
@@ -103,6 +117,8 @@ fn part(n: &SyntaxNode, file: &str, at: &mut Part) {
                 start: 0,
                 cond: condition(n),
                 fun: Fun::default(),
+                given: words(n),
+                held: None,
             });
         }
         "FUN_DECL" => at.words.extend(words(n)),
@@ -143,7 +159,8 @@ pub fn surface(files: &[(String, String)]) -> Surface {
         let package = path.rsplit_once('/').map_or("", |(d, _)| d);
         let prefix = if package.is_empty() { String::new() } else { format!("{package}/") };
         let root = dovy_syntax::parse(text).syntax();
-        walk(&root, path, &prefix, None, &mut out);
+        walk(&root, path, &prefix, None, &[], &mut out);
+        types(&root, path, &prefix, &[], &mut out);
         for c in root.children().filter(is_decl) {
             if let Some(name) = name_of(&c) {
                 part(&c, path, out.parts.entry(format!("{prefix}{}", name.text())).or_default());
@@ -249,6 +266,8 @@ fn implementations(n: &SyntaxNode, file: &str, prefix: &str) -> Vec<(String, Vec
             start: t.text_range().start().into(),
             cond: String::new(),
             fun: Fun::default(),
+            given: Vec::new(),
+            held: None,
         };
         let both = words(ty).into_iter().chain([":".to_string()]).chain(words(&t)).collect();
         out.push((format!("{prefix}{}: {}", words(ty).concat(), words(&t).concat()), both, decl));
@@ -265,14 +284,14 @@ fn condition(n: &SyntaxNode) -> String {
 
 /// The public declarations of `node`, the body of a declaration of kind
 /// `of` or a file.
-fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, out: &mut Surface) {
+fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, generics: &[String], out: &mut Surface) {
     // A trait's members and an enum's variants are as public as it is.
     let all_public = matches!(of, Some("TRAIT_DECL" | "ENUM_DECL"));
     for c in node.children() {
         if !is_decl(&c) {
             // Variants sit in a list inside an enum's body.
             if kind_name(&c) == "VARIANT_LIST" {
-                walk(&c, file, prefix, of, out);
+                walk(&c, file, prefix, of, generics, out);
             }
             continue;
         }
@@ -282,7 +301,8 @@ fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, out: &mut
             let body = c.children().find(|b| b.kind() == SyntaxKind::BODY);
             if let (Some(ty), Some(body)) = (ty, body) {
                 let ty: String = ty.text().to_string().split_whitespace().collect();
-                walk(&body, file, &format!("{prefix}{ty}."), Some("EXTEND_DECL"), out);
+                let mine = type_params(&c);
+                walk(&body, file, &format!("{prefix}{ty}."), Some("EXTEND_DECL"), &mine, out);
             }
             continue;
         }
@@ -291,21 +311,145 @@ fn walk(node: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, out: &mut
         }
         let Some(name) = name_of(&c) else { continue };
         let kind = kind_name(&c);
-        let start = name.text_range().start().into();
         let name = name.text().to_string();
-        let bodiless = !c.children().any(|b| kind_name(&b) == "FUN_BODY");
-        out.entry(format!("{prefix}{name}")).or_default().push(Decl {
-            signature: signature(&c),
-            required: of == Some("TRAIT_DECL") && matches!(kind.as_str(), "FUN_DECL" | "PROPERTY") && bodiless,
-            file: file.to_string(),
-            start,
-            cond: condition(&c),
-            fun: if kind == "FUN_DECL" { fun(&c) } else { Fun::default() },
-        });
+        let mine: Vec<String> = generics.iter().cloned().chain(type_params(&c)).collect();
+        let d = decl(&c, file, prefix, of, &mine);
+        out.entry(format!("{prefix}{name}")).or_default().push(d);
         if let Some(body) = c.children().find(|b| kind_name(b) == "BODY") {
-            walk(&body, file, &format!("{prefix}{name}."), Some(&kind), out);
+            walk(&body, file, &format!("{prefix}{name}."), Some(&kind), &mine, out);
         }
     }
+}
+
+/// The declaration `c`, a member of one of kind `of` or of a file.
+fn decl(c: &SyntaxNode, file: &str, prefix: &str, of: Option<&str>, generics: &[String]) -> Decl {
+    let kind = kind_name(c);
+    let bodiless = !c.children().any(|b| kind_name(&b) == "FUN_BODY");
+    Decl {
+        signature: signature(c),
+        required: of == Some("TRAIT_DECL") && matches!(kind.as_str(), "FUN_DECL" | "PROPERTY") && bodiless,
+        file: file.to_string(),
+        start: name_of(c).map_or(0, |n| n.text_range().start().into()),
+        cond: condition(c),
+        fun: if kind == "FUN_DECL" { fun(c) } else { Fun::default() },
+        given: given(c),
+        held: held(c, prefix, generics),
+    }
+}
+
+fn is_type(n: &SyntaxNode) -> bool {
+    matches!(kind_name(n).as_str(), "CLASS_DECL" | "VALUE_DECL" | "ENUM_DECL" | "TRAIT_DECL")
+}
+
+/// The names of the type parameters `n` declares.
+fn type_params(n: &SyntaxNode) -> Vec<String> {
+    let all = kids(n, SyntaxKind::TYPE_PARAMS);
+    all.iter().flat_map(|l| l.children()).filter_map(|p| words(&p).into_iter().next()).collect()
+}
+
+/// The type written in a field, a property or a constant.
+fn type_of(n: &SyntaxNode) -> Option<SyntaxNode> {
+    let direct = n.children().find(|c| kind_name(c).ends_with("_TYPE") && c.kind() != SyntaxKind::RET_TYPE);
+    direct.or_else(|| kids(n, SyntaxKind::RET_TYPE).first()?.children().next())
+}
+
+/// The fields of a type's header that its users see.
+fn header(n: &SyntaxNode) -> Vec<SyntaxNode> {
+    let data = kids(n, SyntaxKind::ANNOTATION).iter().any(|a| words(a).concat() == "@Data");
+    let open = kind_name(n) == "VALUE_DECL" || data;
+    let fields = kids(n, SyntaxKind::HEADER).into_iter().flat_map(|h| kids(&h, SyntaxKind::FIELD));
+    fields.filter(|f| open || is_public(f)).collect()
+}
+
+/// See [`Decl::given`].
+fn given(n: &SyntaxNode) -> Vec<String> {
+    let kind = kind_name(n);
+    match kind.as_str() {
+        "FUN_DECL" => {
+            let mut out: Vec<String> = kids(n, SyntaxKind::RET_TYPE).iter().flat_map(words).collect();
+            let params = kids(n, SyntaxKind::PARAM_LIST);
+            for ty in params.iter().flat_map(|l| kids(l, SyntaxKind::PARAM)).filter_map(|p| type_of(&p)) {
+                let ty = words(&ty);
+                if ty.iter().any(|w| w == "->") {
+                    out.extend(ty);
+                }
+            }
+            out
+        }
+        "VARIANT" | "TYPE_ALIAS" => words(n),
+        _ if is_type(n) => {
+            let parents = kids(n, SyntaxKind::PARENTS);
+            let fields = header(n).into_iter().filter_map(|f| type_of(&f));
+            parents.iter().flat_map(words).chain(fields.flat_map(|t| words(&t))).collect()
+        }
+        _ => type_of(n).map(|t| words(&t)).unwrap_or_default(),
+    }
+}
+
+/// See [`Decl::held`].
+fn held(n: &SyntaxNode, prefix: &str, generics: &[String]) -> Option<String> {
+    let kind = kind_name(n);
+    if matches!(kind.as_str(), "CLASS_DECL" | "VALUE_DECL" | "ENUM_DECL") {
+        // `Parser.Position`, from the prefix `json/Parser.`.
+        let owner = prefix.rsplit('/').next().unwrap_or_default();
+        let args = vec!["Int"; type_params(n).len()].join(", ");
+        let args = if args.is_empty() { args } else { format!("<{args}>") };
+        // A type inside a generic one has no name to write here.
+        let inside = generics.len() > type_params(n).len();
+        return (!inside)
+            .then(|| format!("{owner}{}{args}", name_of(n).map(|n| n.text().to_string()).unwrap_or_default()));
+    }
+    let ty = match kind.as_str() {
+        "FUN_DECL" => kids(n, SyntaxKind::RET_TYPE).first()?.children().next()?,
+        "PROPERTY" => type_of(n)?,
+        _ => return None,
+    };
+    let all = words(&ty);
+    let named = |w: String| if generics.contains(&w) { "Int".to_string() } else { w };
+    (!all.iter().any(|w| w == "Self")).then(|| all.into_iter().map(named).collect::<Vec<_>>().join(" "))
+}
+
+/// Every type of `node`, for [`Surface::types`].
+fn types(node: &SyntaxNode, file: &str, prefix: &str, generics: &[String], out: &mut Surface) {
+    for c in node.children() {
+        let alias = c.kind() == SyntaxKind::TYPE_ALIAS;
+        let Some(name) = name_of(&c).filter(|_| alias || is_type(&c)) else { continue };
+        let path = format!("{prefix}{}", name.text());
+        let mine: Vec<String> = generics.iter().cloned().chain(type_params(&c)).collect();
+        let mut itself = decl(&c, file, prefix, None, &mine);
+        let mut members = Surface::default();
+        if !alias {
+            // Who has no name for it neither makes nor extends one.
+            let parts = c.children_with_tokens().take_while(|t| kind_name_of(t) != "BODY");
+            let seen = parts.filter(|t| {
+                !t.kind().is_trivia()
+                    && !matches!(kind_name_of(t).as_str(), "HEADER" | "VISIBILITY")
+                    && !t.as_token().is_some_and(|t| t.text() == "open")
+            });
+            let text = |t: NodeOrToken<SyntaxNode, dovy_syntax::SyntaxToken>| match t {
+                NodeOrToken::Token(t) => vec![t.text().to_string()],
+                NodeOrToken::Node(n) => words(&n),
+            };
+            itself.signature = seen.flat_map(text).collect::<Vec<_>>().join(" ");
+            for f in header(&c) {
+                if let Some(name) = name_of(&f) {
+                    let d = decl(&f, file, prefix, None, &mine);
+                    members.entry(format!("{path}.{}", name.text())).or_default().push(d);
+                }
+            }
+            if let Some(body) = c.children().find(|b| b.kind() == SyntaxKind::BODY) {
+                walk(&body, file, &format!("{path}."), Some(&kind_name(&c)), &mine, &mut members);
+                types(&body, file, &format!("{path}."), &mine, out);
+            }
+        }
+        let members = members.decls.into_iter().flat_map(|(p, all)| all.into_iter().map(move |d| (p.clone(), d)));
+        let all = [(path.clone(), itself)].into_iter().chain(members).collect();
+        out.types.insert((path, file.to_string()), all);
+    }
+}
+
+fn kind_name_of(t: &NodeOrToken<SyntaxNode, dovy_syntax::SyntaxToken>) -> String {
+    format!("{:?}", t.kind())
 }
 
 /// Whether going from `old` to `new` allows a breaking change: a new major
@@ -445,6 +589,9 @@ pub let LIMIT: Int = 3
             std::fs::write(&recorded, lines.collect::<String>()).unwrap();
             return;
         }
+        let bodied = |path: &str, sig: &str| {
+            now.get(path).is_some_and(|all| all.iter().any(|d| d.signature == sig && !d.required))
+        };
         let mut old = Surface::default();
         for line in std::fs::read_to_string(&recorded).unwrap().lines() {
             let (path, sig) = line.split_once('\t').unwrap();
@@ -453,12 +600,14 @@ pub let LIMIT: Int = 3
                 old.entry(path.to_string()).or_default().push(Decl {
                     signature: sig.to_string(),
                     // The record does not say which had a body: none is told
-                    // to have lost it.
-                    required: true,
+                    // to have lost it or to have been given one.
+                    required: !bodied(path, sig),
                     file: String::new(),
                     start: 0,
                     cond: String::new(),
                     fun: Fun::default(),
+                    given: Vec::new(),
+                    held: None,
                 });
             }
         }

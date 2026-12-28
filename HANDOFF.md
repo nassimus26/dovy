@@ -113,7 +113,8 @@ Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
 (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
-`dovy check --summaries` prints; contracts in `contracts/compat.rs` of `dovy_hir` and
+`dovy check --summaries` prints, with the questions `probes.rs` and `driver/probes.dovy`
+add to each version about the values a caller holds; contracts in `contracts/compat.rs` of `dovy_hir` and
 `hir/implied.dovy`, with the cases of `tests/facts/contracts.txt`), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`),
 `@Live` with the lint `maybe-finished` (33.2: `finished.rs` of `dovy_hir`,

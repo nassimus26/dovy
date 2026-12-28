@@ -41,7 +41,7 @@ import lower.{checkUnitProgram, Checked, LiveCell}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
 import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, annotationList, Quoted, Switch}
 import syntax
-import driver.{compatibilityReport, summariesWithPaths, render, renderWarning, colored, importForExamples, Diagnostic}
+import driver.{addProbes, compatibilityReport, summariesWithPaths, render, renderWarning, colored, importForExamples, Diagnostic, shownErrors}
 import hir.Problem
 import syntax.{Kind, Tree}
 import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
@@ -1933,6 +1933,9 @@ fun checkedAlone(request: BuildRequest, asked: Reports, types: Bool): Result<Uni
     // temporary directory, as `dovy check` puts it.
     how.singleOut = os.tempDir()
     let unit = loadUnit(request.path, request.std, false, how)?
+    if asked.effectsOf == "=" {
+        addProbes(unit)
+    }
     return checkProgram(request, unit, true, asked, types)
 }
 
@@ -2025,12 +2028,13 @@ internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, disp
     }
     let errors = checked.errors.count
     var i = 0
-    while i < errors and i < SHOWN_ERRORS {
+    let most = shownErrors(SHOWN_ERRORS)
+    while i < errors and i < most {
         printRendered(render(diagnostic(checked.errors[i]), color))
         i += 1
     }
-    if errors > SHOWN_ERRORS {
-        printError("... and ${errors - SHOWN_ERRORS} more")
+    if errors > most {
+        printError("... and ${errors - most} more")
     }
     printError("error: could not compile `${unit.name}`: $errors error${if errors == 1 then "" else "s"}")
     return false
