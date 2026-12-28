@@ -328,7 +328,7 @@ extend BodyCk {
         }
         if forWord and not hasClause(func, false) and not hasClause(func, true) {
             // What it says of its result is said by the names of its ends.
-            near = self.nearTests()
+            near = self.nearTests(true)
         }
         if body.root < 0 or (not asked and not wanted) {
             return

@@ -86,7 +86,7 @@ internal class Near(count: Int) {
 extend BodyCk {
     // The groups of the body, or null where a call says something of its
     // result, which is then followed whole.
-    internal fun nearTests(): Near? {
+    internal fun nearTests(forWord: Bool = false): Near? {
         let near = Near(body.locals.count)
         for m in met {
             near.say([m.local], false)
@@ -150,11 +150,23 @@ extend BodyCk {
                 self.matchedNear(x, near)
             }
         }
-        // A function is followed for what it says of its result too.
-        for e in gives {
-            var of: List<Int> = []
-            if self.readsLocals(e, &of) {
-                near.test(of, false, true)
+        // A function is followed for what it says of its result too, which
+        // the parts of a value can carry: `Point(n, 0).x`.
+        if forWord {
+            for e in gives {
+                var of: List<Int> = []
+                if self.readsLocals(e, &of) {
+                    near.test(of, false, true)
+                }
+            }
+            for x in body.exprs {
+                for s in x.stmts {
+                    if s.kind == S_LET and s.b >= 0 {
+                        self.madeOf(s.b, s.a, near)
+                    } else if s.kind == S_ASSIGN {
+                        self.madeOf(s.b, self.rootOfField(s.a), near)
+                    }
+                }
             }
         }
         return if near.whole then null else near
@@ -166,6 +178,35 @@ extend BodyCk {
         program.conds.any({ c -> c.subject == OF_FLOAT }) or program.contracts.values.any({ all ->
             all.any { c -> c.named.any { n -> n.float >= 0 } }
         })
+
+    // `l`, or a field of it, takes the value of `e`: what is known of the
+    // parts of a value made there, or of one copied, is known of it.
+    fun madeOf(e: Int, l: Int, near: Near) {
+        var from = e
+        while body.exprs[from].kind == E_BLOCK and body.exprs[from].a >= 0 {
+            from = body.exprs[from].a
+        }
+        let x = body.exprs[from]
+        let isMade = x.kind == E_CALL and program.funcs[x.a].kind == FuncKind.Ctor
+        let isCopied = (
+            x.kind == E_LOCAL or x.kind == E_FIELD
+        ) and types.adtOf(x.ty) >= 0 and not self.isCountedType(x.ty)
+        if l >= 0 and (isMade or isCopied) {
+            var of = [l]
+            self.localsIn(from, &of)
+            near.say(of, false)
+        }
+    }
+
+    fun localsIn(e: Int, out: inout List<Int>) {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            out.add(x.a)
+        }
+        for c in children(body, e) {
+            self.localsIn(c, &out)
+        }
+    }
 
     // Says something, which is no test, of `with` and the locals of `e`.
     fun sayOf(e: Int, with: List<Int>, near: Near) {
