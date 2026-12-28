@@ -11,7 +11,7 @@ type Big = Int where it * 2 > 6
 type Pairs = List<Int> where it.count % 2 == 0
 type By = Int where 7 % it == 0
 type Mod = Int where it % 0 == 0
-type Part = Int where it > 0 and (it + 1) % 2 == 0
+type Part = Int where it > 0 and it * it % 2 == 0
 type Real = f64 where it * 2.0 < 1.0
 type None = Int where it % 2 == 0 and it > 1 and it < 1
 type Fit = Int where isGood(it) and it % 2 == 0

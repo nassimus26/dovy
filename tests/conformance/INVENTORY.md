@@ -50,7 +50,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
 | 5.2 Traits | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Traits with state | run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
+| 5.3 Traits with state | run/contract_trait_object.dovy, run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Class inheritance | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
@@ -96,7 +96,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.2 Layout | none |
 | 10.3 Copies | run/field_assign_values.dovy |
 | 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/loop_variable_lent.dovy, run/memory_freed_elsewhere.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
-| 10.5 Cycles | run/c_structs.dovy, run/http2_limits.dovy, errors/c_structs.dovy |
+| 10.5 Cycles | run/c_structs.dovy, run/http2_limits.dovy, run/weak_last_use.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | run/memory_safety.dovy, errors/memory_safety.dovy |
 | 10.8 `unsafe` | run/c_calls.dovy, run/simd_pointer.dovy, errors/c_calls.dovy, errors/memory_safety.dovy, errors/unsafe_show.dovy |
@@ -106,7 +106,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/context_plain_values.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
-| 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/field_moved_out.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/method_looked_at.dovy, run/moved_out.dovy, run/moved_together.dovy, run/moved_twice.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
+| 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/field_moved_out.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/looked_at_any_order.dovy, run/method_looked_at.dovy, run/moved_out.dovy, run/moved_together.dovy, run/moved_twice.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
 | 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/sleep_beside_work.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/failing_holder_cancels.dovy, run/http_failing_owner.dovy, run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
@@ -269,7 +269,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 25.2 Names and scopes | none |
 | 25.3 Types and subtyping | none |
 | 25.4 Inference | none |
-| 25.5 Order of evaluation and initialization | run/condition_temporaries.dovy |
+| 25.5 Order of evaluation and initialization | run/condition_temporaries.dovy, run/looked_at_any_order.dovy, run/weak_last_use.dovy |
 | 25.6 Memory model for concurrent code | none |
 | 25.7 What `unsafe` code must not do | none |
 | 25.8 Layout at the C boundary | run/c_structs.dovy, errors/c_structs.dovy |
@@ -343,13 +343,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.9 Performance and size targets | none |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_fast.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
-| 32.1 Conditions | run/contract_exact.dovy, run/contract_variants.dovy, run/field_facts.dovy, run/opaque_measured.dovy, run/type_condition_field_floats.dovy, run/type_condition_floats.dovy, run/type_condition_strings.dovy, errors/contract_clause.dovy, errors/contract_floats.dovy, errors/type_condition_floats.dovy |
+| 32.1 Conditions | run/contract_divided_sum.dovy, run/contract_exact.dovy, run/contract_variants.dovy, run/field_facts.dovy, run/opaque_measured.dovy, run/type_condition_field_floats.dovy, run/type_condition_floats.dovy, run/type_condition_strings.dovy, errors/contract_clause.dovy, errors/contract_floats.dovy, errors/type_condition_floats.dovy |
 | 32.2 Types with a condition | run/contract_condition_fields.dovy, run/contract_condition_parameters.dovy, run/contract_counts.dovy, run/opaque_fields.dovy, run/opaque_variables.dovy, run/type_condition_annotations.dovy, run/type_condition_arm_ends.dovy, run/type_condition_arms_whole.dovy, run/type_condition_attempted.dovy, run/type_condition_collections.dovy, run/type_condition_constants.dovy, run/type_condition_counts.dovy, run/type_condition_decoded_parts.dovy, run/type_condition_decoders.dovy, run/type_condition_defaults.dovy, run/type_condition_exits.dovy, run/type_condition_field_floats.dovy, run/type_condition_fields.dovy, run/type_condition_float_vars.dovy, run/type_condition_function_values.dovy, run/type_condition_generic_test.dovy, run/type_condition_lambdas.dovy, run/type_condition_limits.dovy, run/type_condition_methods.dovy, run/type_condition_overrides.dovy, run/type_condition_parts.dovy, run/type_condition_paths.dovy, run/type_condition_routes.dovy, run/type_condition_sent.dovy, run/type_condition_tests.dovy, run/type_condition_traits.dovy, run/type_condition_var.dovy, run/type_condition_variadic.dovy, run/type_condition_variants.dovy, run/type_conditions.dovy, errors/contract_condition_parameters.dovy, errors/opaque_fields.dovy, errors/opaque_variables.dovy, errors/type_condition_callers.dovy, errors/type_condition_computed_constant.dovy, errors/type_condition_constants.dovy, errors/type_condition_counts.dovy, errors/type_condition_decoded_parts.dovy, errors/type_condition_exits.dovy, errors/type_condition_fields.dovy, errors/type_condition_lambdas.dovy, errors/type_condition_members.dovy, errors/type_condition_methods.dovy, errors/type_condition_parts.dovy, errors/type_condition_parts_generic.dovy, errors/type_condition_places.dovy, errors/type_condition_reflection.dovy, errors/type_condition_sent.dovy, errors/type_condition_tests.dovy, errors/type_condition_var.dovy, errors/type_conditions.dovy |
 | 32.3 Where facts come from | run/contract_divided.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, run/type_condition_loops.dovy, run/type_condition_select.dovy, run/type_condition_sums.dovy, errors/type_condition_exits.dovy |
 | 32.4 Loops | none |
 | 32.5 When a fact is lost | run/contract_fields_copied.dovy, run/field_facts.dovy, run/type_condition_field_floats.dovy, run/type_condition_loops.dovy, errors/opaque_clause.dovy |
-| 32.6 Across functions: `requires` and `ensures` | run/contract_callers.dovy, run/contract_condition_fields.dovy, run/contract_condition_parameters.dovy, run/contract_counts.dovy, run/contract_divided.dovy, run/contract_field_floats.dovy, run/contract_fields.dovy, run/contract_fields_apart.dovy, run/contract_fields_copied.dovy, run/contract_fields_predicates.dovy, run/contract_fields_traits.dovy, run/contract_floats.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_receiver.dovy, run/contract_receiver_kinds.dovy, run/contract_requires.dovy, run/contract_std.dovy, run/contract_std_fields.dovy, run/contract_variants.dovy, run/facts_after_fail.dovy, run/opaque_methods.dovy, run/type_condition_float_callers.dovy, run/type_condition_float_vars.dovy, errors/contract_clause.dovy, errors/contract_condition_parameters.dovy, errors/contract_fields.dovy, errors/contract_fields_predicates.dovy, errors/contract_fields_traits.dovy, errors/contract_floats.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy, errors/contract_receiver.dovy |
-| 32.7 Opaque conditions | run/contract_fields_predicates.dovy, run/opaque_contracts.dovy, run/opaque_fields.dovy, run/opaque_measured.dovy, run/opaque_methods.dovy, run/opaque_types.dovy, run/opaque_variables.dovy, errors/contract_fields_predicates.dovy, errors/opaque_clause.dovy, errors/opaque_fields.dovy, errors/opaque_pure.dovy, errors/opaque_requires.dovy, errors/opaque_types.dovy, errors/opaque_variables.dovy |
+| 32.6 Across functions: `requires` and `ensures` | run/contract_callers.dovy, run/contract_condition_fields.dovy, run/contract_condition_parameters.dovy, run/contract_counts.dovy, run/contract_divided.dovy, run/contract_field_floats.dovy, run/contract_fields.dovy, run/contract_fields_apart.dovy, run/contract_fields_copied.dovy, run/contract_fields_predicates.dovy, run/contract_fields_traits.dovy, run/contract_floats.dovy, run/contract_foreign.dovy, run/contract_held.dovy, run/contract_inferred.dovy, run/contract_lambda.dovy, run/contract_methods.dovy, run/contract_old.dovy, run/contract_places.dovy, run/contract_receiver.dovy, run/contract_receiver_kinds.dovy, run/contract_requires.dovy, run/contract_std.dovy, run/contract_std_fields.dovy, run/contract_trait_object.dovy, run/contract_trait_object_more.dovy, run/contract_variants.dovy, run/facts_after_fail.dovy, run/opaque_methods.dovy, run/type_condition_float_callers.dovy, run/type_condition_float_vars.dovy, errors/contract_clause.dovy, errors/contract_condition_parameters.dovy, errors/contract_fields.dovy, errors/contract_fields_predicates.dovy, errors/contract_fields_traits.dovy, errors/contract_floats.dovy, errors/contract_methods.dovy, errors/contract_never.dovy, errors/contract_old.dovy, errors/contract_receiver.dovy, errors/contract_trait_object.dovy |
+| 32.7 Opaque conditions | run/contract_fields_predicates.dovy, run/opaque_contracts.dovy, run/opaque_fields.dovy, run/opaque_measured.dovy, run/opaque_methods.dovy, run/opaque_places.dovy, run/opaque_places_kept.dovy, run/opaque_types.dovy, run/opaque_variables.dovy, errors/contract_fields_predicates.dovy, errors/opaque_clause.dovy, errors/opaque_fields.dovy, errors/opaque_places.dovy, errors/opaque_pure.dovy, errors/opaque_requires.dovy, errors/opaque_types.dovy, errors/opaque_variables.dovy |
 | 32.8 When a condition is not proved | run/facts_dead_arm.dovy, run/type_condition_exits.dovy, run/type_condition_limits.dovy, errors/contract_never.dovy, errors/type_condition_sums.dovy |
 | 32.9 What is proved | run/type_condition_sums.dovy |
 | 32.10 Using proofs | run/facts_after_fail.dovy, run/proved_checks.dovy, run/proved_indexes.dovy, run/settled_tests.dovy |
@@ -379,11 +379,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 34.9 What is built | errors/lock_given_function.dovy |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |
-| 5.3 Message broker: Dovy-Stream: 100% | run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
+| 5.3 Message broker: Dovy-Stream: 100% | run/contract_trait_object.dovy, run/inherited_fields_shown.dovy, run/trait_extends_show.dovy, run/trait_fields.dovy, run/trait_lambda.dovy, run/trait_lambda_more.dovy |
 | 5.4 Deep learning: Dovy-AI: 85% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 96% | run/delegation.dovy, errors/delegation.dovy |
 | 5.6 Jobs, expiry and counters: 100% | run/dynamic_show.dovy, run/inheritance.dovy, run/inherited_fields.dovy, errors/declaration_mistakes.dovy, errors/inherited_fields.dovy |
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-194 of 379 sections named; 188 programs name no section.
+194 of 379 sections named; 190 programs name no section.

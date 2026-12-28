@@ -9,9 +9,11 @@ use dovy_syntax::SyntaxKind::{CONTRACT, ENSURES_KW};
 use dovy_syntax::SyntaxNode;
 
 use super::kinds::{Kind, enum_of, types_of, variant_of};
+use super::state::state_of;
 use super::{Clause, NO_SUCH, read, read_condition};
 use crate::collect::{Cx, Member, Vis};
 use crate::conds::one_line;
+use crate::named::annotation_name;
 use crate::{AdtId, AdtKind, FuncId, FuncKind, Param, Ty};
 
 /// The clauses of a function whose signature was read.
@@ -92,7 +94,7 @@ pub(crate) fn read_all(cx: &mut Cx) {
     read_conds(cx);
     for u in std::mem::take(&mut cx.unread_clauses) {
         let mut params = cx.hir.funcs[u.func.0 as usize].params.clone();
-        params.extend(receiver(cx, &u));
+        params.extend(object_of(cx, u.func));
         let clauses = clauses_of(cx, &u, &params);
         if !clauses.is_empty() {
             cx.hir.contracts.insert(u.func, clauses);
@@ -101,10 +103,15 @@ pub(crate) fn read_all(cx: &mut Cx) {
 }
 
 /// The object of the method, which a clause names as a parameter: `self`.
-fn receiver(cx: &mut Cx, u: &Unread) -> Option<Param> {
-    let (ty, inout) = match cx.hir.funcs[u.func.0 as usize].kind {
+pub(crate) fn object_of(cx: &mut Cx, func: FuncId) -> Option<Param> {
+    let (ty, inout) = match cx.hir.funcs[func.0 as usize].kind {
         FuncKind::Method { adt, mutates } => (cx.hir.self_ty(adt), mutates),
         FuncKind::Extension { recv, .. } => (recv, false),
+        FuncKind::Trait { trait_, index } => {
+            let def = cx.hir.trait_def(trait_);
+            let member = def.members.get(index).filter(|m| !m.is_static)?;
+            (Ty::Param(def.self_param), member.mutates)
+        }
         _ => return None,
     };
     Some(Param { name: "self".into(), ty, inout, default: None, lazy: false, variadic: false })
@@ -120,7 +127,12 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
             cx.error(
                 u.file,
                 node.text_range(),
-                format!("`{word}` is checked for now only on a function with a body and no annotation"),
+                match crate::named::changes_calls(&u.decl) {
+                    Some(a) => format!("`{word}` is not checked yet on a function with `@{}`", annotation_name(&a)),
+                    None => {
+                        format!("`{word}` is checked for now only on a function with a body that the program calls")
+                    }
+                },
                 Some("write `require(...)` in the body (32.16)".into()),
             );
             return Vec::new();
@@ -144,7 +156,7 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
 /// The field `name` of `ty`, or why a clause of `u` cannot read it.
 pub(super) fn field_of(cx: &Cx, u: &Unread, ty: Ty, name: &str) -> Result<(usize, Ty), (String, String)> {
     let refuse = |why: &str, help: &str| Err((why.to_string(), help.to_string()));
-    let Some((adt, _)) = cx.hir.adt_of(ty) else { return refuse("is not a sum a clause can state", "") };
+    let Some((adt, _)) = cx.hir.adt_of(ty) else { return trait_field(cx, u, ty, name) };
     let def = cx.hir.adt(adt);
     let index = match cx.members[adt.0 as usize].get(name) {
         Some(Member::Field(i)) => *i,
@@ -165,11 +177,49 @@ pub(super) fn field_of(cx: &Cx, u: &Unread, ty: Ty, name: &str) -> Result<(usize
             "a clause names a `let` field, or a field of a value (32.5)",
         );
     }
-    match field.ty {
+    typed(index, field.ty)
+}
+
+fn typed(index: usize, ty: Ty) -> Result<(usize, Ty), (String, String)> {
+    let refuse = |why: &str, help: &str| Err((why.to_string(), help.to_string()));
+    match ty {
         Ty::Error => refuse("has no written type", "write the type of the field"),
         Ty::Param(_) => refuse("has a type its value chooses, and a clause compares integers", ""),
         ty => Ok((index, ty)),
     }
+}
+
+/// The field `name` in the header of a trait of `ty`: a type parameter with
+/// that bound, `Self`, or `any Entity`.
+fn trait_field(cx: &Cx, u: &Unread, ty: Ty, name: &str) -> Result<(usize, Ty), (String, String)> {
+    let refuse = |why: &str, help: &str| Err((why.to_string(), help.to_string()));
+    if !matches!(ty, Ty::Param(_)) && cx.hir.dyn_of(ty).is_none() {
+        return refuse("is not a sum a clause can state", "");
+    }
+    let none = |of: &str| Err((format!("{NO_SUCH}: `{of}` has no field of that name"), String::new()));
+    let Some(of) = state_of(&cx.hir, ty) else { return none(&cx.hir.show(ty)) };
+    let def = cx.hir.trait_def(of.trait_);
+    let Some(index) = def.fields.iter().position(|f| f.name == name) else {
+        if def.members.iter().any(|m| m.name == name && m.getter) {
+            return refuse("is computed at each read, and a clause reads a field", "name the fields it is made from");
+        }
+        return none(&def.name);
+    };
+    let within = matches!(cx.hir.funcs[u.func.0 as usize].kind, FuncKind::Trait { trait_, .. } if trait_ == of.trait_);
+    let vis = cx.trait_field_vis.get(&(of.trait_, name.to_string()));
+    if !within && matches!(vis, Some(Vis::Private | Vis::Protected)) {
+        let help = format!("mark it `pub` or `internal` to use it outside `{}`", def.name);
+        return refuse(&format!("is private to `{}`", def.name), &help);
+    }
+    let field = &def.fields[index];
+    if field.mutable {
+        return refuse(
+            "is a `var` field of a trait, which code out of sight can change",
+            "a clause names a `let` field, or a field of a value (32.5)",
+        );
+    }
+    let given = def.generics.iter().position(|p| Ty::Param(*p) == field.ty).map_or(field.ty, |i| of.args[i]);
+    typed(index, given)
 }
 
 /// Whether the function sees the member `name` of `adt`, as its body does.

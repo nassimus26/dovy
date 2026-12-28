@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a predicate said of a variable, a field or an object is kept until it
+// changes (chapter 32.7).
+
+fun isOrdered(xs: List<Int>): Bool = xs == xs.sorted()
+fun isFirst(xs: List<Int>, n: Int): Bool = xs.first == n
+
+fun find(xs: List<Int>): Int
+    requires isOrdered(xs)
+{
+    return xs.count
+}
+
+fun order(xs: inout List<Int>)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+
+fun both(xs: inout List<Int>, ys: inout List<Int>, n: Int)
+    requires isOrdered(ys) and n > 0
+    ensures isOrdered(xs) and isOrdered(ys)
+    ensures isFirst(xs, n)
+{
+    xs = [n, n + 1]
+    order(&ys)
+}
+
+value Shelf(books: List<Int>, other: List<Int>) {
+    pub mut fun tidy()
+        ensures isTidy(self)
+    {
+        order(&books)
+    }
+
+    pub mut fun twice()
+        requires isTidy(self)
+        ensures isTidy(self)
+    {
+        books.add(-1)
+        tidy()
+    }
+
+    pub mut fun bad()
+        requires isTidy(self)
+        ensures isTidy(self)
+    {
+        spoil()
+    }
+
+    pub mut fun kept()
+        requires isTidy(self)
+        ensures isTidy(self)
+    {
+        print(books.count)
+    }
+
+    pub mut fun spoil() {
+        books.add(-9)
+    }
+}
+
+fun isTidy(s: Shelf): Bool = isOrdered(s.books)
+
+fun main() {
+    var a = [2, 1]
+    var b = [4, 3]
+    order(&b)
+    both(&a, &b, 5)
+    print(find(a) + find(b))
+    var s = Shelf([3, 2], [2, 1])
+    order(&s.books)
+    print(find(s.books))
+    s.tidy()
+    var t = s
+    t.twice()
+    t.kept()
+    s.kept()
+    var i = 0
+    while i < 2 {
+        s.tidy()
+        s.kept()
+        i += 1
+    }
+    let old = s
+    match catchFailure({
+        var z = old
+        z.tidy()
+        z.bad()
+    }) {
+        Ok(_)  -> print("ok")
+        Err(e) -> print(e.message)
+    }
+}

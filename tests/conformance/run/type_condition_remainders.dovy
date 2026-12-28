@@ -15,6 +15,7 @@ type Decade = Int where it / 10 in 1..2
 type Around = Int where not (it - 3 < 4 and it + 3 > 4)
 type Digit = u8 where it % 10 == it
 type Pairs<T> = List<T> where it.count % 2 == 0 and it.count > 0
+type Odd = Int where (it + 1) % 2 == 0
 type Word = String where it.byteCount * 2 <= 10
 type OddPrime = Int where isPrime(it) and it % 2 == 1
 
@@ -29,6 +30,8 @@ fun half(n: Even): Int {
 fun first(xs: Pairs<Int>): Int = xs[0] + xs[1]
 
 fun twice(n: Int): Even = n * 2
+
+fun after(n: Even): Odd = n + 1
 
 fun next(n: Even): Even = n + 2
 
@@ -53,6 +56,7 @@ fun main() {
     print([1, 2, 6, 7].map { it is Around })
     let d: Digit = 9
     print("$d ${u8(10) is Digit}")
+    print("${after(8)} ${[7, 8].map { it is Odd }}")
     print(first([1, 2]))
     print("${[1, 2, 3] is Pairs<Int>} ${(n as? Even) == null} ${(n + 1) as? Even}")
     print("${size("abcde")} ${"abcdef" is Word}")

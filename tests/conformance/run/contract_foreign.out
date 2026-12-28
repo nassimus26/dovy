@@ -1,0 +1,9 @@
+abs: 7
+abs: `cAbs` requires `n > -1000000`: n is -7000000
+upper: `upperOf` ensures `result > c`: result is 65, c is 97
+even: 4
+even: `evenAbs` ensures `isEven(result)`
+half: 4
+half: `half` requires `n % 2 == 0`: n is 7
+small: 8
+small: `small` requires `n < 10`: n is 14

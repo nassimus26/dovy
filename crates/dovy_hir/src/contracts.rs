@@ -11,6 +11,8 @@
 pub mod compat;
 pub(crate) mod fields;
 pub(crate) mod kinds;
+pub(crate) mod state;
+pub(crate) mod sums;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -24,6 +26,7 @@ use crate::check::prove::{Form, MOST_PLACES};
 use crate::collect::{Cx, Source};
 use crate::conds::{at_least, at_most, float, number, one_line, rank, turned};
 use crate::contracts::kinds::{Kind, KindOf, enum_of, no_kind, own_eq};
+use crate::contracts::sums::{Divided, placed};
 use crate::{AdtId, BinOp, FloatTy, FuncId, Hir, Param, Ty};
 
 /// The coefficients of a comparison add up to less than this, so that a
@@ -148,11 +151,13 @@ pub(crate) struct Clause {
     pub text: String,
     pub range: TextRange,
     pub named: Vec<Named>,
+    /// The sums it divides, whose places come after those of `named`.
+    pub sums: Vec<Divided>,
     /// Where there is one, the clause is opaque.
     pub calls: Vec<Called>,
     pub said: Said,
     /// Its places are those of `named`; then, in the same order, the rank
-    /// from below of each that is a float (32.9).
+    /// from below of each that is a float (32.9); then those of `sums`.
     pub form: Form,
 }
 
@@ -203,6 +208,7 @@ struct Reader<'a> {
     /// An `inout` parameter is what it held on entry, with no `old`.
     entry: bool,
     named: Vec<Named>,
+    sums: Vec<Divided>,
     calls: Vec<Called>,
 }
 
@@ -215,8 +221,9 @@ impl<'a> Reader<'a> {
         result: Option<Ty>,
         ensures: bool,
     ) -> Self {
-        let (named, calls) = (Vec::new(), Vec::new());
-        Reader { hir, field, kind: &no_kind, counted, params, result, ensures, old: false, entry: false, named, calls }
+        let (named, sums, calls) = (Vec::new(), Vec::new(), Vec::new());
+        let (kind, old, entry): (KindOf, _, _) = (&no_kind, false, false);
+        Reader { hir, field, kind, counted, params, result, ensures, old, entry, named, sums, calls }
     }
 }
 
@@ -264,16 +271,19 @@ pub(crate) fn read_condition(
 
 fn condition_of(mut r: Reader, cond: &SyntaxNode) -> Result<Clause, Refused> {
     let ensures = r.ensures;
-    let said = r.condition(cond)?;
+    let mut said = r.condition(cond)?;
     // A float counts for two.
     let floats = r.named.iter().filter(|n| n.float().is_some()).count();
-    if r.named.len() + floats > MOST_PLACES {
+    if r.named.len() + floats + r.sums.len() > MOST_PLACES {
         return Err((cond.text_range(), format!("a clause names at most {MOST_PLACES} places"), HELP.into()));
     }
-    let form = form_of(&said, r.named.len())
+    let named = r.named.len();
+    said.each_sum(&mut |sum| placed(sum, named));
+    r.sums.iter_mut().for_each(|s| placed(&mut s.sum, named));
+    let form = form_of(&said, named)
         .ok_or_else(|| (cond.text_range(), "a number of this clause is too large".to_string(), HELP.to_string()))?;
     let text = one_line(&cond.text().to_string());
-    Ok(Clause { ensures, text, range: cond.text_range(), named: r.named, calls: r.calls, said, form })
+    Ok(Clause { ensures, text, range: cond.text_range(), named: r.named, sums: r.sums, calls: r.calls, said, form })
 }
 
 /// What `said`, which names this many places, says of them.
@@ -303,6 +313,18 @@ struct Sum {
 }
 
 impl Said {
+    fn each_sum(&mut self, f: &mut dyn FnMut(&mut Linear)) {
+        match self {
+            Said::All(parts) | Said::Any(parts) => parts.iter_mut().for_each(|p| p.each_sum(f)),
+            Said::Not(a) => a.each_sum(f),
+            Said::Compare(_, a, b) => {
+                f(a);
+                f(b);
+            }
+            _ => {}
+        }
+    }
+
     fn has_bound(&self) -> bool {
         match self {
             Said::All(parts) | Said::Any(parts) => parts.iter().any(Said::has_bound),
@@ -444,16 +466,8 @@ impl Reader<'_> {
             }
             let word = e.text().to_string();
             given.push(match self.params.iter().position(|p| p.name == word) {
-                Some(_) if word == "self" => {
-                    return refuse(&e, "a clause does not call a predicate on the object of a method yet".into());
-                }
                 Some(i) if self.params[i].lazy => {
                     return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
-                }
-                Some(i) if self.params[i].inout => {
-                    let what =
-                        format!("a clause does not call a predicate on an `inout` parameter yet, and `{word}` is one");
-                    return refuse(&e, what);
                 }
                 Some(i) => Given::Param(i),
                 None if word == "result" && self.result.is_some() => Given::Result,
@@ -695,13 +709,16 @@ impl Reader<'_> {
             let k = if op == BinOp::Div { of.sum.k / by.k } else { of.sum.k % by.k };
             return Ok(Sum { sum: Linear::constant(k), size: 0 });
         }
-        let (&[(p, 1)], 0) = (of.sum.terms.as_slice(), of.sum.k) else {
-            return refuse("a clause divides one name, and this is a sum");
+        let one = match (of.sum.terms.as_slice(), of.sum.k) {
+            (&[(p, 1)], 0) => self.named.get(p).filter(|n| n.part.is_none()).cloned(),
+            _ => None,
         };
-        let base = self.named[p].clone();
-        if base.part.is_some() {
-            return refuse("a clause divides a name once");
-        }
+        let Some(base) = one else {
+            return match i64::try_from(by.k) {
+                Ok(by) if by < 1 << 31 => self.divided_sum(node, of.sum, by, op),
+                _ => refuse("a number of this clause is too large"),
+            };
+        };
         // The divisor is a number of the type it divides.
         let most = if let Ty::Int(t) = base.ty { t.max() } else { i128::MAX };
         if by.k >= 1 << 31 || by.k > most {
@@ -900,7 +917,7 @@ impl Reader<'_> {
                     }
                 }
                 let what = if name == "self" {
-                    "`self` is named in a clause of a method or an extension, not yet of a member of a trait".into()
+                    "`self` is named in a clause of a method, an extension or a member of a trait".into()
                 } else if self.receiver().is_some() {
                     format!("a clause names the function's parameters and the fields of its object, not `{name}`")
                 } else {
@@ -1035,7 +1052,7 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
     let same = |a: &Clause, b: &Clause| {
         let places = |c: &Clause| {
             let one = |n: &Named| (n.param, n.path.clone(), n.asks, n.old, n.part);
-            c.named.iter().map(one).collect::<Vec<_>>()
+            (c.named.iter().map(one).collect::<Vec<_>>(), c.sums.clone())
         };
         let calls = |c: &Clause| c.calls.iter().map(|c| (c.func, c.args.clone())).collect::<Vec<_>>();
         a.said == b.said && places(a) == places(b) && calls(a) == calls(b)

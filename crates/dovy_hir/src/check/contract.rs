@@ -16,9 +16,11 @@ use super::known::Linear;
 use super::typetest::a;
 use crate::collect::Item;
 use crate::contracts::kinds::enum_of;
+use crate::contracts::state::fields_of;
 use crate::contracts::{Asks, Clause, Named, Said};
 use crate::{
-    Arm, BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, IntTy, InterpPart, Lit, LocalId, Logic, PatKind, Stmt, Ty,
+    AdtKind, Arm, BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, FuncKind, IntTy, InterpPart, Lit, LocalId, Logic,
+    PatKind, Stmt, Ty,
 };
 
 /// The clauses a call must meet, settled where its statement stands.
@@ -35,6 +37,16 @@ pub(super) struct Pledge {
     /// hold. It is made with the call, among the variables of the lambda
     /// the call stands in.
     pub held: Vec<(Named, LocalId)>,
+    /// Where the clauses are those a foreign function ensures, which its
+    /// caller checks after the call: what holds the result, if it gives one.
+    pub gave: Option<Option<LocalId>>,
+}
+
+impl Pledge {
+    /// Whether it is of the clauses after `ensures`.
+    pub fn ensures(&self) -> bool {
+        self.gave.is_some()
+    }
 }
 
 /// What a test reads for a name of a clause: what is asked of a local, or
@@ -45,16 +57,27 @@ struct Read<'n> {
     asks: Asks,
     ty: Ty,
     part: Option<(BinOp, i64)>,
+    /// The sum it divides, of the reads before it, and nothing of `local`.
+    sum: Option<&'n Linear>,
 }
 
-/// What a test of `c` reads for each of its names: a local that is the
+/// What a test of `c` reads for each of its places: a local that is the
 /// number itself or, with `false`, that has it as its part.
 fn divided<'n>(reads: &[(LocalId, bool)], c: &'n Clause) -> Vec<Read<'n>> {
     let from = |(&(local, whole), n): (&(LocalId, bool), &'n Named)| {
         let path: &[usize] = if whole { &[] } else { &n.path };
-        Read { local, path, asks: if whole { Asks::Itself } else { n.asks }, ty: n.ty, part: n.part }
+        Read { local, path, asks: if whole { Asks::Itself } else { n.asks }, ty: n.ty, part: n.part, sum: None }
     };
-    reads.iter().zip(&c.named).map(from).collect()
+    let mut out: Vec<Read> = reads.iter().zip(&c.named).map(from).collect();
+    // The second place of each name is read by the first.
+    if let (Some(&(local, _)), false) = (reads.first(), c.sums.is_empty()) {
+        out.extend(reads.iter().zip(&c.named).map(from));
+        out.extend(c.sums.iter().map(|s| {
+            let (path, asks, part) = (&[][..], Asks::Itself, Some((s.op, s.by)));
+            Read { local, path, asks, ty: Ty::INT, part, sum: Some(&s.sum) }
+        }));
+    }
+    out
 }
 
 /// Whether `func` has a clause of this kind.
@@ -81,6 +104,31 @@ fn filled(said: &Said, holds: bool, named: &[Named], out: &mut Vec<(usize, Optio
 }
 
 impl BodyCk<'_> {
+    /// The object of which `e` reads a field, and the number of the field,
+    /// where it is a place: any field of a value, a `let` field of a class,
+    /// and one in the header of a trait, which its property reads.
+    pub(super) fn field_read(&self, e: ExprId) -> Option<(ExprId, usize)> {
+        match *self.kind(e) {
+            ExprKind::Field { base, index } => {
+                let (adt, _) = self.cx.hir.adt_of(self.ty(base))?;
+                let def = self.cx.hir.adt(adt);
+                let fixed = def.kind == AdtKind::Value || def.fields.get(index).is_some_and(|f| !f.mutable);
+                fixed.then_some((base, index))
+            }
+            ExprKind::Call { func, receiver: Some(on), .. } => {
+                let FuncKind::Trait { trait_, index } = self.cx.hir.funcs[func.0 as usize].kind else { return None };
+                let def = self.cx.hir.trait_def(trait_);
+                if def.fields.is_empty() {
+                    return None;
+                }
+                let name = &def.members.get(index).filter(|m| m.getter)?.name;
+                let at = def.fields.iter().position(|f| f.name == *name && !f.mutable)?;
+                Some((self.object_of(on), at))
+            }
+            _ => None,
+        }
+    }
+
     /// The clauses of a function expanded for its types are not checked.
     pub(super) fn refuse_reflective(&mut self, func: FuncId, name: &str, range: TextRange) {
         if self.cx.hir.contracts.contains_key(&func) {
@@ -150,8 +198,10 @@ impl BodyCk<'_> {
         let mut pledges: Vec<_> = std::mem::take(&mut self.pledges).into_iter().collect();
         pledges.sort_by_key(|p| p.0.0);
         for (at, pledge) in pledges {
-            let (opaque, clauses): (Vec<_>, Vec<_>) =
-                self.clauses(pledge.func, false).into_iter().partition(|c| !c.calls.is_empty());
+            let (opaque, clauses): (Vec<_>, Vec<_>) = self
+                .clauses(pledge.func, pledge.ensures())
+                .into_iter()
+                .partition(|c| !c.ensures && !c.calls.is_empty());
             opaque.iter().for_each(|c| self.not_known(c, &pledge));
             self.check_pledge(at, &clauses, &pledge);
         }
@@ -179,7 +229,7 @@ impl BodyCk<'_> {
         written: &mut Vec<(usize, ExprId)>,
         inf: &Infer,
         range: TextRange,
-    ) {
+    ) -> Vec<Option<(LocalId, ExprId)>> {
         self.pledged.insert((func, range));
         let on = receiver.and_then(|r| self.hold_receiver(func, r));
         let params = self.cx.hir.funcs[func.0 as usize].params.clone();
@@ -214,7 +264,8 @@ impl BodyCk<'_> {
                 hold(self, params.len(), ty);
             }
         }
-        for (i, e) in written.iter_mut() {
+        // What a C function takes for its `...` is no parameter.
+        for (i, e) in written.iter_mut().filter(|w| w.0 < params.len()) {
             if params[*i].inout {
                 places[*i] = Some(*e);
                 let ty = self.ty(*e);
@@ -234,7 +285,29 @@ impl BodyCk<'_> {
         }
         let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
         self.inout_copies.0.push(Stmt::Expr(at));
-        self.pledges.insert(at, Pledge { func, call: range, args, places, held });
+        self.pledges.insert(at, Pledge { func, call: range, args: args.clone(), places, held, gave: None });
+        args
+    }
+
+    /// Whether the caller of `func` checks what it ensures: C keeps no word
+    /// the compiler can prove.
+    pub(super) fn ensured_by_caller(&self, func: FuncId) -> bool {
+        self.cx.hir.foreign.contains(&func) && self.has_clause(func, true)
+    }
+
+    /// `call`, of such a function: the clauses are checked after it.
+    pub(super) fn checked_after(&mut self, func: FuncId, args: Vec<Option<(LocalId, ExprId)>>, call: ExprId) -> ExprId {
+        let (ty, range) = (self.ty(call), self.range(call));
+        let result = (ty != Ty::Unit).then(|| self.temp(ty));
+        let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
+        let (places, held) = (vec![None; args.len()], Vec::new());
+        self.pledges.insert(at, Pledge { func, call: range, args, places, held, gave: Some(result) });
+        let first = match result {
+            Some(local) => Stmt::Let { local, init: Some(call) },
+            None => Stmt::Expr(call),
+        };
+        let tail = result.map(|l| self.alloc(ExprKind::Local(l), ty, range));
+        self.alloc(ExprKind::Block { stmts: vec![first, Stmt::Expr(at)], tail }, ty, range)
     }
 
     /// `call`, of a function with a `requires` that is used as a value: the
@@ -244,7 +317,7 @@ impl BodyCk<'_> {
         self.pledged.insert((func, range));
         let at = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
         let (places, held) = (vec![None; args.len()], Vec::new());
-        self.pledges.insert(at, Pledge { func, call: range, args, places, held });
+        self.pledges.insert(at, Pledge { func, call: range, args, places, held, gave: None });
         let kind = ExprKind::Block { stmts: vec![Stmt::Expr(at)], tail: Some(call) };
         self.alloc(kind, self.ty(call), range)
     }
@@ -296,7 +369,10 @@ impl BodyCk<'_> {
         for c in clauses {
             let mut reads = Vec::new();
             for n in &c.named {
-                let Some(i) = n.param else { continue };
+                let Some(i) = n.param else {
+                    reads.extend(pledge.gave.flatten().map(|l| (l, false)));
+                    continue;
+                };
                 if let Some((l, _)) = pledge.args[i] {
                     reads.push((l, false));
                 } else if let Some(at) = pledge.places[i]
@@ -312,7 +388,7 @@ impl BodyCk<'_> {
                     reads.push((local, true));
                 }
             }
-            let whole = |i: Option<usize>| Some(pledge.args[i?]?.0);
+            let whole = |i: Option<usize>| i.map_or(pledge.gave.flatten(), |i| Some(pledge.args[i]?.0));
             stmts.extend(self.clause_check(pledge.func, c, &reads, &whole, range));
         }
         self.body.exprs[at.0 as usize].kind = ExprKind::Block { stmts, tail: None };
@@ -429,8 +505,8 @@ impl BodyCk<'_> {
         let mut stmts = Vec::new();
         for (n, local) in std::mem::take(&mut self.olds) {
             let Some(from) = n.param.map(|i| self.named_params()[i]) else { continue };
-            let read = Read { local: from, path: &n.path, asks: n.asks, ty: n.ty, part: None };
-            let read = self.read_named(&read, range);
+            let read = Read { local: from, path: &n.path, asks: n.asks, ty: n.ty, part: None, sum: None };
+            let read = self.read_named(&[read], 0, range);
             stmts.push(Stmt::Let { local, init: Some(read) });
         }
         let gives = !matches!(ty, Ty::Unit | Ty::Never);
@@ -526,20 +602,21 @@ impl BodyCk<'_> {
         let divided = divided(reads, c);
         let word = if c.ensures { "ensures" } else { "requires" };
         let text = format!("`{}` {word} `{}`", self.short_name(func), c.text);
-        let named: Vec<_> = c.named.iter().zip(&divided).collect();
-        let parts = self.shown_names(text, &named, range);
+        let named: Vec<&Named> = c.named.iter().collect();
+        let parts = self.shown_names(text, &named, &divided, range);
         let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
         Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))
     }
 
-    /// `text`, then what each name holds: `: a is 3, b is 1`.
-    fn shown_names(&mut self, text: String, named: &[(&Named, &Read)], range: TextRange) -> Vec<InterpPart> {
+    /// `text`, then what each name holds, as `reads` read them: `: a is 3, b
+    /// is 1`.
+    fn shown_names(&mut self, text: String, named: &[&Named], reads: &[Read], range: TextRange) -> Vec<InterpPart> {
         let (mut parts, mut before) = (Vec::new(), text);
         // What is divided is shown, and not what the division gives.
-        for (k, (n, read)) in named.iter().enumerate().filter(|(_, (n, _))| n.part.is_none()) {
+        for (k, n) in named.iter().enumerate().filter(|(_, n)| n.part.is_none()) {
             before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
             parts.push(InterpPart::Text(std::mem::take(&mut before)));
-            let read = self.read_named(read, range);
+            let read = self.read_named(reads, k, range);
             let read = self.kind_text(read, n.asks, range);
             parts.push(InterpPart::Expr(read));
         }
@@ -564,10 +641,11 @@ impl BodyCk<'_> {
                 names.push(n);
             }
         }
-        let read = |n: &&'_ Named| Read { local: tmp, path: &[], asks: n.asks, ty: n.ty, part: None };
-        let reads: Vec<Read> = names.iter().map(|n| Read { path: &n.path, ..read(n) }).collect();
-        let named: Vec<_> = names.iter().copied().zip(&reads).collect();
-        self.shown_names(text, &named, range)
+        let mut reads: Vec<Read> = Vec::new();
+        for n in &names {
+            reads.push(Read { local: tmp, path: &n.path, asks: n.asks, ty: n.ty, part: None, sum: None });
+        }
+        self.shown_names(text, &names, &reads, range)
     }
 
     /// The value `read` of what `asks` says, as a message shows it: `null`,
@@ -620,7 +698,13 @@ impl BodyCk<'_> {
         self.member_of(read, member, range, range)
     }
 
-    fn read_named(&mut self, r: &Read, range: TextRange) -> ExprId {
+    fn read_named(&mut self, reads: &[Read], at: usize, range: TextRange) -> ExprId {
+        let r = &reads[at];
+        if let (Some(sum), Some((op, by))) = (r.sum, r.part) {
+            let sum = self.exact_sum(sum, reads, range);
+            let by = self.int_lit(by.into(), IntTy::I64, range);
+            return self.exact(if op == BinOp::Div { "__exactDiv" } else { "__exactRem" }, vec![sum, by], range);
+        }
         let ty = self.body.locals[r.local.0 as usize].ty;
         let read = self.alloc(ExprKind::Local(r.local), ty, range);
         let read = self.part_read(read, r.path, r.asks, range);
@@ -633,7 +717,12 @@ impl BodyCk<'_> {
     pub(super) fn part_ty(&mut self, ty: Ty, path: &[usize]) -> Ty {
         let mut ty = ty;
         for &index in path {
-            let Some((adt, args)) = self.cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return ty };
+            let Some((adt, args)) = self.cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else {
+                // A field in the header of a trait.
+                let Some((raw, s)) = fields_of(&self.cx.hir, ty).map(|(all, s)| (all[index].ty, s)) else { return ty };
+                ty = self.cx.hir.subst(raw, &s);
+                continue;
+            };
             let raw = self.field_ty(adt, index);
             let s: Vec<_> = self.cx.hir.adt(adt).generics.iter().copied().zip(args).collect();
             ty = self.cx.hir.subst(raw, &s);
@@ -646,7 +735,14 @@ impl BodyCk<'_> {
     fn part_read(&mut self, base: ExprId, path: &[usize], asks: Asks, range: TextRange) -> ExprId {
         let mut read = base;
         for &index in path {
-            let ty = self.part_ty(self.ty(read), &[index]);
+            let of = self.ty(read);
+            if self.cx.hir.adt_of(of).is_none()
+                && let Some(name) = fields_of(&self.cx.hir, of).map(|(all, _)| all[index].name.clone())
+            {
+                read = self.member_of(read, &name, range, range);
+                continue;
+            }
+            let ty = self.part_ty(of, &[index]);
             read = self.alloc(ExprKind::Field { base: read, index }, ty, range);
         }
         match asks {
@@ -672,16 +768,16 @@ impl BodyCk<'_> {
                 self.alloc(ExprKind::Unary(crate::UnOp::Not, a), Ty::Bool, range)
             }
             Said::Compare(op, a, b) => self.compare(*op, a, b, reads, range),
-            Said::Yes(at) => self.read_named(&reads[*at], range),
+            Said::Yes(at) => self.read_named(reads, *at, range),
             Said::Variant(at, adt, variant) => {
-                let value = self.read_named(&reads[*at], range);
+                let value = self.read_named(reads, *at, range);
                 let kind = PatKind::Variant { adt: *adt, variant: *variant, fields: Vec::new() };
                 let pat = self.alloc_pat(kind, self.ty(value), range);
                 self.alloc(ExprKind::Matches { value, pat }, Ty::Bool, range)
             }
             Said::Call(k) => calls[*k],
             Said::Bound(op, at, x) => {
-                let read = self.read_named(&reads[*at], range);
+                let read = self.read_named(reads, *at, range);
                 let x = self.alloc(ExprKind::Lit(Lit::Float(*x)), self.ty(read), range);
                 self.alloc(ExprKind::Binary(*op, read, x), Ty::Bool, range)
             }
@@ -706,7 +802,7 @@ impl BodyCk<'_> {
             };
             if fits(l) && fits(r) {
                 let sides = [a, b].map(|s| match s.terms.first() {
-                    Some(t) => self.read_named(&reads[t.0], range),
+                    Some(t) => self.read_named(reads, t.0, range),
                     None => self.alloc(ExprKind::Lit(Lit::Int(s.k)), ty, range),
                 });
                 return self.alloc(ExprKind::Binary(op, sides[0], sides[1]), Ty::Bool, range);
@@ -714,10 +810,18 @@ impl BodyCk<'_> {
         }
         // The clause was read with room for the difference.
         let diff = a.minus(b).unwrap_or_default();
-        let k = self.int_lit(diff.k, IntTy::I64, range);
+        let sum = self.exact_sum(&diff, reads, range);
+        let sign = self.exact("__exactSign", vec![sum], range);
+        let zero = self.int_lit(0, IntTy::I64, range);
+        self.alloc(ExprKind::Binary(op, sign, zero), Ty::Bool, range)
+    }
+
+    /// `of` in two halves, whatever its size.
+    fn exact_sum(&mut self, of: &Linear, reads: &[Read], range: TextRange) -> ExprId {
+        let k = self.int_lit(of.k, IntTy::I64, range);
         let mut sum = self.exact("__exact", vec![k], range);
-        for &(p, c) in &diff.terms {
-            let read = self.read_named(&reads[p], range);
+        for &(p, c) in &of.terms {
+            let read = self.read_named(reads, p, range);
             let unsigned = reads[p].ty == Ty::Int(IntTy::U64);
             let value = if unsigned || reads[p].ty == Ty::INT {
                 read
@@ -727,9 +831,7 @@ impl BodyCk<'_> {
             let c = self.int_lit(c.into(), IntTy::I64, range);
             sum = self.exact(if unsigned { "__exactPlusBits" } else { "__exactPlus" }, vec![sum, c, value], range);
         }
-        let sign = self.exact("__exactSign", vec![sum], range);
-        let zero = self.int_lit(0, IntTy::I64, range);
-        self.alloc(ExprKind::Binary(op, sign, zero), Ty::Bool, range)
+        sum
     }
 
     /// A call of a function of the prelude.

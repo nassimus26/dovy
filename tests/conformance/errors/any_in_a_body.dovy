@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `any` of a trait that a value cannot stand for, written in a body
+// (chapter 5).
+
+trait Made(id: Int) {
+    static fun make(): Int
+}
+
+trait Same {
+    fun like(o: Self): Bool
+}
+
+value Sku(id: Int) : Made(id), Same {
+    static fun make(): Int = 1
+    fun like(o: Sku): Bool = o.id == id
+}
+
+fun main() {
+    let s = Sku(1)
+    let e: any Made = s
+    var all: List<any Same> = []
+    let f = { x: any Made -> 1 }
+    print(s.id)
+}

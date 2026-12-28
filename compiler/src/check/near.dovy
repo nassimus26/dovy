@@ -354,17 +354,9 @@ extend BodyCk {
     // a field of a value, a `let` field of a class. Else -1.
     internal fun rootOfField(e: Int): Int {
         var at = e
-        while body.exprs[at].kind == E_FIELD {
-            let x = body.exprs[at]
-            let adt = types.adtOf(body.exprs[x.a].ty)
-            if adt < 0 {
-                return -1
-            }
-            let def = program.adts[adt]
-            if def.kind != AdtKind.Value and (x.b >= def.fields.count or def.fields[x.b].mutable) {
-                return -1
-            }
-            at = x.a
+        while true {
+            let of = self.fieldRead(at) ?? break
+            at = of.base
         }
         let l = body.exprs[at].a
         return if body.exprs[at].kind != E_LOCAL or (
@@ -383,7 +375,7 @@ extend BodyCk {
             out.add(x.a)
             return true
         }
-        if k == E_FIELD and self.isMeasuredType(x.ty) {
+        if (k == E_FIELD or k == E_CALL) and self.isMeasuredType(x.ty) and self.fieldRead(e) != null {
             let l = self.rootOfField(e)
             if l >= 0 {
                 out.add(l)

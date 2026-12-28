@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `/` and `%` of a sum in a clause (chapter 32.1), in exact integers.
+
+fun half(a: Int, b: Int): Int
+    requires (a + b) % 2 == 0
+    ensures result == (a + b) / 2
+{
+    return (a + b) / 2
+}
+
+fun middle(lo: Int, hi: Int): Int
+    requires lo <= hi
+    ensures result == (lo + hi) / 2 and lo <= result and result <= hi
+{
+    return lo + (hi - lo) / 2
+}
+
+fun small(a: i8, b: i8, c: u64): Bool
+    requires (a - 3 * b) % 7 != 0 and (c + c) % 10 < 8
+{
+    return true
+}
+
+fun nested(a: Int, b: Int): Bool
+    requires ((a + b) % 10 + a / 2) % 3 == 1
+{
+    return true
+}
+
+fun pages(xs: List<Int>, size: Int): Int
+    requires size == 4
+    ensures result == (xs.count + 3) / 4
+{
+    return (xs.count + size - 1) / size
+}
+
+
+fun shown(name: String, f: () -> Bool) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$name: $v")
+        Err(e) -> print("$name: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "7".toInt() ?? 0
+    let big = 9223372036854775807
+    shown("half") { half(n, 1) == 4 }
+    shown("half") { half(n, 2) == 4 }
+    shown("half") { half(-n, -2) == 4 }
+    shown("middle") { middle(big - n, big) == big - 4 }
+    shown("middle") { middle(-big - 1, -big - 1) == -big - 1 }
+    shown("middle") { middle(-n, 2) == -2 }
+    shown("small") { small(-128, 127, 18446744073709551615) }
+    shown("small") { small(-128, 124, 18446744073709551615) }
+    shown("small") { small(1, 1, u64(n) + 2) }
+    shown("nested") { nested(n, 5) }
+    shown("nested") { nested(-n, 5) }
+    shown("nested") { nested(n, n) }
+    shown("pages") { pages([1, 2, 3, 4, 5], 4) == 2 }
+    if (n + 1) % 2 == 0 {
+        print(half(n, 1))
+    }
+}
