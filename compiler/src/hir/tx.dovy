@@ -52,6 +52,14 @@ extend Collector {
         }
     }
 
+    // Whether a use of `@Transactional` runs its method in a transaction
+    // whatever its caller does: `Supports`, `NotSupported` and `Never` do
+    // not.
+    internal fun hasTransaction(u: AnnotationUse): Bool {
+        let last = transactionArg(u, "propagation").split(".").last ?? ""
+        return not ["Supports", "NotSupported", "Never"].contains(last)
+    }
+
     // The text of the argument `name` of a use of `@Transactional`, or "".
     fun transactionArg(u: AnnotationUse, name: String): String = retryArg(u, name, "")
 
@@ -106,9 +114,6 @@ extend Collector {
             if at != null {
                 readOnly = at.tree.textOf(at.node).trim()
             }
-        }
-        if propagation.endsWith("RequiresNew") {
-            return "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`"
         }
         // `isolation` and `timeout` go to the runner only when they are
         // given, so that the text made names nothing the file may have

@@ -235,7 +235,7 @@ extend FactFlow {
             if isOpaque(holds) {
                 let (said, why) = saidBefore(holds, other, exact)
                 st = here
-                tests.found.add(KnownTest(start, end, kind, said, why, false))
+                tests.found.add(KnownTest(start, end, kind, said, why.map { f -> named(f) }, false))
                 return said
             }
             let yes = st.facts.prove(holds)
@@ -255,7 +255,7 @@ extend FactFlow {
                     written = written or tests.written.contains(st.facts.lines[k])
                 }
                 // The text of a value without a name is not kept.
-                facts = reasons(if verdict == ALWAYS then holds else other).1.map { f -> (if hasName(f.0) then f.0 else "", f.1) }
+                facts = reasons(if verdict == ALWAYS then holds else other).1.map { f -> named(f) }
             }
         }
         st = here
@@ -608,6 +608,8 @@ extend FactFlow {
     }
 
     // Whether every value the fact `text` is about has a name.
+    fun named(f: (String, Int)): (String, Int) = (if hasName(f.0) then f.0 else "", f.1)
+
     fun hasName(text: String): Bool = not text.contains("\u{1}") and not text.contains("the start") and not text.contains("the end") and not text.contains("old(")
 }
 

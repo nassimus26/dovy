@@ -4194,10 +4194,12 @@ sql/DbErrorKind.Syntax	Syntax
 sql/DbErrorKind.TimedOut	TimedOut
 sql/Done	pub value Done ( pub changed : Int , pub rows : Rows )
 sql/Driver	pub trait Driver
+sql/Driver.another	fun another ( ) : Result < any Driver , DbError >
 sql/Driver.begin	fun begin ( isolation : Isolation ) : Result < Isolation , DbError >
 sql/Driver.dialect	fun dialect ( ) : String
 sql/Driver.execute	fun execute ( text : String , params : List < SqlValue > ) : Result < Exec , DbError >
 sql/Driver.keepsVersions	fun keepsVersions ( ) : Bool
+sql/Driver.letGo	fun letGo ( )
 sql/Driver.pipeline	fun pipeline ( statements : List < Statement > ) : Result < List < Done > , DbError >
 sql/Driver.query	fun query ( text : String , params : List < SqlValue > ) : Result < Rows , DbError >
 sql/Driver.returnsKeys	fun returnsKeys ( ) : Bool
@@ -4271,6 +4273,7 @@ sql/exactlyOne	pub fun exactlyOne < T > ( db : Database , text : String , params
 sql/exists	pub fun exists ( db : Database , text : String , params : List < SqlValue > ) : Result < Bool , DbError >
 sql/fromValue	pub fun fromValue < T > ( v : SqlValue , column : String ) : Result < T , DbError >
 sql/inserted	pub fun inserted ( db : Database , text : String , params : List < SqlValue > , key : String = " id " ) : Result < Int , DbError >
+sql/leadingWords	pub fun leadingWords ( text : String , most : Int , dialect : ( ) -> String ) : List < String >
 sql/levelText	pub fun levelText ( isolation : Isolation ) : String
 sql/list	pub fun list < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < T > , DbError >
 sql/loaded	pub fun loaded < T > ( value : T ) : Rel < T >

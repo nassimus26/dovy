@@ -125,6 +125,13 @@ fn answered<T: Eq + std::hash::Hash>(all: &mut HashMap<T, Verdict>, of: T, v: Ve
     all.entry(of).and_modify(|was| *was = if *was == v { v } else { Verdict::Open }).or_insert(v);
 }
 
+/// The text of a value without a name is not kept.
+fn leave_nameless(facts: &mut [(String, u32)]) {
+    let nameless =
+        |f: &str| f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(");
+    facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
+}
+
 impl Flow<'_, '_> {
     /// Evaluates the condition `e`, and notes what was known of it.
     pub(super) fn test(&mut self, e: ExprId) -> Test {
@@ -211,6 +218,7 @@ impl Flow<'_, '_> {
             let not = f.contrary();
             if is_opaque(f) {
                 (verdict, facts) = self.said_before(f, &not, exact);
+                leave_nameless(&mut facts);
                 self.st = here;
                 self.tests.found.push(Tested { range, kind, verdict, facts, written });
                 return verdict;
@@ -227,11 +235,7 @@ impl Flow<'_, '_> {
                 let used = proof.used.iter().map(|&n| self.st.facts.list[n].at).filter(|&at| at != BY_TYPE);
                 written = used.into_iter().any(|at| self.tests.written.contains(&at));
                 facts = self.reasons(Some(goal)).1;
-                // The text of a value without a name is not kept.
-                let nameless = |f: &str| {
-                    f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(")
-                };
-                facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
+                leave_nameless(&mut facts);
             }
         }
         self.st = here;

@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A repository written by hand keeps what the trait promises of the
+// relations of its rows (24.6): what its methods give is tested where it is
+// not known to have them.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, total: Int, @HasMany(by = "orderId") lines: Rel<List<Line>> = Rel())
+
+@Table("lines")
+value Line(@Id id: Int, orderId: Int, item: String)
+
+@Repository
+trait Customers : Crud<Customer, Int> {
+    @Load("orders")
+    fun findByName(name: String): Result<List<Customer>>
+}
+
+fun count(@Loaded("orders") c: Customer): Int = c.orders.count
+
+fun lines(@Loaded("orders.lines") c: Customer): Int = c.orders.map { it.lines.count }.sum()
+
+// Keeps its rows in a list, for the tests of what uses a repository.
+class Kept(under: any Customers) : Customers by under {
+    var rows: List<Customer> = []
+
+    pub override fun insert(x: Customer): Result<Customer> {
+        let made = x.copy(id = rows.count + 1)
+        rows.add(made)
+        return Ok(made)
+    }
+
+    pub override fun load(x: Customer, path: String): Result<Customer> {
+        if path == "orders" {
+            return Ok(x.copy(orders = sql.loaded([Order(1, x.id, 5)])))
+        }
+        return under.load(x, path)
+    }
+
+    pub override fun findByName(name: String): Result<List<Customer>> = Ok(rows.filter { it.name == name })
+}
+
+// Forgets the relations of the rows it is given.
+class Forgets(under: any Customers) : Customers by under {
+    pub override fun insert(x: Customer): Result<Customer> = Ok(Customer(9, x.name))
+
+    pub override fun save(x: Customer): Result<Customer> {
+        if x.id == 0 {
+            return Err(sql.DbError(sql.DbErrorKind.Mapping, "no id"))
+        }
+        return Ok(Customer(x.id, x.name, if x.orders.isLoaded { sql.loaded([Order(1, 1, 5)]) } else { Rel() }))
+    }
+
+    pub override fun load(x: Customer, path: String): Result<Customer> = Ok(x)
+
+    pub override fun findByName(name: String): Result<List<Customer>> = Ok([Customer(1, name)])
+}
+
+fun attempt(what: String, f: () -> Result<Int>) {
+    match catchFailure(f) {
+        Ok(r) -> print("$what: $r")
+        Err(e) -> print("$what stopped: ${e.message}")
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("1.sql", "create table customers (id integer primary key, name text); create table orders (id integer primary key, customerId integer, total integer); create table lines (id integer primary key, orderId integer, item text)")])?
+    let real: any Customers = CustomersImpl(db)
+    let full = Customer(1, "Ada", sql.loaded([Order(1, 1, 5, sql.loaded([Line(1, 1, "pen")]))]))
+    for (name, repo) in [("Kept", Kept(real) as any Customers), ("Forgets", Forgets(real))] {
+        attempt("$name.insert") { Ok(count(repo.insert(full)?)) }
+        attempt("$name.insert, lines") { Ok(lines(repo.insert(full)?)) }
+        attempt("$name.insert, nothing loaded") { Ok((repo.insert(Customer(0, "Bob"))?).id) }
+        attempt("$name.save") { Ok(lines(repo.save(full)?)) }
+        attempt("$name.load") { Ok(count(repo.load(Customer(2, "Cy"), "orders")?)) }
+        attempt("$name.findByName") { Ok((repo.findByName("Ada")?).map { count(it) }.sum()) }
+        attempt("$name.findByName, Bob") { Ok((repo.findByName("Bob")?).map { count(it) }.sum()) }
+    }
+    return Ok(())
+}

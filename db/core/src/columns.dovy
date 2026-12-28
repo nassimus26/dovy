@@ -366,9 +366,6 @@ internal class AggCell {
             }
             return
         }
-        if kind == AggKind.Sum {
-            return
-        }
         count += 1
         if kind == AggKind.Min {
             if best.isNull or compareDatums(v, best) < 0 {

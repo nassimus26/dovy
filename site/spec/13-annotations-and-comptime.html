@@ -475,7 +475,7 @@ value Order(id: Int, note: String, lines: List&lt;Line&gt;) {
     pub fun total(): Int = lines.sumOf { it.price }
 }
 
-fact Paid on Order depends lines
+fact Paid on Order depends id, lines
 
 @Gives
 fun pay(o: Order, amount: Int): Result&lt;Order[Paid], String&gt; =
@@ -511,6 +511,7 @@ fun main(): Result&lt;Unit, String&gt; {
 <li><strong>Joins.</strong> Where two branches meet (<code>if</code>, <code>match</code>, <code>??</code>) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is <code>List&lt;Row&gt;</code>.</li>
 <li><strong>Copies.</strong> <code>copy(...)</code> keeps the facts that do not depend on the replaced fields.<details class="more"><summary>Read more</summary>
 <p>Each fact declares what it depends on, fields or a parameter that holds the name of one (<code>fact Loaded(path: String) depends path</code>); one that declares nothing depends on every field.</p>
+<p>A fact depends on every field that says which thing it is about: a payment is that of one order, so <code>Paid</code> depends on <code>id</code> as well as on <code>lines</code>, and <code>paid.copy(id = 2)</code> is not paid.</p>
 <p><code>copy(orders = xs)</code> keeps <code>Loaded("orders")</code> only if <code>xs</code> itself has the facts the relation needs, otherwise it drops it.</p>
 </details></li>
 <li><strong>Invalidation.</strong> Assigning a field that a fact depends on drops the fact from that variable from then on. A <code>var</code> of type <code>T[f]</code> cannot receive a <code>T</code> without the fact.</li>

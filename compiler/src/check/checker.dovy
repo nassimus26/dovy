@@ -1152,6 +1152,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var writtenOn: Map<Int, Within> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
+    // The conditions of the type arguments written at a call,
+    // `emit<Port>(n)`, by its place and the function called (32.2).
+    internal var targsWritten: Map<(Int, Int, Int), List<Within>> = [:]
     // In the lambda of a typed query, the first local of its own, or -1:
     // the relations of its rows are read as their rows (24.6).
     internal var queryRows: Int = -1
@@ -1922,6 +1925,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     let old = program.adts[adt].fields[next]
                     program.adts[adt].fields[next] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond, old.parts)
                     let l = addLocal(name, t, old.mutable, false)
+                    // As the type written on a variable.
+                    if typed and not old.whole().isNone {
+                        writtenOn[l] = old.whole()
+                    }
                     if old.cond >= 0 {
                         self.meets(l, old.cond)
                         if init >= 0 {
@@ -6613,12 +6620,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let outerAt = explicitAt
         explicitTargs = null
         let ta = tree.child(node, Kind.TYPE_ARGS)
+        var wholes: List<Within> = []
+        var written: List<Type> = []
         if ta >= 0 {
             var tys: List<Type> = []
             for t in ck.cx.typeArgNodes(tree, node) {
-                tys.add(self.resolveTargBound(t))
+                tys.add(self.resolveTargWhole(t))
+                wholes.add(ck.cx.wholeFound())
             }
             explicitTargs = tys
+            written = tys
             explicitAt = tree.starts[ta]
         }
         let outerExtra = extraArg
@@ -6630,6 +6641,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         extraArg = outerExtra
         if explicitTargs != null {
             error(explicitAt, "type arguments are given only to a generic function or type")
+        } else if wholes.any({ w -> not w.isNone }) and ty(e).kind != TypeKind.Error {
+            let x = body.exprs[e]
+            if x.kind == E_CALL and x.tys == written {
+                targsWritten[(x.start, x.end, x.a)] = wholes
+            } else {
+                self.targsNotChecked(tree.starts[ta], tree.ends[ta])
+            }
         }
         explicitTargs = outerTargs
         explicitAt = outerAt
@@ -10062,6 +10080,17 @@ extend BodyCk {
     // `fun name(p: T): R { ... }` in a body: a `let` of a lambda with the
     // written types, in scope from the next statement on (3.7).
     // The type written at `node`, whose conditions `wholeFound` gives.
+    // A type argument written at a call, a type or a size, with its
+    // conditions.
+    internal fun resolveTargWhole(node: Int): Type {
+        let name = tree.textOf(node).trim()
+        if tree.kinds[node] == Kind.CONST_ARG or scope.any({ p -> program.params[p].size and program.params[p].name == name }) {
+            ck.cx.clearCond()
+            return self.resolveTargBound(node)
+        }
+        return self.resolveWhole(node)
+    }
+
     internal fun resolveWhole(node: Int): Type {
         if metaTypes.count > 0 or bindings.count > 0 {
             let m = self.metaType(node)
