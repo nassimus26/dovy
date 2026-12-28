@@ -4189,7 +4189,7 @@ pub fn task_end_wait(f: usize) -> *mut u8 {
             wunlock(at);
             // Cancelled before it came here: the task that ran then is
             // cancelled too, as it is when that happens during the wait.
-            if parks && before != 0 && !(*f).in_cleanup {
+            if parks && before != 0 {
                 cancel_locked(f, CANCELLED);
             }
         }

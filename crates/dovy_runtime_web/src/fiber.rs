@@ -827,7 +827,7 @@ pub extern "C" fn dovy_rt_task_wait_value(task: W, fiber_at: W) -> W {
             // Cancelled before it came here: the task that ran then is
             // cancelled too, as it is when that happens during the wait.
             // SAFETY: a task not joined yet.
-            if before != 0 && unsafe { !(*f).in_cleanup } {
+            if before != 0 {
                 cancel(f, CANCELLED);
             }
             wait(f, true);

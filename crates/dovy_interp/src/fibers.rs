@@ -584,7 +584,7 @@ impl Machine<'_> {
                 self.counted.task_waits += 1;
                 self.sched.fibers[f].waiter = Some(me);
                 self.sched.fibers[me].parked = Some(Park::Join(f));
-                if before != 0 && !self.sched.fibers[f].in_cleanup {
+                if before != 0 {
                     self.cancel_fiber(f, CANCELLED);
                 }
                 self.park()?;

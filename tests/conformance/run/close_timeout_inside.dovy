@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A timeout armed inside a `close()` stops that cleanup, also the task it
+// started, when it fires before the block waits for the task (11.4).
+
+import time.Instant
+
+shared class Slow() : Closeable {
+    pub fun close() {
+        _ = timeout(5ms) {
+            async { sleep(1h) }
+            let from = Instant.now()
+            // Past the timeout, without a look at it.
+            while from.elapsed() < 30ms {}
+        }
+        print("closed")
+    }
+}
+
+fun main() {
+    if true {
+        use s = Slow()
+    }
+    print("end")
+}
