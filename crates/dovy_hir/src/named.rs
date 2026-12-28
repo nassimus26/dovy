@@ -759,14 +759,31 @@ const BESIDE: &[&str] = &[
 
 /// Those beside which a function has a `requires` or an `ensures` (32.6):
 /// what checks the code of the function, or says how it is compiled.
-const COMPILED: &[&str] = &["AsWritten", "Hot", "MustUse", "NoCopy", "NoCount"];
+const COMPILED: &[&str] = &[
+    "AsWritten",
+    "Binds",
+    "Consumes",
+    "Hot",
+    "Live",
+    "MustUse",
+    "NoCopy",
+    "NoCount",
+    "Optimize",
+    "ParksLocked",
+    "Suppress",
+];
 
 /// The first annotation of `decl` that may change what it is called with, or
-/// who calls it.
-pub(crate) fn changes_calls(decl: &SyntaxNode) -> Option<SyntaxNode> {
+/// who calls it. One that wraps the function, `@Timed`, does not: the
+/// function around it has the same clauses (`wrap.rs`).
+pub(crate) fn changes_calls(cx: &Cx, file: usize, decl: &SyntaxNode) -> Option<SyntaxNode> {
     decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| {
         let name = annotation_name(a);
-        !BESIDE.contains(&name.as_str()) && !COMPILED.contains(&name.as_str())
+        let wraps = || match cx.lookup(file, &format!("@{name}")) {
+            Some(crate::collect::Item::Annotation(id)) => name != "View" && crate::wrap::wraps(cx, id),
+            _ => false,
+        };
+        !BESIDE.contains(&name.as_str()) && !COMPILED.contains(&name.as_str()) && !wraps()
     })
 }
 

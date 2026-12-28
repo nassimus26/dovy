@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` beside annotations (32.6): what a call never
+// meets is an error as anywhere, and some annotations are not read yet.
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceed() }
+}
+
+@Logged
+fun half(n: Int): Int
+    requires n > 0
+{
+    return n / 2
+}
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+@Logged
+fun even(n: Int): Int
+    requires isEven(n)
+{
+    return n / 2
+}
+
+@Get("/half")
+fun route(n: Int): Int
+    requires n > 0
+{
+    return n / 2
+}
+
+fun main() {
+    print(half(0))
+}
