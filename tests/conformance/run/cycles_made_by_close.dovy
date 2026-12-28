@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The end of the program closes the objects that a cycle still holds, and
+// frees the cycles that those `close()` make in turn (chapter 10.12). The
+// suite runs with the leak check on.
+
+class Node(pub var next: Node? = null)
+
+class Door(pub let left: Int) : Closeable {
+    pub var me: Door? = null
+
+    pub fun close() {
+        let a = Node()
+        let b = Node(a)
+        a.next = b
+        print("closed $left")
+        if left > 0 {
+            let d = Door(left - 1)
+            d.me = d
+        }
+    }
+}
+
+fun main() {
+    let d = Door(3)
+    d.me = d
+    print("end")
+}

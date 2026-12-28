@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that a `shared class` keeps and calls under its lock may be any
+// lambda of its type in the program (chapter 11.6): one of them waits.
+shared class Bus(var fired: Int = 0) {
+    var kept: List<shared () -> Unit> = []
+
+    pub fun on(f: shared () -> Unit) {
+        kept.add(f)
+    }
+
+    pub fun fire() {
+        fired += 1
+        for f in kept {
+            f()
+        }
+    }
+}
+
+fun main() {
+    let bus = Bus()
+    bus.on { print("one") }
+    bus.on { sleep(1ms) }
+    bus.fire()
+}

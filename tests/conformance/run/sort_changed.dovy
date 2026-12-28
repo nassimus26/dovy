@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A comparison that changes the list being sorted fails the sort (chapter
+// 17.3), which leaves the list as the comparison made it: nothing of it ends
+// under the lock of the object that sorts (11.6).
+shared class Conn(pub let k: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("close $k")
+    }
+}
+
+shared class Pool {
+    var all: List<Conn> = []
+    var spare: List<Conn> = []
+    var turns: Int = 0
+
+    pub fun fill(n: Int) {
+        for i in 0..<n {
+            all.add(Conn(n - i))
+            spare.add(Conn(10 + i))
+        }
+    }
+
+    pub fun order(change: Int) {
+        turns = 0
+        all.sortWith({ a, b ->
+            turned(change)
+            a.k.compare(b.k)
+        })
+    }
+
+    pub fun orderBy(change: Int) {
+        turns = 0
+        all.sortBy({ a ->
+            turned(change)
+            a.k
+        })
+    }
+
+    fun turned(change: Int) {
+        turns += 1
+        if turns == change {
+            let t = all
+            all = spare
+            spare = t
+        }
+    }
+
+    pub fun keys(): String = "${all.map({ it.k })} ${spare.map({ it.k })}"
+}
+
+fun told(r: Result<Unit, Failure>): String = match r {
+    Ok(_)  -> "sorted"
+    Err(e) -> e.message
+}
+
+fun main() {
+    let pool = Pool()
+    pool.fill(3)
+    print(told(catchFailure({ pool.order(2) })))
+    print(pool.keys())
+    print(told(catchFailure({ pool.orderBy(1) })))
+    print(pool.keys())
+    print(told(catchFailure({ pool.order(0) })))
+    print(pool.keys())
+
+    var xs = [3, 1, 2]
+    print(told(catchFailure({ xs.sortWith({ a, b ->
+        xs.add(9)
+        a.compare(b)
+    }) })))
+    xs.sortWith({ a, b -> b.compare(a) })
+    print(xs)
+}

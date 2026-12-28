@@ -1,0 +1,13 @@
+error: unknown type `Nope`
+ --> type_condition_refused.dovy:7:17
+  |
+7 | value Pair(low: Nope, high: Int)
+  |                 ^^^^
+error: `it.low` has no written type
+ --> type_condition_refused.dovy:8:24
+  |
+8 | type Span = Pair where it.low <= it.high
+  |                        ^^^^^^
+  |
+help: write the type of the field
+error: could not compile `type_condition_refused`: 2 errors

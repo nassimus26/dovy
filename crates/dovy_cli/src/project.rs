@@ -491,8 +491,20 @@ pub fn exe_name(name: &str, triple: &str) -> String {
 /// reports) reads the same on Windows as the documentation shows it; an
 /// absolute path keeps the system's form.
 fn display(path: &Path) -> String {
+    let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
     let cwd = std::env::current_dir().ok();
-    match cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()) {
+    // The working directory may be written with Windows' short names
+    // (`RUNNER~1`), and the project's root with the long ones.
+    let long = || Some(plain(&cwd.as_ref()?.canonicalize().ok()?));
+    let within = cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()).map(Path::to_path_buf);
+    let within = within.or_else(|| {
+        if cfg!(windows) && path.is_absolute() {
+            Some(plain(path).strip_prefix(long()?).ok()?.to_path_buf())
+        } else {
+            None
+        }
+    });
+    match within {
         Some(rel) if rel.is_relative() => {
             rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
         }
@@ -1098,13 +1110,21 @@ pub fn create(dir: &Path) -> Result<(), String> {
 /// the source (the nearest directory above it with a `dovy.toml`, so a
 /// dependency embeds its own files), or inside the project.
 pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<Vec<u8>, String>> {
+    embeds_in(unit, unit.files.iter().map(|f| f.text.as_str()))
+}
+
+/// The same for sources whose texts are `texts`, those of an editor.
+pub fn embeds_in<'a>(
+    unit: &Unit,
+    texts: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<(usize, String), Result<Vec<u8>, String>> {
     let mut out = std::collections::HashMap::new();
     let inside = unit.root.as_ref().and_then(|r| r.canonicalize().ok());
-    for (i, f) in unit.files.iter().enumerate() {
+    for (i, (f, text)) in unit.files.iter().zip(texts).enumerate() {
         if f.generated {
             continue;
         }
-        for path in dovy_hir::embed::embed_paths(&f.text) {
+        for path in dovy_hir::embed::embed_paths(text) {
             let base = f.path.parent().unwrap_or(Path::new("."));
             let read = match base.join(&path).canonicalize() {
                 Err(e) => Err(format!("{e}")),

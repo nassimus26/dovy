@@ -11,7 +11,7 @@
 //! statement that fails while nothing is owned has none, and the failure
 //! leaves the function directly.
 
-use super::FnLower;
+use super::{FnLower, Owner};
 use crate::{
     BinOp, BlockId, Callee, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalue, Statement, Stmt, Terminator,
 };
@@ -104,49 +104,39 @@ impl FnLower<'_, '_> {
         if self.in_handler {
             return None;
         }
-        let vars: Vec<_> = self.scopes.iter().flatten().copied().collect();
-        if self.owned.is_empty() && vars.is_empty() {
+        let vars = self.scopes.iter().flatten().map(|(l, ty)| Owner::Var(*l, *ty));
+        let owners: Vec<Owner> = vars.chain(self.owned.iter().map(|(p, ty)| Owner::Temp(*p, *ty))).collect();
+        if owners.is_empty() {
             return None;
         }
-        let owned = self.owned.clone();
-        let count = vars.len() + owned.len();
         let exn = self.exn_local();
         let back = self.cur;
         self.in_handler = true;
-        let mut key = String::new();
         let mut below = None;
-        for k in 0..=count {
-            use std::fmt::Write as _;
-            if k > 0 {
-                let _ = match k - 1 < vars.len() {
-                    true => write!(key, "v{:?},", vars[k - 1]),
-                    false => write!(key, "o{:?},", owned[k - 1 - vars.len()]),
-                };
-            }
+        for top in std::iter::once(None).chain(owners.into_iter().map(Some)) {
+            // The handler of the rest stands for all of the rest.
+            let key = below.zip(top);
             if let Some(b) = self.handlers.get(&key) {
                 below = Some(*b);
                 continue;
             }
             let b = self.new_block();
             self.switch(b);
-            match below {
+            match key {
                 None => {
                     let args = vec![Operand::Copy(Place::local(exn, MTy::Ptr))];
                     self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rethrow), args });
                     self.set_term(Terminator::Unreachable);
                 }
-                Some(next) => {
-                    if k - 1 < vars.len() {
-                        let (l, ty) = vars[k - 1];
-                        self.release_var(l, ty);
-                    } else {
-                        let (p, ty) = owned[k - 1 - vars.len()];
-                        self.release_failing(p, ty);
+                Some((next, owner)) => {
+                    match owner {
+                        Owner::Var(l, ty) => self.release_var(l, ty),
+                        Owner::Temp(p, ty) => self.release_failing(p, ty),
                     }
                     self.set_term(Terminator::Goto(next));
                 }
             }
-            self.handlers.insert(key.clone(), b);
+            self.handlers.insert(key, b);
             below = Some(b);
         }
         self.in_handler = false;

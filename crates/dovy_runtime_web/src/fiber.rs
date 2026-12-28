@@ -89,7 +89,13 @@ pub struct Fiber {
     /// closes an object.
     cancel: u64,
     queued: u64,
-    held: u64,
+    /// Both are a reason and the one that follows it.
+    held: (u64, u64),
+    /// How many locks it holds, each counted once, with the `lazy let`s
+    /// it computes.
+    locks: u32,
+    /// What a lock-free collection let go of while it held one.
+    later: Vec<W>,
     shield: u32,
     shield_from: u64,
     /// As in the native runtime: `shield` plus 1 while a handler lets go
@@ -99,9 +105,12 @@ pub struct Fiber {
     /// region, and the tasks it started itself.
     owner: *mut Fiber,
     owner_region: u64,
+    /// As in the native runtime: started by a `close()` its owner was in.
+    in_cleanup: bool,
     tasks: Vec<*mut Fiber>,
-    task_failure: W,
-    task_failure_region: u64,
+    /// At 1, that of the tasks started inside a `close()`.
+    task_failure: [W; 2],
+    task_failure_region: [u64; 2],
     region: u64,
     regions: u64,
     pub c_strings: Vec<W>,
@@ -128,15 +137,18 @@ impl Fiber {
             scope: 0,
             cancel: 0,
             queued: 0,
-            held: 0,
+            held: (0, 0),
+            locks: 0,
+            later: Vec::new(),
             shield: 0,
             shield_from: 0,
             failing: 0,
             owner: null_mut(),
             owner_region: 0,
+            in_cleanup: false,
             tasks: Vec::new(),
-            task_failure: 0,
-            task_failure_region: 0,
+            task_failure: [0; 2],
+            task_failure_region: [0; 2],
             region: 0,
             regions: 0,
             c_strings: Vec::new(),
@@ -298,6 +310,45 @@ fn others_wait() {
 pub fn hold(on: bool) {
     // SAFETY: one thread.
     unsafe { HELD = if on { HELD + 1 } else { HELD - 1 } };
+    if !on {
+        release_retired();
+    }
+}
+
+/// The blocks a lock-free collection let go of, not released yet.
+static mut RETIRED: Vec<W> = Vec::new();
+
+/// Let go of `block`, once the fiber holds no lock and is inside no
+/// operation of a lock-free collection: what it holds may take any lock in
+/// its `close()`.
+pub fn retire(block: W) {
+    if current().locks > 0 {
+        current().later.push(block);
+        return;
+    }
+    // SAFETY: one thread.
+    unsafe { (*(&raw mut RETIRED)).push(block) };
+    release_retired();
+}
+
+fn release_retired() {
+    // SAFETY: one thread; a release may retire more.
+    unsafe {
+        while HELD == 0 && (CURRENT.is_null() || (*CURRENT).locks == 0) {
+            let Some(block) = (*(&raw mut RETIRED)).pop() else { return };
+            crate::rc::dovy_rt_release(block);
+        }
+    }
+}
+
+/// The running fiber has given back a lock.
+fn unlocked() {
+    current().locks -= 1;
+    if current().locks == 0 && !current().later.is_empty() {
+        // SAFETY: one thread.
+        unsafe { (*(&raw mut RETIRED)).append(&mut current().later) };
+        release_retired();
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -374,9 +425,10 @@ fn cancelled() -> W {
     }
     if reason == TASK_FAILED {
         f.cancel = 0;
-        if f.task_failure != 0 {
-            rc::dovy_rt_retain(f.task_failure);
-            return f.task_failure;
+        let first = first_failure(f);
+        if first != 0 {
+            rc::dovy_rt_retain(first);
+            return first;
         }
     }
     fail::cancellation(reason)
@@ -393,25 +445,36 @@ fn outranks(a: u64, b: u64) -> bool {
     rank(a) > rank(b)
 }
 
+/// Add `reason` to a cancellation: the reason a fiber has, and the one that
+/// follows when that one, a timeout's, ends.
+fn add_reason(at: &mut (u64, u64), reason: u64) {
+    if at.0 == 0 {
+        at.0 = reason;
+    } else if at.0 < TASK_FAILED && outranks(reason, at.0) && outranks(reason, at.1) {
+        at.1 = reason;
+    }
+}
+
 fn cancel(at: *mut Fiber, reason: u64) {
+    // SAFETY: a live fiber.
+    let from = unsafe { (*at).shield_from };
+    cancel_from(at, reason, reason == CANCELLED || reason == SIBLING_FAILED || reason < from);
+}
+
+/// Cancel a fiber; from `outside` it waits while the fiber is shielded.
+fn cancel_from(at: *mut Fiber, reason: u64, outside: bool) {
     // SAFETY: a live fiber.
     let f = unsafe { &mut *at };
     if f.done {
         return;
     }
-    if f.shield > 0 && (reason == CANCELLED || reason < f.shield_from) {
-        if f.held == 0 {
-            f.held = reason;
-        } else if f.held < TASK_FAILED && outranks(reason, f.held) && outranks(reason, f.queued) {
-            f.queued = reason;
-        }
+    if f.shield > 0 && outside {
+        add_reason(&mut f.held, reason);
         return;
     }
-    if f.cancel == 0 {
-        f.cancel = reason;
-    } else if f.cancel < TASK_FAILED && outranks(reason, f.cancel) && outranks(reason, f.queued) {
-        f.queued = reason;
-    }
+    let mut seen = (f.cancel, f.queued);
+    add_reason(&mut seen, reason);
+    (f.cancel, f.queued) = seen;
     match f.parked {
         Park::None | Park::Lock => {}
         Park::Sleep(_) => {
@@ -443,15 +506,20 @@ pub fn shield(on: bool) {
     let f = current();
     if on {
         if f.shield == 0 {
-            f.held = core::mem::take(&mut f.cancel);
+            f.held = (core::mem::take(&mut f.cancel), core::mem::take(&mut f.queued));
             // SAFETY: one thread.
             f.shield_from = unsafe { NEXT_TIMER };
         }
         f.shield += 1;
     } else if f.shield > 0 {
         f.shield -= 1;
-        if f.shield == 0 && f.held != 0 {
-            f.cancel = core::mem::take(&mut f.held);
+        if f.shield == 0 {
+            end_cleanup(f);
+            // Those held back come first, then what came inside.
+            let mut all = core::mem::take(&mut f.held);
+            add_reason(&mut all, f.cancel);
+            add_reason(&mut all, f.queued);
+            (f.cancel, f.queued) = all;
         }
     }
 }
@@ -746,6 +814,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
     let f = if owned != 0 {
         f.owner = me();
         f.owner_region = current().region;
+        f.in_cleanup = current().shield > 0;
         let f = Box::into_raw(f);
         current().tasks.push(f);
         f
@@ -813,6 +882,12 @@ pub extern "C" fn dovy_rt_task_wait_value(task: W, fiber_at: W) -> W {
     if task != 0 && rc::head(task).count & rc::STRONG <= 1 {
         let f = task_fiber(task, fiber_at);
         if !f.is_null() {
+            // Cancelled before it came here: the task that ran then is
+            // cancelled too, as it is when that happens during the wait.
+            // SAFETY: a task not joined yet.
+            if before != 0 {
+                cancel(f, CANCELLED);
+            }
             wait(f, true);
         }
     }
@@ -870,23 +945,25 @@ pub extern "C" fn dovy_rt_task_failed(failure: W) {
     }
     // SAFETY: the owner outlives its tasks, which it joins.
     let o = unsafe { &mut *f.owner };
-    if o.task_failure != 0 {
-        if o.task_failure != failure {
-            fail::attach(o.task_failure, failure);
+    let inside = usize::from(f.in_cleanup);
+    let first = o.task_failure[inside];
+    if first != 0 {
+        if first != failure {
+            fail::attach(first, failure);
         }
         return;
     }
     rc::dovy_rt_retain(failure);
     fail::mark_owned(failure);
-    o.task_failure = failure;
-    o.task_failure_region = f.owner_region;
+    o.task_failure[inside] = failure;
+    o.task_failure_region[inside] = f.owner_region;
     for t in o.tasks.clone() {
         // SAFETY: tasks are taken off the list before they are freed.
-        if t != me() && unsafe { (*t).owner_region } >= f.owner_region {
+        if t != me() && unsafe { (*t).in_cleanup == f.in_cleanup && (*t).owner_region >= f.owner_region } {
             cancel(t, SIBLING_FAILED);
         }
     }
-    cancel(f.owner, TASK_FAILED);
+    cancel_from(f.owner, TASK_FAILED, !f.in_cleanup);
 }
 
 /// What an owner sees when it awaits a task that failed with `failure`
@@ -896,7 +973,7 @@ pub fn seen_by_owner(failure: W) -> W {
         return 0;
     }
     let f = current();
-    let first = f.task_failure;
+    let first = first_failure(f);
     let sibling = fail::cancel_reason(failure) == SIBLING_FAILED;
     if first != 0 && (failure == first || sibling) && f.cancel == TASK_FAILED {
         f.cancel = 0;
@@ -909,8 +986,34 @@ pub fn seen_by_owner(failure: W) -> W {
     first
 }
 
+/// The first failure of the tasks of `f`: of those of the `close()` it is
+/// in, if one failed.
+fn first_failure(f: &Fiber) -> W {
+    let [outside, inside] = f.task_failure;
+    if inside == 0 { outside } else { inside }
+}
+
+/// The outermost `close()` ends: the failure of its tasks goes, or is the
+/// surrounding block's when the cleanup did not see it.
+fn end_cleanup(f: &mut Fiber) {
+    let mut failure = core::mem::take(&mut f.task_failure[1]);
+    if failure != 0 && f.cancel == TASK_FAILED {
+        let first = f.task_failure[0];
+        if first == 0 {
+            f.task_failure[0] = core::mem::take(&mut failure);
+            f.task_failure_region[0] = f.task_failure_region[1];
+        } else {
+            f.cancel = core::mem::take(&mut f.queued);
+            fail::attach(first, failure);
+        }
+    }
+    rc::dovy_rt_release(failure);
+}
+
 pub fn drop_task_failure() {
-    rc::dovy_rt_release(core::mem::take(&mut current().task_failure));
+    for f in core::mem::take(&mut current().task_failure) {
+        rc::dovy_rt_release(f);
+    }
 }
 
 /// As the native runtime's.
@@ -938,11 +1041,12 @@ pub extern "C" fn dovy_rt_catch_enter() -> i64 {
 pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
     let f = current();
     let inner = core::mem::replace(&mut f.region, outer as u64);
-    if f.task_failure != 0 && f.task_failure_region >= inner {
+    let at = usize::from(f.shield > 0);
+    if f.task_failure[at] != 0 && f.task_failure_region[at] >= inner {
         if f.cancel == TASK_FAILED {
             f.cancel = 0;
         }
-        drop_task_failure();
+        rc::dovy_rt_release(core::mem::take(&mut f.task_failure[at]));
     }
 }
 
@@ -1160,6 +1264,7 @@ pub extern "C" fn dovy_rt_monitor_enter(obj: W) {
             (*m).depth += 1;
         } else {
             acquire(m, 1);
+            current().locks += 1;
         }
     }
 }
@@ -1172,6 +1277,7 @@ pub extern "C" fn dovy_rt_monitor_exit(obj: W) {
         (*m).depth -= 1;
         if (*m).depth == 0 {
             give_back(m, true);
+            unlocked();
         }
     }
 }
@@ -1254,6 +1360,10 @@ static mut ONCES: Vec<*mut Once> = Vec::new();
 /// in the prelude: see `release_onces`.
 static mut ROOT_SCOPE: *mut Once = core::ptr::null_mut();
 const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
+/// How many root scopes the end of the program closes in a row, and how
+/// many it has: more are tasks that never stop starting others.
+const ROOT_SCOPES: u32 = 100;
+static mut ROOT_ENDS: u32 = 0;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
@@ -1268,6 +1378,7 @@ pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
                     }
                     (*o).state = 1;
                     (*o).owner = me() as usize as u64;
+                    current().locks += 1;
                     return 1;
                 }
                 1 if (*o).owner == me() as usize as u64 => {
@@ -1298,6 +1409,7 @@ fn once_finish(o: W, value: W, state: u64) {
         (*(&raw mut ONCES)).push(o);
         take_all(&raw mut (*o).queue).into_iter().for_each(wake);
     }
+    unlocked();
 }
 
 #[unsafe(no_mangle)]
@@ -1349,9 +1461,20 @@ fn release_once(root_alone: bool) -> bool {
     let next = unsafe {
         let all = &mut *(&raw mut ONCES);
         match all.iter().position(|o| *o == ROOT_SCOPE) {
-            Some(at) => Some(all.remove(at)),
+            Some(at) => {
+                ROOT_ENDS += 1;
+                if ROOT_ENDS > ROOT_SCOPES {
+                    fail::fail_plain(
+                        b"the root scope does not end: a task that is cancelled starts another one each time",
+                    );
+                }
+                Some(all.remove(at))
+            }
             None if root_alone => None,
-            None => all.pop(),
+            None => {
+                ROOT_ENDS = 0;
+                all.pop()
+            }
         }
     };
     let Some(o) = next else { return false };
@@ -1370,10 +1493,15 @@ fn release_once(root_alone: bool) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_end() -> i32 {
     // The tasks that still run read what is released below.
-    release_once(true);
+    while release_once(true) {}
+    // As the native runtime: a `close()` may leave new cycles, and one that
+    // always makes another object to close does not keep the program.
+    let mut rounds = 0;
     loop {
         rc::collect_if_linked();
-        if !release_onces() {
+        let onces = release_onces();
+        rounds += 1;
+        if !onces && (!rc::left() || rounds >= rc::LAST_ROUNDS) {
             break;
         }
     }

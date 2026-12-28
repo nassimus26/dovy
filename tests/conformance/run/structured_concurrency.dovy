@@ -7,6 +7,8 @@
 // failure of a call's tasks cancels the others and fails the owner, with
 // later failures attached; a catch region keeps a handled failure from
 // cancelling work outside it; `Result` errors are values, not failures.
+// Sleeps whose order shows are 100 ms apart or more: a loaded machine wakes
+// a task late.
 
 shared class Log {
     var lines: List<String> = []
@@ -54,7 +56,7 @@ fun sequential(): List<String> {
 fun concurrent(): List<String> {
     var tasks: List<Task<String>> = []
     for i in 0..<3 {
-        tasks.add(async { work("par$i", 30 - 10 * i) })
+        tasks.add(async { work("par$i", 300 - 100 * i) })
     }
     var out: List<String> = []
     for t in tasks {
@@ -64,7 +66,7 @@ fun concurrent(): List<String> {
 }
 
 fun notAwaited(): Int {
-    let a = async { work("background", 20) }
+    let a = async { work("background", 300) }
     log.add("block body done")
     return 1
 }
@@ -78,23 +80,23 @@ fun earlyReturn(stop: Bool): Int {
 }
 
 fun cancelled(): String {
-    let a = async { work("cancelled early", 50) }
-    let b = async { work("kept", 10) }
+    let a = async { work("cancelled early", 300) }
+    let b = async { work("kept", 100) }
     a.cancel()
     return await b
 }
 
 fun firstFailure(): Int {
-    let slow = async { work("sibling", 200) }
+    let slow = async { work("sibling", 400) }
     let bad = async {
         sleep(10ms)
         fail("boom")
     }
     let worse = async {
-        sleep(20ms)
+        sleep(300ms)
         fail("bang: cancelled at its sleep before it gets here")
     }
-    sleep(100ms)
+    sleep(300ms)
     log.add("not reached: the owner fails at its next wait")
     return 1
 }
@@ -108,7 +110,7 @@ fun twoFailures(): Int {
 }
 
 fun awaitedCancelled(): String {
-    let slow = async { work("cancelled sibling", 200) }
+    let slow = async { work("cancelled sibling", 300) }
     let bad = async {
         sleep(10ms)
         fail("broken")
@@ -131,13 +133,13 @@ fun failureAtBlockEnd(): Int {
 }
 
 fun handledInside(): String {
-    let outer = async { work("outer", 200) }
+    let outer = async { work("outer", 400) }
     let r = catchFailure({
         let inner = async {
             sleep(5ms)
             fail("inner")
         }
-        sleep(50ms)
+        sleep(200ms)
     })
     match r {
         Ok(_) -> log.add("inner not caught")
@@ -186,7 +188,7 @@ fun keptInList(): Int {
     for i in 0..<4 {
         let t = async {
             peak.enter()
-            sleep(5ms)
+            sleep(100ms)
             peak.leave()
         }
         tasks.add(t)
@@ -204,7 +206,7 @@ fun limited(): Int {
     for i in 0..<10 {
         scope.spawn {
             peak.enter()
-            sleep(5ms)
+            sleep(100ms)
             peak.leave()
         }
     }
@@ -249,6 +251,6 @@ fun main() {
     show()
     print("kept in a list: ${keptInList()} at once")
     print("scope limit: ${limited()} at once")
-    print("timeout: ${timeout(15ms) { notAwaited() } ?? -1}")
+    print("timeout: ${timeout(100ms) { notAwaited() } ?? -1}")
     show()
 }

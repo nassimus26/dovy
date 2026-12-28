@@ -76,12 +76,18 @@ pub(crate) struct Fiber {
     /// As in the runtime: how many `close()` calls of dying objects, and
     /// of `use` bindings of failing blocks, it is inside, the first timer
     /// armed inside the outermost, and the cancellation from outside that
-    /// waits for its end (chapter 11.4); 0 if none.
+    /// waits for its end (chapter 11.4), with the one that follows it, as
+    /// `cancel` and `queued_cancel`; 0 if none.
     shield: u32,
     shield_from: u64,
-    held_cancel: u64,
+    held: (u64, u64),
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
+    /// How many locks it holds, each counted once, with the `lazy let`s it
+    /// computes.
+    pub locks: u64,
+    /// The words it retired while it held one.
+    pub later: Vec<u64>,
     /// Its state while another fiber runs.
     stack: Vec<Frame>,
     dying: Vec<u64>,
@@ -100,10 +106,14 @@ pub(crate) struct Fiber {
     owner_region: u64,
     region: u64,
     regions: u64,
+    /// Its owner started it inside a `close()`: its failure is that
+    /// cleanup's own, as in the runtime.
+    in_cleanup: bool,
     /// A handler lets go of a value that may hold tasks.
     failing: bool,
-    pub task_failure: u64,
-    task_failure_region: u64,
+    /// At 1, that of the tasks started inside a `close()`.
+    pub task_failure: [u64; 2],
+    task_failure_region: [u64; 2],
     /// Its error return trace (chapter 9.3), as in the runtime: the
     /// addresses of the sites kept, and how many there were.
     pub err_sites: Vec<u64>,
@@ -135,6 +145,15 @@ pub(crate) enum End {
 pub(crate) struct Baton {
     run: Mutex<usize>,
     cvs: Vec<Condvar>,
+}
+
+impl Fiber {
+    /// The first failure of its tasks: of those of the `close()` it is in,
+    /// if one failed.
+    fn first_failure(&self) -> u64 {
+        let [outside, inside] = self.task_failure;
+        if inside == 0 { outside } else { inside }
+    }
 }
 
 impl Default for Baton {
@@ -259,6 +278,32 @@ fn handle(id: usize) -> u64 {
     (FIBER_BLOCKS + id as u64) << 32
 }
 
+/// Whether cancellation `a` goes further than `b` (0: none). As in the
+/// runtime: a scope's or a task's goes further than a timeout's, and an
+/// outer timeout's (a smaller number) than an inner one's.
+fn outranks(a: u64, b: u64) -> bool {
+    let rank = |r: u64| {
+        if r == 0 {
+            0
+        } else if r >= TASK_FAILED {
+            r
+        } else {
+            (1 << 62) - r.min(1 << 61)
+        }
+    };
+    rank(a) > rank(b)
+}
+
+/// Add `reason` to a cancellation: the reason a fiber has, and the one that
+/// follows when that one, a timeout's, ends.
+fn add_reason(at: &mut (u64, u64), reason: u64) {
+    if at.0 == 0 {
+        at.0 = reason;
+    } else if at.0 < TASK_FAILED && outranks(reason, at.0) && outranks(reason, at.1) {
+        at.1 = reason;
+    }
+}
+
 impl Machine<'_> {
     pub(crate) fn now(&self) -> u64 {
         match self.sched.sim_skip {
@@ -322,41 +367,23 @@ impl Machine<'_> {
     }
 
     fn cancel_fiber(&mut self, f: usize, reason: u64) {
-        // As in the runtime: a scope's or a task's cancellation goes further
-        // than a timeout's, and an outer timeout's (a smaller number) than
-        // an inner one's.
-        fn outranks(a: u64, b: u64) -> bool {
-            let rank = |r: u64| {
-                if r == 0 {
-                    0
-                } else if r >= TASK_FAILED {
-                    r
-                } else {
-                    (1 << 62) - r.min(1 << 61)
-                }
-            };
-            rank(a) > rank(b)
-        }
+        let outside = reason == CANCELLED || reason == SIBLING_FAILED || reason < self.sched.fibers[f].shield_from;
+        self.cancel_from(f, reason, outside);
+    }
+
+    /// Cancel `f`; from `outside` it waits while `f` is shielded.
+    fn cancel_from(&mut self, f: usize, reason: u64, outside: bool) {
         let fb = &mut self.sched.fibers[f];
         if fb.done {
             return;
         }
-        if fb.shield > 0 && (reason == CANCELLED || reason < fb.shield_from) {
-            if fb.held_cancel == 0 {
-                fb.held_cancel = reason;
-            } else if fb.held_cancel < TASK_FAILED
-                && outranks(reason, fb.held_cancel)
-                && outranks(reason, fb.queued_cancel)
-            {
-                fb.queued_cancel = reason;
-            }
+        if fb.shield > 0 && outside {
+            add_reason(&mut fb.held, reason);
             return;
         }
-        if fb.cancel == 0 {
-            fb.cancel = reason;
-        } else if fb.cancel < TASK_FAILED && outranks(reason, fb.cancel) && outranks(reason, fb.queued_cancel) {
-            fb.queued_cancel = reason;
-        }
+        let mut seen = (fb.cancel, fb.queued_cancel);
+        add_reason(&mut seen, reason);
+        (fb.cancel, fb.queued_cancel) = seen;
         match fb.parked {
             None | Some(Park::None) | Some(Park::Lock) => {}
             Some(Park::Sleep(_)) => self.make_ready(f),
@@ -393,7 +420,7 @@ impl Machine<'_> {
         if reason == TASK_FAILED {
             // Raised once, like any failure (chapter 11.3).
             self.sched.fibers[self.sched.cur].cancel = 0;
-            let f = self.sched.fibers[self.sched.cur].task_failure;
+            let f = self.sched.fibers[self.sched.cur].first_failure();
             if f != 0 {
                 self.retain(f)?;
                 return Ok(Some(f));
@@ -500,7 +527,8 @@ impl Machine<'_> {
         let context = self.sched.fibers[me].context;
         self.retain(context)?;
         let (owner, owner_region) = if owned { (Some(me), self.sched.fibers[me].region) } else { (None, 0) };
-        self.sched.fibers.push(Fiber { context, owner, owner_region, ..Fiber::default() });
+        let in_cleanup = self.sched.fibers[me].shield > 0;
+        self.sched.fibers.push(Fiber { context, owner, owner_region, in_cleanup, ..Fiber::default() });
         let shared = Shared((self as *mut Machine<'_>).cast::<Machine<'static>>());
         let thread = std::thread::Builder::new()
             .name(format!("dovy-fiber-{id}"))
@@ -574,6 +602,9 @@ impl Machine<'_> {
                 self.counted.task_waits += 1;
                 self.sched.fibers[f].waiter = Some(me);
                 self.sched.fibers[me].parked = Some(Park::Join(f));
+                if before != 0 {
+                    self.cancel_fiber(f, CANCELLED);
+                }
                 self.park()?;
             }
             self.adopt(f)?;
@@ -667,7 +698,9 @@ impl Machine<'_> {
         }
         let me = self.sched.cur;
         let Some(o) = self.sched.fibers[me].owner else { return Ok(()) };
-        let first = self.sched.fibers[o].task_failure;
+        let in_cleanup = self.sched.fibers[me].in_cleanup;
+        let inside = usize::from(in_cleanup);
+        let first = self.sched.fibers[o].task_failure[inside];
         if first != 0 {
             if first != f {
                 self.attach_failure(first, f)?;
@@ -677,15 +710,16 @@ impl Machine<'_> {
         self.retain(f)?;
         self.owned_failures.insert(f);
         let region = self.sched.fibers[me].owner_region;
-        self.sched.fibers[o].task_failure = f;
-        self.sched.fibers[o].task_failure_region = region;
+        self.sched.fibers[o].task_failure[inside] = f;
+        self.sched.fibers[o].task_failure_region[inside] = region;
         for t in 0..self.sched.fibers.len() {
             let fb = &self.sched.fibers[t];
-            if t != me && fb.owner == Some(o) && !fb.done && fb.owner_region >= region {
+            let same = fb.owner == Some(o) && fb.in_cleanup == in_cleanup;
+            if t != me && same && !fb.done && fb.owner_region >= region {
                 self.cancel_fiber(t, SIBLING_FAILED);
             }
         }
-        self.cancel_fiber(o, TASK_FAILED);
+        self.cancel_from(o, TASK_FAILED, !in_cleanup);
         Ok(())
     }
 
@@ -697,7 +731,7 @@ impl Machine<'_> {
             return Ok(f);
         }
         let me = self.sched.cur;
-        let first = self.sched.fibers[me].task_failure;
+        let first = self.sched.fibers[me].first_failure();
         let sibling = self.load(f + 40, MTy::I64)? == SIBLING_FAILED;
         if first != 0 && (f == first || sibling) && self.sched.fibers[me].cancel == TASK_FAILED {
             self.sched.fibers[me].cancel = 0;
@@ -714,9 +748,10 @@ impl Machine<'_> {
     /// tasks, kept for their later failures to attach to, goes (as the
     /// runtime's `drop_task_failure`).
     pub(crate) fn drop_task_failure(&mut self) -> Result<(), Raise> {
-        let f = std::mem::take(&mut self.sched.fibers[self.sched.cur].task_failure);
-        if f != 0 {
-            self.release(f)?;
+        for f in std::mem::take(&mut self.sched.fibers[self.sched.cur].task_failure) {
+            if f != 0 {
+                self.release(f)?;
+            }
         }
         Ok(())
     }
@@ -729,21 +764,52 @@ impl Machine<'_> {
 
     /// As the runtime's `shield`: enter or leave a `close()` that a
     /// cancellation from outside waits for.
-    pub(crate) fn shield(&mut self, on: bool) {
+    pub(crate) fn shield(&mut self, on: bool) -> Result<(), Raise> {
         let from = self.sched.next_timer;
-        let fb = &mut self.sched.fibers[self.sched.cur];
+        let me = self.sched.cur;
+        if !on && self.sched.fibers[me].shield == 1 {
+            self.end_cleanup(me)?;
+        }
+        let fb = &mut self.sched.fibers[me];
         if on {
             if fb.shield == 0 {
-                fb.held_cancel = std::mem::take(&mut fb.cancel);
+                fb.held = (std::mem::take(&mut fb.cancel), std::mem::take(&mut fb.queued_cancel));
                 fb.shield_from = from;
             }
             fb.shield += 1;
         } else if fb.shield > 0 {
             fb.shield -= 1;
-            if fb.shield == 0 && fb.held_cancel != 0 {
-                fb.cancel = std::mem::take(&mut fb.held_cancel);
+            if fb.shield == 0 {
+                // Those held back come first, then what came inside.
+                let mut all = std::mem::take(&mut fb.held);
+                add_reason(&mut all, fb.cancel);
+                add_reason(&mut all, fb.queued_cancel);
+                (fb.cancel, fb.queued_cancel) = all;
             }
         }
+        Ok(())
+    }
+
+    /// The outermost `close()` ends: the failure of its tasks goes, or is
+    /// the surrounding block's when the cleanup did not see it.
+    fn end_cleanup(&mut self, me: usize) -> Result<(), Raise> {
+        let fb = &mut self.sched.fibers[me];
+        let f = std::mem::take(&mut fb.task_failure[1]);
+        if f == 0 {
+            return Ok(());
+        }
+        if fb.cancel == TASK_FAILED {
+            let first = fb.task_failure[0];
+            if first == 0 {
+                fb.task_failure[0] = f;
+                fb.task_failure_region[0] = fb.task_failure_region[1];
+                return Ok(());
+            }
+            fb.cancel = std::mem::take(&mut fb.queued_cancel);
+            self.attach_failure(first, f)?;
+        }
+        self.release(f)?;
+        Ok(())
     }
 
     pub(crate) fn catch_enter(&mut self) -> u64 {
@@ -758,9 +824,10 @@ impl Machine<'_> {
         let fb = &mut self.sched.fibers[self.sched.cur];
         let inner = fb.region;
         fb.region = outer;
-        let f = fb.task_failure;
-        if f != 0 && fb.task_failure_region >= inner {
-            fb.task_failure = 0;
+        let at = usize::from(fb.shield > 0);
+        let f = fb.task_failure[at];
+        if f != 0 && fb.task_failure_region[at] >= inner {
+            fb.task_failure[at] = 0;
             if fb.cancel == TASK_FAILED {
                 fb.cancel = 0;
             }
@@ -835,7 +902,10 @@ impl Machine<'_> {
                 m.owner = Some(me);
                 m.depth = 1;
             }
-            Some(o) if o == me => m.depth += 1,
+            Some(o) if o == me => {
+                m.depth += 1;
+                return Ok(());
+            }
             Some(_) => {
                 m.queue.push_back(me);
                 self.sched.fibers[me].depth = 1;
@@ -844,6 +914,7 @@ impl Machine<'_> {
                 self.park()?;
             }
         }
+        self.sched.fibers[me].locks += 1;
         Ok(())
     }
 
@@ -858,6 +929,7 @@ impl Machine<'_> {
             let waiting = std::mem::take(&mut m.waiting);
             m.queue.extend(waiting);
             self.hand_over(obj);
+            self.unlocked()?;
         }
         Ok(())
     }
@@ -924,6 +996,8 @@ impl Machine<'_> {
                     self.store(cell, MTy::I64, 1)?;
                     self.sched.onces.insert(cell, (self.sched.cur, Vec::new()));
                     self.onces.push(cell);
+                    let me = self.sched.cur;
+                    self.sched.fibers[me].locks += 1;
                     return Ok(true);
                 }
                 1 => {
@@ -955,12 +1029,25 @@ impl Machine<'_> {
         }
     }
 
-    pub(crate) fn once_finish(&mut self, cell: u64) {
+    pub(crate) fn once_finish(&mut self, cell: u64) -> Result<(), Raise> {
         if let Some((_, waiting)) = self.sched.onces.remove(&cell) {
             for f in waiting {
                 self.make_ready(f);
             }
         }
+        self.unlocked()
+    }
+
+    /// The fiber has given back a lock.
+    fn unlocked(&mut self) -> Result<(), Raise> {
+        let f = &mut self.sched.fibers[self.sched.cur];
+        f.locks -= 1;
+        if f.locks > 0 {
+            return Ok(());
+        }
+        let later = std::mem::take(&mut f.later);
+        self.retired.extend(later);
+        self.flush_retired()
     }
 
     /// Join the threads of done fibers that have finished, so that their

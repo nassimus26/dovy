@@ -68,10 +68,8 @@ fun shows(what: String, r: Result<Unit>, db: sql.Database, other: sql.Database):
     return Ok(())
 }
 
-fun main(): Result<Unit> {
-    let dir = fs.join(os.tempDir(), "dovy-sqlite-ended-${__wallNanos()}")
-    _ = fs.removeAll(dir)
-    fs.createDir(dir)?
+// Both connections close when it ends: Windows removes no open file.
+fun checks(dir: String): Result<Unit> {
     let db = sqlite.open("$dir/a.db")?
     let other = sqlite.open("$dir/a.db")?
     db.execute("pragma foreign_keys = on")?
@@ -87,6 +85,14 @@ fun main(): Result<Unit> {
         shows("around $how", s.around(how), db, other)?
     }
     shows("the next one", s.plain(6), db, other)?
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let dir = fs.join(os.tempDir(), "dovy-sqlite-ended-${__wallNanos()}")
+    _ = fs.removeAll(dir)
+    fs.createDir(dir)?
+    checks(dir)?
     fs.removeAll(dir)?
     return Ok(())
 }

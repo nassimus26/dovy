@@ -821,7 +821,10 @@ idle-timeout = "90s"</code></pre></div>
 <ul>
 <li>A setting's key is the field's name, or its <code>@Name</code>, under the field names of the values that hold it: <code>pool.maxSize</code>. <code>@ConfigRoot("pool")</code> binds a type to the table under that key, so a library's settings type can be loaded on its own, <code>config.load&lt;PoolConfig&gt;()</code>, from the same files as the application's.</li>
 <li><strong>Relaxed keys.</strong> A key matches its field whatever its case and separators: <code>maxSize</code>, <code>max-size</code>, <code>max_size</code> and <code>MAX_SIZE</code> are the same key in files and options; kebab case is the recommended spelling in files. An environment variable is the key in screaming snake case after the prefix.</li>
-<li><strong>Renamed keys.</strong> <code>@Renamed("pool.max-idle")</code> keeps reading an old key: the value is used, and a warning at start-up and in the editor names the new key, with a quick fix that renames it in the file. <code>@Deprecated("...")</code> on a field warns the same way wherever the key is set.</li>
+<li><strong>Renamed keys.</strong> <code>@Renamed("pool.max-idle")</code> keeps reading an old key, in every source (<code>APP_POOL_MAX_IDLE</code> for a variable)…<details class="more"><summary>Read more</summary>
+<p>…the value is used unless the same source gives the new key, and a warning on standard error at start-up, and one in the editor, name the new key, with a quick fix that renames it in the file.</p>
+<p><code>@Deprecated("...")</code> on a field warns the same way wherever the key is set.</p>
+</details></li>
 <li><strong>Unknown keys.</strong> A key that no configuration type of the program reads is an error at build time and in the editor, with the nearest known key suggested (<code>did you mean max-size?</code>).<details class="more"><summary>Read more</summary>
 <p>A file meant for something else can opt out with <code>dovy.ignore = ["legacy.*"]</code>. At run time <code>config.load&lt;T&gt;()</code> cannot know the other types, so it reports only the unknown keys under its own root.</p>
 </details></li>
@@ -846,7 +849,9 @@ idle-timeout = "90s"</code></pre></div>
 <p>Mark a secret with <code>@Hidden</code>: it is shown as <code>****</code> everywhere, and never written to the logs. Kubernetes and Docker secrets are read directly.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>@Hidden</code> marks a setting as a secret: masked as <code>****</code> by <code>show()</code>, <code>config.explain</code> and the observability endpoints (24.8), and never written to logs. A recorded run holds a digest of it only (<a href="33-costs-states-compatibility.html#334-recorded-runs">33.4</a>).</li>
+<li><code>@Hidden</code> marks a setting as a secret: masked as <code>****</code> by <code>show()</code>, <code>config.explain</code> and the observability endpoints (24.8), and never written to logs.<details class="more"><summary>Read more</summary>
+<p>When one is not of its type, in a configuration, a request, a row or a file of any format, the error names the field and does not quote what it held, nor the keys of its map. A recorded run holds a digest of it only (<a href="33-costs-states-compatibility.html#334-recorded-runs">33.4</a>).</p>
+</details></li>
 <li><code>Sources(secrets = "/run/secrets")</code> or <code>DOVY_CONFIG_SECRETS</code> reads a directory of one file per setting, named by its key (<code>database-url</code>, <code>pool.max-size</code>) or by its environment variable name: the layout of Kubernetes secrets and Docker secrets. Every value read from it is hidden as well.</li>
 <li>Writing a <code>@Hidden</code> setting in plain text in a configuration file kept in the repository is a warning in the build and the editor, which suggests <code>${env:...}</code> or <code>${file:...}</code>.</li>
 </ul>
@@ -1999,7 +2004,8 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>@Transactional</code> is implemented on methods of a class with a <code>sql.Database</code> field: the method's body moves to a private <code>__tx_&lt;name&gt;</code> and the method runs it through <code>Database.run</code>, so calls from inside the class go through the transaction too.</p>
-<p><code>Required</code>, <code>RequiresNew</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
+<p><code>Required</code>, <code>RequiresNew</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error.</p>
+<p>The database is the first one the class can name, else one that its superclass keeps private. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
 <p><code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it. <code>isolation</code> and <code>timeout</code> are applied.</p>
 <p>PostgreSQL takes the level with <code>begin</code> and MySQL just before it. SQLite and the database in memory run every transaction as serializable, unless SQLite was told to read uncommitted rows.</p>
 <p>Dovy-DB has the three levels from <code>ReadCommitted</code> up, and runs <code>ReadUncommitted</code> as <code>ReadCommitted</code>, as PostgreSQL does.</p>

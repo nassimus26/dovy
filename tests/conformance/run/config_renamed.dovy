@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 24.3, renamed keys: `config.load` names on standard error each
+// old key that gives a value, once, and never the value; nothing when the
+// new key gives it. `config.explain` prints the same in its text only.
+
+import config
+import config.{Sources}
+
+@Derive(Config)
+@ConfigRoot("pool")
+value Pool(
+    @Renamed("pool.max-idle") minIdle: Int = 2,
+    @Hidden @Renamed("pool.old.secret") password: String = "",
+    name: String = "",
+)
+
+fun load(env: Map<String, String>, args: List<String>) {
+    let s = Sources(dir = "/nowhere", env = env, args = args, dotEnv = "")
+    match config.load<Pool>(s) {
+        Ok(p) -> print("${p.minIdle} ${p.password.byteCount} `${p.name}`")
+        Err(e) -> print(e)
+    }
+}
+
+fun main() {
+    let old = ["APP_POOL_MAX_IDLE": "7", "APP_POOL_OLD_SECRET": "hunter-two"]
+    load(old, [])
+    load([:], ["--pool.max_idle=8"])
+    // The new key wins, from the same source or a later one.
+    load(["APP_POOL_MAX_IDLE": "7", "APP_POOL_MIN_IDLE": "9"], [])
+    load(["APP_POOL_MAX_IDLE": "7"], ["--pool.min-idle=10"])
+    load([:], ["--pool.max-idle=7", "--pool.min-idle=11"])
+    // An old key in a placeholder.
+    load([:], ["--pool.min-idle=12", "--pool.name=\${pool.max-idle} \${pool.max-idle}"])
+    // A value that is refused.
+    load(["APP_POOL_MAX_IDLE": "x"], [])
+    print(config.explain<Pool>(Sources(dir = "/nowhere", env = old, args = [], dotEnv = "")).ok() ?? "refused")
+}

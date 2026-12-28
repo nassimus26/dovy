@@ -179,13 +179,17 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
         m.release(scope)?;
         // The tasks that still run read what is released below.
-        m.release_once(true)?;
+        while m.release_once(true)? {}
         m.epoch_depth = 0;
         m.adopt_ended();
+        let mut rounds = 0;
         loop {
             m.flush_retired()?;
             m.collect(true)?;
-            if !m.release_onces()? {
+            let onces = m.release_onces()?;
+            rounds += 1;
+            // As the runtime's `LAST_ROUNDS`.
+            if !onces && (m.cycles.roots.is_empty() || rounds >= 100) {
                 break;
             }
         }
@@ -352,7 +356,8 @@ struct Machine<'p> {
     stdin: Vec<u8>,
     stdin_at: usize,
     /// Operations of lock-free collections under way, over all fibers,
-    /// and the words retired meanwhile: released once none is (28.4).
+    /// and the words retired meanwhile: released once none is, and the
+    /// fiber holds no lock (28.4).
     epoch_depth: usize,
     retired: Vec<u64>,
     /// Read the process's standard input as the program asks.
@@ -372,6 +377,8 @@ struct Machine<'p> {
     onces: Vec<u64>,
     /// The one that holds the program's root scope, once it is computed.
     root_scope: Option<u64>,
+    /// The root scopes closed in a row at the end of the program.
+    root_ends: u32,
     /// The text of each live failure block, by address.
     failure_texts: HashMap<u64, Vec<u8>>,
     /// Failures an owner raises itself, or attached to the first failure
@@ -437,6 +444,7 @@ impl<'p> Machine<'p> {
             found: Vec::new(),
             onces: Vec::new(),
             root_scope: None,
+            root_ends: 0,
             failure_texts: HashMap::new(),
             owned_failures: Default::default(),
             dying: Vec::new(),
@@ -693,10 +701,12 @@ impl<'p> Machine<'p> {
         self.set_count(b, c)
     }
 
-    /// Release the retired words: no operation of a lock-free collection
-    /// is under way.
-    fn flush_retired(&mut self) -> Result<(), Raise> {
-        while let Some(b) = self.retired.pop() {
+    /// Release the retired words, once no operation of a lock-free
+    /// collection is under way and the fiber holds no lock: what they hold
+    /// may take any in its `close()`.
+    pub(crate) fn flush_retired(&mut self) -> Result<(), Raise> {
+        while self.epoch_depth == 0 && self.sched.fibers[self.sched.cur].locks == 0 {
+            let Some(b) = self.retired.pop() else { break };
             self.release(b)?;
         }
         Ok(())
@@ -758,9 +768,9 @@ impl<'p> Machine<'p> {
             if close != 0 {
                 // What `close()` itself lets go of does not fail with it.
                 let failing = self.tasks_failing(false);
-                self.shield(true);
+                self.shield(true)?;
                 self.call_addr_c(close, &[b])?;
-                self.shield(false);
+                self.shield(false)?;
                 self.tasks_failing(failing);
             }
             let drop = self.load(info, MTy::Ptr)?;
@@ -1047,7 +1057,9 @@ impl<'p> Machine<'p> {
             if info != 0 {
                 let close = self.load(info + 24, MTy::Ptr)?;
                 if close != 0 {
+                    self.shield(true)?;
                     self.call_addr_c(close, &[b])?;
+                    self.shield(false)?;
                 }
             }
         }
@@ -2240,10 +2252,13 @@ impl<'p> Machine<'p> {
                 None
             }
             R::WordRetire => {
-                if self.epoch_depth == 0 {
-                    self.release(arg(0)?)?;
+                let w = (arg(0)? as i64).unsigned_abs();
+                let f = &mut self.sched.fibers[self.sched.cur];
+                if f.locks > 0 {
+                    f.later.push(w);
                 } else {
-                    self.retired.push(arg(0)?);
+                    self.retired.push(w);
+                    self.flush_retired()?;
                 }
                 None
             }
@@ -2253,9 +2268,7 @@ impl<'p> Machine<'p> {
             }
             R::EpochLeave => {
                 self.epoch_depth -= 1;
-                if self.epoch_depth == 0 {
-                    self.flush_retired()?;
-                }
+                self.flush_retired()?;
                 None
             }
             R::Stripe => Some(0),
@@ -2329,7 +2342,7 @@ impl<'p> Machine<'p> {
             R::CatchEnter => Some(self.catch_enter()),
             R::TasksFailing => Some(self.tasks_failing(arg(0)? != 0).into()),
             R::Shield => {
-                self.shield(arg(0)? as i64 > 0);
+                self.shield(arg(0)? as i64 > 0)?;
                 None
             }
             R::CatchLeave => {
@@ -2402,14 +2415,14 @@ impl<'p> Machine<'p> {
                 let (cell, v) = (arg(0)?, arg(1)?);
                 self.store(cell, MTy::I64, 2)?;
                 self.store(cell + 8, MTy::Ptr, v)?;
-                self.once_finish(cell);
+                self.once_finish(cell)?;
                 None
             }
             R::OnceFail => {
                 let (cell, v) = (arg(0)?, arg(1)?);
                 self.store(cell, MTy::I64, 3)?;
                 self.store(cell + 8, MTy::Ptr, v)?;
-                self.once_finish(cell);
+                self.once_finish(cell)?;
                 None
             }
             R::OnceFailed => Some(u64::from(self.load(arg(0)?, MTy::I64)? == 3)),
@@ -2512,9 +2525,19 @@ impl<'p> Machine<'p> {
     /// there was one.
     fn release_once(&mut self, root_alone: bool) -> Result<bool, Raise> {
         let next = match self.onces.iter().position(|c| Some(*c) == self.root_scope) {
-            Some(at) => Some(self.onces.remove(at)),
+            Some(at) => {
+                self.root_ends += 1;
+                if self.root_ends > ROOT_SCOPES {
+                    self.out.stderr.extend_from_slice(b"failure: the root scope does not end: a task that is cancelled starts another one each time\n");
+                    return Err(Raise::Exit(FAILURE_STATUS));
+                }
+                Some(self.onces.remove(at))
+            }
             None if root_alone => None,
-            None => self.onces.pop(),
+            None => {
+                self.root_ends = 0;
+                self.onces.pop()
+            }
         };
         let Some(cell) = next else { return Ok(false) };
         let state = self.load(cell, MTy::I64)?;
@@ -2526,6 +2549,10 @@ impl<'p> Machine<'p> {
         Ok(true)
     }
 }
+
+/// How many root scopes the end of the program closes in a row: more are
+/// tasks that never stop starting others.
+const ROOT_SCOPES: u32 = 100;
 
 fn err(r: Raise) -> Error {
     match r {

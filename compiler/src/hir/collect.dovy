@@ -2532,7 +2532,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 k += 1
             }
         }
-        if parents >= 0 and fromParent == null {
+        let unknown = fromParent != null and fromParent.text.startsWith("trait Unknown")
+        if parents >= 0 and not unknown {
             var supers: List<TraitRef> = []
             var superConds: List<List<Within>> = []
             for parent in tree.nodes(parents) {
@@ -4043,6 +4044,28 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         return out
     }
 
+    // Whether the member `name` was given by a trait that extends `above`.
+    fun givenBelow(name: String, above: Int, given: List<String>, by: List<Int>): Bool {
+        var i = 0
+        while i < given.count {
+            if given[i] == name {
+                return self.extends(by[i], above)
+            }
+            i += 1
+        }
+        return false
+    }
+
+    // Whether the trait `sub` extends `above`, itself or through others.
+    fun extends(sub: Int, above: Int): Bool {
+        for s in program.traits[sub].supers {
+            if s.id == above or self.extends(s.id, above) {
+                return true
+            }
+        }
+        return false
+    }
+
     // A trait with the traits it extends, their arguments put in.
     fun withSupers(tr: TraitRef, me: Type): List<TraitRef> {
         var out: List<TraitRef> = [tr]
@@ -4133,6 +4156,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // Defaults taken from a trait, by name.
         var defaults: List<String> = []
         var defaultFrom: List<String> = []
+        var defaultIds: List<Int> = []
         // Names that replace a trait's default.
         var replacedDefaults: List<String> = []
         let backing = backingParent(adt)
@@ -4292,6 +4316,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         continue
                     }
                     if mine == null {
+                        // Written again by a trait that extends this one:
+                        // the same member, forwarded already.
+                        let before = names[member.name]
+                        if before != null and self.givenBelow(member.name, tr.id, defaults, defaultIds) {
+                            funcs.add(before.id)
+                            continue
+                        }
                         if defaults.contains(member.name) {
                             var k = 0
                             while defaults[k] != member.name {
@@ -4306,6 +4337,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         if fw >= 0 {
                             defaults.add(member.name)
                             defaultFrom.add(t.name)
+                            defaultIds.add(tr.id)
                             names[member.name] = Member(if member.getter then GETTER else METHOD, fw)
                             funcs.add(fw)
                         } else {
@@ -4418,6 +4450,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     } else {
                         defaults.add(member.name)
                         defaultFrom.add(t.name)
+                        defaultIds.add(tr.id)
                         names[member.name] = Member(defaultKind(member), member.func)
                     }
                     funcs.add(member.func)
@@ -5111,7 +5144,8 @@ internal fun Collector.checkShared() {
                 }
             }
             let vis = visOf(a.tree, node)
-            if f.mutable and (vis == Vis.Pub or vis == Vis.Internal or vis == Vis.Protected) {
+            // A `lazy let` is changed by its getter only, a method.
+            if f.mutable and not isLazy and (vis == Vis.Pub or vis == Vis.Internal or vis == Vis.Protected) {
                 problem(a.file, a.tree, at, "the `var` field `${f.name}` of a `shared class` is changed only by its methods, which hold its lock", "make it private and add a method or a property")
             }
         }

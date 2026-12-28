@@ -355,6 +355,15 @@ pub extern "C" fn dovy_rt_use_cycles() {
     unsafe { COLLECT = Some(core::hint::black_box(collect as fn())) };
 }
 
+/// How many times the end of the program collects, at most, while each
+/// collection leaves new candidates.
+pub const LAST_ROUNDS: usize = 100;
+
+/// Whether candidates wait for a collection.
+pub fn left() -> bool {
+    !roots().is_empty()
+}
+
 pub fn collect_if_linked() {
     // SAFETY: one thread.
     if let Some(f) = unsafe { COLLECT } {
@@ -468,7 +477,9 @@ fn free_white(white: &[W], kids: &mut Vec<W>) {
     }
     for &b in white {
         if let Some(close) = info(b).and_then(|i| i.close) {
+            fiber::shield(true);
             close(b);
+            fiber::shield(false);
         }
     }
     for &b in white {

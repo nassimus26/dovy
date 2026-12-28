@@ -66,17 +66,96 @@ impl Lower<'_> {
     /// What `f` does with the elements, when it is an operation of `List`.
     fn list_op(&self, f: hir::FuncId) -> Option<ListOp> {
         let def = self.hir.func(f);
-        let hir::FuncKind::Method { adt, .. } = def.kind else { return None };
-        if def.span.file != self.hir.prelude_file || self.hir.adt(adt).name != "List" {
+        if def.span.file != self.hir.prelude_file {
             return None;
+        }
+        if matches!(def.name.as_str(), "List<T>.sorted" | "List<T>.sortedDescending") {
+            return Some(ListOp::Part);
+        }
+        let hir::FuncKind::Method { adt, .. } = def.kind else { return None };
+        match self.hir.adt(adt).name.as_str() {
+            "List" => {}
+            "Map" if def.name.ends_with(".values") || def.name.ends_with(".keys") => return Some(ListOp::Part),
+            _ => return None,
         }
         Some(match def.name.rsplit('.').next()? {
             "get" | "getUnchecked" => ListOp::Get,
             "set" | "__setUnchecked" => ListOp::Set,
-            "add" | "addAll" | "insert" | "reserve" => ListOp::Moves,
+            "add" | "insert" => ListOp::Adds,
+            "addAll" => ListOp::AddsAll,
+            "reserve" => ListOp::Moves,
+            "removeAt" => ListOp::Takes,
+            "take" | "drop" | "filter" | "reversed" | "sortedBy" | "sortedWith" | "copy" => ListOp::Part,
             "swap" | "sort" | "sortBy" | "sortDescending" | "sortWith" => ListOp::Sorts,
             _ => return None,
         })
+    }
+
+    /// For a function of the prelude that puts the elements of a list in
+    /// another order or another place: what it lets go of for good all the
+    /// same, by the numbers of [`crate::Program::let_go`]. `None` when that
+    /// is not known here.
+    ///
+    /// A sort writes each element over another, but the list and its sorted
+    /// copy hold all of them. With a `key`, the keys are its own. A `Map`
+    /// that closes its gaps has given back the values of the entries it
+    /// drops when they were removed, but still holds their keys.
+    pub(super) fn moves_of(&mut self, f: hir::FuncId, subst: &[(hir::ParamId, Ty)]) -> Option<Vec<u32>> {
+        let def = self.hir.func(f);
+        if def.span.file != self.hir.prelude_file {
+            return None;
+        }
+        let owner = match def.kind {
+            hir::FuncKind::Method { adt, .. } => Some(self.hir.adt(adt)),
+            _ => None,
+        };
+        let key = match (owner.map(|a| a.name.as_str()), def.name.rsplit('.').next()?) {
+            (
+                None,
+                "__mergeSort" | "__mergeSortOrd" | "__mergeSortCompare" | "__mergePass" | "__mergePassOrd"
+                | "__radixBy" | "__radixPlace" | "__gather",
+            )
+            | (
+                Some("List"),
+                "insert" | "removeAt" | "__sortedInto" | "sort" | "sortWith" | "sortDescending" | "sortBy",
+            ) => {
+                return Some(Vec::new());
+            }
+            (None, "min" | "max") if def.name.starts_with("List<T>.") => return Some(Vec::new()),
+            (Some("List"), "sortedBy" | "minBy" | "maxBy") => *def.generics.first()?,
+            (Some("Map"), "compact") => *owner?.generics.first()?,
+            _ => return None,
+        };
+        let ty = subst.iter().find(|(p, _)| *p == key).map(|(_, t)| *t)?;
+        match ty {
+            Ty::Bool | Ty::Char | Ty::Str | Ty::Int(_) | Ty::Float(_) => return Some(Vec::new()),
+            Ty::Dyn(_) => {}
+            _ => {
+                let (adt, _) = self.tys.adt_of(ty)?;
+                if self.hir.adt(adt).kind != hir::AdtKind::Class {
+                    return None;
+                }
+            }
+        }
+        let mut ends = vec![self.let_go_id(LetGo::Value(ty))];
+        // The list of the keys.
+        if let hir::FuncKind::Method { adt, .. } = def.kind
+            && self.hir.adt(adt).name == "List"
+        {
+            let keys = self.tys.app(adt, vec![ty]);
+            ends.push(self.let_go_id(LetGo::Value(keys)));
+        }
+        Some(ends)
+    }
+
+    /// The number of `what` in [`crate::Program::let_go`].
+    fn let_go_id(&mut self, what: LetGo) -> u32 {
+        let next = self.let_go.len() as u32;
+        let id = *self.let_go_ids.entry(what).or_insert(next);
+        if id == next {
+            self.let_go.push(what);
+        }
+        id
     }
 
     /// The classes of the objects whose locks `locked` takes, and what it
@@ -153,11 +232,7 @@ impl Lower<'_> {
             func.marks.values.push((p.base, p.offset));
             return;
         }
-        let next = self.let_go.len() as u32;
-        let id = *self.let_go_ids.entry(what).or_insert(next);
-        if id == next {
-            self.let_go.push(what);
-        }
+        let id = self.let_go_id(what);
         let one = (p.base, p.offset, id);
         if !func.marks.releases.contains(&one) {
             func.marks.releases.push(one);

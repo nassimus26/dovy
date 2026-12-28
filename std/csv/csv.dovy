@@ -258,7 +258,7 @@ fun cell<T>(text: String, path: String): Result<T, DecodeError> {
         }
         return Err(DecodeError(path, "`$text` is not a `${T.name}`"))
     } else if T.kind == Value and T.fields.count == 1 {
-        return Ok(T.construct { f -> cell(text, path)? })
+        return Ok(T.construct { f -> readOf(cell(text, path), f.annotation<Hidden>() != null)? })
     } else if T.name == "String" {
         return Ok(text)
     } else if T.name == "Int" {
@@ -282,6 +282,13 @@ fun cell<T>(text: String, path: String): Result<T, DecodeError> {
     } else {
         compileError("a CSV cell does not hold a `${T.name}`")
     }
+}
+
+// What was read of a field. The reason of an error may quote the value,
+// which that of a `@Hidden` one does not show.
+fun readOf<T>(r: Result<T, DecodeError>, hidden: Bool): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if hidden and e.reason != "missing" then DecodeError(e.path, "the value cannot be read") else e)
 }
 
 fun record<T>(names: List<String>, row: List<String>, line: Int): Result<T, DecodeError> {
@@ -313,9 +320,9 @@ fun record<T>(names: List<String>, row: List<String>, line: Int): Result<T, Deco
                 comptime if f.hasCodec(Format.Csv) {
                     // An empty cell is the null of a nullable field.
                     let held = if row[at] == "" and f.codecShape(Format.Csv).isOptional { codec.Datum.Null } else { codec.Datum.Text(row[at]) }
-                    coded(f.readWith(Format.Csv, codec.Reader(Format.Csv, held)), path)?
+                    readOf(coded(f.readWith(Format.Csv, codec.Reader(Format.Csv, held)), path), f.annotation<Hidden>() != null)?
                 } else {
-                    cell(row[at], path)?
+                    readOf(cell(row[at], path), f.annotation<Hidden>() != null)?
                 }
             }
         }

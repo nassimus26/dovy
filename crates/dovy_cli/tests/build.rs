@@ -1362,6 +1362,12 @@ fn workspace_groups_choose_what_is_built_and_tested() {
     let out = dovy(ws, &["check", "--group", "all", "--watch"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("choose a member of the workspace with `-p`"), "{}", stderr(&out));
+    // A wrong name is not the whole workspace.
+    for command in ["check", "build"] {
+        let out = dovy(ws, &[command, "packages/utils"]);
+        assert!(!out.status.success(), "{command}");
+        assert!(stderr(&out).contains("cannot open packages/utils"), "{}", stderr(&out));
+    }
     // A member is still a project of its own.
     let out = dovy(&ws.join("packages/extra"), &["build"]);
     assert!(out.status.success(), "{}", stderr(&out));

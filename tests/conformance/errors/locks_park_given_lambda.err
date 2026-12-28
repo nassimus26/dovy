@@ -1,0 +1,22 @@
+error: `Store.change` holds the lock of `Store` while it runs this lambda, and `nap` may park (nap → `sleep`)
+  --> locks_park_given_lambda.dovy:33:5
+   |
+33 |     inside(a, nap)
+   |     ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: `locked<Store, Store, Unit>` holds two locks while it runs this lambda, and `nap` may park (nap → `sleep`)
+  --> locks_park_given_lambda.dovy:37:5
+   |
+37 |     both(a, b, nap)
+   |     ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: `locked<Store, Store, Unit>` holds two locks while it runs this lambda, and `Slow.show` may park (Slow.show → nap → `sleep`)
+  --> locks_park_given_lambda.dovy:41:5
+   |
+41 |     locked(a, b) { print("$slow") }
+   |     ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: could not compile `locks_park_given_lambda`: 3 errors

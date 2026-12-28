@@ -145,8 +145,14 @@ fun main(): Result<Unit> {
 /// What is not recorded yet ends the recording, never the program; the
 /// replay stops there, and names the operation and where it is.
 fn stops_at(name: &str, program: &str, whole: &str, before: &str, what: &str) {
+    for mode in [&["run"][..], &["run", "--release"]] {
+        stops_in(name, mode, program, whole, before, what);
+    }
+}
+
+fn stops_in(name: &str, mode: &[&str], program: &str, whole: &str, before: &str, what: &str) {
     let dir = project(name, program);
-    let first = dovy(&dir, &["run", "--record", "t.dovytrace", "t.dovy"], &[]);
+    let first = dovy(&dir, &[mode, &["--record", "t.dovytrace", "t.dovy"]].concat(), &[]);
     let err = text(&first.stderr);
     assert!(first.status.success(), "{err}");
     assert_eq!(text(&first.stdout), whole, "the recorded program runs to its end");

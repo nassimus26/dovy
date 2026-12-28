@@ -237,7 +237,9 @@
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> done on macOS and Linux (x86-64 and Arm64), for both compilers, without a flag: the endpoint does not exist until a tool attaches.</p>
 <p><code>dovy monitor PID</code> leaves the file <code>/tmp/dovy-UID/PID.attach</code> and sends <code>SIGURG</code>, which a program that does not expect it ignores; the runtime then listens on <code>/tmp/dovy-UID/PID.sock</code>, in a directory only the user can open, and answers the counters, the stack of every fiber (running ones included) and the profilers of 20.9.</p>
-<p><code>SIGQUIT</code> prints the stacks on standard error, unless the program or a library handles that signal; <code>DOVY_DIAGNOSTICS=off</code> leaves both signals alone. Left: Windows, the remote endpoint with mutual TLS or a token, the task tree.</p>
+<p><code>SIGQUIT</code> prints the stacks on standard error, unless the program or a library handles that signal; <code>DOVY_DIAGNOSTICS=off</code> leaves both signals alone.</p>
+<p><code>[profile] monitor = false</code> in <code>dovy.toml</code> builds the program without the endpoint, the profilers and the flight recorder of 20.9, which makes it 55 to 75 KB smaller: it runs as with <code>DOVY_DIAGNOSTICS=off</code>, <code>dovy monitor</code> and <code>dovy profile</code> say that it does not answer, and the counters of 20.10 stay.</p>
+<p>Left: Windows, the remote endpoint with mutual TLS or a token, the task tree.</p>
 </details>
 <h2 id="207-post-mortem">20.7 Post-mortem</h2>
 <p>After a crash, open the core file with <code>dovy debug core FILE</code>, and look at the fibers and the variables as in a live program.</p>
@@ -342,6 +344,7 @@ size = "8 MB"      # a power of two from 1 MB to 64 MB, 2 MB when not given</cod
 <li>A program can drive its own profiler through <code>runtime.profile</code> (start, stop, dump, annotate the recording with spans), for example to record a single slow request.</li>
 <li>Continuous profiling: <code>otel.install(endpoint, serviceName, profiles = true)</code> sends the flight recorder's samples, waits and sampled allocations to a collector every interval, each once, so a fleet is profiled all the time at flight-recorder cost.<details class="more"><summary>Read more</summary>
 <p>The document is OTLP's <code>v1development</code> profiles in the JSON encoding, with the profiles <code>cpu</code>, <code>off_cpu</code> (the attribute <code>dovy.wait</code> says what was waited for) and <code>allocated_space</code>.</p>
+<p>On Windows, which has no flight recorder yet, <code>exportProfiles</code> returns an error that says so, and <code>install</code> says it once in the log and exports the rest.</p>
 </details></li>
 </ul>
 </details>

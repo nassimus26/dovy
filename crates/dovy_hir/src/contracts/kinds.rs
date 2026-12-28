@@ -249,6 +249,10 @@ impl Reader<'_> {
             _ => {}
         }
         let at = self.reached(node, node)?;
+        // The condition was refused where it is written, which is said once.
+        if of.parts.is_empty() {
+            return Err((what.text_range(), String::new(), String::new()));
+        }
         let mut said = Vec::new();
         for part in &of.parts {
             let outer = self.it.replace(Of { at: at.clone(), part: part.clone(), name: of.name.clone() });

@@ -249,6 +249,9 @@ pub(super) struct Flow<'c, 'a> {
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     pub trying: usize,
+    /// An error was found in a value that is known never to meet what it is
+    /// for: facts that contradict each other after it may come from it.
+    refused: bool,
     pub opaque: Opaque,
     /// The tests of the body are noted, with what is known of them.
     tests: tested::Tests,
@@ -451,6 +454,7 @@ fn begin<'c, 'a>(
         results: None,
         plain: false,
         trying: 0,
+        refused: false,
         opaque,
         tests,
         proofs: HashMap::new(),
@@ -1975,6 +1979,14 @@ impl Flow<'_, '_> {
             self.st = here.with(&says);
             if let Some(p) = a.pat {
                 self.bind(p, v);
+                // A name for the whole subject holds the subject's value:
+                // what the predicates of its type say is said of both.
+                if let (Some(s), PatKind::Bind(l) | PatKind::Type { bind: Some(l), .. }) =
+                    (scrutinee, self.ck.body.pats[p.0 as usize].kind.clone())
+                {
+                    self.holds_value((l, Vec::new()), Some(s));
+                    self.begun(l);
+                }
             }
             if let Some(g) = a.guard {
                 let t = self.test(g);
@@ -2264,8 +2276,9 @@ impl Flow<'_, '_> {
         if self.trying == 0 && self.ck.reports() {
             self.listed = self.list(ask, goal.as_ref().filter(|_| numeric && self.st.live), &said, proved);
         }
-        let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
+        let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g)) && self.may_run();
         if self.trying == 0 {
+            self.refused |= never;
             if never {
                 let rules = || "what is known here about its fields rules it out".to_string();
                 let why = what.as_ref().map_or_else(rules, |what| self.known_of(ty, what, ask.cond));
@@ -2646,6 +2659,13 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// Whether the code here may run, for all that is known: nothing is
+    /// disproved where facts contradict each other, also those that say
+    /// nothing of it (32.8).
+    fn may_run(&self) -> bool {
+        self.refused || !self.st.facts.contradict()
+    }
+
     /// Whether the clause `c`, which says `goal` here, needs no check: it
     /// is proved, or it cannot hold and that is said. It is a fact after.
     fn settled(
@@ -2674,8 +2694,9 @@ impl Flow<'_, '_> {
         if proved {
             return true;
         }
-        if goal.as_ref().is_some_and(|g| self.st.refutes(g)) {
+        if goal.as_ref().is_some_and(|g| self.st.refutes(g)) && self.may_run() {
             if self.trying == 0 {
+                self.refused = true;
                 self.never_holds(c, func, each, range);
             }
             return true;

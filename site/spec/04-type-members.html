@@ -166,7 +166,7 @@ class User(pub id: Int, pub var name: String, pub var email: String? = null)</co
 </ul>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>lazy let</code> fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a <code>pub</code> one writes its type, and one with a setter is an error.</p>
-<p>The value is computed by the fiber that reads it first, as any method of the class runs; a <code>shared class</code> serializes it like its other members.</p>
+<p>The value is computed by the fiber that reads it first, as any method of the class runs; a <code>shared class</code> serializes it like its other members, so its <code>lazy let</code> may be <code>pub</code> where a <code>var</code> may not.</p>
 </details>
 <h2 id="42-construction">4.2 Construction</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let m = Money(Decimal("9.99"))

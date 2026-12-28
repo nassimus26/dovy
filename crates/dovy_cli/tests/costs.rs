@@ -83,6 +83,29 @@ fn generated_code_is_where_it_was_asked_for() {
     }
 }
 
+/// The code of `made.dovy` that annotations make, line by line.
+#[test]
+fn made_code_costs_at_the_lines_that_ask_for_it() {
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["check", "made.dovy", "--costs", "all", "--deep"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/costs"))
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    for line in [
+        "@Logged<Int, Int> (made.dovy:10)",
+        "11  print(\"> ${target.name}\")  allocation always: a new string",
+        "Person.show (made.dovy:28)",
+        "Plain.label (made.dovy:31)",
+        "19  fun label(): String",
+        "SentBuilder.build (made.dovy:34)",
+        "cube__valueAndGrad (made.dovy:38)",
+    ] {
+        assert!(said.contains(line), "{line}:\n{said}");
+    }
+}
+
 #[test]
 fn deep_needs_costs() {
     let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["check", "--deep"]).output().unwrap();

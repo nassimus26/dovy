@@ -1,0 +1,8 @@
+error: `Store.change` holds the lock of `Store` while it runs this lambda, and `nap` may park (nap → `sleep`)
+  --> locks_park_given_through.dovy:23:5
+   |
+23 |     hand(Store(), nap)
+   |     ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: could not compile `locks_park_given_through`: 1 error

@@ -177,6 +177,14 @@ fn from_superclass(cx: &Cx, id: AdtId, name: &str, f: FuncId) -> bool {
     parent_of(cx, id).is_some_and(|p| matches!(cx.members[p.0 as usize].get(name), Some(Member::Method(g)) if *g == f))
 }
 
+/// Whether `f` is the method made to run a `@Transactional` body of `id`: it
+/// reads the class's database also when a superclass keeps it private.
+pub(crate) fn runs_transaction(cx: &Cx, id: AdtId, f: FuncId) -> bool {
+    let name = cx.hir.funcs[f.0 as usize].name.rsplit('.').next().unwrap_or_default();
+    matches!(cx.sources[f.0 as usize], Source::Generated { .. })
+        && cx.members[id.0 as usize].contains_key(&format!("__tx_{name}"))
+}
+
 /// The method `made` takes the place of the body `f` of `id` wherever a call
 /// finds a method by more than its name: in the traits the class implements,
 /// in its subclasses, and among what a subclass may replace. The body stays
@@ -217,13 +225,21 @@ fn stand_in(cx: &mut Cx, id: AdtId, name: &str, f: FuncId, made: FuncId) {
 
 fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
     let def = cx.hir.adts[id.0 as usize].clone();
-    let db = def
-        .fields
-        .iter()
-        .find(|fl| {
+    let databases = || {
+        def.fields.iter().filter(|fl| {
             let shown = cx.hir.show(fl.ty);
             shown == "Database" || shown.ends_with(".Database")
         })
+    };
+    // One that a superclass keeps to itself comes last: its methods run on
+    // it, but the class would not know it.
+    let hidden = |name: &str| {
+        cx.member_vis[id.0 as usize].get(name) == Some(&Vis::Private)
+            && cx.member_owner[id.0 as usize].get(name).is_some_and(|o| *o != id)
+    };
+    let db = databases()
+        .find(|fl| !hidden(&fl.name))
+        .or_else(|| databases().next())
         .map(|fl| fl.name.clone())
         .ok_or_else(|| format!("`{}` has no `sql.Database` field to run the transaction on", def.name))?;
     let func = cx.hir.funcs[f.0 as usize].clone();

@@ -154,12 +154,12 @@ impl FnLower<'_, '_> {
     pub(super) fn close_use(&mut self, close: ExprId) {
         let exn = self.exn_local();
         let exn_place = Place::local(exn, MTy::Ptr);
+        // A `close()` is not interrupted: a cancellation from outside waits
+        // until it returns (10.12, 11.4).
+        self.shield(1);
         let first = self.in_handler.then(|| {
             let saved = self.new_local(MTy::Ptr);
             self.assign(Place::local(saved, MTy::Ptr), Rvalue::Use(Operand::Copy(exn_place)));
-            // The cleanup of a failing block is not interrupted: a
-            // cancellation from outside waits until it returns (11.4).
-            self.shield(1);
             saved
         });
         let (report, after) = (self.new_block(), self.new_block());
@@ -182,9 +182,7 @@ impl FnLower<'_, '_> {
             }
         }
         self.term_to(Terminator::Goto(after), after);
-        if first.is_some() {
-            self.shield(-1);
-        }
+        self.shield(-1);
     }
 
     fn shield(&mut self, by: i64) {

@@ -277,6 +277,15 @@ fn run(what: Run) {
     }
 }
 
+/// How many times the end of the program collects, at most, while each
+/// collection leaves new candidates.
+pub(crate) const LAST_ROUNDS: usize = 100;
+
+/// Whether candidates wait for a collection.
+pub(crate) fn left() -> bool {
+    state().roots.len > 0
+}
+
 /// Run a whole collection, if the program linked the collector.
 pub(crate) fn collect_if_linked() {
     run(Run::All);
@@ -496,7 +505,9 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
             if !info.is_null()
                 && let Some(close) = (*info).close
             {
+                crate::fiber::shield(1);
                 close(header(b));
+                crate::fiber::shield(-1);
                 crate::effect_gone();
             }
         }

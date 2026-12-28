@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A scope closes just as its tasks begin to sleep: each is cancelled, also
+// the one that the cancellation reaches as its `sleep` starts (11.4).
+
+fun main() {
+    for _ in 0..<150 {
+        use scope = TaskScope()
+        for _ in 0..<60 {
+            scope.spawn { sleep(1h) }
+        }
+    }
+    print("all ended")
+}

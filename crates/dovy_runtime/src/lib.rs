@@ -56,8 +56,20 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// `fun main`. A C library has no `main`, and sets up its runtime at the
 /// first call from C (chapter 15.2). `entry` is passed rather than linked
 /// by name so that the same runtime archive serves both.
+///
+/// A program built this way answers `dovy monitor` and `dovy profile` and
+/// keeps a flight recording (chapter 20.6); one built with
+/// `[profile] monitor = false` enters through [`dovy_rt_main_bare`], and
+/// the code of those is left out of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    diag::use_monitor();
+    dovy_rt_main_bare(argc, argv, entry)
+}
+
+/// [`dovy_rt_main`] for a program built with `[profile] monitor = false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_bare(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
     sys::tune_allocator();
     start_counting();
     stats::init();
@@ -85,11 +97,19 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // sees only real leaks; then the `lazy let`s. Cycles go first: a
         // `close()` of an object in one may use a `lazy let` (a timeout
         // uses the deadline's context key). What a release computes or
-        // leaves in a cycle again is released on the next round.
+        // leaves in a cycle again is released on the next round, as is a
+        // cycle that a `close()` made: a `close()` that always makes
+        // another object to close does not keep the program from ending.
+        let mut rounds = 0;
         loop {
-            epoch::flush();
+            // A task that a `close()` of these starts ends with the root
+            // scope, in `release_onces`; what it retired is released on
+            // the next round, as is what the `close()` of a cycle retired.
+            let retired = epoch::flush();
             cycles::collect_if_linked();
-            if !fiber::release_onces() {
+            let onces = fiber::release_onces();
+            rounds += 1;
+            if !onces && !retired && !epoch::left() && (!cycles::left() || rounds >= cycles::LAST_ROUNDS) {
                 break;
             }
         }
@@ -490,6 +510,14 @@ fn atomic(c: u64) -> bool {
 pub extern "C" fn dovy_rt_main_closed(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
     SOLO.store(true, Ordering::Relaxed);
     dovy_rt_main(argc, argv, entry)
+}
+
+/// [`dovy_rt_main_closed`] for a program built with
+/// `[profile] monitor = false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_closed_bare(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    SOLO.store(true, Ordering::Relaxed);
+    dovy_rt_main_bare(argc, argv, entry)
 }
 
 /// The count word, read once.
@@ -2658,6 +2686,13 @@ mod trace {
         tables().map(|t| t.name_from(start)).find(|n| !n.is_empty()).unwrap_or(b"")
     }
 
+    /// Whether an option of the command line that may give a secret
+    /// (`dovy_mir::Program::hidden`) is one that `f` knows.
+    pub fn any_hidden(f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        let t = first();
+        (0..t.u32_at(4)).any(|i| t.file_name(i).strip_prefix(b"<hidden>").is_some_and(&mut *f))
+    }
+
     /// How the objects were built (`dovy_codegen::built`): a bit for each
     /// backend that made one, and bit 0 when all are release builds'. A dev
     /// build may hold a part compiled as a release build's (`@Optimize`).
@@ -2820,6 +2855,131 @@ mod trace {
         write(b"", frames, skip, pc, fp, OVERFLOW_FRAMES, out)
     }
 
+    /// The system's unwinder, which every image's unwind information
+    /// serves.
+    #[cfg(windows)]
+    mod win {
+        use core::ffi::c_void;
+        unsafe extern "system" {
+            pub fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut u32;
+            pub fn RtlVirtualUnwind(
+                kind: u32,
+                base: u64,
+                pc: u64,
+                entry: *mut u32,
+                context: *mut u8,
+                handler_data: *mut *mut c_void,
+                establisher: *mut u64,
+                pointers: *mut c_void,
+            ) -> *mut c_void;
+            pub fn RtlCaptureContext(context: *mut u8);
+        }
+        /// `CONTEXT`, 16-aligned, and where it holds the frame pointer (`rbp`,
+        /// `x29`), the stack pointer and the program counter.
+        #[repr(C, align(16))]
+        pub struct Context(pub [u8; SIZE]);
+        #[cfg(target_arch = "x86_64")]
+        const SIZE: usize = 1232;
+        #[cfg(target_arch = "x86_64")]
+        const PLACES: [usize; 3] = [0xA0, 0x98, 0xF8];
+        #[cfg(target_arch = "aarch64")]
+        const SIZE: usize = 912;
+        #[cfg(target_arch = "aarch64")]
+        const PLACES: [usize; 3] = [0xF0, 0x100, 0x108];
+
+        /// The end of the stack this thread runs on, a fiber's or its own,
+        /// from the thread's information block.
+        fn stack_end() -> usize {
+            let v: usize;
+            // SAFETY: a field of that block, which `fiber::arch::switch`
+            // keeps for each fiber.
+            unsafe {
+                #[cfg(target_arch = "x86_64")]
+                core::arch::asm!("mov {}, gs:[0x08]", out(reg) v, options(nostack, readonly, preserves_flags));
+                #[cfg(target_arch = "aarch64")]
+                core::arch::asm!("ldr {}, [x18, #0x08]", out(reg) v, options(nostack, readonly, preserves_flags));
+            }
+            v
+        }
+
+        /// Call `f` with each return address of the running code, innermost
+        /// first, until it says to stop or the stack ends.
+        pub fn each_caller(f: &mut dyn FnMut(usize) -> bool) {
+            /// No stack that is asked for its place is walked further.
+            const STEPS: usize = 1024;
+            let mut ctx = Context([0; SIZE]);
+            // SAFETY: the context is writable, and aligned as asked.
+            unsafe { RtlCaptureContext(ctx.0.as_mut_ptr()) };
+            let get = |ctx: &Context, i: usize| {
+                let at = PLACES[i];
+                u64::from_le_bytes(ctx.0[at..at + 8].try_into().unwrap_or([0; 8])) as usize
+            };
+            let high = stack_end();
+            for _ in 0..STEPS {
+                let (fp, sp, pc) = (get(&ctx, 0), get(&ctx, 1), get(&ctx, 2));
+                let mut base = 0u64;
+                // SAFETY: a lookup in the loaded images' tables.
+                let entry = unsafe { RtlLookupFunctionEntry(pc as u64, &mut base, core::ptr::null_mut()) };
+                if entry.is_null() {
+                    // A Dovy function without unwind information keeps a
+                    // frame record at its frame pointer. Other code without
+                    // any starts a fiber: nothing called it.
+                    let fits = fp >= sp && fp.is_multiple_of(8) && fp.checked_add(16).is_some_and(|end| end <= high);
+                    if !fits || !super::is_dovy(pc) {
+                        return;
+                    }
+                    // SAFETY: two words of this stack.
+                    let (up, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
+                    for (at, v) in PLACES.into_iter().zip([up, fp + 16, ret]) {
+                        ctx.0[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
+                    }
+                } else {
+                    let (mut data, mut establisher) = (core::ptr::null_mut(), 0u64);
+                    // SAFETY: `entry` is that of the function at `pc`, whose
+                    // registers the context holds.
+                    unsafe {
+                        RtlVirtualUnwind(
+                            0,
+                            base,
+                            pc as u64,
+                            entry,
+                            ctx.0.as_mut_ptr(),
+                            &mut data,
+                            &mut establisher,
+                            core::ptr::null_mut(),
+                        )
+                    };
+                }
+                let (now, ret) = (get(&ctx, 1), get(&ctx, 2));
+                // On Arm, a function that saves nothing leaves `sp` as it is.
+                if ret == 0 || now < sp || now >= high || (now == sp && ret == pc) || !f(ret) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether the return address `ret` is in Dovy code.
+    #[cfg(windows)]
+    fn is_dovy(ret: usize) -> bool {
+        tables().any(|t| t.function_at(ret.wrapping_sub(1)).is_some())
+    }
+
+    /// The return addresses in Dovy code of the running stack, innermost
+    /// first, into `out` from `from` on; where they end.
+    #[cfg(windows)]
+    pub fn own_frames(out: &mut [usize], from: usize) -> usize {
+        let mut n = from;
+        win::each_caller(&mut |ret| {
+            if n < out.len() && is_dovy(ret) {
+                out[n] = ret;
+                n += 1;
+            }
+            n < out.len()
+        });
+        n
+    }
+
     /// The frame pointer and return address of the caller of the Dovy
     /// function at `pc` (0 when unknown) whose frame pointer is `fp`.
     /// Compiled Dovy code keeps frame pointers: the caller's frame pointer
@@ -2844,24 +3004,7 @@ mod trace {
     /// would undo the later steps from the wrong stack pointer.
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn caller(pc: usize, fp: usize) -> Option<(usize, usize)> {
-        use core::ffi::c_void;
-        unsafe extern "system" {
-            fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut u32;
-            fn RtlVirtualUnwind(
-                kind: u32,
-                base: u64,
-                pc: u64,
-                entry: *mut u32,
-                context: *mut u8,
-                handler_data: *mut *mut c_void,
-                establisher: *mut u64,
-                pointers: *mut c_void,
-            ) -> *mut c_void;
-        }
-        // `CONTEXT`: 1232 bytes, 16-aligned; Rsp at 0x98, Rbp at 0xA0,
-        // Rip at 0xF8.
-        #[repr(C, align(16))]
-        struct Context([u8; 1232]);
+        use win::{Context, RtlLookupFunctionEntry, RtlVirtualUnwind};
         /// The function holding `pc`, its image, the distance from the
         /// stack pointer after its prologue to its frame register (`rbp`),
         /// when it keeps one, and whether it keeps a frame record at its

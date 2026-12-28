@@ -219,6 +219,10 @@ impl Flow<'_, '_> {
         let cond = self.cond_at(self.ck.body.locals[l.0 as usize].ty, &a.path);
         let path = a.path.clone();
         let p = match a.asks {
+            // The whole of `l` is the place its reads have: a second one would
+            // take a proof to its limits sooner (32.9).
+            Asks::Itself if path.is_empty() => self.place_held(Key::Local(l), a.ty, cond),
+            Asks::Count if path.is_empty() => self.place_held(Key::Count(l), Ty::Unit, cond),
             Asks::Itself => self.place_held(Key::Field(l, path), a.ty, cond),
             Asks::Count => self.place_held(Key::FieldCount(l, path), Ty::Unit, cond),
             Asks::Flag => self.place(Key::Flag(l, path), 0, 1),

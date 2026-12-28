@@ -15,11 +15,14 @@
 //! plus a byte offset.
 
 pub mod counts;
+mod each;
 pub mod effects;
+mod fast;
 mod held;
 mod lambdas;
 mod lent;
 mod letgo;
+mod listed;
 mod lockorder;
 pub mod lower;
 pub mod moved;
@@ -181,6 +184,10 @@ pub struct Program {
     pub type_infos: Vec<TypeInfo>,
     /// The enum tags the debug information names.
     pub tags: Vec<TagNames>,
+    /// In a program built for a recorded run, the options of its command
+    /// line that may give a secret ([`dovy_hir::hidden_options`]); the trace
+    /// table has them after the files, each after [`HIDDEN`].
+    pub hidden: Vec<String>,
     /// The function `fun main` lowers to; the backend emits `dovy_entry`,
     /// which the runtime calls, as a call to it.
     pub entry: Option<FuncId>,
@@ -269,7 +276,18 @@ pub struct Foreign {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForeignId(pub u32);
 
+/// What comes before each of [`Program::hidden`] in the trace table's list
+/// of files: no path starts so.
+const HIDDEN: &str = "<hidden>";
+
 impl Program {
+    /// The names the trace table lists as files: the program's, then its
+    /// hidden options.
+    pub fn table_files(&self) -> Vec<String> {
+        let files = self.files.iter().map(|f| f.display.clone());
+        files.chain(self.hidden.iter().map(|h| format!("{HIDDEN}{h}"))).collect()
+    }
+
     pub fn new(ptr_bytes: u32) -> Program {
         let s = Layout {
             size: 2 * ptr_bytes,
@@ -305,6 +323,7 @@ impl Program {
             locks: dovy_hir::effects::Locks::default(),
             type_infos: Vec::new(),
             tags: Vec::new(),
+            hidden: Vec::new(),
             entry: None,
             ptr_bytes,
             foreigns: Vec::new(),
@@ -735,14 +754,14 @@ pub struct Statement {
     pub unwind: Option<BlockId>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Base {
     Local(LocalId),
     /// The memory a pointer local points to.
     Deref(LocalId),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Place {
     pub base: Base,
     pub offset: u32,

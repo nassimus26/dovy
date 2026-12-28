@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The operations of a collection that let go of an element are errors under
+// the lock of an object, when its `close()` may wait (chapter 11.6): one that
+// replaces it, one that takes it out and gives it to nobody, and new keys
+// made for a sort.
+shared class Conn(pub let k: Int) : Closeable, Ord {
+    pub override fun compare(other: Conn): Int = k.compare(other.k)
+
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+shared class Pool {
+    var all: List<Conn> = []
+    var byKey: Map<Int, Conn> = [:]
+
+    pub fun fill(c: Conn) {
+        all.add(c)
+    }
+
+    pub fun replace(c: Conn) {
+        all[0] = c
+    }
+
+    pub fun put(c: Conn) {
+        byKey[c.k] = c
+    }
+
+    pub fun drop() {
+        _ = all.removeAt(0)
+    }
+
+    pub fun clear() {
+        all.clear()
+    }
+
+    pub fun byNewKeys(): Int = all.sortedBy({ Conn(it.k) }).count
+
+    pub fun partThenClear(): Int {
+        let part = all.filter { it.k > 2 }
+        all.clear()
+        return part.count
+    }
+}
+
+fun main() {
+    let pool = Pool()
+    let c = Conn(3)
+    pool.fill(c)
+    pool.replace(c)
+    pool.put(c)
+    pool.drop()
+    pool.clear()
+    print(pool.byNewKeys() + pool.partThenClear())
+}

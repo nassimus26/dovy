@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `close()` under two cancellations, an outer timeout's and then its
+// scope's, runs to its end, also when a timeout armed inside it ends
+// meanwhile (11.4).
+
+import sync.{Atomic}
+import time.Instant
+
+shared class Res(name: String, inside: Atomic<Bool>) : Closeable {
+    pub fun close() {
+        inside.store(true)
+        _ = timeout(60ms) { sleep(5s) }
+        sleep(1ms)
+        print("$name cleaned up")
+    }
+}
+
+// Both come during the `close()`.
+fun during() {
+    let inside = Atomic(false)
+    let scope = TaskScope()
+    scope.spawn {
+        _ = timeout(20ms) {
+            use r = Res("during", inside)
+            _ = r
+        }
+    }
+    while not inside.load() {
+        sleep(1ms)
+    }
+    sleep(40ms)
+    scope.close()
+}
+
+// Both come before it, while the task looks at neither.
+fun before() {
+    let begun = Atomic(false)
+    let scope = TaskScope()
+    scope.spawn {
+        _ = timeout(5ms) {
+            use r = Res("before", Atomic(false))
+            _ = r
+            begun.store(true)
+            let from = Instant.now()
+            while from.elapsed() < 60ms {}
+        }
+    }
+    while not begun.load() {
+        sleep(1ms)
+    }
+    sleep(20ms)
+    scope.close()
+}
+
+fun main() {
+    during()
+    before()
+    print("end")
+}

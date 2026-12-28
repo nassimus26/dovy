@@ -182,8 +182,7 @@ fn tools() -> Option<(PathBuf, PathBuf)> {
 /// IR, which is a bug of this crate.
 pub fn compile(ir: &str, name: &str) -> Result<Option<Vec<(&'static str, Vec<u8>)>>, String> {
     let Some((llc, lld)) = tools() else { return Ok(None) };
-    let dir = std::env::temp_dir().join(format!("dovy-amdgpu-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let dir = crate::ptx::fresh_dir("amdgpu", name)?;
     let input = dir.join("kernel.ll");
     std::fs::write(&input, ir).map_err(|e| format!("cannot write {}: {e}", input.display()))?;
     // Each architecture on its own thread: LLVM takes a while on the large

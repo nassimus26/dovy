@@ -628,9 +628,9 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
     } else if T.kind == Value and T.fields.count == 1 {
         return Ok(T.construct { f ->
             comptime if f.hasCodec(Format.Xml) {
-                coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml)))), path)?
+                readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml)))), path), f.annotation<Hidden>() != null)?
             } else {
-                under(f.name) { fromElement(e, path) }?
+                readOf(under(f.name) { fromElement(e, path) }, f.annotation<Hidden>() != null)?
             }
         })
     } else if T.kind == Value or T.kind == Class {
@@ -643,15 +643,15 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
                 let attr = e.attribute(key)
                 if c != null {
                     comptime if f.hasCodec(Format.Xml) {
-                        coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml)))), "$path/$key")?
+                        readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml)))), "$path/$key"), f.annotation<Hidden>() != null)?
                     } else {
-                        under(f.name) { fromElement(c, "$path/$key") }?
+                        readOf(under(f.name) { fromElement(c, "$path/$key") }, f.annotation<Hidden>() != null)?
                     }
                 } else if attr != null {
                     comptime if f.hasCodec(Format.Xml) {
-                        coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(attr))), "$path/@$key")?
+                        readOf(coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(attr))), "$path/@$key"), f.annotation<Hidden>() != null)?
                     } else {
-                        fromAttribute<f.type>(attr, "$path/@$key")?
+                        readOf(fromAttribute<f.type>(attr, "$path/@$key"), f.annotation<Hidden>() != null)?
                     }
                 } else {
                     comptime if f.hasDefault {
@@ -671,6 +671,13 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
     }
 }
 
+// What was read of a field. The reason of an error may quote the value,
+// which that of a `@Hidden` one does not show.
+fun readOf<T>(r: Result<T, DecodeError>, hidden: Bool): Result<T, DecodeError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if hidden and e.reason != "missing" then DecodeError(e.path, "the value cannot be read") else e)
+}
+
 fun fromAttribute<T>(text: String, path: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
         let inner: T.inner = fromAttribute(text, path)?
@@ -678,7 +685,7 @@ fun fromAttribute<T>(text: String, path: String): Result<T, DecodeError> {
     } else if T.hasCodec(Format.Xml) {
         return coded(T.readWith(Format.Xml, codec.Reader(Format.Xml, codec.Datum.Text(text))), path)
     } else if T.kind == Value and T.fields.count == 1 {
-        return Ok(T.construct { f -> fromAttribute(text, path)? })
+        return Ok(T.construct { f -> readOf(fromAttribute(text, path), f.annotation<Hidden>() != null)? })
     } else if T.kind == Primitive or T.kind == Enum {
         return scalarFrom(text, path)
     } else {

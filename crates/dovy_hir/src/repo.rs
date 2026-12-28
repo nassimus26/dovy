@@ -961,8 +961,11 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
                 }
                 inherited.push((name.clone(), sigs))
             }
-            Some((true, _, _)) => inherited.push((name.clone(), "trait Inherited {\n}\n".to_string())),
-            Some((false, _, _)) => inherited.push((name.clone(), "trait Inherited {\n}\n".to_string())),
+            // A row type that no file declares is reported below, once.
+            Some((_, row, _)) => {
+                let title = if row_type(files, &row).is_some() { "Inherited" } else { "Unknown" };
+                inherited.push((name.clone(), format!("trait {title} {{\n}}\n")))
+            }
             None => {}
         }
         let at = decl.children().find(|n| n.kind() == NAME).map(|n| n.text_range()).unwrap_or(decl.text_range());

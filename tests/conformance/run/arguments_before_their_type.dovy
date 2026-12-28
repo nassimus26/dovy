@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An argument written before the one that tells its type is converted once
+// that type is known (chapter 25.4).
+
+trait Keep<T> {
+    fun keep(x: T): T
+}
+class Same() : Keep<Int> {
+    pub fun keep(x: Int): Int = x
+}
+class Twice() : Keep<Int> {
+    pub fun keep(x: Int): Int = 2 * x
+}
+
+fun first<T>(r: any Keep<T>, x: T): T = r.keep(x)
+fun last<T>(x: T, r: any Keep<T>): T = r.keep(x)
+fun maybe<T>(r: (any Keep<T>)?, x: T): T = if r == null then x else r.keep(x)
+fun every<T>(x: T, rs: (any Keep<T>)...): List<T> = rs.map { r -> r.keep(x) }
+fun with<T>(r: any Keep<T>, f: (T) -> T, x: T): T = r.keep(f(x))
+fun orElse<T>(x: T?, y: T): T = x ?? y
+
+class Holder<T>(pub let r: any Keep<T>, pub let x: T) {
+    pub fun kept(): T = r.keep(x)
+    pub fun by<U>(k: any Keep<U>, u: U): U = k.keep(u)
+}
+// A trait that extends it, with a member of its own first in line.
+trait Named : Keep<Int> {
+    fun name(): Int
+}
+class Half() : Named {
+    pub fun keep(x: Int): Int = x / 2
+    pub fun name(): Int = 100
+}
+
+fun count<T>(xs: List<T?>, x: T): Int = xs.count
+fun entries<T>(m: Map<String, T?>, x: T): Int = m.count
+fun rows<T>(xs: List<List<T?>>, x: T): String = "${xs.count} ${xs[0].count}"
+fun all<T>(rs: List<any Keep<T>>, x: T): List<T> = rs.map { r -> r.keep(x) }
+fun table<T>(rs: Map<String, any Keep<T>>, x: T): T = (rs["a"] ?? fail("no a")).keep(x)
+fun pair<T>(p: (Int, any Keep<T>), x: T): T = p.1.keep(x)
+fun either<T>(r: Result<any Keep<T>, String>, x: T): T = match r {
+    Ok(k) -> k.keep(x),
+    Err(_) -> x,
+}
+fun unique<T : Hash>(xs: Set<T>, x: T): Bool = xs.contains(x)
+fun stop(): Never = fail("stopped")
+fun unless<T>(f: () -> T, x: T): T = x
+
+enum Step<T> {
+    Go(from: T?, x: T)
+    Stop
+}
+
+fun main() {
+    print(first(Same(), 1))
+    print(first(Twice(), 2))
+    print(last(3, Twice()))
+    print(first(x = 4, r = Twice()))
+    print(maybe(Twice(), 5))
+    print(maybe(null, 6))
+    print(every(7, Same(), Twice()))
+    print(with(Twice(), { n -> n + 1 }, 7))
+    print(orElse(null, 8))
+    let h = Holder(Twice(), 9)
+    print("${h.kept()} ${h.by(Same(), 10)}")
+    match Step.Go(null, 11) {
+        Go(from, x) -> print("$from $x"),
+        Stop -> print("stop"),
+    }
+    print(first(Twice(), first(Same(), 12)))
+    let named: any Named = Half()
+    print("${first(named, 26)} ${first<Int>(named, 28)}")
+
+    // Literals and branches get the type they are for.
+    print("${count([null], 1)} ${count([null], "a")} ${entries(["a": null], 1)} ${rows([[null]], 1)}")
+    print(all([Same()], 15))
+    print(all([Twice(), Twice()], 8))
+    print(table(["a": Twice()], 9))
+    print(pair((1, Twice()), 10))
+    let yes = true
+    print(maybe(if yes then Twice() else null, 11))
+    print(maybe(match 3 { 1 -> null, else -> Twice() }, 12))
+    print(maybe({
+        let k = Twice()
+        k
+    }, 13))
+    print("${unique([1, 2, 2], 2)} ${unique(["a"], "b")}")
+    print(unless(stop, 14))
+    let never: () -> Int = stop
+    print(unless(never, 15))
+}

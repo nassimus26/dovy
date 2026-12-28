@@ -8,7 +8,7 @@
 
 import check.{Checker, Body, Expr, afterBodies, expandLate, remoteDispatch, finishWarnings, lintOpen, unprovedConditions}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT, E_NEW, E_CALL_C, E_INTERP, E_BUILTIN, BI_PRINT}
-import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
+import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, L_STR, B_ADD, hiddenOptions}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, Problem, collected, collectedProject, MEMBER_METHOD}
 import hir.Program as Hir
@@ -544,6 +544,7 @@ extend Lower {
         func.hot = cx.funcHas(f, "Hot")
         self.markFunc(func, f)
         func.locked = lockedBy(func, f, fl.subst)
+        func.ends = movesOf(f, fl.subst)
         if (def.name == "locked" or def.name == "lockBoth" or def.name == "unlockBoth") and cx.source(f).file == preludeFile {
             func.both = def.params.take(2).map {
                 let t = tys.subst(it.ty, fl.subst)
@@ -1263,6 +1264,15 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if cx.recorded {
         l.program.recorded = true
         l.markSeen()
+        l.program.hidden = hiddenOptions(l.hir, cx.configTypes()) { f ->
+            let body = l.bodyOf(f)
+            if body == null or body.root < 0 {
+                null
+            } else {
+                let e = body.exprs[body.root]
+                if e.kind == E_LIT and e.lit.kind == L_STR then e.lit.text else null
+            }
+        }
     }
     lap("lower functions", t)
     // `@NoAlloc` and `@NoFail` (chapter 11.6), and `@NoCount` (chapter

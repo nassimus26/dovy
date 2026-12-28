@@ -190,9 +190,9 @@ class Info(pub var origin: Origin, pub var bornBlock: Int, pub var bornStmt: Int
     pub var stored: Bool = false
     // The frame released its last reference to a block it made.
     pub var dropped: Bool = false
-    // Read from a block whose memory was then overwritten: the block's
-    // reference was moved out, to the frame.
-    pub var detached: Bool = false
+    // References of `held` that were read from a block whose memory was
+    // then overwritten: they were moved out, to the frame.
+    pub var detached: Int = 0
     // An allocation whose memory nothing wrote yet.
     pub var fresh: Bool = false
     // The conditions for the owned references to exist.
@@ -412,7 +412,7 @@ fun placeOf(callee: Callee): Place? = match callee {
     else -> null
 }
 
-fun operandPlace(o: Operand): Place? = match o {
+internal fun operandPlace(o: Operand): Place? = match o {
     Operand.Copy(p) -> p
     Operand.Addr(p) -> p
     Operand.Const(_) -> null
@@ -1470,6 +1470,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 i.strong -= 1
             } else if i.held > 0 {
                 i.held -= 1
+                i.detached = min(i.detached, i.held)
             } else {
                 refuse(pos, "releases a reference to $what that the function does not own (released twice, or never retained)")
             }
@@ -1521,9 +1522,13 @@ class Prover(program: Program, func: Function, pass: String) {
             // Moved from one block to another, as lists shift elements.
             return
         }
-        if not toHeap and i.detached and i.held > 0 {
-            // Moved out of a field the function then overwrote.
-            i.held -= 1
+        if i.detached > 0 and i.held > 0 {
+            // Moved out of a field the function then overwrote: into another
+            // block, which holds it from now on, or to the caller.
+            i.detached -= 1
+            if not toHeap {
+                i.held -= 1
+            }
             return
         }
         if toHeap and (i.origin != Origin.Param or not i.counted) {
@@ -1543,7 +1548,7 @@ class Prover(program: Program, func: Function, pass: String) {
                 if s != null {
                     let i = st.syms[s]
                     if i != null and i.held > 0 {
-                        i.detached = true
+                        i.detached = min(i.detached + 1, i.held)
                     }
                 }
             }
@@ -1851,6 +1856,24 @@ class Prover(program: Program, func: Function, pass: String) {
         return out
     }
 
+    // The place of a reference that `rv` reads, when the statement after
+    // `pos` sets it to null.
+    fun movedFrom(rv: Rvalue, pos: Pos): Place? {
+        let src = match rv {
+            Rvalue.Use(Operand.Copy(p)) -> p
+            _                           -> return null
+        }
+        let next = (pos.stmt ?? return null) + 1
+        let stmts = func.blocks[pos.block].stmts
+        if src.ty != MTy.Ptr or next >= stmts.count {
+            return null
+        }
+        return match stmts[next].kind {
+            Stmt.Assign(d, Rvalue.Use(Operand.Const(Const.Int(0, _)))) -> if d == src then src else null
+            _                                                          -> null
+        }
+    }
+
     // Execute a statement. False when the path ends in it.
     fun stmt(st: State, s: Stmt, unwind: Int?, pos: Pos, born: Born, out: inout List<Next>): Bool {
         // A vector holds numbers only: the proof follows it lane by lane.
@@ -1868,6 +1891,16 @@ class Prover(program: Program, func: Function, pass: String) {
                 let v = rvalue(st, rv, pos, born)
                 let at = resolve(st, dst, pos, born)
                 if at.r.obj {
+                    // Moved out of a field that the next statement clears:
+                    // cleared first, its reference is the frame's to store.
+                    let src = movedFrom(rv, pos)
+                    if src != null {
+                        let from = resolve(st, src, pos, born)
+                        if from.r.obj {
+                            unhold(st, from.r, from.off, size(src.ty))
+                            write(st, from.r, from.off, src.ty, Av.Int(0))
+                        }
+                    }
                     give(st, v, RcKind.Strong, true, pos)
                     unhold(st, at.r, at.off, size(dst.ty))
                 }
@@ -2630,7 +2663,8 @@ class Prover(program: Program, func: Function, pass: String) {
             out.add(info.weakOwned)
             out.add(info.held)
             out.add(info.heldWeak)
-            out.add(flag(info.stored) + 2 * flag(info.dropped) + 4 * flag(info.detached) + 8 * flag(info.fresh) + 16 * flag(info.counted))
+            out.add(flag(info.stored) + 2 * flag(info.dropped) + 4 * flag(info.fresh) + 8 * flag(info.counted))
+            out.add(info.detached)
             out.add(info.locks)
             out.add(info.variants)
             writeGuard(&out, info.guard, &names, &order)

@@ -327,7 +327,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             reading: false,
             holding: None,
             cell_locals: HashSet::new(),
-            handlers: std::collections::HashMap::new(),
+            handlers: Default::default(),
             in_handler: false,
             uses: std::collections::HashMap::new(),
             forced_unwind: None,

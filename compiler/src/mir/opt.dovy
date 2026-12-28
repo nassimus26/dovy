@@ -438,6 +438,10 @@ fun lighterHandler(f: Function, h: Int, place: Place, release: String, made: ino
 // both `x` and its new owner. Before the copy, the pair cannot cancel:
 // the retained reference has no owner yet. After it, the statement gets a
 // handler of its own that releases `x` once less.
+//
+// A value that is moved into what it holds, as in `a.next = a`, keeps its
+// pair: once only a cycle names it, that release is what tells the
+// collector of it (chapter 10.12).
 pub fun moves(f: Function) {
     let addressed = addressedLocals(f)
     var lighter: Map<String, Int> = [:]
@@ -445,6 +449,7 @@ pub fun moves(f: Function) {
     var bi = 0
     while bi < count {
         let block = f.blocks[bi]
+        let origins = Origins()
         var i = 0
         while i < block.stmts.count {
             var release = RELEASE
@@ -455,12 +460,13 @@ pub fun moves(f: Function) {
             }
             let place = retained
             if place == null or place.deref {
+                origins.pass(block.stmts[i].kind)
                 i += 1
                 continue
             }
             let first = if addressed.contains(place.local) then nextRelease(block.stmts, i + 1, place, release) else matchingRelease(block.stmts, i + 1, place, release, addressed)
             let found = first ?? amongMoves(block.stmts, i + 1, place, release)
-            if found == null {
+            if found == null or (release == RELEASE and origins.intoItself(block.stmts, i + 1, found.at, place.local)) {
                 i += 1
                 continue
             }
@@ -495,6 +501,145 @@ pub fun moves(f: Function) {
         }
         bi += 1
     }
+}
+
+// Where a value comes from: the value it was copied or read from (-1 when
+// not known), and whether it is that value or a part of what it holds.
+value CameFrom(from: Int, same: Bool)
+
+// Where the values of the locals of a block come from, each a number.
+class Origins {
+    var now: Map<Int, Int> = [:]
+    var values: List<CameFrom> = []
+
+    fun added(o: CameFrom): Int {
+        values.add(o)
+        return values.count - 1
+    }
+
+    fun valueOf(l: Int): Int {
+        let known = now[l]
+        if known != null {
+            return known
+        }
+        let made = self.added(CameFrom(-1, false))
+        now[l] = made
+        return made
+    }
+
+    fun written(dst: Place, src: Place?) {
+        if dst.deref {
+            return
+        }
+        let from = if src == null then CameFrom(-1, false) else CameFrom(self.valueOf(src.local), not src.deref and src.offset == 0 and showTy(src.ty) == showTy(dst.ty))
+        now[dst.local] = self.added(from)
+    }
+
+    // Follows what the statement writes.
+    internal fun pass(s: Stmt) {
+        match s {
+            Stmt.Assign(dst, _)   -> self.written(dst, plainCopy(s)?.src)
+            Stmt.Copy(dst, src)   -> self.written(dst, src)
+            Stmt.Call(dest, _, _) -> {
+                if dest != null {
+                    self.written(dest, null)
+                }
+            }
+        }
+    }
+
+    // The first value that `v` is a copy of.
+    fun first(v: Int): Int {
+        var at = v
+        while values[at].same {
+            at = values[at].from
+        }
+        return at
+    }
+
+    // Whether the local `x` has a value read from the value `of`.
+    fun isWithin(x: Int, of: Int): Bool {
+        var v = now[x] ?? -1
+        while v >= 0 {
+            if self.first(v) == of {
+                return true
+            }
+            v = values[v].from
+        }
+        return false
+    }
+
+    // Whether a statement writes to what the value `of` holds, or gives a
+    // part of it to a call.
+    fun gives(s: Stmt, of: Int): Bool = match s {
+        Stmt.Assign(dst, _)        -> dst.deref and self.isWithin(dst.local, of)
+        Stmt.Copy(dst, _)          -> dst.deref and self.isWithin(dst.local, of)
+        // A count that is taken or given back stores nothing.
+        Stmt.Call(_, callee, args) -> not isCount(callee) and args.any { a ->
+            match a {
+                Operand.Copy(p) -> self.isWithin(p.local, of)
+                else            -> false
+            }
+        }
+    }
+
+    // Whether the `n` statements from `from` on, which move the value of
+    // `l` to a new owner, store it in something that it holds.
+    internal fun intoItself(stmts: List<Statement>, from: Int, n: Int, l: Int): Bool {
+        let of = self.first(self.valueOf(l))
+        // What the locals written in them were before.
+        var locals: List<Int> = []
+        var before: List<Int> = []
+        var found = false
+        for i in from..<from + n {
+            let s = stmts[i].kind
+            if self.gives(s, of) {
+                found = true
+                break
+            }
+            let to = localWritten(s)
+            if to < 0 {
+                continue
+            }
+            locals.add(to)
+            before.add(now[to] ?? -1)
+            let src = match s {
+                Stmt.Copy(_, src) -> src
+                else              -> plainCopy(s)?.src
+            }
+            if src != null and not src.deref and src.local == l {
+                // The new owner.
+                now[to] = self.added(CameFrom(-1, false))
+            } else {
+                self.pass(s)
+            }
+        }
+        var k = locals.count - 1
+        while k >= 0 {
+            if before[k] >= 0 {
+                now[locals[k]] = before[k]
+            } else {
+                now.remove(locals[k])
+            }
+            k -= 1
+        }
+        return found
+    }
+}
+
+fun isCount(callee: Callee): Bool = match callee {
+    Callee.Runtime(name) -> name == RETAIN or name == RELEASE
+    else                 -> false
+}
+
+// The local that a statement writes, or -1.
+fun localWritten(s: Stmt): Int {
+    let dst = match s {
+        Stmt.Assign(dst, _)   -> dst
+        Stmt.Copy(dst, _)     -> dst
+        Stmt.Call(dest, _, _) -> dest ?? return -1
+    }
+    return if dst.deref then -1 else dst.local
 }
 
 fun isPoll(s: Stmt): Bool = match s {

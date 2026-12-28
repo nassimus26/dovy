@@ -117,11 +117,10 @@ fn a_recording_holds_no_hidden_setting() {
     );
 
     std::fs::write(dir.join("given/dev"), "# mine\nAPP_LOCAL=dev-secret\n").unwrap();
-    let password = Path::new("secrets").join("password").display().to_string();
-    let given = format!(
-        ".env=@dev\nAPP_TOKEN=env-secret\n{password}=file-secret\npin.txt=named-secret\nAPP_WORDS_0=first-word\nAPP_WORDS_1=second-word\n"
-    );
-    std::fs::write(dir.join("given/all"), &given).unwrap();
+    // A file by the name the program read it under, which has `/` on every
+    // system.
+    let given = ".env=@dev\nAPP_TOKEN=env-secret\nsecrets/password=file-secret\npin.txt=named-secret\nAPP_WORDS_0=first-word\nAPP_WORDS_1=second-word\n";
+    std::fs::write(dir.join("given/all"), given).unwrap();
     let again = dovy(&dir, &["replay", "t.dovytrace", "--secrets", "given/all"], &dev);
     assert!(again.status.success(), "{}", text(&again.stderr));
     assert_eq!(text(&again.stdout), out);
@@ -315,5 +314,137 @@ fn what_holds_or_repeats_a_hidden_setting_is_masked() {
     let check = dovy(&dir, &["check"], &[]);
     let said = text(&check.stdout) + &text(&check.stderr);
     assert!(said.contains("`login.password` is a secret (`@Hidden`), written here in plain text"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const OPTIONS: &str = r#"import config
+
+value Wrapped(@Hidden text: String)
+
+value Pool(url: String, @Hidden password: String)
+
+@Derive(Config)
+@ConfigRoot("login")
+value Login(
+    user: String,
+    @Hidden password: String,
+    @Hidden pinCode: Int,
+    @Hidden @Name("api-key") key: String,
+    @Hidden @Renamed("login.old.token") token: String,
+    @Hidden words: List<String>,
+    wrapped: Wrapped,
+    pools: List<Pool>,
+    port: Int = 80,
+    @Renamed("login.past.limit") limit: Int = 1,
+)
+
+fun main(args: List<String>) {
+    print(args)
+    print(config.explain<Login>())
+    match config.load<Login>() {
+        Ok(s) -> print("${s.password.reversed()} ${s.key.reversed()} ${s.token.reversed()} ${s.words} ${s.pools.count}")
+        Err(e) -> print(e)
+    }
+}
+"#;
+
+/// The options that give hidden settings are not in the recording, however
+/// they are written, and the program's own arguments are whole in a replay.
+#[test]
+fn a_recording_holds_no_hidden_option() {
+    let dir = std::env::temp_dir().join(format!("dovy-hidden-options-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.dovy"), OPTIONS).unwrap();
+    let given = [
+        "--login.password=secret-one",
+        "--Login.Pin_Code",
+        "7700123",
+        "--login.api-key",
+        "secret-three",
+        "--login.old.token=secret=four",
+        "--login.words=secret-five,b",
+        "--login.wrapped=secret-six",
+        r#"--login.pools=[{"url":"u","password":"secret-seven"}]"#,
+        // Not the program's to read, and given twice.
+        "--other.password=secret-eight",
+        "--other.password=secret-nine",
+    ];
+    let secrets = ["secret-", "7700123", "secret=four"];
+    let plain = ["--login.user=ana", "--login.port", "8080", "--login.past.limit=4", "file.txt"];
+    let file: String = given
+        .iter()
+        .filter(|a| **a != "--Login.Pin_Code" && **a != "--login.api-key")
+        .map(|a| match *a {
+            "7700123" => "--Login.Pin_Code=7700123\n".to_string(),
+            "secret-three" => "--login.api-key=secret-three\n".to_string(),
+            a => format!("{a}\n"),
+        })
+        .collect();
+    std::fs::write(dir.join("mine"), file).unwrap();
+    for mode in [&["run"][..], &["run", "--release"]] {
+        let words = [mode, &["--record", "t.dovytrace", "t.dovy", "--"], &plain, &given].concat();
+        let first = dovy(&dir, &words, &[]);
+        let (out, err) = (text(&first.stdout), text(&first.stderr));
+        assert!(first.status.success(), "{err}");
+        assert!(out.contains("eno-terces eerht-terces ruof=terces"), "{out}\n{err}");
+        assert!(out.contains("login.password = ****") && out.contains("login.wrapped = ****"), "{out}");
+        let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+        let holds = |s: &str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
+        for s in secrets {
+            assert!(!holds(s), "the recording holds `{s}`");
+        }
+        for s in plain {
+            assert!(holds(s), "the recording does not hold `{s}`");
+        }
+
+        let without = dovy(&dir, &["replay", "t.dovytrace"], &[]);
+        let err = text(&without.stderr);
+        assert_eq!(without.status.code(), Some(72), "{err}");
+        assert!(err.contains("the recording does not hold the secret --login.password: give it"), "{err}");
+        let again = dovy(&dir, &["replay", "t.dovytrace", "--secrets", "mine"], &[]);
+        assert!(again.status.success(), "{}", text(&again.stderr));
+        assert_eq!(text(&again.stdout), out);
+    }
+
+    // An option that is refused: no message shows its value.
+    let wrong = ["run", "--record", "t.dovytrace", "t.dovy", "--", "--login.user=ana", "--login.pinCode=secret-ten"];
+    let run = dovy(&dir, &wrong, &[]);
+    let said = text(&run.stdout).lines().skip(1).collect::<String>() + &text(&run.stderr);
+    assert!(said.contains("the value is not a whole number"), "{said}");
+    assert!(!said.contains("secret-ten"), "{said}");
+    let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+    assert!(!bytes.windows(10).any(|w| w == b"secret-ten"), "the recording holds `secret-ten`");
+
+    // Options that the configuration refuses: a misspelled key, an index,
+    // a map's key, the root itself, and a value after a space too many.
+    let refused = [
+        "--login.pasword=secret-a",
+        "--login.pasword",
+        "secret-b",
+        r#"--login.pools.0={"url":"u","password":"secret-c"}"#,
+        r#"--login.byName.main={"url":"u","password":"secret-d"}"#,
+        r#"--login={"password":"secret-e"}"#,
+        "--login.password=",
+        "secret-f",
+    ];
+    let mine = "--login.pasword=secret-a\n--login.pasword=secret-b\n--login.password=secret-f\n".to_string()
+        + &refused[3..6].join("\n");
+    std::fs::write(dir.join("mine"), mine).unwrap();
+    for mode in [&["run"][..], &["run", "--release"]] {
+        let words = [mode, &["--record", "t.dovytrace", "t.dovy", "--"], &plain, &refused, &["--", "last"]].concat();
+        let run = dovy(&dir, &words, &[]);
+        let out = text(&run.stdout);
+        assert!(out.contains("--login.pasword: no setting has this name"), "{out}{}", text(&run.stderr));
+        let bytes = std::fs::read(dir.join("t.dovytrace")).unwrap();
+        let holds = |s: &str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(!holds("secret-"), "the recording holds a refused option's value");
+        for s in plain.iter().chain(&["last"]) {
+            assert!(holds(s), "the recording does not hold `{s}`");
+        }
+        let again = dovy(&dir, &["replay", "t.dovytrace", "--secrets", "mine"], &[]);
+        assert!(again.status.success(), "{}", text(&again.stderr));
+        assert_eq!(text(&again.stdout), out);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

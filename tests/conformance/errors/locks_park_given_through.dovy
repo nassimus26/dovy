@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that parks runs under the lock of an object also when another
+// function hands it on to the locked method (chapters 11.6 and 34).
+shared class Store(var n: Int = 0) {
+    pub fun change(f: () -> Unit) {
+        f()
+        n += 1
+    }
+}
+
+fun nap() {
+    sleep(1ms)
+    print("slept under the lock")
+}
+
+fun hand(s: Store, f: () -> Unit) {
+    s.change(f)
+}
+
+fun main() {
+    hand(Store(), nap)
+}

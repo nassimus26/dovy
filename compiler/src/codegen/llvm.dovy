@@ -23,6 +23,21 @@
 import mir.{Abi, CType, Export, Foreign, Inline, Function, MTy, Program, TableEntry, GLOBAL_BYTES}
 
 pub const ENTRY_SYMBOL: String = "dovy_entry"
+
+// The runtime function a program's `main` enters through: one built with
+// `[profile] monitor = false` (2048 in `Program.recorder`, as the
+// manifest's `MONITOR_OFF`) enters through a name that leaves out what
+// answers `dovy monitor` and `dovy profile` (chapter 20.6). `closed` is
+// for a program of Dovy code alone (chapter 10.4).
+internal fun runtimeMain(program: Program, closed: Bool): String {
+    let bare = program.recorder / 2048 % 2 == 1
+    return match {
+        closed and bare -> "dovy_rt_main_closed_bare"
+        closed -> "dovy_rt_main_closed"
+        bare -> "dovy_rt_main_bare"
+        else -> "dovy_rt_main"
+    }
+}
 pub const PREEMPT_SYMBOL: String = "dovy_rt_preempt"
 pub const LIST_HEAD: Int = 32
 
@@ -587,7 +602,7 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         // A program of Dovy code alone has one thread until the runtime
         // starts another, and says so (chapter 10.4).
         let closed = program.foreigns.isEmpty and program.exports.isEmpty
-        let start = if closed then "dovy_rt_main_closed" else "dovy_rt_main"
+        let start = runtimeMain(program, closed)
         runtime(start, ["i32", "ptr", "ptr"], "i32", false)
         code.append("define i32 @main(i32 %argc, ptr %argv) #0 {\n  %r = call i32 @$start(i32 %argc, ptr %argv, ptr ${sym(ENTRY_SYMBOL)})\n  ret i32 %r\n}\n\n")
     }

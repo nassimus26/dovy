@@ -113,7 +113,8 @@ Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
 (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
-`dovy check --summaries` prints; contracts in `contracts/compat.rs` of `dovy_hir` and
+`dovy check --summaries` prints, with the questions `probes.rs` and `driver/probes.dovy`
+add to each version about the values a caller holds; contracts in `contracts/compat.rs` of `dovy_hir` and
 `hir/implied.dovy`, with the cases of `tests/facts/contracts.txt`), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
 `dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`),
 `@Live` with the lint `maybe-finished` (33.2: `finished.rs` of `dovy_hir`,
@@ -256,6 +257,12 @@ second, so no test that is false for NaN proves anything of it. They are kept on
 program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
+An argument written before the one that tells its type (25.4): `match_args` keeps it with
+the type it is for, and `check/given.rs` (`check/given.dovy`) makes a literal, a branch or a
+block what it is for once that type is known. A `@Repository` trait extends its parent for
+real, with the parent's members written out again: a trait may do that, and
+`collect.rs` forwards such a member to a part once (`run/trait_member_again.dovy`).
+
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
 and `compiler/src/replay.dovy`; what a program built for recording does
@@ -272,6 +279,13 @@ read by `std/config` with the flag `SECRET` (4000) on `__fs`, which records its
 digest only: a new source of settings must read with it too. The cost in
 33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
 still to be measured on a quiet machine.
+
+Hidden options of the command line (33.4): the compiler lists their names in a
+recorded build (`hidden_options` in `check/secret.rs`, `hiddenOptions` in
+`secret.dovy`), the trace table carries them after the files as `<hidden>=name`
+or `<hidden>~name`, and `record.rs` leaves the values out as it writes the
+arguments. `<hidden>@root` and `<hidden>+key` tell it which options under a
+configuration's root name no setting, whose values are left out too.
 
 Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
 hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`

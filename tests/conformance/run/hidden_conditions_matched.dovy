@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `@Hidden` value that a pattern takes out of its object, that a lambda
+// or a task gives, or that a class passes on to its superclass, is in no
+// message either (chapter 32.13): each has 77 in it. The other fields of
+// the object are told.
+
+type Small = Int where it < 100
+type Pin = Int where it in 1000..9999
+
+value Account(@Hidden pub raw: Int, pub level: Int = 5, @Hidden pub all: List<Int> = [])
+
+enum Holder {
+    One(account: Account)
+    Nobody
+}
+
+open class Base(@Hidden pub var secret: Pin, @Hidden start: Int = 1) {
+    pub let first: Small = start
+}
+
+class Derived(n: Int, start: Int) : Base(n, start)
+
+fun small(n: Small): Int = n
+
+fun plain(n: Int): Int requires n < 100 = n
+
+fun read(text: String): Int = text.toInt() ?? 0
+
+fun attempt(name: String, f: () -> Unit) {
+    print("$name: ${catchFailure(f).err()?.message ?? "accepted"}")
+}
+
+fun matched(a: Account) {
+    attempt("a field") {
+        match a {
+            Account(raw, _, _) -> print(small(raw))
+        }
+    }
+    attempt("in a variant") {
+        match Holder.One(a) {
+            One(Account(raw, _, _)) -> print(small(raw))
+            Nobody                  -> print("nobody")
+        }
+    }
+    attempt("in a list") {
+        match a {
+            Account(_, _, [x, ...]) -> print(small(x))
+            _                       -> print("empty")
+        }
+    }
+    attempt("with a guard") {
+        match a {
+            Account(raw, _, _) if raw > 3 -> print(plain(raw))
+            _                             -> print("less")
+        }
+    }
+    attempt("beside it") {
+        match a {
+            Account(_, level, _) -> print(small(level * 101))
+        }
+    }
+}
+
+fun given(a: Account) {
+    attempt("by a lambda") { print(small([a].map { it.raw }.first ?? 0)) }
+    attempt("by a task") {
+        let t = async { a.raw }
+        print(small(await t))
+    }
+}
+
+fun main() {
+    let pin = read("77001")
+    let a = Account(pin, all = [read("77002")])
+    attempt("the other field") { print(small(a.level + 200)) }
+    matched(a)
+    given(a)
+    attempt("of a superclass") { print(Derived(read("77003"), 1).first) }
+    attempt("in a superclass") { print(Derived(1000, read("77004")).first) }
+}

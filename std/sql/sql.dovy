@@ -1853,7 +1853,7 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
     } else if T.kind == Value and T.fields.count == 1 {
         return validation.decode<T, DbError>({ found ->
             DbError(DbErrorKind.Mapping, "`$column`: ${found.map { it.message }.join("; ")}")
-        }) { Ok(T.construct { f -> fromValue(v, column)? }) }
+        }) { Ok(T.construct { f -> readOf(fromValue(v, column), column, f.annotation<Hidden>() != null)? }) }
     } else {
         compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
     }
@@ -1909,11 +1909,11 @@ fun decodeAt<T>(rows: Rows, row: List<SqlValue>, prefix: String): Result<T, DbEr
         comptime if f.annotation<Embedded>() != null {
             decodeAt<f.type>(rows, row, columnName(prefix, f.name))?
         } else if f.annotation<AsJson>() != null {
-            jsonCell<f.type>(rows, row, columnName(prefix, f.name), f.annotation<Encrypted>() != null)?
+            jsonCell<f.type>(rows, row, columnName(prefix, f.name), f.annotation<Encrypted>() != null, f.annotation<Hidden>() != null)?
         } else if f.annotation<Separated>() != null {
-            separatedCell(rows, row, columnName(prefix, f.name), f.annotation<Separated>()?.separator ?? ",", f.annotation<Encrypted>() != null)?
+            separatedCell(rows, row, columnName(prefix, f.name), f.annotation<Separated>()?.separator ?? ",", f.annotation<Encrypted>() != null, f.annotation<Hidden>() != null)?
         } else {
-            cell<f.type>(rows, row, columnName(prefix, f.name), f.annotation<Encrypted>() != null)?
+            cell<f.type>(rows, row, columnName(prefix, f.name), f.annotation<Encrypted>() != null, f.annotation<Hidden>() != null)?
         }
     })
 }
@@ -1925,11 +1925,18 @@ fun columnName(prefix: String, name: String): String {
     return prefix + name.slice(StrIndex(0), StrIndex(1)).upper() + name.slice(StrIndex(1))
 }
 
-fun cell<F>(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool): Result<F, DbError> {
+// What was read of a column. The message of an error may quote the value,
+// which that of a `@Hidden` or `@Encrypted` one does not show.
+fun readOf<F>(r: Result<F, DbError>, name: String, secret: Bool): Result<F, DbError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if secret then DbError(DbErrorKind.Mapping, "`$name`: the value cannot be read") else e)
+}
+
+fun cell<F>(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool, hidden: Bool): Result<F, DbError> {
     comptime if F.name == "Rel" {
         return Ok(F.construct())
     } else {
-        return fromValue(rawCell(rows, row, name, encrypted)?, name)
+        return readOf(fromValue(rawCell(rows, row, name, encrypted)?, name), name, hidden or encrypted)
     }
 }
 
@@ -1942,24 +1949,24 @@ fun rawCell(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool): Res
     return Ok(row[at])
 }
 
-fun jsonCell<F>(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool): Result<F, DbError> {
+fun jsonCell<F>(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool, hidden: Bool): Result<F, DbError> {
     let v = rawCell(rows, row, name, encrypted)?
     let t = match v {
         SqlValue.Text(s) -> s
-        else -> return Err(mismatch(v, name, "JSON text"))
+        else -> return readOf(Err(mismatch(v, name, "JSON text")), name, hidden or encrypted)
     }
     return match json.decode<F>(t) {
         Ok(x) -> Ok(x)
-        Err(e) -> Err(DbError(DbErrorKind.Mapping, "`$name`: ${e.message}"))
+        Err(e) -> readOf(Err(DbError(DbErrorKind.Mapping, "`$name`: ${e.message}")), name, hidden or encrypted)
     }
 }
 
-fun separatedCell(rows: Rows, row: List<SqlValue>, name: String, separator: String, encrypted: Bool): Result<List<String>, DbError> {
+fun separatedCell(rows: Rows, row: List<SqlValue>, name: String, separator: String, encrypted: Bool, hidden: Bool): Result<List<String>, DbError> {
     let v = rawCell(rows, row, name, encrypted)?
     return match v {
         SqlValue.Text(s) -> Ok(if s == "" { [] } else { s.split(separator) })
         SqlValue.Null -> Ok([])
-        else -> Err(mismatch(v, name, "text"))
+        else -> readOf(Err(mismatch(v, name, "text")), name, hidden or encrypted)
     }
 }
 

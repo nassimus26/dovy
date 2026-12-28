@@ -122,6 +122,9 @@ fun ownerOf(path: String): String? {
 // Whether the declaration `path` belongs to is a `kind` in `of`.
 fun isInside(of: Surface, path: String, kind: String): Bool {
     let owner = ownerOf(path) ?? return false
+    if kind == "trait" and of.sealed.contains(owner) {
+        return false
+    }
     for d in of.of(owner) ?? [] {
         if hasWord(d.signature, kind) {
             return true
@@ -694,8 +697,141 @@ fun changesBehind(old: Surface, new: Surface): List<Change> {
     return out
 }
 
+// A type that is not public, found from a declaration that names it: its
+// path, its key in `Surface.types`, the public declaration it is reached
+// through, and whether it is a trait that types of other packages
+// implement, since a public trait extends it.
+value Behind(path: String, key: String, through: String, isImplemented: Bool)
+
+// A declaration whose types are to be looked at, for `hiddenOf`.
+value Named(path: String, decl: Decl, through: String, isExtended: Bool)
+
+// The key of the type that the word `name` is in the declaration `path` of
+// `file`, with the type's own path, or null.
+fun typeSeen(of: Surface, path: String, file: String, name: String): (String, String)? {
+    // `json/Outer.Inner.f` sees the types of `Inner`, of `Outer` and of the
+    // package.
+    var scope = path
+    while true {
+        var at = scope.byteCount - 1
+        while at >= 0 and scope.__byte(at) != 46 and scope.__byte(at) != 47 {
+            at -= 1
+        }
+        let full = "${scope.__slice(0, at + 1)}$name"
+        let files = of.typeFiles[full] ?? []
+        if not files.isEmpty {
+            return (full, typeKey(full, if files.contains(file) then file else files[0]))
+        }
+        if at < 0 or scope.__byte(at) != 46 {
+            return null
+        }
+        scope = scope.__slice(0, at)
+    }
+}
+
+// The types that are not public and whose values a caller can hold: what a
+// public function gives, a public field holds or a public type extends, and
+// what those give in turn. In the order of their paths.
+fun hiddenOf(of: Surface): List<Behind> {
+    var out: Map<String, Behind> = [:]
+    var left: List<Named> = []
+    for i in 0..<of.paths.count {
+        for d in of.decls[i] {
+            left.add(Named(of.paths[i], d, of.paths[i], hasWord(d.signature, "trait")))
+        }
+    }
+    left = left.reversed()
+    while true {
+        let at = left.removeLast() ?? break
+        let words = at.decl.given
+        for i in 0..<words.count {
+            if i > 0 and words[i - 1] == "." {
+                continue
+            }
+            let (path, key) = typeSeen(of, at.path, at.decl.file, words[i]) ?? continue
+            // The first word of an alias is `type`, and its name the second.
+            if of.of(path) != null or (path == at.path and i < 3) {
+                continue
+            }
+            let known = out[path]
+            if known != null and (known.isImplemented or not at.isExtended) {
+                continue
+            }
+            for (member, d) in of.types[key] ?? [] {
+                left.add(Named(member, d, at.through, at.isExtended and member == path))
+            }
+            out[path] = Behind(path, key, at.through, at.isExtended)
+        }
+    }
+    return out.values.sortedWith { a, b -> compareBytes(a.path, b.path) }
+}
+
+// The two surfaces with, in each, the types that are not public and that a
+// caller of the old one holds, and what each of those is reached through.
+internal fun wholeSurfaces(old: Surface, new: Surface): (Surface, Surface, Map<String, String>) {
+    let a = old.same()
+    let b = new.same()
+    var through: Map<String, String> = [:]
+    var now: Map<String, Behind> = [:]
+    for one in hiddenOf(new) {
+        now[one.path] = one
+    }
+    for found in hiddenOf(old) {
+        let path = found.path
+        let after = now[path]
+        // One that is no longer reached was told where it was named.
+        var key = ""
+        if after != null {
+            key = after.key
+        } else if new.of(path) != null {
+            let files = new.typeFiles[path] ?? continue
+            key = typeKey(path, files[0])
+        } else {
+            continue
+        }
+        let isOpen = found.isImplemented and (after?.isImplemented ?? true)
+        withHidden(a, path, old.types[found.key] ?? [], isOpen)
+        withHidden(b, path, new.types[key] ?? [], isOpen)
+        through[path] = found.through
+    }
+    a.sort()
+    b.sort()
+    return (a, b, through)
+}
+
+// Puts the type `path`, which is `all`, in `into`.
+fun withHidden(into: Surface, path: String, all: List<(String, Decl)>, isOpen: Bool) {
+    into.without(path)
+    for (member, d) in all {
+        into.add(member, d.copy(required = d.required and isOpen))
+    }
+    if not all.isEmpty and hasWord(all[0].1.signature, "trait") and not isOpen {
+        into.sealed.add(path)
+    }
+}
+
 // The differences of the signatures.
 internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
+    let (a, b, through) = wholeSurfaces(old, new)
+    var out: List<Change> = []
+    for c in declaredChanges(a, b) {
+        if c.effect != "" or c.verdict == COMPATIBLE {
+            out.add(c)
+            continue
+        }
+        var at = c.name
+        while through[at] == null {
+            at = ownerOf(at) ?? break
+        }
+        let from = through[at]
+        out.add(
+            if from != null then c.copy(effect = "callers have it through `$from`") else c,
+        )
+    }
+    return out
+}
+
+fun declaredChanges(old: Surface, new: Surface): List<Change> {
     var out = changesBehind(old, new)
     for i in 0..<old.paths.count {
         let path = old.paths[i]
@@ -761,6 +897,9 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
             out.addAll(if known then found else [changed])
             if now[to[k]].required and not old.decls[i][k].required {
                 out.add(Change(BREAKING, path, "no longer has a body", "what implements the trait must now have it"))
+            }
+            if old.decls[i][k].required and not now[to[k]].required {
+                out.add(Change(BREAKING, path, "now has a body", "what implements the trait must now write `override`"))
             }
             out.addAll(contractChanges(old, new, path, old.decls[i][k], now[to[k]]))
         }
@@ -856,6 +995,10 @@ fun weight(line: String): Int =
 // names start, and the locks taken while another is held.
 internal class Summaries {
     internal var funcs: Map<String, Summary> = [:]
+    // What each probe that compiled does, by its number.
+    internal var probes: Map<Int, Summary> = [:]
+    // The probes could not be asked.
+    internal var unasked: Bool = false
     internal var orders: Map<String, (String, String, String)> = [:]
 
     internal fun of(d: Decl): Summary? = funcs["${d.file}\t${d.start}"]
@@ -886,6 +1029,9 @@ internal fun readSummaries(text: String): Summaries {
             let key = "${words[1]}\t${words[2]}"
             at = out.funcs[key] ?? Summary()
             out.funcs[key] = at
+        } else if words[0] == "probe" and words.count == 2 {
+            at = Summary()
+            out.probes[words[1].toInt(10) ?? -1] = at
         } else if words[0] == "parks" and words.count == 2 {
             at.parks = at.parks ?? words[1]
         } else if words[0] == "as" and words.count == 2 {
@@ -1003,6 +1149,9 @@ pub fun summariesWithPaths(text: String, root: String, files: List<String>): Str
                     "fun\t${files[n].__slice(src.byteCount, files[n].byteCount)}\t${words[2]}\n",
                 )
             }
+        } else if words[0] == "probe" {
+            kept = true
+            out.append("$line\n")
         } else if kept or words[0] == "order" {
             out.append("$line\n")
         }
@@ -1010,25 +1159,131 @@ pub fun summariesWithPaths(text: String, root: String, files: List<String>): Str
     return out.build()
 }
 
-// The summaries of the project at `root`, from a `dovyc` that checks it,
-// given `options` as this one was.
-fun summariesOf(root: String, options: List<String>): Result<Summaries, String> {
+// The summaries of the project at `root`, from a `dovyc` that checks it
+// with `probes`, given `options` as this one was: those that do not compile
+// are left out, then tried again without them. `place` is where to write
+// them.
+fun summariesOf(
+    root: String,
+    options: List<String>,
+    files: List<(String, String)>,
+    probes: List<Probe>,
+    place: String,
+): Result<Summaries, String> {
+    var left: List<Int> = []
+    for n in 0..<probes.count {
+        left.add(n)
+    }
+    // The checker finds what is wrong in rounds, the types first.
+    for round in 0..<8 {
+        if left.isEmpty {
+            break
+        }
+        let dir = "$place$round"
+        let lines = writeProbes(dir, files, probes, left)?
+        let refused = match checkedSummaries(root, options, dir)? {
+            Ok(found) -> return Ok(found)
+            Err(said) -> refusedProbes(said, lines)
+        }
+        if refused.isEmpty {
+            break
+        }
+        left = left.filter { not refused.contains(it) }
+    }
+    match checkedSummaries(root, options, null)? {
+        Ok(found) -> {
+            found.unasked = not left.isEmpty
+            return Ok(found)
+        }
+        Err(said) -> {
+            for l in said.split("\n") {
+                if l.startsWith("error: ") {
+                    return Err(l.__slice(7, l.byteCount))
+                }
+            }
+            return Err("`dovy check` failed")
+        }
+    }
+}
+
+// What `dovyc check --summaries` says, or its errors.
+fun checkedSummaries(
+    root: String,
+    options: List<String>,
+    probes: String?,
+): Result<Result<Summaries, String>, String> {
     let exe = os.executablePath() ?? return Err("cannot find the running `dovyc`")
     var args = ["check", "--summaries", root]
     args.addAll(options)
-    let out = match os.run(exe, args) {
+    let env: Map<String, String?> = [PROBES_PLACE: probes, "NO_COLOR": "1"]
+    let out = match os.run(exe, args, env = env) {
         Ok(o)  -> o
         Err(e) -> return Err("cannot run `dovy check`: ${e.message}")
     }
-    if not out.success {
-        for l in out.stderr.split("\n") {
-            if l.startsWith("error: ") {
-                return Err(l.__slice(7, l.byteCount))
+    return Ok(if out.success then Ok(readSummaries(out.stdout)) else Err(out.stderr))
+}
+
+// The path `by` without the probe it starts at.
+fun afterProbe(by: String): String {
+    let cut = splitOnce(by, " → ")
+    return if cut != null then cut.1 else by
+}
+
+// The differences of what a caller can do with the values it holds, and of
+// what each of these does where no call is written: letting go of one,
+// showing one, comparing two.
+fun holdingChanges(probes: List<Probe>, old: Summaries, new: Summaries): List<Change> {
+    var out: List<Change> = []
+    // What letting go of a type runs is told once, at the type.
+    var told: Set<String> = []
+    for n in 0..<probes.count {
+        let p = probes[n]
+        let was = old.probes[n] ?? continue
+        let is_ = new.probes[n]
+        if is_ == null {
+            out.add(Change(BREAKING, p.name, p.refused(), "a caller that does it stops compiling"))
+            continue
+        }
+        let by = is_.parks
+        if was.parks == null and by != null and not told.contains(afterProbe(by)) {
+            told.add(afterProbe(by))
+            out.add(
+                Change(
+                    BREAKING,
+                    p.name,
+                    "${p.does()} may now park: ${afterProbe(by)}",
+                    "a caller that holds a lock, or is marked `@NoSuspend`, stops compiling",
+                ),
+            )
+        }
+        for (class_, how) in is_.locks {
+            if was.locks[class_] == null {
+                out.add(
+                    Change(
+                        BREAKING,
+                        p.name,
+                        "${p.does()} now takes the lock of `$class_`: ${afterProbe(how)}",
+                        "a caller's own locks can now form a cycle with it",
+                    ),
+                )
             }
         }
-        return Err("`dovy check` failed")
+        // Whether it copies is known of what is written alone.
+        for e in 0..<2 {
+            let after = is_.does[e]
+            if was.does[e].startsWith("may ") or not after.startsWith("may ") {
+                continue
+            }
+            let what = after.__slice(4, after.byteCount)
+            let (verb, path) = splitOnce(what, ": ") ?? (what, "")
+            let key = "$verb: ${afterProbe(path)}"
+            if not told.contains(key) {
+                told.add(key)
+                out.add(Change(NOTE, p.name, "${p.does()} may now $key", "a caller marked `@${DOES[e].0}` stops compiling"))
+            }
+        }
     }
-    return Ok(readSummaries(out.stdout))
+    return out
 }
 
 // The differences between the package at `root`, named `name`, and its
@@ -1062,18 +1317,35 @@ fun comparedIn(
     if not fs.exists(joinPath(before, "dovy.toml")) {
         return Err("`$tag` has no dovy.toml${if dir == "" then "" else " in `$dir`"}")
     }
-    let old = apiSurface(localSources(joinPath(before, "src")))
-    let new = apiSurface(localSources(joinPath(root, "src")))
-    var all = signatureChanges(old, new)
-    let first = async { summariesOf(before, options) }
-    let now = summariesOf(root, options)
-    let was = await first
+    let first = localSources(joinPath(before, "src"))
+    let last = localSources(joinPath(root, "src"))
+    let earlier = apiSurface(first)
+    let later = apiSurface(last)
+    var all = signatureChanges(earlier, later)
+    let (old, new, _) = wholeSurfaces(earlier, later)
+    let (a, b) = probesOf(old, new)
+    let before_ = async { summariesOf(before, options, first, a, joinPath(tmp, "was")) }
+    let now = summariesOf(root, options, last, b, joinPath(tmp, "now"))
+    let was = await before_
     let after = match now {
         Ok(s)  -> s
         Err(e) -> return Err("the project does not compile, so what it does cannot be compared: $e")
     }
     match was {
-        Ok(s)  -> all.addAll(inferredChanges(old, s, new, after))
+        Ok(s)  -> {
+            all.addAll(inferredChanges(old, s, new, after))
+            if s.unasked or after.unasked {
+                all.add(
+                    Change(
+                        NOT_DECIDED,
+                        name,
+                        "whether what a caller does with its values changed: this could not be asked",
+                    ),
+                )
+            } else {
+                all.addAll(holdingChanges(a, s, after))
+            }
+        }
         Err(e) -> all.add(
             Change(
                 NOT_DECIDED,

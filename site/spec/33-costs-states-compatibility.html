@@ -224,7 +224,7 @@ append (store.dovy:12)
 </details></li>
 <li><strong>A local that ends its own block</strong> gives its buffer away: in <code>let m = { var t = [1]; t.add(2); t }</code> the block's variable is gone, so <code>m</code> is held once when <code>t</code> was. <code>[a: 1]</code> and <code>[:]</code> are such blocks.</li>
 <li><strong>Returns a fresh buffer</strong> is part of a function's summary: every <code>return</code> gives a literal, a <code>copy()</code>, a call that returns a fresh buffer, or a local that is held once there; like "may keep", it is computed over the call graph, a call inside a cycle of calls or one the build cannot see answering no.<details class="more"><summary>Read more</summary>
-<p>The built-in operations state it: <code>map</code>, <code>filter</code> and <code>List.generate</code> do, and so do <code>keys</code>, <code>values</code> and <code>entries</code> of a map, which make new lists (<a href="28-collections-and-streams.html#282-traits">28.2</a>); a view, such as <code>inverse</code> of a <code>BiMap</code>, does not, since it shares the storage (<a href="28-collections-and-streams.html#283-the-collections">28.3</a>).</p>
+<p>The built-in operations state it: <code>map</code>, <code>filter</code>, <code>List.generate</code>, <code>toList</code> of a sequence of characters and the sorted copies (<code>sorted</code>, <code>sortedBy</code>, <code>sortedWith</code>, <code>sortedDescending</code>) do, as does a collection made empty, <code>List&lt;Int&gt;()</code>, and so do <code>keys</code>, <code>values</code> and <code>entries</code> of a map, which make new lists (<a href="28-collections-and-streams.html#282-traits">28.2</a>); a view, such as <code>inverse</code> of a <code>BiMap</code>, does not, since it shares the storage (<a href="28-collections-and-streams.html#283-the-collections">28.3</a>).</p>
 </details></li>
 <li>It <strong>stops being held once</strong>, until it becomes so again, when a holder appears…<details class="more"><summary>Read more</summary>
 <ul>
@@ -440,7 +440,7 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 <ul>
 <li><code>dovy replay --until N</code> stops at operation N, so you can look at the program just before the failure.</li>
 <li><code>--record-limit SIZE</code> stops the recording at that size.</li>
-<li>Settings marked <code>@Hidden</code> are not in the recording. <code>dovy replay --secrets FILE</code> gives them back, one <code>NAME=value</code> on each line.</li>
+<li>Settings marked <code>@Hidden</code> are not in the recording, options of the command line included. <code>dovy replay --secrets FILE</code> gives them back, one <code>NAME=value</code> on each line.</li>
 <li><strong>Keep a recording private.</strong> It can still hold passwords or other data the program read. <code>--record-key my.key</code> encrypts it, and makes the key the first time; give <code>dovy replay</code> the same option.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
@@ -529,14 +529,17 @@ unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
 </details></li>
 <li><strong>Secrets.</strong> The settings of a configuration type marked <code>@Hidden</code> (<a href="24-conveniences.html#243-configuration">24.3</a>) are not in the recording, which holds a keyed digest of each.<details class="more"><summary>Read more</summary>
 <p>That covers each place the configuration reads them from: an environment variable, a file of the secrets directory, a <code>${env:...}</code> or <code>${file:...}</code> in a hidden setting, and the <code>.env</code> file, as a whole.</p>
-<p>A replay never performs a real operation, not even to read a secret again, so it takes them from a file:</p>
+<p>It also covers an option of the command line, <code>--login.password=VALUE</code> or <code>--login.password VALUE</code>: the recording keeps the option and leaves its value out when a key of it is the name of a field marked <code>@Hidden</code> or <code>@Skip</code>, in the program or a package it imports, or when it gives whole a setting that holds one, whichever type reads it.</p>
+<p>An option that the configuration refuses may be a secret under a wrong name, so its value is left out too: under the root of a configuration type that holds a hidden setting, any key that is none of its settings, as in <code>--login.pasword=VALUE</code>.</p>
+<p>In a replay the program has its arguments whole, with the values of the file below. A replay never performs a real operation, not even to read a secret again, so it takes them from a file:</p>
 </details></li>
 </ul>
 <p><code></code><code>bash dovy replay prog.dovytrace --secrets mine.txt </code><code></code></p>
-<p><code></code><code>text APP_DATABASE_PASSWORD=hunter2 /run/secrets/tls-key=@tls-key.pem </code><code></code></p>
-<p>Each line gives a variable or a file by the name the program read it under, then its value, or <code>@</code> and a file that holds it, beside this one. The replay checks each value against its digest.</p>
+<p><code></code><code>text APP_DATABASE_PASSWORD=hunter2 /run/secrets/tls-key=@tls-key.pem --login.password=hunter3 </code><code></code></p>
+<p>Each line gives a variable, a file or an option by the name the program read it under, then its value, or <code>@</code> and a file that holds it, beside this one. The replay checks each value against its digest.</p>
 <p>Without <code>--secrets</code> it runs up to the first secret, stops there and names it, so that is how to learn which ones a recording needs.</p>
-<p>That is the whole of what is left out. A secret that enters as ordinary input, an environment variable read by hand, a hidden setting written in a configuration file or on the command line, or a password in the bytes of a request, is recorded as those bytes.</p>
+<p>That is the whole of what is left out.</p>
+<p>A secret that enters as ordinary input, an environment variable read by hand, a hidden setting written in a configuration file, an option whose misspelled key is outside the root of the configuration (<code>--logn.pasword</code>), or a password in the bytes of a request, is recorded as those bytes.</p>
 <p>So a recording is written readable by its owner only, is treated like a core file, and <code>--record-key FILE</code> encrypts it (below).</p>
 <p>The three files are apart and none stands for another: <code>FILE.key</code> checks digests, <code>--secrets FILE</code> gives the hidden settings, <code>--record-key FILE</code> reads an encrypted recording.</p>
 <ul>
@@ -609,12 +612,18 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <p><code>dovy release</code> makes the same comparison with the last version, and refuses a breaking change without the version that chapter 12 asks for: the major one, or the minor one before 1.0 (<a href="26-evolution.html#261-what-is-versioned">26.1</a>, <a href="12-modules-and-packages.html">12</a>).</p>
 <p><strong>What is compared.</strong></p>
 <p>Every <code>pub</code> and <code>protected</code> declaration under <code>src/</code>, tests left out: functions, types and their members, properties, constants, the members of <code>extend</code> blocks, and each trait an <code>extend</code> block implements when both the type and the trait can be named from outside.</p>
-<p>A type removed is one difference, not one for each of its members. Three things are read of each:</p>
+<p>A type removed is one difference, not one for each of its members.</p>
+<p>A type that is not public counts too when a caller can hold a value of it: a public type extends it, a public function gives it, a public field holds it, or a function type a caller writes takes it.</p>
+<p>Its public members are compared as the others are, under its own name, and the report says through which public declaration callers have them.</p>
+<p>Its constructor and its other members are out of reach, and a private type that only appears as a parameter is the package's own affair. Four things are read of each:</p>
 <ul>
 <li><strong>Its signature</strong>, types and nullability included. A declaration removed or with another signature is breaking.</li>
 <li><strong>The annotations that promise or ask something</strong>, by the table below. Another annotation that differs is a changed signature. <code>@Deprecated</code> and <code>@Suppress</code> are always compatible.</li>
 <li><strong>What its body may do</strong> (<a href="11-concurrency.html#116-shared-class">11.6</a>): park, take a lock, allocate, fail, copy a buffer that <code>@NoCopy</code> would refuse, or do one of these as a parameter does.<details class="more"><summary>Read more</summary>
 <p>Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.</p>
+</details></li>
+<li><strong>What a caller does with a value and writes no call for</strong>: letting go of it, which runs the <code>close()</code> of what it holds, showing it, <code>==</code> and <code>&lt;</code>, using it as the key of a map, giving it to another task, a <code>for</code> over it.<details class="more"><summary>Read more</summary>
+<p>The answer depends on types that no signature shows, so the tool asks the compiler: each version is checked with a small function for each of these. One that may newly park or take a lock is breaking, and so is one that no longer compiles.</p>
 </details></li>
 </ul>
 <p><strong>What is built.</strong> All of the above, in both compilers, and the condition of a <code>pub</code> type, for the conditions that <a href="32-facts.html#3216-what-is-built">32.16</a> reads: comparisons of <code>it</code> or <code>it.count</code> with constants, a flag, a value that may be null, a predicate.</p>
@@ -666,6 +675,8 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <tr><td><code>@Live</code> on a method (33.2)</td><td>Adding it is breaking: a caller can now be refused. Removing it is compatible</td></tr>
 <tr><td><code>@MustConsume</code> on a type, <code>@Consumes</code> on a method</td><td>Adding <code>@MustConsume</code> is breaking.<details class="more"><summary>Read more</summary><ul><li>Removing <code>@Consumes</code> from a method of a <code>@MustConsume</code> type is breaking.</li><li>Adding <code>@Consumes</code> is breaking when the type has a <code>@Live</code> method, since a call after it can now be refused, and compatible otherwise.</li><li>Removing <code>@MustConsume</code> is compatible</li></ul></details></td></tr>
 <tr><td>A method added to a <code>pub</code> trait with no default body, or one that loses its default body</td><td>Breaking: every implementation in another package that does not write it stops compiling</td></tr>
+<tr><td>A default body given to a method or a property of a <code>pub</code> trait that had none</td><td>Breaking: every implementation in another package now replaces a default, and must say <code>override</code></td></tr>
+<tr><td>What a caller does with a value and writes no call for</td><td>Breaking when it newly may park or takes a new lock, or when it no longer compiles: a type that was the key of a map and has no <code>==</code> any more. A note when it newly may allocate or fail</td></tr>
 <tr><td>A trait an <code>extend</code> block no longer implements for a type, or implements for fewer (<code>extend&lt;T&gt; List&lt;T&gt;: Show</code> becoming <code>extend&lt;T: Ord&gt; List&lt;T&gt;: Show</code>)</td><td>Breaking: a value used as that trait stops compiling. One newly implemented is compatible</td></tr>
 <tr><td>A case added to a <code>pub</code> enum</td><td>A <strong>note</strong>: a <code>match</code> in another package that names every case, with no <code>else</code>, stops compiling (<a href="08-control-flow.html#82-match">8.2</a>). It is not breaking, so that an enum can grow in a minor version, as it could before</td></tr>
 <tr><td>Any other declaration added</td><td>Compatible</td></tr>

@@ -1230,6 +1230,7 @@ shared class SubBuffer<T>(capacity: Int, overflow: Overflow) {
         head += 1
         // Let go of what was read once it is half the list.
         if head > 32 and head * 2 > items.count {
+            __letGo(items)
             items = items.drop(head)
             head = 0
         }
@@ -1434,6 +1435,7 @@ shared class SignalState<T>(initial: T) {
         if closed {
             fail("set on a closed Signal")
         }
+        __letGo(current)
         current = v
         version += 1
     }

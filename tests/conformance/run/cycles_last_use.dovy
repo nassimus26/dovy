@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A cycle closed by the last use of the variable that named it, inside a
+// function that ends there, is freed like any other (chapter 10.12). The
+// suite runs with the leak check on.
+
+class Node(pub var next: Node? = null) {
+    pub var others: List<Node> = []
+}
+
+class Checked(pub let node: Node, n: Int) {
+    init {
+        if n % 2 == 1 {
+            fail("odd")
+        }
+        node.next = null
+    }
+}
+
+class Holder {
+    pub var held: Checked? = null
+    pub let node: Node = Node()
+    pub var me: Holder? = null
+}
+
+fun itself() {
+    let a = Node()
+    a.next = a
+}
+
+fun throughNew() {
+    let a = Node()
+    a.next = Node(a)
+}
+
+fun renamed() {
+    let a = Node()
+    let b = a
+    b.next = a
+}
+
+fun inside() {
+    let a = Node(Node())
+    let n = a.next
+    if n != null {
+        n.next = a
+    }
+}
+
+fun listed() {
+    let a = Node()
+    a.others.add(a)
+}
+
+// The value stored is made by a call that can fail before the store.
+fun failing(n: Int) {
+    let h = Holder()
+    h.me = h
+    h.held = Checked(h.node, n)
+}
+
+fun main() {
+    var failed = 0
+    for i in 0..<500 {
+        itself()
+        throughNew()
+        renamed()
+        inside()
+        listed()
+        let r = catchFailure { failing(i) }
+        if r.err() != null {
+            failed += 1
+        }
+    }
+    print(failed)
+}
