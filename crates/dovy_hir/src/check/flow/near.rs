@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use super::inferred::infers;
-use super::stated::{Counted, counted_after, is_bound, is_counted, keeps_count};
+use super::stated::{Counted, counted_after, is_bound, is_counted, keeps_count, keeps_some};
 use super::{BodyCk, field_of, is_list, keeps_floats};
 use crate::check::opaque::written_at;
 use crate::contracts::kinds::{enum_of, own_eq};
@@ -732,7 +732,8 @@ pub(super) struct Held {
     pub receiver: ExprId,
     pub func: FuncId,
     /// The argument: a value written there, or a local nothing changes.
-    pub arg: String,
+    /// None for a function, which can answer otherwise each time.
+    pub arg: Option<String>,
     /// The count that a yes says `of` has at least.
     pub least: i128,
 }
@@ -741,12 +742,18 @@ pub(super) fn held(ck: &BodyCk, e: ExprId) -> Option<Held> {
     let ExprKind::Call { func, receiver: Some(receiver), args, .. } = ck.kind(e) else { return None };
     let (&ExprKind::Local(of), [(_, arg)]) = (ck.kind(*receiver), args.as_slice()) else { return None };
     let def = ck.cx.hir.func(*func);
+    let member = def.name.rsplit('.').next().unwrap_or_default();
+    // Its function can change a variable.
+    if member == "any" && def.span.file == ck.cx.hir.prelude_file && is_list(ck, ck.ty(*receiver)) {
+        let held = Held { of, receiver: *receiver, func: *func, arg: None, least: 1 };
+        return (!ck.body.locals[of.0 as usize].mutable).then_some(held);
+    }
     // Of these types two equal values are the same.
     if def.span.file != ck.cx.hir.prelude_file || !matches!(ck.ty(*arg), Ty::Int(_) | Ty::Str | Ty::Char | Ty::Bool) {
         return None;
     }
     let text = ck.ty(*receiver) == Ty::Str;
-    match def.name.rsplit('.').next().unwrap_or_default() {
+    match member {
         "contains" | "startsWith" | "endsWith" if text && ck.ty(*arg) == Ty::Str => {}
         "contains" | "containsKey" if is_counted(ck, ck.ty(*receiver)) => {}
         _ => return None,
@@ -757,7 +764,7 @@ pub(super) fn held(ck: &BodyCk, e: ExprId) -> Option<Held> {
         ExprKind::Local(l) if !ck.body.locals[l.0 as usize].mutable => (format!("local {}", l.0), i128::from(!text)),
         _ => return None,
     };
-    Some(Held { of, receiver: *receiver, func: *func, arg, least })
+    Some(Held { of, receiver: *receiver, func: *func, arg: Some(arg), least })
 }
 
 /// Whether what is known of a value of this type is its count.
@@ -809,6 +816,14 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
         }
         ExprKind::Call { func, receiver: Some(r), .. } if is_list(ck, ck.ty(*r)) && keeps_count(ck, *func) => {
             reads(ck, *r, out)
+        }
+        ExprKind::Call { func, receiver: Some(r), args, .. } if is_list(ck, ck.ty(*r)) && keeps_some(ck, *func) => {
+            // Of `xs.take(n)` the number says something too.
+            for (_, a) in args.iter().filter(|a| matches!(ck.ty(a.1), Ty::Int(_))) {
+                reads(ck, *a, out);
+            }
+            reads(ck, *r, out);
+            true
         }
         ExprKind::Call { func, receiver: Some(r), args, .. } => {
             args.is_empty()

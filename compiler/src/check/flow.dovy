@@ -1745,6 +1745,9 @@ internal class FactFlow(internal ck: BodyCk) {
         if onList and ck.keepsCount(x.a) {
             return kept[0]
         }
+        if onList and tests.alone and ck.keepsSome(x.a) {
+            return self.keptSome(e, x, kept)
+        }
         let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
         return if counted and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null
     }
@@ -1802,8 +1805,8 @@ internal class FactFlow(internal ck: BodyCk) {
         } else if k == E_WHILE {
             goTo(turns(e, x, [x.a, x.b], []))
         } else if k == E_FOR_EACH {
-            valueOf(x.a)
-            goTo(turns(e, x, [x.b], []))
+            let over = valueOf(x.a)
+            goTo(turns(e, x, [x.b], [], if over != null and tests.alone then stamped(over) else null))
         } else if k == E_FOR_RANGE {
             let ends = values([x.a, x.b])
             // The ends are places of their own: the body may change what
@@ -2429,8 +2432,9 @@ internal class FactFlow(internal ck: BodyCk) {
     // -------------------------------------------------------------- loops
 
     // Reads one turn of the loop `x` from its head, and gives the state in
-    // which the loop ends by itself. `ends` are those of a range.
-    fun turn(x: Expr, ends: List<Linear>): Point {
+    // which the loop ends by itself. `ends` are those of a range, and `over`
+    // the count of a list.
+    fun turn(x: Expr, ends: List<Linear>, over: StampedSum?): Point {
         if x.kind == E_WHILE {
             let t = self.test(x.a)
             goTo(t.yes)
@@ -2440,6 +2444,11 @@ internal class FactFlow(internal ck: BodyCk) {
         let none = st
         declare(x.c, null)
         if x.kind == E_FOR_EACH {
+            // Its body runs for an element that the list has.
+            if over != null and still(over) {
+                here(body.exprs[x.a].start)
+                learn(constantSum(exact(1)).atMost(over.sum, 0))
+            }
             valueOf(x.b)
             return none
         }
@@ -2454,7 +2463,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // Reads the loop `x`, whose `parts` run at each turn (32.4). The result
     // is the state after the loop.
-    fun turns(e: Int, x: Expr, parts: List<Int>, ends: List<Linear>): Point {
+    fun turns(e: Int, x: Expr, parts: List<Int>, ends: List<Linear>, over: StampedSum? = null): Point {
         var roots: List<Int> = []
         for p in parts {
             changedBy(p, &roots)
@@ -2509,7 +2518,7 @@ internal class FactFlow(internal ck: BodyCk) {
             if not isLast {
                 tests.matters = self.mattersTo(standing, parts) ?? all
             }
-            let end = turn(x, ends)
+            let end = turn(x, ends, over)
             tests.matters = all
             if not isLast {
                 trying -= 1
@@ -2538,7 +2547,7 @@ internal class FactFlow(internal ck: BodyCk) {
         self.parts.made = made
         atHead(entry, first, had, moved, roots, standing)
         loops.add(LoopRead(candidatesOf(standing)))
-        let end = turn(x, ends)
+        let end = turn(x, ends, over)
         let breaks = loops[loops.count - 1].breaks
         loops.removeLast()
         return self.left(end, breaks)
@@ -2780,7 +2789,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // The value of `e`, an integer or the count of a list, as a place of
     // its own.
-    fun unnamed(e: Int, t: Type): Linear =
+    internal fun unnamed(e: Int, t: Type): Linear =
         ownPlace(e, t.kind != TypeKind.Int and not keepsFloat(t), t)
 
     // What the function requires is a fact in its body.

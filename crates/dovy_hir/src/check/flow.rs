@@ -1513,9 +1513,18 @@ impl Flow<'_, '_> {
                 None
             }
             ExprKind::ForEach { var, list, body } => {
-                self.value(list);
+                let over = self.value(list).filter(|_| self.tests.near.is_some());
+                let stamps = over.as_ref().map(|v| self.stamps_of(v));
+                let from = self.ck.body.expr(list).span;
                 let exit = self.turns(&[body], |f| {
                     let none = f.st.clone();
+                    // Its body runs for an element that the list has.
+                    if let Some(v) = over.as_ref().filter(|v| f.still(v, stamps.as_ref().unwrap())) {
+                        f.here(from);
+                        if let Some(some) = Linear::constant(1).at_most(v, 0) {
+                            f.st.facts.add(&some);
+                        }
+                    }
                     f.declare(var, None);
                     f.value(body);
                     none
@@ -1648,6 +1657,9 @@ impl Flow<'_, '_> {
         if on_list && stated::keeps_count(self.ck, func) {
             let at = stamps[0].as_ref();
             return v.swap_remove(0).filter(|v| at.is_some_and(|s| self.still(v, s)));
+        }
+        if on_list && self.tests.near.is_some() && stated::keeps_some(self.ck, func) {
+            return self.kept_some(e, func, &v, &stamps);
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
         (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?

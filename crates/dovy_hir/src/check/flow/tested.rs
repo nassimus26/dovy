@@ -14,13 +14,13 @@ use smallvec::smallvec;
 
 use super::near::{self, Near};
 use super::parts::question;
-use super::{BodyCk, Flow, Key, Linear, Place, State, Test, Unnamed, inferred, is_temp, stated};
+use super::{BodyCk, Flow, Key, Linear, Place, Stamps, State, Test, Unnamed, inferred, is_temp, stated};
 use crate::check::opaque::{is_opaque, shown_text};
 use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
 use crate::contracts::Asks;
 use crate::facts_report;
 use crate::tested::{Kind, Tested, Verdict};
-use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
+use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
 /// The tests of a body, as they are read.
 #[derive(Default)]
@@ -376,7 +376,13 @@ impl Flow<'_, '_> {
     pub(super) fn held_test(&mut self, e: ExprId, held: near::Held) -> Test {
         self.value(e);
         let count = self.computed(held.receiver);
-        let at = self.yes_or_no_of(held.of, Key::Said(held.of, held.func, held.arg));
+        let filled = count.filter(|_| held.least > 0).and_then(|c| Linear::constant(held.least).at_most(&c, 0));
+        let Some(arg) = held.arg else {
+            self.here(self.ck.body.expr(e).span);
+            let st = std::mem::take(&mut self.st);
+            return Test { yes: st.clone().with(&filled), no: st, holds: None, fails: None };
+        };
+        let at = self.yes_or_no_of(held.of, Key::Said(held.of, held.func, arg));
         if let Some([(p, _)]) = at.as_ref().map(|at| at.terms.as_slice())
             && self.places[*p].named.is_empty()
         {
@@ -384,7 +390,6 @@ impl Flow<'_, '_> {
         }
         self.here(self.ck.body.expr(e).span);
         let yes = at.and_then(|at| Linear::constant(1).at_most(&at, 0));
-        let filled = count.filter(|_| held.least > 0).and_then(|c| Linear::constant(held.least).at_most(&c, 0));
         let holds = yes.clone().map(|yes| match filled {
             Some(f) => Form::All(vec![yes, f]),
             None => yes,
@@ -392,6 +397,38 @@ impl Flow<'_, '_> {
         let fails = yes.as_ref().map(Form::contrary);
         let st = std::mem::take(&mut self.st);
         Test { yes: st.clone().with(&holds), no: st.with(&fails), holds, fails }
+    }
+
+    /// The list that `func` gives at `e`, of some of the elements of
+    /// another: no more than it had, and no more than `take` asks for.
+    pub(super) fn kept_some(
+        &mut self,
+        e: ExprId,
+        func: FuncId,
+        v: &[Option<Linear>],
+        stamps: &[Option<Stamps>],
+    ) -> Option<Linear> {
+        let still = |f: &Self, i: usize| -> Option<Linear> {
+            v[i].clone().filter(|v| stamps[i].as_ref().is_some_and(|s| f.still(v, s)))
+        };
+        let had = still(self, 0);
+        let most = if self.member(func) == "take" { still(self, 1) } else { None };
+        if had.is_none() && most.is_none() {
+            return None;
+        }
+        let result = self.unnamed(e, self.ck.ty(e));
+        self.here(self.ck.body.expr(e).span);
+        if let Some(f) = had.and_then(|had| result.at_most(&had, 0)) {
+            self.st.facts.add(&f);
+        }
+        if let Some(n) = most
+            && let Some((within, none)) = result.at_most(&n, 0).zip(result.at_most(&Linear::default(), 0))
+        {
+            // Of a number below 0 it takes none.
+            let f = if n.terms.is_empty() && n.k >= 0 { within } else { Form::Any(vec![within, none]) };
+            self.st.facts.add(&f);
+        }
+        Some(result)
     }
 
     /// Whether `e` is made of comparisons.

@@ -66,6 +66,32 @@ fun lists(xs: List<Int>, names: Names) {
     if ys.count >= 1 { print("one") }
 }
 
+// Some elements of a list are no more than all of them, and a loop over a
+// list runs only when it has one.
+fun some(xs: List<Int>, n: Int) {
+    let even = xs.filter { it % 2 == 0 }
+    if even.count > xs.count { print("never") } // warned
+    if even.isEmpty { print("maybe") }
+    let top = xs.take(3)
+    if top.count > 3 { print("never") } // warned
+    if top.count == 3 { print("maybe") }
+    let few = xs.take(n)
+    if few.count > n { print("n is below 0") }
+    for x in xs {
+        if xs.isEmpty { print("never") } // warned
+        if x > 0 { print("maybe") }
+    }
+    if xs.any({ it > 3 }) {
+        if xs.isEmpty { print("never") } // warned
+        if xs.any({ it > 3 }) { print("asked again") }
+    }
+    var left = xs
+    for x in left {
+        left = left.drop(1)
+        if left.isEmpty { print(x) }
+    }
+}
+
 // A yes of `contains` or `startsWith` stays one while nothing changes.
 fun members(m: Map<String, Int>, xs: List<Int>, s: String, k: String, x: Int) {
     if m.containsKey(k) {
@@ -318,6 +344,7 @@ class Server(@Range(1..65535) port: Int, let name: String) {
 }
 
 fun main() {
+    some([1, 2], 3)
     members([:], [1], "a", "b", 1)
     print(nulls(1, 2))
     print(needed(4))

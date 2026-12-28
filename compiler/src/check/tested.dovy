@@ -452,17 +452,47 @@ extend FactFlow {
         let x = body.exprs[e]
         valueOf(e)
         let count = valueOf(held.receiver)
-        let at = yesOrNoAt(PlaceKey(K_SAID, held.of, by = held.func, arg = held.arg))
+        let filled = if count == null or held.least == 0 then null else constantSum(exact(held.least)).atMost(count, 0)
+        let arg = held.arg
+        if arg == null {
+            here(x.start)
+            let now = leave()
+            return TestSplit(now.knowing(filled), now, null, null)
+        }
+        let at = yesOrNoAt(PlaceKey(K_SAID, held.of, by = held.func, arg = arg))
         if at != null and places[at.places[0]].named == "" {
             places[at.places[0]].named = textBetween(x.start, x.end)
         }
         here(x.start)
         let yes = if at == null then null else constantSum(exact(1)).atMost(at, 0)
-        let filled = if count == null or held.least == 0 then null else constantSum(exact(held.least)).atMost(count, 0)
         let holds = if yes == null or filled == null then yes else Form.All([yes, filled])
         let fails = if yes == null then null else contraryOf(yes)
         let now = leave()
         return TestSplit(now.knowing(holds), now.knowing(fails), holds, fails)
+    }
+
+    // The list that the call `x` gives at `e`, of some of the elements of
+    // another: no more than it had, and no more than `take` asks for.
+    internal fun keptSome(e: Int, x: Expr, kept: List<Linear?>): Linear? {
+        let had = kept[0]
+        let most = if self.memberName(x.a) == "take" then kept[1] else null
+        if had == null and most == null {
+            return null
+        }
+        let result = self.unnamed(e, x.ty)
+        here(x.start)
+        if had != null {
+            learn(result.atMost(had, 0))
+        }
+        if most != null {
+            let within = result.atMost(most, 0)
+            let none = result.atMost(constantSum(exact(0)), 0)
+            if within != null and none != null {
+                // Of a number below 0 it takes none.
+                learn(if most.places.isEmpty and exact(0).atMost(most.k) then within else Form.Any([within, none]))
+            }
+        }
+        return result
     }
 
     // What the condition `e` says when it is a null test of a local, or a

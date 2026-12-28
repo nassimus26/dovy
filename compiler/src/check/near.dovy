@@ -16,6 +16,9 @@ import types.{Type, TypeKind, BOOL, STR, intBits, intSigned}
 const KEEP_COUNT =
     ["map", "indexed", "reversed", "sorted", "sortedDescending", "sortedWith", "sortedBy"]
 
+// Those that give a list of some of its elements.
+const KEEP_SOME = ["filter", "filterNot", "take", "drop", "takeWhile", "dropWhile"]
+
 internal class Near(count: Int) {
     // The groups: a local leads to another one of its group, or is itself.
     var leads = List<Int>()
@@ -102,12 +105,13 @@ internal class Near(count: Int) {
 
 // A test whose answer stays the same while the local `of`, read at
 // `receiver`, does. `arg`: the argument, a value written there or a local
-// nothing changes. `least`: the count that a yes says `of` has at least.
+// nothing changes; null for a function, which can answer otherwise each
+// time. `least`: the count that a yes says `of` has at least.
 internal value HeldTest(
     internal of: Int,
     internal receiver: Int,
     internal func: Int,
-    internal arg: String,
+    internal arg: String?,
     internal least: Int,
 )
 
@@ -494,6 +498,12 @@ extend BodyCk {
         return KEEP_COUNT.contains(parts[parts.count - 1]) and ck.cx.isPrelude(ck.cx.source(f).file)
     }
 
+    // Whether the member `f` of a list gives a list of some of its elements.
+    internal fun keepsSome(f: Int): Bool {
+        let parts = program.funcs[f].name.split(".")
+        return KEEP_SOME.contains(parts[parts.count - 1]) and ck.cx.isPrelude(ck.cx.source(f).file)
+    }
+
     fun calledNear(x: Expr, near: Near) {
         var of: List<Int> = []
         if self.isBound(x.a) {
@@ -550,14 +560,18 @@ extend BodyCk {
             return null
         }
         let arg = body.exprs[x.items[0]]
+        let of = body.exprs[x.b].a
+        let member = self.lastName(x.a)
+        // Its function can change a variable.
+        if member == "any" and self.isListOf(body.exprs[x.b].ty) and ck.cx.isPrelude(ck.cx.source(x.a).file) {
+            return if body.locals[of].mutable then null else HeldTest(of, x.b, x.a, null, 1)
+        }
         // Of these types two equal values are the same.
         let plain = arg.ty.kind == TypeKind.Int or arg.ty == STR or arg.ty.kind == TypeKind.Char or arg.ty == BOOL
         if not plain or not ck.cx.isPrelude(ck.cx.source(x.a).file) {
             return null
         }
         let isText = body.exprs[x.b].ty == STR
-        let parts = program.funcs[x.a].name.split(".")
-        let member = parts[parts.count - 1]
         let asks = match {
             isText -> arg.ty == STR and (member == "contains" or member == "startsWith" or member == "endsWith")
             else   -> self.hasCountType(body.exprs[x.b].ty) and (member == "contains" or member == "containsKey")
@@ -565,7 +579,6 @@ extend BodyCk {
         if not asks {
             return null
         }
-        let of = body.exprs[x.b].a
         if arg.kind == E_LOCAL {
             return if body.locals[arg.a].mutable then null else HeldTest(of, x.b, x.a, "local ${arg.a}", if isText then 0 else 1)
         }
@@ -573,6 +586,11 @@ extend BodyCk {
             return null
         }
         return HeldTest(of, x.b, x.a, "${arg.lit}", if isText then arg.lit.text.byteCount else 1)
+    }
+
+    fun lastName(f: Int): String {
+        let parts = program.funcs[f].name.split(".")
+        return parts[parts.count - 1]
     }
 
     // Whether `f` is `min`, `max` or `clamp` of the prelude.
@@ -730,6 +748,16 @@ extend BodyCk {
         }
         if k == E_CALL and x.b >= 0 and self.isListOf(body.exprs[x.b].ty) and self.keepsCount(x.a) {
             return self.readsLocals(x.b, &out)
+        }
+        if k == E_CALL and x.b >= 0 and self.isListOf(body.exprs[x.b].ty) and self.keepsSome(x.a) {
+            // Of `xs.take(n)` the number says something too.
+            for a in x.items {
+                if body.exprs[a].ty.kind == TypeKind.Int {
+                    self.readsLocals(a, &out)
+                }
+            }
+            self.readsLocals(x.b, &out)
+            return true
         }
         if k == E_CALL {
             return x.b >= 0 and x.items.isEmpty and self.isCountedType(body.exprs[x.b].ty) and program.funcs[x.a].name.endsWith(".count") and self.readsLocals(
