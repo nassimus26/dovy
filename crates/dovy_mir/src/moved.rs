@@ -147,7 +147,7 @@ fn given_on(func: &Function, k: usize) -> Option<Vec<(FuncId, usize)>> {
                 }
             }
             Stmt::Call { callee, args, .. } => {
-                if callee.place().is_some_and(&named) {
+                if callee.place().is_some_and(named) {
                     return None;
                 }
                 for (i, o) in args.iter().enumerate() {

@@ -239,7 +239,11 @@ export async function load(options = {}) {
   // is a promise even when nothing waited; elsewhere it is the result.
   function enter(name, args = []) {
     if (typeof x[name] !== "function") throw new Error(`the program exports no function \`${name}\``);
-    if (!parks) return moved(() => x[name](...args));
+    if (!parks) {
+      const r = moved(() => x[name](...args));
+      if (depth === 0) outside(() => x.dovy_web_leave(0));
+      return r;
+    }
     const fiber = outside(() => x.dovy_web_fiber());
     const leave = () => program.status === null && outside(() => x.dovy_web_leave(fiber));
     const run = moved(() => {

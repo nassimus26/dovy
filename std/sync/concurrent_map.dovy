@@ -435,8 +435,14 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
             }
         }
         // The old table's last word owns the new table until it is
-        // published; hold it too, through the move.
+        // published; hold it too, through the move. When another fiber has
+        // published it meanwhile, there is nothing left to do, and it may
+        // even have been replaced in turn and freed.
         __epochEnter()
+        if __atomicLoad(rootAt, 0) != tw {
+            __epochLeave()
+            return
+        }
         let nw = __atomicLoad(tw, mask + 2)
         let next = __wordRef<List<Int>>(nw)
         __epochLeave()
@@ -600,18 +606,21 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
         }
     }
 
-    // Adds the entries of bin `i` of `table` to `out`, following a MOVED
-    // mark into the next table's two bins.
-    fun collect(table: List<Int>, i: Int, out: inout Map<K, V>) {
-        let t = __address(table)
+    // Adds to `out` the entries of bin `i` of a table of `mask` + 1 bins:
+    // from the table that has that many, or from the two bins they went to
+    // once the map has grown. It starts from the root each time: a table
+    // reached from one that the root no longer names may be freed.
+    fun collect(i: Int, mask: Int, out: inout Map<K, V>) {
         __epochEnter()
-        let mask = __atomicLoad(t, 0)
-        let w = __atomicLoad(t, 1 + i)
+        var t = __atomicLoad(rootAt, 0)
+        while __atomicLoad(t, 0) < mask {
+            t = __atomicLoad(t, __atomicLoad(t, 0) + 2)
+        }
+        let w = if __atomicLoad(t, 0) == mask { __atomicLoad(t, 1 + i) } else { MOVED }
         if w == MOVED {
-            let next = __wordRef<List<Int>>(__atomicLoad(t, mask + 2))
             __epochLeave()
-            collect(next, i, &out)
-            collect(next, i + mask + 1, &out)
+            collect(i, 2 * mask + 1, &out)
+            collect(i + mask + 1, 2 * mask + 1, &out)
             return
         }
         if w == 0 {
@@ -629,11 +638,10 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
     pub fun snapshot(): Map<K, V> {
         var out: Map<K, V> = Map()
         __epochEnter()
-        let table = __wordRef<List<Int>>(__atomicLoad(rootAt, 0))
+        let mask = __atomicLoad(__atomicLoad(rootAt, 0), 0)
         __epochLeave()
-        let n = __atomicLoad(__address(table), 0) + 1
-        for i in 0..<n {
-            collect(table, i, &out)
+        for i in 0..mask {
+            collect(i, mask, &out)
         }
         return out
     }
