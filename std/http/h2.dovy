@@ -81,6 +81,10 @@ internal class H2Stream(internal var sendWindow: Int) {
     // waits to be given back: the connection holds enough bodies.
     internal var window = DEFAULT_WINDOW
     internal var owed = 0
+    // Server: the route that answers it, and whether its answers are known
+    // to be small.
+    internal var route: String? = null
+    internal var small = false
 }
 
 internal fun frameBytes(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
@@ -129,6 +133,10 @@ const MAX_WAITING: Int = 1000
 // The most bytes of large answers a connection prepares ahead of the
 // client, which takes them one after the other.
 const MAX_AHEAD: Int = 16777216
+// The most answers a connection prepares at once of routes that never
+// answered, whose size is not known, and how long they hold back the others.
+const MAX_LEARNING: Int = 8
+const LEARNING_NANOS: Int = 100000000
 
 // One side of an HTTP/2 connection.
 internal class H2Conn(internal conn: Connection, internal wire: Wire, internal isServer: Bool, internal limit: Int, served: OpenConnections? = null, id: Int = 0) {
@@ -161,6 +169,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     // size their route is known for, and their sum.
     var expected = Map<Int, Int>()
     var ahead = 0
+    // Server: the answers being prepared of routes that never answered.
+    var learning = Set<Int>()
+    var learningSince = 0
 
     internal fun send(kind: Int, flags: Int, stream: Int, payload: Bytes): Result<Unit, H2Failure> {
         return match conn.write(frameBytes(kind, flags, stream, payload)) {
@@ -806,27 +817,44 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
 
     // Whether the answer of stream `id` may be prepared now: always, unless
     // its route is known for large ones and the client has yet to take
-    // enough of them. It is counted from then on.
+    // enough of them, or never answered and a few are being prepared to
+    // learn how large they are. It is counted from then on.
     fun mayPrepare(id: Int, router: Router): Bool {
         let known = served ?? return true
-        let s = streams.get(id)
-        if s == null or not known.hasLarge {
-            return true
-        }
-        var method = ""
-        var target = ""
-        for h in s.headers {
-            if h.name == ":method" {
-                method = h.value
-            } else if h.name == ":path" {
-                target = h.value
+        let s = streams.get(id) ?? return true
+        if s.route == null {
+            var method = ""
+            var target = ""
+            for h in s.headers {
+                if h.name == ":method" {
+                    method = h.value
+                } else if h.name == ":path" {
+                    target = h.value
+                }
             }
+            s.route = router.routeOf(method, pathOf(target))
         }
-        let size = known.sizeOf(router.routeOf(method, pathOf(target)))
-        if size == 0 {
+        let size = known.sizeOf(s.route ?? "")
+        if size == null {
+            // Handlers that wait, for one another perhaps, hold back the
+            // others for a moment only.
+            if learning.count >= MAX_LEARNING {
+                if __monotonicNanos() - learningSince < LEARNING_NANOS {
+                    return false
+                }
+                learning = Set()
+            }
+            if learning.isEmpty {
+                learningSince = __monotonicNanos()
+            }
+            learning.add(id)
             return true
         }
-        if ahead > 0 and ahead + size > MAX_AHEAD {
+        if size == 0 {
+            s.small = true
+            return true
+        }
+        if (ahead > 0 or not learning.isEmpty) and ahead + size * (learning.count + 1) > MAX_AHEAD {
             return false
         }
         expected[id] = size
@@ -837,6 +865,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     // The answer of stream `id` was sent, or is not wanted any more.
     fun prepared(id: Int) {
         ahead -= expected.remove(id) ?? 0
+        _ = learning.remove(id)
     }
 
     // Start answering stream `id`: a handler on a fiber of its own, which
@@ -944,10 +973,12 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         let verb = method
         let known = served
+        let route = s.route
+        let small = s.small
         handlers.spawn {
             let answer = router.handle(request)
-            if known != null and (known.hasLarge or answer.body.count >= LARGE_ANSWER) {
-                known.noteAnswer(router.routeOf(verb, request.path), answer.body.count)
+            if known != null and route != null and (not small or answer.body.count >= LARGE_ANSWER) {
+                known.noteAnswer(route, answer.body.count)
             }
             done.send(H2Done(id, verb, answer))
         }
