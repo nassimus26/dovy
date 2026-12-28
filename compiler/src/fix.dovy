@@ -19,14 +19,23 @@ internal fun analyzeKey(
     std: String,
     prelude: String,
 ): Result<(Analysis, List<LspProblem>), String> {
-    let server = Server(std, prelude)
-    server.quiet = true
-    server.projects.add(server.load(key, not fs.isDirectory(key))?)
-    server.check(0)
+    let server = checkedServer(key, std, prelude)?
     let p = server.projects[0]
     let a = p.analysis ?? return Err("the project was not checked")
     return Ok((a, p.problems))
 }
+
+fun checkedServer(key: String, std: String, prelude: String): Result<Server, String> {
+    let server = Server(std, prelude)
+    server.quiet = true
+    server.projects.add(server.load(key, not fs.isDirectory(key))?)
+    server.check(0)
+    return Ok(server)
+}
+
+// Whether the fix `f` only changes files of the project.
+fun writable(a: Analysis, f: Action): Bool =
+    f.edits.all { e -> a.files[e.file].user and a.files[e.file].path != null }
 
 fun fixesOf(a: Analysis, problems: List<LspProblem>, i: Int): List<Action> {
     let p = problems[i]
@@ -108,20 +117,60 @@ internal fun fixCommand(args: List<String>): Int {
     var left: List<String> = []
     var round = 0
     while round < FIX_ROUNDS {
-        let (a, problems) = match analyzeKey(key, request.std, request.prelude) {
+        let server = match checkedServer(key, request.std, request.prelude) {
             Ok(x)  -> x
             Err(e) -> {
                 printError("error: $e")
                 return 1
             }
         }
+        let project = server.projects[0]
+        let problems = project.problems
+        let a = project.analysis ?? {
+            printError("error: the project was not checked")
+            return 1
+        }
         var taken: List<Edit> = []
         left = []
+        // The useless tests of a file go together, as they were tried.
+        var tests: List<Int> = []
+        var needed: List<Int> = []
+        for file in 0..<a.files.count {
+            var all: List<Int> = []
+            for k in 0..<problems.count {
+                if problems[k].file == file and problems[k].code == "known-condition" {
+                    let f = chosenFix(fixesOf(a, problems, k), compiles)
+                    if f != null and writable(a, f) {
+                        all.add(k)
+                    }
+                }
+            }
+            if all.isEmpty {
+                continue
+            }
+            let found = server.removable(project, file, all, not compiles)
+            for t in found.tests {
+                tests.add(t)
+            }
+            for t in found.needed {
+                needed.add(t)
+            }
+            for e in server.without(project, file, found.tests) {
+                taken.add(e)
+            }
+        }
         var planned = 0
         var i = 0
         while i < problems.count {
             let fixes = fixesOf(a, problems, i)
             let p = problems[i]
+            if needed.contains(i) {
+                left.add(
+                    "${fixLocation(a, p.file, p.start)}: ${p.message}\n  kept: without this test, the compiler finds an error in the code after it",
+                )
+                i += 1
+                continue
+            }
             let fix = chosenFix(fixes, compiles)
             if fix == null {
                 for f in fixes {
@@ -133,12 +182,11 @@ internal fun fixCommand(args: List<String>): Int {
                 continue
             }
             let chosen = fix
-            var writable = true
+            let isTest = tests.contains(i)
+            // A test that cannot go with the others is for the next round.
+            let waits = not isTest and p.code == "known-condition"
             var clashes = false
             for e in chosen.edits {
-                if not a.files[e.file].user or a.files[e.file].path == null {
-                    writable = false
-                }
                 for t in taken {
                     let overlap = max(e.start, t.start) < min(e.end, t.end)
                     if e.file == t.file and (overlap or (e.start == t.start and e.end == t.end)) {
@@ -146,14 +194,16 @@ internal fun fixCommand(args: List<String>): Int {
                     }
                 }
             }
-            if not writable or clashes {
+            if waits or (not isTest and (not writable(a, chosen) or clashes)) {
                 i += 1
                 continue
             }
             print("${fixLocation(a, p.file, p.start)}: ${chosen.title} (${chosen.fixClass}: ${p.message})")
             planned += 1
-            for e in chosen.edits {
-                taken.add(e)
+            if not isTest {
+                for e in chosen.edits {
+                    taken.add(e)
+                }
             }
             i += 1
         }
