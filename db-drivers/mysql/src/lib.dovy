@@ -362,11 +362,13 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         let e = done.err()
         if e != null and not transport.broken and inTransaction {
             // An error does not say whether the transaction is still open.
-            // A deadlock rolls it back whole; after a lock waited for too
-            // long, that is the server's choice, so it is asked.
+            // A deadlock rolls it back whole. After any other the server is
+            // asked: it commits before it tries a `create table`, also one
+            // that then fails, and after a lock waited for too long it
+            // rolls back when it is set to.
             if e.detail.contains("[1213 ") {
                 inTransaction = false
-            } else if e.kind == DbErrorKind.Conflict or e.kind == DbErrorKind.Driver {
+            } else {
                 _ = simple("do 0")
             }
         }

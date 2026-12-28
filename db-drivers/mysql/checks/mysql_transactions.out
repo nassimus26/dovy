@@ -34,6 +34,21 @@ drops: Ok(())
   server 1: rollback
 around: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
   server 1: begin
+  server 1: work
+  server 1: create table t
+  server 1: do 0
+  dropped: Err(Table 't' already exists [1050 42S01])
+  then: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 1: rollback
+drops: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 1: begin
+  server 1: savepoint dovy_sp1
+  server 1: create table t
+  server 1: do 0
+  inside: Err(Table 't' already exists [1050 42S01])
+  server 1: rollback
+around: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 1: begin
   server 1: slow
   server: kill query 1
   server 1: do 0
@@ -105,6 +120,21 @@ drops: Ok(())
   inside: Err(Deadlock found when trying to get lock [1213 40001])
   server 7: rollback
 around: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 7: begin
+  server 7: work
+  server 7: create table t
+  server 7: do 0
+  dropped: Err(Table 't' already exists [1050 42S01])
+  then: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 7: rollback
+drops: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 7: begin
+  server 7: savepoint dovy_sp1
+  server 7: create table t
+  server 7: do 0
+  inside: Err(Table 't' already exists [1050 42S01])
+  server 7: rollback
+around: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
   server 7: begin
   server 7: slow
   server: kill 7
