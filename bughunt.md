@@ -11,7 +11,7 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs: 2026-12-28, 13:13 Paris time, on `12e2526d6` (main), with both compilers; of every other program: 11:58, on `2ed0fec9f`. The commits named are those on which each bug was seen.
+Last run of every program: 2026-12-28, 14:40 Paris time, on `a14047768` (main at `544e822f7`), with both compilers. The commits named are those on which each bug was seen.
 
 The random programs are made by `bughunt/tools/fuzz.py`, which says at its top how to run it.
 
@@ -1521,6 +1521,10 @@ fun main() {
 - `@NoCopy` and `--costs` of lists, maps, sets and strings (18 cases), a `close()` that changes the object it is read from (18, with the leak check), contracts of static functions, operators, extensions and traits (16).
 - `@Live`, named facts, predicates, and conditions inside generic classes, traits, channels, tasks, JSON and builders: about 85 cases by hand, each accepted, refused or warned of as the chapters say.
 - Contracts over the fields of a value or an object, enums, maps, strings, floats and `Bool` results: 20 cases by hand. Tests that `known-condition` removes: 15 cases. `RequiresNew` on Dovy-DB: what it sees, keeps and gives up, and a row the caller holds.
+- The same on `a14047768`: 60 programs on `i8` and about 50 on `Int` with objects, in dev and release builds of `dovy` and, for `i8`, a release build of `dovyc`. A guard that stores another value than it was given, on nine kinds of write: nothing was taken as known of the field after it.
+- `dovy fix` without `--compiles`, on 40 random programs: each changed, each printed the same after it, and both compilers wrote the same text. `--facts --json` and `--json` of these 40, of 91 conformance programs on conditions and contracts and of 123 programs with errors and quick fixes: the same from both, but for bug "ends some problems too early".
+- Guards on every kind of write (16 kinds, with a subclass), arms that name a condition (15), clauses that name a predicate (8), wrapped functions with conditions and contracts (6), a `lazy let` in the order of the locks (4), functions kept in a field, a list, a map, a tuple or an enum and called under a lock (14), marks on a function that writes a guarded field (8), a field that moves out of its object (20, with the leak check).
+- Transactions on PostgreSQL 16, with `dovy`: the four levels, a method that joins a stronger or a weaker one, `RequiresNew`, `NotSupported` and `Nested`, a joined method that fails, timeouts in each of them, a write skew with `@Retry`. All as 24.6 says.
 - `@NoFail`: about 45 functions that can fail, each in another way. All refused, but for a stack overflow, which 11.6 does not count.
 - Marks on function types: every way to store, pass or give back a function that breaks the mark was refused.
 - Recordings: programs with eight fibers over the thread-safe collections, `select`, timeouts, `race`, file and process operations, in dev and release builds. Each replay gave the same lines and the same status.
@@ -1528,6 +1532,7 @@ fun main() {
 
 ## Next
 
-- The lock proof with functions kept in fields, lists and other fibers, once the open bug is gone.
-- `RequiresNew` and the levels on PostgreSQL and MySQL.
-- `unproved-condition`, the quick fixes and `--facts --json`, compared between the two compilers.
+- `dovy fix --compiles` again on random programs, once its two bugs are gone.
+- The lock proof across fibers, once the open bug is gone.
+- `RequiresNew` and the levels on MySQL.
+- What the editors offer (rename, quick fixes) on conditions, in both compilers.
