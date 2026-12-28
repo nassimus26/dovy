@@ -828,8 +828,8 @@ compress/zip/ZipReader.of	pub static fun of ( bytes : Bytes ) : Result < ZipRead
 compress/zip/ZipReader.open	pub static fun open ( path : String ) : Result < ZipReader , any Error >
 compress/zip/ZipReader.read	pub fun read ( entry : ZipEntry ) : Result < Bytes , CompressError >
 compress/zip/ZipReader.readFile	pub fun readFile ( name : String ) : Result < Bytes , CompressError >
-compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip : Int = 0 ) : Result < Int , any Error >
-compress/zip/unzip	pub fun unzip ( bytes : Bytes ) : Result < Map < String , Bytes > , CompressError >
+compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip : Int = 0 , limit : Int ? = null ) : Result < Int , any Error >
+compress/zip/unzip	pub fun unzip ( bytes : Bytes , limit : Int ? = null ) : Result < Map < String , Bytes > , CompressError >
 compress/zip/writeZip	pub fun writeZip ( files : List < ( String , Bytes ) > , modified : Int = 315532800 ) : Bytes
 compress/zlib	pub fun zlib ( data : Bytes ) : Bytes
 compress/zstd	pub fun zstd ( data : Bytes , checksum : Bool = true ) : Bytes
@@ -4296,6 +4296,8 @@ sql/toValue	pub fun toValue < T > ( x : T ) : SqlValue
 sql/upSection	pub fun upSection ( text : String ) : String
 sql/values	pub fun values < T > ( x : T ) : List < SqlValue >
 sql/versions	pub fun versions < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < Version < T > > , DbError >
+sql/withLoaded	pub fun withLoaded < V > ( got : V , paths : List < String > , method : String ) : V
+sql/withRelations	pub fun withRelations < V , G , T > ( got : V , given : G , path : String , method : String ) : V
 sync/Atomic	pub shared class Atomic < T > ( initial : T ) : Closeable
 sync/Atomic.close	pub fun close ( )
 sync/Atomic.getAndUpdate	pub fun getAndUpdate ( change : ( T ) -> T ) : T
@@ -4766,6 +4768,7 @@ validation/Violation	pub value Violation ( pub path : String , pub message : Str
 validation/Violation.messageIn	pub fun messageIn ( locale : Locale ) : String
 validation/Violation.show	pub fun show ( ) : String
 validation/Violation.showIn	pub fun showIn ( locale : Locale ) : String
+validation/attempted	pub fun attempted < T > ( body : ( ) -> T ) : ( T ? , List < Violation > )
 validation/checked	pub fun checked < T > ( groups : List < Group > , body : ( ) -> T ) : Result < T , ValidationErrors >
 validation/collecting	pub fun collecting < R > ( body : ( ) -> R ) : R
 validation/decode	pub fun decode < T , E > ( refused : ( List < Violation > ) -> E , body : ( ) -> Result < T , E > ) : Result < T , E >
