@@ -269,6 +269,7 @@ pub fn lower_for(
     }
     if crate::recorded_build() {
         l.mark_seen();
+        l.program.hidden = dovy_hir::hidden_options(l.hir);
     }
     if session.is_some() {
         l.register_classes();

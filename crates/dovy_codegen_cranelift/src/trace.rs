@@ -80,7 +80,7 @@ pub fn define_table(
         .iter()
         .map(|f| if f.abi == dovy_mir::Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
         .collect();
-    let file_names: Vec<(u32, u32)> = program.files.iter().map(|f| name(&f.display)).collect();
+    let file_names: Vec<(u32, u32)> = program.table_files().iter().map(|f| name(f)).collect();
 
     let n = program.functions.len();
     let files_off = HEADER + n * FUNCTION;
