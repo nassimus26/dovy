@@ -54,6 +54,9 @@ pub(crate) struct Expansion {
 pub(crate) struct Reflect {
     /// Generic functions expanded per type.
     pub reflective: HashSet<FuncId>,
+    /// The methods made for a transaction, each with the one it runs: one is
+    /// expanded per type when the other is.
+    pub carried: Vec<(FuncId, FuncId)>,
     /// Those a call finds through a trait or a class's method table, by the
     /// type of a value: calls keep the member, and `Hir::late` gives the
     /// expansion (`check/late.rs`).
@@ -198,6 +201,11 @@ pub(crate) fn detect(cx: &mut Cx) {
                     || cx.ret_state[f.0 as usize] == RetState::Known && calls_on_value(cx, *file, node, &on_values))
             {
                 found.insert(*f);
+            }
+        }
+        for (made, body) in &cx.reflect.carried {
+            if found.contains(body) {
+                found.insert(*made);
             }
         }
         if found.len() == before {
