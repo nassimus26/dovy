@@ -15,13 +15,17 @@
 //! speak of. They are equal for a number. For NaN the first is above every
 //! rank and the second below every one.
 
+use std::collections::{BTreeMap, HashSet};
+
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 use smallvec::smallvec;
 
+use crate::check::known::article;
 use crate::check::prove::{Exact, Form, Ineq};
+use crate::collect::{Cx, Source, is_type_node};
 use crate::contracts::Clause;
-use crate::{BinOp, FloatTy, Ty};
+use crate::{BinOp, FloatTy, FuncId, Ty};
 
 /// The ends of a set that has none: every number a condition names lies
 /// strictly between them, so `LEAST` reads as "however small" and `MOST`
@@ -196,9 +200,108 @@ pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, a num
 pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: \
      each is false for NaN, so NaN never meets it (32.1)";
 
+/// Whether a type of the signature of `f` has a condition.
+pub(crate) fn asks(cx: &Cx, f: FuncId) -> bool {
+    cx.hir.ret_conds.contains_key(&f)
+        || (0..cx.hir.funcs[f.0 as usize].params.len()).any(|i| cx.hir.param_conds.contains_key(&(f, i)))
+}
+
+/// Whether what meets `a` meets `b`, by what both say.
+fn implies(cx: &Cx, a: u32, b: u32) -> bool {
+    let (x, y) = (&cx.hir.conds[a as usize], &cx.hir.conds[b as usize]);
+    let has = |c: &Clause| x.opaque.iter().any(|o| o.text == c.text && o.calls[0].func == c.calls[0].func);
+    a == b || (x.subject == y.subject && x.set.within(&y.set) && y.opaque.iter().all(has))
+}
+
+/// Holds what implements a member of a trait, or replaces a method of a
+/// superclass, to the types written there (32.2): a call through the trait
+/// checks what the trait says, so no parameter asks for more, and the
+/// result gives no less.
+pub(crate) fn inherit(cx: &mut Cx) {
+    if cx.hir.param_conds.is_empty() && cx.hir.ret_conds.is_empty() {
+        return;
+    }
+    let stated = crate::contracts::stated(cx);
+    let mut done = HashSet::new();
+    for f in stated.keys() {
+        take(cx, &stated, &mut done, *f);
+    }
+}
+
+fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<FuncId>, f: FuncId) {
+    if !done.insert(f) {
+        return;
+    }
+    let def = cx.hir.funcs[f.0 as usize].clone();
+    let shown = |cx: &Cx, c: u32| cx.hir.conds[c as usize].name.clone();
+    for &g in stated.get(&f).into_iter().flatten() {
+        take(cx, stated, done, g);
+        let up = cx.hir.funcs[g.0 as usize].name.clone();
+        // What the compiler writes, as for `by`, has the types it is given.
+        if matches!(cx.sources[f.0 as usize], Source::Generated { .. }) {
+            for i in 0..def.params.len() {
+                if let Some(&c) = cx.hir.param_conds.get(&(g, i)) {
+                    cx.hir.param_conds.entry((f, i)).or_insert(c);
+                }
+            }
+            if let Some(&c) = cx.hir.ret_conds.get(&g) {
+                cx.hir.ret_conds.entry(f).or_insert(c);
+            }
+        }
+        for (i, p) in def.params.iter().enumerate() {
+            let own = cx.hir.param_conds.get(&(f, i)).copied();
+            let said = cx.hir.param_conds.get(&(g, i)).copied();
+            let (what, help) = match (own, said) {
+                (Some(a), Some(b)) if a == b || (!p.inout && implies(cx, b, a)) => continue,
+                (None, None) => continue,
+                (None, Some(_)) if !p.inout => continue,
+                (Some(a), _) => {
+                    let a = shown(cx, a);
+                    let what =
+                        format!("`{}` takes {} `{a}` as `{}`, and `{up}` does not", def.name, article(&a), p.name);
+                    let help = match said {
+                        Some(b) => format!("write `{}`, as `{up}` does", shown(cx, b)),
+                        None => format!("take the type without the condition, or write `{a}` in `{up}` too"),
+                    };
+                    (what, help)
+                }
+                (None, Some(b)) => {
+                    let b = shown(cx, b);
+                    let what = format!("`{}` could leave in `{}` what is not {} `{b}`", def.name, p.name, article(&b));
+                    (what, format!("write `{b}`, as `{up}` does"))
+                }
+            };
+            cx.error(def.span.file, def.span.range, what, Some(help));
+        }
+        let Some(b) = cx.hir.ret_conds.get(&g).copied() else { continue };
+        match cx.hir.ret_conds.get(&f).copied() {
+            Some(a) if implies(cx, a, b) => {}
+            // A result that is not written is that of what is implemented.
+            None if infers_result(cx, f) => {
+                cx.hir.ret_conds.insert(f, b);
+            }
+            _ => {
+                let b = shown(cx, b);
+                let what = format!("`{up}` gives {} `{b}`, and `{}` does not say that it does", article(&b), def.name);
+                cx.error(def.span.file, def.span.range, what, Some(format!("write `{b}` as the type it gives")));
+            }
+        }
+    }
+}
+
+/// Whether `f` is a function with a body that does not write what it gives.
+fn infers_result(cx: &Cx, f: FuncId) -> bool {
+    match &cx.sources[f.0 as usize] {
+        Source::Fun { node, .. } => {
+            !node.children().any(|n| n.kind() == RET_TYPE || (node.kind() == PROPERTY && is_type_node(n.kind())))
+        }
+        _ => false,
+    }
+}
+
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
-     top-level function, of a `let` or `var` that is given its value, or of a field (32.16)";
+     function, of a `let` or `var` that is given its value, or of a field (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,
 /// public lists where any code can write an element (32.2).

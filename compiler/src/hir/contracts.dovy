@@ -938,6 +938,15 @@ extend Collector {
         if program.contracts.isEmpty {
             return
         }
+        let stated = statedBy()
+        for f in stated.of.keys.sorted() {
+            takeContract(stated, f)
+        }
+    }
+
+    // What each function stands for: the members of traits it implements,
+    // and the method of a superclass it replaces.
+    internal fun statedBy(): StatedContracts {
         let stated = StatedContracts()
         for (f, g) in program.overrides {
             stated.says(f, g)
@@ -961,9 +970,7 @@ extend Collector {
                 stated.says(p.func, members[0].func)
             }
         }
-        for f in stated.of.keys.sorted() {
-            takeContract(stated, f)
-        }
+        return stated
     }
 
     fun clausesWritten(f: Int, ensures: Bool): List<Clause> =
@@ -1027,7 +1034,7 @@ extend Collector {
 
     // Reported where the name of `f` is written, or its type's.
     internal fun contractProblem(f: Int, message: String, help: String) {
-        let spot = funcSpots[f]
+        let spot = funcSpots[f] ?? propertySpots[f]
         if spot != null {
             let at = spot.tree.child(spot.node, Kind.NAME)
             problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message, help)
@@ -1044,7 +1051,7 @@ extend Collector {
 
 // For each function, those that state its contract, and the functions whose
 // contract is made.
-class StatedContracts() {
+internal class StatedContracts() {
     pub var of: Map<Int, List<Int>> = [:]
     pub var done: Set<Int> = Set()
 
