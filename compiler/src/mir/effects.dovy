@@ -85,6 +85,7 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
         var none: Map<Int, EffectsFound> = [:]
         return breachesWith(program, letGoOf(program, bare), &none, [])
     }
+    uncounted(program)
     let every = LetGo(program)
     every.bare = bare
     var looks: Map<Int, EffectsFound> = [:]
@@ -1553,7 +1554,7 @@ fun factLocal(key: String): Int {
 }
 
 // The local a statement writes, or -1.
-fun writtenLocal(s: Stmt): Int {
+internal fun writtenLocal(s: Stmt): Int {
     match s {
         Stmt.Assign(dst, _)   -> return if dst.deref then -1 else dst.local
         Stmt.Copy(dst, _)     -> return if dst.deref then -1 else dst.local

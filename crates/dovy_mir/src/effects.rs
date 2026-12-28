@@ -119,6 +119,9 @@ pub struct Marks {
     /// In a program with a `@NoCount` function: what the references that
     /// are counted are in the source, for its error.
     pub kept: BTreeMap<LocalId, Kept>,
+    /// The locals that hold an object read without a count, and counted
+    /// for the call of a method on it ([`crate::lent`]).
+    pub peeked: Vec<LocalId>,
     /// Its number in the checked program, for one written there.
     pub of: Option<u32>,
     /// By the place that holds the address called, or the function value.

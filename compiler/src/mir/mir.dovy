@@ -350,6 +350,9 @@ pub class Function(pub name: String, pub symbol: String) {
     // In a program with a `@NoCount` function: what the references that are
     // counted are in the source, for its error.
     pub var kept: Map<Int, Kept> = [:]
+    // The locals that hold an object read without a count, and counted for
+    // the call of a method on it (`mir/lent.dovy`).
+    pub var peeked: List<Int> = []
     // `Idiom::DotAccumulate`, the one idiom there is.
     pub var dotAccumulate: Bool = false
     pub var ret: MTy? = null
