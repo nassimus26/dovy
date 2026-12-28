@@ -288,7 +288,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
         || (facts_report::of_checks() && can_fail(ck));
     // With nothing else to prove, only what a test could be settled by is
     // followed.
-    if tests.wanted && !asked && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true) {
+    tests.parts = tests.wanted && near::asks_parts(ck);
+    if tests.wanted && !tests.parts && !asked && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true) {
         tests.near = near::Near::of(ck);
         tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
     }
@@ -296,7 +297,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     // The groups also tell what a loop that is tried has to read. Every
     // value to hold to a condition says something of what it names, and
     // they say nothing of what is kept of a `Bool` or of null.
-    let grouped = tests.near.is_none() && only_operations && !keeps_flags(ck) && (quiet || has_loop(ck));
+    let grouped = tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(ck) && (quiet || has_loop(ck));
     let near = if grouped { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
@@ -423,7 +424,7 @@ fn begin<'c, 'a>(
         tests.matters = groups.matters(ck, root);
     }
     let floats = keeps_floats(ck);
-    let flags = tests.near.is_none() && keeps_flags(ck);
+    let flags = tests.near.is_none() && (tests.parts || keeps_flags(ck));
     let asks_callers = callers::asks_callers(ck.cx, ck.func);
     let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
     let parts = parts::Parts::of(ck, flags);

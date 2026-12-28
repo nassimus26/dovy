@@ -26,6 +26,9 @@ use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, Un
 pub(super) struct Tests {
     /// Whether they are noted.
     pub wanted: bool,
+    /// They ask twice of a part of a value, or of what a `Bool` keeps: the
+    /// whole body is followed, with what is known of these.
+    pub parts: bool,
     pub found: Vec<Tested>,
     /// What each condition, and each pattern of an arm, was found to give
     /// wherever it was read.

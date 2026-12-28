@@ -323,6 +323,123 @@ extend BodyCk {
         return adt >= 0 and not program.adts[adt].impls.any({ i -> i.traitRef.id == eq })
     }
 
+    // Whether a test of the body may be settled by what is known of a field
+    // that can be null, of a comparison that a `Bool` keeps, or of the
+    // variant of an enum with fields, which the groups say nothing of: two
+    // things are asked or said of the same.
+    internal fun asksParts(): Bool {
+        var nulls: List<PlacePath> = []
+        var given: List<PlacePath> = []
+        var kinds: List<PlacePath> = []
+        // How many tests ask something of each local.
+        var asked: List<Int> = []
+        for _ in body.locals {
+            asked.add(0)
+        }
+        var equal: List<Int> = []
+        var flags: List<Int> = []
+        var stored: List<(Int, Int)> = []
+        for (at, x) in body.exprs.indexed() {
+            var conds: List<Int> = []
+            var of: List<Int> = []
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if (s.kind != S_LET and s.kind != S_ASSIGN) or s.b < 0 {
+                        continue
+                    }
+                    if s.kind == S_ASSIGN and body.exprs[s.a].kind != E_LOCAL {
+                        let f = self.fieldPlace(s.a)
+                        if f != null and types.inner(body.exprs[s.a].ty) != null {
+                            given.add(f)
+                        }
+                        continue
+                    }
+                    let v = body.exprs[s.b]
+                    if v.kind == E_LOGIC or (v.kind == E_UNARY and v.b == U_NOT) or (v.kind == E_BINARY and isComparison(v.c)) {
+                        stored.add((if s.kind == S_LET then s.a else body.exprs[s.a].a, s.b))
+                    }
+                }
+            } else if x.kind == E_IS_NULL {
+                if body.exprs[x.a].kind == E_LOCAL {
+                    of.add(body.exprs[x.a].a)
+                } else {
+                    let f = self.fieldPlace(x.a) ?? continue
+                    if nulls.contains(f) {
+                        return true
+                    }
+                    nulls.add(f)
+                }
+            } else if x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE) and body.exprs[x.a].ty == BOOL {
+                for e in [x.a, x.b] {
+                    if body.exprs[e].kind == E_LOCAL {
+                        equal.add(body.exprs[e].a)
+                    }
+                }
+            } else if (x.kind == E_BINARY and isComparison(x.c)) or (x.kind == E_CALL and x.b >= 0 and x.ty == BOOL) {
+                self.askedLocals(at, &of)
+            } else if (x.kind == E_MATCH or x.kind == E_MATCHES) and x.a >= 0 {
+                let adt = self.enumOf(body.exprs[x.a].ty)
+                if adt >= 0 and program.adts[adt].variants.any({ v -> not v.fields.isEmpty }) {
+                    let f = self.fieldPlace(x.a) ?? continue
+                    if kinds.contains(f) {
+                        return true
+                    }
+                    kinds.add(f)
+                }
+            } else if x.kind == E_LOGIC {
+                conds = [x.a, x.b]
+            } else if x.kind == E_IF or x.kind == E_WHILE or (x.kind == E_UNARY and x.b == U_NOT) {
+                conds = [x.a]
+            }
+            for c in conds {
+                if body.exprs[c].kind == E_LOCAL {
+                    of.add(body.exprs[c].a)
+                    flags.add(body.exprs[c].a)
+                }
+            }
+            for l in of {
+                asked[l] += 1
+            }
+        }
+        for l in equal {
+            asked[l] += 1
+        }
+        if given.any({ f -> nulls.contains(f) }) or equal.any({ l -> asked[l] > 1 }) {
+            return true
+        }
+        for (l, value) in stored {
+            var own: List<Int> = []
+            self.askedLocals(value, &own)
+            if flags.contains(l) and own.any({ m -> asked[m] > own.filter({ o -> o == m }).count }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The place of `e`, a variable of the program or a field of one.
+    fun fieldPlace(e: Int): PlacePath? = if self.rootOfField(e) < 0 then null else placePath(e)
+
+    // Adds the locals that the condition `e` asks something of.
+    fun askedLocals(e: Int, out: inout List<Int>) {
+        let x = body.exprs[e]
+        let had = out.count
+        if x.kind == E_LOCAL {
+            out.add(x.a)
+        } else if (x.kind == E_UNARY and x.b == U_NOT) or (x.kind == E_BLOCK and x.a >= 0) or x.kind == E_IS_NULL {
+            self.askedLocals(x.a, &out)
+        } else if x.kind == E_LOGIC {
+            self.askedLocals(x.a, &out)
+            self.askedLocals(x.b, &out)
+        } else if x.kind == E_BINARY and isComparison(x.c) {
+            if not self.readsLocals(x.a, &out) or not self.readsLocals(x.b, &out) {
+                out = out.take(had)
+            }
+        } else if x.kind == E_CALL and x.b >= 0 and self.hasCountType(body.exprs[x.b].ty) {
+            _ = self.readsLocals(x.b, &out)
+        }
+    }
+
     // Whether two tests of the body or more ask what a text or an enum is,
     // so that one may settle another.
     internal fun asksTwoSame(): Bool {

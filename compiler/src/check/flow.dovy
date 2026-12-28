@@ -319,12 +319,13 @@ extend BodyCk {
         // is followed.
         var near: Near? = null
         let asked = not settled or reports() or provesChecks()
-        if wanted and not asked and not hasClause(func, false) and not hasClause(func, true) {
+        let parts = wanted and self.asksParts()
+        if wanted and not parts and not asked and not hasClause(func, false) and not hasClause(func, true) {
             let groups = self.nearTests()
             near = groups
             wanted = groups == null or groups.hasAny()
         }
-        if forWord and not hasClause(func, false) and not hasClause(func, true) {
+        if forWord and not parts and not hasClause(func, false) and not hasClause(func, true) {
             // What it says of its result is said by the names of its ends.
             near = self.nearTests(true)
         }
@@ -333,12 +334,13 @@ extend BodyCk {
         }
         let flow = FactFlow(self)
         flow.tests.wanted = wanted
+        flow.tests.parts = parts
         flow.tests.near = near
         flow.tests.alone = near != null and not forWord
         flow.tests.groups = near
         let isSame = wanted and (near?.hasSame() ?? self.asksTwoSame())
         flow.opaque = OpaqueCalls(isSame or not program.predicates.isEmpty)
-        if near == null and keepsFlags() {
+        if near == null and (parts or keepsFlags()) {
             flow.flags = true
             flow.kinds = testedFor(program)
             flow.parts = partsRead(true)
