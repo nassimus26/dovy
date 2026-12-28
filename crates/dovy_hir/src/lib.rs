@@ -1709,6 +1709,16 @@ pub struct Body {
     /// The temporaries made once a lambda was checked, for a value inside
     /// it: they are its own, outside the range it has.
     pub late_locals: Vec<(LocalId, ExprId)>,
+    /// What the facts of chapter 32 say of the variables and the fields
+    /// read, each with where it was learned, for the language server.
+    pub known: Vec<Known>,
+}
+
+/// What is known of what is read at `range`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub range: TextRange,
+    pub facts: Vec<(String, u32)>,
 }
 
 impl Body {

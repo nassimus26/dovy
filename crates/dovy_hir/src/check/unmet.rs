@@ -202,7 +202,8 @@ impl BodyCk<'_> {
     /// under the name of its type.
     fn place_lets(&mut self, e: ExprId, stmts: Vec<Stmt>, made: ExprId) {
         let ExprKind::Call { func, receiver: None, args, .. } = self.kind(made).clone() else { return };
-        if !self.tells(made) || function(self.cx, "__enter").is_none() {
+        let Some(owner) = self.made_by(func) else { return };
+        if !self.cx.hir.field_conds || function(self.cx, "__enter").is_none() {
             return;
         }
         let mut placed = Vec::new();
@@ -218,13 +219,16 @@ impl BodyCk<'_> {
             let (ty, at) = (self.ty(a), self.range(a));
             let given =
                 args.iter().find(|(_, x)| matches!(self.kind(self.unlifted(*x)), ExprKind::Local(l) if *l == local));
-            let name = match given {
-                Some(&(i, _)) => self.cx.hir.funcs[func.0 as usize].params[i].name.clone(),
-                None => self.show(ty),
+            // One that goes to no field: what it breaks has no path from
+            // the `owner`.
+            let (name, of) = match given {
+                Some(&(i, _)) => (self.cx.hir.funcs[func.0 as usize].params[i].name.clone(), self.own_type(a)),
+                None => (self.show(ty), String::new()),
             };
-            placed.extend(self.scope("__enter", Some(&name), at));
+            self.tell_all(a);
+            placed.extend(self.enter(&name, of, owner, at));
             placed.push(s);
-            placed.extend(self.scope("__leave", None, at));
+            placed.extend(self.leave(at));
         }
         if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[e.0 as usize].kind {
             *stmts = placed;
@@ -248,9 +252,13 @@ impl BodyCk<'_> {
     /// field, of its own or of a value made in its arguments.
     fn tells(&self, e: ExprId) -> bool {
         match self.kind(self.unlifted(e)) {
-            ExprKind::Call { func, receiver: None, args, .. } if self.made_by(*func).is_some() => args
-                .iter()
-                .any(|a| self.asks.iter().any(|k| k.value == a.1) || self.tells(a.1) || self.returns_parts(a.1)),
+            ExprKind::Call { func, receiver: None, args, .. } if self.made_by(*func).is_some() => {
+                args.iter().any(|a| {
+                    self.asks.iter().any(|k| k.value == a.1)
+                        || self.tells(a.1)
+                        || self.cx.hir.field_conds && self.holds_made(a.1) && self.asks_inside(self.ty(a.1))
+                })
+            }
             _ => false,
         }
     }
@@ -274,6 +282,7 @@ impl BodyCk<'_> {
     fn told_call(&mut self, e: ExprId, maybe: bool) -> ExprKind {
         let mut call = self.body.exprs[e.0 as usize].clone();
         let ExprKind::Call { func, args, .. } = call.kind.clone() else { return call.kind };
+        let Some(adt) = self.made_by(func) else { return call.kind };
         let (owner, range) = (self.ty(e), self.range(e));
         let (mut stmts, mut held, mut given) = (Vec::new(), Vec::new(), Vec::new());
         // Those that may not be made.
@@ -292,14 +301,15 @@ impl BodyCk<'_> {
                 continue;
             }
             if self.tells(a) {
+                let of = self.own_type(a);
                 let a = self.unlifted(a);
                 let kind = self.told_call(a, true);
                 let some = self.nullable_of(a);
                 let made = self.alloc(kind, some, at);
                 let tried = self.temp(some);
-                stmts.extend(self.scope("__enter", Some(&name), at));
+                stmts.extend(self.enter(&name, of, adt, at));
                 stmts.push(Stmt::Let { local: tried, init: Some(made) });
-                stmts.extend(self.scope("__leave", None, at));
+                stmts.extend(self.leave(at));
                 let read = self.alloc(ExprKind::Local(tried), some, at);
                 self.body.exprs[a.0 as usize].kind = ExprKind::NonNull(read);
                 inner.push((i, local, tried, a));
@@ -308,9 +318,10 @@ impl BodyCk<'_> {
                 let makes = matches!(call, ExprKind::Call { func, .. } if self.made_by(*func).is_some())
                     || self.returns_parts(a);
                 let holds = makes || self.holds_made(a);
-                stmts.extend(if holds { self.scope("__enter", Some(&name), at) } else { None });
+                let of = if holds { self.own_type(a) } else { String::new() };
+                stmts.extend(if holds { self.enter(&name, of, adt, at) } else { None });
                 stmts.push(Stmt::Let { local, init: Some(a) });
-                stmts.extend(if holds { self.scope("__leave", None, at) } else { None });
+                stmts.extend(if holds { self.leave(at) } else { None });
                 if !makes {
                     stmts.extend(self.mark(&name, local, ty, at));
                 }
@@ -408,11 +419,84 @@ impl BodyCk<'_> {
         Some(Stmt::Expr(self.plain_call(f, vec![name], Ty::Never, range)))
     }
 
-    /// `__enter("name")` or `__leave()`.
-    fn scope(&mut self, f: &str, name: Option<&str>, range: TextRange) -> Option<Stmt> {
-        let f = function(self.cx, f)?;
-        let args = name.map(|n| self.alloc(ExprKind::Lit(Lit::Str(n.to_string())), Ty::Str, range));
-        Some(Stmt::Expr(self.plain_call(f, args.into_iter().collect(), Ty::Unit, range)))
+    /// The type whose values, made while `e` is computed, are `e` itself or
+    /// an element of it: what one breaks is then told under the field `e`
+    /// is for. Empty when one of them may as well be a part of `e`.
+    fn own_type(&self, e: ExprId) -> String {
+        let e = self.unlifted(e);
+        let mut ty = self.ty(e);
+        while let Some(inner) = self.cx.hir.inner(ty) {
+            ty = inner;
+        }
+        let Some((adt, args)) = self.cx.hir.adt_of(ty) else { return String::new() };
+        let name = |a: AdtId| self.cx.hir.adts[a.0 as usize].name.clone();
+        // The compiler sees what a constructor is given.
+        if matches!(self.kind(e), ExprKind::Call { func, receiver: None, .. } if self.made_by(*func) == Some(adt)) {
+            return name(adt);
+        }
+        let mut own = adt;
+        if self.cx.adt_pkg[adt.0 as usize] == self.cx.pkgs.prelude && ["List", "Set", "Map"].contains(&&*name(adt)) {
+            let Some((element, _)) = args.last().and_then(|a| self.cx.hir.adt_of(*a)) else { return String::new() };
+            own = element;
+        }
+        if self.may_hold_itself(own) { String::new() } else { name(own) }
+    }
+
+    /// Whether a value of `adt` may be a part of another one.
+    fn may_hold_itself(&self, adt: AdtId) -> bool {
+        let hir = &self.cx.hir;
+        let own = self.fields_of(adt).map(|f| f.ty).collect();
+        self.any_part(own, |part| part.is_none_or(|a| a == adt || hir.adts[a.0 as usize].open))
+    }
+
+    /// Whether a type with a condition on a field is part of `ty`.
+    fn asks_inside(&self, ty: Ty) -> bool {
+        self.any_part(vec![ty], |part| part.is_some_and(|a| self.fields_of(a).any(|f| !f.whole().is_none())))
+    }
+
+    fn fields_of(&self, adt: AdtId) -> impl Iterator<Item = &crate::FieldDef> {
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        def.fields.iter().chain(def.variants.iter().flat_map(|v| &v.fields))
+    }
+
+    /// Whether `is` holds for one of the types that values of the types
+    /// `todo` are made of; it is asked of `None` for a trait's.
+    fn any_part(&self, mut todo: Vec<Ty>, is: impl Fn(Option<AdtId>) -> bool) -> bool {
+        let mut seen = Vec::new();
+        while let Some(ty) = todo.pop() {
+            if let Some(inner) = self.cx.hir.inner(ty) {
+                todo.push(inner);
+            } else if matches!(ty, Ty::Dyn(_)) {
+                if is(None) {
+                    return true;
+                }
+            } else if let Some((a, args)) = self.cx.hir.adt_of(ty) {
+                todo.extend(args);
+                if !seen.contains(&a) {
+                    if is(Some(a)) {
+                        return true;
+                    }
+                    seen.push(a);
+                    todo.extend(self.fields_of(a).map(|f| f.ty));
+                }
+            }
+        }
+        false
+    }
+
+    /// `__enter("name", "Address", "Link")`: the field `name` of an `owner`
+    /// is made of an `of`.
+    fn enter(&mut self, name: &str, of: String, owner: AdtId, range: TextRange) -> Option<Stmt> {
+        let f = function(self.cx, "__enter")?;
+        let owner = self.cx.hir.adts[owner.0 as usize].name.clone();
+        let args = [name.to_string(), of, owner].map(|n| self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range));
+        Some(Stmt::Expr(self.plain_call(f, args.into(), Ty::Unit, range)))
+    }
+
+    /// `__leave()`.
+    fn leave(&mut self, range: TextRange) -> Option<Stmt> {
+        let f = function(self.cx, "__leave")?;
+        Some(Stmt::Expr(self.plain_call(f, Vec::new(), Ty::Unit, range)))
     }
 
     /// `__mark("name", v)`, for a form to know when the argument changes.

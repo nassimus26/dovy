@@ -11,7 +11,7 @@ error: `s.nope` does not exist: `Span` has no field of that name
 16 | pub fun b(s: Span): Int requires s.nope > 0 { return 1 }
    |                                  ^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
 error: `s.name` is a string
   --> contract_fields.dovy:18:34
    |
@@ -39,7 +39,7 @@ error: `h.held` has a type its value chooses, and a clause compares integers
 24 | pub fun f(h: Holder<Int>): Int requires h.held > 0 { return 1 }
    |                                         ^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
 error: `h.xs` is a list
   --> contract_fields.dovy:26:41
    |
@@ -53,7 +53,7 @@ error: `s.lo` is not a list, a map or a set
 28 | pub fun h(s: Span): Int requires s.lo.count > 0 { return 1 }
    |                                  ^^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
 error: `s` never changes, so `old` says nothing of it
   --> contract_fields.dovy:30:37
    |

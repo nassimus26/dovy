@@ -60,7 +60,7 @@ error: `s` is not a list, a map or a set
 23 | fun i(s: String) requires s.count > 0 {}
    |                           ^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
 error: `s` is a string
   --> contract_floats.dovy:25:27
    |
@@ -74,14 +74,14 @@ error: `xs` is not a string
 27 | fun k(xs: List<Int>) requires xs.byteCount > 0 {}
    |                               ^^^^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
 error: `x` is not a list, a map or a set
   --> contract_floats.dovy:29:24
    |
 29 | fun l(x: f64) requires x.isEmpty {}
    |                        ^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
 error: `result == 1.0` is not a bound on a float
   --> contract_floats.dovy:31:28
    |

@@ -98,6 +98,42 @@ fn fix_removes_the_tests_whose_answer_is_known() {
     assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
 }
 
+/// A project whose `dovy.toml` asks for the lint `unproved-condition`.
+fn unproved(dir: &Path) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix/unproved.dovy");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::copy(from, dir.join("src/main.dovy")).unwrap();
+    let manifest = "[package]\nname = \"unproved\"\nversion = \"0.1.0\"\n\n[lints]\nunproved-condition = \"warn\"\n";
+    std::fs::write(dir.join("dovy.toml"), manifest).unwrap();
+}
+
+/// A condition that is not proved has a code, and a fix that tests the
+/// value before (32.13): the program prints the same after it, and only
+/// what may not run where the test would stand is still reported.
+#[test]
+fn fix_tests_what_is_not_proved() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let dir = tempfile::tempdir().unwrap();
+    unproved(dir.path());
+    let codes = |fixes: bool| {
+        let out = dovy(dir.path(), &["check", "--json"]);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+        let all = v["problems"].as_array().unwrap().clone();
+        let known = all.iter().filter(|p| p["code"] == "unproved-condition");
+        known.filter(|p| !fixes || p["fixes"].to_string().contains("Test it first with `require`")).count()
+    };
+    assert_eq!((codes(false), codes(true)), (7, 5));
+    let before = dovy(dir.path(), &["run"]);
+    assert!(before.status.success(), "{}", String::from_utf8_lossy(&before.stderr));
+    let out = dovy(dir.path(), &["fix", "--compiles"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(dir.path().join("src/main.dovy")).unwrap();
+    assert_eq!(fixed, std::fs::read_to_string(from.join("unproved.fixed.dovy")).unwrap());
+    let after = dovy(dir.path(), &["run"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
+    assert_eq!((codes(false), codes(true)), (2, 0));
+}
+
 /// Without the test of `n > 2`, `digit(y)` surely fails and the program is
 /// refused: that test stays, and the others go.
 #[test]

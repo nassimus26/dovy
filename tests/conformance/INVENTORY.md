@@ -33,7 +33,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
-| 3.4 Parameters and arguments | run/default_earlier.dovy, run/inout_places.dovy, run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/inout_places.dovy, errors/params.dovy, errors/report_ranges.dovy |
+| 3.4 Parameters and arguments | run/default_earlier.dovy, run/inout_places.dovy, run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/inout_own_field.dovy, errors/inout_places.dovy, errors/params.dovy, errors/report_ranges.dovy |
 | 3.5 Overloading | none |
 | 3.6 Lambdas | run/function_values.dovy, run/lambda_inferred_exits.dovy |
 | 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-193 of 379 sections named; 179 programs name no section.
+193 of 379 sections named; 186 programs name no section.

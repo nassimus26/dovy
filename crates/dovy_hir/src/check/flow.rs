@@ -28,8 +28,8 @@ use super::known::{Ask, Linear, compared, span, span_text};
 use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
-use crate::contracts::{Clause, Named};
-use crate::facts_report::{self, Listed};
+use crate::contracts::{Asks, Clause, Named};
+use crate::facts_report::{self, Held, Listed};
 use crate::{
     AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind,
     Stmt, Ty, UnOp,
@@ -52,9 +52,10 @@ enum Key {
     /// string.
     Count(LocalId),
     /// 1 where what a local holds is null, and 1 where it is `true`, else 0
-    /// (`tested.rs`).
-    Null(LocalId),
-    Flag(LocalId),
+    /// (`tested.rs`): of a field of it too, in a program with a clause that
+    /// asks such a thing.
+    Null(LocalId, Vec<usize>),
+    Flag(LocalId, Vec<usize>),
     /// A field of a local, or of a field of it, by the numbers of the
     /// fields; or the count of the list it holds.
     Field(LocalId, Vec<usize>),
@@ -91,6 +92,8 @@ struct Place {
     fixed: bool,
     /// The type of the float it is a rank of.
     float: Option<FloatTy>,
+    /// What it says: a yes or a no is 1 or 0.
+    asks: Asks,
     /// Where a field was first read, as the listing writes it.
     seen: Option<ExprId>,
     /// What the listing calls it, when only a clause names it: a field of
@@ -104,7 +107,11 @@ impl Key {
     fn path(&self) -> Option<(LocalId, &[usize])> {
         match self {
             Key::Local(l) | Key::Count(l) => Some((*l, &[])),
-            Key::Field(l, path) | Key::FieldCount(l, path) | Key::Low(l, path) => Some((*l, path)),
+            Key::Field(l, path)
+            | Key::FieldCount(l, path)
+            | Key::Low(l, path)
+            | Key::Null(l, path)
+            | Key::Flag(l, path) => Some((*l, path)),
             _ => None,
         }
     }
@@ -192,6 +199,9 @@ pub(super) struct Flow<'c, 'a> {
     /// Whether the program has a condition on a float: what is known of
     /// floats serves nothing else.
     floats: bool,
+    /// Whether a clause of the program asks about a `Bool` or null: what is
+    /// known of them then joins what is known of numbers.
+    flags: bool,
     /// The last stamp given.
     stamp: u32,
     /// The values of the compiler's own temporaries, with the stamps
@@ -238,6 +248,8 @@ pub(super) struct Flow<'c, 'a> {
     waiting: callers::Waiting,
     /// Where the last clause stands in the listing.
     listed: Listed,
+    /// What is known of each variable and field read, for an editor.
+    known: Option<Vec<crate::Known>>,
 }
 
 /// Settles every value of the body that must meet a condition.
@@ -261,10 +273,13 @@ pub(super) fn settle(ck: &mut BodyCk) {
         tests.near = near::Near::of(ck);
         tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
     }
-    let only_operations = only_operations && !ck.reports();
-    // The groups also tell what a loop that is tried has to read.
-    let near = if tests.near.is_none() && (only_operations || has_loop(ck)) { near::Near::of(ck) } else { None };
-    let plain = only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
+    let quiet = !ck.reports() && !facts_report::keeps_known();
+    // The groups also tell what a loop that is tried has to read. Every
+    // value to hold to a condition says something of what it names, and
+    // they say nothing of what is kept of a `Bool` or of null.
+    let grouped = tests.near.is_none() && only_operations && !keeps_flags(ck) && (quiet || has_loop(ck));
+    let near = if grouped { near::Near::of(ck) } else { None };
+    let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
     let groups = near.map(|mut n| {
         if narrow {
@@ -296,6 +311,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let (settled, never_taken) = flow.tests.settled();
     flow.ask_callers();
     let mut proofs = std::mem::take(&mut flow.proofs);
+    let known = flow.known.take().unwrap_or_default();
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
     unread.sort_unstable_by_key(|t| t.0.0);
     // Code kept beside the body, which was not read, is checked as it runs.
@@ -336,13 +352,14 @@ pub(super) fn settle(ck: &mut BodyCk) {
     ck.body.tested = tested;
     ck.body.settled = settled;
     ck.body.never_taken = never_taken;
+    ck.body.known = known;
 }
 
 /// Reads what is known at the calls of the functions `asking`, and nothing
 /// else.
 fn read_calls(ck: &mut BodyCk, asking: &HashSet<FuncId>) {
     let Some(root) = ck.body.root else { return };
-    let mut groups = near::Near::of(ck);
+    let mut groups = if keeps_flags(ck) { None } else { near::Near::of(ck) };
     if let Some(groups) = &mut groups {
         groups.leave_tests();
         groups.ask_calls(ck, asking);
@@ -383,11 +400,14 @@ fn begin<'c, 'a>(
         tests.matters = groups.matters(ck, root);
     }
     let floats = keeps_floats(ck);
+    let flags = tests.near.is_none() && keeps_flags(ck);
     let asks_callers = callers::asks_callers(ck.cx, ck.func);
-    let parts = parts::Parts::of(ck);
+    let parts = parts::Parts::of(ck, flags);
+    let known = (facts_report::keeps_known() && !ck.cx.hir.std_files.contains(&ck.file)).then(Vec::new);
     Flow {
         ck,
         floats,
+        flags,
         st: State { live: true, ..State::default() },
         places: Vec::new(),
         found: Vec::new(),
@@ -412,6 +432,7 @@ fn begin<'c, 'a>(
         reads_calls: !narrow,
         waiting: callers::Waiting::new(),
         listed: Listed::default(),
+        known,
     }
 }
 
@@ -650,6 +671,12 @@ fn keeps_floats(ck: &BodyCk) -> bool {
         || ck.cx.hir.contracts.values().flatten().any(|c| c.named.iter().any(|n| n.float().is_some()))
 }
 
+/// Whether a clause of the program asks whether a `Bool` is true, or a name
+/// null.
+fn keeps_flags(ck: &BodyCk) -> bool {
+    ck.cx.hir.contracts.values().flatten().any(|c| c.named.iter().any(|n| n.asks.yes_or_no()))
+}
+
 /// Whether `l` is a temporary of the compiler.
 fn is_temp(ck: &BodyCk, l: LocalId) -> bool {
     let local = &ck.body.locals[l.0 as usize];
@@ -770,7 +797,7 @@ impl Flow<'_, '_> {
     ) -> usize {
         let mutable = |l: &LocalId| self.ck.body.locals[l.0 as usize].mutable;
         let fixed = match &key {
-            Key::Null(l) | Key::Flag(l) => !mutable(l),
+            Key::Null(l, _) | Key::Flag(l, _) => !mutable(l),
             Key::Local(l) | Key::Count(l) | Key::Field(l, _) | Key::FieldCount(l, _) | Key::Low(l, _) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
             Key::Value(_) | Key::Old(..) => true,
@@ -802,7 +829,12 @@ impl Flow<'_, '_> {
             };
             by_type.extend(parts.into_iter().map(|form| Rc::new(Fact { form, at: BY_TYPE })));
         }
-        self.places.push(Place { key, by_type, fixed, float, seen: None, named: String::new() });
+        let asks = match key {
+            Key::Null(..) => Asks::Null,
+            Key::Flag(..) => Asks::Flag,
+            _ => Asks::Itself,
+        };
+        self.places.push(Place { key, by_type, fixed, float, asks, seen: None, named: String::new() });
         self.catch_up();
         self.places.len() - 1
     }
@@ -819,6 +851,7 @@ impl Flow<'_, '_> {
         }
         match ty {
             Ty::Int(t) => self.place_with(key, t.min(), t.max(), cond),
+            Ty::Bool => self.place_with(key, 0, 1, None),
             // A count is an `Int`.
             _ => self.place_with(key, 0, i64::MAX.into(), cond),
         }
@@ -854,7 +887,7 @@ impl Flow<'_, '_> {
         if let Some((v, stamps)) = self.temps.get(&l) {
             return self.still(v, stamps).then(|| v.clone());
         }
-        if !self.follows(l) || !self.is_place(l) {
+        if !self.is_followed(l) || !self.is_place(l) {
             return None;
         }
         match ty {
@@ -867,7 +900,7 @@ impl Flow<'_, '_> {
     }
 
     /// Whether what `l` holds is of use here.
-    pub(super) fn follows(&self, l: LocalId) -> bool {
+    pub(super) fn is_followed(&self, l: LocalId) -> bool {
         self.tests.follows(l) && (!self.narrow || self.groups.as_ref().is_none_or(|n| n.has(l)))
     }
 
@@ -885,7 +918,7 @@ impl Flow<'_, '_> {
             return None;
         }
         let (l, path) = field_of(self.ck, e)?;
-        if !self.follows(l) || !self.is_place(l) {
+        if !self.is_followed(l) || !self.is_place(l) {
             return None;
         }
         let cond = self.ck.assigned_cond(e);
@@ -1028,11 +1061,10 @@ impl Flow<'_, '_> {
         for p in 0..self.places.len() {
             let Some((of, own)) = self.places[p].key.path() else { continue };
             if of == l && (own.starts_with(path) || path.starts_with(own)) {
-                let by = count.filter(|_| own.len() == path.len());
+                let by = count.filter(|_| own.len() == path.len() && !self.places[p].asks.yes_or_no());
                 self.change(p, by);
             }
         }
-        self.forget(l);
     }
 
     // ------------------------------------------------------------ branches
@@ -1153,7 +1185,9 @@ impl Flow<'_, '_> {
                 let (b, a) = (v.pop()??, v.pop()??);
                 if matches!(ty, Ty::Int(_)) { compared(op, &a, &b) } else { Self::float_compared(op, &a, &b) }
             }
-            ExprKind::Call { func, receiver: Some(r), ref args, .. } if args.is_empty() => {
+            ExprKind::Call { func, receiver: Some(r), ref args, .. }
+                if args.is_empty() && !self.ck.has_clause(func, true) =>
+            {
                 let counted = self.is_counted(self.ck.ty(r)) || self.is_empty_text(func, r);
                 let count = self.values(&[r]).pop()?;
                 if !counted {
@@ -1195,6 +1229,12 @@ impl Flow<'_, '_> {
         }
         let mut v = self.computed(e);
         self.note_value(e);
+        if self.known.is_some() && self.trying == 0 {
+            self.note_known(e, v.as_ref());
+        }
+        if self.flags {
+            self.note_asked(e);
+        }
         let held = match self.ck.kind(e) {
             _ if self.ck.known_of.contains_key(&e) => self.ck.known_of.get(&e).copied(),
             ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
@@ -1245,6 +1285,10 @@ impl Flow<'_, '_> {
         }
         if let Some(text) = self.counted_text(self.ck.kind(e)) {
             return self.value(text);
+        }
+        if self.flags && ty == Ty::Bool && self.decides(e) {
+            self.decided(e);
+            return None;
         }
         // The most frequent, without a copy of what they do not need.
         match self.ck.kind(e) {
@@ -2179,7 +2223,7 @@ impl Flow<'_, '_> {
                 let Some(i) = n.param.filter(|_| !self.olds.iter().any(|o| o.0.same(n))) else { continue };
                 let l = self.ck.named_params()[i];
                 let now = self.part(l, &[], n);
-                let old = self.kept_as_old(l, if n.count { Ty::Unit } else { n.ty }, now.as_ref());
+                let old = self.kept_as_old(l, n, now.as_ref());
                 self.here(self.ck.cx.hir.funcs[self.ck.func.0 as usize].span);
                 if let Some(f) = now.and_then(|now| old.equals(&now)) {
                     self.st.facts.add(&f);
@@ -2191,13 +2235,15 @@ impl Flow<'_, '_> {
 
     /// A new place for what `l`, read as `now`, holds here, with what is
     /// known of it (32.5).
-    fn kept_as_old(&mut self, l: LocalId, ty: Ty, now: Option<&Linear>) -> Linear {
+    fn kept_as_old(&mut self, l: LocalId, n: &Named, now: Option<&Linear>) -> Linear {
+        let ty = parts::held_type(n);
         let float = self.float(ty).is_some();
-        let count = !matches!(ty, Ty::Int(_)) && !float;
+        let count = !matches!(ty, Ty::Int(_) | Ty::Bool) && !float;
         let new = self.place_typed(Key::Old(l, count), ty);
+        self.places[new].asks = n.asks;
         if let Some(now) = now {
             let place = now.terms[0].0;
-            if matches!(self.places[place].key, Key::Field(..) | Key::FieldCount(..)) {
+            if self.places[place].key.path().is_some_and(|(_, path)| !path.is_empty()) {
                 self.places[new].named = self.shown_place(place);
             }
             let at = self.st.facts.now;
@@ -2235,7 +2281,7 @@ impl Flow<'_, '_> {
             let whole = Named {
                 param: Some(i),
                 path: Vec::new(),
-                count,
+                asks: if count { Asks::Count } else { Asks::Itself },
                 old: true,
                 part: None,
                 ty: if count { Ty::INT } else { ty },
@@ -2254,7 +2300,7 @@ impl Flow<'_, '_> {
                 if n == whole && !v.iter().enumerate().any(given) {
                     continue;
                 }
-                let old = self.kept_as_old(l, if n.count { Ty::Unit } else { n.ty }, Some(&now));
+                let old = self.kept_as_old(l, &n, Some(&now));
                 for v in v.iter_mut().flatten() {
                     let by = v.terms.iter().find(|t| t.0 == place).map(|t| t.1);
                     let moved = by.and_then(|c| v.plus(&old.minus(&now)?.times(c.into())?));
@@ -2288,7 +2334,7 @@ impl Flow<'_, '_> {
         let mut each = Vec::new();
         for n in &c.named {
             each.push(match n.param {
-                None if n.path.is_empty() => result?.clone(),
+                None if n.path.is_empty() && !n.asks.yes_or_no() => result?.clone(),
                 None => self.part_or_new(e?, n),
                 Some(_) if n.old => self.olds.iter().find(|o| o.0.same(n))?.1.clone(),
                 Some(i) => self.part(self.ck.named_params()[i], &[], n)?,
@@ -2310,7 +2356,7 @@ impl Flow<'_, '_> {
                     continue;
                 }
                 let Some((l, value)) = pledge.args[i] else { return };
-                if !n.path.is_empty() {
+                if !n.path.is_empty() || n.asks.yes_or_no() {
                     each.extend(self.part(l, &[], n));
                     continue;
                 }
@@ -2439,6 +2485,16 @@ impl Flow<'_, '_> {
             if let Some(t) = n.float() {
                 return Self::shown_float(v, t).map(|x| format!("`{}` is {x}", n.name));
             }
+            if n.asks.yes_or_no() {
+                let set = self.known_set(Set::between(0, 1), v);
+                let (lo, hi) = set.ends()?;
+                let word = match (n.asks, lo == 1) {
+                    (Asks::Flag, yes) => yes.to_string(),
+                    (_, true) => "null".into(),
+                    (_, false) => "not null".into(),
+                };
+                return (lo == hi).then(|| format!("`{}` is {word}", n.name));
+            }
             let set = self.known_set(Set::all(), v);
             let (lo, hi) = set.ends()?;
             (set.0.len() == 1 && set != Set::all()).then(|| format!("`{}` is {}", n.name, span_text(lo, hi)))
@@ -2476,13 +2532,13 @@ impl Flow<'_, '_> {
             let mut each = Vec::new();
             for n in &c.named {
                 let found = match n.param {
-                    None if n.path.is_empty() => result.clone(),
+                    None if n.path.is_empty() && !n.asks.yes_or_no() => result.clone(),
                     None => Some(self.part_or_new(e, n)),
                     Some(_) if n.old => olds.iter().find(|o| o.0.same(n)).map(|o| o.1.clone()),
                     // An `inout` parameter is what its place holds now.
                     Some(i) => args.iter().position(|a| a.0 == i).and_then(|k| {
                         let inout = self.ck.takes_inout(func, i);
-                        if inout || !n.path.is_empty() {
+                        if inout || !n.path.is_empty() || n.asks.yes_or_no() {
                             return self.field_after(args[k].1, n, inout, given);
                         }
                         v[k].clone()
@@ -2490,8 +2546,9 @@ impl Flow<'_, '_> {
                 };
                 // An argument that is no place: a place no fact names.
                 let blank = |f: &mut Self| {
-                    let ty = if n.count { Ty::Unit } else { n.ty };
-                    Linear::place(f.place_typed(Key::Value(Unnamed::At(e)), ty))
+                    let p = f.place_typed(Key::Value(Unnamed::At(e)), parts::held_type(n));
+                    f.places[p].asks = n.asks;
+                    Linear::place(p)
                 };
                 each.push(match found {
                     Some(v) => v,
@@ -2519,7 +2576,30 @@ impl Flow<'_, '_> {
         facts.extend(said.iter().flatten().flat_map(|g| self.said_of(g)));
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
         let entry = self.ck.entry("type", self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
-        self.ck.tell(facts_report::Entry { limit, ..entry })
+        // A test names the arguments of a type that has some.
+        let held = if proved || self.ck.cx.hir.has_params(cond.ty) { Held::Unknown } else { self.held_as(ask.value) };
+        self.ck.tell(facts_report::Entry { limit, held, ..entry })
+    }
+
+    /// How a test of the value `e` is remembered.
+    fn held_as(&self, e: ExprId) -> Held {
+        let Some((l, path)) = field_of(self.ck, e).filter(|f| self.is_place(f.0)) else { return Held::Loose };
+        let body = &self.ck.body;
+        if !path.is_empty() || body.locals[l.0 as usize].mutable {
+            return Held::Place;
+        }
+        if body.params.contains(&l) {
+            let is_free = matches!(self.ck.cx.hir.funcs[self.ck.func.0 as usize].kind, crate::FuncKind::Free);
+            return if is_free { Held::Parameter } else { Held::Place };
+        }
+        let given = body.exprs.iter().find_map(|x| match &x.kind {
+            ExprKind::Block { stmts, .. } => stmts.iter().find_map(|s| match s {
+                Stmt::Let { local, init: Some(v) } if *local == l => Some(*v),
+                _ => None,
+            }),
+            _ => None,
+        });
+        given.map_or(Held::Place, |v| Held::Let(self.ck.range(v).start().into()))
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those
@@ -2538,12 +2618,44 @@ impl Flow<'_, '_> {
             }
             (None, None) => Vec::new(),
         };
+        (proof.is_some(), self.in_words(shown), limit)
+    }
+
+    /// Keeps what is known of the variable or the field `e` where it is
+    /// read, its value being `v`. Code read twice keeps what holds both
+    /// times.
+    fn note_known(&mut self, e: ExprId, v: Option<&Linear>) {
+        if !matches!(self.ck.kind(e), ExprKind::Local(_) | ExprKind::Field { .. }) {
+            return;
+        }
+        let Some(&[(p, 1)]) = v.map(|v| v.terms.as_slice()) else { return };
+        // A float is a rank from above and one from below.
+        let is_float = self.float(self.ck.ty(e)).is_some();
+        let named = |q: &usize| *q == p || is_float && *q == p + 1;
+        let shown = self.st.facts.list.iter().filter(|f| f.places().iter().any(named)).collect();
+        let mut facts = self.in_words(shown);
+        // What has no name is text of the program, which may move.
+        facts.retain(|f| !f.0.contains('\u{1}'));
+        let range = self.ck.range(e);
+        let known = self.known.as_mut().unwrap();
+        match known.iter_mut().find(|k| k.range == range) {
+            Some(k) => k.facts.retain(|f| facts.contains(f)),
+            None => known.push(crate::Known { range, facts }),
+        }
+    }
+
+    /// `shown` in words, each with where it was learned.
+    fn in_words(&self, shown: Vec<&Rc<Fact>>) -> Vec<(String, u32)> {
         let mut said: Vec<(String, u32)> = Vec::new();
-        let mut from = shown.into_iter().filter(|f| f.at != BY_TYPE).peekable();
+        let mut from = shown.into_iter().filter(|f| f.at != BY_TYPE && !self.is_decided(&f.form)).peekable();
         while let Some(f) = from.next() {
             // `a <= b` and `b <= a`, learned together, are `a == b`.
             let same = match (&f.form, from.peek().map(|g| &g.form)) {
-                (Form::One(a), Some(Form::One(b))) if from.peek().is_some_and(|g| g.at == f.at) && opposite(a, b) => {
+                (Form::One(a), Some(Form::One(b)))
+                    if from.peek().is_some_and(|g| g.at == f.at)
+                        && opposite(a, b)
+                        && (a.terms.len() > 1 || !self.is_yes_or_no(&f.form)) =>
+                {
                     Some(self.shown_line(a, "==", 0))
                 }
                 _ => None,
@@ -2557,7 +2669,7 @@ impl Flow<'_, '_> {
                 said.push(line);
             }
         }
-        (proof.is_some(), said, limit)
+        said
     }
 
     pub(super) fn shown(&self, f: &Form) -> String {
@@ -2568,7 +2680,9 @@ impl Flow<'_, '_> {
         let all = |parts: &[Form], by: &str| parts.iter().map(|p| part(p, by == " and ")).collect::<Vec<_>>().join(by);
         match f {
             Form::One(i) if i.terms.iter().any(|t| t.0 >= CALLED) => self.shown_call(i),
-            Form::One(i) if self.is_yes_or_no(f) => self.shown_yes_or_no(i),
+            Form::One(i) if self.is_yes_or_no(f) && (i.terms.len() == 1 || self.follows(i).is_some()) => {
+                self.shown_yes_or_no(i)
+            }
             Form::One(i) if i.k.number() == Some(-1) && i.terms.iter().any(|t| t.1 > 0) && i.terms.len() > 1 => {
                 self.shown_line(i, "<", 1)
             }
@@ -2654,7 +2768,10 @@ impl Flow<'_, '_> {
         };
         match &self.places[p].key {
             Key::Local(l) => self.ck.body.locals[l.0 as usize].name.clone(),
-            Key::Null(l) | Key::Flag(l) => self.ck.body.locals[l.0 as usize].name.clone(),
+            Key::Null(l, path) | Key::Flag(l, path) if path.is_empty() => {
+                self.ck.body.locals[l.0 as usize].name.clone()
+            }
+            Key::Null(..) | Key::Flag(..) => self.places[p].named.clone(),
             Key::Low(..) => self.shown_place(p - 1),
             Key::Count(l) => {
                 let local = &self.ck.body.locals[l.0 as usize];

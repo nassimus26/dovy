@@ -170,9 +170,43 @@ impl Lower<'_> {
     pub(super) fn know_field(&mut self, func: &mut Function, l: LocalId, offset: u32, ty: Ty, index: usize) {
         let fty = self.field_ty(ty, index);
         let Some((adt, _)) = self.tys.adt_of(ty) else { return };
-        if self.tys.fn_of(self.tys.inner(fty).unwrap_or(fty)).is_some() {
+        if self.keeps_fn(fty) {
             func.marks.objects.push((l, offset, self.hir.declaring(adt, index).0));
         }
+    }
+
+    /// Whether a value of `ty` is a function, or has one in it that is not
+    /// in an object: in a collection, an optional or a value.
+    fn keeps_fn(&mut self, ty: Ty) -> bool {
+        if let Some(known) = self.fns_kept.get(&ty) {
+            return *known;
+        }
+        // For a type that holds itself.
+        self.fns_kept.insert(ty, false);
+        let parts: Vec<Ty> = match ty {
+            Ty::Fn(_) => {
+                self.fns_kept.insert(ty, true);
+                return true;
+            }
+            Ty::Nullable(_) => self.tys.inner(ty).into_iter().collect(),
+            _ if self.is_class(ty) => return false,
+            _ if self.list_elem(ty).is_some() => self.list_elem(ty).into_iter().collect(),
+            Ty::Adt(_) | Ty::App(_) => {
+                let (id, _) = self.tys.adt_of(ty).unwrap();
+                let def = self.hir.adt(id);
+                let own = def.fields.len();
+                let variants: Vec<usize> = def.variants.iter().map(|v| v.fields.len()).collect();
+                let mut parts: Vec<Ty> = (0..own).map(|i| self.field_ty(ty, i)).collect();
+                for (v, n) in variants.into_iter().enumerate() {
+                    parts.extend((0..n).map(|i| self.variant_value_ty(ty, v, i)));
+                }
+                parts
+            }
+            _ => return false,
+        };
+        let keeps = parts.into_iter().any(|p| self.keeps_fn(p));
+        self.fns_kept.insert(ty, keeps);
+        keeps
     }
 }
 

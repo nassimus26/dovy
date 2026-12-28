@@ -1,0 +1,71 @@
+error: `setValue` is `@NoSuspend`, but may park: setValue → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:42:5
+   |
+42 | fun setValue(b: InValue, w: Pair) {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `setEnum` is `@NoSuspend`, but may park: setEnum → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:47:5
+   |
+47 | fun setEnum(b: InEnum, w: Job) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `setCopy` is `@NoSuspend`, but may park: setCopy → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:52:5
+   |
+52 | fun setCopy(b: InCopy) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `dropLazy` is `@NoSuspend`, but may park: dropLazy → InLazy.f → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:66:5
+   |
+66 | fun dropLazy(): Int {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `u` is `@NoSuspend`, but may park: u → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:73:5
+   |
+73 | fun u(f: inout () -> Int) {
+   |     ^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `setCaptured` is `@NoSuspend`, but may park: setCaptured → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:78:5
+   |
+78 | fun setCaptured(): Int {
+   |     ^^^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `resetCaptured` is `@NoSuspend`, but may park: resetCaptured → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:86:5
+   |
+86 | fun resetCaptured(): Int {
+   |     ^^^^^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `setPlain` is `@NoSuspend`, but may park: setPlain → Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:98:5
+   |
+98 | fun setPlain(b: Plain) {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `setHolder` is `@NoSuspend`, but may park: setHolder → Line.close → `sleep`
+   --> hidden_calls_lambdas_places.dovy:105:5
+    |
+105 | fun setHolder(h: Holder, l: InLazy) {
+    |     ^^^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: this function is given as `@NoSuspend () -> Unit`, but may park: Line.close → `sleep`
+  --> hidden_calls_lambdas_places.dovy:88:38
+   |
+88 |     let set: @NoSuspend () -> Unit = { f = ok(2) }
+   |                                      ^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: could not compile `hidden_calls_lambdas_places`: 10 errors

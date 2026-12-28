@@ -145,8 +145,14 @@ lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
 cycles that need one. A failing `close()` on release never fails the function, so
 `@NoFail` rightly ignores it. What a lambda holds is followed by value in
 `lambdas.rs` / `lambdas.dovy` (taking every lambda of the same type refused 49
-correct programs of `run/`; this refuses none). Left: lambdas in a collection, or
-given back by a call of a function value.
+correct programs of `run/`; this refuses none). A collection counts for every
+lambda put in it (origins with a length look in the blocks too, `Ask::Stored` is
+what a function puts in a parameter's), and a call of a function value for what
+the lambdas it may be give back (`Origin::Made`). A lambda's own parameters are
+what the calls of its type give it (`by_type`). What a function lets go of that
+a caller gave it is a step of the caller; for the function's own promise or lock
+it is in `Found::promised`, which callers do not see. It costs 1% to 3.4% of a
+`dovyc check`.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
@@ -175,7 +181,7 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 `run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
-`@NoFail`. Not built: the messages of 32.13, a condition on
+`@NoFail`. Not built: a condition on
 the type an extension is on, in a function an annotation wraps, and a change in place of
 an element, `rows[0].add(2)` on a `List<Few>`. Conditions inside a type (`List<Port>`, `Port?`,
 `(Port) -> Int`) are beside it, in `Within` (`within.rs`, `hir/within.dovy`), and followed

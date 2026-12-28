@@ -10,14 +10,14 @@
 // follows crates/dovy_hir/src/contracts.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, INT, STR, intBits}
+import types.{Type, TypeKind, BOOL, INT, STR, intBits}
 
 // The coefficients of a comparison add up to less than this, so that a
 // check adds two halves of 32 bits in an `Int` each.
 const SIZE_END: Int = 1073741824
 
 const CLAUSE_HELP: String =
-    "for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)"
+    "for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)"
 
 // What a comparison of a float that is not a bound is told (32.1).
 internal const CLAUSE_BOUNDS: String =
@@ -36,16 +36,29 @@ pub enum Comparing {
     Differs
 }
 
+// What of a value a clause asks for, or the facts of a body keep: the
+// number it is; its count, for a list, or its `byteCount`, for a string;
+// whether it is `true`, and whether it is null, 1 or 0.
+pub enum Asks {
+    Itself
+    Count
+    Flag
+    Null
+}
+
+// Whether the answer is yes or no.
+pub fun isYesOrNoAsked(a: Asks): Bool = a == Asks.Flag or a == Asks.Null
+
 // What a clause names: a parameter, by its position, the object of a method
-// being after them, or the result, -1, or the field of it that `path` leads to; `ty` is the type of the number,
-// `count` for the count of a list, or the `byteCount` of a string, `old` for
+// being after them, or the result, -1, or the field of it that `path` leads
+// to; `ty` is the type of the number, or `Bool` for a yes or a no, `old` for
 // what an `inout` parameter held on entry, `by` for what is divided by a
 // positive constant, whose remainder it is when `isRest`, and `name` as a
 // message writes it: `to`, `xs.count`, `s.lo`, `old(n)`, `result` or
 // `n / 2`. What is divided is named too.
 pub value ClauseName(
     pub param: Int,
-    pub count: Bool,
+    pub asks: Asks,
     pub old: Bool,
     pub name: String,
     pub ty: Type,
@@ -57,7 +70,7 @@ pub value ClauseName(
     pub get float: Int = if ty.kind == TypeKind.Float then ty.id else -1
 
     // Whether both are the same part of the same parameter.
-    pub fun same(o: ClauseName): Bool = param == o.param and count == o.count and path == o.path
+    pub fun same(o: ClauseName): Bool = param == o.param and asks == o.asks and path == o.path
 }
 
 // The number and the type of a field, or why a clause cannot read it, with
@@ -99,6 +112,8 @@ pub enum ClauseSaid {
     Any(a: ClauseSaid, b: ClauseSaid)
     Not(a: ClauseSaid)
     Compare(op: Comparing, a: Linear, b: Linear)
+    // A `Bool`, or whether a name is null, by its position.
+    Yes(at: Int)
     // One of the calls of its `Clause`.
     Call(k: Int)
     // A float, by its position, and a constant.
@@ -138,6 +153,7 @@ internal fun clauseForm(said: ClauseSaid, count: Int): Form? = match said {
     ClauseSaid.Any(a, b)           -> Form.Any([clauseForm(a, count) ?? return null, clauseForm(b, count) ?? return null])
     ClauseSaid.Not(a)              -> contraryOf(clauseForm(a, count) ?? return null)
     ClauseSaid.Compare(op, a, b)   -> comparedSums(op, a, b)
+    ClauseSaid.Yes(at)             -> placeAtLeast(at, 1)
     ClauseSaid.Bound(op, at, than) -> boundForm(op, at, count + at, rankOf(than))
     ClauseSaid.Call(k)             -> saidTrue(CALLED + k)
 }
@@ -156,6 +172,7 @@ fun hasBound(said: ClauseSaid): Bool = match said {
     ClauseSaid.Any(a, b)        -> hasBound(a) or hasBound(b)
     ClauseSaid.Not(a)           -> hasBound(a)
     ClauseSaid.Compare(_, _, _) -> false
+    ClauseSaid.Yes(_)           -> false
     ClauseSaid.Call(_)          -> false
     ClauseSaid.Bound(_, _, _)   -> true
 }
@@ -289,15 +306,23 @@ internal class ClauseReader(
             }
             return ClauseSaid.Not(a)
         }
-        if kind == Kind.FIELD_EXPR and ["isEmpty", "isNotEmpty"].contains(member(node)) {
+        let isBool = isNamed(node) and typeOf(node) == BOOL
+        if kind == Kind.FIELD_EXPR and ["isEmpty", "isNotEmpty"].contains(member(node)) and not isBool {
             let count = countOf(node) ?? return null
             let op = if member(node) == "isEmpty" then Comparing.Same else Comparing.More
             return ClauseSaid.Compare(op, count.sum, zeroSum())
+        }
+        if isBool {
+            let at = yesOrNo(node, Asks.Flag)
+            return if at < 0 then null else ClauseSaid.Yes(at)
         }
         if kind == Kind.CALL_EXPR {
             return called(node)
         }
         if kind != Kind.BIN_EXPR {
+            if isPath(node) and reached(node, node) == null {
+                return null
+            }
             return notSaid(node, "`${written(node)}` is not a condition a clause can state")
         }
         if parts.count < 2 or ops.isEmpty {
@@ -311,6 +336,13 @@ internal class ClauseReader(
         }
         if op == Kind.OR_KW {
             return ClauseSaid.Any(condition(l) ?? return null, condition(r) ?? return null)
+        }
+        if (op == Kind.EQ2 or op == Kind.NEQ) and isNull(l) != isNull(r) {
+            let at = yesOrNo(if isNull(l) then r else l, Asks.Null)
+            if at < 0 {
+                return null
+            }
+            return if op == Kind.EQ2 then ClauseSaid.Yes(at) else ClauseSaid.Not(ClauseSaid.Yes(at))
         }
         if floatOf(l) >= 0 or floatOf(r) >= 0 {
             return bound(node, l, op, r)
@@ -399,19 +431,59 @@ internal class ClauseReader(
         if node < 0 {
             return -1
         }
-        if tree.kinds[node] == Kind.PAREN_EXPR {
-            return floatOf(tree.firstNode(node))
-        }
-        if tree.kinds[node] == Kind.CALL_EXPR {
-            return floatOf(oldOf(node))
-        }
-        let t = if isPath(node) then typeOf(node) else null
+        let t = if isNamed(node) then typeOf(node) else null
         return if t != null and t.kind == TypeKind.Float then t.id else -1
+    }
+
+    // Whether `node` is a name, or a field read from one, in parentheses, in
+    // `old(...)` or alone.
+    fun isNamed(node: Int): Bool = match {
+        node < 0                             -> false
+        tree.kinds[node] == Kind.PAREN_EXPR -> isNamed(tree.firstNode(node))
+        tree.kinds[node] == Kind.CALL_EXPR  -> isNamed(oldOf(node))
+        else                                -> isPath(node)
+    }
+
+    // Whether `node` is `null`.
+    fun isNull(node: Int): Bool = tree.kinds[node] == Kind.LITERAL and tree.textOf(node) == "null"
+
+    // Whether what `node` names is true, or null, by its position in
+    // `named`, or -1.
+    fun yesOrNo(node: Int, asks: Asks): Int {
+        if tree.kinds[node] == Kind.PAREN_EXPR and tree.firstNode(node) >= 0 {
+            return yesOrNo(tree.firstNode(node), asks)
+        }
+        let inner = if tree.kinds[node] == Kind.CALL_EXPR then oldOf(node) else -1
+        if inner >= 0 {
+            if not mayBeOld(node, inner) {
+                return -1
+            }
+            isOld = true
+            let at = yesOrNo(inner, asks)
+            isOld = false
+            return at
+        }
+        if not isPath(node) {
+            refuse(node, "`${written(node)}` is not a name a clause can test for null")
+            return -1
+        }
+        let at = reached(node, node) ?? return -1
+        if asks == Asks.Null and at.ty.kind != TypeKind.Nullable and at.ty.kind != TypeKind.Error {
+            refuse(node, "`${at.name}` is never null", "leave the test out")
+            return -1
+        }
+        return numberedAt(at, asks)
     }
 
     // The type of the parameter, the result or the field `node`, when a
     // clause can name it.
     fun typeOf(node: Int): Type? {
+        if tree.kinds[node] == Kind.PAREN_EXPR {
+            return typeOf(tree.firstNode(node))
+        }
+        if tree.kinds[node] == Kind.CALL_EXPR {
+            return typeOf(oldOf(node))
+        }
         if tree.kinds[node] == Kind.FIELD_EXPR {
             let of = typeOf(tree.firstNode(node)) ?? return null
             let found = fieldOf(of, member(node))
@@ -555,7 +627,7 @@ internal class ClauseReader(
             return tooLarge(node)
         }
         let name = "${base.name} ${if isRest then "%" else "/"} $k"
-        return SizedSum(placeSum(numbered(ClauseName(base.param, base.count, base.old, name, t, base.path, k, isRest))), 1)
+        return SizedSum(placeSum(numbered(ClauseName(base.param, base.asks, base.old, name, t, base.path, k, isRest))), 1)
     }
 
     // The place `one` is, a new one when no other names the same.
@@ -603,7 +675,7 @@ internal class ClauseReader(
         }
         let inner = if tree.kinds[node] == Kind.CALL_EXPR then oldOf(node) else -1
         if inner < 0 {
-            return numberedAt(reached(node, node) ?? return -1, "")
+            return numberedAt(reached(node, node) ?? return -1, Asks.Itself)
         }
         if not mayBeOld(node, inner) {
             return -1
@@ -702,7 +774,7 @@ internal class ClauseReader(
         }
         let at = reached(node, node) ?? return null
         if at.ty.kind == TypeKind.Error or at.ty.kind == TypeKind.Int {
-            return SizedSum(placeSum(numberedAt(at, "")), 1)
+            return SizedSum(placeSum(numberedAt(at, Asks.Itself)), 1)
         }
         if at.ty.kind == TypeKind.Float {
             refuse(node, "`${at.name}` is a float", CLAUSE_BOUNDS)
@@ -728,20 +800,20 @@ internal class ClauseReader(
             let kind = if what == "count" then "a list, a map or a set" else "a string"
             return notSum(whole, "`${of.name}` is not $kind")
         }
-        return SizedSum(placeSum(numberedAt(of, what)), 1)
+        let count = ReachedPart(of.param, of.path, of.ty, "${of.name}.$what")
+        return SizedSum(placeSum(numberedAt(count, Asks.Count)), 1)
     }
 
-    // The position in `named` of `at`, or of its `count`.
-    fun numberedAt(at: ReachedPart, count: String): Int {
+    // The position in `named` of what is asked of `at`.
+    fun numberedAt(at: ReachedPart, asks: Asks): Int {
         let old = isOld or (entry and at.param >= 0 and params[at.param].isInout)
-        let shown = if count == "" then at.name else "${at.name}.$count"
         return numbered(
             ClauseName(
                 at.param,
-                count != "",
+                asks,
                 old,
-                if old then "old($shown)" else shown,
-                if count == "" then at.ty else INT,
+                if old then "old(${at.name})" else at.name,
+                if asks == Asks.Itself then at.ty else if asks == Asks.Count then INT else BOOL,
                 at.path,
             ),
         )
@@ -1169,6 +1241,7 @@ fun sameSaid(a: ClauseSaid, b: ClauseSaid): Bool = match (a, b) {
     (ClauseSaid.Any(p, q), ClauseSaid.Any(r, s))               -> sameSaid(p, r) and sameSaid(q, s)
     (ClauseSaid.Not(p), ClauseSaid.Not(r))                     -> sameSaid(p, r)
     (ClauseSaid.Compare(o, p, q), ClauseSaid.Compare(u, r, s)) -> o == u and p == r and q == s
+    (ClauseSaid.Yes(j), ClauseSaid.Yes(k))                     -> j == k
     (ClauseSaid.Call(j), ClauseSaid.Call(k))                   -> j == k
     (ClauseSaid.Bound(o, p, x), ClauseSaid.Bound(u, q, y))     -> o == u and p == q and x == y
     else                                                       -> false
