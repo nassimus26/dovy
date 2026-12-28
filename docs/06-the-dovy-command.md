@@ -13,6 +13,9 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy build [file]` | Builds an executable: `target/dev/<name>`, or `target/release/<name>` with `--release` |
 | `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools; `--group`, `-p` for the members of a workspace, several at once: `--jobs N`) |
 | `dovy fix [file]` | Applies the fixes that keep what the program does, and lists the others |
+| `dovy check --facts [NAME]` | Lists the [conditions](08-language-guide.md#conditions-the-compiler-checks) that are proved, and those checked when the program runs |
+| `dovy check --costs NAME` | Lists the copies, allocations, locks and checks of a function that its text does not show ([Performance](18-performance.md#what-a-function-costs)) |
+| `dovy run --record`, `dovy replay FILE` | Records a run, then runs it again the same way ([Testing](14-testing.md#a-failure-that-shows-once-record-it)) |
 | `dovy targets` | Lists the targets and whether this `dovy` can build for each |
 | `dovy toolchain list` | Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit `[package] dovy`; `--all` adds pre-releases and nightly builds |
 | `dovy toolchain install [VERSION]` | Downloads a release into `~/.dovy/toolchains/VERSION`, checked against its SHA-256: a version, `latest` or a requirement such as `0.3`; none means the newest that fits `dovy.toml` |
@@ -103,6 +106,64 @@ hello, Dana
 - The first run builds the script; the next ones start the build that was kept, in a few milliseconds, until the script, a dependency or an option changes. `dovy cache clean` removes the kept builds.
 - With `#!/usr/bin/env dovy` as its first line and the executable bit, the file runs as `./hi.dovy Dana`: the words after it are the script's, unless the first starts with `-` (`./hi.dovy -- --verbose`). `#!/usr/bin/env -S dovy run` works too, but not `#!/usr/bin/env dovy run`, which Linux's `env` reads as a program named `dovy run`.
 - `dovy fmt`, `dovy check` and `dovy build` take a script like any file, and a task runs one: `seed = "run tools/seed.dovy"`.
+
+### What the compiler knows
+
+`dovy check --facts` lists each index, division, conversion and condition of your program, with the reason it is safe:
+
+```kotlin dovy
+// file: marks/src/main.dovy
+fun average(marks: List<Int>): Int
+    requires marks.count > 0
+{
+    return marks.sum() / marks.count
+}
+
+fun report(marks: List<Int>, i: Int) {
+    if marks.isEmpty { return }
+    print("average ${average(marks)}")
+    print("mark ${marks[i]}")
+}
+
+fun main() {
+    let marks = [12, 15, 18]
+    report(marks, 0)
+    report(marks, 2)
+}
+```
+
+```text
+marks$ dovy check --facts
+src/main.dovy
+  average
+     5  proved   marks.sum() / marks.count  1 <= marks.count (line 3)
+  report
+    10  proved   average(marks)             marks.count != 0 (line 9)
+    11  proved   marks[i]                   the call (line 16), the call (line 17)
+1 file: 3 conditions, 3 proved, 0 checked
+```
+
+A line that says `checked` is tested when the program runs, and tells you what is missing to prove it.
+
+The same knowledge finds tests that are of no use:
+
+```kotlin dovy
+// file: lamp/src/main.dovy
+type Percent = Int where it in 0..100
+
+fun describe(light: Percent): String {
+    if light < 0 {
+        return "broken"
+    }
+    return if light == 0 then "off" else "on at $light%"
+}
+
+fun main() {
+    print(describe(40))
+}
+```
+
+A `Percent` is never below 0, so the build warns: `this test is always false`. `dovy fix` removes the test for you, and the editors offer the same. To keep one, write `@Suppress("known-condition")` on the function.
 
 ## Test, format and document
 

@@ -211,6 +211,57 @@ f2.dovy:25  in main
 <li>A floating-point sum (<code>sum += a[i] * b[i]</code> over <code>f64</code>) is <strong>not</strong> vectorized: floats must be added in the order written, or the result changes. Use <code>Simd&lt;f64, N&gt;</code> lanes (<a href="13-ai-and-numbers.html">AI and numbers</a>) when you accept a different rounding.</li>
 </ul>
 </details>
+<h2 id="what-a-function-costs">What a function costs</h2>
+<p><code>dovy check --costs NAME</code> lists what a function does that its text does not show. The answer is the same in every build:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>stock/src/main.dovy</em></div><pre><code class="dovy">fun restock(shelf: List&lt;Int&gt;, extra: Int): List&lt;Int&gt; {
+    var next = shelf
+    for i in 0..&lt;next.count {
+        next[i] += extra
+    }
+    return next
+}
+
+fun main() {
+    let shelf = [3, 1, 4]
+    print(restock(shelf, 10))
+    print(shelf)
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">stock $ dovy check --costs restock</span>
+restock (src/main.dovy:2)
+  5  next[i] += extra  check always: that the result fits `Int`
+                       copy of the buffer if shared: it was taken from `shelf`, grows with next.count
+                       allocation if it is copied
+  total: nothing outside loops; in the loop of line 4: 1 allocation if, 1 buffer copy if, 1 check always</div></div>
+<p>Here <code>next</code> starts as the caller's list, so the first change copies it if the caller still holds it.</p>
+<p>To be sure that a cost never comes back, write it on the function. The compiler then refuses a change that brings it in, even in a function that is called from there:</p>
+<div class="table"><table>
+<tr><th>Annotation</th><th>The function never</th></tr>
+<tr><td><code>@NoCopy</code></td><td>Copies a buffer you did not ask to copy. <code>xs.copy()</code> is still allowed</td></tr>
+<tr><td><code>@NoCount</code></td><td>Counts a reference to an object</td></tr>
+<tr><td><code>@NoAlloc</code></td><td>Allocates memory</td></tr>
+<tr><td><code>@NoFail</code></td><td>Fails</td></tr>
+<tr><td><code>@NoSuspend</code></td><td>Waits</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Player(pub let name: String, pub var score: Int)
+
+@NoCount @NoCopy
+fun best(players: List&lt;Player&gt;): Int {
+    var top = 0
+    for p in players {
+        top = max(top, p.score)
+    }
+    return top
+}
+
+fun main() {
+    print(best([Player("Ada", 7), Player("Grace", 9)]))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+9</div></div>
+<p>With <code>@NoCopy</code> on <code>restock</code>, the build stops and says why:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `restock` is `@NoCopy`, but it may copy the buffer of `next` (line 6): it was taken from `shelf`</code></pre></div>
+<p>Read more: <a href="../spec/33-costs-states-compatibility.html">hidden costs</a>, and <code>@NoAlloc</code>, <code>@NoFail</code> and <code>@NoSuspend</code> in the <a href="09-concurrency.html">concurrency guide</a>.</p>
+</details>
 <h2 id="which-tensor-operations-dovytensorprofile">Which tensor operations: <code>DOVY_TENSOR_PROFILE</code></h2>
 <p>A profiler shows the loop a model spends its time in, not which product or which layer's shape ran it. Set <code>DOVY_TENSOR_PROFILE=1</code> when running a compiled program that uses <code>tensor</code> or <code>ml</code>, and it writes to standard error, as it ends, what each operation took, by kind and shape; <code>DOVY_TENSOR_PROFILE=path</code> writes that to a file. No rebuild is needed, and without the variable an operation only looks at one flag.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">operation             shape                               calls   total ms    ms/call   share   parts  GMAC/s
@@ -389,6 +440,7 @@ refusals 1</div></div>
 <ul>
 <li><a href="#measure-first-and-measure-release-builds">Measure first, and measure release builds</a></li>
 <li><a href="#what-the-optimizer-did-explain">What the optimizer did: --explain</a></li>
+<li><a href="#what-a-function-costs">What a function costs</a></li>
 <li><a href="#which-tensor-operations-dovytensorprofile">Which tensor operations: DOVY_TENSOR_PROFILE</a></li>
 <li><a href="#the-other-build-options">The other build options</a></li>
 <li><a href="#costs-to-know">Costs to know</a></li>

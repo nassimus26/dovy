@@ -196,10 +196,11 @@ value SignUp(
 <p>So <code>signUp.age = 200</code> fails, <code>signUp.password = "x"</code> does not compile, and <code>signUp.copy(username = u, password = p)</code> checks both together.</p>
 </details></li>
 <li><strong>Time-relative constraints are checked when the value is made or written, not kept.</strong> <code>@Past</code> and <code>@Future</code> compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call <code>validation.validate(x)</code>, which returns <code>Result&lt;Unit, ValidationErrors&gt;</code>.</li>
-<li><strong>While a decoder reads, nothing fails.</strong> A decoder, <code>T.checked</code> and a form make their values inside <code>validation.collecting { ... }</code>, where a broken constraint or rule is noted instead of failing, and report everything at the end.<details class="more"><summary>Read more</summary>
+<li><strong>While a decoder reads, nothing fails.</strong> A decoder, <code>T.checked</code> and a form make their values where a broken constraint or rule is noted instead of failing, and report everything at the end.<details class="more"><summary>Read more</summary>
 <p>A decoder of your own does the same with <code>validation.decode&lt;T, E&gt;({ found -&gt; error }) { ... }</code>, whose first block makes your error of the violations when there are any.</p>
 <p>A broken condition of a field's type (<a href="32-facts.html#322-types-with-a-condition">32.2</a>) is noted like any violation, but no value is built.</p>
 <p><code>validation.decoded&lt;T, E&gt; { ... }</code> gives the value together with its violations, so it is for types with no such field: a broken condition fails there, as in a constructor.</p>
+<p><code>validation.attempted { Server(host, port) }</code>, which a form uses, gives the value, or null when a condition is broken, and everything broken in the order of the fields.</p>
 </details></li>
 <li><strong>Constants are checked by the compiler.</strong> A literal, a constant or a list of them given to a constrained field, by a constructor, a default or an assignment, is checked while compiling, and an assignment it proves right has no check left at run time.<details class="more"><summary>Read more</summary>
 <p>When every argument of a constructor is constant, its <code>init</code> rules are run too. <code>T.checked</code> is exempt, and what the compiler cannot run, such as <code>@Past</code>, is left to the program.</p>

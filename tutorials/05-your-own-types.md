@@ -92,6 +92,40 @@ An `enum` lists the forms a value can take, and each form may carry its own fiel
 
 An enum without fields, such as `Level`, is a simple list of choices.
 
+## A type with a condition
+
+Some numbers are wrong even when their type is right: a port is never 0, a percentage never 250. Give the type a name and a condition, where `it` is the value:
+
+```kotlin dovy
+type Percent = Int where it in 0..100
+
+fun bar(done: Percent): String = "#".repeat(done / 10) + ".".repeat(10 - done / 10)
+
+fun main() {
+    print(bar(70))
+    for n in [40, 250] {
+        if n is Percent {
+            print(bar(n))
+        } else {
+            print("$n is not a percentage")
+        }
+    }
+}
+```
+
+```text
+#######...
+####......
+250 is not a percentage
+```
+
+- `Percent` is still an `Int`, so `done / 10` works as usual.
+- `bar(70)` is checked while the program is built. `bar(250)` does not compile.
+- `n is Percent` tests a value you do not know yet. Inside the `if`, `n` is accepted as a `Percent`.
+- Without a test, the check is made when the program runs, and the program stops there if it is false.
+
+`bar` never has to ask whether `done` makes sense: its type says so. More conditions, on text, lists and whole functions, are in the [language guide](../docs/08-language-guide.md#conditions-the-compiler-checks).
+
 Previous: [Collections](04-collections.md) · Next: [Traits and generics](06-traits-and-generics.md).
 
 ---

@@ -629,7 +629,7 @@ struct BodyCk<'a> {
     /// do (32.8): `flow.rs` settles them once the body is checked.
     asks: Vec<known::Ask>,
     /// The field that a part of a value being made is for, by the part.
-    parts: std::collections::HashMap<ExprId, String>,
+    parts: std::collections::HashMap<ExprId, unmet::Part>,
     /// The arguments that `T.checked` tests before it makes the value.
     settled: std::collections::HashSet<ExprId>,
     met: Vec<(LocalId, u32)>,
@@ -1439,6 +1439,9 @@ impl<'a> BodyCk<'a> {
             let bt = self.ty(body);
             self.alloc(ExprKind::Block { stmts: parts, tail: Some(body) }, bt, range)
         };
+        if params.is_empty() {
+            self.tell_all(body);
+        }
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
         self.ret = outer_ret;
@@ -2754,7 +2757,7 @@ impl<'a> BodyCk<'a> {
                             self.meets(l, c);
                             if let Some(e) = init {
                                 let name = self.cx.hir.adts[adt.0 as usize].fields[next_field].name.clone();
-                                self.part_of(e, name);
+                                self.part_of(e, adt, &name);
                                 self.hold(e, c);
                             }
                         }

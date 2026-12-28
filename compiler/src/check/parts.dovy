@@ -328,6 +328,22 @@ extend FactFlow {
             from = body.exprs[from].a
         }
         let all = parts.asked[l] ?? return
+        // `let t = s`: the fields of `t` are those of `s`. In `n = n.next`,
+        // what `n` was is gone.
+        let of = ck.placePath(from)
+        if of != null {
+            if of.local == l and (beginsWith(of.path, path) or beginsWith(path, of.path)) {
+                return
+            }
+            for a in all {
+                if beginsWith(a.path, path) {
+                    let whole = AskedPart(joinedPath(of.path, a.path.drop(path.count)), a.count, a.ty)
+                    let held = parts.temps[of.local]
+                    keepPart(l, a, if held == null then fieldPlace(of.local, whole) else partHeld(held, whole))
+                }
+            }
+            return
+        }
         for k in parts.made[from] ?? [] {
             let full = joinedPath(path, k.path)
             for a in all {
@@ -335,16 +351,27 @@ extend FactFlow {
                     continue
                 }
                 if still(k.held) {
-                    let at = fieldPlace(l, a)
-                    if at != null {
-                        learn(at.equals(k.held.sum))
-                        if keepsFloat(a.ty) {
-                            learn(lowOf(at).equals(lowOf(k.held.sum)))
-                        }
-                    }
+                    keepPart(l, a, k.held.sum)
                 }
                 break
             }
+        }
+    }
+
+    // What is known of the part `a` of what a temporary holds, the value of
+    // `e`.
+    fun partHeld(e: Int, a: AskedPart): Linear? {
+        let x = body.exprs[e]
+        return if x.kind == E_BLOCK and x.a >= 0 then partHeld(x.a, a) else knownPart(e, a.path, a.count)
+    }
+
+    // The part `a` of `l` is `sum`, when that is known.
+    fun keepPart(l: Int, a: AskedPart, sum: Linear?) {
+        let v = sum ?? return
+        let at = fieldPlace(l, a) ?? return
+        learn(at.equals(v))
+        if keepsFloat(a.ty) {
+            learn(lowOf(at).equals(lowOf(v)))
         }
     }
 

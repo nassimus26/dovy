@@ -3359,6 +3359,8 @@ pub class __Collected() {
     // Whether a value was not made, since a field broke the condition of
     // its type (32.2).
     pub var unmade: Bool = false
+    // The type of that value.
+    pub var unmadeType: String = ""
     pub get any: Bool = constraints.count > 0 or rules.count > 0
 }
 
@@ -3386,6 +3388,13 @@ pub fun __noteUnmet(b: __Broken) {
     let c = __collecting.get() ?? return
     c.constraints.add(b)
     c.unmade = true
+}
+
+// The value of a `type` is not made, since fields break the conditions of
+// their types.
+pub fun __noteUnmade(type: String) {
+    let c = __collecting.get() ?? return
+    c.unmadeType = type
 }
 
 // Raises again a failure that `catchFailure` gave, with its own trace.

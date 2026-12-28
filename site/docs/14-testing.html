@@ -443,6 +443,14 @@ test result: ok. 5 passed, 0 failed</div></div>
 <ul>
 <li><strong><code>dovy test --schedule &lt;seed&gt;</code></strong> replays exactly the interleaving that failed, as many times as debugging takes. In code, <code>deterministic(seed, explore = true) { }</code> does the same for one block (<a href="09-concurrency.html#testing-concurrent-code">concurrency guide</a>).</li>
 </ul>
+<h2 id="a-failure-that-shows-once-record-it">A failure that shows once: record it</h2>
+<p>Record the run of a program, then run it again exactly the same way, as often as you need:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy run --record                 # writes dice.dovytrace, for a project named dice
+dovy replay dice.dovytrace        # the same run again
+dovy replay dice.dovytrace --until 120</code></pre></div>
+<p>The replay gives the program the same random numbers, times, files and answers from the network, and the same order between its tasks. It writes no file and opens no connection. <code>--until N</code> stops at step N: choose one just before the failure to look at the program there.</p>
+<p>If the program does something that cannot be recorded, the replay stops there and says so. A recording can hold passwords or other private data that the program read: keep it to yourself, or encrypt it with <code>--record-key my.key</code>.</p>
+<p>Read more: <a href="../spec/33-costs-states-compatibility.html#334-recorded-runs">recorded runs</a>.</p>
 <h2 id="services-databases-and-clusters">Services, databases and clusters</h2>
 <div class="table"><table>
 <tr><th>To test</th><th>Use</th></tr>
@@ -601,6 +609,7 @@ dovy bench --check              # fails when something got worse</code></pre></d
 <li><a href="#examples-in-documentation">Examples in documentation</a></li>
 <li><a href="#coverage">Coverage</a></li>
 <li><a href="#concurrent-code">Concurrent code</a></li>
+<li><a href="#a-failure-that-shows-once-record-it">A failure that shows once: record it</a></li>
 <li><a href="#services-databases-and-clusters">Services, databases and clusters</a></li>
 <li><a href="#fluent-assertions">Fluent assertions</a></li>
 <li><a href="#turning-an-annotation-off-in-a-test">Turning an annotation off in a test</a></li>
