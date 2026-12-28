@@ -457,6 +457,81 @@ fun withoutPlace(held: List<HeldIneq>, p: Int): List<HeldIneq> {
     return out
 }
 
+// How often the numbers of an example are looked at again.
+const MOST_TRIES = 6
+
+// Whether numbers are found at once for `places` that meet every form of
+// `all`: from 0, each inequality that does not hold moves one place just
+// enough. That none are found says nothing.
+fun hasExample(all: List<Form>, places: List<Int>): Bool {
+    var at: List<Int> = []
+    for _ in places {
+        at.add(0)
+    }
+    for round in 0..<MOST_TRIES {
+        var moved = false
+        for f in all {
+            let now = meets(f, places, &at, round) ?? return false
+            moved = moved or now
+        }
+        if not moved {
+            return true
+        }
+    }
+    return false
+}
+
+// Moves a place of `at` when `f` does not hold there, and says whether it
+// did; null when no place can, or the numbers grow too large.
+fun meets(f: Form, places: List<Int>, at: inout List<Int>, round: Int): Bool? {
+    match f {
+        Form.One(i)     -> {
+            var sum = 0
+            for n in 0..<i.places.count {
+                let slot = places.indexOf(i.places[n]) ?? return null
+                let term = at[slot].checkedMul(i.coeffs[n]) ?? return null
+                sum = sum.checkedAdd(term) ?? return null
+            }
+            let over = sum.checkedSub(small(i.k) ?? return null) ?? return null
+            if over <= 0 {
+                return false
+            }
+            if i.places.isEmpty {
+                return null
+            }
+            let n = round % i.places.count
+            let c = i.coeffs[n]
+            let size = if c < 0 then -c else c
+            let by = over / size + (if over % size != 0 then 1 else 0)
+            let slot = places.indexOf(i.places[n]) ?? return null
+            let next = if c > 0 then at[slot].checkedSub(by) else at[slot].checkedAdd(by)
+            at[slot] = next ?? return null
+            return true
+        }
+        Form.All(parts) -> {
+            var moved = false
+            for p in parts {
+                let now = meets(p, places, &at, round) ?? return null
+                moved = moved or now
+            }
+            return moved
+        }
+        Form.Any(parts) -> {
+            // One of them is enough.
+            for p in parts {
+                var same = at
+                if meets(p, places, &same, round) == false {
+                    return false
+                }
+            }
+            if parts.isEmpty {
+                return null
+            }
+            return meets(parts[round % parts.count], places, &at, round)
+        }
+    }
+}
+
 // The search of one query: the forms to split, each with its facts.
 class ProofSearch(forms: List<Form>, froms: List<u64>) {
     pub var limit = ""
@@ -558,6 +633,9 @@ class ProofQuery(against: Form) {
             limit = "inequalities"
         }
     }
+
+    // The places of the contrary and of the facts taken.
+    pub fun reached(): List<Int> = places
 
     // The positions of the facts taken, outward from the goal: those that
     // name a place of it, then those that name a place of these, and so
@@ -988,13 +1066,15 @@ pub value Known(
 
     // Whether `goal` holds wherever the facts do: each part of an `and`
     // is a query of its own, and all must be proved.
-    pub fun prove(goal: Form): Proof {
+    // One that is not proved does not say which limit stopped it: see
+    // `proveOrLimit`.
+    pub fun prove(goal: Form, quick: Bool = true): Proof {
         let g = normalForm(goal, false)
         match g {
             Form.All(parts) -> {
                 var used = Set<Int>()
                 for p in parts {
-                    let r = provePart(p)
+                    let r = provePart(p, quick)
                     if not r.proved {
                         return r
                     }
@@ -1004,9 +1084,12 @@ pub value Known(
                 }
                 return Proof(true, "", used.toList().sorted())
             }
-            other           -> { return provePart(other) }
+            other           -> { return provePart(other, quick) }
         }
     }
+
+    // The same, and the limit that stopped it, if one did.
+    pub fun proveOrLimit(goal: Form): Proof = prove(goal, false)
 
     // Whether `goal` can hold nowhere the facts do. Facts that contradict
     // each other prove any contrary, and refute nothing: the code that has
@@ -1038,7 +1121,7 @@ pub value Known(
         }
     }
 
-    fun provePart(g: Form): Proof {
+    fun provePart(g: Form, quick: Bool): Proof {
         if not formInBounds(g) {
             return Proof(false, "numbers")
         }
@@ -1065,6 +1148,11 @@ pub value Known(
         for n in 0..<taken.count {
             forms.add(facts[taken[n]])
             froms.add(u64(1) << u64(n))
+        }
+        // Most queries end here: numbers that meet the facts and the contrary
+        // are a case where the goal does not hold.
+        if quick and hasExample(forms, query.reached()) {
+            return Proof(false)
         }
         let search = ProofSearch(forms, froms)
         if not search.run() {

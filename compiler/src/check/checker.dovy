@@ -109,6 +109,8 @@ pub class Checker(pub cx: Collected) {
     // Those of them that do it by others, and what was read too deep: the
     // next check reads them again.
     internal var unsettled: Set<Int> = Set()
+    // `List`, `Map` and `Set` of the prelude, once they were looked for.
+    internal var collectionAdts: List<Int> = []
     pub var bodies: Map<Int, Body> = [:]
     // The ambient types each function requires of its callers, as the
     // checks of Dovy-UI infer them (30.11): the type's name and the
@@ -1154,7 +1156,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var knownOf: Map<Int, Int> = [:]
     // The conditions of the type arguments written at a call,
     // `emit<Port>(n)`, by its place and the function called (32.2).
-    internal var targsWritten: Map<(Int, Int, Int), List<Within>> = [:]
+    internal var targsWritten: Map<(Int, Int, Int), TargsWritten> = [:]
     // In the lambda of a typed query, the first local of its own, or -1:
     // the relations of its rows are read as their rows (24.6).
     internal var queryRows: Int = -1
@@ -5469,6 +5471,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun preludeAdt(name: String): Int {
+        // The collections are asked for at every value: found once.
+        let at = if name == "List" then 0 else if name == "Map" then 1 else if name == "Set" then 2 else -1
+        if at < 0 {
+            return self.preludeAdtFound(name)
+        }
+        if ck.collectionAdts.isEmpty {
+            ck.collectionAdts = ["List", "Map", "Set"].map { n -> self.preludeAdtFound(n) }
+        }
+        return ck.collectionAdts[at]
+    }
+
+    fun preludeAdtFound(name: String): Int {
         let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
     }
@@ -6645,8 +6659,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(explicitAt, "type arguments are given only to a generic function or type")
         } else if wholes.any({ w -> not w.isNone }) and ty(e).kind != TypeKind.Error {
             let x = body.exprs[e]
-            if x.kind == E_CALL and x.tys == written {
-                targsWritten[(x.start, x.end, x.a)] = wholes
+            let made = if x.kind == E_CALL then ck.expansions[x.a] else null
+            if x.kind == E_CALL and (x.tys == written or (made != null and made.bindings.map({ b -> b.ty }) == written)) {
+                targsWritten[(x.start, x.end, x.a)] = TargsWritten(written, wholes)
             } else {
                 self.targsNotChecked(tree.starts[ta], tree.ends[ta])
             }

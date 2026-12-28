@@ -132,7 +132,7 @@ test "an elimination that leaves more than sixty-four is given up" {
         for j in 1..n {
             k.add(le([(1, 10 * j), (3, -1)], 0))
         }
-        let r = k.prove(atLeast(0, 0))
+        let r = k.proveOrLimit(atLeast(0, 0))
         assert not r.proved
         assert r.limit == (if n == 7 then "" else "inequalities")
     }
@@ -335,7 +335,10 @@ test "the queries of tests/facts/prove.txt are answered as written there" {
             known.add(formOf(line.replace("fact ", "")))
         } else if line.startsWith("goal ") {
             let parts = line.replace("goal ", "").split(" => ")
-            assert answerText(known.prove(formOf(parts[0]))) == parts[1], line
+            let goal = formOf(parts[0])
+            assert answerText(known.proveOrLimit(goal)) == parts[1], line
+            // The search for an example changes no answer.
+            assert known.prove(goal).proved == known.proveOrLimit(goal).proved, line
             asked += 1
         }
     }

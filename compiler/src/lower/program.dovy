@@ -179,6 +179,20 @@ extend Lower {
         return true
     }
 
+    // Whether letting go of a `ty` runs only closed functions.
+    internal fun endsQuietly(ty: Type, depth: Int): Bool {
+        let e = endsOf(ty)
+        if e.unknown {
+            return false
+        }
+        for c in e.calls {
+            if not closedIn(c.func, c.targs, depth) {
+                return false
+            }
+        }
+        return true
+    }
+
     fun closedIn(f0: Int, targs0: List<Type>, depth: Int): Bool {
         let r = resolve(f0, targs0) ?? return false
         let made = ck.expansionOf(r.func, r.targs)
@@ -233,6 +247,11 @@ extend Lower {
                     ok = ok and showsQuietly(t, depth + 1)
                 }
             }
+            if dropsElements(f) {
+                for t in targs {
+                    ok = ok and endsQuietly(t, depth + 1)
+                }
+            }
         } else {
             var subst: List<Bind> = []
             var i = 0
@@ -272,6 +291,13 @@ extend Lower {
                 }
                 if e.kind == E_CALL_VALUE or e.kind == E_CALL_C {
                     ok = false
+                } else if e.kind == E_BLOCK {
+                    // What the variable had may end.
+                    for st in e.stmts {
+                        if st.kind == S_ASSIGN or st.kind == S_COMPOUND {
+                            ok = ok and endsQuietly(tys.subst(body.exprs[st.a].ty, subst), depth + 1)
+                        }
+                    }
                 } else if e.kind == E_CALL {
                     var ct: List<Type> = []
                     for t in e.tys {
