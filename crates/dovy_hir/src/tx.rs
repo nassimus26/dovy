@@ -60,6 +60,7 @@ pub(crate) fn transactional(cx: &mut Cx, adts: &[AdtSyntax]) {
     // The method tables of the classes, with the methods made.
     if any {
         crate::inherit::tables(cx, adts);
+        unmarked_overrides(cx);
     }
     // Those of the type parameters of the methods made: the others are done.
     crate::collect::resolve_bounds(cx);
@@ -79,6 +80,37 @@ pub(crate) fn transactional(cx: &mut Cx, adts: &[AdtSyntax]) {
             "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on",
             of_trait.then(|| "write it on the method of the class that implements the trait".into()),
         );
+    }
+}
+
+/// An `override` of a method that runs in a transaction, with no
+/// `@Transactional` of its own: it has none, which a reader of the
+/// superclass would not expect.
+fn unmarked_overrides(cx: &mut Cx) {
+    let mut found: Vec<(FuncId, FuncId)> = Vec::new();
+    for (made, body) in &cx.reflect.carried {
+        let starts = cx.hir.builtin_on(Annotated::Func(*body), "Transactional").is_some_and(|u| has_transaction(cx, u));
+        if starts {
+            found.extend(cx.hir.overrides.iter().filter(|(_, of)| *of == made).map(|(g, _)| (*g, *made)));
+        }
+    }
+    found.retain(|(g, _)| {
+        !cx.reflect.carried.iter().any(|(made, _)| made == g)
+            && !cx.hir.has_builtin(Annotated::Func(*g), "Transactional")
+    });
+    found.sort_by_key(|(g, _)| g.0);
+    for (g, of) in found {
+        let span = cx.hir.funcs[g.0 as usize].span;
+        let (name, theirs) = (&cx.hir.funcs[g.0 as usize].name, &cx.hir.funcs[of.0 as usize].name);
+        cx.hir.warnings.push(crate::Diagnostic {
+            file: span.file,
+            range: span.range,
+            message: format!("`{name}` has no transaction, and `{theirs}`, which it replaces, has one"),
+            help: Some(
+                "mark it `@Transactional`, or `@Transactional(propagation = Propagation.Supports)` to start none"
+                    .into(),
+            ),
+        });
     }
 }
 

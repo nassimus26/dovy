@@ -128,6 +128,7 @@ extend Collector {
             }
             a += 1
         }
+        self.unmarkedOverrides()
         // Those of the type parameters of the methods made: the others are
         // done.
         self.resolveBounds()
@@ -141,6 +142,37 @@ extend Collector {
                 funcProblem(f, "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on", help)
             }
             f += 1
+        }
+    }
+
+    // An `override` of a method that runs in a transaction, with no
+    // `@Transactional` of its own: it has none, which a reader of the
+    // superclass would not expect.
+    fun unmarkedOverrides() {
+        for g in program.overrides.keys.sorted() {
+            let of = program.overrides[g] ?? continue
+            var starts = false
+            var own = hasBuiltin(ON_FUNC, g, 0, "Transactional")
+            for (made, body) in program.carried {
+                if made == of {
+                    let u = builtinOn(ON_FUNC, body, 0, "Transactional")
+                    starts = u != null and hasTransaction(u)
+                }
+                own = own or made == g
+            }
+            if not starts or own {
+                continue
+            }
+            let spot = funcSpots[g] ?? continue
+            let n = spot.tree.child(spot.node, Kind.NAME)
+            let at = if n >= 0 then n else spot.node
+            program.warnings.add(Problem(
+                spot.file,
+                spot.tree.starts[at],
+                spot.tree.ends[at],
+                "`${program.funcs[g].name}` has no transaction, and `${program.funcs[of].name}`, which it replaces, has one",
+                "mark it `@Transactional`, or `@Transactional(propagation = Propagation.Supports)` to start none",
+            ))
         }
     }
 

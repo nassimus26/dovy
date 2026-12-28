@@ -442,7 +442,7 @@ fun showUser(id: Int) {
 <li>For each runtime component it says which Dovy function first calls into it.</li>
 <li>A release build over <code>size-budget</code> fails and names the report.</li>
 <li>The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.</li>
-<li>Hello world is 166 KB on disk on Linux x86-64, with 5.3 KB of code, under the 500 KB target.</li>
+<li>Hello world is 464 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer <code>dovy monitor</code> and <code>dovy profile</code>, which every program can.</li>
 </ul>
 </details>
 <h2 id="238-embedded-and-freestanding-programs">23.8 Embedded and freestanding programs</h2>

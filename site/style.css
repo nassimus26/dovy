@@ -123,7 +123,7 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .hero h1 .line { display: block; }
 @media (min-width: 1240px) { .hero h1 .line { white-space: nowrap; } }
 .grad { background: linear-gradient(90deg, #00e8f2, #00a8f0 50%, #3b5bdb); -webkit-background-clip: text; background-clip: text; color: transparent; }
-:root[data-theme="light"] .grad { background-image: linear-gradient(90deg, #4d729d, #00a8f0 50%, #3b5bdb); }
+:root[data-theme="light"] .grad { background-image: linear-gradient(90deg, #4d729d, #2292c2 50%, #6e80ca); }
 .lead { font-size: 1.15rem; color: var(--ink-2); max-width: 600px; }
 /* In the hero the text fills its column: the column, not this cap, sets its width. */
 .hero .lead { max-width: none; }
