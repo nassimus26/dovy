@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: which lambda a value is, followed through inherited fields,
+// a trait, a pair, recursion and the locks. `second` and `fine` are correct.
+shared class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("bye " + n.show())
+    }
+}
+
+fun reader(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+fun clean(n: Int): () -> Int {
+    return { n }
+}
+
+open class Base(pub var f: () -> Int) {}
+
+class Left(g: () -> Int) : Base(g) {}
+
+class Right(g: () -> Int, pub var h: () -> Int) : Base(g) {}
+
+trait Keeper {
+    fun put(f: () -> Int)
+
+    fun other(): Int
+}
+
+class One(var a: () -> Int) : Keeper {
+    fun put(f: () -> Int) {
+        a = f
+    }
+
+    fun other(): Int = 1
+}
+
+@NoSuspend
+fun inherited() {
+    let r = Right(reader(1), clean(1))
+}
+
+@NoSuspend
+fun second(r: Right) {
+    r.h = clean(2)
+}
+
+@NoSuspend
+fun viaTrait(k: any Keeper) {
+    k.put(clean(3))
+}
+
+@NoAlloc
+fun alloc(b: Base) {
+    b.f = clean2
+}
+
+fun clean2(): Int = 2
+
+fun pair(n: Int): (() -> Int, Int) = (reader(n), n)
+
+@NoSuspend
+fun tuple(): Int {
+    let (f, n) = pair(4)
+    return n
+}
+
+fun again(n: Int): () -> Int = if n == 0 { reader(5) } else { again(n - 1) }
+
+@NoSuspend
+fun recursive() {
+    let f = again(3)
+}
+
+fun pick(a: () -> Int, b: () -> Int, first: Bool): () -> Int = if first { a } else { b }
+
+@NoSuspend
+fun picked(first: Bool) {
+    let f = pick(clean(6), reader(6), first)
+}
+
+@NoSuspend
+fun fine(first: Bool) {
+    let f = pick(clean(6), clean(7), first)
+}
+
+shared class A(var n: Int, var make: shared () -> Int) {
+    pub fun touch() {
+        n += 1
+    }
+
+    pub fun swap(f: shared () -> Int) {
+        make = f
+    }
+}
+
+shared class B(let a: A) : Closeable {
+    var n = 0
+
+    pub fun hit() {
+        n += 1
+        a.touch()
+    }
+
+    pub fun close() {
+        n += 1
+    }
+}
+
+fun holdsB(a: A): shared () -> Int {
+    let b = B(a)
+    return {
+        b.hit()
+        1
+    }
+}
+
+fun main() {
+    inherited()
+    second(Right(clean(1), clean(1)))
+    viaTrait(One(reader(2)))
+    alloc(Left(reader(9)))
+    print(tuple())
+    recursive()
+    picked(true)
+    fine(true)
+    let a = A(0, { 1 })
+    a.swap(holdsB(a))
+    B(a).hit()
+}

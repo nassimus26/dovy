@@ -146,6 +146,12 @@ extend BodyCk {
             let t = ty(items[k])
             let local = temp(t)
             inoutPre.add(Stmt(S_LET, local, items[k], -1))
+            // The argument was asked for the condition, and a value left
+            // out meets it where it is given.
+            let c = program.paramConds[f * 4096 + i]
+            if c != null {
+                self.meets(local, c)
+            }
             locals[i] = local
             values[i] = items[k]
             let read = alloc(E_LOCAL, t, start, end)

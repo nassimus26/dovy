@@ -159,6 +159,11 @@ impl BodyCk<'_> {
             let ty = self.ty(*e);
             let local = self.temp(ty);
             self.inout_copies.0.push(Stmt::Let { local, init: Some(*e) });
+            // The argument was asked for the condition, and a value left
+            // out meets it where it is given.
+            if let Some(&c) = self.cx.hir.param_conds.get(&(func, *i)) {
+                self.meets(local, c);
+            }
             args[*i] = Some((local, *e));
             *e = self.alloc(ExprKind::Local(local), ty, range);
         }
