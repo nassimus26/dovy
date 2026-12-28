@@ -539,3 +539,13 @@ VOICE and `[43.3,47.45,1]` first. The video is 6 min 3 s.
 
 The site's copies are made from the full ones: `-c:v libx264 -preset slow -tune stillimage -crf 36` for the desktop, 33 for
 the phone, `-c:a aac -b:a 80k -movflags +faststart`.
+
+## The desktop video under ten minutes (28 December 2026)
+
+The owner asked for at most 9 min 59.9 s and gave up two slides, "Well documented." and "Open to all.". The rest came
+from the pauses of the voice, shortened to 0.6 s, and a speed 2.75% higher; no other sentence is left out:
+
+`shorten.py LONG.mp4 LONG.srt SHORT.mp4 SHORT.srt 599 0.6 636.8333-657.5667`
+
+The stretch to skip lies on two scene changes. `shorten.py` cuts sound, picture and subtitles together. Change
+the long video (11 min 5 s) first, then run it again; with `-` for both outputs it only prints the figures.
