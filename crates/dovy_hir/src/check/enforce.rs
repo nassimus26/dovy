@@ -451,7 +451,7 @@ impl BodyCk<'_> {
                 .filter(|(_, t, _)| matches!(self.kind(*t), ExprKind::Field { .. }))
                 .collect();
             for (k, target, value) in writes {
-                self.refuse_ruled(target);
+                self.refuse_ruled(target, None);
                 let ExprKind::Field { base, index } = *self.kind(target) else { continue };
                 let Some(at) = self.constrained_field(self.ty(base), index) else { continue };
                 if k >= usize::MAX / 2 || self.ty(value) == Ty::Error {
@@ -475,13 +475,14 @@ impl BodyCk<'_> {
     }
 
     /// Report a write to `place` that changes alone a field that a rule of
-    /// `init` reads: the rule would no longer be known to hold.
-    fn refuse_ruled(&mut self, place: ExprId) {
+    /// `init` reads: the rule would no longer be known to hold. Looks no further than the value
+    /// `until`, and gives whether it did.
+    pub(super) fn refuse_ruled(&mut self, place: ExprId, until: Option<ExprId>) -> bool {
         let mut at = place;
-        loop {
+        while Some(at) != until {
             match *self.kind(at) {
                 ExprKind::Field { base, index } => {
-                    let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return };
+                    let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return false };
                     if ruled(self.cx, adt).contains(&index) {
                         let def = &self.cx.hir.adts[adt.0 as usize];
                         let (field, name, class) =
@@ -498,18 +499,19 @@ impl BodyCk<'_> {
                             format!("`{field}` cannot change on its own: a rule of `{name}`'s `init` reads it"),
                             help,
                         );
-                        return;
+                        return true;
                     }
                     if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Class {
-                        return;
+                        return false;
                     }
                     at = base;
                 }
                 ExprKind::NonNull(e) => at = e,
                 ExprKind::Call { receiver: Some(r), .. } if self.row_of_rows(at) => at = r,
-                _ => return,
+                _ => return false,
             }
         }
+        false
     }
 
     /// `target op= value` on a constrained field: the result is computed,
@@ -554,7 +556,7 @@ impl BodyCk<'_> {
     /// or inside one: the call changes a copy of the field instead, which
     /// is checked and stored when the call returns (`inout_copies`).
     pub(super) fn copy_constrained(&mut self, e: ExprId) {
-        self.refuse_ruled(e);
+        self.refuse_ruled(e, None);
         let guarded = self.guarded_around(e).map(|(field, f)| self.copy_guarded(field, f));
         if let Some((pre, after)) = guarded {
             self.inout_copies.0.extend(pre);
