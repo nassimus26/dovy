@@ -163,6 +163,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Where each function the program writes is declared; the ones the
     // compiler wrote have none.
     internal var funcSpots: Map<Int, Spot> = [:]
+    // Where each `get` is written.
+    internal var propertySpots: Map<Int, Spot> = [:]
     // The levels of wrapped functions.
     internal var wrapMade: Map<Int, WrapMade> = [:]
     // The methods written for `by`, which forward to a field (5.5).
@@ -1378,8 +1380,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     let written = writtenType(tree, decl)
                     let def = FuncDef(tree.textOf(at), FuncKind.Free, [], ERROR, [])
+                    var cond = -1
                     if written >= 0 {
-                        def.ret = self.resolveType(file, tree, written, -1)
+                        def.ret = self.resolveWithCond(file, tree, written, -1)
+                        cond = condFound
                     } else {
                         let v = visOf(tree, decl)
                         if v == Vis.Pub or v == Vis.PubRead {
@@ -1388,6 +1392,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         def.known = false
                     }
                     let id = addFunc(def)
+                    self.keepCond(id, cond, false)
                     let value = initializer(tree, decl)
                     if value >= 0 {
                         constExprs[id] = Spot(file, tree, value)
@@ -1642,13 +1647,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var params: List<Param> = []
         // Positions and conditions, in pairs (32.2).
         var paramConds: List<Int> = []
-        // A condition is checked at the calls of a function the caller
-        // names: a top-level function with a body. A method, an operator,
-        // a member of a trait or a `@Foreign` function is reached in other
-        // ways, and so is `main` and a function with an annotation, which
-        // the compiler may call itself: a route, a test, an export to C
-        // (32.16). The methods of a `@Builder` are called only by name.
-        let conditioned = (kind == FuncKind.Free or builds(selfAdt)) and tree.child(decl, Kind.FUN_BODY) >= 0 and name != "main" and tree.child(decl, Kind.ANNOTATION) < 0
+        // A condition is checked at the calls: of a function with a body,
+        // or of a member of a trait, whatever stands for it. `main`, a
+        // `@Foreign` function and one with an annotation are called by the
+        // compiler or from outside: a route, a test, an export to C
+        // (32.16).
+        let conditioned = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and name != "main" and tree.child(decl, Kind.ANNOTATION) < 0
         let outerSome = someParams
         let outerOpen = someOpen
         someParams = []
@@ -1857,8 +1861,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let written = writtenType(tree, decl)
         let def = FuncDef("$owner.$name", kind, [], ERROR, scope)
         let body = tree.child(decl, Kind.FUN_BODY)
+        var cond = -1
         if written >= 0 {
-            def.ret = self.resolveType(file, tree, written, selfAdt)
+            let isPlain = tree.child(decl, Kind.ANNOTATION) >= 0
+            def.ret = if isPlain then self.resolveType(file, tree, written, selfAdt) else self.resolveWithCond(file, tree, written, selfAdt)
+            cond = if isPlain then -1 else condFound
         } else {
             def.known = not (body >= 0 and tree.token(body, Kind.EQ) >= 0)
             let v = visOf(tree, decl)
@@ -1873,7 +1880,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             problem(file, tree, tree.child(decl, Kind.NAME), "the property `$name` has no body")
         }
         def.owner = selfAdt
-        return addFunc(def)
+        let id = addFunc(def)
+        propertySpots[id] = Spot(file, tree, decl)
+        self.keepCond(id, cond, false)
+        return id
     }
 
     // `lazy let name = value`: the function that computes the value and
@@ -1901,17 +1911,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if written < 0 and (vis == Vis.Pub or vis == Vis.PubRead) {
             problem(file, tree, at, "`$name` is `pub`, so it spells out its type", "write it: `pub lazy let $name: Type = ...`")
         }
-        let ret = if written >= 0 then self.resolveType(file, tree, written, -1) else ERROR
+        let ret = if written >= 0 then self.resolveWithCond(file, tree, written, -1) else ERROR
+        let cond = if written >= 0 then condFound else -1
         if initializer(tree, decl) < 0 {
             problem(file, tree, at, "`lazy let $name` needs its value: `lazy let $name = ...`")
             return
         }
         let init = FuncDef("$name.init", FuncKind.Free, [], ret, [])
         init.known = written >= 0
-        addFunc(init)
+        self.keepCond(addFunc(init), cond, false)
         let getter = FuncDef(name, FuncKind.Free, [], ret, [])
         getter.known = written >= 0
-        namesOf(file).items[name] = Item(CONST, addFunc(getter))
+        let g = addFunc(getter)
+        self.keepCond(g, cond, false)
+        namesOf(file).items[name] = Item(CONST, g)
     }
 
     // `extend Type { ... }`: each method and property is an extension of
@@ -3564,8 +3577,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let written = writtenType(tree, m)
         var ret = ERROR
         var known = true
+        var cond = -1
         if written >= 0 {
-            ret = self.resolveType(file, tree, written, adt)
+            ret = self.resolveWithCond(file, tree, written, adt)
+            cond = condFound
         } else {
             let v = visOf(tree, m)
             if v == Vis.Pub or v == Vis.PubRead {
@@ -3580,6 +3595,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             def.owner = adt
             def.known = known
             let id = addFunc(def)
+            self.keepCond(id, cond, false)
             let value = initializer(tree, m)
             if value >= 0 {
                 constExprs[id] = Spot(file, tree, value)
@@ -3590,11 +3606,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let init = FuncDef("$full.init", FuncKind.Static, [], ret, [])
         init.owner = adt
         init.known = known
-        addFunc(init)
+        self.keepCond(addFunc(init), cond, false)
         let getter = FuncDef(full, FuncKind.Static, [], ret, [])
         getter.owner = adt
         getter.known = known
         let g = addFunc(getter)
+        self.keepCond(g, cond, false)
         staticLazySpots[g] = Spot(file, tree, m)
         return g
     }
@@ -3608,10 +3625,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let written = writtenType(tree, m)
         var ret = ERROR
         var known = true
+        var cond = -1
         let held = scope
         scope = []
         if written >= 0 {
-            ret = self.resolveType(file, tree, written, -1)
+            ret = self.resolveWithCond(file, tree, written, -1)
+            cond = condFound
         } else {
             let v = visOf(tree, m)
             if v == Vis.Pub or v == Vis.PubRead {
@@ -3626,6 +3645,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let def = FuncDef(full, FuncKind.Free, [], ret, [])
             def.known = known
             let id = addFunc(def)
+            self.keepCond(id, cond, false)
             let value = initializer(tree, m)
             if value >= 0 {
                 constExprs[id] = Spot(file, tree, value)
@@ -3635,10 +3655,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         let init = FuncDef("$full.init", FuncKind.Free, [], ret, [])
         init.known = known
-        addFunc(init)
+        self.keepCond(addFunc(init), cond, false)
         let getter = FuncDef(full, FuncKind.Free, [], ret, [])
         getter.known = known
         let g = addFunc(getter)
+        self.keepCond(g, cond, false)
         staticLazySpots[g] = Spot(file, tree, m)
         return g
     }
@@ -4475,6 +4496,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.readClauses()
         self.resolvePredicates()
         self.inheritContracts()
+        self.inheritConds()
         resolveBounds()
         resolveDefaults()
         showTrait = preludeTrait("Show")

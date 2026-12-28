@@ -60,7 +60,7 @@ error: `NonEmpty` has a condition, which is not checked here yet
 25 |         NonEmpty -> print("a")
    |         ^^^^^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: `match` does not handle every case: `0` is missing
   --> type_condition_tests.dovy:28:11
    |

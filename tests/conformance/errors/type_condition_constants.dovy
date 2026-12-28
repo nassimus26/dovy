@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants and values computed on first use, `lazy let`, whose type has a
+// condition (32.2) that they never meet.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+
+const WEB: Port = 0
+lazy let START: Port = 70000
+
+value Server(n: Int) {
+    static const HOME: Port = -1
+    static lazy let LAST: Low = 5000
+}
+
+trait Kind {
+    static const FIRST: Low = 1024
+}
+
+fun main() {
+    print(WEB)
+    print(START)
+}

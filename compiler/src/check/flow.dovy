@@ -214,7 +214,7 @@ value PatternSays(form: Form?, whole: Bool)
 // A fact a loop starts with: a candidate is struck unless every turn
 // leaves it true.
 // `at` is where it was established.
-value Standing(form: Form, at: Int, candidate: Bool)
+internal value Standing(internal form: Form, at: Int, internal candidate: Bool)
 
 // An open loop: the candidates it keeps so far, and the states at its
 // `break`s and at its `continue`s.
@@ -337,6 +337,11 @@ extend BodyCk {
         flow.tests.wanted = wanted
         flow.tests.near = near
         flow.tests.alone = near != null and not forWord
+        flow.tests.groups = near
+        // Every value to hold to a condition says something of what it names.
+        if near == null and settled and body.exprs.any({ x -> isLoop(x) }) {
+            flow.tests.groups = self.nearTests()
+        }
         flow.inPlace = turns
         for a in asks {
             var here = flow.asks[a.target] ?? []
@@ -482,6 +487,8 @@ extend BodyCk {
         }
         return turns
     }
+
+    fun isLoop(x: Expr): Bool = x.kind == E_WHILE or x.kind == E_FOR_EACH or x.kind == E_FOR_RANGE
 
     // Where the function's name is written.
     fun signatureAt(): Int {
@@ -1205,7 +1212,7 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // Whether `key` is a local, or a part of one.
-    fun isOfLocal(key: PlaceKey): Bool = key.kind == K_LOCAL or key.kind == K_COUNT or key.kind == K_LOW
+    internal fun isOfLocal(key: PlaceKey): Bool = key.kind == K_LOCAL or key.kind == K_COUNT or key.kind == K_LOW
 
     // Whether one of two parts of a variable is the other, or a part of it.
     fun overlap(a: List<Int>, b: List<Int>): Bool {
@@ -2300,7 +2307,13 @@ internal class FactFlow(internal ck: BodyCk) {
                 trying += 1
             }
             loops.add(LoopRead(candidatesOf(standing)))
+            // One that only tries looks at what the candidates name.
+            let all = tests.matters
+            if not isLast {
+                tests.matters = self.mattersTo(standing, parts) ?? all
+            }
             let end = turn(x, ends)
+            tests.matters = all
             if not isLast {
                 trying -= 1
             }
