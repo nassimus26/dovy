@@ -553,7 +553,14 @@ impl BodyCk<'_> {
             LIST_PAT => return self.list_pattern(node, ty, binds),
             TYPE_PAT => {
                 let target = node.children().find(|n| crate::collect::is_type_node(n.kind()));
-                let to = target.map_or(Ty::Error, |t| self.cx.resolve_type(self.file, &t, self.self_adt));
+                let (to, cond) = match target {
+                    Some(t) if self.arm_tests.is_some() => self.cx.resolve_with_cond(self.file, &t, self.self_adt),
+                    Some(t) => (self.cx.resolve_type(self.file, &t, self.self_adt), None),
+                    None => (Ty::Error, None),
+                };
+                if let Some(c) = cond {
+                    return self.condition_arm(node, (ty, to, c), binds);
+                }
                 if to != Ty::Error && self.testable(ty, to, range) {
                     PatKind::Type { target: to, bind: None }
                 } else {
@@ -573,7 +580,7 @@ impl BodyCk<'_> {
         self.cx.aliases[id].cond.filter(|_| self.cx.aliases[id].generics.is_empty())
     }
 
-    /// `is Sorted ->` or `is Sorted ys ->`, a condition `c` of the type
+    /// `is Sorted ->` or `ys is Sorted ->`, a condition `c` of the type
     /// `to`, in the arm of a value of the type `ty`.
     fn condition_arm(&mut self, node: &SyntaxNode, (ty, to, c): (Ty, Ty, u32), binds: &mut Binds) -> PatId {
         let range = node.text_range();

@@ -549,7 +549,11 @@ extend BodyCk {
         }
         if k == Kind.TYPE_PAT {
             let target = typeChild(node)
-            let to = if target >= 0 then resolve(target) else ERROR
+            let to = if target >= 0 then resolve(target, readsArm) else ERROR
+            let cond = if target >= 0 and readsArm then ck.cx.condFound() else -1
+            if cond >= 0 {
+                return self.conditionArm(node, t, to, cond, binds)
+            }
             if to.kind != TypeKind.Error and testable(t, to, start, end) {
                 let p = allocPat(P_TYPE, t, start, end)
                 p.target = to

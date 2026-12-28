@@ -1,0 +1,92 @@
+error: cannot find the function `missing`
+  --> contract_type_condition.dovy:10:28
+   |
+10 | type Bad = List<Int> where missing(it)
+   |                            ^^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: `Port` is a condition on `Int`, and this is a `String`
+  --> contract_type_condition.dovy:18:40
+   |
+18 | fun text(s: String): Int requires s is Port = 1
+   |                                        ^^^^
+   |
+help: test a value of the type `Int`
+error: `Port` is a condition on `Int`, and this is an `Int?`
+  --> contract_type_condition.dovy:20:39
+   |
+20 | fun maybe(n: Int?): Int requires n is Port = 1
+   |                                       ^^^^
+   |
+help: test a value of the type `Int`
+error: whether each part of `Ports` meets its condition takes a pass over the value
+  --> contract_type_condition.dovy:23:45
+   |
+23 | fun each(xs: List<Int>): Int requires xs is Ports = 1
+   |                                             ^^^^^
+   |
+help: a clause makes no pass of its own: ask it of a predicate, `allPorts(xs)` (32.8)
+error: whether each part of `List<Port>` meets its condition takes a pass over the value
+  --> contract_type_condition.dovy:25:46
+   |
+25 | fun parts(xs: List<Int>): Int requires xs is List<Port> = 1
+   |                                              ^^^^^^^^^^
+   |
+help: a clause makes no pass of its own: ask it of a predicate, `allPorts(xs)` (32.8)
+error: `Sorted` calls a predicate, and `b.xs` is not a parameter
+  --> contract_type_condition.dovy:28:41
+   |
+28 | fun field(b: Box): Int requires b.xs is Sorted = 1
+   |                                         ^^^^^^
+   |
+help: ask it of a parameter, of the object or of `result`
+error: `Sorted` calls a predicate, which is not asked of a value on entry
+  --> contract_type_condition.dovy:31:24
+   |
+31 |     ensures old(xs) is Sorted
+   |                        ^^^^^^
+   |
+help: ask it of the value the function leaves, without `old`
+error: `not` over a comparison of floats is not a condition: NaN would meet it
+  --> contract_type_condition.dovy:36:31
+   |
+36 | fun nan(x: f64): Int requires x is not Ratio = 1
+   |                               ^^^^^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `Full` takes type arguments, so the test names them
+  --> contract_type_condition.dovy:41:45
+   |
+41 | fun bare(xs: List<Int>): Int requires xs is Full = 1
+   |                                             ^^^^
+   |
+help: write `x is Full<...>`
+error: `port` requires `n is Port`, which never holds here: `n` is 0
+  --> contract_type_condition.dovy:49:11
+   |
+49 |     print(port(0))
+   |           ^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `search` requires `xs is Sorted`, which is not known here
+  --> contract_type_condition.dovy:50:11
+   |
+50 |     print(search(xs))
+   |           ^^^^^^^^^^
+   |
+help: test it before the call: `if xs is Sorted { ... }`, or `require(xs is Sorted)`
+error: `search` requires `xs is Sorted`, which is not known here
+  --> contract_type_condition.dovy:51:11
+   |
+51 |     print(search([3, 1]))
+   |           ^^^^^^^^^^^^^^
+   |
+help: keep each argument in a variable, and test `xs is Sorted` on them before the call
+error: `search` requires `xs is Sorted`, which only the program tests, so `search` is not used as a value
+  --> contract_type_condition.dovy:52:13
+   |
+52 |     let f = search
+   |             ^^^^^^
+   |
+help: call it in a lambda, where the test is known: `{ ... -> search(...) }`
+error: could not compile `contract_type_condition`: 13 errors

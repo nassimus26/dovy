@@ -33,7 +33,7 @@ extend BodyCk {
         return self.patId()
     }
 
-    // `is Sorted ->` or `is Sorted ys ->`, a condition `c` of the type `to`,
+    // `is Sorted ->` or `ys is Sorted ->`, a condition `c` of the type `to`,
     // in the arm of a value of the type `t`.
     internal fun conditionArm(node: Int, t: Type, to: Type, c: Int, binds: Binds): Int {
         let start = tree.starts[node]

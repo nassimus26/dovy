@@ -51,14 +51,14 @@ fun share(x: f64): String = match x {
 
 fun called(name: String?): String = match name {
     null         -> "nobody"
-    is Name text -> greet(text)
+    text is Name -> greet(text)
     else         -> "no name"
 }
 
 fun boxed(b: Box): String = match b {
-    Box(Sorted, Name)     -> "sorted, named"
-    Box(is Sorted xs, _)  -> "sorted, ${least(xs)}"
-    Box(_, name)          -> "not sorted: $name"
+    Box(Sorted, Name)    -> "sorted, named"
+    Box(xs is Sorted, _) -> "sorted, ${least(xs)}"
+    Box(_, name)         -> "not sorted: $name"
 }
 
 fun door(n: Int): String = match n {

@@ -1,0 +1,21 @@
+open 80
+open: `open` requires `n is Port`: n is 0
+closed 0
+closed: `closed` requires `n is not Port`: n is 80
+low 80
+low: `low` requires `port is Low`: port is 8000
+first 2
+first: `first` requires `xs is Full<T>`: xs.count is 0
+least 4
+spread 3
+spread 3
+1
+sorted: `sorted` ensures `result is Sorted`
+80
+grow: `grow` ensures `xs is Sorted`
+part 10
+part: `part` requires `x is Ratio`: x is 80
+few 2
+head 2
+head: `head` requires `xs is Full<T>`: xs.count is 0
+heat 1
