@@ -153,7 +153,7 @@ fn the_driver_talks_to_real_servers() {
     assert_eq!(stdout, EXPECTED);
 }
 
-const REPOSITORY: &str = r#"import docs
+const REPOSITORY: &str = r#"import mongo.docs
 import mongo.docs.{DocumentRepository, Changes}
 import mongo
 
