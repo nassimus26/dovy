@@ -16,7 +16,7 @@ mod stated;
 
 use stated::Counted;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use smallvec::{SmallVec, smallvec};
@@ -187,6 +187,13 @@ struct Frame {
     continues: Vec<State>,
 }
 
+/// What a reading found of the operations and the tests.
+struct Noted {
+    proofs: HashMap<ExprId, bool>,
+    tests: tested::Found,
+    waiting: callers::Waiting,
+}
+
 pub(super) struct Flow<'c, 'a> {
     pub ck: &'c mut BodyCk<'a>,
     pub st: State,
@@ -196,6 +203,8 @@ pub(super) struct Flow<'c, 'a> {
     /// The locals that something is said of together, where a loop is read
     /// to try what holds of them.
     groups: Option<near::Near>,
+    /// Whether only the groups with something to prove are followed.
+    narrow: bool,
     /// Whether the program has a condition on a float: what is known of
     /// floats serves nothing else.
     floats: bool,
@@ -227,6 +236,9 @@ pub(super) struct Flow<'c, 'a> {
     /// What the ends read so far all say of the result, when that is
     /// inferred.
     results: Option<Facts>,
+    /// Nothing but operations and tests is settled: a reading leaves what
+    /// [`Noted`] holds, and changes nothing else.
+    plain: bool,
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     pub trying: usize,
@@ -242,6 +254,8 @@ pub(super) struct Flow<'c, 'a> {
     /// Whether the calls of the function may prove its checks, and the
     /// checks that wait for that.
     asks_callers: bool,
+    /// Whether the calls of such functions are noted.
+    reads_calls: bool,
     waiting: callers::Waiting,
     /// Where the last clause stands in the listing.
     listed: Listed,
@@ -270,80 +284,39 @@ pub(super) fn settle(ck: &mut BodyCk) {
         tests.near = near::Near::of(ck);
         tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
     }
+    let quiet = !ck.reports() && !facts_report::keeps_known();
+    // The groups also tell what a loop that is tried has to read. Every
+    // value to hold to a condition says something of what it names, and
+    // they say nothing of what is kept of a `Bool` or of null.
+    let grouped = tests.near.is_none() && only_operations && !keeps_flags(ck) && (quiet || has_loop(ck));
+    let near = if grouped { near::Near::of(ck) } else { None };
+    let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
+    let narrow = plain && near.is_some();
+    let groups = near.map(|mut n| {
+        if narrow {
+            if !tests.wanted {
+                n.leave_tests();
+            }
+            n.ask_operations(ck);
+        }
+        n
+    });
+    if narrow {
+        callers::leave_calls(ck);
+        if !groups.as_ref().is_some_and(near::Near::has_work) {
+            return;
+        }
+    }
     let needed = asked || tests.wanted;
     let Some(root) = ck.body.root.filter(|_| needed) else { return };
-    let (mut shared, mut order) = (Vec::new(), Vec::new());
-    if ck.body.exprs.iter().any(|e| matches!(e.kind, ExprKind::Lambda { .. })) {
-        changed_by_lambdas(ck, root, &mut shared);
-    }
-    // Few bodies change one, and to look at every expression is fast.
-    let mut temps = Vec::new();
-    (0..ck.body.exprs.len()).for_each(|e| changed_here(ck, ExprId(e as u32), &mut temps));
-    if temps.iter().any(|&l| is_temp(ck, l)) {
-        temps.clear();
-        changed_by(ck, root, &[], &mut temps);
-        temps.retain(|&l| is_temp(ck, l));
-        shared.append(&mut temps);
-    }
-    let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty(), ..Opaque::default() };
-    if let Some(near) = &tests.near {
-        tests.matters = near.matters(ck, root);
-    }
-    let flags = tests.near.is_none() && keeps_flags(ck);
-    // Every value to hold to a condition says something of what it names.
-    // The groups say nothing of what is kept of a `Bool` or of null.
-    let groups = if !flags && tests.near.is_none() && only_operations && ck.body.exprs.iter().any(|e| is_loop(&e.kind))
-    {
-        near::Near::of(ck)
-    } else {
-        None
-    };
-    let floats = keeps_floats(ck);
-    let asks_callers = callers::asks_callers(ck.cx, ck.func);
-    let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
-    let parts = parts::Parts::of(ck, flags);
-    let known = (facts_report::keeps_known() && !ck.cx.hir.std_files.contains(&ck.file)).then(Vec::new);
-    let mut flow = Flow {
-        ck,
-        floats,
-        flags,
-        kinds,
-        st: State { live: true, ..State::default() },
-        places: Vec::new(),
-        found: Vec::new(),
-        groups,
-        stamp: 0,
-        temps: HashMap::new(),
-        asks: HashMap::new(),
-        shared,
-        lambda: 0,
-        loops: Vec::new(),
-        olds: Vec::new(),
-        parts,
-        results: None,
-        trying: 0,
-        opaque,
-        tests,
-        proofs: HashMap::new(),
-        turns,
-        asks_callers,
-        waiting: callers::Waiting::new(),
-        listed: Listed::default(),
-        known,
-    };
+    let mut order = Vec::new();
+    let mut flow = begin(ck, root, tests, groups, narrow, turns);
+    flow.plain = plain;
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
         order.push(a.value);
     }
-    // What the parameters' types say is said at the signature.
-    flow.here(flow.ck.cx.hir.funcs[flow.ck.func.0 as usize].span);
-    for p in flow.ck.body.params.clone() {
-        flow.declare(p, None);
-        flow.begun(p);
-    }
-    flow.required();
-    flow.on_entry();
-    flow.value(root);
+    flow.whole(root);
     flow.keep_word();
     let tested = std::mem::take(&mut flow.tests.found);
     let (settled, never_taken) = flow.tests.settled();
@@ -391,6 +364,89 @@ pub(super) fn settle(ck: &mut BodyCk) {
     ck.body.settled = settled;
     ck.body.never_taken = never_taken;
     ck.body.known = known;
+}
+
+/// Reads what is known at the calls of the functions `asking`, and nothing
+/// else.
+fn read_calls(ck: &mut BodyCk, asking: &HashSet<FuncId>) {
+    let Some(root) = ck.body.root else { return };
+    let mut groups = if keeps_flags(ck) { None } else { near::Near::of(ck) };
+    if let Some(groups) = &mut groups {
+        groups.leave_tests();
+        groups.ask_calls(ck, asking);
+    }
+    let narrow = groups.is_some();
+    let mut flow = begin(ck, root, tested::Tests::default(), groups, narrow, HashMap::new());
+    flow.reads_calls = true;
+    flow.whole(root);
+}
+
+/// What the reading of the body `root` starts with.
+fn begin<'c, 'a>(
+    ck: &'c mut BodyCk<'a>,
+    root: ExprId,
+    mut tests: tested::Tests,
+    groups: Option<near::Near>,
+    narrow: bool,
+    turns: HashMap<ExprId, u32>,
+) -> Flow<'c, 'a> {
+    let mut shared = Vec::new();
+    if ck.body.exprs.iter().any(|e| matches!(e.kind, ExprKind::Lambda { .. })) {
+        changed_by_lambdas(ck, root, &mut shared);
+    }
+    // Few bodies change one, and to look at every expression is fast.
+    let mut temps = Vec::new();
+    (0..ck.body.exprs.len()).for_each(|e| changed_here(ck, ExprId(e as u32), &mut temps));
+    if temps.iter().any(|&l| is_temp(ck, l)) {
+        temps.clear();
+        changed_by(ck, root, &[], &mut temps);
+        temps.retain(|&l| is_temp(ck, l));
+        shared.append(&mut temps);
+    }
+    let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty(), ..Opaque::default() };
+    if let Some(near) = &tests.near {
+        tests.matters = near.matters(ck, root);
+    }
+    if let Some(groups) = groups.as_ref().filter(|_| narrow) {
+        tests.matters = groups.matters(ck, root);
+    }
+    let floats = keeps_floats(ck);
+    let flags = tests.near.is_none() && keeps_flags(ck);
+    let asks_callers = callers::asks_callers(ck.cx, ck.func);
+    let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
+    let parts = parts::Parts::of(ck, flags);
+    let known = (facts_report::keeps_known() && !ck.cx.hir.std_files.contains(&ck.file)).then(Vec::new);
+    Flow {
+        ck,
+        floats,
+        flags,
+        kinds,
+        st: State { live: true, ..State::default() },
+        places: Vec::new(),
+        found: Vec::new(),
+        groups,
+        narrow,
+        stamp: 0,
+        temps: HashMap::new(),
+        asks: HashMap::new(),
+        shared,
+        lambda: 0,
+        loops: Vec::new(),
+        olds: Vec::new(),
+        parts,
+        results: None,
+        plain: false,
+        trying: 0,
+        opaque,
+        tests,
+        proofs: HashMap::new(),
+        turns,
+        asks_callers,
+        reads_calls: !narrow,
+        waiting: callers::Waiting::new(),
+        listed: Listed::default(),
+        known,
+    }
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
@@ -616,8 +672,9 @@ fn can_fail(ck: &BodyCk) -> bool {
     })
 }
 
-fn is_loop(e: &ExprKind) -> bool {
-    matches!(e, ExprKind::While { .. } | ExprKind::ForEach { .. } | ExprKind::ForRange { .. })
+fn has_loop(ck: &BodyCk) -> bool {
+    let is = |e: &ExprKind| matches!(e, ExprKind::While { .. } | ExprKind::ForEach { .. } | ExprKind::ForRange { .. });
+    ck.body.exprs.iter().any(|e| is(&e.kind))
 }
 
 /// Whether facts are kept of floats: without a condition on one, what is
@@ -653,6 +710,48 @@ fn changed_by_lambdas(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
 }
 
 impl Flow<'_, '_> {
+    /// Reads the whole body `root`.
+    fn whole(&mut self, root: ExprId) {
+        // What the parameters' types say is said at the signature.
+        self.here(self.ck.cx.hir.funcs[self.ck.func.0 as usize].span);
+        for p in self.ck.body.params.clone() {
+            self.declare(p, None);
+            self.begun(p);
+        }
+        self.required();
+        self.on_entry();
+        self.value(root);
+    }
+
+    /// Starts a reading that may be taken back.
+    fn set_aside(&mut self) -> Noted {
+        Noted {
+            proofs: std::mem::take(&mut self.proofs),
+            tests: self.tests.set_aside(),
+            waiting: std::mem::take(&mut self.waiting),
+        }
+    }
+
+    /// Forgets what was noted since `before` was set aside.
+    fn take_back(&mut self, before: Noted) {
+        self.proofs = before.proofs;
+        self.tests.take_back(before.tests);
+        self.waiting = before.waiting;
+    }
+
+    /// Adds what was noted since `before` was set aside to it.
+    fn join_with(&mut self, before: Noted) {
+        let since = self.set_aside();
+        self.take_back(before);
+        for (e, proved) in since.proofs {
+            *self.proofs.entry(e).or_insert(true) &= proved;
+        }
+        self.tests.add(since.tests);
+        for (e, (left, listed)) in since.waiting {
+            self.wait(ExprId(e), left, listed);
+        }
+    }
+
     // ------------------------------------------------------------ places
 
     /// The number of the place `key`, a new one with what its type says
@@ -808,7 +907,7 @@ impl Flow<'_, '_> {
         if let Some((v, stamps)) = self.temps.get(&l) {
             return self.still(v, stamps).then(|| v.clone());
         }
-        if !self.tests.follows(l) || !self.is_place(l) {
+        if !self.is_followed(l) || !self.is_place(l) {
             return None;
         }
         match ty {
@@ -818,6 +917,11 @@ impl Flow<'_, '_> {
             _ if self.has_count(ty) => Some(Linear::place(self.place(Key::Count(l), 0, i64::MAX.into()))),
             _ => None,
         }
+    }
+
+    /// Whether what `l` holds is of use here.
+    pub(super) fn is_followed(&self, l: LocalId) -> bool {
+        self.tests.follows(l) && (!self.narrow || self.groups.as_ref().is_none_or(|n| n.has(l)))
     }
 
     /// Whether only the code in sight changes `l` (32.1).
@@ -834,7 +938,7 @@ impl Flow<'_, '_> {
             return None;
         }
         let (l, path) = field_of(self.ck, e)?;
-        if !self.tests.follows(l) || !self.is_place(l) {
+        if !self.is_followed(l) || !self.is_place(l) {
             return None;
         }
         let cond = self.ck.assigned_cond(e);
@@ -1865,16 +1969,24 @@ impl Flow<'_, '_> {
             }
             round += 1;
             head(self, &standing);
-            self.trying += 1;
+            // The candidates that a first trial left nearly always stand, so
+            // the next one is made as the reading that counts, and taken
+            // back if one of them falls.
+            let counts = self.trying == 0 && self.plain && round > 1;
+            let kept = counts.then(|| self.set_aside());
+            self.trying += usize::from(!counts);
             self.loops.push(frame(&standing));
-            let tried = self.matters_to(&standing, parts);
+            // A loop inside one that is tried is read as that one is, so that
+            // its last trial serves for the reading that counts.
+            let inside = counts || self.trying > 1;
+            let tried = if inside { None } else { self.matters_to(&standing, parts) };
             let all = tried.map(|t| std::mem::replace(&mut self.tests.matters, t));
-            turn(self);
+            let end = turn(self);
             if let Some(all) = all {
                 self.tests.matters = all;
             }
-            self.trying -= 1;
-            let mut backs = self.loops.pop().unwrap_or_default().continues;
+            self.trying -= usize::from(!counts);
+            let Frame { continues: mut backs, breaks, .. } = self.loops.pop().unwrap_or_default();
             backs.push(std::mem::take(&mut self.st));
             let before = standing.len();
             for back in backs.into_iter().filter(|b| b.live) {
@@ -1882,7 +1994,17 @@ impl Flow<'_, '_> {
                 standing.retain(|(f, candidate)| !candidate || self.st.facts.prove(f).proved);
             }
             if standing.len() == before {
+                if inside {
+                    if let Some(kept) = kept {
+                        self.join_with(kept);
+                    }
+                    self.st = State::default();
+                    return breaks.into_iter().fold(end, |a, b| self.meet(a, b));
+                }
                 break;
+            }
+            if let Some(kept) = kept {
+                self.take_back(kept);
             }
         }
         head(self, &standing);
@@ -2475,7 +2597,7 @@ impl Flow<'_, '_> {
     /// the limit that stopped the proof, empty when none did.
     fn reasons(&self, goal: Option<&Form>) -> (bool, Vec<(String, u32)>, &'static str) {
         let facts = &self.st.facts;
-        let proof = goal.map(|g| facts.prove(g));
+        let proof = goal.map(|g| facts.prove_or_limit(g));
         let limit = proof.as_ref().map_or("", |p| p.limit);
         let proof = proof.filter(|p| p.proved);
         let shown: Vec<&Rc<Fact>> = match (&proof, goal) {
