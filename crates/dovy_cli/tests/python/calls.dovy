@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program that uses what `std.python` gives (15.3). Both compilers must
+// accept it, with no Python installed: `std.python` takes the interpreter's
+// lock in each of these calls, and the proof that no program deadlocks (11.6)
+// covers only the functions that a program reaches.
+import python
+import python.{PyError}
+
+fun use(): Result<Int, PyError> {
+    let math = python.module("math")?
+    let root = math.invoke("sqrt", 16.0)?
+    print(root.toFloat()?)
+    python.exec("x = [1, 2]")?
+    let x = python.eval("x")?
+    x.set(0, 5)?
+    let first = x.get(0)?
+    print("$first ${first.repr()} ${first.typeName} ${first.truthy()} ${first.isNone}")
+    let object = python.eval("type('Thing', (), {})()")?
+    object.setAttr("name", "a")?
+    print("${object.has("name")} ${object.attr("name")?}")
+    let made = python.toPython(["a": 1, "b": 2])?
+    let size = made.len()?
+    print("$size ${python.none()}")
+    let bytes = python.eval("b'abc'")?
+    let copied = bytes.toBytes()?
+    print(copied.count)
+    var total = 0
+    for item in x.toList()? {
+        total += item.toInt()?
+    }
+    print(first.op("+", 1) != null)
+    let any = x.toDyn()
+    for item in any {
+        print(item)
+    }
+    return Ok(total)
+}
+
+fun main() {
+    match use() {
+        Ok(n) -> print(n)
+        Err(e) -> print(e.message)
+    }
+    match python.eval("1 / 0") {
+        Ok(x) -> print(x)
+        Err(e) -> print(e.message)
+    }
+}
