@@ -818,7 +818,10 @@ idle-timeout = "90s"</code></pre></div>
 <ul>
 <li>A setting's key is the field's name, or its <code>@Name</code>, under the field names of the values that hold it: <code>pool.maxSize</code>. <code>@ConfigRoot("pool")</code> binds a type to the table under that key, so a library's settings type can be loaded on its own, <code>config.load&lt;PoolConfig&gt;()</code>, from the same files as the application's.</li>
 <li><strong>Relaxed keys.</strong> A key matches its field whatever its case and separators: <code>maxSize</code>, <code>max-size</code>, <code>max_size</code> and <code>MAX_SIZE</code> are the same key in files and options; kebab case is the recommended spelling in files. An environment variable is the key in screaming snake case after the prefix.</li>
-<li><strong>Renamed keys.</strong> <code>@Renamed("pool.max-idle")</code> keeps reading an old key, in every source (<code>APP_POOL_MAX_IDLE</code> for a variable): the value is used unless the same source gives the new key, and a warning at start-up and in the editor names the new key, with a quick fix that renames it in the file. <code>@Deprecated("...")</code> on a field warns the same way wherever the key is set.</li>
+<li><strong>Renamed keys.</strong> <code>@Renamed("pool.max-idle")</code> keeps reading an old key, in every source (<code>APP_POOL_MAX_IDLE</code> for a variable)…<details class="more"><summary>Read more</summary>
+<p>…the value is used unless the same source gives the new key, and a warning on standard error at start-up, and one in the editor, name the new key, with a quick fix that renames it in the file.</p>
+<p><code>@Deprecated("...")</code> on a field warns the same way wherever the key is set.</p>
+</details></li>
 <li><strong>Unknown keys.</strong> A key that no configuration type of the program reads is an error at build time and in the editor, with the nearest known key suggested (<code>did you mean max-size?</code>).<details class="more"><summary>Read more</summary>
 <p>A file meant for something else can opt out with <code>dovy.ignore = ["legacy.*"]</code>. At run time <code>config.load&lt;T&gt;()</code> cannot know the other types, so it reports only the unknown keys under its own root.</p>
 </details></li>
