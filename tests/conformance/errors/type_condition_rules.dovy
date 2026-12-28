@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition on the fields of a value (32.2) and a rule of its `init`
+// (24.1): an assignment to one field is checked against the condition, and
+// is refused where the rule reads the field, since nothing would check it.
+
+value Span(lo: Int, hi: Int, step: Int = 1) {
+    init { check(lo % 2 == 0, "lo must be even") }
+}
+value Page(span: Span, name: String) {
+    init { check(name != "", "a page has a name") }
+}
+
+type Ordered = Span where it.lo <= it.hi
+type Short = Page where it.span.hi <= 100
+
+fun main() {
+    var s: Ordered = Span(2, 8)
+    s.lo = 5
+    s.hi = 6
+    s.lo += 2
+    var p: Short = Page(Span(2, 8), "a")
+    p.span.lo = 3
+    p.span.hi = 9
+    p.name = ""
+    print("$s $p")
+}
