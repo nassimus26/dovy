@@ -13,7 +13,7 @@ let k1 = args.count > 8 ? Double(args[8])! : 1.0
 let mobile = scene.hasPrefix("m")
 
 for f in ["RedHatDisplay.ttf", "RedHatMono.ttf"] {
-    CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: "/private/tmp/claude-501/s/710323530167/scratchpad/fonts/" + f) as CFURL, .process, nil)
+    CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: "fonts/" + f) as CFURL, .process, nil)
 }
 func rgb(_ h: Int, _ a: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat((h >> 16) & 255) / 255, green: CGFloat((h >> 8) & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: a)
