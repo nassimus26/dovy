@@ -655,6 +655,7 @@ urls.parMap { url -&gt;
 <p>One case is not reported between two objects of one class: a lambda read from an object that keeps it, when nothing the locked method calls made it.</p>
 <p><strong>What is sure and what is possible.</strong> A generic function or class counts apart for each set of type arguments: what <code>seeG(low)</code> does says nothing of <code>seeG(high)</code>, and a <code>ConcurrentMap&lt;Int, String&gt;</code> is no <code>ConcurrentMap&lt;String, Int&gt;</code>.</p>
 <p>A function that a call gives back is one of those that the called function is seen to give back, and a list that is made in a function, goes nowhere else and is gone through by a <code>for</code> holds what was put in it.</p>
+<p>So does a tuple or a <code>value</code> made there, or by a function it calls.</p>
 <p>Sometimes the compiler does not know what is called: a function value read from a map or a field, or from a list by an index, may be any function of its type, a method of an <code>any Trait</code> that of any type behind it, and two maps of one type may be one map.</p>
 <p>A cycle that needs such a guess, in a call that is not written or through a function value, a <code>lazy let</code> or a collection, is a warning that names it, <code>possible lock-order cycle</code>, and the program compiles.</p>
 <p>A cycle of what is known is an error.</p>
@@ -678,6 +679,10 @@ urls.parMap { url -&gt;
         return all
     }
 }</code></pre></div>
+<p>The operations of a collection follow from this.</p>
+<p>Those that keep every element are allowed under a lock, whatever <code>close()</code> does: the sorts and <code>swap</code>, <code>add</code>, <code>addAll</code> and <code>insert</code>, reading, a new list of some of them (<code>take</code>, <code>drop</code>, <code>filter</code>, <code>sorted</code>, the <code>keys</code> and <code>values</code> of a map), and <code>removeAt</code>, <code>removeLast</code> or <code>remove</code> of a map when the method gives back what it took out.</p>
+<p>Those that let go of one are not: <code>list[i] = v</code> and <code>map[k] = v</code>, which replace what was there, <code>clear</code>, a new value for the whole collection, and a removal whose result is dropped.</p>
+<p>A set or a map whose keys are objects keeps a removed key until it closes its gaps, so adding or removing one may close it.</p>
 <p>Closing a socket or a listener never waits, so it does not count as parking.</p>
 <p><strong>Code the build cannot see.</strong></p>
 <p>The proofs are compositional: each function's summary (whether it may park, which classes' locks it may take, in what order) is part of its package's metadata, beside its signature, and a library built separately ships the summaries of its public functions.</p>

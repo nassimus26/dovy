@@ -324,9 +324,13 @@ pub value ObjectAt(pub local: Int, pub offset: Int, pub class_: Int)
 
 // What an operation of the prelude's `List` does with the elements: gives
 // the one at an index, which the list keeps; puts one at an index, in place
-// of another; adds some, and holds all it held; or changes their order only,
-// where what it is given to compare them with is not one of them.
-pub enum ListOp { Other, Get, Set, Moves, Sorts }
+// of another; puts its last argument in (`Adds`), or what the list it is
+// given holds (`AddsAll`), and holds all it held; holds all it held
+// (`Moves`); gives one, which the list has no more (`Takes`); gives a new
+// list of some of them, or of the keys or the values of a map (`Part`); or
+// changes their order only, where what it is given to compare them with is
+// not one of them.
+pub enum ListOp { Other, Get, Set, Adds, AddsAll, Moves, Takes, Part, Sorts }
 
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
@@ -367,6 +371,10 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var known: List<Known> = []
     pub var loose: List<Int> = []
     pub var list: ListOp = ListOp.Other
+    // For an operation of the prelude that only moves the elements: what it
+    // lets go of for good, by the numbers of `Program.letGo`. All else it
+    // lets go of is held still.
+    pub var ends: List<Int>? = null
     // `@NoCount` (chapter 10.15): proved with them.
     pub var noCount: Bool = false
     // `@NoCopy` (chapter 33.1): the checker proved that it copies the

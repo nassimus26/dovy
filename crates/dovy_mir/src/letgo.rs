@@ -17,6 +17,7 @@
 
 use std::sync::OnceLock;
 
+use crate::effects::ListOp;
 use crate::fast::{Before, HashSet};
 use crate::held::Safe;
 use crate::{
@@ -103,7 +104,9 @@ impl<'a> LetGo<'a> {
             let mut changed = false;
             for (i, f) in program.functions.iter().enumerate() {
                 let Some(ret) = f.ret_local.filter(|_| out.gives[i]) else { continue };
-                if !f.ret_refs.iter().all(|r| out.local(i, ret, r.offset, &mut Vec::new())) {
+                // What it gives was read from the list, which has it no more.
+                let taken = f.marks.list == Some(ListOp::Takes);
+                if taken || !f.ret_refs.iter().all(|r| out.local(i, ret, r.offset, &mut Vec::new())) {
                     out.gives[i] = false;
                     changed = true;
                 }

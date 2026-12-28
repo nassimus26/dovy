@@ -660,6 +660,12 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
                         Stmt.Copy(dst, src) -> {
                             if dst.deref and dst.local == env {
                                 out.add((lambda * FROM_AT + dst.offset, fromsAt(held, f, me, src, effect)))
+                                if effect == Effect.Lock {
+                                    for o in functionsIn(program, src.ty) {
+                                        let inner = Place(src.deref, src.local, src.offset + o, src.ty)
+                                        out.add((lambda * FROM_AT + dst.offset + o, fromsAt(held, f, me, inner, effect)))
+                                    }
+                                }
                             }
                         }
                         // A reference, for whose lock is taken.
@@ -930,7 +936,10 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
                         Callee.Func(g)         -> {
                             // What a marked function does is its own affair.
                             // It may take a lock all the same.
-                            if effect == Effect.Park or heldTo(program.functions[g], effect) == null {
+                            // The element that a `set` replaces is held
+                            // still in a function that only moves them.
+                            let moves = (effect == Effect.Park or effect == Effect.Lock) and f.ends != null and program.functions[g].list == ListOp.Set
+                            if not moves and (effect == Effect.Park or heldTo(program.functions[g], effect) == null) {
                                 mine.add(EffectStep(g, [], givenFroms(held, f, me, args, effect), "", -1, false, s.loc))
                             }
                         }
@@ -1023,6 +1032,10 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
             if r.deref == p.deref and r.local == p.local and r.offset == p.offset {
                 out.addAll(program.letGo[r.what])
             }
+        }
+        let kinds = f.ends
+        if kinds != null {
+            out = out.filter { g -> kinds.any { program.letGo[it].contains(g) } }
         }
         return if not out.isEmpty and ends.mayEnd(me, b, k, p) then out else []
     }
@@ -1203,7 +1216,8 @@ fun parkingLambda(any: EffectsFound, runs: Map<Int, String>, s: EffectStep): (In
 }
 
 // Where the function that each function gives back comes from, when all it may
-// give back is seen there: lambdas it makes, or what it is given.
+// give back is seen there: lambdas it makes, or what it is given. By the
+// function times `FROM_AT`, and the offset of one in a tuple or a `value`.
 fun returnedFroms(program: Program, effect: Effect): Map<Int, List<Int>> {
     var out: Map<Int, List<Int>> = [:]
     var more = effect == Effect.Lock
@@ -1218,26 +1232,233 @@ fun returnedFroms(program: Program, effect: Effect): Map<Int, List<Int>> {
                 else       -> false
             }
             let r = f.retLocal ?? continue
-            if not agg or out[me] != null {
+            if not agg {
                 continue
             }
-            let all = heldFroms(program, f, me, effect, out)[r] ?? continue
-            let seen = all.all { x -> fromKind(x) == FROM_FUNC or x == FROM_FREE or (fromKind(x) == FROM_PARAM and fromFunc(x) == me) }
-            if seen and all.any({ it != FROM_FREE }) {
-                out[me] = all
-                more = true
+            var places = [0]
+            places.addAll(functionsIn(program, f.locals[r]))
+            places = places.filter { out[me * FROM_AT + it] == null }
+            if places.isEmpty {
+                continue
+            }
+            let held = heldFroms(program, f, me, effect, out)
+            for o in places {
+                let all = held[insideAt(r, o)] ?? continue
+                let seen = all.all { x -> fromKind(x) == FROM_FUNC or x == FROM_FREE or (fromKind(x) == FROM_PARAM and fromFunc(x) == me) }
+                if seen and all.any({ it != FROM_FREE }) {
+                    out[me * FROM_AT + o] = all
+                    more = true
+                }
             }
         }
     }
     return out
 }
 
+// Where a value of the type `ty`, a tuple or a `value`, has a function after
+// its first word: before the reference to what that captured.
+fun functionsIn(program: Program, ty: MTy): List<Int> = match ty {
+    MTy.Agg(l) -> {
+        var out: List<Int> = []
+        for r in program.layouts[l].refs {
+            if r.kind == RcKind.Strong and r.guards.isEmpty and r.offset > program.ptrBytes {
+                out.add(r.offset - program.ptrBytes)
+            }
+        }
+        out
+    }
+    else       -> []
+}
+
+// The number of what is in the local `l` at `offset`.
+fun insideAt(l: Int, offset: Int): Int = if offset == 0 then l else (l + 1) * INSIDE + offset
+
+const INSIDE: Int = 1099511627776
+
+// What is in the locals of `f` after their first word, and is read there or
+// given back, by `insideAt`: where it comes from, seen at each place that
+// writes it.
+class InsideFroms(let program: Program, let f: Function, let me: Int, let effect: Effect) {
+    internal var out: Map<Int, List<Int>> = [:]
+    internal var copies: List<(Int, Int)> = []
+    var todo: List<(Int, Int)> = []
+
+    fun want(l: Int, offset: Int): Int {
+        let at = insideAt(l, offset)
+        if offset != 0 and out[at] == null {
+            out[at] = []
+            todo.add((l, offset))
+        }
+        return at
+    }
+
+    fun read(p: Place) {
+        if p.deref {
+            return
+        }
+        if p.offset > 0 {
+            let _ = want(p.local, p.offset)
+        }
+        for o in functionsIn(program, p.ty) {
+            let _ = want(p.local, p.offset + o)
+        }
+    }
+
+    fun put(own: Int, from: Int) {
+        out[own] = withFrom(out[own] ?? [], from)
+    }
+
+    // What is at `p` is written to `own`.
+    fun moved(own: Int, p: Place) {
+        let from = sourceAt(f, me, p, effect)
+        if from >= 0 and from != FROM_ANY {
+            put(own, from)
+        } else if p.deref {
+            put(own, FROM_ANY)
+        } else {
+            copies.add((own, want(p.local, p.offset)))
+        }
+    }
+
+    // How far `offset` of the local `l` is in what is written to `p`, or -1.
+    fun covers(p: Place, l: Int, offset: Int): Int {
+        let inIt = not p.deref and p.local == l and offset >= p.offset and offset < p.offset + program.sizeOf(p.ty)
+        return if inIt then offset - p.offset else -1
+    }
+
+    internal fun find(returned: Map<Int, List<Int>>) {
+        let ret = f.retLocal
+        if ret != null {
+            for o in functionsIn(program, f.locals[ret]) {
+                let _ = want(ret, o)
+            }
+        }
+        for block in f.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    // What is written to a local is asked for where that is
+                    // read.
+                    Stmt.Copy(dst, src)        -> {
+                        if dst.deref or dst.offset == 0 {
+                            read(src)
+                        }
+                    }
+                    Stmt.Call(_, callee, args) -> {
+                        match callee {
+                            Callee.Indirect(p) -> read(p)
+                            else               -> {}
+                        }
+                        for a in args {
+                            let p = addressed(a) ?? copiedPlace(a) ?? continue
+                            match p.ty {
+                                MTy.Agg(_) -> read(p)
+                                else       -> {}
+                            }
+                        }
+                    }
+                    else                       -> {}
+                }
+            }
+        }
+        while true {
+            let (l, offset) = todo.removeLast() ?? break
+            let own = insideAt(l, offset)
+            if f.params.contains(l) or f.loose.contains(l) {
+                put(own, FROM_ANY)
+            }
+            for block in f.blocks {
+                for s in block.stmts {
+                    writes(s.kind, l, offset, own, returned)
+                }
+            }
+            // Written nowhere that is seen.
+            if (out[own] ?? []).isEmpty and not copies.any({ (to, _) -> to == own }) {
+                put(own, FROM_ANY)
+            }
+        }
+    }
+
+    // What `s` writes to `offset` of the local `l`, whose number is `own`.
+    fun writes(s: Stmt, l: Int, offset: Int, own: Int, returned: Map<Int, List<Int>>) {
+        match s {
+            Stmt.Assign(p, rv)            -> {
+                if covers(p, l, offset) >= 0 {
+                    match rv {
+                        Rvalue.Use(Operand.Const(Const.FuncAddr(g))) -> put(own, fromOf(FROM_FUNC, g, 0))
+                        Rvalue.Use(Operand.Const(Const.Int(v, _)))   -> put(own, if v == 0 then FROM_FREE else FROM_ANY)
+                        Rvalue.Use(Operand.Copy(q))                  -> moved(own, q)
+                        else                                         -> put(own, FROM_ANY)
+                    }
+                }
+                for o in operandsOf(rv) {
+                    let q = addressed(o) ?? continue
+                    if not q.deref and q.local == l {
+                        put(own, FROM_ANY)
+                    }
+                }
+            }
+            Stmt.Copy(dst, src)           -> {
+                let at = covers(dst, l, offset)
+                if at >= 0 {
+                    moved(own, Place(src.deref, src.local, src.offset + at, src.ty))
+                }
+            }
+            Stmt.Call(dest, callee, args) -> {
+                let at = if dest == null then -1 else covers(dest, l, offset)
+                if at >= 0 {
+                    let known = match callee {
+                        Callee.Func(g) -> returned[g * FROM_AT + at]
+                        else           -> null
+                    }
+                    for x in known ?? [FROM_ANY] {
+                        if fromKind(x) != FROM_PARAM {
+                            put(own, x)
+                            continue
+                        }
+                        let k = x % FROM_AT
+                        if k >= args.count {
+                            put(own, FROM_ANY)
+                            continue
+                        }
+                        match args[k] {
+                            Operand.Const(Const.FuncAddr(g))  -> put(own, fromOf(FROM_FUNC, g, 0))
+                            Operand.Copy(p) | Operand.Addr(p) -> moved(own, p)
+                            else                              -> put(own, FROM_ANY)
+                        }
+                    }
+                }
+                var k = 0
+                for a in args {
+                    let q = addressed(a)
+                    if q != null and not q.deref and q.local == l and not givesCopy(program, f, callee, k) {
+                        put(own, FROM_ANY)
+                    }
+                    k += 1
+                }
+            }
+        }
+    }
+}
+
+// Whether what a call is given the address of as its argument `k` is copied:
+// a function copies an aggregate it is given, unless the parameter is the
+// caller's storage.
+fun givesCopy(program: Program, f: Function, callee: Callee, k: Int): Bool = match callee {
+    Callee.Func(g)     -> givenCopy(program.functions[g], k)
+    // A function value takes no storage.
+    Callee.Indirect(p) -> f.known.any { it.deref == p.deref and it.local == p.local and it.offset == p.offset and it.kind == KNOWN_VALUE }
+    else               -> false
+}
+
 // Where what `f` holds in each local whose first word is the address of a
-// function comes from.
+// function comes from; then what its lists hold, and what is inside a tuple
+// or a `value`, by `insideAt`.
 fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: Map<Int, List<Int>>): Map<Int, List<Int>> {
     var out: Map<Int, List<Int>> = [:]
     // Copies between locals: to one, from the other.
     var copies: List<(Int, Int)> = []
+    // Those that come from inside another local.
+    var later: List<(Int, Place)> = []
     // Those that got something once, for `Effect.Lock`.
     var once: Set<Int> = Set()
     // What a list holds is as a local of its own.
@@ -1309,6 +1530,8 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: 
                         let from = sourceAt(f, me, src, effect)
                         if from < 0 {
                             copies.add((dst.local, src.local))
+                        } else if from == FROM_ANY {
+                            later.add((dst.local, src))
                         } else {
                             out[dst.local] = withFrom(out[dst.local] ?? [], from)
                         }
@@ -1316,7 +1539,7 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: 
                 }
                 Stmt.Call(dest, callee, args) -> {
                     let known = match callee {
-                        Callee.Func(g) -> returned[g]
+                        Callee.Func(g) -> returned[g * FROM_AT]
                         else           -> null
                     }
                     if dest != null and known != null and not dest.deref and dest.offset == 0 {
@@ -1327,22 +1550,19 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: 
                                 let at = x % FROM_AT
                                 if at < args.count {
                                     match args[at] {
-                                        Operand.Const(Const.FuncAddr(g)) -> {
+                                        Operand.Const(Const.FuncAddr(g))  -> {
                                             from = fromOf(FROM_FUNC, g, 0)
                                         }
-                                        Operand.Copy(p)                  -> {
+                                        Operand.Copy(p) | Operand.Addr(p) -> {
                                             from = sourceAt(f, me, p, effect)
                                             if from < 0 {
                                                 copies.add((dest.local, p.local))
+                                            } else if from == FROM_ANY {
+                                                later.add((dest.local, p))
+                                                from = -1
                                             }
                                         }
-                                        Operand.Addr(p)                  -> {
-                                            from = sourceAt(f, me, p, effect)
-                                            if from < 0 {
-                                                copies.add((dest.local, p.local))
-                                            }
-                                        }
-                                        else                             -> {}
+                                        else                              -> {}
                                     }
                                 }
                             }
@@ -1358,15 +1578,7 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: 
                     for a in args {
                         match a {
                             Operand.Addr(q) -> {
-                                // A function copies an aggregate it is given,
-                                // unless the parameter is the caller's storage.
-                                let copied = match callee {
-                                    Callee.Func(g)     -> givenCopy(program.functions[g], k)
-                                    // A function value takes no storage.
-                                    Callee.Indirect(p) -> f.known.any { it.deref == p.deref and it.local == p.local and it.offset == p.offset and it.kind == KNOWN_VALUE }
-                                    else               -> false
-                                }
-                                if not copied and not q.deref {
+                                if not q.deref and not givesCopy(program, f, callee, k) {
                                     out[q.local] = withFrom(out[q.local] ?? [], FROM_ANY)
                                 }
                             }
@@ -1378,10 +1590,34 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect, returned: 
             }
         }
     }
+    if effect == Effect.Lock {
+        let inside = InsideFroms(program, f, me, effect)
+        inside.find(returned)
+        for (at, froms) in inside.out {
+            out[at] = froms
+        }
+        copies.addAll(inside.copies)
+    }
+    for (l, p) in later {
+        let at = insideAt(p.local, p.offset)
+        if not p.deref and p.offset != 0 and out[at] != null {
+            copies.add((l, at))
+        } else {
+            out[l] = withFrom(out[l] ?? [], FROM_ANY)
+        }
+    }
+    var filled: Set<Int> = Set()
+    for (to, _) in copies {
+        filled.add(to)
+    }
     var changed = true
     while changed {
         changed = false
         for (to, from) in copies {
+            // Not known yet: later, in another turn.
+            if out[from] == null and filled.contains(from) {
+                continue
+            }
             let before = out[to] ?? []
             var all = before
             for x in out[from] ?? [FROM_ANY] {
@@ -1408,7 +1644,11 @@ fun givenCopy(g: Function, k: Int): Bool {
 
 fun fromsAt(held: Map<Int, List<Int>>, f: Function, me: Int, p: Place, effect: Effect): List<Int> {
     let from = sourceAt(f, me, p, effect)
-    return if from >= 0 then [from] else held[p.local] ?? [FROM_ANY]
+    if from >= 0 and (from != FROM_ANY or p.deref) {
+        return [from]
+    }
+    let all = held[insideAt(p.local, p.offset)] ?? [FROM_ANY]
+    return if all.isEmpty and p.offset != 0 then [FROM_ANY] else all
 }
 
 // What each argument of a call gives.

@@ -1546,10 +1546,34 @@ pub fun Map<K, V>.mapValues<K: Hash, V, U>(transform: (V) -> U): Map<K, U> {
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
 
 /// The smallest element, the first of them; null when the list is empty.
-pub fun List<T>.min<T: Ord>(): T? = minBy { it }
+pub fun List<T>.min<T: Ord>(): T? {
+    if count == 0 {
+        return null
+    }
+    var best = self[0]
+    for i in 1..<count {
+        let item = self[i]
+        if item.compare(best) < 0 {
+            best = item
+        }
+    }
+    return best
+}
 
 /// The largest element, the first of them; null when the list is empty.
-pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
+pub fun List<T>.max<T: Ord>(): T? {
+    if count == 0 {
+        return null
+    }
+    var best = self[0]
+    for i in 1..<count {
+        let item = self[i]
+        if item.compare(best) > 0 {
+            best = item
+        }
+    }
+    return best
+}
 
 /// The smaller of `a` and `b`; `a` when they are equal. On numbers it is
 /// one compare and a conditional move, with no branch. Several values:
