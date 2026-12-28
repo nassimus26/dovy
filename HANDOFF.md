@@ -180,7 +180,12 @@ the type an extension is on, in a function an annotation wraps, and a change in 
 an element, `rows[0].add(2)` on a `List<Few>`. Conditions inside a type (`List<Port>`, `Port?`,
 `(Port) -> Int`) are beside it, in `Within` (`within.rs`, `hir/within.dovy`), and followed
 over the checked body by `check/inside.rs` (`check/inside.dovy`), only in a program that
-writes one; `check/each.rs` (`check/each.dovy`) makes the tests of a decoder. A change in place is proved from what the operation says of the count
+writes one; `check/each.rs` (`check/each.dovy`) makes the tests of a decoder.
+A member of the library that keeps what it is given (`send`, `emit`, `store`) asks for the
+condition; the few that only compare it are listed in `LOOKS`. A route's parameters are tested
+by the constructor of a type made for them (`given` in `web.rs`, `givenOf` in `web.dovy`), and
+`PLAIN` (`annotations.rs`, `PASSIVE` in Dovy) lists the annotations that leave a function's
+calls as they are. A change in place is proved from what the operation says of the count
 (`stated.rs`, `check/stated.dovy`). Parameters and results of methods,
 properties, extensions and members of traits are built: `conds::inherit` (`conds.rs`,
 `inheritConds` in `hir/conds.dovy`) holds an implementation or an override to what it

@@ -182,7 +182,7 @@ pub fun transfer(
 - **No proxies.** The check is part of the function, so a method that calls another method of its own object is checked too. In Spring a call from the same bean bypasses method validation.
 - **Traits.** Constraints on a trait method's parameters apply to every implementation. An implementation cannot add constraints to its parameters, since a caller through the trait could not know them, but it can add constraints to its result. Jakarta Validation has the same rule.
 - **Where they are refused** (decided 25 December): on a parameter or a result whose type names a type parameter, since what it holds is not known where it is written; and on a C function, which could not check them. `@Validated(G)` on a parameter is for the `@Body` of a route.
-- **Routes.** A controller checks the constraints of a route's parameters before it calls the route, and answers a broken one with the 400 of [Messages, translations and errors](#messages-translations-and-errors), after the rules of `@Allow`.
+- **Routes.** A controller checks the constraints of a route's parameters before it calls the route, and answers a broken one with the 400 of [Messages, translations and errors](#messages-translations-and-errors), after the rules of `@Allow`. A parameter whose type has a condition (`@Query port: Port`, [32.2](32-facts.md#322-types-with-a-condition)) is tested there too, with the same answer.
 
 ### Rules that need the outside world
 
