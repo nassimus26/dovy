@@ -2,7 +2,7 @@
 
 > Dovy is a statically typed, compiled, general-purpose programming language with a Kotlin-like syntax: native code with no virtual machine, memory-safe by default with reference counting, no garbage-collector pauses and no borrow checker, fibers instead of async functions, values and classes, `T?` and `Result` instead of null and exceptions, and a large standard library for web services, data, AI and distributed systems.
 
-Dovy is not Kotlin: logic is written `and`, `or`, `not`; there is no `when`, `loop`, `if let`, `!!`, `try`/`catch` or `new`; top-level declarations are private to their file unless marked `internal` or `pub`; a literal `$` in a string is written `\$`; numbers never convert implicitly. The essentials page lists these rules with tested examples; llms-full.txt has it all in one file.
+Dovy is not Kotlin: logic is written `and`, `or`, `not`; there is no `when`, `loop`, `if let`, `!!`, `try`/`catch` or `new`; top-level declarations are private to their file unless marked `internal` or `pub`; a literal `$` in a string is written `\$`; numbers never convert implicitly. A type may carry a condition the compiler checks, `type Port = Int where it in 1..65535`, also inside other types (`List<Port>`), and a function may state what it `requires` and `ensures`. The essentials page lists these rules with tested examples; llms-full.txt has it all in one file.
 
 Every page below is Markdown. The HTML pages of the site are at the same address with `.html`.
 
