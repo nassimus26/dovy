@@ -390,7 +390,8 @@ impl Flow<'_, '_> {
     /// `l` holds another value: what a test said of it is gone.
     pub(super) fn forget(&mut self, l: LocalId) {
         for p in 0..self.places.len() {
-            if matches!(self.places[p].key, Key::Null(x, _) | Key::Flag(x, _) if x == l) {
+            if matches!(self.places[p].key, Key::Null(x, _) | Key::Flag(x, _) | Key::Variant(x, _) | Key::Is(x, ..) if x == l)
+            {
                 self.change(p, None);
             }
         }
@@ -475,6 +476,7 @@ impl Flow<'_, '_> {
         match (self.places[p].asks, c < 0) {
             (Asks::Null, true) => format!("{name} == null"),
             (Asks::Null, false) => format!("{name} != null"),
+            (Asks::Is(t), yes) => format!("{name} is {}{}", if yes { "" } else { "not " }, self.ck.show(t)),
             (_, true) => name,
             (_, false) => format!("not {name}"),
         }

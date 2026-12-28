@@ -10,14 +10,14 @@
 // follows crates/dovy_hir/src/contracts.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, BOOL, INT, STR, intBits}
+import types.{Type, TypeKind, BOOL, INT, STR, UNIT, intBits}
 
 // The coefficients of a comparison add up to less than this, so that a
 // check adds two halves of 32 bits in an `Int` each.
 const SIZE_END: Int = 1073741824
 
 const CLAUSE_HELP: String =
-    "for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)"
+    "for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)"
 
 // What a comparison of a float that is not a bound is told (32.1).
 internal const CLAUSE_BOUNDS: String =
@@ -38,20 +38,32 @@ pub enum Comparing {
 
 // What of a value a clause asks for, or the facts of a body keep: the
 // number it is; its count, for a list, or its `byteCount`, for a string;
-// whether it is `true`, and whether it is null, 1 or 0.
+// whether it is `true`, and whether it is null, 1 or 0; for an enum, the
+// number of its variant; whether it is of a type, 1 or 0.
 pub enum Asks {
     Itself
     Count
     Flag
     Null
+    Variant
+    Is(ty: Type)
 }
 
 // Whether the answer is yes or no.
-pub fun isYesOrNoAsked(a: Asks): Bool = a == Asks.Flag or a == Asks.Null
+pub fun isYesOrNoAsked(a: Asks): Bool = match a {
+    Asks.Flag  -> true
+    Asks.Null  -> true
+    Asks.Is(_) -> true
+    else       -> false
+}
+
+// Whether it is asked of a value that is not a number, nor has a count.
+pub fun isKindAsked(a: Asks): Bool = isYesOrNoAsked(a) or a == Asks.Variant
 
 // What a clause names: a parameter, by its position, the object of a method
 // being after them, or the result, -1, or the field of it that `path` leads
-// to; `ty` is the type of the number, or `Bool` for a yes or a no, `old` for
+// to; `ty` is the type of the number, or `Bool` for a yes or a no, or the
+// enum it is a variant of, `old` for
 // what an `inout` parameter held on entry, `by` for what is divided by a
 // positive constant, whose remainder it is when `isRest`, and `name` as a
 // message writes it: `to`, `xs.count`, `s.lo`, `old(n)`, `result` or
@@ -112,8 +124,10 @@ pub enum ClauseSaid {
     Any(a: ClauseSaid, b: ClauseSaid)
     Not(a: ClauseSaid)
     Compare(op: Comparing, a: Linear, b: Linear)
-    // A `Bool`, or whether a name is null, by its position.
+    // A `Bool`, or whether a name is null, or of a type, by its position.
     Yes(at: Int)
+    // Whether the name at a position is this variant of an enum.
+    Case(at: Int, adt: Int, variant: Int)
     // One of the calls of its `Clause`.
     Call(k: Int)
     // A float, by its position, and a constant.
@@ -154,6 +168,7 @@ internal fun clauseForm(said: ClauseSaid, count: Int): Form? = match said {
     ClauseSaid.Not(a)              -> contraryOf(clauseForm(a, count) ?? return null)
     ClauseSaid.Compare(op, a, b)   -> comparedSums(op, a, b)
     ClauseSaid.Yes(at)             -> placeAtLeast(at, 1)
+    ClauseSaid.Case(at, _, n)      -> placeSum(at).equals(constantSum(exact(n)))
     ClauseSaid.Bound(op, at, than) -> boundForm(op, at, count + at, rankOf(than))
     ClauseSaid.Call(k)             -> saidTrue(CALLED + k)
 }
@@ -173,6 +188,7 @@ fun hasBound(said: ClauseSaid): Bool = match said {
     ClauseSaid.Not(a)           -> hasBound(a)
     ClauseSaid.Compare(_, _, _) -> false
     ClauseSaid.Yes(_)           -> false
+    ClauseSaid.Case(_, _, _)    -> false
     ClauseSaid.Call(_)          -> false
     ClauseSaid.Bound(_, _, _)   -> true
 }
@@ -199,6 +215,10 @@ internal class ClauseReader(
     counted: List<Int>,
     adtOf: (Type) -> Int,
     fieldOf: (Type, String) -> FieldFound = { t: Type, _: String -> FieldFound(-1, t) },
+    kindAt: (Type, Int) -> KindFound = { _: Type, _: Int -> KindFound(-1, UNIT, "a clause cannot ask this here") },
+    enumOf: (Type) -> Int = { _: Type -> -1 },
+    ownEq: (Int) -> Bool = { _: Int -> false },
+    nameOf: (Int, Int) -> (String, Bool) = { _: Int, _: Int -> ("", false) },
 ) {
     // Why the clause is refused, and where: the first reason found.
     pub var at = -1
@@ -299,25 +319,26 @@ internal class ClauseReader(
             if parts.isEmpty {
                 return notSaid(node, "this is not a condition")
             }
-            let a = condition(parts[0]) ?? return null
-            if hasBound(a) {
-                refuse(node, "`not` over a comparison of floats is not a condition: NaN would meet it", CLAUSE_BOUNDS)
-                return null
-            }
-            return ClauseSaid.Not(a)
+            return contrary(node, condition(parts[0]) ?? return null)
         }
-        let isBool = isNamed(node) and typeOf(node) == BOOL
-        if kind == Kind.FIELD_EXPR and ["isEmpty", "isNotEmpty"].contains(member(node)) and not isBool {
+        if kind == Kind.FIELD_EXPR and ["isEmpty", "isNotEmpty"].contains(member(node)) and not isBool(node) {
             let count = countOf(node) ?? return null
             let op = if member(node) == "isEmpty" then Comparing.Same else Comparing.More
             return ClauseSaid.Compare(op, count.sum, zeroSum())
         }
-        if isBool {
+        if isBool(node) {
             let at = yesOrNo(node, Asks.Flag)
             return if at < 0 then null else ClauseSaid.Yes(at)
         }
         if kind == Kind.CALL_EXPR {
             return called(node)
+        }
+        if kind == Kind.IS_EXPR {
+            if parts.count < 2 {
+                return notSaid(node, "this is not a condition")
+            }
+            let said = kindAsked(parts[0], parts[1], false) ?? return null
+            return if ops.contains(Kind.NOT_KW) then ClauseSaid.Not(said) else said
         }
         if kind != Kind.BIN_EXPR {
             if isPath(node) and reached(node, node) == null {
@@ -343,6 +364,14 @@ internal class ClauseReader(
                 return null
             }
             return if op == Kind.EQ2 then ClauseSaid.Yes(at) else ClauseSaid.Not(ClauseSaid.Yes(at))
+        }
+        if (op == Kind.EQ2 or op == Kind.NEQ) and (isEnum(l) or isEnum(r)) {
+            let said = kindAsked(if isEnum(l) then l else r, if isEnum(l) then r else l, true) ?? return null
+            return if op == Kind.EQ2 then said else ClauseSaid.Not(said)
+        }
+        if (op == Kind.EQ2 or op == Kind.NEQ) and (isYes(l) or isYes(r) or isBool(l) or isBool(r)) {
+            let same = sameAnswer(l, r) ?? return null
+            return if op == Kind.EQ2 then same else contrary(node, same)
         }
         if floatOf(l) >= 0 or floatOf(r) >= 0 {
             return bound(node, l, op, r)
@@ -447,6 +476,83 @@ internal class ClauseReader(
     // Whether `node` is `null`.
     fun isNull(node: Int): Bool = tree.kinds[node] == Kind.LITERAL and tree.textOf(node) == "null"
 
+    // Whether `node` is `true` or `false`.
+    fun isYes(node: Int): Bool = tree.kinds[node] == Kind.LITERAL and ["true", "false"].contains(tree.textOf(node))
+
+    fun isBool(node: Int): Bool = isNamed(node) and typeOf(node) == BOOL
+
+    // `not` of what `node` says.
+    fun contrary(node: Int, said: ClauseSaid): ClauseSaid? {
+        if hasBound(said) {
+            refuse(node, "`not` over a comparison of floats is not a condition: NaN would meet it", CLAUSE_BOUNDS)
+            return null
+        }
+        return ClauseSaid.Not(said)
+    }
+
+    // Whether `l` and `r` are both true, or both false.
+    fun sameAnswer(l: Int, r: Int): ClauseSaid? {
+        if isYes(l) or isYes(r) {
+            let other = if isYes(l) then r else l
+            let said = condition(other) ?? return null
+            return if tree.textOf(if isYes(l) then l else r) == "true" then said else contrary(other, said)
+        }
+        let a = condition(l) ?? return null
+        let b = condition(r) ?? return null
+        // Each is asked twice, and a predicate runs once.
+        if not calls.isEmpty {
+            refuse(l, "a clause does not compare what a predicate says, yet", CLAUSE_HELP)
+            return null
+        }
+        let notA = contrary(l, a) ?? return null
+        let notB = contrary(r, b) ?? return null
+        return ClauseSaid.Any(ClauseSaid.All(a, b), ClauseSaid.All(notA, notB))
+    }
+
+    // Whether `node` is a value of an enum, or one that may be null.
+    fun isEnum(node: Int): Bool {
+        let ty = (if isNamed(node) then typeOf(node) else null) ?? return false
+        return enumOf(ty) >= 0
+    }
+
+    // Whether `it` is the variant or of the type that `what` names, after
+    // `is` or, with `equals`, after `==`.
+    fun kindAsked(it: Int, what: Int, equals: Bool): ClauseSaid? {
+        let ty = (if isNamed(it) then typeOf(it) else null) ?? {
+            yesOrNo(it, Asks.Flag)
+            return null
+        }
+        if ty.kind == TypeKind.Error {
+            return yes(yesOrNo(it, Asks.Flag))
+        }
+        let name = written(it)
+        if ty.kind == TypeKind.Nullable and enumOf(ty) >= 0 {
+            refuse(it, "`$name` may be null", "a clause asks for the variant of a value that is never null")
+            return null
+        }
+        if equals and isNamed(what) and typeOf(what) != null {
+            return notSaid(it, "a clause compares a value of an enum with one of its variants, not with another value")
+        }
+        let found = kindAt(ty, what)
+        if found.why != "" {
+            refuse(what, found.why, if found.help == "" then CLAUSE_HELP else found.help)
+            return null
+        }
+        if found.variant < 0 {
+            return yes(yesOrNo(it, if found.ty.kind == TypeKind.Error then Asks.Flag else Asks.Is(found.ty)))
+        }
+        let adt = enumOf(ty)
+        let (variant, isAlone) = nameOf(adt, found.variant)
+        if equals and (not isAlone or ownEq(adt)) {
+            refuse(what, "a clause does not call the `==` of an enum", "write `$name is $variant`")
+            return null
+        }
+        let at = yesOrNo(it, Asks.Variant)
+        return if at < 0 then null else ClauseSaid.Case(at, adt, found.variant)
+    }
+
+    fun yes(at: Int): ClauseSaid? = if at < 0 then null else ClauseSaid.Yes(at)
+
     // Whether what `node` names is true, or null, by its position in
     // `named`, or -1.
     fun yesOrNo(node: Int, asks: Asks): Int {
@@ -464,7 +570,8 @@ internal class ClauseReader(
             return at
         }
         if not isPath(node) {
-            refuse(node, "`${written(node)}` is not a name a clause can test for null")
+            let isNull = if asks == Asks.Null then " for null" else ""
+            refuse(node, "`${written(node)}` is not a name a clause can test$isNull")
             return -1
         }
         let at = reached(node, node) ?? return -1
@@ -813,7 +920,7 @@ internal class ClauseReader(
                 asks,
                 old,
                 if old then "old(${at.name})" else at.name,
-                if asks == Asks.Itself then at.ty else if asks == Asks.Count then INT else BOOL,
+                if asks == Asks.Itself or asks == Asks.Variant then at.ty else if asks == Asks.Count then INT else BOOL,
                 at.path,
             ),
         )
@@ -1066,6 +1173,13 @@ extend Collector {
                 countedTypes(),
                 { t: Type -> types.adtOf(t) },
                 { t: Type, name: String -> self.clauseField(u, t, name) },
+                { t: Type, at: Int -> self.kindAt(u, t, at) },
+                { t: Type -> self.enumOf(types.inner(t) ?? t) },
+                { adt: Int -> self.ownEq(adt) },
+                { adt: Int, n: Int ->
+                    let v = program.adts[adt].variants[n]
+                    (v.name, v.fields.isEmpty)
+                },
             )
             let clause = reader.read(node, ensures, u.ret)
             if clause != null {
@@ -1242,6 +1356,7 @@ fun sameSaid(a: ClauseSaid, b: ClauseSaid): Bool = match (a, b) {
     (ClauseSaid.Not(p), ClauseSaid.Not(r))                     -> sameSaid(p, r)
     (ClauseSaid.Compare(o, p, q), ClauseSaid.Compare(u, r, s)) -> o == u and p == r and q == s
     (ClauseSaid.Yes(j), ClauseSaid.Yes(k))                     -> j == k
+    (ClauseSaid.Case(j, a, m), ClauseSaid.Case(k, b, n))       -> j == k and a == b and m == n
     (ClauseSaid.Call(j), ClauseSaid.Call(k))                   -> j == k
     (ClauseSaid.Bound(o, p, x), ClauseSaid.Bound(u, q, y))     -> o == u and p == q and x == y
     else                                                       -> false
