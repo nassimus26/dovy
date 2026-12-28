@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: letting go of a lambda lets go of what it captured, and so
+// may run a `close()` that parks.
+shared class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+fun reader(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+fun same(f: () -> Int): () -> Int = f
+
+@NoSuspend
+fun own(): Int {
+    let line = Line(1)
+    let f: @NoSuspend () -> Int = { line.n }
+    return f()
+}
+
+@NoSuspend
+fun variable(): Int {
+    var line = Line(1)
+    let f: () -> Unit = { line = Line(2) }
+    return line.n
+}
+
+@NoSuspend
+fun result() {
+    let f = reader(2)
+}
+
+@NoSuspend
+fun through() {
+    let f = same(reader(3))
+}
+
+@NoSuspend
+fun nested() {
+    let inner = reader(4)
+    let outer: () -> Int = { inner() + 1 }
+}
+
+@NoSuspend
+fun maybe(some: Bool) {
+    let f: (() -> Int)? = if some { reader(5) } else { null }
+}
+
+class Button(pub var onClick: () -> Int) {}
+
+@NoSuspend
+fun replaced(b: Button) {
+    b.onClick = { 0 }
+}
+
+@NoSuspend
+fun dropped() {
+    let b = Button(reader(6))
+}
+
+fun drawer(n: Int): shared () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+shared class Screen(var draw: shared () -> Int) {
+    pub fun set(f: shared () -> Int) {
+        draw = f
+    }
+}
+
+fun main() {
+    print(own() + variable())
+    result()
+    through()
+    nested()
+    maybe(true)
+    let b = Button(reader(7))
+    replaced(b)
+    dropped()
+    let s = Screen(drawer(8))
+    s.set(drawer(9))
+}

@@ -598,7 +598,9 @@ extend BodyCk {
         e.c = op
         e.a = read
         e.b = value
-        let result = Stmt(S_ASSIGN, target, self.body.exprs.count - 1, -1)
+        let sum = self.body.exprs.count - 1
+        self.holdAssigned(target, sum)
+        let result = Stmt(S_ASSIGN, target, sum, -1)
         if stmts.count == 0 {
             return result
         }
@@ -626,6 +628,14 @@ extend BodyCk {
         let read = self.localExpr(held, e.start, e.end)
         takeKind(e, self.body.exprs[read])
         return [Stmt(S_LET, held, init, -1)]
+    }
+
+    // The value that `e` checks against the constraints of a field, which it
+    // gives back, or `e` itself.
+    internal fun constrained(e: Int): Int {
+        let x = self.body.exprs[e]
+        let isKept = x.kind == E_CALL and x.b < 0 and x.items.count > 0 and self.program.funcs[x.a].name.startsWith("__kept")
+        return if isKept then x.items[0] else e
     }
 
     // `e`, about to be changed in place by a call, is a constrained field
@@ -675,6 +685,7 @@ extend BodyCk {
         self.inoutPre.add(Stmt(S_LET, copy, read, -1))
         let changed = self.localExpr(copy, field.start, field.end)
         takeKind(field, self.body.exprs[changed])
+        self.holdAssigned(target, changed)
         self.inoutPost.add(Stmt(S_ASSIGN, target, changed, -1))
     }
 

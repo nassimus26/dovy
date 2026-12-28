@@ -19,6 +19,12 @@ fn a_check_that_every_call_proves_is_listed_as_proved() {
     listed("callers", &[&[]]);
 }
 
+/// What is known of the fields of a value is known of its copies.
+#[test]
+fn a_copy_keeps_what_is_known_of_the_fields() {
+    listed("copied", &[&[]]);
+}
+
 /// The named facts that the calls ask for, with the package that gives each
 /// (13.6).
 #[test]

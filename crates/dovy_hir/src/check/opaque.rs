@@ -431,7 +431,7 @@ impl BodyCk<'_> {
     /// only a test the program writes shows.
     pub(super) fn not_met(&mut self, value: ExprId, c: u32) {
         let cond = self.cx.hir.conds[c as usize].clone();
-        if cond.opaque.iter().flat_map(|c| &c.calls).any(|c| c.func.is_none()) {
+        if self.repeats_default() || cond.opaque.iter().flat_map(|c| &c.calls).any(|c| c.func.is_none()) {
             return;
         }
         let (name, a) = (&cond.name, super::known::article(&cond.name));

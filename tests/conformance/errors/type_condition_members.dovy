@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a field of a variant, of a trait, of a `lazy let` and of a type with
+// `@Builder` or `@Soa` refuses when its type has a condition (32.2).
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] { return false }
+    }
+    return true
+}
+type Sorted = List<Int> where isOrdered(it)
+
+enum Target {
+    At(host: String, port: Port)
+    Plain(n: Int)
+    Rows(rows: Sorted)
+}
+
+trait Entity(pub var id: Port, pub var tags: NonEmpty = [], pub var rows: Sorted = []) {
+    mut fun drop() {
+        self.tags.clear()
+        self.tags.removeLast()
+        self.id = 0
+        self.id -= 1
+        zero(&self.id)
+        self.rows = [2, 1]
+        self.rows.add(1)
+    }
+}
+
+class User(n: Int) : Entity(0) {
+    lazy let port: Port = 0
+}
+
+fun zero(n: inout Int) { n = 0 }
+
+fun either(t: Target): Port = match t {
+    At(_, p) | Plain(p) -> p
+    Rows(_) -> 1
+}
+
+@Builder
+value Plan(port: Port, rows: Sorted, second: Port = 0)
+
+@Soa
+value Point(port: Port, y: f64)
+
+fun main() {
+    print(Target.At("a", 0))
+    print(Target.Rows([2, 1]))
+    let u = User(3)
+    u.id = 0
+    u.tags = []
+    zero(&u.id)
+    u.tags.clear()
+    u.rows = [1]
+    print(either(Target.Plain(0)))
+    print(Plan.builder().port(0).rows([2, 1]).second(0).build())
+}

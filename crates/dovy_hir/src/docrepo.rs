@@ -68,6 +68,7 @@ fn fields_of(files: &[Parse], name: &str, word: &str, path: &str, depth: usize, 
     for f in header.iter().flat_map(|h| h.children()).filter(|n| matches!(n.kind(), FIELD | PARAM)) {
         let Some(fname) = name_of(&f) else { continue };
         let ty = f.children().find(is_type).map(|t| t.text().to_string()).unwrap_or_default();
+        let ty = crate::conds::unaliased(files, &ty);
         let base = ty.trim().trim_end_matches('?').trim().to_string();
         let elem = base.strip_prefix("List<").and_then(|e| e.strip_suffix('>')).map(|e| e.trim().to_string());
         let w = if word.is_empty() { fname.clone() } else { format!("{word}{}", upper_first(&fname)) };
@@ -357,7 +358,8 @@ pub(crate) fn repository(
         }
         let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
         let ret = ret.trim().trim_start_matches(':').trim().to_string();
-        let ps = params_of(&fun);
+        let mut ps = params_of(&fun);
+        ps.iter_mut().for_each(|p| p.ty = crate::conds::unaliased(files, &p.ty));
         let sig =
             format!("    pub fun {fname}({}): {ret}", ps.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join(", "));
         macro_rules! fail {

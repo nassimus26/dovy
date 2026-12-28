@@ -512,6 +512,7 @@ extend Lower {
                             let drop = if d != null then Operand.Const(Const.FuncAddr(d)) else intOp(0, MTy.Ptr)
                             b.call(RuntimeFn.ReleaseExact, [Operand.Copy(block.field(f.offset, f.ty)), Operand.Copy(localPlace(1, MTy.Ptr)), Operand.Copy(localPlace(2, MTy.I64)), drop, intOp(exact.sizeClass, MTy.I64)])
                         } else {
+                            self.knowField(func, 0, OBJECT_HEADER + f.offset, ty, i)
                             rc(b, at(block.field(f.offset, f.ty)), fty, true)
                         }
                     }
@@ -915,6 +916,7 @@ extend FnLower {
                 let v = take(vals[i], l.fieldTy(t, i))
                 let f = l.field(t, i)
                 if f != null {
+                    l.knowField(func, ptr.local, OBJECT_HEADER + f.offset, t, i)
                     store(obj.field(OBJECT_HEADER + f.offset, f.ty), v)
                 }
             }
