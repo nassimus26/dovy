@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `main` returns while tasks of the root scope still run (11.2): they are
+// cancelled and waited for before any `lazy let` is released, also those
+// that a task reads for the first time then. One task fails, one waits, one
+// uses `catchFailure`, and what is closed after them reads a `lazy let`.
+
+lazy let names: ContextKey<String> = ContextKey<String>()
+lazy let late: List<Int> = List.generate(20) { i -> i }
+lazy let last: String = "read " + "last"
+lazy let door: Door = Door()
+
+shared class Door() : Closeable {
+    var opened: Int = 0
+
+    pub fun open() {
+        opened += 1
+    }
+
+    @ParksLocked
+    pub fun close() {
+        sleep(1ms)
+        print(last)
+    }
+}
+
+fun work(n: Int) {
+    let bad = catchFailure { require(n % 3 != 0) }.ok() == null
+    names.with("task $n") {
+        if names.get() == null or late.count != 20 {
+            print("wrong $bad")
+        }
+    }
+    if n % 5 == 0 {
+        sleep(1h)
+    }
+}
+
+fun main() {
+    door.open()
+    for n in 0..<60 {
+        TaskScope.current.spawn { work(n) }
+    }
+    print("main ends")
+}
