@@ -554,8 +554,8 @@ impl Walk<'_, '_> {
             if let Some(c) = got.own
                 && self.ck.changes_receiver(func)
                 && self.ck.assigned_cond(r).is_none()
-                // What a call without an argument gives is a value of its own.
-                && !matches!(self.ck.kind(r), ExprKind::Call { args, .. } if args.is_empty())
+                // Any other place is known by its type, and is followed.
+                && matches!(self.ck.kind(r), ExprKind::Local(_))
             {
                 self.ck.not_checked(r, c);
             }

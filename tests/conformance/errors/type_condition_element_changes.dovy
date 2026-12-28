@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A change of an element whose type has a condition is proved from what is
+// known of that element there, and of no other (chapter 32.2).
+
+type Few = List<Int> where it.count <= 3
+type Some = List<Int> where it.count >= 1
+
+class Box<T>(pub var value: T)
+
+value Table(rows: List<Few>, n: Int)
+
+fun turn(rows: inout List<Few>) {
+    rows.swap(0, 1)
+}
+
+fun change(rows: inout List<Few>, i: Int, j: Int) {
+    rows[0].add(1)
+    if rows[0].count < 3 {
+        rows[0].add(1)
+        rows[0].add(2)
+    }
+    // `i` and `j` may be the same.
+    if rows[i].count < 3 {
+        rows[j].clear()
+        rows[j].add(1)
+        rows[i].add(1)
+    }
+    if rows[0].count < 3 {
+        rows.swap(0, 1)
+        rows[0].add(1)
+    }
+    if rows[0].count < 3 {
+        turn(&rows)
+        rows[0].add(1)
+    }
+    if rows[0].count < 3 {
+        rows = [[1, 2, 3]]
+        rows[0].add(1)
+    }
+}
+
+fun loops(rows: inout List<Few>) {
+    if rows[1].count < 3 {
+        for k in 0..<2 {
+            rows[1].add(k)
+        }
+    }
+    var n = 0
+    if rows[n].count < 3 {
+        rows[n].add(1)
+    }
+    for k in 0..<rows.count {
+        if rows[k].count < 3 {
+            for m in 0..<rows.count {
+                rows[m].clear()
+                rows[m].add(1)
+            }
+            rows[k].add(k)
+        }
+    }
+}
+
+fun parts(t: inout Table, some: inout List<Some>, box: Box<Few>) {
+    if t.rows[0].count < 3 {
+        t = Table([[1, 2, 3]], 1)
+        t.rows[0].add(1)
+    }
+    if t.rows[0].count < 3 {
+        t.rows = [[1, 2, 3]]
+        t.rows[0].add(1)
+    }
+    some[0].clear()
+    box.value.add(1)
+}
+
+fun ones(rows: List<List<Int>>): Bool = rows.all { it.count == 1 }
+
+fun first(rows: List<List<Int>>): Int requires ones(rows) = rows.count
+
+// What a predicate said of a list is known no more once one of its
+// elements changes.
+fun main() {
+    var rows: List<List<Int>> = [[1], [2]]
+    if ones(rows) {
+        print(first(rows))
+        rows[0].add(5)
+        print(first(rows))
+    }
+    if ones(rows) {
+        for i in 0..<rows.count {
+            print(first(rows))
+            rows[i].clear()
+        }
+    }
+    if ones(rows) {
+        let grow: () -> Unit = { rows[0].add(1) }
+        grow()
+        print(first(rows))
+    }
+}

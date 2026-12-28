@@ -104,7 +104,7 @@ fun isBefore(a: HeldValue, local: Int, path: List<Int>): Bool {
 extend FactFlow {
     // `l`, or the field of it at `path`, was changed: it holds another
     // value, and so do its parts and what it is a part of.
-    internal fun forgetValues(l: Int, path: List<Int>) {
+    internal fun forgetSaid(l: Int, path: List<Int>) {
         if not st.held.isEmpty {
             st.held = st.held.filter { h -> h.local != l or not (beginsWith(h.path, path) or beginsWith(path, h.path)) }
         }
