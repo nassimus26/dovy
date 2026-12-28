@@ -146,7 +146,8 @@ extend BodyCk {
     // Before the change: the object that holds the field, computed once.
     internal fun beforeInPlace(c: InPlace) {
         let base = body.exprs[c.field].a
-        if c.most < 0 or body.exprs[base].kind == E_LOCAL {
+        // A `var` is given another object by what an argument does.
+        if c.most < 0 or (body.exprs[base].kind == E_LOCAL and not body.locals[body.exprs[base].a].mutable) {
             return
         }
         let t = ty(base)
@@ -169,12 +170,21 @@ extend BodyCk {
         var key: List<Int> = []
         if c.back == "remove" {
             let at = made.places.indexOf(0) ?? return
-            let of = made.items[at]
-            let kept = temp(ty(of))
-            inoutPre.add(Stmt(S_LET, kept, of, -1))
-            let given = localExpr(kept, body.exprs[of].start, body.exprs[of].end)
-            body.exprs[call].items[at] = given
-            key.add(localExpr(kept, start, end))
+            // The arguments written before it, `set(value = f(), key = g())`,
+            // are computed before it.
+            for i in 0..at {
+                let of = made.items[i]
+                if i < at and self.fixed(of) {
+                    continue
+                }
+                let kept = temp(ty(of))
+                inoutPre.add(Stmt(S_LET, kept, of, -1))
+                let given = localExpr(kept, body.exprs[of].start, body.exprs[of].end)
+                body.exprs[call].items[i] = given
+                if i == at {
+                    key.add(localExpr(kept, start, end))
+                }
+            }
         }
         // Not the text of a test that the program wrote.
         let now = self.readGuarded(c, held, end, end)
