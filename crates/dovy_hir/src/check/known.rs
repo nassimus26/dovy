@@ -694,9 +694,11 @@ impl BodyCk<'_> {
     }
 
     /// The arguments written in a call of `func` meet the conditions of
-    /// its parameters.
-    pub(super) fn hold_arguments(&mut self, func: FuncId, written: &[(usize, ExprId)]) {
-        if self.cx.hir.param_conds.is_empty() || self.cx.builds(self.self_adt) {
+    /// its parameters. `on`: what a method is called on, where there is one.
+    pub(super) fn hold_arguments(&mut self, func: FuncId, on: Option<ExprId>, written: &[(usize, ExprId)]) {
+        // What a `@Builder` holds was given to its methods, which ask
+        // (`asked_parts`).
+        if self.cx.hir.param_conds.is_empty() || on.is_none() && self.cx.builds(self.self_adt) {
             return;
         }
         for &(i, arg) in written {
