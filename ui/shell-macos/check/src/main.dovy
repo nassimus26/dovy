@@ -726,6 +726,19 @@ fun apart(shown: (Int, Int, List<u8>), frame: Image, corner: Int, most: Int): In
     return far * 1000 / max(seen, 1)
 }
 
+// The window's picture once it is `frame`, or the last one after 2 seconds:
+// the system may show a frame a moment after it was given.
+fun shownOnce(b: Bench, frame: Image, corner: Int): (Int, Int, List<u8>)? {
+    for _ in 0..<20 {
+        let shown = b.m.shown(b.win) ?? return null
+        if shown.0 != frame.width or apart(shown, frame, corner, 12) == 0 {
+            return shown
+        }
+        b.app.runFor(100ms)
+    }
+    return b.m.shown(b.win)
+}
+
 fun checkScreens(b: Bench) {
     let rt = b.m.rt
     let screens = b.m.items(rt.send(rt.cls("NSScreen"), "screens"))
@@ -751,14 +764,7 @@ fun checkScreens(b: Bench) {
                 let hz = Int(rt.getU(screens[i], "maximumFramesPerSecond"))
                 b.r.that(b.app.pacer.interval == refreshInterval(f64(hz)), "a frame every ${b.app.pacer.interval} on a screen of $hz Hz")
             }
-            var shown = b.m.shown(b.win)
-            // The system may show a frame a moment after it was given.
-            var waits = 0
-            while waits < 20 and shown != null and shown.0 == frame.width and apart(shown, frame, Int(20 * density), 12) > 0 {
-                b.app.runFor(100ms)
-                shown = b.m.shown(b.win)
-                waits += 1
-            }
+            let shown = shownOnce(b, frame, Int(20 * density))
             if shown == null {
                 b.r.that(false, "no picture of the window")
             } else {
