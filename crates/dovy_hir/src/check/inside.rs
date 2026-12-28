@@ -74,7 +74,8 @@ pub(super) fn follow(ck: &mut BodyCk) {
     if matches!(source, Source::LazyGetter { .. }) || ck.cx.hir.std_files.contains(&ck.file) {
         return;
     }
-    if around_wrapped(ck) {
+    // What is inside its arguments is tested there (`test_parts_of`).
+    if around_wrapped(ck) || ck.calls_by_name() {
         return;
     }
     let Some(root) = ck.body.root else { return };

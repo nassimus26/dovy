@@ -64,6 +64,42 @@ impl BodyCk<'_> {
         Some(self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, Ty::Bool, range))
     }
 
+    /// `e`, an argument or a field given by a name found while the program
+    /// runs, once each value inside it was tested: `{ let v = e; test; v }`.
+    /// What cannot be tested fails there, as no one else reads the name.
+    pub(super) fn parts_tested(&mut self, e: ExprId, w: &Within) -> ExprId {
+        let (ty, range) = (self.ty(e), self.range(e));
+        if w.parts.is_empty() || matches!(ty, Ty::Error | Ty::Never) {
+            return e;
+        }
+        let w = w.without_own();
+        let Some(cond) = w.any_cond() else { return e };
+        let v = self.temp(ty);
+        let mut stmts = vec![Stmt::Let { local: v, init: Some(e) }];
+        let (fine, text) = if let Some((shown, _)) = self.untested(ty, &w, &mut Vec::new()) {
+            let no = self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range);
+            (
+                no,
+                format!(
+                    "what is inside a `{shown}` cannot be tested, so it is not given by name while the program runs"
+                ),
+            )
+        } else {
+            let met = self.temp(Ty::Bool);
+            self.body.locals[met.0 as usize].mutable = true;
+            let yes = self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range);
+            stmts.push(Stmt::Let { local: met, init: Some(yes) });
+            stmts.extend(self.each(v, ty, &w, &Act::Clears(met), range));
+            let (shown, of) = (within::show(self.cx, ty, &w), &self.cx.hir.conds[cond as usize].text);
+            let text = format!("this is not a `{shown}`: a value in it does not meet `{of}`");
+            (self.alloc(ExprKind::Local(met), Ty::Bool, range), text)
+        };
+        let text = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+        stmts.push(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![fine, text]), Ty::Unit, range)));
+        let tail = self.alloc(ExprKind::Local(v), ty, range);
+        self.alloc(ExprKind::Block { stmts, tail: Some(tail) }, ty, range)
+    }
+
     /// Tells a decoder of each value inside `v`, the field `part`, that
     /// breaks its condition.
     pub(super) fn each_noted(&mut self, part: &Part, v: LocalId, ty: Ty, w: &Within, range: TextRange) -> Vec<Stmt> {
