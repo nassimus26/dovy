@@ -63,7 +63,11 @@ pub value ConfigError(pub problems: List<String>) : Error {
 // The configuration `T`, from every source.
 // With `--config-explain` among the program's arguments, it prints what
 // `explain` gives instead, and the program does not start.
-pub fun load<T>(sources: Sources = Sources()): Result<T, ConfigError> {
+// Each old key of a `@Renamed` setting that gives its value is named on
+// standard error, with the new one.
+pub fun load<T>(sources: Sources = Sources()): Result<T, ConfigError> = loaded<T>(sources, true)
+
+fun loaded<T>(sources: Sources, warn: Bool): Result<T, ConfigError> {
     let args = sources.args ?? __arguments()
     if args.contains("--config-explain") {
         let plain = Sources(sources.dir, sources.name, sources.profile, sources.prefix, sources.env,
@@ -72,6 +76,11 @@ pub fun load<T>(sources: Sources = Sources()): Result<T, ConfigError> {
         return Err(ConfigError(["the configuration was printed (--config-explain), so the program does not start"]))
     }
     let g = gather<T>(sources)
+    if warn {
+        for (_, said) in g.old {
+            printError("warning: $said")
+        }
+    }
     return build<T>(g)
 }
 
@@ -101,7 +110,7 @@ pub fun profiles(sources: Sources = Sources()): List<String> {
 
 // Every setting of `T`, one per line: its key, its value and its source.
 pub fun explain<T>(sources: Sources = Sources()): Result<String, ConfigError> {
-    let value: T = load<T>(sources)?
+    let value: T = loaded<T>(sources, false)?
     let g = gather<T>(sources)
     let tree = json.__toTree<T, 9>(value)
     let out = StringBuilder()
@@ -349,6 +358,10 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
     internal var origins: List<(String, String)> = []
     internal var problems: List<String> = []
     internal var warnings: List<String> = []
+    // The settings whose value an old key gives, each with its warning;
+    // and the last old key met, with its setting and source, until `put`.
+    internal var old: List<(String, String)> = []
+    internal var met: (String, String, String) = ("", "", "")
     // The settings read from the secrets directory.
     internal var secret: List<String> = []
 
@@ -408,13 +421,21 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
     }
 
     internal fun put(path: List<String>, v: JsonValue, origin: String) {
+        let name = path.join(".")
         tree = set(tree, path, 0, v)
-        origins.add((path.join("."), origin))
+        origins.add((name, origin))
+        old = old.filter { it.0 != name }
+        if met.0 == name and met.1 == origin {
+            old.add((name, met.2))
+        }
+        met = ("", "", "")
     }
 
     // `origin` gives `key` by its old key `path`.
     internal fun wasRenamed(origin: String, path: List<String>, key: Key) {
-        warnings.add("$origin: `${path.join(".")}` was renamed `${key.path.map { json.rename(it, NamingStyle.Kebab) }.join(".")}`")
+        let said = "$origin: `${path.join(".")}` was renamed `${key.path.map { json.rename(it, NamingStyle.Kebab) }.join(".")}`"
+        warnings.add(said)
+        met = (key.path.join("."), origin, said)
     }
 
     // The key `path` as the type names it: relaxed, and through `@Renamed`.
@@ -1121,7 +1142,13 @@ fun placeholder(g: Gathered, sources: Sources, inner: String, stack: List<String
     }
     let name = inner.split(":")[0].trim()
     let fallback: String? = if inner.contains(":") { inner.drop(inner.split(":")[0].chars().toList().count + 1) } else { null }
-    let path = g.canonical(name.split("."), "\${$name}")
+    let from = "\${$name}"
+    let path = g.canonical(name.split("."), from)
+    if g.met.1 == from {
+        g.old = g.old.filter { it.0 != from }
+        g.old.add((from, g.met.2))
+        g.met = ("", "", "")
+    }
     let key = path.join(".")
     if stack.contains(key) {
         return Err("placeholders refer to each other: ${stack.join(" -> ")} -> $key")

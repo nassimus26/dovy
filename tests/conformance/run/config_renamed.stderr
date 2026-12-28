@@ -1,0 +1,4 @@
+warning: env APP_POOL_MAX_IDLE: `pool.max-idle` was renamed `pool.min-idle`
+warning: env APP_POOL_OLD_SECRET: `pool.old.secret` was renamed `pool.password`
+warning: --pool.max_idle: `pool.max_idle` was renamed `pool.min-idle`
+warning: ${pool.max-idle}: `pool.max-idle` was renamed `pool.min-idle`
