@@ -2827,7 +2827,7 @@ http/Url.target	pub get target : String
 http/WebSocket	pub class WebSocket ( internal conn : Connection , internal wire : Wire , internal client : Bool , pub request : Request ) : Closeable
 http/WebSocket.close	pub fun close ( )
 http/WebSocket.closeCode	pub var closeCode : Int ?
-http/WebSocket.closeWith	@ Consumes pub fun closeWith ( code : Int )
+http/WebSocket.closeWith	@ Consumes pub fun closeWith ( code : Int , within : Duration = 5s )
 http/WebSocket.connect	pub static fun connect ( url : String , tls : TlsConfig = TlsConfig ( ) , maxMessage : Int = 16777216 , protocols : List < String > = [ ] , proxy : Proxy = Proxy . fromEnvironment ( ) , headers : Headers = Headers ( ) ) : Result < WebSocket , HttpError >
 http/WebSocket.ping	@ Live pub fun ping ( data : Bytes = Bytes . empty ( ) ) : Result < Unit , HttpError >
 http/WebSocket.protocol	pub var protocol : String ?
@@ -3054,7 +3054,7 @@ mail/Security	pub enum Security
 mail/Security.None	None
 mail/Security.StartTls	StartTls
 mail/Security.Tls	Tls
-mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , pub timeout : Duration = 5 min , )
+mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , pub timeout : Duration = 5min , )
 mail/base64	pub fun base64 ( data : Bytes ) : String
 mail/mime	pub fun mime ( message : Message , date : Instant = Instant . now ( ) ) : String
 mail/quotedPrintable	pub fun quotedPrintable ( text : String ) : String
