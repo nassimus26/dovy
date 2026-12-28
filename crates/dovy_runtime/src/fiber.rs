@@ -1184,6 +1184,14 @@ pub(crate) fn own_frames(out: &mut [usize; crate::diag::DEPTH], from: usize) -> 
 }
 
 /// The same from the frame record at `fp`, or 0 to search for the first.
+/// On Windows the system's unwinder finds them all.
+#[cfg(windows)]
+pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, _fp: usize) -> usize {
+    crate::trace::own_frames(out, from)
+}
+
+/// The same from the frame record at `fp`, or 0 to search for the first.
+#[cfg(not(windows))]
 pub(crate) fn own_frames_at(out: &mut [usize; crate::diag::DEPTH], from: usize, fp: usize) -> usize {
     let here = 0u8;
     let w = worker();
