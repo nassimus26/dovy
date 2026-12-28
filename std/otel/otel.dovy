@@ -177,8 +177,8 @@ pub shared class Pipeline(
     attributes: List<(String, String)>,
     headers: List<(String, String)>,
     exportMetrics: Bool,
-    exportProfiles: Bool,
     limit: Int,
+    exportProfiles: Bool = false,
 ) {
     let waiting: Waiting = Waiting(limit)
     let started: Int = __clockWallNanos()
@@ -230,16 +230,16 @@ pub fun install(
     interval: Duration = 10s,
     logs: Bool = false,
     exportMetrics: Bool = true,
-    profiles: Bool = false,
     limit: Int = 10000,
     scope: TaskScope = TaskScope.current,
+    profiles: Bool = false,
 ): Pipeline {
     // Said once: it stays off for as long as the program runs.
     let recorder = profiles and not __fs(82, "0", "").isEmpty
     if profiles and not recorder {
         log.logger("otel").warn("no profiles are exported: the flight recorder is off")
     }
-    let p = Pipeline(endpoint, serviceName, attributes, headers, exportMetrics, recorder, limit)
+    let p = Pipeline(endpoint, serviceName, attributes, headers, exportMetrics, limit, recorder)
     trace.addExporter { s -> p.span(s) }
     if logs {
         log.setSink { r -> p.record(r) }

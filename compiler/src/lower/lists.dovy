@@ -1268,8 +1268,11 @@ extend FnLower {
                 assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
                 termTo(Terminator.Goto(join), join)
             } else {
-                release(Val.Op(current), lt)
+                // Emptied first: a `close()` that an element runs may give
+                // the variable another list.
+                let old = ptrLocal(current)
                 assign(Place(true, me, 0, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+                release(Val.Op(Operand.Copy(localPlace(old, MTy.Ptr))), lt)
             }
         } else if name == "appendCopies" {
             // `n` copies of an element that holds no reference: one

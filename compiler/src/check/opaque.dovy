@@ -101,6 +101,16 @@ fun isBefore(a: HeldValue, local: Int, path: List<Int>): Bool {
     return a.path.count < path.count
 }
 
+// The text `s` as a message writes it. A long one, or one with an escape,
+// is not shown.
+internal fun shownText(s: String): String {
+    var isLong = s.byteCount > 40
+    for c in s.chars() {
+        isLong = isLong or c < ' ' or (c >= '\u{7f}' and c <= '\u{9f}') or c == '"' or c == '\\' or c == '$'
+    }
+    return if isLong then "\u{1}" else "\"$s\""
+}
+
 extend FactFlow {
     // `l`, or the field of it at `path`, was changed: it holds another
     // value, and so do its parts and what it is a part of.
@@ -239,12 +249,7 @@ extend FactFlow {
         if had != null {
             return had
         }
-        // A long one, or one with an escape, is not shown.
-        var isLong = w.text.byteCount > 40
-        for c in w.text.chars() {
-            isLong = isLong or c < ' ' or (c >= '\u{7f}' and c <= '\u{9f}') or c == '"' or c == '\\' or c == '$'
-        }
-        let shown = if w.adt >= 0 then "${ck.program.adts[w.adt].name}.${ck.program.adts[w.adt].variants[w.variant].name}" else if isLong then "\u{1}" else "\"${w.text}\""
+        let shown = if w.adt >= 0 then "${ck.program.adts[w.adt].name}.${ck.program.adts[w.adt].variants[w.variant].name}" else shownText(w.text)
         opaque.texts.add(shown)
         let v = opaque.fresh(ValueName(-1, -1, opaque.texts.count - 1))
         opaque.written[w] = v

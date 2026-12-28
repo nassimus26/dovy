@@ -535,6 +535,9 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
             let at = TextRange::empty(p.range.start());
             add("Drop it with `let _ =`".into(), vec![(file, at, "let _ = ".into())], true, FixClass::Proven);
         }
+        if help == "drop `.value`" && a.text(file, p.range).trim() == ".value" {
+            add("Drop `.value`".into(), vec![(file, p.range, String::new())], true, FixClass::Proven);
+        }
         if p.message.contains("is private to") && help.starts_with("mark it `pub`") {
             add("Make it `pub`".into(), make_pub(a, file, p.range), false, FixClass::Compiles);
         }

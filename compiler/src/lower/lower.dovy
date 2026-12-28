@@ -215,6 +215,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var closedFns: Map<String, Bool> = [:]
     // Per function instance: what its own body assigns and calls.
     internal var changes: Map<String, Changes> = [:]
+    // What letting go of a value of each type may run (`endsOf`).
+    internal var ends: Map<String, Ends> = [:]
     // A function is `@NoCount`, or `--counts` is asked for: what is counted is named (`Function.kept`).
     internal let namesKept: Bool = cx.costsCounts or cx.program.annotations.any { u -> cx.program.annotationDefs[u.ann].builtin and cx.program.annotationDefs[u.ann].name == "NoCount" }
     internal var selfReturning: Map<Int, Bool> = [:]
