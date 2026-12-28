@@ -514,7 +514,7 @@ compiler and keeps every earlier idea. Desktop first; the phone's version follow
 ### The same in the phone's video
 
 The scenes are `scenes/smart_mobile.html` (1080 x 1920; it shares `smart_common.js` with the desktop's), with shorter
-lines: `make_smart.py MODELS WORK 1.0 mobile` (this video was never sped up). WORK is a folder of its own, with
+lines: `make_smart.py MODELS WORK 1.0 mobile` (its lines are voiced and cut at normal speed). WORK is a folder of its own, with
 `smart_mobile.html`, `smart_common.js` and `fonts/`; `film_smart.mjs` sees it and films for the phone.
 
 | Scene | Where in the published file | Frames |
@@ -540,6 +540,19 @@ VOICE and `[43.3,47.45,1]` first. The video is 6 min 3 s.
 The site's copies are made from the full ones: `-c:v libx264 -preset slow -crf 26 -aq-mode 3`,
 `-c:a aac -b:a 80k -movflags +faststart`. Do not go above crf 26 or back to `-tune stillimage`: at crf 36 the highlighted
 lines of code had visible dark patches while they faded in and out.
+
+Last of all, the whole phone video plays 1.5% faster (the owner, 28 December 2026) and lasts 5 min 57.6 s. The picture is
+not encoded again: the same frames play at 30.45 a second, and only the sound is made anew.
+
+```bash
+ffmpeg -i ENCODED.mp4 -map 0:v -c copy -video_track_timescale 30000 tb.mp4
+ffmpeg -i tb.mp4 -i NORMAL.mp4 -map 0:v -map 1:a -c:v copy \
+  -bsf:v "setts=pts=PTS:dts=DTS:duration=DURATION:time_base=1/30450" -video_track_timescale 30450 \
+  -af atempo=1.015 -c:a aac -b:a 80k -movflags +faststart OUT.mp4
+```
+
+`speed.py IN OUT 1.015` does the `.srt` and the `.vtt`. Without `pts=PTS` in `setts`, the frames play out of order.
+The times in the table are those of normal speed.
 
 ## The desktop video under ten minutes (28 December 2026)
 
