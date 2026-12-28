@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The private functions that say nothing of their result (32.6), found
+// without following their facts. What such a function says is what all its
+// ends say, so one end that is reached and gives a value the facts cannot
+// name is enough. Here an end counts only when nothing before it could stop
+// the code, whatever the facts are: when in doubt the function is followed.
+
+import types.{TypeKind, NEVER, BOOL}
+
+extend BodyCk {
+    // Whether one of the ends in `gives` leaves nothing to say.
+    internal fun isWordless(): Bool {
+        // What the callees say is read all the same: that is how functions
+        // that call one another are found.
+        for x in body.exprs {
+            if x.kind == E_CALL and (
+                x.ty.kind == TypeKind.Int or self.isCountedType(x.ty)
+            ) and ck.infersWord(
+                x.a,
+            ) {
+                let _ = ck.wordReady(x.a)
+            }
+        }
+        return self.endsWordless(body.root)
+    }
+
+    // The same of the ends inside `e`, which is reached.
+    fun endsWordless(e: Int): Bool {
+        if gives.contains(e) and self.isNameless(e) {
+            return true
+        }
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_IF {
+            if self.endsWordless(x.a) {
+                return true
+            }
+            if self.mayStop(x.a) or self.isLiteral(x.a) {
+                return false
+            }
+            return self.endsWordless(x.b) or (x.c >= 0 and self.endsWordless(x.c))
+        }
+        if k == E_WHILE {
+            return self.endsWordless(x.a) or (
+                not self.mayStop(x.a) and not self.isLiteral(x.a) and self.endsWordless(x.b)
+            )
+        }
+        if k == E_MATCH {
+            return x.a >= 0 and self.endsWordless(x.a)
+        }
+        if k == E_LAMBDA or k == E_LOGIC {
+            return false
+        }
+        for c in children(body, e) {
+            if self.endsWordless(c) {
+                return true
+            }
+            if self.mayStop(c) {
+                return false
+            }
+        }
+        return false
+    }
+
+    fun isLiteral(e: Int): Bool {
+        let x = body.exprs[e]
+        return (x.kind == E_LIT and x.ty == BOOL) or (
+            (x.kind == E_UNARY or x.kind == E_LOGIC) and self.isLiteral(x.a)
+        ) or (
+            x.kind == E_LOGIC and self.isLiteral(x.b)
+        ) or (x.kind == E_BLOCK and x.a >= 0 and self.isLiteral(x.a))
+    }
+
+    // Whether the code after `e` may never be reached.
+    fun mayStop(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or k == E_RETURN {
+            return true
+        }
+        if k == E_LAMBDA {
+            return false
+        }
+        if k == E_IF and x.c < 0 {
+            return self.mayStop(x.a) or self.isLiteral(x.a)
+        }
+        if k == E_IF {
+            return self.mayStop(x.a) or self.isLiteral(x.a) or (
+                self.mayStop(x.b) and self.mayStop(x.c)
+            )
+        }
+        if k == E_WHILE {
+            return self.mayStop(x.a) or self.isLiteral(x.a)
+        }
+        if k == E_FOR_EACH {
+            return self.mayStop(x.a)
+        }
+        if k == E_FOR_RANGE {
+            return self.mayStop(x.a) or self.mayStop(x.b)
+        }
+        // The right of `a ?? return null` runs or not.
+        if k == E_ELVIS {
+            return self.mayStop(x.a)
+        }
+        return children(body, e).any { c -> self.mayStop(c) }
+    }
+
+    // Whether the facts have no name for the value of `e`.
+    fun isNameless(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if program.retConds.count > 0 or program.fieldConds {
+            return false
+        }
+        if k == E_CALL {
+            if hasClause(
+                x.a,
+                true,
+            ) or self.isBound(x.a) or program.funcs[x.a].name.endsWith("count") {
+                return false
+            }
+            return not ck.infersWord(x.a) or not ck.wordReady(x.a) or ck.said[x.a] == null
+        }
+        if k == E_FIELD {
+            return self.rootOfField(e) < 0
+        }
+        return k == E_MATCH or k == E_ELVIS or k == E_SAFE_ACCESS or k == E_TRY or k == E_CALL_VALUE or k == E_CALL_C or k == E_AWAIT
+    }
+}

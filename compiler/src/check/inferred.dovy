@@ -32,6 +32,15 @@ extend Checker {
     // Whether `f` is a private function or method that has no annotation,
     // and is neither written nor called by the compiler itself.
     internal fun isPrivateFun(f: Int): Bool {
+        let known = writtenPrivate[f]
+        let isWritten = known ?? self.isWrittenPrivate(f)
+        if known == null {
+            writtenPrivate[f] = isWritten
+        }
+        return isWritten and not (reflective[f] ?? false) and expansions[f] == null
+    }
+
+    fun isWrittenPrivate(f: Int): Bool {
         let src = cx.source(f)
         if src.kind != SOURCE_FUN or src.node < 0 or src.file == cx.files.count - 1 {
             return false
@@ -55,10 +64,7 @@ extend Checker {
         } else if (def.kind != FuncKind.Free and def.kind != FuncKind.Extension) or visOf(tree, src.node) != Vis.Private {
             return false
         }
-        if def.name == "main" or def.name.startsWith("@") or cx.generatedAt(f, false) >= 0 {
-            return false
-        }
-        return not (reflective[f] ?? false) and expansions[f] == null
+        return not (def.name == "main" or def.name.startsWith("@") or cx.generatedAt(f, false) >= 0)
     }
 
     // Whether what `f` says of its result can be read: its body is checked
