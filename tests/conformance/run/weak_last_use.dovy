@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `weak` field does not keep its object, and neither does a variable
+// that is not read again: the object may go before the end of the block.
+// `use` keeps it to the end (10.5, 25.5).
+
+class Leaf(pub let n: Int) : Closeable {
+    pub fun close() { print("close $n") }
+}
+
+class Box(pub let leaf: Leaf)
+
+class Watch {
+    pub weak var leaf: Leaf? = null
+}
+
+fun plain(w: Watch) {
+    let l = Leaf(1)
+    w.leaf = l
+    if true {
+        let b = Box(l)
+        print("in the box ${b.leaf.n}")
+    }
+    print(w.leaf?.n ?? 0)
+}
+
+fun kept(w: Watch) {
+    use l = Leaf(2)
+    w.leaf = l
+    if true {
+        let b = Box(l)
+        print("in the box ${b.leaf.n}")
+    }
+    print(w.leaf?.n ?? 0)
+}
+
+fun main() {
+    let w = Watch()
+    plain(w)
+    kept(w)
+    print(w.leaf == null)
+}
