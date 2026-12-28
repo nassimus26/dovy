@@ -113,6 +113,67 @@ test "a transaction stores its records only when it commits" {
     cluster.close()
 }
 
+// A commit made in short steps and resumed could be taken for an abort by
+// librdkafka when the answer came, which stops the program: the later the
+// brokers answer, the more steps there were.
+test "transactions commit on brokers that answer late" {
+    let cluster = MockCluster.start(3).mustOk()
+    cluster.createTopic("far", 1, 3).mustOk()
+    var s = settings(cluster)
+    s["transactional.id"] = "far-writer"
+    s["linger.ms"] = "1"
+    let p = Producer.open(s).mustOk()
+    cluster.delay(200ms).mustOk()
+    for i in 0..<5 {
+        let sent: Result<Int, KafkaError> = p.transaction {
+            p.send("far", "r$i")?
+            Ok(i)
+        }
+        assert sent.mustOk() == i
+    }
+    cluster.delay(0ms).mustOk()
+    var cs = settings(cluster)
+    cs["group.id"] = "far-reader"
+    cs["auto.offset.reset"] = "earliest"
+    cs["isolation.level"] = "read_committed"
+    let c = Consumer.open(cs).mustOk()
+    c.subscribe(["far"]).mustOk()
+    assert drain(c, 5).map { it.text ?? "?" } == ["r0", "r1", "r2", "r3", "r4"]
+    c.close()
+    p.close()
+    cluster.close()
+}
+
+test "a commit that runs out of time is an error, and its late answer stops nothing" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("slow", 1).mustOk()
+    var s = settings(cluster)
+    s["transactional.id"] = "slow-writer"
+    let p = Producer.open(s).mustOk()
+    let first: Result<Int, KafkaError> = p.transaction {
+        p.send("slow", "in time")?
+        Ok(1)
+    }
+    assert first.mustOk() == 1
+    let late: Result<Int, KafkaError> = p.transaction(timeout = 1s) {
+        p.send("slow", "late")?
+        cluster.delay(3s)?
+        Ok(2)
+    }
+    assert nameOf(late) == "_TIMED_OUT"
+    // The answer comes now, while no call waits for it.
+    sleep(4s)
+    let next: Result<Int, KafkaError> = p.transaction { Ok(3) }
+    assert nameOf(next) == "_CONFLICT"
+    p.close()
+    cluster.close()
+}
+
+fun nameOf(r: Result<Int, KafkaError>): String = match r {
+    Ok(_) -> "ok"
+    Err(e) -> e.name
+}
+
 test "a producer without a transactional id refuses transactions" {
     let cluster = MockCluster.start().mustOk()
     let p = Producer.open(settings(cluster)).mustOk()

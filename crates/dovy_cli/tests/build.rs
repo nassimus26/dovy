@@ -1379,7 +1379,7 @@ fn the_kafka_package_passes_its_tests() {
     let out = dovy(&root, &["test", "--group", "kafka"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let both = stdout(&out) + &stderr(&out);
-    assert!(both.contains("8 passed, 0 failed"), "{both}");
+    assert!(both.contains("10 passed, 0 failed"), "{both}");
 }
 
 /// Whether the shared library `name` (`libxgboost`) is installed where
