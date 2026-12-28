@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of those fixed since 15:45: 2026-12-28, 16:50 Paris time, on `7cd51e166` (main at `648a11e45`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 16:52: 2026-12-28, 18:15 Paris time, on `d0bb533d8` (main at `6236f9b15`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `bughunt/tools/fuzz.py`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -25,23 +25,23 @@ The random programs are made by `bughunt/tools/fuzz.py`, and the renames and the
 | 4 | A generic function called under a lock counts for every type, so a lock-order cycle that cannot be is an error | Medium | effects and locks (11.6) |
 | 5 | Rename in an editor breaks a program where a condition uses the name | Medium | facts in the editor (18.5, 32.2, 32.6) |
 | 6 | Rename in an editor leaves the declaration of a parameter and named arguments as they were | Medium | editors (18.5) |
-| 7 | The warning on `require(not ...)` says the contrary of what is true | Medium | tests whose answer is known (32.13) |
-| 8 | `x is pkg.Type` is refused: "cannot find the type `pkg`" | Medium | tests of a type and of a condition (22.6, 22.7, 32.2) |
-| 9 | In code that cannot run, a condition on another variable is refused as "never" | Low | facts (32.8) |
-| 10 | An editor completes neither `it.`, nor `result`, nor the name of a type with a condition | Low | facts in the editor (18.5, 32.2, 32.6) |
-| 11 | `dovyc check --costs` gives wrong lines for what an annotation does | Low | costs (33.1) |
-| 12 | `dovyc check --json` ends some problems too early | Low | effects, locks and constants (11.6, 18.2) |
+| 7 | `x is pkg.Type` is refused: "cannot find the type `pkg`" | Medium | tests of a type and of a condition (22.6, 22.7, 32.2) |
+| 8 | In code that cannot run, a condition on another variable is refused as "never" | Low | facts (32.8) |
+| 9 | An editor completes neither `it.`, nor `result`, nor the name of a type with a condition | Low | facts in the editor (18.5, 32.2, 32.6) |
+| 10 | `dovyc check --costs` gives wrong lines for what an annotation does | Low | costs (33.1) |
+| 11 | `dovyc check --json` ends some problems too early | Low | effects, locks and constants (11.6, 18.2) |
 
 # Fixed on main since they were found
 
 | # | Bug | How serious | Area | Fixed by, or gone on |
 |---|---|---|---|---|
-| 13 | In a loop, a call with a `requires` and an `ensures` proves a false fact | Critical | facts (32.6, 32.9) | `c90ee5071` |
-| 14 | An `ensures` of a function that gives no value is never checked, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
-| 15 | An `ensures` is not checked where `?` leaves the function, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
-| 16 | `dovy fix --compiles` breaks the file when a test it adds is inside a test it removes | High | the fixes for conditions (18.2, 32.13) | `1ae73baee` |
-| 17 | A type with a condition is refused in a value that has both `@Builder` and `@Derive(Reflect)` | Medium | facts (32.2) | `b5094d3d6` |
-| 18 | `dovy fix --compiles` gives two values the same name in one block | Medium | the fixes for conditions (18.2, 32.13) | `1ae73baee` |
+| 12 | In a loop, a call with a `requires` and an `ensures` proves a false fact | Critical | facts (32.6, 32.9) | `c90ee5071` |
+| 13 | An `ensures` of a function that gives no value is never checked, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
+| 14 | An `ensures` is not checked where `?` leaves the function, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
+| 15 | `dovy fix --compiles` breaks the file when a test it adds is inside a test it removes | High | the fixes for conditions (18.2, 32.13) | `1ae73baee` |
+| 16 | A type with a condition is refused in a value that has both `@Builder` and `@Derive(Reflect)` | Medium | facts (32.2) | `b5094d3d6` |
+| 17 | `dovy fix --compiles` gives two values the same name in one block | Medium | the fixes for conditions (18.2, 32.13) | `1ae73baee` |
+| 18 | The warning on `require(not ...)` says the contrary of what is true | Medium | tests whose answer is known (32.13) | `cb9fbde8a` |
 | 19 | A guard on a field of type `List<Port>` cannot store the value it is given | Medium | facts and guards (4.4, 32.2) | `b5094d3d6` |
 | 20 | A `@Transactional` method cannot have a type written with its package, `sql.DbErrorKind`, in its signature | Medium | transactions (24.6) | `a84ba769d` |
 | 21 | `dovy check --costs` does not report the copy that a guarded list makes at each change | Medium | costs (4.4, 33.1) | `43e16b3d4` |
@@ -295,43 +295,7 @@ fun main() {
 
 **Real:** a parameter renamed where it is read is changed in the body only, and not where it is declared: ``error: cannot find `zza` ``. At its declaration: "there is no name here to rename". A field is not renamed in `Span(lo = 1, hi = 9)`: ``error: `Span` has no parameter named `lo` ``.
 
-## 7. The warning on `require(not ...)` says the contrary of what is true
-
-**How serious:** Medium. The advice is wrong: for a `require` that always fails it is "remove the test". What the compiler builds, and what `dovy fix` writes, is right. **Commit:** `7cd51e166`. **Compilers:** both, dev and release.
-
-[bughunt/require_not_message.dovy](bughunt/require_not_message.dovy):
-
-```kotlin
-// 32.13: what is said of `require(not ...)` when the answer is known.
-fun first(xs: List<Int>): Int {
-    require(xs.count >= 1)
-    require(not xs.isEmpty)     // always holds
-    return xs[0]
-}
-
-fun small(n: Int): Int {
-    if n < 2 {
-        return 0
-    }
-    require(not (n > 1))        // always fails
-    return 1
-}
-
-fun main() {
-    print(first([4]))
-    print(catchFailure<Int> { small(5) }.isOk())
-}
-```
-
-**Command:** `dovy run bughunt/require_not_message.dovy`
-
-**Expected:** ``this `require` always holds`` at line 4, and ``this `require` always fails`` at line 12.
-
-**Real:** ``this `require` always fails: `1 <= xs.count` is known from line 3``, "remove the code it guards", at line 4, and ``this `require` always holds``, "remove the test", at line 12. The same for `require(b and not (n < 2))`.
-
-**Where:** the answer is that of the test inside `not`, which is what is underlined, and the message speaks of the whole `require`.
-
-## 8. `x is pkg.Type` is refused: "cannot find the type `pkg`"
+## 7. `x is pkg.Type` is refused: "cannot find the type `pkg`"
 
 **How serious:** Medium. A valid program is refused. It is the same for a condition of another package, `n is ports.Port`, `require(n is ports.Port)`, and for the arm `ports.Port ->`; the arm `is ports.Port ->`, `n as? ports.Port` and `ports.Port(n)` are accepted. **Commit:** `a14047768`. **Compilers:** both, dev and release.
 
@@ -359,7 +323,7 @@ fun main() {
 
 **Real:** ``cannot find the type `sql` `` at `sql.DbError`. With `import sql.{DbError}` and `e is DbError`, it runs.
 
-## 9. In code that cannot run, a condition on another variable is refused as "never"
+## 8. In code that cannot run, a condition on another variable is refused as "never"
 
 **How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `3fedd94b4`. **Compilers:** both, dev and release.
 
@@ -395,7 +359,7 @@ fun main() {
 
 **Where:** only what is known of the places in the condition seems to be asked for a contradiction.
 
-## 10. An editor completes neither `it.`, nor `result`, nor the name of a type with a condition
+## 9. An editor completes neither `it.`, nor `result`, nor the name of a type with a condition
 
 **How serious:** Low. A help that is missing; no program is changed. **Commit:** `7cd51e166`. **Compilers:** both, dev and release.
 
@@ -424,7 +388,7 @@ fun open(n: Int): Bool {
 
 **Real:** no name at all after `it.`; 216 names in the `ensures`, without `result`; 216 names after `is`, with `Span` and without `Port`. After `requires s.` the fields of `s` are offered.
 
-## 11. `dovyc check --costs` gives wrong lines for what an annotation does
+## 10. `dovyc check --costs` gives wrong lines for what an annotation does
 
 **How serious:** Low. A report of a tool; no program is accepted or refused on it. The lines shown are comments or other code, so the report misleads. **Commit:** `a14047768`. **Compilers:** `dovyc` only.
 
@@ -459,7 +423,7 @@ fun main() {
 
 **Real:** the block at line 1, its costs on lines 2 and 3, which are comments (the lines are counted from the start of the block), and `Person.show` at line 15. `@Cached` of the standard library is placed on line 1 too. The functions under `--deep` also come in another order in `run/binary_unknown_fields.dovy`, `run/cluster_shard_moves.dovy` and `run/raft_replicated_moves.dovy`.
 
-## 12. `dovyc check --json` ends some problems too early
+## 11. `dovyc check --json` ends some problems too early
 
 **How serious:** Low. The text of the errors is the same; an editor or a tool that reads the JSON marks less than the call. **Commit:** `a14047768`. **Compilers:** `dovyc` only.
 
@@ -499,7 +463,7 @@ fun main() {
 
 **Real:** column 14, the end of `shelf`. The same in `errors/locks.dovy`, `errors/locks_subclass.dovy`, `errors/build_facts.dovy` and `errors/type_condition_computed_constant.dovy`; the other 119 programs compared give the same JSON.
 
-## 13. In a loop, a call with a `requires` and an `ensures` proves a false fact
+## 12. In a loop, a call with a `requires` and an `ensures` proves a false fact
 
 **How serious:** Critical. A condition is reported as proved, its check is gone, and a value that breaks it runs through the program. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `c90ee5071`. **Compilers:** both, dev and release.
 
@@ -539,7 +503,7 @@ fun main() {
 
 **Where:** `crates/dovy_hir/src/check/flow.rs`, `pledged`. The body of a loop is read more than once, and the numbers of its places are given again each time. The argument `number("7")` is no sum of places, so the first reading gives its temporary a place in `temps`; the last reading finds the temporary there (`if !self.temps.contains_key(&l)`) and keeps the old number, which is now the number of the result.
 
-## 14. An `ensures` of a function that gives no value is never checked, and callers believe it
+## 13. An `ensures` of a function that gives no value is never checked, and callers believe it
 
 **How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
 
@@ -573,7 +537,7 @@ fun main() {
 
 **Where:** `hold_result` (`check/known.rs`) notes the check on the value of the body or of a `return`, and there is none here.
 
-## 15. An `ensures` is not checked where `?` leaves the function, and callers believe it
+## 14. An `ensures` is not checked where `?` leaves the function, and callers believe it
 
 **How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
 
@@ -608,7 +572,7 @@ fun main() {
 
 **Real:** it prints `Err(no number in a)` and `a Positive: 0`.
 
-## 16. `dovy fix --compiles` breaks the file when a test it adds is inside a test it removes
+## 15. `dovy fix --compiles` breaks the file when a test it adds is inside a test it removes
 
 **How serious:** High. The command rewrites the source into something that does not compile, says it fixed it, and exits with 0. Without version control the function is lost. **Commit:** `a14047768`, fixed by `1ae73baee`. **Compilers:** both, dev and release.
 
@@ -673,7 +637,7 @@ sed -n '/^pub fun start/,$p' src/main.dovy
 
 **Where:** `crates/dovy_cli/src/fix.rs` looks for clashes with `r.intersect(s)` that is not empty. An insertion is an empty range, so one that is inside a range another fix replaces is not seen as a clash.
 
-## 17. A type with a condition is refused in a value that has both `@Builder` and `@Derive(Reflect)`
+## 16. A type with a condition is refused in a value that has both `@Builder` and `@Derive(Reflect)`
 
 **How serious:** Medium. A valid program is refused, and the error is placed on the first line of the file. **Commit:** `2ed0fec9f`, `12e2526d6` and `a14047768`, fixed by `b5094d3d6`. **Compilers:** both, dev and release.
 
@@ -699,7 +663,7 @@ fun main() {
 
 **Real:** ``this change of a `Port` is not checked yet``, at `1:7`, which is a comment. Nothing in the program changes a `Port`.
 
-## 18. `dovy fix --compiles` gives two values the same name in one block
+## 17. `dovy fix --compiles` gives two values the same name in one block
 
 **How serious:** Medium. The command writes a program that does not compile, says it fixed it, and exits with 0. The compiler names the second `let`, so it can be repaired by hand. **Commit:** `a14047768`, fixed by `1ae73baee`. **Compilers:** both, dev and release.
 
@@ -758,6 +722,42 @@ sed -n '/^pub fun both/,$p' src/main.dovy
 **Real:** `let port = base + 1` and `let port = base + 2` in one block, "fixed 2 problems in 1 file", then ``error: `port` is already declared in this block``. Seen in 2 of 5 random programs.
 
 **Where:** both fixes are made from the text before the round, so neither knows the name that the other takes.
+
+## 18. The warning on `require(not ...)` says the contrary of what is true
+
+**How serious:** Medium. The advice is wrong: for a `require` that always fails it is "remove the test". What the compiler builds, and what `dovy fix` writes, is right. **Commit:** `7cd51e166`, fixed by `cb9fbde8a`. **Compilers:** both, dev and release.
+
+[bughunt/require_not_message.dovy](bughunt/require_not_message.dovy):
+
+```kotlin
+// 32.13: what is said of `require(not ...)` when the answer is known.
+fun first(xs: List<Int>): Int {
+    require(xs.count >= 1)
+    require(not xs.isEmpty)     // always holds
+    return xs[0]
+}
+
+fun small(n: Int): Int {
+    if n < 2 {
+        return 0
+    }
+    require(not (n > 1))        // always fails
+    return 1
+}
+
+fun main() {
+    print(first([4]))
+    print(catchFailure<Int> { small(5) }.isOk())
+}
+```
+
+**Command:** `dovy run bughunt/require_not_message.dovy`
+
+**Expected:** ``this `require` always holds`` at line 4, and ``this `require` always fails`` at line 12.
+
+**Real:** ``this `require` always fails: `1 <= xs.count` is known from line 3``, "remove the code it guards", at line 4, and ``this `require` always holds``, "remove the test", at line 12. The same for `require(b and not (n < 2))`.
+
+**Where:** the answer is that of the test inside `not`, which is what is underlined, and the message speaks of the whole `require`.
 
 ## 19. A guard on a field of type `List<Port>` cannot store the value it is given
 
@@ -1769,6 +1769,9 @@ fun main() {
 
 - 32.6 says that `a % b` requires that `a` is not the least value when `b` is -1. The program gives 0, as decided on 6 December (`x % -1` is 0 for every `x`), so the chapter is what is wrong.
 
+- `assert(login.word == "x")` prints the value of a `@Hidden` field, as `assert` prints both sides. 19.3 says that `assertThat` never does; nothing is said of `assert`.
+- An annotation of a program that prints `call.args` prints a `@Hidden` argument too. `@Traced` leaves it out.
+
 ## Tried, with no bug found
 
 - Facts: about 1,400 programs of 14 random functions each (loops, labels, `match`, divisions, `inout`, lambdas, lists, on `Int` and on `i8`), about 250 of them with `requires`, `ensures` and `old(...)` in loops too, where each value of a type with a condition and each `requires` was tested again at run time. No false proof besides the ones above; on about 60 of them `dovy` and `dovyc` were compared, and gave the same listing and the same output.
@@ -1793,9 +1796,15 @@ fun main() {
 - On `7cd51e166`: a guard that only tests a count, which now changes the collection in place, against the same guard with one statement more, which does not: about 45 changes of lists, maps and sets (refused ones, arguments that change the field, a second name of the list, `inout`, elements with a `close()`), with the leak check: the same output in the four builds. Ten fibers on such a guard in a `shared class`.
 - Facts on the elements of a list of a type with a predicate: about 40 places that keep or lose it. `@Transactional` through a trait, three classes deep, `super`, a delegate and a default method: 18 calls.
 - Recorded runs of 8 fibers over guards and locks, 6 times: each replay the same. 25 random programs on `i8`, in dev and release builds of `dovy`, and 6 on `Int` with objects in the four builds.
+- On `d0bb533d8`, three new generators:
+  - `bughunt/tools/edits.py`: the problems that the language server reports after small edits, against a check of the same text from nothing. 75 programs with 12 edits each, 15 of them with the server of `dovyc`: the same each time.
+  - `bughunt/tools/effects.py`: functions that `--effects` says never fail or never allocate, run on 140 sets of arguments. About 55 programs of 16 functions, in dev and release builds; on 15 of them both compilers said the same. No wrong claim.
+  - `bughunt/tools/replays.py`: programs of 3 to 7 fibers, recorded and replayed. 28 programs, 112 recordings, in dev and release builds of `dovy`: each replay the same.
+- What is known of the parameters of a private function from its callers, with 17 ways to call it with another value: a function value, a default argument, recursion, a lambda, an annotation, `lazy let`, a type parameter. No false proof.
+- `@Hidden` in `show()`, `log`, a wrapped call and the errors of `json` and `config`.
 
 ## Next
 
+- `effects.py` with traits, tasks and locks, for `@NoSuspend`.
 - Rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
-- What is hidden in the messages of contracts, in logs and in recordings.
