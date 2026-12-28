@@ -1,0 +1,22 @@
+error: `zero` could leave in `b.v` what is not a `Port`
+  --> type_condition_elements.dovy:15:5
+   |
+15 |     zero(&b.v)
+   |     ^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: `zero` could leave in `v` what is not a `Port`
+  --> type_condition_elements.dovy:18:5
+   |
+18 |     zero(&bs[0].v)
+   |     ^^^^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: `zero` could leave in `t.0` what is not a `Port`
+  --> type_condition_elements.dovy:20:5
+   |
+20 |     zero(&t.0)
+   |     ^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: could not compile `type_condition_elements`: 3 errors

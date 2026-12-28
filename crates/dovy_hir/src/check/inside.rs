@@ -46,6 +46,9 @@ struct Walk<'c, 'a> {
     around: Vec<(ExprId, Within)>,
     /// What the function must give.
     ret: Within,
+    /// The copies of an element that the compiler makes to change it and
+    /// store it back, with the condition of the element.
+    copies: HashMap<LocalId, u32>,
 }
 
 /// Follows the conditions inside the types of the body, where the program
@@ -69,7 +72,7 @@ pub(super) fn follow(ck: &mut BodyCk) {
         }
     }
     let ret = ck.cx.hir.ret_parts.get(&ck.func).cloned().unwrap_or_default();
-    let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone() };
+    let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone(), copies: HashMap::new() };
     let want = if walk.ck.ty(root) == def.ret { ret } else { Within::open() };
     walk.visit(root, &want);
 }
@@ -261,6 +264,15 @@ impl Walk<'_, '_> {
                 }
                 let def = &self.ck.body.locals[local.0 as usize];
                 let (mutable, ty) = (def.mutable, def.ty);
+                // `xs[i].v = e` and `f(&xs[i])` change a copy, which goes
+                // back where it came from.
+                if mutable && def.name.starts_with('<') {
+                    if let Some(c) = got.own {
+                        self.copies.insert(local, c);
+                    }
+                    self.locals.insert(local, got.without_own());
+                    return;
+                }
                 // A `var` without a type is of the base type, where it is
                 // a value of its own.
                 let plain = Within::default();
@@ -574,6 +586,16 @@ impl Walk<'_, '_> {
             *t = (p.ty, Within::open());
         }
         let inout: Vec<usize> = (0..def.params.len()).filter(|i| def.params[*i].inout).collect();
+        for (i, a) in args.iter().filter(|(i, _)| inout.contains(i)) {
+            // The copy of an element that the function keeps to the
+            // element's condition has it at every moment.
+            if let ExprKind::Local(l) = *self.ck.kind(*a)
+                && let Some(c) = self.copies.get(&l).copied()
+                && self.ck.cx.hir.param_conds.get(&(func, *i)) == Some(&c)
+            {
+                self.holds(l, c);
+            }
+        }
         let bound = self.arguments(&to, args, bound, &free, &inout);
         let hir = &self.ck.cx.hir;
         let whole = hir.ret_parts.get(&func).cloned().unwrap_or_default();

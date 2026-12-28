@@ -227,6 +227,9 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     // A `requires` is said of what an `inout` parameter held on entry.
     r.entry = q.ensures;
     let assumed = all(&mut r, &assumed)?;
+    if !r.sums.is_empty() {
+        return None;
+    }
     let named = r.named;
     let forms = |said: &[Said]| said.iter().map(|s| form_of(s, named.len())).collect::<Option<Vec<Form>>>();
     let (from, to) = if back { (forms(&new)?, forms(&old)?) } else { (forms(&old)?, forms(&new)?) };
@@ -250,7 +253,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
             let it = [param("it", type_of(&w.base, &q.shapes)?)];
             let mut r = Reader::new(&hir, &no_field, &TYPES, &it, None, false);
             let said = read(&mut r, text)?;
-            let [of] = r.named.as_slice() else { return None };
+            let ([of], []) = (r.named.as_slice(), r.sums.as_slice()) else { return None };
             if n.asks != of.asks {
                 continue;
             }

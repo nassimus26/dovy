@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function that writes any number may not have a place that holds a port
+// (32.2), when the port is what the type of the place was given.
+
+type Port = Int where 1 <= it and it <= 65535
+value Box<T>(v: T)
+fun got(p: Port): Int = p
+fun zero(n: inout Int) {
+    n = 0
+}
+fun main() {
+    var b: Box<Port> = Box(5)
+    zero(&b.v)
+    print(got(b.v))
+    var bs: List<Box<Port>> = [Box(5)]
+    zero(&bs[0].v)
+    var t: (Port, Int) = (1, 0)
+    zero(&t.0)
+    zero(&t.1)
+}

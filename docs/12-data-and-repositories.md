@@ -228,16 +228,16 @@ fun main(): Result<Unit> {
     // customers with an order over the limit, and those whose orders all
     // stay under it (no orders at all included).
     let small = 15
-    let big = customers.query().filter { it.orders.value.any { o -> o.total > small } }
+    let big = customers.query().filter { it.orders.any { o -> o.total > small } }
     print(big.text())
     print((big.list()?).map { it.name })
-    let modest = customers.query().filter { it.orders.value.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
+    let modest = customers.query().filter { it.orders.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
     print((modest.list()?).map { it.name })
 
     // Relations named by `load` are read for every row at once.
     let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?
     for c in withOrders {
-        print("${c.name}: ${c.orders.value.map { it.total }}")
+        print("${c.name}: ${c.orders.map { it.total }}")
     }
     return Ok(())
 }
@@ -762,6 +762,8 @@ A mapper is a component: `wire` provides its generated class wherever the trait 
 ## Transactions
 
 `@Transactional` on a method commits when it returns `Ok` and rolls back on `Err`. A transactional method called inside another joins it; `Propagation.Nested` makes a savepoint, `readOnly = true` refuses writes, and `Propagation.Mandatory` requires a transaction around it.
+
+When a method that joined fails, the whole transaction is rolled back, even if its caller handles the error and returns `Ok`: the caller then gets an error that says why, and half of the failed method's work is never kept. When the caller should go on without that part, give the method `Propagation.Nested`: only what it did is undone.
 
 `isolation` asks for a level: `@Transactional(isolation = Isolation.Serializable)`. The method runs at that level or a stronger one, or the call is an error: a database that lacks the level refuses it, and so does a transaction already open at a weaker one, since a level is chosen when a transaction begins. Put it on the method that starts the transaction, and add `@Retry`, because a serializable transaction may be asked to run again.
 

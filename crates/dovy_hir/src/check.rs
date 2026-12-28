@@ -670,6 +670,9 @@ struct BodyCk<'a> {
     written: Vec<(LocalId, Within)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
+    /// In the lambda of a typed query, the first local of its own: the
+    /// relations of its rows are read as their rows (24.6).
+    query_rows: Option<u32>,
     /// The statements that check what a callee requires, and the values
     /// that must meet what the function ensures (32.6), each with the
     /// temporary of its check.
@@ -895,6 +898,7 @@ impl<'a> BodyCk<'a> {
             written: Vec::new(),
             gives_written: Default::default(),
             known_of: Default::default(),
+            query_rows: None,
             teaches: None,
             result_block: false,
             arm_rests: Vec::new(),
@@ -6247,10 +6251,13 @@ impl<'a> BodyCk<'a> {
                 (i, self.alloc(ExprKind::Local(*l), t, range))
             })
             .collect();
-        let given = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
+        let given: Vec<_> = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
         self.hold_arguments(f, &args);
         let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
         let mut body = self.alloc(call, ret, range);
+        if self.ensured_by_caller(f) {
+            body = self.checked_after(f, given.clone(), body);
+        }
         if self.has_clause(f, false) {
             body = self.checked_entry(f, given, body);
         }
@@ -9157,11 +9164,14 @@ impl<'a> BodyCk<'a> {
             );
         }
         self.hold_arguments(func, &written);
-        if self.has_clause(func, false) {
-            self.pledge(func, receiver, &mut written, &inf, range);
+        let after = self.ensured_by_caller(func);
+        let mut held = Vec::new();
+        if after || self.has_clause(func, false) {
+            held = self.pledge(func, receiver, &mut written, &inf, range);
         }
         let defaults = given(&written);
-        self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range)
+        let call = self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range);
+        if after { self.checked_after(func, held, call) } else { call }
     }
 
     /// The storage an `inout` argument names: a `var` local and the value
@@ -10796,6 +10806,10 @@ impl<'a> BodyCk<'a> {
 
     fn member_of(&mut self, base: ExprId, name: &str, name_range: TextRange, range: TextRange) -> ExprId {
         let name = name.to_string();
+        if name == "value" && self.query_rows.is_some() && self.unwrapped.contains_key(&base) {
+            return base;
+        }
+        let base = if name == "isLoaded" { self.relation_of(base) } else { base };
         if name == "value" && self.unloaded_relation(base) {
             return self.error_expr(range);
         }

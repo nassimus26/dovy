@@ -1,0 +1,64 @@
+error: `self` is a `K`, whose content can change, so what `isOk` says of it is not kept
+  --> opaque_places.dovy:36:18
+   |
+36 |         requires isOk(self)
+   |                  ^^^^^^^^^^
+   |
+help: a predicate is called on numbers, strings, enums, plain collections, value types and classes with only `let` fields, and not on a type parameter (32.5)
+error: `isNamed` takes an `Int`, and `self` is a `Self`
+  --> opaque_places.dovy:45:18
+   |
+45 |         requires isNamed(self)
+   |                  ^^^^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: `a` requires `isTidy(self)`, which is not known here
+  --> opaque_places.dovy:59:11
+   |
+59 |     print(s.a())
+   |           ^^^^^
+   |
+help: test it before the call: `if isTidy(s) { ... }`, or `require(isTidy(s))`
+error: `a` requires `isTidy(self)`, which is not known here
+  --> opaque_places.dovy:62:11
+   |
+62 |     print(s.a())
+   |           ^^^^^
+   |
+help: test it before the call: `if isTidy(s) { ... }`, or `require(isTidy(s))`
+error: `a` requires `isTidy(self)`, which is not known here
+  --> opaque_places.dovy:66:15
+   |
+66 |         print(s.a())
+   |               ^^^^^
+   |
+help: test it before the call: `if isTidy(s) { ... }`, or `require(isTidy(s))`
+error: `find` requires `isOrdered(xs)`, which is not known here
+  --> opaque_places.dovy:73:11
+   |
+73 |     print(find(xs))
+   |           ^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(xs) { ... }`, or `require(isOrdered(xs))`
+error: `a` requires `isTidy(self)`, which is not known here
+  --> opaque_places.dovy:76:5
+   |
+76 |     Shelf([2]).a()
+   |     ^^^^^^^^^^^^^^
+   |
+help: keep each argument in a variable, and test `isTidy(self)` on them before the call
+error: `put` requires `isOrdered(xs)`, which is not known here
+  --> opaque_places.dovy:79:5
+   |
+79 |     put(&xs, 2)
+   |     ^^^^^^^^^^^
+   |
+help: test it before the call: `if isOrdered(xs) { ... }`, or `require(isOrdered(xs))`
+error: `put` requires `isOrdered(xs)`, which is not known here
+  --> opaque_places.dovy:82:9
+   |
+82 |         put(&r.shelf, 1)
+   |         ^^^^^^^^^^^^^^^^
+   |
+help: keep each argument in a variable, and test `isOrdered(xs)` on them before the call
+error: could not compile `opaque_places`: 9 errors

@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Predicates on an `inout` parameter and on the object of a method, which are
+// what they hold on entry and at the end (chapter 32.7).
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+fun order(xs: inout List<Int>)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+
+fun insert(xs: inout List<Int>, x: Int)
+    requires isOrdered(xs)
+    ensures isOrdered(xs)
+{
+    xs.add(x)
+    xs.sort()
+}
+
+fun find(xs: List<Int>, x: Int): Int?
+    requires isOrdered(xs)
+{
+    return xs.indexOf(x)
+}
+
+value Shelf(books: List<Int>) {
+    pub fun first(): Int?
+        requires isTidy(self)
+    {
+        return books.first
+    }
+
+    pub mut fun tidy()
+        ensures isTidy(self)
+    {
+        books.sort()
+    }
+
+    pub mut fun put(x: Int)
+        requires isTidy(self)
+        ensures isTidy(self)
+    {
+        books.add(x)
+        books.sort()
+    }
+
+    pub mut fun spoil(x: Int)
+        ensures isTidy(self)
+    {
+        books.add(x)
+    }
+}
+
+fun isTidy(s: Shelf): Bool = isOrdered(s.books)
+
+fun Int.half(): Int
+    requires isEven(self)
+{
+    return self / 2
+}
+
+fun main() {
+    var xs = [3, 1, 2]
+    order(&xs)
+    print(find(xs, 2))
+    insert(&xs, 0)
+    print(find(xs, 2))
+    var s = Shelf([5, 4])
+    s.tidy()
+    print(s.first())
+    s.put(1)
+    print(s.first())
+    var bad = s
+    match catchFailure({ bad.spoil(-1) }) {
+        Ok(_)  -> print("ok")
+        Err(e) -> print(e.message)
+    }
+    let n = xs.count
+    if isEven(n) {
+        print(n.half())
+    }
+}
