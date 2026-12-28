@@ -92,12 +92,12 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         loop {
             // A task that a `close()` of these starts ends with the root
             // scope, in `release_onces`; what it retired is released on
-            // the next round.
+            // the next round, as is what the `close()` of a cycle retired.
             let retired = epoch::flush();
             cycles::collect_if_linked();
             let onces = fiber::release_onces();
             rounds += 1;
-            if !onces && !retired && (!cycles::left() || rounds >= cycles::LAST_ROUNDS) {
+            if !onces && !retired && !epoch::left() && (!cycles::left() || rounds >= cycles::LAST_ROUNDS) {
                 break;
             }
         }
