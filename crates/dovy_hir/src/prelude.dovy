@@ -3346,6 +3346,12 @@ pub value __Broken(
     pub args: List<(String, String)>,
     pub rejected: String?,
     pub key: String?,
+    // The type of the value it is wrong with, which `path` starts from;
+    // empty when that is not known.
+    pub owner: String = "",
+    // Whether where that value goes is not known: `path` starts with the
+    // name of its type, and what is around it says nothing more.
+    pub isApart: Bool = false,
 )
 
 // What does not hold in the values made inside `validation.collecting`,
@@ -3357,8 +3363,6 @@ pub class __Collected() {
     // Whether a value was not made, since a field broke the condition of
     // its type (32.2).
     pub var unmade: Bool = false
-    // The type of that value.
-    pub var unmadeType: String = ""
     // The fields whose values are being made, the innermost last.
     pub var scopes: List<__Scope> = []
     // For a form, what each argument was, hashed, by its path: enough to
@@ -3370,15 +3374,20 @@ pub class __Collected() {
 // A field whose value is being made, and how much was noted before it.
 pub value __Scope(
     pub name: String,
+    // The type of the values that are the field's own, or an element of it,
+    // and the type it is a field of.
+    pub of: String,
+    pub owner: String,
     pub constraints: Int,
     pub rules: Int,
     pub marks: Int,
 )
 
-// What is noted from here on is of the field `name`.
-pub fun __enterField(name: String) {
+// What is noted from here on is of the field `name` of an `owner`, when it
+// is wrong with an `of`.
+pub fun __enterField(name: String, of: String, owner: String) {
     let c = __collecting.get() ?? return
-    c.scopes.add(__Scope(name, c.constraints.count, c.rules.count, c.marks?.count ?? 0))
+    c.scopes.add(__Scope(name, of, owner, c.constraints.count, c.rules.count, c.marks?.count ?? 0))
 }
 
 // The value of the field entered last is made, or given up.
@@ -3389,8 +3398,8 @@ pub fun __leaveField() {
 
 pub fun __closeScope(c: __Collected) {
     let s = c.scopes.removeLast() ?? return
-    c.constraints = __underField(s.name, c.constraints, s.constraints)
-    c.rules = __underField(s.name, c.rules, s.rules)
+    c.constraints = __underField(s, c.constraints, s.constraints)
+    c.rules = __underField(s, c.rules, s.rules)
     let marks = c.marks ?? return
     var out: List<(String, Int)> = []
     for i in 0..<marks.count {
@@ -3399,7 +3408,7 @@ pub fun __closeScope(c: __Collected) {
     c.marks = out
 }
 
-fun __underField(name: String, found: List<__Broken>, from: Int): List<__Broken> {
+fun __underField(s: __Scope, found: List<__Broken>, from: Int): List<__Broken> {
     if from == found.count {
         return found
     }
@@ -3407,15 +3416,21 @@ fun __underField(name: String, found: List<__Broken>, from: Int): List<__Broken>
     for i in 0..<found.count {
         let b = found[i]
         out.add(
-            if i < from {
+            if i < from or b.isApart {
                 b
+            } else if b.owner != "" and b.owner != s.of {
+                __apart(b)
             } else {
-                __Broken(__pathUnder(name, b.path), b.message, b.code, b.args, b.rejected, b.key)
+                __Broken(__pathUnder(s.name, b.path), b.message, b.code, b.args, b.rejected, b.key, s.owner)
             },
         )
     }
     return out
 }
+
+// `b`, whose value is a part of nothing known.
+pub fun __apart(b: __Broken): __Broken =
+    __Broken(__pathUnder(b.owner, b.path), b.message, b.code, b.args, b.rejected, b.key, b.owner, true)
 
 fun __pathUnder(name: String, path: String): String =
     if path == "" { name } else if path.startsWith("[") { "$name$path" } else { "$name.$path" }
@@ -3424,6 +3439,28 @@ fun __pathUnder(name: String, path: String): String =
 pub fun __marking(): Bool {
     let c = __collecting.get() ?? return false
     return c.marks != null
+}
+
+// What was noted before a body runs.
+value __Noted(
+    constraints: Int,
+    rules: Int,
+    scopes: Int,
+    marks: Int,
+    unmade: Bool,
+)
+
+fun __notedIn(c: __Collected): __Noted =
+    __Noted(c.constraints.count, c.rules.count, c.scopes.count, c.marks?.count ?? 0, c.unmade)
+
+// The body that ran since `was` failed, and its caller goes on without it:
+// what it made is gone, and so is what that broke.
+fun __forgetSince(c: __Collected, was: __Noted) {
+    c.constraints = c.constraints.take(was.constraints)
+    c.rules = c.rules.take(was.rules)
+    c.scopes = c.scopes.take(was.scopes)
+    c.marks = c.marks?.take(was.marks)
+    c.unmade = was.unmade
 }
 
 pub fun __noteMark(name: String, mark: Int) {
@@ -3459,13 +3496,6 @@ pub fun __noteUnmet(b: __Broken) {
     c.unmade = true
 }
 
-// The value of a `type` is not made, since fields break the conditions of
-// their types.
-pub fun __noteUnmade(type: String) {
-    let c = __collecting.get() ?? return
-    c.unmadeType = type
-}
-
 // Raises again a failure that `catchFailure` gave, with its own trace.
 pub fun __raise(f: Failure) { raise(f) }
 
@@ -3477,7 +3507,12 @@ pub fun __collect<R>(into: __Collected, body: () -> R): R = __collecting.with(in
 /// request, not for control flow.
 pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
     var out = List<T>()
+    let told = __collecting.get()
+    let was = if told == null then null else __notedIn(told)
     let failure = runCaught { out.add(body()) } ?? return Ok(out[0])
+    if told != null and was != null {
+        __forgetSince(told, was)
+    }
     return Err(failure)
 }
 

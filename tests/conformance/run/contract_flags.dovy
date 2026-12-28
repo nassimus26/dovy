@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `Bool` and a null test in the clauses of a function: alone, with
+// `not`, joined to what is said of numbers, of fields and of the result.
+
+value Mode(strict: Bool, limit: Int?)
+
+value Door(open: Bool = false) {
+    pub mut fun push()
+        requires not self.open
+        ensures self.open
+    {
+        open = true
+    }
+
+    pub mut fun toggle()
+        ensures self.open or old(self.open)
+    {
+        open = not open
+    }
+
+    pub fun isOpen(): Bool = open
+}
+
+fun share(total: Int, people: Int, strict: Bool): Int
+    requires not strict or people > 0
+{
+    if strict {
+        return total / people
+    }
+    return if people > 0 then total / people else 0
+}
+
+fun first(a: Int?, b: Int?): Int
+    requires a != null or b != null
+{
+    return a ?? b ?? -1
+}
+
+fun find(xs: List<Int>, x: Int): Int?
+    ensures result == null or xs.count > 0
+{
+    for y in xs {
+        if y == x {
+            return y
+        }
+    }
+    return null
+}
+
+fun positive(n: Int): Bool
+    ensures not result or n > 0
+{
+    return n > 0
+}
+
+fun half(n: Int): Int
+    requires n > 0
+{
+    return n / 2
+}
+
+fun limited(mode: Mode, n: Int): Int
+    requires not mode.strict or mode.limit != null
+{
+    let most = mode.limit ?? n
+    return if mode.strict and n > most then most else n
+}
+
+fun flip(on: inout Bool)
+    requires on
+    ensures not on and old(on)
+{
+    on = false
+}
+
+fun tried(what: String, act: () -> Int) {
+    let result = catchFailure { act() }
+    match result {
+        Ok(n) -> print("$what: $n")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+class Shelf(let n: Int) {
+    pub fun total(a: Int?, b: Int?): Int
+        requires b != null
+    {
+        return n + (a ?? 0) + b
+    }
+}
+
+// Both true, or both false.
+fun paired(a: Bool, b: Bool): Int
+    requires a == b
+{
+    return if a then 2 else 0
+}
+
+fun large(n: Int): Bool
+    ensures result == (n > 5)
+{
+    return n > 5
+}
+
+fun shout(name: String?, quiet: Bool): String
+    requires not (name == null or quiet == true)
+{
+    return name.upper()
+}
+
+fun main() {
+    print(share(10, 2, true))
+    print(share(10, 0, false))
+    let people = "0".toInt() ?? 1
+    tried("share") { share(10, people, true) }
+    let none = "x".toInt()
+    print(first(none, 4))
+    tried("first") { first(none, none) }
+    print(find([1, 2], 2))
+    let n = "9".toInt() ?? 0
+    if positive(n) {
+        print(half(n))
+    }
+    print(limited(Mode(true, 3), 8))
+    let mode = Mode(n > 5, none)
+    tried("limited") { limited(mode, 8) }
+    let big = n > 5
+    if big {
+        print(half(n - 4))
+    }
+    let mixed = Mode(big, if big then 1 else none)
+    tried("mixed") { limited(mixed, 8) }
+    var on = n > 3
+    if on {
+        flip(&on)
+    }
+    print(on)
+    var door = Door()
+    door.push()
+    print(door.isOpen())
+    door.toggle()
+    print(door.isOpen())
+    print(Shelf(1).total(null, 2))
+    print(paired(big, large(n)))
+    tried("paired") { paired(big, large(n - 5)) }
+    if large(n) {
+        print(half(n - 5))
+    }
+    print(shout("ada", false))
+}

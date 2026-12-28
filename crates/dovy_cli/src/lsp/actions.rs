@@ -82,7 +82,9 @@ pub fn problems(a: &Analysis) -> Vec<Problem> {
             let code = if d.message.ends_with("that is never constructed") {
                 Some("open-class-could-be-trait")
             } else {
-                d.message.starts_with("known-condition: ").then_some("known-condition")
+                ["known-condition", "unproved-condition"]
+                    .into_iter()
+                    .find(|l| d.message.strip_prefix(l).is_some_and(|rest| rest.starts_with(": ")))
             };
             out.push(Problem {
                 file: d.file,
@@ -536,6 +538,21 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
         if p.message.contains("is private to") && help.starts_with("mark it `pub`") {
             add("Make it `pub`".into(), make_pub(a, file, p.range), false, FixClass::Compiles);
         }
+        // A value that is not known to meet the condition of a type (32.13).
+        if p.code == Some("unproved-condition") || p.message.starts_with("this is not known to be a") {
+            if let Some(typed) = between(help, "take it as `", "`") {
+                add(
+                    format!("Declare it `{typed}`"),
+                    type_parameter(a, file, p.range, typed),
+                    false,
+                    FixClass::Compiles,
+                );
+            }
+            if let Some(test) = between(help, "`if ", " { ... }`") {
+                let edits = require_before(a, file, p.range, test, help.contains("put it in a `let`"));
+                add("Test it first with `require`".into(), edits, true, FixClass::Compiles);
+            }
+        }
         match p.code {
             Some("unused-binding") => {
                 let name = a.text(file, p.range);
@@ -727,6 +744,68 @@ fn missing_arms(a: &Analysis, file: usize, range: TextRange) -> Vec<Edit> {
     } else {
         vec![(file, TextRange::empty(close.text_range().start()), format!("\n{body}"))]
     }
+}
+
+/// `require(test)` before the statement that `range` is in, where all of
+/// that statement runs. With `named`, the value has no name yet: it is put
+/// in a `let` first, called as `test` calls it.
+fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named: bool) -> Vec<Edit> {
+    let Some((name, ty)) = test.split_once(" is ") else { return Vec::new() };
+    let mut at = node_at(a, file, range);
+    let stmt = loop {
+        let Some(n) = at else { return Vec::new() };
+        let has = |k| n.children_with_tokens().any(|e| e.kind() == k);
+        let may_skip = matches!(
+            n.kind(),
+            IF_EXPR | MATCH_EXPR | LAMBDA | FOR_STMT | WHILE_STMT | SELECT_EXPR | COMPTIME_EXPR | BLOCK | FUN_DECL
+        ) || n.kind() == BIN_EXPR && (has(AND_KW) || has(OR_KW) || has(QUESTION));
+        if may_skip {
+            return Vec::new();
+        }
+        let up = n.parent();
+        if up.as_ref().is_some_and(|p| p.kind() == BLOCK) {
+            break n;
+        }
+        at = up;
+    };
+    let text = &a.files[file].text;
+    let s: usize = stmt.text_range().start().into();
+    let line_start = text[..s].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &text[line_start..s];
+    if !indent.trim().is_empty() {
+        return Vec::new();
+    }
+    let before = TextRange::empty(TextSize::from(line_start as u32));
+    if !named {
+        return vec![(file, before, format!("{indent}require({test})\n"))];
+    }
+    let taken: Vec<&str> = a
+        .func_at(file, range.start().into())
+        .and_then(|f| a.hir.func(f).body.as_ref())
+        .map(|b| b.locals.iter().map(|l| l.name.as_str()).collect())
+        .unwrap_or_default();
+    let mut own = name.to_string();
+    let mut i = 2;
+    while taken.contains(&own.as_str()) {
+        own = format!("{name}{i}");
+        i += 1;
+    }
+    let value = a.text(file, range);
+    vec![(file, before, format!("{indent}let {own} = {value}\n{indent}require({own} is {ty})\n")), (file, range, own)]
+}
+
+/// `typed`, `port: Port`, as the declaration of the parameter it names, of
+/// the function around `range`.
+fn type_parameter(a: &Analysis, file: usize, range: TextRange, typed: &str) -> Vec<Edit> {
+    let Some((name, ty)) = typed.split_once(": ") else { return Vec::new() };
+    let decl = node_at(a, file, range).and_then(|n| n.ancestors().find(|x| x.kind() == FUN_DECL));
+    let Some(list) = decl.and_then(|d| d.children().find(|c| c.kind() == PARAM_LIST)) else { return Vec::new() };
+    let is_it = |p: &SyntaxNode| {
+        p.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == IDENT && t.text() == name)
+    };
+    let param = list.children().find(|p| p.kind() == PARAM && is_it(p));
+    let written = param.and_then(|p| p.children().find(|c| c.kind() == PATH_TYPE));
+    written.map(|t| vec![(file, t.text_range(), ty.to_string())]).unwrap_or_default()
 }
 
 /// `pub` on the declaration of what the problem at `range` names.

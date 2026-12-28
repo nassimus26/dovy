@@ -1,0 +1,15 @@
+error: a field of a class passed `inout` is not compiled yet
+ --> inout_own_field.dovy:8:15
+  |
+8 |         grow(&xs)
+  |               ^^
+  |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: a field of a class passed `inout` is not compiled yet
+ --> inout_own_field.dovy:9:13
+  |
+9 |         up(&n)
+  |             ^
+  |
+help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
+error: could not compile `inout_own_field`: 2 errors

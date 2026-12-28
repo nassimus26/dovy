@@ -1,0 +1,15 @@
+loop: `on` requires `flag`: flag is false
+arguments: 7
+after: 0
+lambda: `on` requires `flag`: flag is false
+cleared: `filled` requires `a != null`: a is null
+filled: 3
+emptied: 103
+mode: 4
+copy: `on` requires `flag`: flag is false
+job: `close` requires `done`: done is false
+known: 5
+match: 4
+while: `filled` requires `a != null`: a is null
+either: 2
+entry: `open` requires `not isLocked`: isLocked is true

@@ -17,7 +17,7 @@
 // facts live and die as those of numbers do, and never join them: a
 // condition of a type is proved as without them.
 
-import hir.{Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, placeSum, isOpaque}
+import hir.{Asks, Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, isYesOrNoAsked, placeSum, isOpaque}
 import syntax.{Kind, Tree}
 import types.{TypeKind, BOOL, NEVER}
 
@@ -78,6 +78,9 @@ internal class TestsSeen {
     internal var told: Point? = null
     // The locals a test could be settled by, or null for all of them.
     internal var near: Near? = null
+    // The locals that something is said of together, where a loop is read
+    // to try what holds of them.
+    internal var groups: Near? = null
     // With `near`, the expressions that name one of them or end the code
     // around them: the others change nothing.
     internal var matters: List<Bool> = []
@@ -280,29 +283,61 @@ extend FactFlow {
     // Finds the expressions that matter, when only the tests are asked for.
     internal fun findMatters(root: Int) {
         let near = tests.near ?? return
+        tests.matters = self.naming([root]) { l -> near.has(l) }
+    }
+
+    // What a reading that only tries the candidates of `standing` looks
+    // into, of the `parts` of a loop: what names a local of the group of a
+    // place they name. Nothing else is ever said of them. Null when all of
+    // it is read.
+    internal fun mattersTo(standing: List<Standing>, parts: List<Int>): List<Bool>? {
+        let near = tests.groups ?? return null
+        var groups: List<Int> = []
+        for s in standing {
+            if s.candidate {
+                for p in placesIn(s.form) {
+                    let key = places[p].key
+                    if not (isOfLocal(key) or key.kind == K_NULL or key.kind == K_FLAG) {
+                        return null
+                    }
+                    let g = near.group(key.local)
+                    if not groups.contains(g) {
+                        groups.add(g)
+                    }
+                }
+            }
+        }
+        return self.naming(parts) { l -> groups.contains(near.group(l)) }
+    }
+
+    // The expressions of `roots` that name a local `follows` accepts, or
+    // end the code around them.
+    fun naming(roots: List<Int>, follows: (Int) -> Bool): List<Bool> {
         var found = List<Bool>()
         for _ in 0..<body.exprs.count {
             found.add(false)
         }
-        let _ = markMatters(root, near, &found)
-        tests.matters = found
+        for r in roots {
+            let _ = markMatters(r, follows, &found)
+        }
+        return found
     }
 
-    fun markMatters(e: Int, near: Near, found: inout List<Bool>): Bool {
+    fun markMatters(e: Int, follows: (Int) -> Bool, found: inout List<Bool>): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        var yes = x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and near.has(x.a)) or (
-            k == E_FOR_RANGE and near.has(x.c)
+        var yes = x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and follows(x.a)) or (
+            k == E_FOR_RANGE and follows(x.c)
         )
         if k == E_BLOCK {
             for s in x.stmts {
-                if s.kind == S_LET and near.has(s.a) {
+                if s.kind == S_LET and follows(s.a) {
                     yes = true
                 }
             }
         }
         for c in children(body, e) {
-            if markMatters(c, near, &found) {
+            if markMatters(c, follows, &found) {
                 yes = true
             }
         }
@@ -328,6 +363,12 @@ extend FactFlow {
     // `Bool` local.
     internal fun yesOrNo(e: Int): Form? {
         let x = body.exprs[e]
+        let about = body.exprs[if x.kind == E_IS_NULL then x.a else e]
+        if flags and (about.kind != E_LOCAL or isTemp(about.a)) {
+            let q = ck.question(e) ?? return null
+            let at = self.askedPart(q.of, q.asks) ?? return null
+            return if q.negated then at.atMost(constantSum(exact(0)), 0) else constantSum(exact(1)).atMost(at, 0)
+        }
         if x.kind == E_IS_NULL and body.exprs[x.a].kind == E_LOCAL {
             let l = body.exprs[x.a].a
             let at = yesOrNoOf(l, K_NULL) ?? return null
@@ -344,16 +385,47 @@ extend FactFlow {
         return null
     }
 
+    // Whether `e` is made of comparisons.
+    internal fun decides(e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_LOGIC or (x.kind == E_UNARY and x.b == U_NOT) or (x.kind == E_BINARY and isComparison(x.c))
+    }
+
+    // Evaluates `e`, made of comparisons, for its value: it is true where
+    // they hold.
+    internal fun decided(e: Int) {
+        let t = test(e)
+        goTo(t.yes)
+        let at = self.newFlag(e)
+        let yes = leave()
+        goTo(t.no)
+        let no = leave()
+        let itIs = constantSum(exact(1)).atMost(at, 0)
+        let itIsNot = at.atMost(constantSum(exact(0)), 0)
+        let both = either(
+            Said(yes.knowing(itIs), bothSaid(itIs, t.holds)),
+            Said(no.knowing(itIsNot), bothSaid(itIsNot, t.fails)),
+        )
+        st = both.at
+        self.learnPart(e, [], Asks.Flag, at)
+    }
+
+    fun bothSaid(a: Form?, b: Form?): Form? {
+        let one = a ?? return b
+        let two = b ?? return a
+        return Form.All([one, two])
+    }
+
     // Whether the code from `start` on reads `l`, a `T?`, as a `T`.
     fun narrows(l: Int, start: Int): Bool =
         body.exprs.any({ e -> e.kind == E_NON_NULL and e.start >= start and body.exprs[e.a].kind == E_LOCAL and body.exprs[e.a].a == l })
 
     // `l` is declared with `init`, or -1.
     internal fun begins(l: Int, init: Int) {
-        if init < 0 or not tests.wanted {
+        if init < 0 {
             return
         }
-        if not body.locals[l].mutable and isWritten(init) {
+        if tests.wanted and not body.locals[l].mutable and isWritten(init) {
             tests.written.add(body.exprs[init].start)
         }
         takes(l, init)
@@ -362,7 +434,11 @@ extend FactFlow {
     // `target` was given `given`.
     internal fun assigned(target: Int, given: Int) {
         if body.exprs[target].kind == E_LOCAL {
-            forget(body.exprs[target].a)
+            // With `flags`, what was known went when it was stored, and what
+            // the value has was kept then.
+            if not flags {
+                forget(body.exprs[target].a)
+            }
             takes(body.exprs[target].a, given)
         }
     }
@@ -384,7 +460,7 @@ extend FactFlow {
     fun takes(l: Int, e: Int) {
         let ty = body.locals[l].ty
         let nullable = ty.kind == TypeKind.Nullable
-        if not tests.wanted or (not nullable and ty != BOOL) {
+        if (not tests.wanted and not flags) or (not nullable and ty != BOOL) {
             return
         }
         let kind = if nullable then K_NULL else K_FLAG
@@ -396,7 +472,8 @@ extend FactFlow {
             v = constantSum(exact(0))
         } else if x.kind == E_LIT and x.lit.kind == L_BOOL {
             v = constantSum(exact(if x.lit.int != 0 then 1 else 0))
-        } else if x.kind == E_LOCAL and x.a != l and x.ty == ty {
+        } else if x.kind == E_LOCAL and x.a != l and x.ty == ty and not flags {
+            // Otherwise `keepParts` said it.
             v = yesOrNoOf(x.a, kind)
         }
         let holds = v ?? return
@@ -409,7 +486,7 @@ extend FactFlow {
     internal fun forget(l: Int) {
         for p in 0..<places.count {
             let k = places[p].key
-            if (k.kind == K_NULL or k.kind == K_FLAG) and k.local == l {
+            if self.isKindKey(k) and k.local == l {
                 change(p, null)
             }
         }
@@ -417,7 +494,7 @@ extend FactFlow {
 
     // The call of a predicate is a place that is not one of these.
     fun saysYesOrNo(p: Int): Bool =
-        p < places.count and (places[p].key.kind == K_NULL or places[p].key.kind == K_FLAG)
+        p < places.count and isYesOrNoAsked(places[p].asks)
 
     // Whether `f` is about null or a `Bool`, not about numbers.
     internal fun isYesOrNo(f: Form): Bool = placesIn(f).any({ p -> saysYesOrNo(p) })
@@ -427,6 +504,9 @@ extend FactFlow {
     internal fun ofOneKind(a: Form?, b: Form?): (Form?, Form?) {
         if a == null or b == null {
             return (null, null)
+        }
+        if flags {
+            return (a, b)
         }
         let one = placesIn(a)
         let two = placesIn(b)
@@ -455,20 +535,59 @@ extend FactFlow {
         }
     }
 
+    // `a` and `b`, two answers, where `i` says that `b` is yes when `a` is.
+    internal fun follows(i: Ineq): (Int, Int)? {
+        if i.places.count != 2 or i.k != exact(0) or not i.places.all({ p -> saysYesOrNo(p) }) {
+            return null
+        }
+        if i.coeffs == [1, -1] {
+            return (i.places[0], i.places[1])
+        }
+        return if i.coeffs == [-1, 1] then (i.places[1], i.places[0]) else null
+    }
+
+    // Whether `f` is what `decided` said: a comparison is true where it
+    // holds, which no listing needs to say.
+    internal fun isDecided(f: Form): Bool {
+        match f {
+            Form.Any(parts) -> {
+                for part in parts {
+                    match part {
+                        Form.All(_) -> {}
+                        else        -> { return false }
+                    }
+                }
+                return placesIn(f).any { p ->
+                    p < places.count and places[p].key.kind == K_VALUE and places[p].key.local >= 0 and places[p].asks == Asks.Flag and decides(places[p].key.local) and parts.all({ part -> placesIn(part).contains(p) })
+                }
+            }
+            else            -> { return false }
+        }
+    }
+
     // A fact about null or a `Bool`, as the program would say it.
     internal fun shownYesOrNo(i: Ineq): String {
+        let both = follows(i)
+        if both != null {
+            let (a, b) = both
+            return "${shownYesOrNo(Ineq([a], [1], exact(0)))} or ${shownYesOrNo(Ineq([b], [-1], exact(-1)))}"
+        }
         if i.places.count != 1 {
             return ""
         }
         let name = shownPlace(i.places[0])
-        if places[i.places[0]].key.kind == K_NULL {
+        if places[i.places[0]].asks == Asks.Null {
             return if i.coeffs[0] < 0 then "$name == null" else "$name != null"
+        }
+        match places[i.places[0]].asks {
+            Asks.Is(t) -> { return "$name is ${if i.coeffs[0] < 0 then "" else "not "}${ck.show(t)}" }
+            else       -> {}
         }
         return if i.coeffs[0] < 0 then name else "not $name"
     }
 
     // Whether every value the fact `text` is about has a name.
-    fun hasName(text: String): Bool = not text.contains("\u{1}") and not text.contains("the start") and not text.contains("the end")
+    fun hasName(text: String): Bool = not text.contains("\u{1}") and not text.contains("the start") and not text.contains("the end") and not text.contains("old(")
 }
 
 // Adds the warnings and the hints of the lint to those of the program.

@@ -1630,6 +1630,12 @@ impl<'a> Prover<'a> {
             if !self.stmt(&mut st, &s.kind, s.unwind, &pos, born, &mut out)? {
                 return Ok(out);
             }
+            // A call of a function that never returns ends the path: what is
+            // held here is let go of as it fails, which was looked at above.
+            let last = si + 1 == block.stmts.len() && block.term == Terminator::Unreachable;
+            if last && matches!(s.kind, Stmt::Call { callee: Callee::Func(_) | Callee::Indirect(_), .. }) {
+                return Ok(out);
+            }
             let dead = &self.dead_after[b as usize][si];
             for l in dead {
                 let keys: Vec<_> = st

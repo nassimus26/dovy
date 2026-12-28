@@ -40,5 +40,8 @@ true
   port: must be between 1 and 65535, given 0
 made h:8
 0
+Address(host=h, port=80) 0
+  second.port: must be between 1 and 65535, given 0
+  first.port: must be between 1 and 65535, given 0
 this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
 division by zero

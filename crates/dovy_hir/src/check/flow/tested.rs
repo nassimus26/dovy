@@ -10,11 +10,14 @@
 use std::collections::{HashMap, HashSet};
 
 use dovy_syntax::{TextRange, TextSize};
+use smallvec::smallvec;
 
 use super::near::Near;
-use super::{BodyCk, Flow, Key, Linear, State, Test, inferred, is_temp, stated};
+use super::parts::question;
+use super::{BodyCk, Flow, Key, Linear, Place, State, Test, Unnamed, inferred, is_temp, stated};
 use crate::check::opaque::is_opaque;
-use crate::check::prove::{BY_TYPE, Form, Ineq};
+use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
+use crate::contracts::Asks;
 use crate::tested::{Kind, Tested, Verdict};
 use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
@@ -199,7 +202,9 @@ impl Flow<'_, '_> {
                 written = used.into_iter().any(|at| self.tests.written.contains(&at));
                 facts = self.reasons(Some(goal)).1;
                 // The text of a value without a name is not kept.
-                let nameless = |f: &str| f.contains('\u{1}') || f.contains("the start") || f.contains("the end");
+                let nameless = |f: &str| {
+                    f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(")
+                };
                 facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
             }
         }
@@ -252,12 +257,17 @@ impl Flow<'_, '_> {
     /// What the condition `e` says when it is a null test of a local, or
     /// a `Bool` local.
     pub(super) fn yes_or_no(&mut self, e: ExprId) -> Option<Form> {
+        if self.flags && !matches!(*self.ck.kind(self.asked_of(e)), ExprKind::Local(l) if !is_temp(self.ck, l)) {
+            let (of, asks, negated) = question(self.ck, e)?;
+            let at = self.asked_part(of, asks)?;
+            return if negated { at.at_most(&Linear::default(), 0) } else { Linear::constant(1).at_most(&at, 0) };
+        }
         let (l, key, yes) = match *self.ck.kind(e) {
             ExprKind::IsNull { value, negated } => match *self.ck.kind(value) {
-                ExprKind::Local(l) => (l, Key::Null(l), !negated),
+                ExprKind::Local(l) => (l, Key::Null(l, Vec::new()), !negated),
                 _ => return None,
             },
-            ExprKind::Local(l) if self.ck.ty(e) == Ty::Bool => (l, Key::Flag(l), true),
+            ExprKind::Local(l) if self.ck.ty(e) == Ty::Bool => (l, Key::Flag(l, Vec::new()), true),
             _ => return None,
         };
         let at = self.yes_or_no_of(l, key)?;
@@ -269,6 +279,41 @@ impl Flow<'_, '_> {
             self.tests.needed |= self.narrows(l, self.ck.range(e).start());
         }
         if yes { Linear::constant(1).at_most(&at, 0) } else { at.at_most(&Linear::default(), 0) }
+    }
+
+    /// Whether `e` is made of comparisons.
+    pub(super) fn decides(&self, e: ExprId) -> bool {
+        match self.ck.kind(e) {
+            ExprKind::Unary(UnOp::Not, _) | ExprKind::Logic(..) => true,
+            ExprKind::Binary(op, ..) => op.is_comparison(),
+            _ => false,
+        }
+    }
+
+    /// Evaluates `e`, made of comparisons, for its value: it is true where
+    /// they hold.
+    pub(super) fn decided(&mut self, e: ExprId) {
+        let t = self.test(e);
+        self.go_to(t.yes);
+        let at = self.new_flag(e);
+        let mut yes = std::mem::take(&mut self.st);
+        self.go_to(t.no);
+        let mut no = std::mem::take(&mut self.st);
+        let says = |f: Option<Form>, more: Option<Form>| match (f, more) {
+            (Some(f), Some(g)) => Some(Form::All(vec![f, g])),
+            (f, g) => f.or(g),
+        };
+        let (is, not) = (Linear::constant(1).at_most(&at, 0), at.at_most(&Linear::default(), 0));
+        yes = yes.with(&is);
+        no = no.with(&not);
+        let (st, _) = self.either((yes, says(is, t.holds)), (no, says(not, t.fails)));
+        self.st = st;
+        self.learn_part(e, Vec::new(), Asks::Flag, at);
+    }
+
+    /// What a null test is about, or `e` itself.
+    fn asked_of(&self, e: ExprId) -> ExprId {
+        if let ExprKind::IsNull { value, .. } = *self.ck.kind(e) { value } else { e }
     }
 
     /// Whether the code from `start` on reads `l`, a `T?`, as a `T`.
@@ -294,7 +339,11 @@ impl Flow<'_, '_> {
     /// `target` was given `value`.
     pub(super) fn assigned(&mut self, target: ExprId, value: ExprId) {
         if let ExprKind::Local(l) = *self.ck.kind(target) {
-            self.forget(l);
+            // With `flags`, what was known went when it was stored, and
+            // what the value has was kept then.
+            if !self.flags {
+                self.forget(l);
+            }
             self.holds(l, value);
         }
     }
@@ -312,7 +361,7 @@ impl Flow<'_, '_> {
     /// `l` holds what `e` gave: null, not null, `true` or `false`, or what
     /// another local holds.
     fn holds(&mut self, l: LocalId, e: ExprId) {
-        if !self.tests.wanted {
+        if !self.tests.wanted && !self.flags {
             return;
         }
         let ty = self.ck.body.locals[l.0 as usize].ty;
@@ -320,11 +369,13 @@ impl Flow<'_, '_> {
         if !nullable && ty != Ty::Bool {
             return;
         }
-        let key = |l| if nullable { Key::Null(l) } else { Key::Flag(l) };
+        let key = |l| if nullable { Key::Null(l, Vec::new()) } else { Key::Flag(l, Vec::new()) };
         let value = match *self.ck.kind(e) {
             ExprKind::Lit(Lit::Null) => Some(Linear::constant(1)),
             ExprKind::Lift(_) => Some(Linear::default()),
             ExprKind::Lit(Lit::Bool(b)) => Some(Linear::constant(b.into())),
+            // `keep_parts` said it.
+            ExprKind::Local(_) if self.flags => None,
             ExprKind::Local(m) if m != l && self.ck.ty(e) == ty => self.yes_or_no_of(m, key(m)),
             _ => None,
         };
@@ -339,7 +390,8 @@ impl Flow<'_, '_> {
     /// `l` holds another value: what a test said of it is gone.
     pub(super) fn forget(&mut self, l: LocalId) {
         for p in 0..self.places.len() {
-            if matches!(self.places[p].key, Key::Null(x) | Key::Flag(x) if x == l) {
+            if matches!(self.places[p].key, Key::Null(x, _) | Key::Flag(x, _) | Key::Variant(x, _) | Key::Is(x, ..) if x == l)
+            {
                 self.change(p, None);
             }
         }
@@ -347,10 +399,7 @@ impl Flow<'_, '_> {
 
     /// The local that the place `p` is about.
     pub(super) fn local_of(&self, p: usize) -> Option<LocalId> {
-        match &self.places[p].key {
-            Key::Null(l) | Key::Flag(l) => Some(*l),
-            key => key.path().map(|(l, _)| l),
-        }
+        self.places[p].key.path().map(|(l, _)| l)
     }
 
     /// Whether `f` is about null or a `Bool`, not about numbers.
@@ -360,13 +409,16 @@ impl Flow<'_, '_> {
 
     /// The call of a predicate is a place that is not one of these.
     fn says_yes_or_no(&self, p: usize) -> bool {
-        self.places.get(p).is_some_and(|p| matches!(p.key, Key::Null(_) | Key::Flag(_)))
+        self.places.get(p).is_some_and(|p| p.asks.yes_or_no())
     }
 
     /// Two conditions one of which decided, to be joined by `or`: both
     /// about numbers, with what else they say left out, or neither.
     pub(super) fn of_one_kind(&self, a: Option<Form>, b: Option<Form>) -> (Option<Form>, Option<Form>) {
         let (Some(a), Some(b)) = (a, b) else { return (None, None) };
+        if self.flags {
+            return (Some(a), Some(b));
+        }
         let only = |f: &Form| f.places().iter().all(|&p| self.says_yes_or_no(p));
         if only(&a) && only(&b) && !a.places().is_empty() && !b.places().is_empty() {
             return (Some(a), Some(b));
@@ -387,13 +439,44 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// `a` and `b`, two answers, where `i` says that `b` is yes when `a` is.
+    pub(super) fn follows(&self, i: &Ineq) -> Option<(usize, usize)> {
+        let &[(p, c), (q, d)] = i.terms.as_slice() else { return None };
+        let both = self.says_yes_or_no(p) && self.says_yes_or_no(q);
+        match (c, d) {
+            _ if !both || i.k.number() != Some(0) => None,
+            (1, -1) => Some((p, q)),
+            (-1, 1) => Some((q, p)),
+            _ => None,
+        }
+    }
+
+    /// Whether `f` is what `decided` said: a comparison is true where it
+    /// holds, which no listing needs to say.
+    pub(super) fn is_decided(&self, f: &Form) -> bool {
+        let Form::Any(parts) = f else { return false };
+        parts.iter().all(|p| matches!(p, Form::All(_)))
+            && f.places().iter().any(|&p| match self.places.get(p) {
+                Some(Place { key: Key::Value(Unnamed::At(e)), asks: Asks::Flag, .. }) => {
+                    self.decides(*e) && parts.iter().all(|f| f.places().contains(&p))
+                }
+                _ => false,
+            })
+    }
+
     /// A fact about null or a `Bool`, as the program would say it.
     pub(super) fn shown_yes_or_no(&self, i: &Ineq) -> String {
+        if let Some((a, b)) = self.follows(i) {
+            let one = |p: usize| Ineq { terms: smallvec![(p, -1)], k: Exact::new(-1) };
+            let not = Ineq { terms: smallvec![(a, 1)], k: Exact::new(0) };
+            return format!("{} or {}", self.shown_yes_or_no(&not), self.shown_yes_or_no(&one(b)));
+        }
         let &[(p, c)] = i.terms.as_slice() else { return String::new() };
         let name = self.shown_place(p);
-        match (&self.places[p].key, c < 0) {
-            (Key::Null(_), true) => format!("{name} == null"),
-            (Key::Null(_), false) => format!("{name} != null"),
+        match (self.places[p].asks, c < 0) {
+            (Asks::Null, true) => format!("{name} == null"),
+            (Asks::Null, false) => format!("{name} != null"),
+            (Asks::Is(t), yes) => format!("{name} is {}{}", if yes { "" } else { "not " }, self.ck.show(t)),
             (_, true) => name,
             (_, false) => format!("not {name}"),
         }

@@ -131,14 +131,18 @@ internal class LetGo(program: Program) {
     // The functions looked at, their references moved first.
     var bodies: List<LetGoBody?> = []
     var keeps: List<Bool> = []
-    // The functions whose result is borrowed.
+    // The functions whose result is borrowed, for those that are settled.
     var gives: List<Bool> = []
+    var settled: List<Bool> = []
     // The program has no heap (`freestanding`).
     internal var bare = false
     // What each function runs as it lets go of a lambda, by `statementKey`,
     // and the functions that let go of what it gives them (lambdas.dovy).
     internal var lambdas: List<Map<Int, List<Int>>> = []
     internal var takers: List<List<Int>> = []
+    // What a function runs as it lets go of a lambda that it was given, for
+    // what the function itself promises.
+    internal var promised: Map<Int, Map<Int, List<Int>>> = [:]
 
     // Adds to `out` the functions that what those in it let go of with a
     // lambda depends on.
@@ -162,59 +166,87 @@ internal class LetGo(program: Program) {
             }
         }
     }
+
     // Those asked about already, while a local is looked at.
     var seen: Set<Int> = Set()
+    // The functions met meanwhile whose result was not looked at.
+    var unknown: List<Int> = []
 
-    // Looks also at the functions `of`, and at those that give them something.
+    // Looks also at the functions `of`. Those that give them something are
+    // looked at when a release depends on it.
     internal fun solve(of: List<Bool>) {
         if bodies.isEmpty {
             // The prelude's `__contextSwap` and `__fiberScopeSwap`.
             keeps = program.functions.map { swapsAround(it) }
             bodies = program.functions.map { _ -> null }
+            settled = program.functions.map { _ -> false }
+            // Taken to be so until one of what it returns is not.
+            gives = program.functions.map { _ -> true }
         }
-        var todo: List<Int> = []
         for i in 0..<of.count {
             if of[i] {
-                todo.add(i)
+                let _ = bodyOf(i)
             }
         }
-        while true {
-            let i = todo.removeLast() ?? break
-            if bodies[i] != null {
-                continue
-            }
-            let f = program.functions[i]
-            moveIn(program, f)
-            let body = letGoBody(f, keeps)
-            bodies[i] = body
-            for (_, all) in body.given {
-                for g in all {
-                    if g.kind == GIVEN_CALL {
-                        todo.add(g.slot)
-                    }
-                }
+    }
+
+    fun bodyOf(i: Int): LetGoBody {
+        let before = bodies[i]
+        if before != null {
+            return before
+        }
+        let f = program.functions[i]
+        moveIn(program, f)
+        let body = letGoBody(f, keeps)
+        bodies[i] = body
+        return body
+    }
+
+    // Finds whether the results of the functions `first`, and of those that
+    // give them theirs, are borrowed.
+    fun settle(first: List<Int>) {
+        var all: List<Int> = []
+        var within: Set<Int> = Set()
+        for g in first {
+            if within.add(g) {
+                all.add(g)
             }
         }
-        // Taken to be so until one of what it returns is not.
-        gives = program.functions.map { _ -> true }
         var changed = true
         while changed {
             changed = false
             var i = 0
-            for f in program.functions {
-                let ret = f.retLocal
-                if ret != null and gives[i] and bodies[i] != null {
-                    for r in f.retRefs {
-                        if not borrowed(i, ret, r.offset) {
-                            gives[i] = false
+            while i < all.count {
+                let g = all[i]
+                i += 1
+                let f = program.functions[g]
+                let ret = f.retLocal ?? continue
+                if not gives[g] {
+                    continue
+                }
+                let body = bodyOf(g)
+                for r in f.retRefs {
+                    seen = Set()
+                    unknown = []
+                    let lent = isLent(body, ret, r.offset)
+                    for h in unknown {
+                        if within.add(h) {
+                            all.add(h)
                             changed = true
-                            break
                         }
                     }
+                    if not lent {
+                        gives[g] = false
+                        changed = true
+                        break
+                    }
                 }
-                i += 1
             }
         }
+        for g in all {
+            settled[g] = true
+        }
+        unknown = []
     }
 
     // Whether, as far as was looked at, the release of what is at `p`, statement `k` of the block `b`
@@ -253,8 +285,17 @@ internal class LetGo(program: Program) {
     // Whether what the local `l` of the function `f` holds at `offset` is
     // always borrowed.
     fun borrowed(f: Int, l: Int, offset: Int): Bool {
-        seen = Set()
-        return isLent(bodies[f] ?? return false, l, offset)
+        let body = bodies[f] ?? return false
+        while true {
+            seen = Set()
+            unknown = []
+            let lent = isLent(body, l, offset)
+            // What is not known yet is taken to be borrowed.
+            if not lent or unknown.isEmpty {
+                return lent
+            }
+            settle(unknown)
+        }
     }
 
     fun isLent(body: LetGoBody, l: Int, offset: Int): Bool {
@@ -270,6 +311,9 @@ internal class LetGo(program: Program) {
             any = true
             if g.kind == GIVEN_NEW or (g.kind == GIVEN_CALL and not gives[g.slot]) {
                 return false
+            }
+            if g.kind == GIVEN_CALL and not settled[g.slot] {
+                unknown.add(g.slot)
             }
             if g.kind == GIVEN_PLACE {
                 let from = g.slot + offset - g.at

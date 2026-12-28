@@ -723,6 +723,7 @@ internal class Server(internal std: String, internal prelude: String) {
             saved.layout.tests = true
         }
         saved.layout.onlyChecked = true
+        saved.layout.keepsKnown = true
         return saved
     }
 
@@ -1278,6 +1279,10 @@ internal class Server(internal std: String, internal prelude: String) {
             e = x.1
         }
         var value = "```dovy\n$code\n```"
+        let known = a.knownAt(fi, s, e)
+        if not known.isEmpty {
+            value = "$value\n\nKnown here: ${known.join(", ")}"
+        }
         if docText != null {
             value = "$value\n\n${docText ?? ""}"
         }

@@ -39,7 +39,9 @@ pub fun bodies(files: List<Tree>): String {
         let def = cx.program.funcs[f]
         let why = ck.unported[f]
         if src.file == 0 and why != null {
-            out.append("fun ${if isExpansionName(def.name) then "x" else "$f"} ${def.name}: unported ($why)\n")
+            out.append(
+                "fun ${if isExpansionName(def.name) then "x" else "$f"} ${def.name}: unported ($why)\n",
+            )
         } else if src.file == 0 {
             let body = ck.bodies[f]
             if body != null {

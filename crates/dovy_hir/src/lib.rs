@@ -80,6 +80,7 @@ pub mod uses;
 mod views;
 mod web;
 pub mod when;
+pub mod within;
 mod wrap;
 
 use dovy_syntax::Parse;
@@ -370,7 +371,12 @@ pub struct Hir {
     pub conds: Vec<conds::Cond>,
     pub param_conds: std::collections::HashMap<(FuncId, usize), u32>,
     pub ret_conds: std::collections::HashMap<FuncId, u32>,
-    /// Whether a field has a condition.
+    /// The conditions of the parts of these types: `List<Port>`.
+    pub param_parts: std::collections::HashMap<(FuncId, usize), within::Within>,
+    pub ret_parts: std::collections::HashMap<FuncId, within::Within>,
+    /// Whether a type written in a declaration has a part with a condition.
+    pub parts: bool,
+    /// Whether a field has a condition, or a part of one.
     pub field_conds: bool,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
@@ -964,6 +970,13 @@ pub fn ancestor(adts: &[AdtDef], tys: &mut TyTable, mut ty: Ty, owner: AdtId) ->
 pub type Subst = [(ParamId, Ty)];
 
 impl Hir {
+    /// The conditions of the parameter `i` of `func`: its own, and those
+    /// of its parts.
+    pub fn param_whole(&self, func: FuncId, i: usize) -> within::Within {
+        let own = self.param_conds.get(&(func, i)).copied();
+        within::Within { own, ..self.param_parts.get(&(func, i)).cloned().unwrap_or_default() }
+    }
+
     /// Whether values of `ty` can be used from two fibers at once without
     /// a data race (chapter 11.5).
     pub fn shareable(&self, ty: Ty) -> bool {
@@ -1581,6 +1594,15 @@ pub struct FieldDef {
     pub weak: bool,
     /// The condition its value always meets (32.2), among [`Hir::conds`].
     pub cond: Option<u32>,
+    /// The conditions of the parts of its type: `List<Port>`.
+    pub parts: within::Within,
+}
+
+impl FieldDef {
+    /// Its condition, and those of its parts.
+    pub fn whole(&self) -> within::Within {
+        within::Within { own: self.cond, ..self.parts.clone() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1684,6 +1706,19 @@ pub struct Body {
     /// The named facts (13.6) of the variables that have any, for the
     /// language server.
     pub facts: Vec<(LocalId, named::Tags)>,
+    /// The temporaries made once a lambda was checked, for a value inside
+    /// it: they are its own, outside the range it has.
+    pub late_locals: Vec<(LocalId, ExprId)>,
+    /// What the facts of chapter 32 say of the variables and the fields
+    /// read, each with where it was learned, for the language server.
+    pub known: Vec<Known>,
+}
+
+/// What is known of what is read at `range`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub range: TextRange,
+    pub facts: Vec<(String, u32)>,
 }
 
 impl Body {

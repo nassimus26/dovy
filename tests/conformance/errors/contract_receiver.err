@@ -18,7 +18,7 @@ error: a clause names the function's parameters and the fields of its object, no
 32 |         requires low > 0
    |                  ^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: `hi` never changes, so `old` says nothing of it
   --> contract_receiver.dovy:39:27
    |
@@ -39,7 +39,7 @@ error: a clause names the function's parameters, and `lo` is not one
 52 |         requires lo > 0
    |                  ^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: `count` is a `var` field of a class, which code out of sight can change
   --> contract_receiver.dovy:61:18
    |
@@ -53,7 +53,7 @@ error: `self` is named in a clause of a method or an extension, not yet of a mem
 69 |         requires self.size > 0
    |                  ^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: a clause does not call a predicate on the object of a method yet
   --> contract_receiver.dovy:75:24
    |
@@ -74,7 +74,7 @@ error: `kept` is not a list, a map or a set
 89 |         requires kept.count > 0
    |                  ^^^^^^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: `kept` is a list
   --> contract_receiver.dovy:95:18
    |

@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field that a method names without `self` is not passed `inout` yet
+// (3.4): it is said so.
+class Box(pub var xs: List<Int>, pub var n: Int) {
+    pub fun go() {
+        grow(&xs)
+        up(&n)
+    }
+}
+
+fun grow(xs: inout List<Int>) { xs.add(1) }
+
+fun up(n: inout Int) { n += 1 }
+
+fun main() {
+    let b = Box([1], 2)
+    grow(&b.xs)
+    up(&b.n)
+    b.go()
+}

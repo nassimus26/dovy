@@ -1319,6 +1319,29 @@ pub class Collected(c: Collector) {
         return ty
     }
 
+    // The type written at `node` as `resolveType` reads it, which may have
+    // conditions, itself or in its parts (32.2): `wholeFound` gives them
+    // afterwards.
+    pub fun resolveWhole(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)?): Type {
+        let outer = c.scope
+        let outerMeta = c.metaHook
+        // Whether a declaration has such a type does not depend on the
+        // bodies already checked.
+        let parts = c.program.parts
+        c.scope = scope
+        c.metaHook = meta
+        let ty = c.resolveWhole(file, tree, node, selfAdt)
+        c.scope = outer
+        c.metaHook = outerMeta
+        c.program.parts = parts
+        return ty
+    }
+
+    pub fun wholeFound(): Within = c.wholeFound
+
+    // `ty` as it is shown, with the names of its conditions.
+    pub fun shownWithin(ty: Type, w: Within): String = c.shownWithin(ty, w)
+
     // Whether `adt` is what a `@Builder` declared.
     pub fun builds(adt: Int): Bool = c.builds(adt)
 
@@ -1330,6 +1353,7 @@ pub class Collected(c: Collector) {
 
     pub fun clearCond() {
         c.condFound = -1
+        c.wholeFound = Within()
     }
 
     // A trait named with its type arguments in a body, as `resolveType`; null
@@ -1890,6 +1914,8 @@ pub class Collected(c: Collector) {
     pub get unproved: String = c.layout.unproved
 
     pub get onlyChecked: Bool = c.layout.onlyChecked
+
+    pub get keepsKnown: Bool = c.layout.keepsKnown
 
     pub get costsCounts: Bool = c.layout.costsCounts
 

@@ -8,40 +8,45 @@ import syntax.{Kind}
 
 // The implementation an operator reaches: the method, the type of the
 // right operand, the result, and the type arguments of the call.
-internal class OpImpl(internal func: Int, internal rhs: Type, internal out: Type, internal targs: List<Type>)
+internal class OpImpl(
+    internal func: Int,
+    internal rhs: Type,
+    internal out: Type,
+    internal targs: List<Type>,
+)
 
 internal fun operatorMethod(op: Int): String = match op {
-    0 -> "add"
-    1 -> "sub"
-    2 -> "mul"
-    3 -> "div"
-    4 -> "rem"
-    5 -> "pow"
-    6 -> "bitAnd"
-    7 -> "bitOr"
-    8 -> "bitXor"
-    9 -> "shl"
-    10 -> "shr"
-    11 -> "matmul"
-    14 -> "lt"
-    15 -> "le"
-    16 -> "gt"
-    17 -> "ge"
+    0    -> "add"
+    1    -> "sub"
+    2    -> "mul"
+    3    -> "div"
+    4    -> "rem"
+    5    -> "pow"
+    6    -> "bitAnd"
+    7    -> "bitOr"
+    8    -> "bitXor"
+    9    -> "shl"
+    10   -> "shr"
+    11   -> "matmul"
+    14   -> "lt"
+    15   -> "le"
+    16   -> "gt"
+    17   -> "ge"
     else -> ""
 }
 
 internal fun operatorSymbol(op: Int): String = match op {
-    0 -> "+"
-    1 -> "-"
-    2 -> "*"
-    3 -> "/"
-    4 -> "%"
-    5 -> "**"
-    6 -> "&"
-    7 -> "|"
-    8 -> "^"
-    9 -> "<<"
-    11 -> "@"
+    0    -> "+"
+    1    -> "-"
+    2    -> "*"
+    3    -> "/"
+    4    -> "%"
+    5    -> "**"
+    6    -> "&"
+    7    -> "|"
+    8    -> "^"
+    9    -> "<<"
+    11   -> "@"
     else -> ">>"
 }
 
@@ -61,7 +66,14 @@ extend BodyCk {
     // `v.mul<f64>(2.0)` and `Mul<f64>.mul(v, 2.0)` (4.7): the receiver's
     // implementation of the operator trait whose right operand is `rhs`,
     // called by name.
-    internal fun operatorByName(op: Int, recv: Int, rhs: Type, args: List<Int>, start: Int, end: Int): Int {
+    internal fun operatorByName(
+        op: Int,
+        recv: Int,
+        rhs: Type,
+        args: List<Int>,
+        start: Int,
+        end: Int,
+    ): Int {
         let traitName = self.operatorTrait(op) ?? ""
         let method = operatorMethod(op)
         if args.count != 1 {
@@ -79,7 +91,12 @@ extend BodyCk {
         let choices = self.operatorChoices(op, rt)
         if not choices.contains(rhs) {
             if choices.count == 0 {
-                error(start, "`${show(rt)}` has no implementation of `$traitName<${show(rhs)}>` to call by name", end, "write the operator: `x ${operatorSymbol(op)} y`")
+                error(
+                    start,
+                    "`${show(rt)}` has no implementation of `$traitName<${show(rhs)}>` to call by name",
+                    end,
+                    "write the operator: `x ${operatorSymbol(op)} y`",
+                )
             } else {
                 var offered: List<String> = []
                 for c in choices {

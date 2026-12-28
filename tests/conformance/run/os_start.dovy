@@ -82,7 +82,7 @@ fun main() {
     lines.close()
 
     // Files and nothing in place of the pipes.
-    let dir = fs.join(os.tempDir(), "dovy-os-start")
+    let dir = fs.join(os.tempDir(), "dovy-os-start-${__wallNanos()}")
     let _ = fs.createDir(dir, parents = true)
     let (input, output) = (fs.join(dir, "in.txt"), fs.join(dir, "out.txt"))
     fs.writeText(input, "from a file\n").orFail("writes")

@@ -227,7 +227,7 @@ pub fun violations<T>(
 //     validation.checked([OnCreate]) { UserForm(id, name, password) }
 pub fun checked<T>(groups: List<Group>, body: () -> T): Result<T, ValidationErrors> {
     let broken = __Collected()
-    let of = made<T, T>(broken, body) ?? return Err(ValidationErrors(notedIn(broken)))
+    let of = made<T, T>(broken, body) ?? return Err(ValidationErrors(stopped<T>(broken)))
     let x = of[0]
     var found = if broken.any { brokenBy(x, broken) } else { [] }
     if groups.count > 0 and constrained<T>(0) {
@@ -288,7 +288,7 @@ pub fun __collects(): Bool = __collecting_()
 
 // `field` breaks the condition of its type `type` (32.2) with the value
 // `refused`, which may be told when `tells`.
-pub fun __unmet(field: String, message: String, type: String, refused: String, tells: Bool) {
+pub fun __unmet(field: String, message: String, type: String, refused: String, tells: Bool, owner: String) {
     __noteUnmet(
         __Broken(
             field,
@@ -297,6 +297,7 @@ pub fun __unmet(field: String, message: String, type: String, refused: String, t
             [("type", type)],
             if tells { refused } else { null },
             null,
+            owner,
         ),
     )
 }
@@ -304,14 +305,13 @@ pub fun __unmet(field: String, message: String, type: String, refused: String, t
 // The value of a `type` is not made, since fields break the conditions of
 // their types: ends the constructor's call, for `made` to give what they
 // break.
-pub fun __unmade(type: String) {
-    __noteUnmade(type)
+pub fun __unmade(type: String): Never {
     fail("a `$type` is not made with fields that break the conditions of their types")
 }
 
-// The argument `name` of a constructor is a value made here: what it
-// breaks is told under that name.
-pub fun __enter(name: String) { __enterField(name) }
+// The argument `name` of the constructor of an `owner` is made here: what
+// breaks an `of` made for it is told under that name.
+pub fun __enter(name: String, of: String, owner: String) { __enterField(name, of, owner) }
 
 pub fun __leave() { __leaveField() }
 
@@ -333,7 +333,7 @@ pub fun __some(found: List<Violation>): Bool = found.count > 0
 // made inside `collecting`, which is told.
 pub fun __refuse(type: String, found: List<Violation>) {
     if found.count > 0 and not __noteBroken(
-        found.map { __Broken(it.path, it.message, it.code, it.args, it.rejected, it.key) },
+        found.map { __Broken(it.path, it.message, it.code, it.args, it.rejected, it.key, type) },
         false,
     ) {
         fail("$type: ${found.map { plain(it.path, it.message) }.join("; ")}")
@@ -369,24 +369,36 @@ pub fun __held<T>(body: () -> T): (T?, List<Violation>, List<(String, Int)>) {
 fun attempt<T>(broken: __Collected, body: () -> T): (T?, List<Violation>) {
     let read = made<T, T>(broken, body)
     if read == null {
-        let isPlaced = broken.scopes.count > 0 or broken.unmadeType == T.name
-        while broken.scopes.count > 0 {
-            __closeScope(broken)
-        }
-        // A value inside a `T` was not made by a function: its fields are
-        // told from the `T`.
-        let found = notedIn(broken)
-        return (
-            null,
-            inOrder<T>(if isPlaced then found else within<T>(found, broken.unmadeType))
-        )
+        return (null, inOrder<T>(stopped<T>(broken)))
     }
     let x = read[0]
-    return (x, brokenBy(x, broken))
+    let found = violations(x)
+    return (x, if found.count > 0 or not broken.any { found } else { stopped<T>(broken) })
+}
+
+// What was noted while a `T` was made, told from the `T`.
+fun stopped<T>(broken: __Collected): List<Violation> {
+    while broken.scopes.count > 0 {
+        __closeScope(broken)
+    }
+    let isOwn = { b: __Broken ->
+        b.isApart or b.owner == "" or T.name == b.owner or T.name == "${b.owner}?" or T.name.startsWith("${b.owner}<")
+    }
+    broken.constraints = broken.constraints.map { if isOwn(it) then it else __apart(it) }
+    broken.rules = broken.rules.map { if isOwn(it) then it else __apart(it) }
+    return notedIn(broken)
 }
 
 // `found`, in the order of the fields of a `T`, and of those inside them.
 fun inOrder<T>(found: List<Violation>): List<Violation> {
+    comptime if T.isNullable {
+        return inOrder<T.inner>(found)
+    } else {
+        return inFieldOrder<T>(found)
+    }
+}
+
+fun inFieldOrder<T>(found: List<Violation>): List<Violation> {
     if found.count < 2 {
         return found
     }
@@ -423,24 +435,6 @@ fun inOrder<T>(found: List<Violation>): List<Violation> {
 // `a` of the path `a.b` or `a[0]`.
 fun firstOf(path: String): String = path.split(".")[0].split("[")[0]
 
-// `found`, of a value of the type called `type` inside a `T`: under the
-// name of the field that holds it, when a single one has that type.
-fun within<T>(found: List<Violation>, type: String): List<Violation> {
-    var out = found
-    var fields = 0
-    comptime if T.kind == Value or T.kind == Class {
-        comptime for f in T.fields {
-            if f.type.name == type {
-                fields += 1
-                out = found
-                under(&out, 0, f.name)
-            }
-        }
-    } else {
-    }
-    return if fields == 1 then out else found
-}
-
 // Runs `body`, which may make values that break their constraints: they
 // are made all the same, for `violations` to say what is wrong with them.
 // For decoders.
@@ -449,11 +443,12 @@ pub fun collecting<R>(body: () -> R): R = __collect(__Collected(), body)
 // `T.checked(...)`: the value `body` makes, or everything it breaks.
 pub fun __checked<T>(body: () -> T): Result<T, ValidationErrors> {
     let broken = __Collected()
-    let x = made<T, T>(broken, body) ?? return Err(ValidationErrors(notedIn(broken)))
+    let x = made<T, T>(broken, body) ?? return Err(ValidationErrors(stopped<T>(broken)))
     if not broken.any {
         return Ok(x[0])
     }
-    return Err(ValidationErrors(brokenBy(x[0], broken)))
+    let found = violations(x[0])
+    return Err(ValidationErrors(if found.count > 0 { found } else { stopped<T>(broken) }))
 }
 
 // What `body` gives, alone in a list, or null when a field broke the

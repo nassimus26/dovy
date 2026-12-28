@@ -56,6 +56,9 @@ internal class Near(count: Int) {
         asked[first] = asked[first] or isTest
     }
 
+    // The group of `l`, by a number.
+    internal fun group(l: Int): Int = head(l)
+
     internal fun has(l: Int): Bool {
         let at = head(l)
         return asked[at] and said[at] > 1
@@ -302,6 +305,18 @@ extend BodyCk {
         t.kind == TypeKind.Int or t.kind == TypeKind.Float or self.hasCountType(t)
 
     fun isCountedType(t: Type): Bool = self.isCollectionOf(types.adtOf(t))
+
+    // What the call of `f` does to the count of the collection it changes: a
+    // member of the type itself, and no extension of the same name.
+    internal fun countedCall(f: Int): Counted? {
+        let def = program.funcs[f]
+        let isMember = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        if not isMember or not isCollectionOf(def.owner) {
+            return null
+        }
+        let parts = def.name.split(".")
+        return countedAfter(parts[parts.count - 1], def.owner == preludeAdt("List"))
+    }
 
     fun isCollectionOf(adt: Int): Bool =
         adt >= 0 and (

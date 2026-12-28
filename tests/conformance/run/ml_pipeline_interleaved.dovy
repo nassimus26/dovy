@@ -116,7 +116,7 @@ fun main() {
     print("parts moved after losing a node: ${moved}")
 
     // A checkpoint, resumed on a new trainer.
-    let path = "${os.tempDir()}/interleaved-checkpoint.safetensors"
+    let path = "${os.tempDir()}/interleaved-checkpoint-${__wallNanos()}.safetensors"
     trainer.save(path).ok() ?? fail("save")
     let resumed = PipelineParallel(main, 4, adam(rate = f32(0.01)), micro = 4, chunks = 2)
     resumed.resume(path).ok() ?? fail("resume")

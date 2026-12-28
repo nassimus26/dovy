@@ -69,7 +69,7 @@ impl Linear {
     }
 
     /// `self <= o` and then `self >= o`.
-    pub(super) fn equals(&self, o: &Linear) -> Option<Form> {
+    pub(crate) fn equals(&self, o: &Linear) -> Option<Form> {
         Some(Form::All(vec![self.at_most(o, 0)?, o.at_most(self, 0)?]))
     }
 }
@@ -185,6 +185,7 @@ impl BodyCk<'_> {
     /// variable or a field of this type, a call that ensures it.
     pub(super) fn meets_already(&self, value: ExprId, c: u32) -> bool {
         match self.kind(value) {
+            _ if self.known_of.get(&value) == Some(&c) => true,
             ExprKind::Local(l) => self.met.contains(&(*l, c)),
             ExprKind::Call { func, .. } => self.cx.hir.ret_conds.get(func) == Some(&c),
             _ => self.assigned_cond(value) == Some(c),
@@ -424,6 +425,7 @@ impl BodyCk<'_> {
             limit: "",
             facts,
             given: None,
+            held: Default::default(),
         }
     }
 

@@ -64,7 +64,9 @@ extend BodyCk {
                 }
             } else {
                 let k = tree.kinds[at]
-                if not (k == Kind.LITERAL or k == Kind.PATH_EXPR or k == Kind.NAME_REF or k == Kind.PAREN_EXPR or k == Kind.BIN_EXPR or k == Kind.PREFIX_EXPR or k == Kind.INDEX_EXPR or k == Kind.ARG) {
+                if not (
+                    k == Kind.LITERAL or k == Kind.PATH_EXPR or k == Kind.NAME_REF or k == Kind.PAREN_EXPR or k == Kind.BIN_EXPR or k == Kind.PREFIX_EXPR or k == Kind.INDEX_EXPR or k == Kind.ARG
+                ) {
                     return null
                 }
                 if k == Kind.INDEX_EXPR and squeezed(tree.textOf(at)) == text {
@@ -167,7 +169,8 @@ extend BodyCk {
                         return null
                     }
                     // Copied in and out by check.rs's `inout_copy`.
-                    self.notPorted("a field of a class passed `inout`")
+                    let at = body.exprs[e]
+                    self.error(at.start, "a field of a class passed `inout` is not compiled yet", at.end)
                     return null
                 }
                 path.add(x.b)

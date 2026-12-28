@@ -13,10 +13,12 @@ use dovy_syntax::TextRange;
 use super::BodyCk;
 use super::infer::Infer;
 use super::known::Linear;
+use super::typetest::a;
 use crate::collect::Item;
-use crate::contracts::{Clause, Named, Said};
+use crate::contracts::kinds::enum_of;
+use crate::contracts::{Asks, Clause, Named, Said};
 use crate::{
-    BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, IntTy, InterpPart, Lit, LocalId, Logic, PatKind, Stmt, Ty,
+    Arm, BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, IntTy, InterpPart, Lit, LocalId, Logic, PatKind, Stmt, Ty,
 };
 
 /// The clauses a call must meet, settled where its statement stands.
@@ -35,12 +37,12 @@ pub(super) struct Pledge {
     pub held: Vec<(Named, LocalId)>,
 }
 
-/// What a test reads for a name of a clause: a local, a field of it, or
-/// the count of one of them, and what divides it.
+/// What a test reads for a name of a clause: what is asked of a local, or
+/// of a field of it, and what divides it.
 struct Read<'n> {
     local: LocalId,
     path: &'n [usize],
-    count: bool,
+    asks: Asks,
     ty: Ty,
     part: Option<(BinOp, i64)>,
 }
@@ -50,7 +52,7 @@ struct Read<'n> {
 fn divided<'n>(reads: &[(LocalId, bool)], c: &'n Clause) -> Vec<Read<'n>> {
     let from = |(&(local, whole), n): (&(LocalId, bool), &'n Named)| {
         let path: &[usize] = if whole { &[] } else { &n.path };
-        Read { local, path, count: n.count && !whole, ty: n.ty, part: n.part }
+        Read { local, path, asks: if whole { Asks::Itself } else { n.asks }, ty: n.ty, part: n.part }
     };
     reads.iter().zip(&c.named).map(from).collect()
 }
@@ -58,6 +60,24 @@ fn divided<'n>(reads: &[(LocalId, bool)], c: &'n Clause) -> Vec<Read<'n>> {
 /// Whether `func` has a clause of this kind.
 pub(super) fn has_clause(hir: &crate::Hir, func: FuncId, ensures: bool) -> bool {
     hir.contracts.get(&func).is_some_and(|all| all.iter().any(|c| c.ensures == ensures))
+}
+
+/// The parameters that `said`, or with `holds` false its contrary, says are
+/// not null, or of a type, whatever else it says.
+fn filled(said: &Said, holds: bool, named: &[Named], out: &mut Vec<(usize, Option<Ty>)>) {
+    let at = match said {
+        Said::All(parts) if holds => return parts.iter().for_each(|p| filled(p, holds, named, out)),
+        Said::Any(parts) if !holds => return parts.iter().for_each(|p| filled(p, holds, named, out)),
+        Said::Not(a) => return filled(a, !holds, named, out),
+        Said::Yes(at) => *at,
+        _ => return,
+    };
+    let Named { param: Some(i), asks, path, old: false, .. } = &named[at] else { return };
+    match asks {
+        Asks::Null if path.is_empty() && !holds => out.push((*i, None)),
+        Asks::Is(t) if path.is_empty() && holds => out.push((*i, Some(*t))),
+        _ => {}
+    }
 }
 
 impl BodyCk<'_> {
@@ -81,6 +101,47 @@ impl BodyCk<'_> {
     pub(super) fn clauses(&self, func: FuncId, ensures: bool) -> Vec<Clause> {
         let all = self.cx.hir.contracts.get(&func);
         all.into_iter().flatten().filter(|c| c.ensures == ensures).cloned().collect()
+    }
+
+    /// A parameter that a `requires` says is not null, or a `T`, is read as
+    /// a `T` in the body, as after `if a != null` and `if a is T`.
+    pub(super) fn required_types(&mut self) {
+        let mut all: Vec<(usize, Option<Ty>)> = Vec::new();
+        self.tested_types();
+        for c in self.clauses(self.func, false) {
+            filled(&c.said, true, &c.named, &mut all);
+        }
+        let params = self.own_params();
+        for (i, of) in all {
+            let Some(&l) = params.get(i) else { continue };
+            let local = &self.body.locals[l.0 as usize];
+            if !local.mutable
+                && let Some(t) = of.or_else(|| self.cx.hir.inner(local.ty))
+            {
+                self.narrow.push((l, t));
+            }
+        }
+    }
+
+    /// Whether a value held by an `any` can be of the type its clauses test
+    /// it for.
+    fn tested_types(&mut self) {
+        let mut all = self.clauses(self.func, false);
+        all.extend(self.clauses(self.func, true));
+        for c in all {
+            for n in &c.named {
+                let Asks::Is(to) = n.asks else { continue };
+                let from = match n.param {
+                    Some(i) => self.named_params().get(i).map(|l| self.body.locals[l.0 as usize].ty),
+                    None => Some(self.cx.hir.funcs[self.func.0 as usize].ret),
+                };
+                let Some(from) = from.map(|t| self.part_ty(t, &n.path)) else { continue };
+                // A clause of a trait's member is read where it is written.
+                if self.decl.as_ref().is_some_and(|d| d.text_range().contains_range(c.range)) {
+                    self.testable(from, to, c.range);
+                }
+            }
+        }
     }
 
     /// The clauses of code kept beside the body, which was not read, are
@@ -136,10 +197,12 @@ impl BodyCk<'_> {
         let (mut args, mut places) = (vec![None; params.len() + 1], vec![None; params.len() + 1]);
         let mut held: Vec<(Named, LocalId)> = Vec::new();
         let clauses = self.clauses(func, false);
-        let mut hold = |ck: &mut Self, i: usize| {
+        let mut hold = |ck: &mut Self, i: usize, ty: Ty| {
             for n in clauses.iter().flat_map(|c| &c.named).filter(|n| n.param == Some(i)) {
                 if !held.iter().any(|h| h.0.same(n)) {
-                    held.push((n.clone(), ck.temp(n.ty)));
+                    // The enum may be made of the types of this call.
+                    let ty = if n.asks == Asks::Variant { ck.part_ty(ty, &n.path) } else { n.ty };
+                    held.push((n.clone(), ck.temp(ty)));
                 }
             }
         };
@@ -147,13 +210,15 @@ impl BodyCk<'_> {
             args[params.len()] = on;
             if on.is_none() {
                 places[params.len()] = Some(self.object_of(r));
-                hold(self, params.len());
+                let ty = self.ty(self.object_of(r));
+                hold(self, params.len(), ty);
             }
         }
         for (i, e) in written.iter_mut() {
             if params[*i].inout {
                 places[*i] = Some(*e);
-                hold(self, *i);
+                let ty = self.ty(*e);
+                hold(self, *i, ty);
                 continue;
             }
             let ty = self.ty(*e);
@@ -240,7 +305,7 @@ impl BodyCk<'_> {
                     // An `inout` parameter begins with what its place holds.
                     if !kept.contains(&local) {
                         let read = self.copied_place(at);
-                        let read = self.part_read(read, &n.path, n.count, range);
+                        let read = self.part_read(read, &n.path, n.asks, range);
                         stmts.push(Stmt::Let { local, init: Some(read) });
                         kept.push(local);
                     }
@@ -364,7 +429,7 @@ impl BodyCk<'_> {
         let mut stmts = Vec::new();
         for (n, local) in std::mem::take(&mut self.olds) {
             let Some(from) = n.param.map(|i| self.named_params()[i]) else { continue };
-            let read = Read { local: from, path: &n.path, count: n.count, ty: n.ty, part: None };
+            let read = Read { local: from, path: &n.path, asks: n.asks, ty: n.ty, part: None };
             let read = self.read_named(&read, range);
             stmts.push(Stmt::Let { local, init: Some(read) });
         }
@@ -466,13 +531,54 @@ impl BodyCk<'_> {
         for (k, n) in c.named.iter().enumerate().filter(|(_, n)| n.part.is_none()) {
             before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
             parts.push(InterpPart::Text(std::mem::take(&mut before)));
-            parts.push(InterpPart::Expr(self.read_named(&divided[k], range)));
+            let mut read = self.read_named(&divided[k], range);
+            read = self.kind_text(read, n.asks, range);
+            parts.push(InterpPart::Expr(read));
         }
         if !before.is_empty() {
             parts.push(InterpPart::Text(before));
         }
         let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
         Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))
+    }
+
+    /// The value `read` of what `asks` says, as a message shows it: `null`,
+    /// `a Circle`, or the name of a variant.
+    fn kind_text(&mut self, read: ExprId, asks: Asks, range: TextRange) -> ExprId {
+        let text = |ck: &mut Self, w: &str| ck.alloc(ExprKind::Lit(Lit::Str(w.into())), Ty::Str, range);
+        let kind = match asks {
+            Asks::Variant => {
+                let ty = self.ty(read);
+                let Some(adt) = enum_of(&self.cx.hir, ty) else { return read };
+                let names: Vec<String> = self.cx.hir.adt(adt).variants.iter().map(|v| v.name.clone()).collect();
+                let mut arms = Vec::new();
+                for (variant, name) in names.iter().enumerate() {
+                    let pat = Some(self.alloc_pat(PatKind::Variant { adt, variant, fields: Vec::new() }, ty, range));
+                    let body = text(self, name);
+                    arms.push(Arm { pat, guard: None, body });
+                }
+                ExprKind::Match { scrutinee: Some(read), arms }
+            }
+            Asks::Null | Asks::Is(_) => {
+                let [yes, no] = self.words_of(asks);
+                let (then, els) = (text(self, &yes), text(self, &no));
+                ExprKind::If { cond: read, then, els: Some(els) }
+            }
+            _ => return read,
+        };
+        self.alloc(kind, Ty::Str, range)
+    }
+
+    /// How a message says yes and no to what `asks` asks.
+    pub(super) fn words_of(&self, asks: Asks) -> [String; 2] {
+        match asks {
+            Asks::Null => ["null".into(), "not null".into()],
+            Asks::Is(t) => {
+                let name = self.show(t);
+                [format!("{} `{name}`", a(&name)), format!("not {} `{name}`", a(&name))]
+            }
+            _ => ["true".into(), "false".into()],
+        }
     }
 
     pub(super) fn short_name(&self, func: FuncId) -> String {
@@ -489,25 +595,40 @@ impl BodyCk<'_> {
     fn read_named(&mut self, r: &Read, range: TextRange) -> ExprId {
         let ty = self.body.locals[r.local.0 as usize].ty;
         let read = self.alloc(ExprKind::Local(r.local), ty, range);
-        let read = self.part_read(read, r.path, r.count, range);
+        let read = self.part_read(read, r.path, r.asks, range);
         let Some((op, by)) = r.part else { return read };
         let by = self.alloc(ExprKind::Lit(Lit::Int(by.into())), r.ty, range);
         self.alloc(ExprKind::Binary(op, read, by), r.ty, range)
     }
 
-    /// The field of `base` that `path` leads to, or its count. A clause
-    /// reads the fields its function sees, wherever it is checked.
-    fn part_read(&mut self, base: ExprId, path: &[usize], count: bool, range: TextRange) -> ExprId {
-        let mut read = base;
+    /// The type of the field of a `ty` that `path` leads to.
+    fn part_ty(&mut self, ty: Ty, path: &[usize]) -> Ty {
+        let mut ty = ty;
         for &index in path {
-            let of = self.ty(read);
-            let Some((adt, args)) = self.cx.hir.adt_of(of).map(|(a, x)| (a, x.to_vec())) else { return read };
+            let Some((adt, args)) = self.cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return ty };
             let raw = self.field_ty(adt, index);
             let s: Vec<_> = self.cx.hir.adt(adt).generics.iter().copied().zip(args).collect();
-            let ty = self.cx.hir.subst(raw, &s);
+            ty = self.cx.hir.subst(raw, &s);
+        }
+        ty
+    }
+
+    /// What is asked of the field of `base` that `path` leads to. A clause
+    /// reads the fields its function sees, wherever it is checked.
+    fn part_read(&mut self, base: ExprId, path: &[usize], asks: Asks, range: TextRange) -> ExprId {
+        let mut read = base;
+        for &index in path {
+            let ty = self.part_ty(self.ty(read), &[index]);
             read = self.alloc(ExprKind::Field { base: read, index }, ty, range);
         }
-        if count { self.count_member(read, range) } else { read }
+        match asks {
+            Asks::Itself | Asks::Flag | Asks::Variant => read,
+            Asks::Count => self.count_member(read, range),
+            Asks::Null => self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range),
+            // What the value is always is no test.
+            Asks::Is(target) if self.ty(read) == target => self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range),
+            Asks::Is(target) => self.alloc(ExprKind::TypeTest { value: read, target, negated: false }, Ty::Bool, range),
+        }
     }
 
     fn said_test(&mut self, said: &Said, reads: &[Read], calls: &[ExprId], range: TextRange) -> ExprId {
@@ -523,6 +644,13 @@ impl BodyCk<'_> {
                 self.alloc(ExprKind::Unary(crate::UnOp::Not, a), Ty::Bool, range)
             }
             Said::Compare(op, a, b) => self.compare(*op, a, b, reads, range),
+            Said::Yes(at) => self.read_named(&reads[*at], range),
+            Said::Variant(at, adt, variant) => {
+                let value = self.read_named(&reads[*at], range);
+                let kind = PatKind::Variant { adt: *adt, variant: *variant, fields: Vec::new() };
+                let pat = self.alloc_pat(kind, self.ty(value), range);
+                self.alloc(ExprKind::Matches { value, pat }, Ty::Bool, range)
+            }
             Said::Call(k) => calls[*k],
             Said::Bound(op, at, x) => {
                 let read = self.read_named(&reads[*at], range);

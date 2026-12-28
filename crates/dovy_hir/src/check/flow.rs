@@ -10,6 +10,7 @@
 
 pub(crate) mod callers;
 pub(super) mod inferred;
+mod kinds;
 mod parts;
 mod stated;
 
@@ -17,6 +18,8 @@ use stated::Counted;
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+
+use smallvec::{SmallVec, smallvec};
 
 mod measured;
 
@@ -26,11 +29,11 @@ use super::known::{Ask, Linear, compared, span, span_text};
 use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
-use crate::contracts::{Clause, Named};
-use crate::facts_report::{self, Listed};
+use crate::contracts::{Asks, Clause, Named};
+use crate::facts_report::{self, Held, Listed};
 use crate::{
-    AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind,
-    Stmt, Ty, UnOp,
+    AdtId, AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId,
+    PatKind, Stmt, Ty, UnOp,
 };
 
 mod near;
@@ -50,9 +53,14 @@ enum Key {
     /// string.
     Count(LocalId),
     /// 1 where what a local holds is null, and 1 where it is `true`, else 0
-    /// (`tested.rs`).
-    Null(LocalId),
-    Flag(LocalId),
+    /// (`tested.rs`): of a field of it too, in a program with a clause that
+    /// asks such a thing.
+    Null(LocalId, Vec<usize>),
+    Flag(LocalId, Vec<usize>),
+    /// The number of the variant of an enum it is, and whether it is of a
+    /// type (`kinds.rs`).
+    Variant(LocalId, Vec<usize>),
+    Is(LocalId, Vec<usize>, Ty),
     /// A field of a local, or of a field of it, by the numbers of the
     /// fields; or the count of the list it holds.
     Field(LocalId, Vec<usize>),
@@ -62,8 +70,8 @@ enum Key {
     Low(LocalId, Vec<usize>),
     /// The quotient, or the remainder, of a sum by a constant: the sum,
     /// with the stamps its places had.
-    Quotient(Linear, Vec<u32>, i64),
-    Remainder(Linear, Vec<u32>, i64),
+    Quotient(Linear, Stamps, i64),
+    Remainder(Linear, Stamps, i64),
     /// What a variable, or its count, held before a call that was given it
     /// `inout`, or on entry for an `inout` parameter.
     Old(LocalId, bool),
@@ -89,6 +97,10 @@ struct Place {
     fixed: bool,
     /// The type of the float it is a rank of.
     float: Option<FloatTy>,
+    /// What it says: a yes or a no is 1 or 0.
+    asks: Asks,
+    /// The enum it is the number of a variant of.
+    variants: Option<AdtId>,
     /// Where a field was first read, as the listing writes it.
     seen: Option<ExprId>,
     /// What the listing calls it, when only a clause names it: a field of
@@ -102,11 +114,23 @@ impl Key {
     fn path(&self) -> Option<(LocalId, &[usize])> {
         match self {
             Key::Local(l) | Key::Count(l) => Some((*l, &[])),
-            Key::Field(l, path) | Key::FieldCount(l, path) | Key::Low(l, path) => Some((*l, path)),
+            Key::Field(l, path)
+            | Key::FieldCount(l, path)
+            | Key::Low(l, path)
+            | Key::Null(l, path)
+            | Key::Flag(l, path)
+            | Key::Variant(l, path)
+            | Key::Is(l, path, _) => Some((*l, path)),
             _ => None,
         }
     }
 }
+
+/// The stamps of the places of a sum.
+type Stamps = SmallVec<[u32; 2]>;
+
+/// The values of a few expressions, where they are known.
+type Values = SmallVec<[Option<Linear>; 3]>;
 
 /// What is known at a point of the body.
 #[derive(Clone, Default)]
@@ -122,14 +146,14 @@ pub(super) struct State {
     pub said: Facts,
     pub values: BTreeMap<(LocalId, Vec<usize>), Arg>,
     /// For each place, a number that is new each time the place changes.
-    stamps: Rc<Vec<u32>>,
+    stamps: Option<Rc<Vec<u32>>>,
     /// The places whose type's facts are recorded.
     known: usize,
 }
 
 impl State {
     fn stamp(&self, place: usize) -> u32 {
-        self.stamps.get(place).copied().unwrap_or(0)
+        self.stamps.as_ref().and_then(|s| s.get(place)).copied().unwrap_or(0)
     }
 
     /// Whether no place of `f` differs between the two states.
@@ -167,14 +191,24 @@ pub(super) struct Flow<'c, 'a> {
     pub ck: &'c mut BodyCk<'a>,
     pub st: State,
     places: Vec<Place>,
+    /// Where the place of each local was found last.
+    found: Vec<u32>,
+    /// The locals that something is said of together, where a loop is read
+    /// to try what holds of them.
+    groups: Option<near::Near>,
     /// Whether the program has a condition on a float: what is known of
     /// floats serves nothing else.
     floats: bool,
+    /// Whether a clause of the program asks about a `Bool` or null: what is
+    /// known of them then joins what is known of numbers.
+    flags: bool,
+    /// The types those clauses test for.
+    kinds: Vec<Ty>,
     /// The last stamp given.
     stamp: u32,
     /// The values of the compiler's own temporaries, with the stamps
     /// their places had.
-    temps: HashMap<LocalId, (Linear, Vec<u32>)>,
+    temps: HashMap<LocalId, (Linear, Stamps)>,
     /// What each value must still meet: `n as Low` given to a parameter
     /// of another type is asked twice.
     asks: HashMap<ExprId, Vec<Ask>>,
@@ -211,16 +245,20 @@ pub(super) struct Flow<'c, 'a> {
     waiting: callers::Waiting,
     /// Where the last clause stands in the listing.
     listed: Listed,
+    /// What is known of each variable and field read, for an editor.
+    known: Option<Vec<crate::Known>>,
 }
 
 /// Settles every value of the body that must meet a condition.
 pub(super) fn settle(ck: &mut BodyCk) {
     ck.unpledged();
     ck.moves.clear();
+    super::inside::follow(ck);
     let turns = changes_in_place(ck);
     let asks = std::mem::take(&mut ck.asks);
     let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty() || !ck.tries.is_empty() || !ck.gives.is_empty();
     let mut tests = tested::Tests::of(ck);
+    let only_operations = asks.is_empty() && !contracts && turns.is_empty();
     let asked = !asks.is_empty()
         || contracts
         || ck.reports()
@@ -251,14 +289,29 @@ pub(super) fn settle(ck: &mut BodyCk) {
     if let Some(near) = &tests.near {
         tests.matters = near.matters(ck, root);
     }
+    let flags = tests.near.is_none() && keeps_flags(ck);
+    // Every value to hold to a condition says something of what it names.
+    // The groups say nothing of what is kept of a `Bool` or of null.
+    let groups = if !flags && tests.near.is_none() && only_operations && ck.body.exprs.iter().any(|e| is_loop(&e.kind))
+    {
+        near::Near::of(ck)
+    } else {
+        None
+    };
     let floats = keeps_floats(ck);
     let asks_callers = callers::asks_callers(ck.cx, ck.func);
-    let parts = parts::Parts::of(ck);
+    let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
+    let parts = parts::Parts::of(ck, flags);
+    let known = (facts_report::keeps_known() && !ck.cx.hir.std_files.contains(&ck.file)).then(Vec::new);
     let mut flow = Flow {
         ck,
         floats,
+        flags,
+        kinds,
         st: State { live: true, ..State::default() },
         places: Vec::new(),
+        found: Vec::new(),
+        groups,
         stamp: 0,
         temps: HashMap::new(),
         asks: HashMap::new(),
@@ -276,6 +329,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         asks_callers,
         waiting: callers::Waiting::new(),
         listed: Listed::default(),
+        known,
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -295,6 +349,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let (settled, never_taken) = flow.tests.settled();
     flow.ask_callers();
     let mut proofs = std::mem::take(&mut flow.proofs);
+    let known = flow.known.take().unwrap_or_default();
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
     unread.sort_unstable_by_key(|t| t.0.0);
     // Code kept beside the body, which was not read, is checked as it runs.
@@ -335,6 +390,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     ck.body.tested = tested;
     ck.body.settled = settled;
     ck.body.never_taken = never_taken;
+    ck.body.known = known;
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
@@ -343,19 +399,6 @@ fn opposite(a: &Ineq, b: &Ineq) -> bool {
         && a.terms.iter().zip(&b.terms).all(|(x, y)| x.0 == y.0 && x.1 == -y.1)
         && a.k.number().zip(b.k.number()).is_some_and(|(x, y)| x == -y)
 }
-
-/// The operations of a list that say what its count is after them, and
-/// call no code of the program.
-const COUNTED: [&str; 8] = [
-    "List.add",
-    "List.set",
-    "List.swap",
-    "List.insert",
-    "List.reserve",
-    "List.removeLast",
-    "List.removeAt",
-    "List.clear",
-];
 
 /// What a call is made on, and the function called.
 fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(ExprId, FuncId)> {
@@ -367,8 +410,8 @@ fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(ExprId, FuncId)> {
 
 /// The changes in place of the variables and fields whose types have a condition
 /// (32.2). An `inout` parameter of the same type checks each write itself.
-/// An operation of a list is to be proved, and is given back. Every other
-/// one is an error.
+/// An operation that says what the count is after it is to be proved, and is
+/// given back. Every other one is an error.
 fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
     let mut turns = HashMap::new();
     let none = ck.cx.hir.param_conds.is_empty() && !ck.cx.hir.field_conds;
@@ -395,9 +438,7 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                     && let Some(c) = ck.assigned_cond(r)
                     && changes_receiver(ck, func)
                 {
-                    if ck.cx.hir.conds[c as usize].opaque.is_empty()
-                        && COUNTED.contains(&ck.cx.hir.funcs[func.0 as usize].name.as_str())
-                    {
+                    if ck.cx.hir.conds[c as usize].opaque.is_empty() && stated::counted_after(ck, func).is_some() {
                         turns.insert(e, c);
                     } else {
                         broken.push((e, func, r, Some(c), None));
@@ -575,11 +616,21 @@ fn can_fail(ck: &BodyCk) -> bool {
     })
 }
 
+fn is_loop(e: &ExprKind) -> bool {
+    matches!(e, ExprKind::While { .. } | ExprKind::ForEach { .. } | ExprKind::ForRange { .. })
+}
+
 /// Whether facts are kept of floats: without a condition on one, what is
 /// known of floats serves nothing else.
 fn keeps_floats(ck: &BodyCk) -> bool {
     ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Float)
         || ck.cx.hir.contracts.values().flatten().any(|c| c.named.iter().any(|n| n.float().is_some()))
+}
+
+/// Whether a clause of the program asks whether a `Bool` is true, or a name
+/// null, or of what kind a value is.
+fn keeps_flags(ck: &BodyCk) -> bool {
+    ck.cx.hir.contracts.values().flatten().any(|c| c.named.iter().any(|n| n.asks.of_kind()))
 }
 
 /// Whether `l` is a temporary of the compiler.
@@ -613,7 +664,7 @@ impl Flow<'_, '_> {
     /// The place `key`; `cond` is the condition of the type of a field.
     fn place_with(&mut self, key: Key, least: i128, most: i128, cond: Option<u32>) -> usize {
         if !matches!(key, Key::Value(_) | Key::Old(..))
-            && let Some(at) = self.places.iter().position(|p| p.key == key)
+            && let Some(at) = self.place_of(&key)
         {
             return at;
         }
@@ -630,6 +681,26 @@ impl Flow<'_, '_> {
         })
     }
 
+    /// The place `key`, when it was seen before. Where each local was found
+    /// last is tried first.
+    fn place_of(&mut self, key: &Key) -> Option<usize> {
+        let (Key::Local(l) | Key::Count(l)) = key else {
+            return self.places.iter().position(|p| p.key == *key);
+        };
+        let l = l.0 as usize;
+        if self.found.len() <= l {
+            self.found.resize(self.ck.body.locals.len().max(l + 1), 0);
+        }
+        let last = self.found[l] as usize;
+        if self.places.get(last).is_some_and(|p| p.key == *key) {
+            return Some(last);
+        }
+        let at = self.places.iter().position(|p| p.key == *key);
+        // A new one is the next.
+        self.found[l] = at.unwrap_or(self.places.len()) as u32;
+        at
+    }
+
     /// A new place, with what its type says of it.
     fn add_place(
         &mut self,
@@ -640,7 +711,7 @@ impl Flow<'_, '_> {
     ) -> usize {
         let mutable = |l: &LocalId| self.ck.body.locals[l.0 as usize].mutable;
         let fixed = match &key {
-            Key::Null(l) | Key::Flag(l) => !mutable(l),
+            Key::Null(l, _) | Key::Flag(l, _) | Key::Variant(l, _) | Key::Is(l, ..) => !mutable(l),
             Key::Local(l) | Key::Count(l) | Key::Field(l, _) | Key::FieldCount(l, _) | Key::Low(l, _) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
             Key::Value(_) | Key::Old(..) => true,
@@ -672,7 +743,14 @@ impl Flow<'_, '_> {
             };
             by_type.extend(parts.into_iter().map(|form| Rc::new(Fact { form, at: BY_TYPE })));
         }
-        self.places.push(Place { key, by_type, fixed, float, seen: None, named: String::new() });
+        let asks = match key {
+            Key::Null(..) => Asks::Null,
+            Key::Flag(..) => Asks::Flag,
+            Key::Variant(..) => Asks::Variant,
+            Key::Is(_, _, t) => Asks::Is(t),
+            _ => Asks::Itself,
+        };
+        self.places.push(Place { key, by_type, fixed, float, asks, variants: None, seen: None, named: String::new() });
         self.catch_up();
         self.places.len() - 1
     }
@@ -689,6 +767,12 @@ impl Flow<'_, '_> {
         }
         match ty {
             Ty::Int(t) => self.place_with(key, t.min(), t.max(), cond),
+            Ty::Bool => self.place_with(key, 0, 1, None),
+            _ if let Some((adt, count)) = self.variants(ty) => {
+                let p = self.place_with(key, 0, count.max(1) as i128 - 1, None);
+                self.places[p].variants = Some(adt);
+                p
+            }
             // A count is an `Int`.
             _ => self.place_with(key, 0, i64::MAX.into(), cond),
         }
@@ -769,7 +853,7 @@ impl Flow<'_, '_> {
         is_list(self.ck, ty)
     }
 
-    fn stamps_of(&self, v: &Linear) -> Vec<u32> {
+    fn stamps_of(&self, v: &Linear) -> Stamps {
         v.terms.iter().map(|t| self.st.stamp(t.0)).collect()
     }
 
@@ -780,8 +864,11 @@ impl Flow<'_, '_> {
 
     /// The values of `parts`, computed in this order. One whose places a
     /// later part changes is known no more.
-    fn values(&mut self, parts: &[ExprId]) -> Vec<Option<Linear>> {
-        let mut out: Vec<Option<(Linear, Vec<u32>)>> = Vec::new();
+    fn values(&mut self, parts: &[ExprId]) -> Values {
+        if let [e] = parts {
+            return smallvec![self.value(*e)];
+        }
+        let mut out: SmallVec<[Option<(Linear, Stamps)>; 3]> = SmallVec::new();
         for &e in parts {
             let v = self.value(e).map(|v| {
                 let stamps = self.stamps_of(&v);
@@ -875,7 +962,7 @@ impl Flow<'_, '_> {
 
     fn new_stamp(&mut self, place: usize) {
         self.stamp += 1;
-        let stamps = Rc::make_mut(&mut self.st.stamps);
+        let stamps = Rc::make_mut(self.st.stamps.get_or_insert_default());
         if stamps.len() <= place {
             stamps.resize(place + 1, 0);
         }
@@ -890,11 +977,10 @@ impl Flow<'_, '_> {
         for p in 0..self.places.len() {
             let Some((of, own)) = self.places[p].key.path() else { continue };
             if of == l && (own.starts_with(path) || path.starts_with(own)) {
-                let by = count.filter(|_| own.len() == path.len());
+                let by = count.filter(|_| own.len() == path.len() && !self.places[p].asks.of_kind());
                 self.change(p, by);
             }
         }
-        self.forget(l);
     }
 
     // ------------------------------------------------------------ branches
@@ -918,8 +1004,9 @@ impl Flow<'_, '_> {
         };
         self.meet_opaque(&a, &b, &mut out);
         if a.stamps != b.stamps {
-            let stamps = Rc::make_mut(&mut out.stamps);
-            stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
+            let count = |s: &State| s.stamps.as_ref().map_or(0, |s| s.len());
+            let stamps = Rc::make_mut(out.stamps.get_or_insert_default());
+            stamps.resize(count(&a).max(count(&b)), 0);
             for (p, stamp) in stamps.iter_mut().enumerate() {
                 if a.stamp(p) != b.stamp(p) {
                     self.stamp += 1;
@@ -986,7 +1073,8 @@ impl Flow<'_, '_> {
             }
             ExprKind::Matches { value, pat } => {
                 let v = self.value(value);
-                let (says, whole) = self.pattern(pat, v.as_ref());
+                let v = self.subject(value, &[pat], v);
+                let (says, whole) = self.pattern(pat, &v);
                 let fails = says.as_ref().filter(|_| whole).map(Form::contrary);
                 let st = std::mem::take(&mut self.st);
                 Test { yes: st.clone().with(&says), no: st.with(&fails), holds: says, fails }
@@ -1009,12 +1097,14 @@ impl Flow<'_, '_> {
                 let mut v = self.values(&[a, b]);
                 let ty = self.ck.ty(a);
                 if !matches!(ty, Ty::Int(_)) && self.float(ty).is_none() {
-                    return None;
+                    return self.variant_test(op, a, b);
                 }
                 let (b, a) = (v.pop()??, v.pop()??);
                 if matches!(ty, Ty::Int(_)) { compared(op, &a, &b) } else { Self::float_compared(op, &a, &b) }
             }
-            ExprKind::Call { func, receiver: Some(r), ref args, .. } if args.is_empty() => {
+            ExprKind::Call { func, receiver: Some(r), ref args, .. }
+                if args.is_empty() && !self.ck.has_clause(func, true) =>
+            {
                 let counted = self.is_counted(self.ck.ty(r)) || self.is_empty_text(func, r);
                 let count = self.values(&[r]).pop()?;
                 if !counted {
@@ -1051,10 +1141,19 @@ impl Flow<'_, '_> {
             return None;
         }
         self.here(self.ck.body.expr(e).span);
-        self.opaque.given.remove(&e);
+        if self.opaque.on {
+            self.opaque.given.remove(&e);
+        }
         let mut v = self.computed(e);
         self.note_value(e);
+        if self.known.is_some() && self.trying == 0 {
+            self.note_known(e, v.as_ref());
+        }
+        if self.flags {
+            self.note_asked(e);
+        }
         let held = match self.ck.kind(e) {
+            _ if self.ck.known_of.contains_key(&e) => self.ck.known_of.get(&e).copied(),
             ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
             ExprKind::Field { .. } => self.ck.assigned_cond(e),
             _ => None,
@@ -1104,6 +1203,28 @@ impl Flow<'_, '_> {
         if let Some(text) = self.counted_text(self.ck.kind(e)) {
             return self.value(text);
         }
+        if self.flags && ty == Ty::Bool && self.decides(e) {
+            self.decided(e);
+            return None;
+        }
+        // The most frequent, without a copy of what they do not need.
+        match self.ck.kind(e) {
+            ExprKind::Call { func, receiver, args, .. } => {
+                let (func, receiver) = (*func, *receiver);
+                let args: SmallVec<[(usize, ExprId); 4]> = SmallVec::from_slice(args);
+                return self.call(e, func, receiver, &args);
+            }
+            ExprKind::Block { stmts, tail } => {
+                let (count, tail) = (stmts.len(), *tail);
+                for i in 0..count {
+                    let ExprKind::Block { stmts, .. } = self.ck.kind(e) else { break };
+                    let s = stmts[i].clone();
+                    self.stmt(&s);
+                }
+                return self.value(tail?);
+            }
+            _ => {}
+        }
         match self.ck.kind(e).clone() {
             ExprKind::Lit(Lit::Int(n)) if matches!(ty, Ty::Int(_)) => Some(Linear::constant(n)),
             ExprKind::Lit(Lit::Float(x)) => Self::float_constant(x, self.float(ty)?),
@@ -1148,61 +1269,9 @@ impl Flow<'_, '_> {
                 }
                 self.arithmetic(e, op, a, b, ty)
             }
-            ExprKind::Call { func, receiver, args, .. } => {
-                let parts: Vec<ExprId> = receiver.into_iter().chain(args.iter().map(|a| a.1)).collect();
-                let on_list = receiver.is_some_and(|r| self.is_list(self.ck.ty(r)));
-                let ensures = self.ck.has_clause(func, true);
-                // A clause names the object after the parameters.
-                let on = self.ck.cx.hir.funcs[func.0 as usize].params.len();
-                let all: Vec<_> =
-                    receiver.into_iter().map(|r| (on, self.ck.object_of(r))).chain(args.iter().copied()).collect();
-                let given = if ensures { self.fields_given(func, &all) } else { Vec::new() };
-                let mut v = self.values(&parts);
-                if on_list && v[0].is_none() && matches!(self.member(func), "get" | "set" | "count") {
-                    v[0] = self.count_at(parts[0]);
-                }
-                self.constructed(e, func, &args, &v[parts.len() - args.len()..]);
-                if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
-                    self.index(e, v[0].clone(), v[1].clone());
-                }
-                self.called(e, func, &args, &v[parts.len() - args.len()..]);
-                let olds = if ensures { self.before(func, &all, &mut v) } else { Vec::new() };
-                let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
-                let first = usize::from(receiver.is_some());
-                self.after_call(e, &v[first..]);
-                if ensures {
-                    // An argument is the value it had: one whose place the
-                    // call changed is known no more.
-                    let same = |(v, s): (Option<Linear>, Option<Vec<u32>>)| v.zip(s).filter(|(v, s)| self.still(v, s));
-                    let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
-                    return self.promised(e, func, &all, &v, &olds, &given);
-                }
-                let had = v.iter().zip(&stamps).map(|(v, s)| v.clone().filter(|v| self.still(v, s.as_ref().unwrap())));
-                let had: Vec<_> = had.skip(first).collect();
-                if let Some(result) = self.told(e, func, &args, &had) {
-                    return Some(result);
-                }
-                if matches!(ty, Ty::Int(_)) && stated::is_bound(self.ck, func) {
-                    let mut given = vec![None; args.len()];
-                    for (&(i, _), v) in args.iter().zip(v) {
-                        given[i] = v;
-                    }
-                    let result = self.unnamed(e, ty);
-                    self.bounded(func, &result, &given);
-                    return Some(result);
-                }
-                let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
-                (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
-            }
             ExprKind::ListLit(items) => {
                 self.values(&items);
                 self.is_list(ty).then(|| Linear::constant(items.len() as i128))
-            }
-            ExprKind::Block { stmts, tail } => {
-                for s in &stmts {
-                    self.stmt(s);
-                }
-                self.value(tail?)
             }
             ExprKind::If { cond, then, els } => {
                 let t = self.test(cond);
@@ -1325,6 +1394,58 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// The call `e` of `func`.
+    fn call(&mut self, e: ExprId, func: FuncId, receiver: Option<ExprId>, args: &[(usize, ExprId)]) -> Option<Linear> {
+        let ty = self.ck.ty(e);
+        let parts: SmallVec<[ExprId; 4]> = receiver.into_iter().chain(args.iter().map(|a| a.1)).collect();
+        let on_list = receiver.is_some_and(|r| self.is_list(self.ck.ty(r)));
+        let ensures = self.ck.has_clause(func, true);
+        // A clause names the object after the parameters.
+        let on = self.ck.cx.hir.funcs[func.0 as usize].params.len();
+        let all: SmallVec<[(usize, ExprId); 4]> = if ensures {
+            receiver.into_iter().map(|r| (on, self.ck.object_of(r))).chain(args.iter().copied()).collect()
+        } else {
+            SmallVec::new()
+        };
+        let given = if ensures { self.fields_given(func, &all) } else { Vec::new() };
+        let mut v = self.values(&parts);
+        if on_list && v[0].is_none() && matches!(self.member(func), "get" | "set" | "count") {
+            v[0] = self.count_at(parts[0]);
+        }
+        self.constructed(e, func, args, &v[parts.len() - args.len()..]);
+        if on_list && matches!(self.member(func), "get" | "set") && parts.len() > 1 {
+            self.index(e, v[0].clone(), v[1].clone());
+        }
+        self.called(e, func, args, &v[parts.len() - args.len()..]);
+        let olds = if ensures { self.before(func, &all, &mut v) } else { Vec::new() };
+        let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
+        let first = usize::from(receiver.is_some());
+        self.after_call(e, &v[first..]);
+        if ensures {
+            // An argument is the value it had: one whose place the
+            // call changed is known no more.
+            let same = |(v, s): (Option<Linear>, Option<Stamps>)| v.zip(s).filter(|(v, s)| self.still(v, s));
+            let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
+            return self.promised(e, func, &all, &v, &olds, &given);
+        }
+        let had = v.iter().zip(&stamps).map(|(v, s)| v.clone().filter(|v| self.still(v, s.as_ref().unwrap())));
+        let had: Vec<_> = had.skip(first).collect();
+        if let Some(result) = self.told(e, func, args, &had) {
+            return Some(result);
+        }
+        if matches!(ty, Ty::Int(_)) && stated::is_bound(self.ck, func) {
+            let mut given = vec![None; args.len()];
+            for (&(i, _), v) in args.iter().zip(v) {
+                given[i] = v;
+            }
+            let result = self.unnamed(e, ty);
+            self.bounded(func, &result, &given);
+            return Some(result);
+        }
+        let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
+        (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
+    }
+
     /// What `a op b` gives, written at `e`, and whether it is proved not
     /// to fail.
     fn arithmetic(&mut self, e: ExprId, op: BinOp, a: Option<Linear>, b: Option<Linear>, ty: Ty) -> Option<Linear> {
@@ -1345,6 +1466,12 @@ impl Flow<'_, '_> {
 
     /// The result `v` of the operation `e` fits its type `t`.
     fn fits(&mut self, e: ExprId, v: Option<&Linear>, t: IntTy) {
+        // The compiler counts the elements it tests (`each.rs`).
+        if let ExprKind::Local(l) = *self.ck.kind(e)
+            && self.ck.body.locals[l.0 as usize].name.starts_with('<')
+        {
+            return;
+        }
         let goal = v.and_then(|v| self.between(v, t.min(), t.max()));
         self.needed(e, "overflow", goal, "a result that fits the type");
     }
@@ -1476,8 +1603,7 @@ impl Flow<'_, '_> {
         };
         let turn = if self.trying == 0 { self.turns.remove(&e) } else { None };
         if let Some(c) = turn {
-            let moved = if let Some(Counted::By(n)) = how { Some(n) } else { None };
-            self.keeps(e, c, moved, matches!(how, Some(Counted::Zero)));
+            self.keeps(e, c, how.as_ref(), v.first().and_then(Option::as_ref));
         }
         for x in changed {
             let Some((l, path)) = part_of(self.ck, x) else { continue };
@@ -1584,6 +1710,8 @@ impl Flow<'_, '_> {
 
     fn matched(&mut self, scrutinee: Option<ExprId>, arms: &[crate::Arm]) {
         let v = scrutinee.and_then(|s| self.value(s)).map(|v| (self.stamps_of(&v), v));
+        let pats: Vec<PatId> = arms.iter().filter_map(|a| a.pat).collect();
+        let subject = scrutinee.map(|s| self.subject(s, &pats, v.as_ref().map(|v| v.1.clone()))).unwrap_or_default();
         let mut rest = std::mem::take(&mut self.st);
         let mut ends = Vec::new();
         for (n, a) in arms.iter().enumerate() {
@@ -1593,7 +1721,7 @@ impl Flow<'_, '_> {
                 self.here(self.ck.body.pat(p).span);
             }
             let (says, whole) = match a.pat {
-                Some(p) => self.pattern(p, v.as_ref()),
+                Some(p) => self.pattern(p, &subject),
                 None => (Some(Form::All(Vec::new())), true),
             };
             self.arm(a, says.as_ref(), &arms[n + 1..]);
@@ -1630,40 +1758,6 @@ impl Flow<'_, '_> {
         let end = out.fold(first, |a, b| self.meet(a, b));
         let end = self.meet(end, rest);
         self.go_to(end);
-    }
-
-    /// What `v` meets when it matches `p`, and whether that is all the
-    /// pattern asks.
-    fn pattern(&self, p: PatId, v: Option<&Linear>) -> (Option<Form>, bool) {
-        let whole = matches!(self.ck.body.pat(p).ty, Ty::Int(_));
-        let int = |l: &Lit| match l {
-            Lit::Int(n) if whole => Some(*n),
-            _ => None,
-        };
-        let within = |lo: i128, hi: i128| {
-            let v = v?;
-            Some(Form::All(vec![Linear::constant(lo).at_most(v, 0)?, v.at_most(&Linear::constant(hi), 0)?]))
-        };
-        match &self.ck.body.pats[p.0 as usize].kind {
-            PatKind::Wild | PatKind::Bind(_) => (Some(Form::All(Vec::new())), true),
-            PatKind::Lit(l) => {
-                let f = int(l).and_then(|n| within(n, n));
-                let whole = f.is_some();
-                (f, whole)
-            }
-            PatKind::Range { lo, hi, inclusive } => {
-                let ends = int(lo).zip(int(hi));
-                let f = ends.and_then(|(lo, hi)| within(lo, if *inclusive { hi } else { hi - 1 }));
-                let whole = f.is_some();
-                (f, whole)
-            }
-            PatKind::Or(parts) => {
-                let all: Vec<(Option<Form>, bool)> = parts.iter().map(|p| self.pattern(*p, v)).collect();
-                let whole = all.iter().all(|a| a.1);
-                (all.into_iter().map(|a| a.0).collect::<Option<Vec<_>>>().map(Form::Any), whole)
-            }
-            _ => (None, false),
-        }
     }
 
     /// The names `p` binds begin; one that is the whole value is `v`.
@@ -1773,7 +1867,12 @@ impl Flow<'_, '_> {
             head(self, &standing);
             self.trying += 1;
             self.loops.push(frame(&standing));
+            let tried = self.matters_to(&standing, parts);
+            let all = tried.map(|t| std::mem::replace(&mut self.tests.matters, t));
             turn(self);
+            if let Some(all) = all {
+                self.tests.matters = all;
+            }
             self.trying -= 1;
             let mut backs = self.loops.pop().unwrap_or_default().continues;
             backs.push(std::mem::take(&mut self.st));
@@ -1792,6 +1891,27 @@ impl Flow<'_, '_> {
         let frame = self.loops.pop().unwrap_or_default();
         self.st = State::default();
         frame.breaks.into_iter().fold(end, |a, b| self.meet(a, b))
+    }
+
+    /// What a reading that only tries the candidates of `standing` looks
+    /// into, of the `parts` of a loop: what names a local of the group of a
+    /// place they name. Nothing else is ever said of them.
+    fn matters_to(&self, standing: &[(Rc<Fact>, bool)], parts: &[ExprId]) -> Option<Vec<bool>> {
+        let near = self.groups.as_ref()?;
+        let mut groups: SmallVec<[usize; 8]> = SmallVec::new();
+        for (f, _) in standing.iter().filter(|s| s.1) {
+            for p in f.places() {
+                let g = near.group(self.local_of(p)?);
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+        let mut found = vec![false; self.ck.body.exprs.len()];
+        for &p in parts {
+            near.name(self.ck, p, &|l| groups.contains(&near.group(l)), &mut found);
+        }
+        Some(found)
     }
 
     // ---------------------------------------------------------- conditions
@@ -1871,17 +1991,14 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// The call `e` changes a list whose type has the condition `c`, whose
-    /// count moves by `moved` or becomes 0: it still meets it, or this is
-    /// an error, since a check would come after the change.
-    fn keeps(&mut self, e: ExprId, c: u32, moved: Option<i128>, cleared: bool) {
+    /// The call `e` changes a collection whose type has the condition `c`,
+    /// and whose count moves as `how` says, `more` being the count of the
+    /// argument: it still meets it, or this is an error, since a check
+    /// would come after the change.
+    fn keeps(&mut self, e: ExprId, c: u32, how: Option<&Counted>, more: Option<&Linear>) {
         let Some((r, func)) = receiver_of(self.ck, e) else { return };
-        let after = match moved {
-            _ if cleared => Some(Linear::constant(0)),
-            Some(by) => self.count_at(r).and_then(|at| at.plus(&Linear::constant(by))),
-            None => None,
-        };
-        let goal = after.and_then(|a| self.asked(c, &a));
+        let before = matches!(how, Some(Counted::NoMore)).then(|| self.st.clone());
+        let goal = how.and_then(|how| self.kept_after(r, c, how, more));
         let proved = !self.st.live || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         if self.ck.reports() {
             let (_, facts, limit) = self.reasons(goal.as_ref());
@@ -1889,8 +2006,46 @@ impl Flow<'_, '_> {
             let entry = self.ck.entry("type", self.ck.range(e), &cond.name, cond.text.clone(), proved, facts);
             self.ck.tell(facts_report::Entry { limit, ..entry });
         }
+        if let Some(before) = before {
+            self.st = before;
+        }
         if !proved {
             self.ck.may_break(e, func, r, c, true);
+        }
+    }
+
+    /// What is to prove for the collection `r` to meet `c` after an
+    /// operation that moves its count as `how` says.
+    fn kept_after(&mut self, r: ExprId, c: u32, how: &Counted, more: Option<&Linear>) -> Option<Form> {
+        let none = Linear::default();
+        if let Counted::Zero = how {
+            return self.asked(c, &none);
+        }
+        let at = self.count_at(r)?;
+        let moved = |n: i128| at.plus(&Linear::constant(n));
+        match how {
+            Counted::By(n) => self.asked(c, &moved(*n)?),
+            Counted::Within(lo, hi) => {
+                let each: Option<Vec<_>> = (*lo..=*hi).map(|n| self.asked(c, &moved(n)?)).collect();
+                each.map(Form::All)
+            }
+            // An empty list stays as it is.
+            Counted::LastGone => Some(Form::Any(vec![at.at_most(&none, 0)?, self.asked(c, &moved(-1)?)?])),
+            Counted::Plus => {
+                // At least none are added.
+                let more = more
+                    .cloned()
+                    .unwrap_or_else(|| Linear::place(self.place_typed(Key::Value(Unnamed::At(r)), self.ck.ty(r))));
+                self.asked(c, &at.plus(&more)?)
+            }
+            Counted::NoMore => {
+                let new = self.place_typed(Key::Value(Unnamed::At(r)), self.ck.ty(r));
+                self.places[new].named = "the new count".into();
+                let new = Linear::place(new);
+                self.st.facts.add(&new.at_most(&at, 0)?);
+                self.asked(c, &new)
+            }
+            Counted::Zero => None,
         }
     }
 
@@ -1900,6 +2055,7 @@ impl Flow<'_, '_> {
         let count = !matches!(ty, Ty::Int(_)) && self.float(ty).is_none();
         let at = Linear::place(self.place_typed(Key::Value(Unnamed::At(e)), ty));
         let held = match self.ck.kind(e) {
+            _ if self.ck.known_of.contains_key(&e) => self.ck.known_of.get(&e).copied(),
             ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
             _ => self.ck.assigned_cond(e),
         };
@@ -1934,7 +2090,7 @@ impl Flow<'_, '_> {
                 let Some(i) = n.param.filter(|_| !self.olds.iter().any(|o| o.0.same(n))) else { continue };
                 let l = self.ck.named_params()[i];
                 let now = self.part(l, &[], n);
-                let old = self.kept_as_old(l, if n.count { Ty::Unit } else { n.ty }, now.as_ref());
+                let old = self.kept_as_old(l, n, now.as_ref());
                 self.here(self.ck.cx.hir.funcs[self.ck.func.0 as usize].span);
                 if let Some(f) = now.and_then(|now| old.equals(&now)) {
                     self.st.facts.add(&f);
@@ -1946,13 +2102,15 @@ impl Flow<'_, '_> {
 
     /// A new place for what `l`, read as `now`, holds here, with what is
     /// known of it (32.5).
-    fn kept_as_old(&mut self, l: LocalId, ty: Ty, now: Option<&Linear>) -> Linear {
+    fn kept_as_old(&mut self, l: LocalId, n: &Named, now: Option<&Linear>) -> Linear {
+        let ty = parts::held_type(n);
         let float = self.float(ty).is_some();
-        let count = !matches!(ty, Ty::Int(_)) && !float;
+        let count = !matches!(ty, Ty::Int(_)) && !n.asks.of_kind() && !float;
         let new = self.place_typed(Key::Old(l, count), ty);
+        self.places[new].asks = n.asks;
         if let Some(now) = now {
             let place = now.terms[0].0;
-            if matches!(self.places[place].key, Key::Field(..) | Key::FieldCount(..)) {
+            if self.places[place].key.path().is_some_and(|(_, path)| !path.is_empty()) {
                 self.places[new].named = self.shown_place(place);
             }
             let at = self.st.facts.now;
@@ -1990,7 +2148,7 @@ impl Flow<'_, '_> {
             let whole = Named {
                 param: Some(i),
                 path: Vec::new(),
-                count,
+                asks: if count { Asks::Count } else { Asks::Itself },
                 old: true,
                 part: None,
                 ty: if count { Ty::INT } else { ty },
@@ -2009,7 +2167,7 @@ impl Flow<'_, '_> {
                 if n == whole && !v.iter().enumerate().any(given) {
                     continue;
                 }
-                let old = self.kept_as_old(l, if n.count { Ty::Unit } else { n.ty }, Some(&now));
+                let old = self.kept_as_old(l, &n, Some(&now));
                 for v in v.iter_mut().flatten() {
                     let by = v.terms.iter().find(|t| t.0 == place).map(|t| t.1);
                     let moved = by.and_then(|c| v.plus(&old.minus(&now)?.times(c.into())?));
@@ -2043,7 +2201,7 @@ impl Flow<'_, '_> {
         let mut each = Vec::new();
         for n in &c.named {
             each.push(match n.param {
-                None if n.path.is_empty() => result?.clone(),
+                None if n.path.is_empty() && !n.asks.of_kind() => result?.clone(),
                 None => self.part_or_new(e?, n),
                 Some(_) if n.old => self.olds.iter().find(|o| o.0.same(n))?.1.clone(),
                 Some(i) => self.part(self.ck.named_params()[i], &[], n)?,
@@ -2065,7 +2223,7 @@ impl Flow<'_, '_> {
                     continue;
                 }
                 let Some((l, value)) = pledge.args[i] else { return };
-                if !n.path.is_empty() {
+                if !n.path.is_empty() || n.asks.of_kind() {
                     each.extend(self.part(l, &[], n));
                     continue;
                 }
@@ -2194,6 +2352,17 @@ impl Flow<'_, '_> {
             if let Some(t) = n.float() {
                 return Self::shown_float(v, t).map(|x| format!("`{}` is {x}", n.name));
             }
+            if n.asks.yes_or_no() {
+                let set = self.known_set(Set::between(0, 1), v);
+                let (lo, hi) = set.ends()?;
+                let word = &self.ck.words_of(n.asks)[usize::from(lo == 0)];
+                return (lo == hi).then(|| format!("`{}` is {word}", n.name));
+            }
+            if let Some((adt, count)) = self.variants(n.ty).filter(|_| n.asks == Asks::Variant) {
+                let (lo, hi) = self.known_set(Set::between(0, count as i128 - 1), v).ends()?;
+                let name = &self.ck.cx.hir.adt(adt).variants.get(usize::try_from(lo).ok()?)?.name;
+                return (lo == hi).then(|| format!("`{}` is `{name}`", n.name));
+            }
             let set = self.known_set(Set::all(), v);
             let (lo, hi) = set.ends()?;
             (set.0.len() == 1 && set != Set::all()).then(|| format!("`{}` is {}", n.name, span_text(lo, hi)))
@@ -2220,7 +2389,7 @@ impl Flow<'_, '_> {
         args: &[(usize, ExprId)],
         v: &[Option<Linear>],
         olds: &[(Named, Linear)],
-        given: &[(Named, Linear, Vec<u32>)],
+        given: &[(Named, Linear, Stamps)],
     ) -> Option<Linear> {
         let ty = self.ck.ty(e);
         let numeric = self.measured(ty);
@@ -2231,13 +2400,13 @@ impl Flow<'_, '_> {
             let mut each = Vec::new();
             for n in &c.named {
                 let found = match n.param {
-                    None if n.path.is_empty() => result.clone(),
+                    None if n.path.is_empty() && !n.asks.of_kind() => result.clone(),
                     None => Some(self.part_or_new(e, n)),
                     Some(_) if n.old => olds.iter().find(|o| o.0.same(n)).map(|o| o.1.clone()),
                     // An `inout` parameter is what its place holds now.
                     Some(i) => args.iter().position(|a| a.0 == i).and_then(|k| {
                         let inout = self.ck.takes_inout(func, i);
-                        if inout || !n.path.is_empty() {
+                        if inout || !n.path.is_empty() || n.asks.of_kind() {
                             return self.field_after(args[k].1, n, inout, given);
                         }
                         v[k].clone()
@@ -2245,8 +2414,9 @@ impl Flow<'_, '_> {
                 };
                 // An argument that is no place: a place no fact names.
                 let blank = |f: &mut Self| {
-                    let ty = if n.count { Ty::Unit } else { n.ty };
-                    Linear::place(f.place_typed(Key::Value(Unnamed::At(e)), ty))
+                    let p = f.place_typed(Key::Value(Unnamed::At(e)), parts::held_type(n));
+                    f.places[p].asks = n.asks;
+                    Linear::place(p)
                 };
                 each.push(match found {
                     Some(v) => v,
@@ -2274,7 +2444,30 @@ impl Flow<'_, '_> {
         facts.extend(said.iter().flatten().flat_map(|g| self.said_of(g)));
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
         let entry = self.ck.entry("type", self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
-        self.ck.tell(facts_report::Entry { limit, ..entry })
+        // A test names the arguments of a type that has some.
+        let held = if proved || self.ck.cx.hir.has_params(cond.ty) { Held::Unknown } else { self.held_as(ask.value) };
+        self.ck.tell(facts_report::Entry { limit, held, ..entry })
+    }
+
+    /// How a test of the value `e` is remembered.
+    fn held_as(&self, e: ExprId) -> Held {
+        let Some((l, path)) = field_of(self.ck, e).filter(|f| self.is_place(f.0)) else { return Held::Loose };
+        let body = &self.ck.body;
+        if !path.is_empty() || body.locals[l.0 as usize].mutable {
+            return Held::Place;
+        }
+        if body.params.contains(&l) {
+            let is_free = matches!(self.ck.cx.hir.funcs[self.ck.func.0 as usize].kind, crate::FuncKind::Free);
+            return if is_free { Held::Parameter } else { Held::Place };
+        }
+        let given = body.exprs.iter().find_map(|x| match &x.kind {
+            ExprKind::Block { stmts, .. } => stmts.iter().find_map(|s| match s {
+                Stmt::Let { local, init: Some(v) } if *local == l => Some(*v),
+                _ => None,
+            }),
+            _ => None,
+        });
+        given.map_or(Held::Place, |v| Held::Let(self.ck.range(v).start().into()))
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those
@@ -2293,12 +2486,44 @@ impl Flow<'_, '_> {
             }
             (None, None) => Vec::new(),
         };
+        (proof.is_some(), self.in_words(shown), limit)
+    }
+
+    /// Keeps what is known of the variable or the field `e` where it is
+    /// read, its value being `v`. Code read twice keeps what holds both
+    /// times.
+    fn note_known(&mut self, e: ExprId, v: Option<&Linear>) {
+        if !matches!(self.ck.kind(e), ExprKind::Local(_) | ExprKind::Field { .. }) {
+            return;
+        }
+        let Some(&[(p, 1)]) = v.map(|v| v.terms.as_slice()) else { return };
+        // A float is a rank from above and one from below.
+        let is_float = self.float(self.ck.ty(e)).is_some();
+        let named = |q: &usize| *q == p || is_float && *q == p + 1;
+        let shown = self.st.facts.list.iter().filter(|f| f.places().iter().any(named)).collect();
+        let mut facts = self.in_words(shown);
+        // What has no name is text of the program, which may move.
+        facts.retain(|f| !f.0.contains('\u{1}'));
+        let range = self.ck.range(e);
+        let known = self.known.as_mut().unwrap();
+        match known.iter_mut().find(|k| k.range == range) {
+            Some(k) => k.facts.retain(|f| facts.contains(f)),
+            None => known.push(crate::Known { range, facts }),
+        }
+    }
+
+    /// `shown` in words, each with where it was learned.
+    fn in_words(&self, shown: Vec<&Rc<Fact>>) -> Vec<(String, u32)> {
         let mut said: Vec<(String, u32)> = Vec::new();
-        let mut from = shown.into_iter().filter(|f| f.at != BY_TYPE).peekable();
+        let mut from = shown.into_iter().filter(|f| f.at != BY_TYPE && !self.is_decided(&f.form)).peekable();
         while let Some(f) = from.next() {
             // `a <= b` and `b <= a`, learned together, are `a == b`.
             let same = match (&f.form, from.peek().map(|g| &g.form)) {
-                (Form::One(a), Some(Form::One(b))) if from.peek().is_some_and(|g| g.at == f.at) && opposite(a, b) => {
+                (Form::One(a), Some(Form::One(b)))
+                    if from.peek().is_some_and(|g| g.at == f.at)
+                        && opposite(a, b)
+                        && (a.terms.len() > 1 || !self.is_yes_or_no(&f.form)) =>
+                {
                     Some(self.shown_line(a, "==", 0))
                 }
                 _ => None,
@@ -2312,7 +2537,7 @@ impl Flow<'_, '_> {
                 said.push(line);
             }
         }
-        (proof.is_some(), said, limit)
+        said
     }
 
     pub(super) fn shown(&self, f: &Form) -> String {
@@ -2320,10 +2545,25 @@ impl Flow<'_, '_> {
             Form::Any(parts) if inside_and && parts.len() > 1 && !leaves_one(parts) => format!("({})", self.shown(p)),
             _ => self.shown(p),
         };
+        // `c <= 1 and 1 <= c` of the number of a variant is `c is Green`.
+        if let Form::All(parts) = f
+            && let [Form::One(i), Form::One(j), rest @ ..] = parts.as_slice()
+            && self.is_of_variant(i)
+            && opposite(i, j)
+        {
+            let first = self.shown_line(i, "==", 0);
+            return match rest {
+                [] => first,
+                [one] => format!("{first} and {}", part(one, true)),
+                _ => format!("{first} and {}", self.shown(&Form::All(rest.to_vec()))),
+            };
+        }
         let all = |parts: &[Form], by: &str| parts.iter().map(|p| part(p, by == " and ")).collect::<Vec<_>>().join(by);
         match f {
             Form::One(i) if i.terms.iter().any(|t| t.0 >= CALLED) => self.shown_call(i),
-            Form::One(i) if self.is_yes_or_no(f) => self.shown_yes_or_no(i),
+            Form::One(i) if self.is_yes_or_no(f) && (i.terms.len() == 1 || self.follows(i).is_some()) => {
+                self.shown_yes_or_no(i)
+            }
             Form::One(i) if i.k.number() == Some(-1) && i.terms.iter().any(|t| t.1 > 0) && i.terms.len() > 1 => {
                 self.shown_line(i, "<", 1)
             }
@@ -2332,6 +2572,11 @@ impl Flow<'_, '_> {
             Form::Any(parts) => match parts.as_slice() {
                 [Form::One(i), Form::One(j)] if leaves_one(parts) => {
                     self.shown_line(if i.terms.first().is_some_and(|t| t.1 > 0) { i } else { j }, "!=", 1)
+                }
+                // The number below that of every variant is none.
+                _ if parts.iter().any(|p| self.is_no_variant(p)) => {
+                    let rest: Vec<Form> = parts.iter().filter(|p| !self.is_no_variant(p)).cloned().collect();
+                    all(&rest, " or ")
                 }
                 _ => all(parts, " or "),
             },
@@ -2342,8 +2587,8 @@ impl Flow<'_, '_> {
     /// taken away on the right, and the number, `more` added, where it is
     /// not negative.
     fn shown_line(&self, i: &Ineq, op: &str, more: i128) -> String {
-        if let Some(bound) = self.shown_bound(i) {
-            return bound;
+        if let Some(text) = self.shown_bound(i).or_else(|| self.shown_variant(i, op)) {
+            return text;
         }
         let k = i.k.number().unwrap_or(0) + more;
         let side = |sign: i64| -> Vec<(usize, i64)> {
@@ -2409,7 +2654,12 @@ impl Flow<'_, '_> {
         };
         match &self.places[p].key {
             Key::Local(l) => self.ck.body.locals[l.0 as usize].name.clone(),
-            Key::Null(l) | Key::Flag(l) => self.ck.body.locals[l.0 as usize].name.clone(),
+            Key::Null(l, path) | Key::Flag(l, path) | Key::Variant(l, path) | Key::Is(l, path, _)
+                if path.is_empty() =>
+            {
+                self.ck.body.locals[l.0 as usize].name.clone()
+            }
+            Key::Null(..) | Key::Flag(..) | Key::Variant(..) | Key::Is(..) => self.places[p].named.clone(),
             Key::Low(..) => self.shown_place(p - 1),
             Key::Count(l) => {
                 let local = &self.ck.body.locals[l.0 as usize];

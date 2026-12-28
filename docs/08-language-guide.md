@@ -544,6 +544,73 @@ fun main() {
 7
 ```
 
+A clause can also ask whether a `Bool` is true, or whether a value is `null`:
+
+```kotlin dovy
+fun price(cents: Int, member: Bool, discount: Int): Int
+    requires discount == 0 or member
+{
+    return cents - discount
+}
+
+fun greet(name: String?): String
+    requires name != null
+{
+    return "Hello, ${name.upper()}"
+}
+
+fun main() {
+    print(price(500, true, 50))
+    print(greet("Ada"))
+}
+```
+
+```text
+450
+Hello, ADA
+```
+
+After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
+
+Or which case of an enum a value is, and of which type an object is:
+
+```kotlin dovy
+enum Order {
+    Draft
+    Paid(cents: Int)
+    Sent
+}
+
+fun send(order: Order): Order
+    requires order is Paid
+    ensures result == Order.Sent
+{
+    return Order.Sent
+}
+
+open class Animal(pub let name: String)
+
+class Dog(name: String, pub let tricks: Int) : Animal(name)
+
+fun show(animal: Animal): String
+    requires animal is Dog
+{
+    return "${animal.name} knows ${animal.tricks} tricks"
+}
+
+fun main() {
+    print(send(Order.Paid(500)))
+    print(show(Dog("Rex", 3)))
+}
+```
+
+```text
+Sent
+Rex knows 3 tricks
+```
+
+`send(Order.Draft)` does not compile, and neither does `send(send(order))`: the first call ensures that its result is `Sent`. After `requires animal is Dog`, the body uses `animal` as a `Dog`.
+
 ### A property you name
 
 "This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:

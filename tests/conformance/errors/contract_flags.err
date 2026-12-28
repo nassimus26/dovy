@@ -1,0 +1,78 @@
+error: `n` is never null
+  --> contract_flags.dovy:17:14
+   |
+17 |     requires n != null
+   |              ^
+   |
+help: leave the test out
+error: `a + b` is not a name a clause can test for null
+  --> contract_flags.dovy:23:14
+   |
+23 |     requires a + b == null
+   |              ^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `1` is not a condition a clause can state
+  --> contract_flags.dovy:29:23
+   |
+29 |     ensures result == 1
+   |                       ^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `off` ensures `not result`, which never holds here: `result` is true
+  --> contract_flags.dovy:37:12
+   |
+37 |     return true
+   |            ^^^^
+   |
+help: give a result that meets the clause, or change the clause
+error: `named` requires `name != null`, which never holds here: `name` is null
+  --> contract_flags.dovy:54:11
+   |
+54 |     print(named(name))
+   |           ^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `open` is a `var` field of a class, which code out of sight can change
+  --> contract_flags.dovy:64:18
+   |
+64 |         requires open
+   |                  ^^^^
+   |
+help: a clause names a `let` field, or a field of a value (32.5)
+error: `share` requires `not strict or people > 0`, which never holds here: `strict` is true, `people` is 0
+  --> contract_flags.dovy:70:11
+   |
+70 |     print(share(10, 0, true))
+   |           ^^^^^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `named` requires `name != null`, which never holds here: `name` is null
+  --> contract_flags.dovy:71:11
+   |
+71 |     print(named(null))
+   |           ^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `share` requires `not strict or people > 0`, which never holds here: `strict` is true, `people` is 0
+  --> contract_flags.dovy:74:15
+   |
+74 |         print(share(10, 0, strict))
+   |               ^^^^^^^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `name` may be null (its type is `String?`)
+  --> contract_flags.dovy:81:17
+   |
+81 |     return name.byteCount + other.byteCount
+   |                 ^^^^^^^^^
+   |
+help: check it first (`if x != null`), or use `?.` or `??`
+error: `other` may be null (its type is `String?`)
+  --> contract_flags.dovy:81:35
+   |
+81 |     return name.byteCount + other.byteCount
+   |                                   ^^^^^^^^^
+   |
+help: a `var` is not narrowed by a null check, since it can change; copy it to a `let` first, or use `?.` or `??`
+error: could not compile `contract_flags`: 11 errors

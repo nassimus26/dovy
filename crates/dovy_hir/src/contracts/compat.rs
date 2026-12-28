@@ -15,7 +15,7 @@ use smallvec::smallvec;
 
 use dovy_syntax::SyntaxKind::*;
 
-use super::{COUNTED, Named, Reader, Said, form_of, no_field, old_of};
+use super::{Asks, COUNTED, Named, Reader, Said, form_of, no_field, old_of};
 use crate::check::known::Linear;
 use crate::check::prove::{BY_TYPE, Exact, Fact, Facts, Form, Ineq};
 use crate::ty::IntTy;
@@ -110,7 +110,7 @@ fn compared(said: &Said, out: &mut Vec<Linear>) {
         Said::All(parts) | Said::Any(parts) => parts.iter().for_each(|p| compared(p, out)),
         Said::Not(a) => compared(a, out),
         Said::Compare(_, a, b) => out.extend(a.minus(b)),
-        Said::Call(_) => {}
+        Said::Yes(_) | Said::Variant(..) | Said::Call(_) => {}
         // No type of a float is read here.
         Said::Bound(..) => {}
     }
@@ -187,7 +187,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
             let [of] = r.named.as_slice() else { return None };
             // A place that changes meets it on entry and at the end.
             for (p, _) in
-                named.iter().enumerate().filter(|(_, n)| n.param == param_at && n.count == of.count && n.part.is_none())
+                named.iter().enumerate().filter(|(_, n)| n.param == param_at && n.asks == of.asks && n.part.is_none())
             {
                 given.push(moved(form_of(&said, 1)?, p));
                 let mut own = Vec::new();
@@ -199,12 +199,12 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     }
     let at_least = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, -1)], k: Exact::new(-n) });
     let at_most = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, 1)], k: Exact::new(n) });
-    given.extend((0..named.len()).filter(|&p| named[p].count).map(|p| at_least(p, 0)));
+    given.extend((0..named.len()).filter(|&p| named[p].asks == Asks::Count).map(|p| at_least(p, 0)));
 
     let whole = |n: &Named| n.param.map_or(q.result.as_ref(), |i| Some(known[i].0));
     let ends: Vec<(i128, i128)> = named
         .iter()
-        .map(|n| int_of(if n.count { "Int" } else { &whole(n)?.base }).map(|(_, lo, hi)| (lo, hi)))
+        .map(|n| int_of(if n.asks == Asks::Count { "Int" } else { &whole(n)?.base }).map(|(_, lo, hi)| (lo, hi)))
         .collect::<Option<_>>()?;
     let mut facts = Facts::default();
     from.iter().chain(&given).for_each(|f| facts.add(f));

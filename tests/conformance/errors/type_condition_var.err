@@ -54,20 +54,6 @@ error: `clear` could leave in `names` what is not a `NonEmpty`
    |     ^^^^^^^^^^^^^
    |
 help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
-error: `sort` could leave in `names` what is not a `NonEmpty`
-  --> type_condition_var.dovy:27:5
-   |
-27 |     names.sort()
-   |     ^^^^^^^^^^^^
-   |
-help: a `NonEmpty` meets `it.count > 0`: change a copy and assign it back
-error: `addAll` could leave in `names` what is not a `NonEmpty`
-  --> type_condition_var.dovy:28:5
-   |
-28 |     names.addAll([2])
-   |     ^^^^^^^^^^^^^^^^^
-   |
-help: a `NonEmpty` meets `it.count > 0`: change a copy and assign it back
 error: `removeLast` could leave in `names` what is not a `NonEmpty`
   --> type_condition_var.dovy:29:21
    |
@@ -82,4 +68,4 @@ error: this is never a `NonEmpty`: its count is 0
    |             ^^
    |
 help: a `NonEmpty` meets `it.count > 0`
-error: could not compile `type_condition_var`: 12 errors
+error: could not compile `type_condition_var`: 10 errors

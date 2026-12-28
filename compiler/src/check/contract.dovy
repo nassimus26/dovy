@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, Bind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
-import hir.{Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum}
+import hir.{Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
@@ -35,12 +35,40 @@ internal value HeldName(internal name: ClauseName, internal local: Int)
 // itself or, without `whole`, that has it as its part.
 internal value PartRead(internal local: Int, internal whole: Bool)
 
-// What a clause names, read by a check: a local, a field of it, or the
-// count of one of them, and what divides it.
+// The parameters that `said`, or with `holds` false its contrary, says are
+// not null, or of a type, whatever else it says.
+fun filledBy(said: ClauseSaid, holds: Bool, named: List<ClauseName>, out: inout List<(Int, Type?)>) {
+    match said {
+        ClauseSaid.All(a, b) if holds     -> {
+            filledBy(a, holds, named, &out)
+            filledBy(b, holds, named, &out)
+        }
+        ClauseSaid.Any(a, b) if not holds -> {
+            filledBy(a, holds, named, &out)
+            filledBy(b, holds, named, &out)
+        }
+        ClauseSaid.Not(a)                 -> { filledBy(a, not holds, named, &out) }
+        ClauseSaid.Yes(at)                -> {
+            let n = named[at]
+            if n.param < 0 or not n.path.isEmpty or n.old {
+                return
+            }
+            match n.asks {
+                Asks.Null if not holds -> { out.add((n.param, null)) }
+                Asks.Is(t) if holds    -> { out.add((n.param, t)) }
+                else                   -> {}
+            }
+        }
+        else                              -> {}
+    }
+}
+
+// What a clause names, read by a check: what is asked of a local, or of a
+// field of it, and what divides it.
 value NamedRead(
     local: Int,
     path: List<Int>,
-    count: Bool,
+    asks: Asks,
     ty: Type,
     by: Int = 0,
     isRest: Bool = false,
@@ -134,13 +162,13 @@ extend BodyCk {
         held.add(-1)
         if receiver >= 0 and on.0 < 0 {
             held[params.count] = objectOf(receiver)
-            holdNamed(f, params.count, &now)
+            holdNamed(f, params.count, ty(held[params.count]), &now)
         }
         for k in 0..<items.count {
             let i = places[k]
             if params[i].isInout {
                 held[i] = items[k]
-                holdNamed(f, i, &now)
+                holdNamed(f, i, ty(items[k]), &now)
                 continue
             }
             let t = ty(items[k])
@@ -167,11 +195,12 @@ extend BodyCk {
 
     // A temporary for each number the clauses of `f` name of what is given
     // for the parameter `i`.
-    fun holdNamed(f: Int, i: Int, now: inout List<HeldName>) {
+    fun holdNamed(f: Int, i: Int, ty: Type, now: inout List<HeldName>) {
         for c in clausesOf(f, false) {
             for n in c.named {
                 if n.param == i and heldAs(now, n) < 0 {
-                    now.add(HeldName(n, temp(n.ty)))
+                    // The enum may be made of the types of this call.
+                    now.add(HeldName(n, temp(if n.asks == Asks.Variant then partTy(ty, n.path) else n.ty)))
                 }
             }
         }
@@ -192,6 +221,63 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
+    // A parameter that a `requires` says is not null, or a `T`, is read as a
+    // `T` in the body, as after `if a != null` and `if a is T`.
+    internal fun requiredTypes() {
+        self.testedTypes()
+        var all: List<(Int, Type?)> = []
+        for c in clausesOf(func, false) {
+            filledBy(c.said, true, c.named, &all)
+        }
+        let params = ownParams()
+        for (i, of) in all {
+            if i < params.count {
+                let l = params[i]
+                let t = of ?? types.inner(body.locals[l].ty)
+                if t != null and not body.locals[l].mutable {
+                    self.narrow.add(Fact(l, t))
+                }
+            }
+        }
+    }
+
+    // Whether a value held by an `any` can be of the type its clauses test
+    // it for.
+    fun testedTypes() {
+        for c in program.contracts[func] ?? [] {
+            for n in c.named {
+                let to = match n.asks {
+                    Asks.Is(t) -> t
+                    else       -> continue
+                }
+                // A clause of a trait's member is read where it is written.
+                if declNode < 0 or c.start < tree.starts[declNode] or c.end > tree.ends[declNode] {
+                    continue
+                }
+                let all = namedParams()
+                let from = if n.param < 0 then program.funcs[func].ret else body.locals[all[n.param]].ty
+                self.testable(partTy(from, n.path), to, c.start, c.end)
+            }
+        }
+    }
+
+    // The type of the field of a `t` that `path` leads to.
+    fun partTy(t: Type, path: List<Int>): Type {
+        var ty = t
+        for index in path {
+            let adt = types.adtOf(ty)
+            if adt < 0 {
+                return ty
+            }
+            let raw = self.fieldTy(adt, index) ?? return ty
+            let gens = program.adts[adt].generics
+            let args = types.argsOf(ty)
+            let binds = List.generate(min(gens.count, args.count)) { i -> Bind(gens[i], args[i]) }
+            ty = types.subst(raw, binds)
+        }
+        return ty
+    }
+
     // Checks the clauses at `at`, the statement before the call.
     internal fun checkPledge(at: Int, clauses: List<Clause>, p: Pledge) {
         let x = body.exprs[at]
@@ -210,7 +296,7 @@ extend BodyCk {
                     let local = heldAs(p.now, n)
                     if not kept.contains(local) {
                         let place = copiedPlace(p.held[n.param])
-                        let read = partRead(place, n.path, n.count, x.start, x.end)
+                        let read = partRead(place, n.path, n.asks, x.start, x.end)
                         stmts.add(Stmt(S_LET, local, read, -1))
                         kept.add(local)
                     }
@@ -360,7 +446,7 @@ extend BodyCk {
         var stmts: List<Stmt> = []
         for o in olds {
             let read = readNamed(
-                NamedRead(namedParams()[o.name.param], o.name.path, o.name.count, o.name.ty),
+                NamedRead(namedParams()[o.name.param], o.name.path, o.name.asks, o.name.ty),
                 x.start,
                 x.end,
             )
@@ -519,7 +605,7 @@ extend BodyCk {
             let n = c.named[k]
             let r = reads[k]
             let path = if r.whole then [] else n.path
-            divided.add(NamedRead(r.local, path, n.count and not r.whole, n.ty, n.by, n.isRest))
+            divided.add(NamedRead(r.local, path, if r.whole then Asks.Itself else n.asks, n.ty, n.by, n.isRest))
         }
         return divided
     }
@@ -550,7 +636,8 @@ extend BodyCk {
             items.add(-1)
             before = ""
             texts.add("")
-            items.add(readNamed(divided[k], start, end))
+            let read = readNamed(divided[k], start, end)
+            items.add(self.kindText(read, c.named[k].asks, start, end))
         }
         if before != "" {
             texts.add(before)
@@ -574,7 +661,7 @@ extend BodyCk {
     fun readNamed(n: NamedRead, start: Int, end: Int): Int {
         let read = alloc(E_LOCAL, body.locals[n.local].ty, start, end)
         read.a = n.local
-        let id = partRead(body.exprs.count - 1, n.path, n.count, start, end)
+        let id = partRead(body.exprs.count - 1, n.path, n.asks, start, end)
         if n.by == 0 {
             return id
         }
@@ -587,26 +674,38 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
-    // The field of `base` that `path` leads to, or its count. A clause
+    // What is asked of the field of `base` that `path` leads to. A clause
     // reads the fields its function sees, wherever it is checked.
-    fun partRead(base: Int, path: List<Int>, count: Bool, start: Int, end: Int): Int {
+    fun partRead(base: Int, path: List<Int>, asks: Asks, start: Int, end: Int): Int {
         var read = base
         for index in path {
-            let of = ty(read)
-            let adt = types.adtOf(of)
-            if adt < 0 {
-                return read
-            }
-            let raw = self.fieldTy(adt, index) ?? return read
-            let gens = program.adts[adt].generics
-            let args = types.argsOf(of)
-            let binds = List.generate(min(gens.count, args.count)) { i -> Bind(gens[i], args[i]) }
-            let field = alloc(E_FIELD, types.subst(raw, binds), start, end)
+            let field = alloc(E_FIELD, partTy(ty(read), [index]), start, end)
             field.a = read
             field.b = index
             read = body.exprs.count - 1
         }
-        return if count then memberOf(read, countName(body.exprs[read].ty), start, start, end) else read
+        if asks == Asks.Count {
+            return memberOf(read, countName(body.exprs[read].ty), start, start, end)
+        }
+        match asks {
+            Asks.Null  -> {}
+            Asks.Is(t) -> {
+                // What the value is always is no test.
+                if ty(read) == t {
+                    let yes = alloc(E_LIT, BOOL, start, end)
+                    yes.lit = Lit(L_BOOL, 1, "")
+                    return body.exprs.count - 1
+                }
+                let test = alloc(E_TYPE_TEST, BOOL, start, end)
+                test.a = read
+                test.target = t
+                return body.exprs.count - 1
+            }
+            else       -> { return read }
+        }
+        let test = alloc(E_IS_NULL, BOOL, start, end)
+        test.a = read
+        return body.exprs.count - 1
     }
 
     fun saidTest(
@@ -617,20 +716,32 @@ extend BodyCk {
         end: Int,
     ): Int =
         match said {
-            ClauseSaid.All(a, b)         -> bothTests(0, a, b, reads, calls, start, end)
-            ClauseSaid.Any(a, b)         -> bothTests(1, a, b, reads, calls, start, end)
-            ClauseSaid.Not(a)            -> {
+            ClauseSaid.All(a, b)           -> bothTests(0, a, b, reads, calls, start, end)
+            ClauseSaid.Any(a, b)           -> bothTests(1, a, b, reads, calls, start, end)
+            ClauseSaid.Not(a)              -> {
                 let test = saidTest(a, reads, calls, start, end)
                 let no = alloc(E_UNARY, BOOL, start, end)
                 no.b = U_NOT
                 no.a = test
                 body.exprs.count - 1
             }
-            ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, reads, start, end)
-            ClauseSaid.Call(k)           -> calls[k]
+            ClauseSaid.Compare(op, a, b)   -> compareSums(op, a, b, reads, start, end)
+            ClauseSaid.Yes(at)             -> readNamed(reads[at], start, end)
+            ClauseSaid.Case(at, adt, n)    -> {
+                let read = readNamed(reads[at], start, end)
+                let p = self.allocPat(P_VARIANT, ty(read), start, end)
+                p.a = adt
+                p.b = n
+                let pat = body.pats.count - 1
+                let test = alloc(E_MATCHES, BOOL, start, end)
+                test.a = read
+                test.b = pat
+                body.exprs.count - 1
+            }
+            ClauseSaid.Call(k)             -> calls[k]
             ClauseSaid.Bound(op, at, than) -> {
                 let read = readNamed(reads[at], start, end)
-                let lit = alloc(E_LIT, body.locals[reads[at].local].ty, start, end)
+                let lit = alloc(E_LIT, reads[at].ty, start, end)
                 lit.lit = Lit(L_FLOAT, 0, "$than")
                 comparedBy(op, read, body.exprs.count - 1, start, end)
             }

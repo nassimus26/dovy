@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A call of a function of type `Never` (2.11) ends the path, whatever the
+// caller holds: what it holds is let go of as the call fails.
+value Name(text: String, n: Int, key: String = "abc")
+value Pair(first: Name, second: Name)
+
+fun made(s: String): String = s + "!"
+
+fun stop(why: String): Never {
+    print("stop: $why")
+    fail(why)
+}
+
+fun pair(n: Int): Pair {
+    let first: Name? = if n > 5 { null } else { Name("h", 1, made("b")) }
+    let second: Name? = if n > 3 { null } else { Name("h", 2, made("c")) }
+    if first == null or second == null {
+        stop("none")
+    }
+    if n < 0 {
+        stop(made(first.key))
+    }
+    return Pair(first, second)
+}
+
+fun through(n: Int, end: (String) -> Never): String {
+    let s = made("$n")
+    let kept: Name? = if n > 1 { null } else { Name(s, n) }
+    if kept == null {
+        end(s)
+    }
+    return kept.text
+}
+
+fun main() {
+    print(pair(1))
+    print(catchFailure({ pair(4) }).ok())
+    print(catchFailure({ pair(6) }).ok())
+    print(catchFailure({ pair(-1) }).ok())
+    print(through(1, stop))
+    print(catchFailure({ through(2, stop) }).ok())
+}

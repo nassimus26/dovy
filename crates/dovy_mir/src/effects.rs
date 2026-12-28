@@ -262,8 +262,12 @@ impl Found {
 /// to `@NoAlloc` too, and has no task to give way to.
 pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     let mut out = Vec::new();
-    // A program shown as it was lowered, whose references were not moved.
-    let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
+    // A program shown as it was lowered, for a test of the passes: its
+    // references were not moved, and what a function gives back is still
+    // retained and let go of there. No program is built from it.
+    if std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1") {
+        return out;
+    }
     let locks = program.functions.iter().any(|f| f.marks.lock.is_some());
     let held = [Effect::Alloc, Effect::Fail, Effect::Count, Effect::Park];
     if !bare && !locks && !program.functions.iter().any(|f| held.iter().any(|e| f.marks.held(*e).is_some())) {
@@ -273,10 +277,6 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     ends.bare = bare;
     ends.lambdas = crate::lambdas::ends(program, &ends);
     for effect in held {
-        // What such a program counts, and lets go of, is not what it will.
-        if raw && matches!(effect, Effect::Count | Effect::Park) {
-            continue;
-        }
         let bare_main = |f: FuncId| matches!(effect, Effect::Alloc | Effect::Park) && bare && program.entry == Some(f);
         let marked: Vec<FuncId> = (0..program.functions.len() as u32)
             .map(FuncId)
@@ -642,10 +642,18 @@ fn read(
             let text_only = effect == Effect::Alloc && !ends.bare && matches!(block.term, Terminator::Fail { .. });
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
-                if effect != Effect::Fail
-                    && let Some(all) = ends.lambdas.get(i).and_then(|l| l.get(&(b, k)))
-                {
-                    mine.extend(all.iter().map(|g| (Step::LetGo(*g), s.loc)));
+                if effect != Effect::Fail {
+                    let locked = effect == Effect::Park && f.marks.lock.as_ref().is_some_and(|l| !l.parks);
+                    let own = (locked || f.marks.held(effect).is_some()).then_some(&ends.lambdas.promised);
+                    let mut all: Vec<FuncId> = Vec::new();
+                    for from in [Some(&ends.lambdas.all), own].into_iter().flatten() {
+                        for g in from.get(i).and_then(|l| l.get(&(b, k))).into_iter().flatten() {
+                            if !all.contains(g) {
+                                all.push(*g);
+                            }
+                        }
+                    }
+                    mine.extend(all.into_iter().map(|g| (Step::LetGo(g), s.loc)));
                 }
                 match &s.kind {
                     Stmt::Call { callee, args, .. } => match callee {
