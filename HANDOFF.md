@@ -186,11 +186,10 @@ a variant, of a trait, a `lazy let` and a type an annotation builds are done: `k
 code is trusted; `conds::unaliased` gives repositories and mappers the type an alias stands
 for. `@Soa` refuses such a field (32.2). A form (`ui/core/src/form.dovy`) reads its value with `validation.attempted`: a lambda without parameters that ends in a constructor's
 call tells everything it breaks (`tell_all` in `check/unmet.rs`, `tellAll` in
-`check/unmet.dovy`). Three gaps: a lambda that ends in a variant of an enum, or a condition on a
-field that a trait gives, tells only the first broken condition; while a nested value cannot be built, the constraints of the
-outer one are not told yet, and a list or a `@Hidden` field that was wrong from the start
-shows its new error only once the value can be built or a submission was tried, since its
-`Violation.rejected` is null. Of the third stage, `requires` and
+`check/unmet.dovy`). A value made in the arguments is null when it cannot be built
+(`told_call`, `toldCall`), so what the others break is told too. One gap: a lambda that ends in
+a variant of an enum, or a condition on a field that a trait gives, tells only the first broken
+condition. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause names fields too (`Named.path`,
