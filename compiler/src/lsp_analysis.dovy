@@ -1074,6 +1074,20 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
         return -1
     }
 
+    // What the facts of chapter 32 say of the variable or the field read at
+    // `s..e`, the name alone: `1 <= port` (line 3).
+    internal fun knownAt(file: Int, s: Int, e: Int): List<String> {
+        let f = funcAt(file, s)
+        let b = (if f >= 0 then body(f) else null) ?? return []
+        let text = files[file].text
+        for k in b.known {
+            if k.end == e and k.start <= s {
+                return k.facts.map { x -> "`${x.0}` (line ${text.__slice(0, x.1).split("\n").count})" }
+            }
+        }
+        return []
+    }
+
     // How `target` is shown on hover, in Dovy.
     internal fun describe(t: Sym): String {
         if t.kind == T_FUNC {

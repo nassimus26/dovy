@@ -14,4 +14,26 @@
 [b.port]
 [port]
 [port]
+no field of the outer type has a condition
+[b.port]
+[a.port]
+[r.to.port]
+[r.n, r.to.port]
+[r.to.port, a.host, a.port]
+[r.to.port]
+[shape.size]
+a value inside one that a function makes
+[Address.port]
+[Address.port]
+[r.to.port]
+[r.to.host, a.port]
+[Address.port]
+[Address.port]
+beside a field with a condition inside its type
+[many.also.port]
+[many.also.port]
+a type that holds itself
+[left.n]
+[left.right.n, right.n]
+[Node.n]
 (Link(port=1, to=Address(host=h, port=1)), [])

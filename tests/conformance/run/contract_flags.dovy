@@ -91,6 +91,25 @@ class Shelf(let n: Int) {
     }
 }
 
+// Both true, or both false.
+fun paired(a: Bool, b: Bool): Int
+    requires a == b
+{
+    return if a then 2 else 0
+}
+
+fun large(n: Int): Bool
+    ensures result == (n > 5)
+{
+    return n > 5
+}
+
+fun shout(name: String?, quiet: Bool): String
+    requires not (name == null or quiet == true)
+{
+    return name.upper()
+}
+
 fun main() {
     print(share(10, 2, true))
     print(share(10, 0, false))
@@ -124,4 +143,10 @@ fun main() {
     door.toggle()
     print(door.isOpen())
     print(Shelf(1).total(null, 2))
+    print(paired(big, large(n)))
+    tried("paired") { paired(big, large(n - 5)) }
+    if large(n) {
+        print(half(n - 5))
+    }
+    print(shout("ada", false))
 }

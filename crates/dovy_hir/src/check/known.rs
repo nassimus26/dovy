@@ -69,7 +69,7 @@ impl Linear {
     }
 
     /// `self <= o` and then `self >= o`.
-    pub(super) fn equals(&self, o: &Linear) -> Option<Form> {
+    pub(crate) fn equals(&self, o: &Linear) -> Option<Form> {
         Some(Form::All(vec![self.at_most(o, 0)?, o.at_most(self, 0)?]))
     }
 }
@@ -425,6 +425,7 @@ impl BodyCk<'_> {
             limit: "",
             facts,
             given: None,
+            held: Default::default(),
         }
     }
 

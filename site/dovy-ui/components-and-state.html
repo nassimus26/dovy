@@ -160,7 +160,9 @@ fun ServerForm(save: (Server) -&gt; Unit) {
 <li><strong>An error shows once its field was changed</strong>, or once a submission was tried.</li>
 <li><strong><code>f.value</code> is a <code>Server?</code></strong>: null until nothing is broken. <code>f.errors</code> lists everything broken now.</li>
 <li><strong><code>submit</code> gives the value only when it is right.</strong> Otherwise it shows every error and moves the focus to the first field in error.</li>
-<li><strong>A value inside the value</strong> has its path: <code>FormField(f, "server.port")</code>. Write its constructor in the form, <code>form { Backup(name.value, Server(...)) }</code>: when a function of yours makes it, the fields after it show their errors only once it can be made.</li>
+<li><strong>A value inside the value</strong> has its path: <code>FormField(f, "server.port")</code>.<details class="more"><summary>Read more</summary>
+<p>Write its constructor in the form, <code>form { Backup(name.value, Server(...)) }</code>: when a function of yours makes it, the fields after it show their errors only once it can be made, and an error of a value further inside it is under no field, since its path starts with the name of its type.</p>
+</details></li>
 </ul>
 <h2 id="data-from-other-fibers">Data from other fibers</h2>
 <p>Components run on one fiber pinned to the platform's UI thread. Loading and saving happen on other fibers, which change what the interface shows through a <code>shared class</code> model or a channel. The compiler's shareability checks apply: a plain object cannot be reached from another fiber, so a race with the interface does not compile.</p>

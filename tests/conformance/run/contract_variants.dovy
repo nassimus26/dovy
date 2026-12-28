@@ -1,0 +1,204 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A clause asks which variant of an enum a value is, and of which type an
+// object is (chapters 32.1 and 32.6).
+
+enum Light {
+    Red
+    Green
+    Orange(seconds: Int)
+}
+
+trait Shape {
+    fun area(): Int
+}
+
+open class Round(pub let r: Int) : Shape {
+    pub fun area(): Int = r * r * 3
+}
+
+class Ring(r: Int, pub let hole: Int) : Round(r) {
+    pub fun width(): Int = r - hole
+}
+
+class Square(let side: Int) : Shape {
+    pub fun area(): Int = side * side
+}
+
+value Crossing(light: Light, cars: Int)
+
+fun cross(light: Light): String
+    requires light == Light.Green
+{
+    return "crossed"
+}
+
+fun wait(light: Light): Int
+    requires light is not Green
+{
+    return match light {
+        Red -> 30
+        Orange(s) -> s
+        Green -> 0
+    }
+}
+
+fun turn(light: inout Light)
+    ensures light is not Red or old(light) is Orange
+{
+    light = next(light)
+}
+
+fun next(light: Light): Light
+    ensures result is Red or light is not Orange
+    ensures result == Light.Green or light != Light.Red
+{
+    return match light {
+        Red -> Light.Green
+        Green -> Light.Orange(3)
+        Orange(_) -> Light.Red
+    }
+}
+
+fun parse(text: String): Result<Int, String>
+    ensures result is Err or text.byteCount > 0
+{
+    if text.isEmpty {
+        return Err("empty")
+    }
+    return match text.toInt() {
+        null -> Err("not a number")
+        else -> Ok(text.byteCount)
+    }
+}
+
+fun pass(c: Crossing): Int
+    requires c.light == Light.Green or c.cars == 0
+{
+    return c.cars
+}
+
+fun stop(light: inout Light): Int
+    requires light is Orange
+    ensures light == Light.Red
+{
+    light = Light.Red
+    return 1
+}
+
+fun radius(s: any Shape): Int
+    requires s is Round
+{
+    return s.r
+}
+
+fun hole(s: Round): Int
+    requires s is Ring
+{
+    return s.hole
+}
+
+// Null is of no type.
+fun gap(s: Round?): Int
+    requires s is Ring
+{
+    return s.width()
+}
+
+value Job(light: Light, on: Round?)
+
+fun begin(j: Job): Int
+    requires j.on is Ring and j.light != Light.Red
+{
+    return if j.light == Light.Green then 1 else 2
+}
+
+fun tried(what: String, act: () -> String) {
+    let result = catchFailure { act() }
+    match result {
+        Ok(text) -> print("$what: $text")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "3".toInt() ?? 0
+    print(cross(Light.Green))
+    print(wait(Light.Orange(n)))
+    tried("next") { cross(next(Light.Red)) }
+    tried("orange") { cross(next(Light.Green)) }
+    tried("choice") {
+        let light = if n > 5 then Light.Green else Light.Orange(n)
+        "${wait(light)}"
+    }
+    tried("test") {
+        let light = next(Light.Green)
+        if light == Light.Green then cross(light) else "${wait(light)}"
+    }
+    tried("match") {
+        let light = next(Light.Green)
+        match light {
+            Green -> cross(light)
+            else -> "${wait(light)}"
+        }
+    }
+    tried("copy") {
+        var light = Light.Green
+        let kept = light
+        light = Light.Red
+        cross(kept) + " ${wait(light)}"
+    }
+    tried("loop") {
+        var light = Light.Green
+        for _ in 0..<n {
+            light = next(light)
+        }
+        cross(light)
+    }
+    tried("inout") {
+        var light = next(Light.Green)
+        let a = stop(&light)
+        "${a + wait(light)}"
+    }
+    tried("stop") {
+        var light = Light.Red
+        turn(&light)
+        "${stop(&light)}"
+    }
+    tried("turn") {
+        var light = Light.Red
+        turn(&light)
+        "${light is Red}"
+    }
+    tried("parse") {
+        match parse("12") {
+            Ok(k) -> "$k"
+            Err(e) -> e
+        }
+    }
+    tried("fields") { "${pass(Crossing(Light.Green, n)) + pass(Crossing(Light.Red, 0))}" }
+    tried("cars") { "${pass(Crossing(next(Light.Green), n))}" }
+    tried("shape") { "${radius(Round(4)) + radius(Ring(n, 1))}" }
+    let ring = Ring(8, 3)
+    tried("lifted") { "${gap(ring) + gap(Ring(5, 1))}" }
+    tried("object") { "${begin(Job(Light.Green, ring)) + begin(Job(Light.Orange(1), ring))}" }
+    let kept = gap
+    let some: List<Round?> = [ring, Round(1), null]
+    for r in some {
+        tried("maybe") { "${kept(r)}" }
+        tried("known") { if r is Ring then "${gap(r)}" else "none" }
+    }
+    let shapes: List<any Shape> = [Round(2), Square(5), Ring(9, 4)]
+    for s in shapes {
+        tried("any") { "${radius(s)}" }
+        tried("tested") { if s is Round then "${radius(s)}" else "${s.area()}" }
+        tried("matched") {
+            match s {
+                is Ring -> "${s.width() + hole(s)}"
+                is Round -> "${radius(s)}"
+                else -> "neither"
+            }
+        }
+    }
+}

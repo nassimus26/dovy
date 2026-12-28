@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A failure of what makes a sequence reaches who reads it (8.6, 28.6),
+// after the elements made before it, though the reader is slower.
+
+fun counted(n: Int): Seq<Int> = seq {
+    for i in 1..n { yield(i) }
+    fail("lost after $n")
+}
+
+fun tried(n: Int): Seq<Int, String> = seq {
+    for i in 1..n { yield(i) }
+    if n > 0 { fail("lost too") }
+    Err("an error")
+}
+
+fun main() {
+    for n in 0..3 {
+        var seen: List<Int> = []
+        let r = catchFailure { for x in counted(n) { seen.add(x) } }
+        print("$seen ${r.err()?.message}")
+    }
+    print(catchFailure { counted(2).map { it * 2 }.toList() }.err()?.message)
+    print(catchFailure { tried(2).toList() }.err()?.message)
+    print(tried(0).toList())
+    // Reading less than there is never meets the failure.
+    print(counted(3).take(2).toList())
+}

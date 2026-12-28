@@ -50,7 +50,11 @@ extend BodyCk {
         either.b = told
         let fine = body.exprs.count - 1
         let shown = ck.cx.shownWithin(t, w)
-        let text = self.strExpr("this is not a `$shown`: a value in it does not meet `${program.conds[c].text}`", start, end)
+        let text = self.strExpr(
+            "this is not a `$shown`: a value in it does not meet `${program.conds[c].text}`",
+            start,
+            end,
+        )
         let fails = alloc(E_BUILTIN, UNIT, start, end)
         fails.a = BI_REQUIRE
         fails.items = [fine, text]
@@ -64,7 +68,14 @@ extend BodyCk {
 
     // Tells a decoder of each value inside `v`, the field `part`, that
     // breaks its condition.
-    internal fun eachNoted(part: FieldPart, v: Int, t: Type, w: Within, start: Int, end: Int): List<Stmt> =
+    internal fun eachNoted(
+        part: FieldPart,
+        v: Int,
+        t: Type,
+        w: Within,
+        start: Int,
+        end: Int,
+    ): List<Stmt> =
         self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part), start, end)
 
     fun each(v: Int, t: Type, w: Within, act: EachAct, start: Int, end: Int): List<Stmt> {
@@ -109,7 +120,8 @@ extend BodyCk {
                 out.add(s)
             }
             if not w.part(1).isNone {
-                let values = self.memberOf(self.localExpr(v, start, end), "values", start, start, end)
+                let values =
+                    self.memberOf(self.localExpr(v, start, end), "values", start, start, end)
                 let held = HeldList(temp(ty(values)), ty(values), of[1])
                 out.add(Stmt(S_LET, held.local, values, -1))
                 for s in self.eachElement(held, w.part(1), all, act, start, end) {
@@ -134,7 +146,14 @@ extend BodyCk {
                 let fieldId = body.exprs.count - 1
                 let local = temp(ft)
                 out.add(Stmt(S_LET, local, fieldId, -1))
-                for s in self.each(local, ft, asked, act.inside(PlaceStep(".${f.name}")), start, end) {
+                for s in self.each(
+                    local,
+                    ft,
+                    asked,
+                    act.inside(PlaceStep(".${f.name}")),
+                    start,
+                    end,
+                ) {
                     out.add(s)
                 }
             }

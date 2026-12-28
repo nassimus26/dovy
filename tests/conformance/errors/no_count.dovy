@@ -70,9 +70,11 @@ class Node(pub let v: Int) {
 @NoCount
 fun parent(n: Node): Int = n.up?.cut() ?? 0
 
-class Box(pub let node: Node)
+class Box(pub let node: Node) : Closeable {
+    pub fun close() { print(node.v) }
+}
 
-// A field of an object is counted, the object being let go of.
+// The `close()` of the object may read the field, which it still holds.
 @NoCount
 fun part(v: Int): Node {
     let b = Box(Node(v))

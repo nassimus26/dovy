@@ -19,6 +19,10 @@
 //!   inferred result type re-checks that function alone. The body's
 //!   positions are moved by however far its declaration moved.
 //!
+//! When only a header changes, the bodies checked again are those that name
+//! the item, those that handle a type that holds it (see [`Holds`]) and
+//! those with errors.
+//!
 //! In debug builds, a test edits the conformance programs at random and
 //! compares every incremental result with a check from scratch.
 
@@ -31,7 +35,7 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize, WalkEvent};
 
 use crate::collect::Source;
-use crate::{Body, Diagnostic, FuncId, Hir, Ty, TyTable, effects};
+use crate::{Body, Diagnostic, FuncId, Hir, TraitId, Ty, TyData, TyTable, effects};
 
 /// What checking one function produced, and what it read to produce it.
 #[derive(Debug, Clone)]
@@ -187,6 +191,7 @@ pub struct Session {
     annotations: Option<u64>,
     effects: HashMap<FuncId, effects::Collected>,
     solved: Option<effects::Solved>,
+    holds: Holds,
     stats: Stats,
     /// The package of each file (chapter 12.1); the root's when missing.
     packages: Vec<String>,
@@ -307,7 +312,13 @@ impl Session {
                 // changed.
                 let names: HashSet<u64> =
                     changed.iter().flat_map(|&i| &split.headers[i].names).map(|n| hash(n.as_str())).collect();
-                self.cache.retain(|_, c| !c.idents.iter().any(|n| names.contains(n)));
+                let owners = changed.iter().filter_map(|&i| split.headers[i].owner.as_deref()).collect();
+                let handled = self.holds.reaching(&self.tys, &owners);
+                self.cache.retain(|_, c| {
+                    c.diags.is_empty()
+                        && !c.idents.iter().any(|n| names.contains(n))
+                        && !self.holds.handles(&self.tys, &handled, &c.body)
+                });
                 stats.signatures_changed = changed.len();
             } else if self.rest == Some(rest) && others(&self.headers) == others(&split.headers) {
                 // `resolve(item)` and `layout(item)`: free functions and
@@ -315,12 +326,13 @@ impl Session {
                 // move; the bodies kept are moved to the new ids by name,
                 // and those that name a function, or a type or any field
                 // of a type, that came, went or changed are checked again.
-                let movable = |h: &[Head]| -> HashMap<(Vec<String>, u64), (usize, Vec<String>)> {
-                    let mut m: HashMap<(Vec<String>, u64), (usize, Vec<String>)> = HashMap::new();
+                let movable = |h: &[Head]| -> Movable {
+                    let mut m = Movable::new();
                     for x in h.iter().filter(|x| x.movable) {
                         let e = m.entry((x.names.clone(), x.hash)).or_default();
                         e.0 += 1;
                         e.1.extend(x.siblings.iter().cloned());
+                        e.2.clone_from(&x.owner);
                     }
                     m
                 };
@@ -338,7 +350,18 @@ impl Session {
                     .collect();
                 // A body with errors may suggest names (`did you mean`),
                 // which read every name in scope.
-                self.cache.retain(|_, c| c.diags.is_empty() && !c.idents.iter().any(|n| names.contains(n)));
+                let owners = differ
+                    .iter()
+                    .flat_map(|k| [old.get(*k), new.get(*k)])
+                    .flatten()
+                    .filter_map(|v| v.2.as_deref())
+                    .collect();
+                let handled = self.holds.reaching(&self.tys, &owners);
+                self.cache.retain(|_, c| {
+                    c.diags.is_empty()
+                        && !c.idents.iter().any(|n| names.contains(n))
+                        && !self.holds.handles(&self.tys, &handled, &c.body)
+                });
                 stats.declarations_changed = differ.len();
                 remap = true;
             } else {
@@ -407,6 +430,7 @@ impl Session {
         self.funcs = declared(&hir);
         self.types = types;
         self.tys = hir.tys.clone();
+        self.holds = Holds::of(&hir);
         self.cache = incr.produced;
         self.effects = incr.effects;
         self.solved = incr.solved;
@@ -518,6 +542,134 @@ struct Split {
     headers: Vec<Head>,
 }
 
+/// The items that may come and go, by the names that mark their readers and
+/// their header: how many there are, their siblings and their owner.
+type Movable = HashMap<(Vec<String>, u64), (usize, Vec<String>, Option<String>)>;
+
+/// What the types of a program hold. A body can use a member without naming
+/// it, nor the type it is of: `make() == make()` reads every field, and a
+/// lambda given as an `any Sink` is held to the method of the trait. It is
+/// checked again when a type it handles holds one that changed.
+#[derive(Default)]
+struct Holds {
+    types: Vec<Held>,
+    traits: Vec<Held>,
+    /// The bounds of the type parameters.
+    bounds: Vec<Vec<TraitId>>,
+    /// The parameters and the result of each function.
+    funcs: Vec<Vec<Ty>>,
+}
+
+/// A type or a trait: its name, and the types it is made of. A trait is
+/// made of those of its members too, and of the traits it extends.
+struct Held {
+    name: String,
+    of: Vec<Ty>,
+    supers: Vec<TraitId>,
+}
+
+/// The types and the traits that hold one that changed.
+struct Reaching {
+    types: Vec<bool>,
+    traits: Vec<bool>,
+    any: bool,
+}
+
+impl Holds {
+    fn of(hir: &Hir) -> Holds {
+        let signature =
+            |f: &crate::FuncDef| -> Vec<Ty> { f.params.iter().map(|p| p.ty).chain(std::iter::once(f.ret)).collect() };
+        let fields = |f: &[crate::FieldDef]| f.iter().map(|f| f.ty).collect::<Vec<Ty>>();
+        let types = hir.adts.iter().map(|a| Held {
+            name: a.name.clone(),
+            of: a.variants.iter().flat_map(|v| fields(&v.fields)).chain(fields(&a.fields)).chain(a.parent).collect(),
+            supers: Vec::new(),
+        });
+        let traits = hir.traits.iter().map(|t| Held {
+            name: t.name.clone(),
+            of: t
+                .members
+                .iter()
+                .flat_map(|m| signature(&hir.funcs[m.func.0 as usize]))
+                .chain(fields(&t.fields))
+                .collect(),
+            supers: t.supers.iter().map(|s| s.trait_).collect(),
+        });
+        Holds {
+            types: types.collect(),
+            traits: traits.collect(),
+            bounds: hir.params.iter().map(|p| p.bounds.iter().map(|b| b.trait_).collect()).collect(),
+            funcs: hir.funcs.iter().map(signature).collect(),
+        }
+    }
+
+    /// The types and the traits that hold one of the `owners`, by name.
+    fn reaching(&self, tys: &TyTable, owners: &HashSet<&str>) -> Reaching {
+        let named = |all: &[Held]| all.iter().map(|h| owners.contains(h.name.as_str())).collect::<Vec<bool>>();
+        let mut out = Reaching { types: named(&self.types), traits: named(&self.traits), any: !owners.is_empty() };
+        let mut again = out.any;
+        while again {
+            again = false;
+            for (all, is_trait) in [(&self.types, false), (&self.traits, true)] {
+                for (i, h) in all.iter().enumerate() {
+                    if !(if is_trait { out.traits[i] } else { out.types[i] })
+                        && (h.supers.iter().any(|s| out.traits[s.0 as usize])
+                            || h.of.iter().any(|t| self.mentions(tys, &out, *t)))
+                    {
+                        if is_trait {
+                            out.traits[i] = true
+                        } else {
+                            out.types[i] = true
+                        }
+                        again = true;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn mentions(&self, tys: &TyTable, of: &Reaching, ty: Ty) -> bool {
+        let is = |t: &Ty| self.mentions(tys, of, *t);
+        // One made since is of a program these say nothing of.
+        let has = |all: &[bool], i: u32| all.get(i as usize).copied().unwrap_or(true);
+        match ty {
+            Ty::Adt(a) => has(&of.types, a.0),
+            Ty::Param(p) => self.bounds.get(p.0 as usize).is_none_or(|b| b.iter().any(|t| has(&of.traits, t.0))),
+            Ty::Nullable(id) | Ty::App(id) | Ty::Dyn(id) | Ty::Fn(id) => match &tys.types[id.0 as usize] {
+                TyData::Nullable(t) => is(t),
+                TyData::App(a, args) => has(&of.types, a.0) || args.iter().any(is),
+                TyData::Dyn(t) => has(&of.traits, t.trait_.0) || t.args.iter().any(is),
+                TyData::Fn(params, ret, _) => params.iter().any(is) || is(ret),
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether `body` handles a value of one of these types, or calls a
+    /// function that does.
+    fn handles(&self, tys: &TyTable, of: &Reaching, body: &Body) -> bool {
+        let mut seen: HashMap<Ty, bool> = HashMap::new();
+        let mut is = |t: Ty| *seen.entry(t).or_insert_with(|| self.mentions(tys, of, t));
+        of.any
+            && (body.locals.iter().any(|l| is(l.ty))
+                || body.exprs.iter().any(|e| {
+                    is(e.ty)
+                        || matches!(e.kind, crate::ExprKind::Call { func, .. }
+                            if self.funcs.get(func.0 as usize).is_none_or(|f| f.iter().any(|t| is(*t))))
+                }))
+    }
+}
+
+/// The name of the type that declares the field `n`, or of the trait that
+/// declares the function `n`.
+fn owner_of(n: &SyntaxNode) -> Option<String> {
+    let field = matches!(n.kind(), FIELD | BODY_FIELD);
+    let is = |k| if field { matches!(k, CLASS_DECL | VALUE_DECL) } else { k == TRAIT_DECL };
+    let owner = n.ancestors().skip(1).find(|a| is(a.kind()))?;
+    owner.children().find(|c| c.kind() == NAME).map(|c| c.text().to_string())
+}
+
 /// A named item of [`Split`].
 #[derive(Clone, Debug)]
 struct Head {
@@ -531,6 +683,8 @@ struct Head {
     /// For a field, every field of its type: when one comes or goes, the
     /// others move, and the bodies that read them by name are read again.
     siblings: Vec<String>,
+    /// The type of a field, or the trait of a member of one.
+    owner: Option<String>,
 }
 
 /// Members the language calls without their name appearing in the
@@ -690,7 +844,13 @@ fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
                         || (n.kind() == FUN_DECL
                             && is_free(&n)
                             && !n.children().any(|c| matches!(c.kind(), TYPE_PARAMS | ANNOTATION)));
-                    headers.push(Head { names: readers_names(&n), hash: head.finish(), movable, siblings });
+                    headers.push(Head {
+                        names: readers_names(&n),
+                        hash: head.finish(),
+                        movable,
+                        siblings,
+                        owner: owner_of(&n),
+                    });
                     walk.skip_subtree();
                 }
                 NodeOrToken::Node(n) => n.kind().hash(&mut shape),
@@ -922,6 +1082,12 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
     }
     for t in &mut body.tested {
         t.shift(delta);
+    }
+    for k in &mut body.known {
+        k.range = mv(k.range);
+        for f in &mut k.facts {
+            f.1 = (i64::from(f.1) + delta) as u32;
+        }
     }
     for d in diags {
         d.range = mv(d.range);
