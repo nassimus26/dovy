@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `ConcurrentMap` (chapter 28.4) that grows several times while a fiber
+// is in the middle of a snapshot, or still at the first growth: neither
+// reads a table that was freed meanwhile, no entry is lost, and a snapshot
+// has every entry that was there before it began. The keys take long to
+// hash, so that the other fibers do much during one snapshot.
+
+import sync.*
+
+value Slow(pub n: Int) : Hash {
+    pub override fun hash(): Int {
+        var h = n
+        for _ in 0..<200 {
+            h = (h * 31 + 7) % 1000003
+        }
+        return h
+    }
+}
+
+shared class Item(pub let n: Int)
+
+const WRITERS: Int = 8
+const PER: Int = 60
+
+fun main() {
+    var lost = 0
+    var missing = 0
+    for _ in 0..<4 {
+        let map = ConcurrentMap<Slow, Item>()
+        for k in 1..30 {
+            _ = map.put(Slow(-k), Item(-k))
+        }
+        var tasks: List<Task<Int>> = []
+        for w in 0..<WRITERS {
+            tasks.add(async {
+                for i in 0..<PER {
+                    _ = map.put(Slow(w * PER + i), Item(i))
+                }
+                0
+            })
+        }
+        for r in 0..<4 {
+            tasks.add(async {
+                var bad = 0
+                for i in 0..<3 {
+                    let seen = map.snapshot()
+                    for k in 1..30 {
+                        if (seen[Slow(-k)]?.n ?? 0) != -k {
+                            bad += 1
+                        }
+                    }
+                }
+                bad
+            })
+        }
+        for t in tasks {
+            missing += await t
+        }
+        lost += WRITERS * PER + 30 - map.count
+    }
+    print("lost $lost missing $missing")
+}
