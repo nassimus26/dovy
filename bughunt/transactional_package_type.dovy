@@ -1,0 +1,12 @@
+// 24.6: a type written with the name of its package, `sql.DbErrorKind`, in the
+// signature of a `@Transactional` method.
+import sql
+
+class Orders(db: sql.Database) {
+    @Transactional
+    pub fun kind(): Result<sql.DbErrorKind> = Ok(sql.DbErrorKind.Conflict)
+}
+
+fun main() {
+    print("fine")
+}

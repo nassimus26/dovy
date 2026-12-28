@@ -1,0 +1,13 @@
+// 22.6, 22.7: a test of a type written with the name of its package.
+import sql
+
+fun name(e: any Error): String {
+    if e is sql.DbError {
+        return "a database error"
+    }
+    return "another error"
+}
+
+fun main() {
+    print(name(sql.DbError(sql.DbErrorKind.Conflict, "taken")))
+}
