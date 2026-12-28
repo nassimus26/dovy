@@ -87,6 +87,14 @@ pub(super) fn counted_after(ck: &BodyCk, func: FuncId) -> Option<Counted> {
     if Some(adt) == ck.cx.hir.list { of_list(member) } else { of_keyed(member) }
 }
 
+/// Whether the member `func` of a list gives a list with as many elements.
+pub(super) fn keeps_count(ck: &BodyCk, func: FuncId) -> bool {
+    let def = &ck.cx.hir.funcs[func.0 as usize];
+    let member = def.name.rsplit('.').next().unwrap_or(&def.name);
+    def.span.file == ck.cx.hir.prelude_file
+        && matches!(member, "map" | "indexed" | "reversed" | "sorted" | "sortedDescending" | "sortedWith" | "sortedBy")
+}
+
 /// Whether `func` is `min`, `max` or `clamp` of the prelude.
 pub(super) fn is_bound(ck: &BodyCk, func: FuncId) -> bool {
     let def = &ck.cx.hir.funcs[func.0 as usize];

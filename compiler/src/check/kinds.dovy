@@ -16,6 +16,8 @@ internal value MatchSubject(
     internal number: StampedSum? = null,
     internal isNull: StampedSum? = null,
     internal kinds: List<(Type, StampedSum)> = [],
+    // The text or the enum it is, where a clause asks for no variant.
+    internal given: PredicateArg? = null,
 )
 
 // The types that the clauses of the program test for, in the order of the
@@ -224,7 +226,7 @@ extend FactFlow {
         let held = { s: Linear? -> if s == null then null else self.stamped(s) }
         let ty = body.exprs[e].ty
         if not flags or ty.kind == TypeKind.Int {
-            return MatchSubject(held(v))
+            return MatchSubject(held(v), given = if asksSame(e) then opaque.given[e] else null)
         }
         var out = MatchSubject()
         if ty.kind == TypeKind.Nullable {
@@ -244,6 +246,10 @@ extend FactFlow {
 
     fun takesAll(p: Int): Bool = body.pats[p].kind == P_WILD or body.pats[p].kind == P_BIND
 
+    // Whether what the text or the enum `e` is the same as is kept: which
+    // variant it is is a number where a clause asks for one.
+    internal fun asksSame(e: Int): Bool = ck.isSameAsked(e) and (not flags or body.exprs[e].ty == STR)
+
     // What `v` meets when it matches `p`, and whether that is all the
     // pattern asks.
     internal fun pattern(p: Int, v: MatchSubject): PatternSays {
@@ -252,6 +258,15 @@ extend FactFlow {
         let isWhole = x.ty.kind == TypeKind.Int
         if x.kind == P_WILD or x.kind == P_BIND {
             return PatternSays(Form.All([]), true)
+        }
+        let of = v.given
+        if of != null and x.kind == P_LIT and x.lit.kind == L_STR {
+            let w = self.writtenValue(WrittenValue(x.lit.text))
+            return PatternSays(self.isWrittenAs(of, w), true)
+        }
+        if of != null and x.kind == P_VARIANT and x.items.isEmpty {
+            let w = self.writtenValue(WrittenValue("", x.a, x.b))
+            return PatternSays(self.isWrittenAs(of, w), true)
         }
         if x.kind == P_LIT and x.lit.kind == L_INT and isWhole {
             let n = literalOf(x.lit)

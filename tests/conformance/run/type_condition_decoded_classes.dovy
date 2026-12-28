@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A decoder tests what is inside a class with a type argument, where its
+// fields cannot change (chapter 32.2), and says which value breaks its
+// condition.
+
+import json
+
+type Port = Int where it >= 1 and it <= 65535
+
+class Box<T>(pub let value: T, pub let n: Int = 0)
+
+class Both<A, B>(pub let first: List<A>, pub let second: Box<B>) {
+    pub var seen: Int = 0
+}
+
+value Held(box: Box<Port>, all: List<Box<Port>> = [], both: Both<Int, Port>? = null)
+
+fun show(text: String) {
+    match json.decode<Held>(text) {
+        Ok(h) -> print("${h.box.value} ${h.all.map { it.value }} ${h.both?.second.value}")
+        Err(e) -> print(e)
+    }
+}
+
+fun main() {
+    show("{\"box\":{\"value\":80}}")
+    show("{\"box\":{\"value\":0}}")
+    show("{\"box\":{\"value\":1},\"all\":[{\"value\":2},{\"value\":70000}]}")
+    show("{\"box\":{\"value\":1},\"all\":[{\"value\":2}],\"both\":{\"first\":[0],\"second\":{\"value\":3}}}")
+    show("{\"box\":{\"value\":1},\"both\":{\"first\":[0],\"second\":{\"value\":-3}}}")
+    let box: Box<Port> = Box(5)
+    print(Held.checked(box) is Ok)
+}
