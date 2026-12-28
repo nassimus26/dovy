@@ -115,7 +115,10 @@ impl Lower<'_> {
                 "__mergeSort" | "__mergeSortOrd" | "__mergeSortCompare" | "__mergePass" | "__mergePassOrd"
                 | "__radixBy" | "__radixPlace" | "__gather",
             )
-            | (Some("List"), "insert" | "removeAt" | "sort" | "sortWith" | "sortDescending" | "sortBy") => {
+            | (
+                Some("List"),
+                "insert" | "removeAt" | "__sortedInto" | "sort" | "sortWith" | "sortDescending" | "sortBy",
+            ) => {
                 return Some(Vec::new());
             }
             (None, "min" | "max") if def.name.starts_with("List<T>.") => return Some(Vec::new()),

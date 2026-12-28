@@ -628,16 +628,23 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         return out
     }
 
+    // The end of a sort in place: `sorted` has the elements of `before`,
+    // which the list was when the sort started. It is so still, unless what
+    // compared them changed it: as `before` holds the elements, a change is
+    // made to another block. Its elements would end here, under the lock
+    // that the caller may hold (chapter 11.6).
+    mut fun __sortedInto(before: List<T>, sorted: List<T>) {
+        require(__address(self) == __address(before), "the list was changed while it was being sorted")
+        self = sorted
+    }
+
     /// Sorts in place by `compare`, which is negative, zero or positive as
     /// its first argument comes before, with or after its second. Stable:
     /// equal elements keep their order (chapter 17.3).
     pub mut fun sortWith(compare: (T, T) -> Int) {
+        let before = self
         let sorted = __mergeSort(self, compare)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
-            i += 1
-        }
+        __sortedInto(before, sorted)
     }
 
     /// Sorts in place, in the order of the elements' `Ord`, stable; an
@@ -654,32 +661,23 @@ pub value List<T>() : Growable<T>, Buildable<T> {
             }
             return
         }
+        let before = self
         let sorted = __mergeSortCompare(self, 1)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
-            i += 1
-        }
+        __sortedInto(before, sorted)
     }
 
     /// Sorts in place from the largest to the smallest, stable.
     pub mut fun sortDescending() {
+        let before = self
         let sorted = __mergeSortCompare(self, -1)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
-            i += 1
-        }
+        __sortedInto(before, sorted)
     }
 
     /// Sorts in place by a key, stable.
     pub mut fun sortBy<K: Ord>(key: (T) -> K) {
+        let before = self
         let sorted = sortedBy(key)
-        var i = 0
-        while i < sorted.count {
-            set(i, sorted[i])
-            i += 1
-        }
+        __sortedInto(before, sorted)
     }
 
     /// In a list sorted by its elements' `Ord`: the first index whose

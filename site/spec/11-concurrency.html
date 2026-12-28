@@ -682,7 +682,7 @@ urls.parMap { url -&gt;
 <p>The operations of a collection follow from this.</p>
 <p>Those that keep every element are allowed under a lock, whatever <code>close()</code> does: the sorts and <code>swap</code>, <code>add</code>, <code>addAll</code> and <code>insert</code>, reading, a new list of some of them (<code>take</code>, <code>drop</code>, <code>filter</code>, <code>sorted</code>, the <code>keys</code> and <code>values</code> of a map), and <code>removeAt</code>, <code>removeLast</code> or <code>remove</code> of a map when the method gives back what it took out.</p>
 <p>Those that let go of one are not: <code>list[i] = v</code> and <code>map[k] = v</code>, which replace what was there, <code>clear</code>, a new value for the whole collection, and a removal whose result is dropped.</p>
-<p>A set or a map whose keys are objects keeps a removed key until it closes its gaps, so adding or removing one may close it.</p>
+<p>A comparison or a key that changes the list being sorted fails the sort, and the list stays as it made it. A set or a map whose keys are objects keeps a removed key until it closes its gaps, so adding or removing one may close it.</p>
 <p>Closing a socket or a listener never waits, so it does not count as parking.</p>
 <p><strong>Code the build cannot see.</strong></p>
 <p>The proofs are compositional: each function's summary (whether it may park, which classes' locks it may take, in what order) is part of its package's metadata, beside its signature, and a library built separately ships the summaries of its public functions.</p>
