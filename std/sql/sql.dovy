@@ -143,6 +143,20 @@ pub trait Driver {
     // be kept on its own, so a driver whose database does so says it here.
     fun transactionOpen(): Bool = true
 
+    // A second connection to the same database, for a method that runs
+    // outside the transaction open on this one (`RequiresNew`,
+    // `NotSupported`), or an error that says why there is none. Neither the
+    // wait for it nor its wait for a row the suspended transaction holds
+    // may last for ever: that transaction goes on only once the method
+    // ends. `letGo` is called on it when the method is over.
+    fun another(): Result<any Driver, DbError> =
+        Err(DbError(DbErrorKind.Driver, "the driver of this database (`${dialect()}`) has one connection: it has no `another` that opens a second"))
+
+    // This connection, given by `another`, is not used any more. Whatever
+    // transaction is left on it is rolled back.
+    fun letGo() {
+    }
+
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
     // (PostgreSQL's pipelining); this one runs them one by one, stopping
@@ -331,6 +345,33 @@ class Nesting(db: Database, mark: Mark) : Closeable {
     }
 }
 
+// The transaction open that a method runs outside of, as it was: what the
+// `Database` holds of it.
+class Suspended(
+    internal let on: (any Driver)?,
+    internal let depth: Int,
+    internal let reading: Bool,
+    internal let level: Isolation,
+    internal let doomed: DbError?,
+    internal let gone: Bool,
+    internal let publishing: events.Held?,
+    internal let onReplica: Int,
+    internal let versioned: List<String>,
+    internal let onCommit: List<() -> Unit>,
+    internal let onRollback: List<() -> Unit>,
+    internal let touched: List<String>,
+    internal let fence: fencing.Fence?,
+    internal let guards: List<fencing.Fence>,
+)
+
+// The end of a method that ran outside the transaction open, which goes on.
+class Resuming(db: Database, was: Suspended, other: any Driver) : Closeable {
+    pub fun close() {
+        other.letGo()
+        db.resume(was)
+    }
+}
+
 // The end of a read-only method: writes are allowed again.
 class ReadOnly(db: Database) : Closeable {
     pub fun close() {
@@ -383,6 +424,14 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Tables written in the open transaction: their cache is dropped
     // again when it ends.
     var touched: List<String> = []
+    // The second connection, while a method runs outside the transaction
+    // open on the first (`outside`).
+    var second: (any Driver)? = null
+    // The fence admitted in the open transaction, whose row in
+    // `dovy_fences` it holds until it ends, and those of the transactions
+    // that wait: no newer token is admitted while they hold them.
+    var fence: fencing.Fence? = null
+    var guards: List<fencing.Fence> = []
 
     // The time written into `@CreatedAt`, `@UpdatedAt` and `@DeletedAt`:
     // the clock in context, a `TestClock`'s in tests.
@@ -495,7 +544,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
 
     // The driver writes go to, outside the routing to replicas: for tools
     // such as the `migrate` package, which run their own transactions.
-    pub fun primary(): any Driver = driver
+    pub fun primary(): any Driver = second ?? driver
 
     // The kind of database this is (`Driver.dialect`).
     pub fun dialect(): String = driver.dialect()
@@ -505,7 +554,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if onReplica >= 0 {
             return replicas[onReplica]
         }
-        return driver
+        return primary()
     }
 
     // The driver a read goes to.
@@ -515,7 +564,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         }
         let w = wroteAt
         if w != null and now() - w < stickiness {
-            return driver
+            return primary()
         }
         let r = replicas[nextReplica % replicas.count]
         nextReplica += 1
@@ -922,13 +971,19 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Begin at `isolation`, under the fence in context when there is one.
     fun started(isolation: Isolation): Result<Isolation, DbError> {
         let f = fencing.fence() ?? return current().begin(isolation)
+        if guards.contains(f) {
+            return current().begin(isolation)
+        }
         if not fencesReady {
             current().execute("create table if not exists dovy_fences (name text primary key, token bigint not null)", [])?
             fencesReady = true
         }
         let l = current().begin(isolation)?
         match admitFence(f) {
-            Ok(_) -> return Ok(l)
+            Ok(_) -> {
+                fence = f
+                return Ok(l)
+            }
             Err(e) -> {
                 _ = current().execute("rollback", [])
                 return Err(e)
@@ -1052,6 +1107,50 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return if succeeded(out) and why != null { Err(why) } else { out }
     }
 
+    // Run `body` outside the transaction open, which waits: on a second
+    // connection, with no transaction. `body` does not run when the
+    // database has no other connection to give.
+    fun outside<R>(body: () -> Result<R>): Result<R> {
+        let other = match primary().another() {
+            Ok(d) -> d
+            Err(e) -> return Err(DbError(e.kind, "a method that runs outside the open transaction needs a second connection: ${e.detail}"))
+        }
+        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, versioned, onCommit, onRollback, touched, fence, guards)
+        let holds = fence
+        if holds != null {
+            var held = guards
+            held.add(holds)
+            guards = held
+        }
+        use back = Resuming(self, was, other)
+        second = other
+        depth = 0
+        versioned = []
+        onCommit = []
+        onRollback = []
+        touched = []
+        reading = false
+        ended()
+        return events.notHolding { __unbound(openTransaction, body) }
+    }
+
+    internal fun resume(was: Suspended) {
+        second = was.on
+        depth = was.depth
+        reading = was.reading
+        level = was.level
+        doomed = was.doomed
+        gone = was.gone
+        publishing = was.publishing
+        onReplica = was.onReplica
+        versioned = was.versioned
+        onCommit = was.onCommit
+        onRollback = was.onRollback
+        touched = was.touched
+        fence = was.fence
+        guards = was.guards
+    }
+
     // Take back what a `Nested` method did: its writes, and the events and
     // the actions that wait for the commit.
     internal fun unnest(mark: Mark) {
@@ -1164,6 +1263,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         doomed = null
         gone = false
         publishing = null
+        fence = null
         for t in touched {
             evict(t)
         }
@@ -1185,12 +1285,14 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // transaction, an error that `isTransient` (a conflict, a deadlock)
     // runs the whole transaction again, a new one each time, up to `times`
     // attempts, waiting `delay`, then `backoff` times longer each time.
-    // Inside one, it joins it and is not retried: the outermost retries.
+    // Inside one, it joins it and is not retried: the outermost retries. A
+    // method that runs outside it is retried, since it is whole.
     // `on`: the kinds of error retried (`@Retry(on = ["Conflict"])`), or
     // with none, the transient ones. `isolation` and `timeout` are each
     // attempt's.
     pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
-        if depth > 0 {
+        let apart = propagation == Propagation.RequiresNew or propagation == Propagation.NotSupported
+        if depth > 0 and not apart {
             return run(propagation, readOnly, isolation, timeout, body)
         }
         var attempt = 1
@@ -1214,8 +1316,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     // Run `body` as `@Transactional` asks (24.6): joining the transaction
-    // open, in a savepoint of it, or in one of its own, as `propagation`
-    // says; with `readOnly`, a write inside it is an error. The transaction
+    // open, in a savepoint of it, in one of its own or in none, as
+    // `propagation` says; with `readOnly`, a write inside it is an error. The transaction
     // has the guarantees of `isolation`, or `body` does not run; past
     // `timeout`, `body` is cancelled and the transaction rolled back.
     pub fun run<R>(propagation: Propagation, readOnly: Bool, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
@@ -1236,12 +1338,18 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 if propagation == Propagation.Never {
                     return Err(DbError(DbErrorKind.Driver, "a `Never` transactional method was called inside a transaction"))
                 }
+                if propagation == Propagation.NotSupported {
+                    return outside { readOnlyIf(readOnly, body) }
+                }
                 return readOnlyIf(readOnly) { joining(isolation, timeout, body) }
             }
             Propagation.Nested -> {
                 return readOnlyIf(readOnly) {
                     if depth == 0 { begun(isolation, timeout, body) } else { nesting(isolation, timeout, body) }
                 }
+            }
+            Propagation.RequiresNew if depth > 0 -> {
+                return outside { readOnlyIf(readOnly) { begun(isolation, timeout, body) } }
             }
             else -> {
                 return readOnlyIf(readOnly) {

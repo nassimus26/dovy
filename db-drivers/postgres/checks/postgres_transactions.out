@@ -125,3 +125,74 @@ stops: Err(Driver: terminating connection due to administrator command [57P01])
   server 17: commit
 usual: Ok(())
 open 1, idle 1, in a transaction: false
+outside, a pool of two
+  server 18: begin
+  server 18: first
+  server 19: set lock_timeout = '100ms'
+  server 19: begin
+  server 19: record
+  server 19: commit
+  server 19: reset lock_timeout
+  record: Ok(())
+  server 19: set lock_timeout = '100ms'
+  server 19: note
+  server 19: reset lock_timeout
+  note: Ok(())
+  server 18: last
+  server 18: commit
+both: Ok(())
+  server 18: begin
+  server 18: first
+  server 19: set lock_timeout = '100ms'
+  server 19: begin
+  server 19: deeper
+  server 19: rollback
+  server 19: reset lock_timeout
+  deeper: Err(a method that runs outside the open transaction needs a second connection: the pool's 2 connections were all in use for PT0.1S)
+  server 18: last
+  server 18: commit
+deep: Ok(())
+open 2, idle 2
+outside, a pool of one
+  server 20: begin
+  server 20: first
+  record: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  note: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  server 20: last
+  server 20: commit
+both: Ok(())
+  server 20: begin
+  server 20: first
+  deeper: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  server 20: last
+  server 20: commit
+deep: Ok(())
+open 1, idle 1
+outside, one connection
+  server 21: begin
+  server 21: first
+  server 22: set lock_timeout = '5000ms'
+  server 22: begin
+  server 22: record
+  server 22: commit
+  record: Ok(())
+  server 23: set lock_timeout = '5000ms'
+  server 23: note
+  note: Ok(())
+  server 21: last
+  server 21: commit
+both: Ok(())
+  server 21: begin
+  server 21: first
+  server 24: set lock_timeout = '5000ms'
+  server 24: begin
+  server 24: deeper
+  server 25: set lock_timeout = '5000ms'
+  server 25: begin
+  server 25: record
+  server 25: commit
+  server 24: commit
+  deeper: Ok(())
+  server 21: last
+  server 21: commit
+deep: Ok(())

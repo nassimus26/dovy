@@ -223,6 +223,48 @@ fun closing(pool: Pool) {
     print("open ${pool.open}, idle ${pool.idle}, in a transaction: ${db.inTransaction}")
 }
 
+// Methods that run outside the transaction of their caller: on a second
+// connection, whose waits for a lock have a limit while they use it.
+class Outside(db: sql.Database) {
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun record(): Result<Unit> = run("record")
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun note(): Result<Unit> = run("note")
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun deeper(): Result<Unit> {
+        run("deeper")?
+        return record()
+    }
+
+    @Transactional
+    pub fun both(): Result<Unit> {
+        run("first")?
+        print("  record: ${record()}")
+        print("  note: ${note()}")
+        return run("last")
+    }
+
+    @Transactional
+    pub fun deep(): Result<Unit> {
+        run("first")?
+        print("  deeper: ${deeper()}")
+        return run("last")
+    }
+
+    fun run(text: String): Result<Unit> {
+        db.execute(text)?
+        return Ok(())
+    }
+}
+
+fun outside(db: sql.Database) {
+    let s = Outside(db)
+    print("both: ${s.both()}")
+    print("deep: ${s.deep()}")
+}
+
 fun main(): Result<Unit> {
     let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? return Err(DbError(DbErrorKind.Driver, "no port"))
     let port = (listener.localAddress().ok()?.port) ?? 0
@@ -251,6 +293,20 @@ fun main(): Result<Unit> {
     print("open ${pool.open}, idle ${pool.idle}")
     closing(pool)
     pool.close()
+    print("outside, a pool of two")
+    let two = Pool(config, size = 2, patience = 100ms)
+    outside(two.database())
+    print("open ${two.open}, idle ${two.idle}")
+    two.close()
+    print("outside, a pool of one")
+    let single = Pool(config, size = 1)
+    outside(single.database())
+    print("open ${single.open}, idle ${single.idle}")
+    single.close()
+    print("outside, one connection")
+    let alone = postgres.Connection.open(config)?
+    outside(sql.Database(postgres.PgDriver(alone)))
+    alone.close()
     server.close()
     return Ok(())
 }

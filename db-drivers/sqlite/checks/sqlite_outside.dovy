@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Methods that run outside the transaction of their caller (24.6), on a
+// second connection to the file: what they write is kept though the caller
+// rolls back, foreign keys are checked as on the first, and a write while
+// the caller holds SQLite's one write lock is an error at once. A database
+// in memory has no second connection.
+
+import fs
+import os
+import sql
+import sqlite
+
+class Service(db: sql.Database) {
+    fun add(n: Int): Result<Unit> {
+        db.execute("insert into t values (?)", [sql.toValue(n)])?
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun record(n: Int): Result<Unit> {
+        add(n)?
+        print("  record: open ${db.inTransaction}")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun note(n: Int): Result<Unit> {
+        add(n)?
+        print("  note: open ${db.inTransaction}")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun orphan(): Result<Unit> {
+        db.execute("insert into child values (99)")?
+        return Ok(())
+    }
+
+    // Before the caller writes, a second connection may.
+    @Transactional
+    pub fun before(): Result<Unit> {
+        print("  ${record(1)} ${note(2)}")
+        print("  orphan: ${orphan()}")
+        add(3)?
+        return Err(sql.DbError(sql.DbErrorKind.Driver, "the caller failed"))
+    }
+
+    // After it has, only the caller may, until it ends.
+    @Transactional
+    pub fun after(): Result<Unit> {
+        add(1)?
+        let from = __monotonicNanos()
+        print("  record: ${record(2)}")
+        print("  note: ${note(3)}")
+        print("  at once: ${__monotonicNanos() - from < 2000000000}")
+        return add(4)
+    }
+}
+
+fun shows(what: String, r: Result<Unit>, db: sql.Database): Result<Unit> {
+    let rows = (db.query("select x from t order by x")?).rows.map { it[0].show() }
+    print("$what: $r, rows $rows, open: ${db.inTransaction}")
+    db.execute("delete from t")?
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let dir = fs.join(os.tempDir(), "dovy-sqlite-outside-${__wallNanos()}")
+    _ = fs.removeAll(dir)
+    fs.createDir(dir)?
+    for path in ["$dir/a.db", ":memory:"] {
+        let db = sqlite.open(path)?
+        db.execute("pragma foreign_keys = on")?
+        db.execute("create table t (x integer primary key)")?
+        db.execute("create table child (x integer references t (x))")?
+        let s = Service(db)
+        shows("before", s.before(), db)?
+        shows("after", s.after(), db)?
+    }
+    fs.removeAll(dir)?
+    return Ok(())
+}
