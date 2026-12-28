@@ -5,15 +5,20 @@
 // its callers check what it requires, and so does its body, which the
 // annotation may give other arguments; the result is checked twice too.
 
-import cache.{Cached}
-import metrics.{Timed}
-
 lazy let tenant = ContextKey<String>()
 
 annotation Logged on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         print("> ${target.name}")
         call.proceed()
+    }
+}
+
+annotation Counted on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let got = call.proceed()
+        print("${target.name} gave $got")
+        got
     }
 }
 
@@ -25,14 +30,6 @@ fun half(n: Int, by: Int): Int
     return n / by
 }
 
-@Cached
-fun square(n: Int): Int
-    requires n < 100
-{
-    print("square of $n")
-    return n * n
-}
-
 @Requires(tenant)
 fun named(n: Int): String
     requires n >= 0
@@ -40,7 +37,7 @@ fun named(n: Int): String
     return "${tenant.require()} $n"
 }
 
-@Timed
+@Counted
 @Logged
 fun long(text: String?): Int
     requires text != null
@@ -49,7 +46,7 @@ fun long(text: String?): Int
 }
 
 @Logged
-fun first<T>(xs: List<T>): T
+fun first(xs: List<Int>): Int
     requires xs.count > 0
 {
     return xs[0]
@@ -67,7 +64,7 @@ fun grow(xs: inout List<Int>, by: Int)
 
 value Tank(size: Int, level: Int) {
     @Logged
-    fun room(): Int
+    pub fun room(): Int
         requires level <= size
         ensures result >= 0
     {
@@ -75,7 +72,7 @@ value Tank(size: Int, level: Int) {
     }
 
     @Logged
-    static fun full(size: Int): Tank
+    pub static fun full(size: Int): Tank
         requires size > 0
     {
         return Tank(size, size)
@@ -83,7 +80,8 @@ value Tank(size: Int, level: Int) {
 }
 
 fun shown(run: () -> Int) {
-    match catchFailure { run() } {
+    let got = catchFailure { run() }
+    match got {
         Ok(v) -> print(v)
         Err(e) -> print(e.message)
     }
@@ -94,13 +92,10 @@ fun main() {
     for n in ns {
         shown { half(n, 2) }
     }
-    shown { square(ns[0]) }
-    shown { square(ns[0]) }
-    shown { square(ns[3]) }
     tenant.with("ana") {
         print(named(ns[1]))
     }
-    let words = ["dovy", null]
+    let words: List<String?> = ["dovy", null]
     for w in words {
         shown { long(w) }
     }

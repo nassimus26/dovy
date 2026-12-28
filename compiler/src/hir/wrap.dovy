@@ -1107,7 +1107,7 @@ extend Collector {
         // The body has the clauses too: what is around it may give it other
         // arguments, or give another result.
         let clauses = program.contracts[f]
-        if clauses != null {
+        if clauses != null and clauses.all({ c -> c.calls.isEmpty }) {
             program.contracts[next] = clauses
         }
         funcSpots[next] = spot

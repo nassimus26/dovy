@@ -24,6 +24,14 @@ fun even(n: Int): Int
     return n / 2
 }
 
+// Expanded for each type it is called with.
+@Logged
+fun first<T>(xs: List<T>): T
+    requires xs.count > 0
+{
+    return xs[0]
+}
+
 @Get("/half")
 fun route(n: Int): Int
     requires n > 0
@@ -33,4 +41,5 @@ fun route(n: Int): Int
 
 fun main() {
     print(half(0))
+    print(first([1]))
 }

@@ -1039,7 +1039,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     let mut next = cx.add_func(orig, Source::Fun { file: uf, node: body_node }, state);
     // The body has the clauses too: what is around it may give it other
     // arguments, or give another result.
-    if let Some(all) = cx.hir.contracts.get(&f).cloned() {
+    if let Some(all) = cx.hir.contracts.get(&f).filter(|all| all.iter().all(|c| c.calls.is_empty())).cloned() {
         cx.hir.contracts.insert(next, all);
     }
     let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();
