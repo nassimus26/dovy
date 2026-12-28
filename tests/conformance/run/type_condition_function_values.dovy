@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Functions with types that have a condition (32.2) used as values, whose
+// arguments are checked in the function value, and a trait implemented by
+// a field, `by`.
+
+type Port = Int where 1 <= it and it <= 65535
+fun number(s: String): Int = s.toInt() ?? 0
+fun failed(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(n) -> print("gives $n")
+        Err(e) -> print(e.message)
+    }
+}
+fun lowest(): Port = 1
+fun wire(port: Port): Int = port
+fun apply(f: (Int) -> Int, n: Int): Int = f(n)
+trait Desk {
+    fun take(o: Port): Port
+    get top: Port
+}
+class Real() : Desk {
+    pub fun take(o: Port): Port = o
+    pub get top: Port = 7
+}
+class Front(inner: Real) : Desk by inner
+fun main() {
+    failed { apply(wire, 80) }
+    failed { apply(wire, number("0")) }
+    let g = lowest
+    failed { wire(g()) }
+    let f = Front(Real())
+    failed { f.take(number("0")) }
+    failed { f.take(f.top) }
+    let d: any Desk = f
+    failed { d.take(number("0")) }
+    failed { wire(d.top) }
+    failed { [1, 0].map<Int>(wire).count }
+}

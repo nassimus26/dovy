@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2) in the signatures of methods and in the
+// members of traits: what an implementation or an override may not do, and
+// values that never meet them or are not known to.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Names = List<String> where it.count > 0
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+type Ordered = List<Int> where isOrdered(it)
+
+trait Listener {
+    fun listen(port: Port): Port
+    fun wide(low: Int): Int
+    fun change(port: inout Port)
+    get at: Port
+    get many: Names
+    static fun least(p: Low): Low
+}
+
+class Asks(let n: Int) : Listener {
+    // Asks more than the trait.
+    pub fun listen(port: Low): Port = port
+    pub fun wide(low: Port): Int = low
+    pub fun change(port: inout Int) {
+        port = 0
+    }
+    // Says less than the trait.
+    pub get at: Int = n
+    pub get many: Names = []
+    pub static fun least(p: Low): Port = 2000
+}
+
+open class Base(let n: Int) {
+    pub open fun f(p: Low): Low = p
+}
+
+class Sub() : Base(1) {
+    pub override fun f(p: Low): Port = 5
+}
+
+value Sum(n: Int) : Add<Int> {
+    pub fun add(o: Port): Sum = Sum(n + o)
+}
+
+value Sorted(n: Int) {
+    pub fun least(xs: Ordered): Int = xs[0]
+    pub static fun port(): Port = 0
+    pub fun late(p: Port = 70000): Int = p
+    pub fun some(ps: List<Port>): Int = ps.count
+}
+
+fun Port.next(): Port = self + 1
+
+fun Int.low(by: Low): Low = 1024
+
+fun main() {
+    let s = Sorted(1)
+    print(s.least([2, 1]))
+    print(s.late(0))
+    print(5.low(2000))
+    var p = 5
+    let a = Asks(3)
+    a.change(&p)
+    var l: Port = 5
+    a.change(&l)
+}

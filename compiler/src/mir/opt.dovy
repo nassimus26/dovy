@@ -912,6 +912,7 @@ pub fun moveReferences(program: Program) {
     for f in program.functions {
         moveIn(program, f)
     }
+    uncounted(program)
 }
 
 // The same in one function, once.
