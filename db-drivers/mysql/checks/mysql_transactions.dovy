@@ -119,6 +119,17 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
             peer.send(out.toBytes())
             continue
         }
+        if text == "create table t" {
+            // The server commits, then fails, and its error says nothing of
+            // the transaction.
+            status = 2
+            let out = ByteBuffer()
+            out.add(u8(0xFF))
+            out.addU16(1050)
+            out.addText("#42S01Table 't' already exists")
+            peer.send(out.toBytes())
+            continue
+        }
         peer.ok(status)
         if text == "leave" {
             return
@@ -171,6 +182,8 @@ fun all(db: sql.Database) {
     print("drops: ${s.drops("deadlock")}")
     print("drops: ${s.drops("locked")}")
     print("around: ${s.around("deadlock")}")
+    print("drops: ${s.drops("create table t")}")
+    print("around: ${s.around("create table t")}")
     print("slow: ${s.slow()}")
     print("usual: ${s.usual()}")
 }

@@ -14,12 +14,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use dovy_syntax::TextRange;
 
 use super::{Facts, Flow, Form, Key, Linear};
+use crate::check::BodyCk;
 use crate::check::contract::has_clause;
 use crate::check::known::said_with;
 use crate::collect::Cx;
 use crate::facts_report::{self, Listed};
 use crate::incremental::move_range;
-use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, Span};
+use crate::{Builtin, ExprId, ExprKind, FuncId, Hir, LocalId, Span};
 
 /// The checks of one function that its calls are asked to prove at most, in
 /// the order of the body.
@@ -53,6 +54,18 @@ struct Call {
 pub(crate) struct Left {
     open: Vec<Open>,
     calls: Vec<Call>,
+    later: Option<Later>,
+}
+
+/// The calls of a body that were not looked into: few functions leave a
+/// check to their calls, and which ones is known when all are checked.
+#[derive(Debug, Clone)]
+struct Later {
+    calls: Vec<FuncId>,
+    file: usize,
+    self_local: Option<LocalId>,
+    met: Vec<(LocalId, u32)>,
+    lazy: Vec<LocalId>,
 }
 
 impl Left {
@@ -81,6 +94,9 @@ impl Left {
     pub fn remap(&mut self, new_of: &HashMap<FuncId, FuncId>) -> Option<()> {
         for c in &mut self.calls {
             c.func = *new_of.get(&c.func)?;
+        }
+        for f in self.later.iter_mut().flat_map(|l| &mut l.calls) {
+            *f = *new_of.get(f)?;
         }
         Some(())
     }
@@ -117,7 +133,13 @@ fn called_otherwise(hir: &Hir) -> HashSet<FuncId> {
 /// Leaves out the checks that every call proves, once every body is
 /// checked.
 pub(in crate::check) fn settle_callers(cx: &mut Cx) {
-    let left = std::mem::take(&mut cx.callers);
+    let asking: HashSet<FuncId> = cx.callers.iter().filter(|l| !l.1.open.is_empty()).map(|l| *l.0).collect();
+    let mut left = std::mem::take(&mut cx.callers);
+    for (func, l) in &mut left {
+        if let Some(later) = l.later.take_if(|l| l.calls.iter().any(|f| asking.contains(f))) {
+            l.calls = read_calls(cx, *func, later, &asking);
+        }
+    }
     let open: Vec<(FuncId, &Open)> = left.iter().flat_map(|(f, l)| l.open.iter().map(|o| (*f, o))).collect();
     if open.is_empty() {
         return;
@@ -180,10 +202,41 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
     }
 }
 
+/// What is known at the calls of `func` to those that ask, read now.
+fn read_calls(cx: &mut Cx, func: FuncId, later: Later, asking: &HashSet<FuncId>) -> Vec<Call> {
+    let Some(body) = cx.hir.funcs[func.0 as usize].body.take() else { return Vec::new() };
+    cx.incr.running.push((func, Vec::new()));
+    let mut ck = BodyCk::new(cx, later.file, func);
+    (ck.body, ck.self_local, ck.met, ck.lazy_locals) = (body, later.self_local, later.met, later.lazy);
+    super::read_calls(&mut ck, asking);
+    let body = std::mem::take(&mut ck.body);
+    cx.incr.running.pop();
+    cx.hir.funcs[func.0 as usize].body = Some(body);
+    cx.callers.remove(&func).unwrap_or_default().calls
+}
+
+/// Leaves the calls of the body for later.
+pub(super) fn leave_calls(ck: &mut BodyCk) {
+    let mut calls: Vec<FuncId> = Vec::new();
+    for e in &ck.body.exprs {
+        if let ExprKind::Call { func, .. } = e.kind
+            && !calls.contains(&func)
+            && asks_callers(ck.cx, func)
+        {
+            calls.push(func);
+        }
+    }
+    if !calls.is_empty() {
+        let (met, lazy) = (ck.met.clone(), ck.lazy_locals.clone());
+        let later = Later { calls, file: ck.file, self_local: ck.self_local, met, lazy };
+        ck.cx.callers.entry(ck.func).or_default().later = Some(later);
+    }
+}
+
 impl Flow<'_, '_> {
     /// The call `e` of `func`, whose arguments were computed and are `v`.
     pub(super) fn called(&mut self, e: ExprId, func: FuncId, args: &[(usize, ExprId)], v: &[Option<Linear>]) {
-        if self.trying > 0 || !self.st.live || !asks_callers(self.ck.cx, func) {
+        if self.trying > 0 || !self.st.live || !self.reads_calls || !asks_callers(self.ck.cx, func) {
             return;
         }
         let mut each = vec![None; self.ck.cx.hir.funcs[func.0 as usize].params.len()];
