@@ -620,9 +620,12 @@ impl Analysis {
         let mut best: Option<(TextRange, Ty)> = None;
         for f in self.hir.funcs.iter().filter(|f| f.span.file == file) {
             let Some(body) = &f.body else { continue };
+            // Code the compiler wrote for a function has places of its own.
+            let within = self.decl_node(file, f.span.range).map(|d| d.text_range());
             for e in &body.exprs {
                 if e.span.file == file
                     && e.span.range.contains_inclusive(at)
+                    && within.is_none_or(|w| w.contains_range(e.span.range))
                     && e.ty != Ty::Error
                     && best.is_none_or(|(r, _)| e.span.range.len() < r.len())
                 {

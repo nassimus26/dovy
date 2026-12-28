@@ -103,14 +103,20 @@ impl Client {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        let m = self.answer(method, params);
+        assert!(m.get("error").is_none(), "{method} failed: {m}");
+        m["result"].clone()
+    }
+
+    /// The whole response, a refusal too.
+    fn answer(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let id = self.id;
         self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         loop {
             let m = self.next();
             if m["id"] == id {
-                assert!(m.get("error").is_none(), "{method} failed: {m}");
-                return m["result"].clone();
+                return m;
             }
             self.notes.push(m);
         }
@@ -1647,6 +1653,48 @@ fn a_rename_reaches_every_place_of_the_name() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
+/// A rename that would bring an error is refused and says where; an error
+/// the program had before does not stop one.
+#[test]
+fn a_rename_that_breaks_the_program_is_refused() {
+    let text = include_str!("lsp/refused.dovy");
+    let broken = format!("{text}\nfun wrong(): Int = twice(\"a\")\n");
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, text).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } }),
+    );
+    c.diagnostics(&doc);
+    let rename = |c: &mut Client, needle: &str, new: &str| {
+        let place = at(text, needle, 0, 4);
+        let params = json!({ "textDocument": { "uri": doc }, "position": place, "newName": new });
+        c.answer("textDocument/rename", params)
+    };
+    let said = rename(&mut c, "fun fibonacci", "fib")["error"]["message"].as_str().unwrap_or_default().to_string();
+    let start = "the program does not compile with the name `fib`: src/main.dovy:8:";
+    assert!(said.starts_with(start) && said.contains("fibonacci"), "{said}");
+    assert!(rename(&mut c, "fun twice", "double")["result"]["changes"].is_object());
+    // A name the program already has.
+    let taken = rename(&mut c, "fun twice", "main");
+    assert!(taken["error"]["message"].is_string(), "{taken}");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": broken }] }),
+    );
+    assert!(c.diagnostics(&doc).iter().any(|d| d["severity"] == 1), "the program has an error");
+    let found = rename(&mut c, "fun twice", "double");
+    assert_eq!(found["result"]["changes"][doc.as_str()].as_array().map(Vec::len), Some(3), "{found}");
+    assert!(rename(&mut c, "fun fibonacci", "fib")["error"].is_object(), "a new error still refuses it");
     c.request("shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());

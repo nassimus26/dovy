@@ -7,8 +7,13 @@
 //! program is checked without the tests before they are removed, and a
 //! test whose removal brings an error stays. The compiler written in Dovy
 //! does the same (`compiler/src/lsp.dovy`).
+//!
+//! A rename is tried the same way: one that brings an error is refused.
+
+use std::time::Duration;
 
 use dovy_hir::{Diagnostic, Hir};
+use dovy_syntax::TextRange;
 
 use super::Project;
 use super::actions::Edit;
@@ -70,6 +75,48 @@ impl Project {
         if self.run(&texts).1.len() <= had { Trial::Goes } else { Trial::Fails }
     }
 
+    /// What the program says once each of `places` is written `new`.
+    pub(super) fn renames(&mut self, places: &[(usize, TextRange)], new: &str) -> Renames {
+        if self.took > MOST {
+            return Renames::Untried;
+        }
+        let Some(a) = &self.analysis else { return Renames::Untried };
+        let mut texts: Vec<String> = a.files[..a.files.len() - 1].iter().map(|f| f.text.clone()).collect();
+        let mut edits: Vec<Vec<TextRange>> = vec![Vec::new(); texts.len()];
+        for (file, r) in places {
+            edits[*file].push(*r);
+        }
+        for (file, text) in texts.iter_mut().enumerate() {
+            edits[file].sort_by_key(|r| r.start());
+            edited(text, edits[file].iter().map(|r| (file, *r, new.to_string())).collect());
+        }
+        let had: Vec<(usize, usize)> = a.diags.iter().map(|d| (d.file, usize::from(d.range.start()))).collect();
+        // Where a place of the renamed text was before.
+        let before = |file: usize, at: usize| {
+            let mut moved = 0isize;
+            for r in edits.get(file).into_iter().flatten() {
+                let grown = new.len() as isize - usize::from(r.len()) as isize;
+                if (usize::from(r.end()) as isize + moved + grown) <= at as isize {
+                    moved += grown;
+                }
+            }
+            (at as isize - moved) as usize
+        };
+        let displays: Vec<String> = a.files.iter().map(|f| f.display.clone()).collect();
+        let found = self.run(&texts).1;
+        let mut added: Vec<(usize, usize, &str)> = found
+            .iter()
+            .map(|d| (d.file, usize::from(d.range.start()), d.message.as_str()))
+            .filter(|(file, at, _)| !had.contains(&(*file, before(*file, *at))))
+            .collect();
+        added.sort_unstable();
+        let Some((file, at, message)) = added.first() else { return Renames::Goes };
+        let text = texts.get(*file).map_or("", |t| &t[..(*at).min(t.len())]);
+        let line = text.matches('\n').count() + 1;
+        let column = text.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        Renames::Breaks(format!("{}:{line}:{column}: {message}", displays[*file]))
+    }
+
     /// The edits of `file` that remove `tests`.
     pub(super) fn without(&self, file: usize, tests: &[usize]) -> Vec<Edit> {
         let of = |a| known::without(a, file, tests.iter().map(|&i| &self.problems[i]));
@@ -83,6 +130,18 @@ impl Project {
 pub struct Removable {
     pub tests: Vec<usize>,
     pub needed: Vec<usize>,
+}
+
+/// A project whose check takes longer is not checked again for a rename.
+const MOST: Duration = Duration::from_secs(2);
+
+/// What a rename does to the program.
+pub enum Renames {
+    Goes,
+    /// Its first new error, with where.
+    Breaks(String),
+    /// The program takes too long to check.
+    Untried,
 }
 
 enum Trial {

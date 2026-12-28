@@ -26,7 +26,7 @@ import fs.File
 import json
 import json.JsonValue
 import lower.checkUnitProgram
-import hir.{FuncKind, AdtKind, wrappersOf}
+import hir.{FuncKind, AdtKind, wrappersOf, Problem}
 import types.Type
 import os
 import syntax.{Kind, parse, format, formatSnippet}
@@ -87,6 +87,9 @@ enum Trial {
     Stays
 }
 
+// A project whose check takes longer is not checked again for a rename.
+const RENAME_NANOS: Int = 2_000_000_000
+
 // A project, or a single file outside any.
 internal class Project(internal key: String, internal single: Bool, internal var unit: BuildUnit) {
     // The path of each of the unit's files on disk, or null.
@@ -97,6 +100,8 @@ internal class Project(internal key: String, internal single: Bool, internal var
     internal var problems: List<LspProblem> = []
     // The useless tests that can go, by their file and those asked for.
     internal var tried: Map<String, Removable> = [:]
+    // The longest check of the program so far, in nanoseconds.
+    internal var took: Int = 0
     internal var dirty: Bool = true
     // The documents given diagnostics last time.
     internal var published: Map<String, Bool> = [:]
@@ -788,6 +793,44 @@ internal class Server(internal std: String, internal prelude: String) {
         return if errors.count <= a.errors.count then Trial.Goes else Trial.Fails
     }
 
+    // The first error the program gets once each of `places` is written
+    // `new`, with where, or null (crates/dovy_cli/src/lsp/trial.rs).
+    fun renameBreaks(p: Project, a: Analysis, places: List<Occ>, new: String): String? {
+        var texts: List<String> = []
+        for k in 0..<p.unit.files.count {
+            texts.add(a.files[k].text)
+        }
+        // By file and place, as the analysis keeps them.
+        for o in places.reversed() {
+            let t = texts[o.file]
+            texts[o.file] = t.__slice(0, o.start) + new + t.__slice(o.end, t.byteCount)
+        }
+        let saved = savedOf(p, texts)
+        var first: Problem? = null
+        for e in checkUnitProgram(saved.files, saved.layout, saved.displays, p.unit.name, false).errors {
+            // Where it was before.
+            var moved = 0
+            for o in places {
+                let grown = new.byteCount - (o.end - o.start)
+                if o.file == e.file and o.end + moved + grown <= e.start {
+                    moved += grown
+                }
+            }
+            if a.errors.any({ x -> x.file == e.file and x.start == e.start - moved }) {
+                continue
+            }
+            let f = first ?? e
+            let same = e.file == f.file and e.start == f.start
+            if first == null or e.file < f.file or (e.file == f.file and e.start < f.start) or (same and e.message < f.message) {
+                first = e
+            }
+        }
+        let e = first ?? return null
+        let text = if e.file < texts.count then texts[e.file] else ""
+        let lines = text.__slice(0, min(e.start, text.byteCount)).split("\n")
+        return "${a.files[e.file].display}:${lines.count}:${lines[lines.count - 1].charCount() + 1}: ${e.message}"
+    }
+
     // The edits of `file` that remove `tests`.
     internal fun without(p: Project, file: Int, tests: List<Int>): List<Edit> {
         let a = p.analysis ?? return []
@@ -823,7 +866,9 @@ internal class Server(internal std: String, internal prelude: String) {
         p.tried = [:]
         let unit = p.unit
         let saved = savedOf(p, texts)
+        let start = __monotonicNanos()
         let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
+        p.took = max(p.took, __monotonicNanos() - start)
         var files: List<LspFile> = []
         var k = 0
         while k < unit.files.count {
@@ -1695,7 +1740,24 @@ internal class Server(internal std: String, internal prelude: String) {
         if not renamable(a, found.2) {
             return failed(REQUEST_FAILED, "this is declared by the standard library, which cannot be renamed")
         }
-        return replied(jobj([("changes", fieldRename(found.0, found.2, new))]))
+        return triedRename(found.0, found.2, new)
+    }
+
+    // The edits that rename `target`, or the first error they bring: the
+    // program is checked with them first, unless that takes too long.
+    internal fun triedRename(pi: Int, target: Sym, new: String): Reply {
+        let changes = fieldRename(pi, target, new)
+        let p = projects[pi]
+        let a = analysisOf(pi)
+        if p.took > RENAME_NANOS {
+            notify("window/showMessage", jobj([("type", jint(2)), ("message", jstr("The program was not checked with the new name, because its check takes more than 2 seconds: build it after the rename."))]))
+            return replied(jobj([("changes", changes)]))
+        }
+        let broken = renameBreaks(p, a, renamedWith(a, target), new)
+        if broken != null {
+            return failed(REQUEST_FAILED, "the program does not compile with the name `$new`: $broken")
+        }
+        return replied(jobj([("changes", changes)]))
     }
 
     internal fun formatting(params: JsonValue): Reply {
