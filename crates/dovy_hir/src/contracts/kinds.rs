@@ -97,11 +97,11 @@ pub(super) fn variant_of(cx: &Cx, u: &Unread, adt: AdtId, node: &SyntaxNode) -> 
     let Some(Member::Variant(v)) = cx.members[adt.0 as usize].get(name) else {
         return Err((format!("`{name}` is not a variant of `{}`", def.name), String::new()));
     };
-    if let Some((first, rest)) = outer.split_first() {
-        if item_at(cx, u, first, rest) != Some(Item::Adt(adt)) {
-            let help = format!("write `{}.{name}`", def.name);
-            return Err((format!("`{}` is not the enum `{}`", outer.join("."), def.name), help));
-        }
+    if let Some((first, rest)) = outer.split_first()
+        && item_at(cx, u, first, rest) != Some(Item::Adt(adt))
+    {
+        let help = format!("write `{}.{name}`", def.name);
+        return Err((format!("`{}` is not the enum `{}`", outer.join("."), def.name), help));
     }
     Ok(Kind::Variant(adt, *v))
 }

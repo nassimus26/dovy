@@ -5,7 +5,7 @@ error: `even` is wrapped by an annotation, and its `requires` or `ensures` calls
    |     ^^^^
    |
 help: write `require(...)` in the body (32.16)
-error: `requires` is not checked yet on a function with `@Get`
+error: `requires` is not checked yet on a function with `@Export`
   --> contract_wrapped.dovy:37:5
    |
 37 |     requires n > 0

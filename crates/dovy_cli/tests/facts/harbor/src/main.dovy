@@ -37,10 +37,10 @@ fun wet(t: ports.Tide): Bool
 }
 
 fun main() {
-    print(open(80), close(81))
-    print(kind(65535), kind(8), kind(0))
-    print(crew(["ana"]), crew([]))
-    print(depth(ports.Berth(1, 9)), depth(ports.Berth(2, 9)))
+    print("${open(80)} ${close(81)}")
+    print("${kind(65535)} ${kind(8)} ${kind(0)}")
+    print("${crew(["ana"])} ${crew([])}")
+    print("${depth(ports.Berth(1, 9))} ${depth(ports.Berth(2, 9))}")
     print(wet(ports.Tide.High))
     for n in [8, 0] {
         if n is ports.Port {

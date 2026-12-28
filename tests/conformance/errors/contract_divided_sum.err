@@ -12,7 +12,7 @@ error: a clause divides by a positive constant only
   |                                          ^^^^^^^^^^^
   |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
-error: `requires` is not checked yet on a function with `@Get`
+error: `requires` is not checked yet on a function with `@Export`
   --> contract_divided_sum.dovy:16:24
    |
 16 | fun route(n: Int): Int requires n > 0 = n
