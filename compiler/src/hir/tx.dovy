@@ -117,6 +117,9 @@ extend Collector {
             }
             a += 1
         }
+        // Those of the type parameters of the methods made: the others are
+        // done.
+        self.resolveBounds()
         // A function that is not a method has no database to run on.
         var f = 0
         while f < program.funcs.count {

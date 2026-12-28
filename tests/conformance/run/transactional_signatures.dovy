@@ -3,8 +3,8 @@
 
 // A `@Transactional` method is called as its signature says (24.6): types
 // written with their package, values for arguments left out, variable
-// arguments, type parameters, and a parameter with the name of the field that
-// holds the database.
+// arguments, `lazy` ones, type parameters with their bounds, and a parameter
+// with the name of the field that holds the database.
 import resilience.{Retry}
 import sql
 
@@ -30,9 +30,26 @@ class Orders(db: sql.Database) {
     @Transactional
     pub fun shown(x: some Show): Result<String> = Ok("$x")
 
+    @Transactional
+    pub fun double(n: Int, m: Int = n * 2): Result<Int> = Ok(m)
+
+    @Transactional
+    pub fun when(ask: Bool, x: lazy Int): Result<Int> = Ok(if ask then x else 0)
+
+    @Transactional
+    pub fun pair<K: Hash, V>(k: K, v: V): Result<Map<K, V>> = Ok([k: v])
+
+    @Transactional
+    pub fun sorted<T>(xs: List<T>): Result<List<T>> where T: Ord = Ok(xs.sorted())
+
     @Transactional(readOnly = true)
     @Retry(times = 2, delay = 1ms)
     pub fun again(sep: String = "-", words: String...): Result<String> = Ok(words.join(sep))
+}
+
+fun loud(): Int {
+    print("computed")
+    return 4
 }
 
 fun main(): Result<Unit> {
@@ -44,6 +61,10 @@ fun main(): Result<Unit> {
     )
     print("${orders.echo("a")?} ${orders.echo(4, times = 1)?}")
     print(orders.shown(1.5)?)
+    print("${orders.double(2)?} ${orders.double(2, 3)?}")
+    print(orders.when(false, loud())?)
+    print(orders.when(true, loud())?)
+    print("${orders.pair("a", 1)?} ${orders.sorted([3, 1, 2])?}")
     print(orders.again("+", "a", "b")?)
     return Ok(())
 }

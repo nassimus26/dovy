@@ -48,6 +48,8 @@ pub(crate) fn transactional(cx: &mut Cx) {
             }
         }
     }
+    // Those of the type parameters of the methods made: the others are done.
+    crate::collect::resolve_bounds(cx);
     // A function that is not a method has no database to run on.
     let free: Vec<crate::FuncId> = (0..cx.hir.funcs.len())
         .map(|i| crate::FuncId(i as u32))
