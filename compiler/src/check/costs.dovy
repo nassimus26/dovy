@@ -2049,6 +2049,10 @@ internal class CostBuild(internal c: CostPass, internal body: Body) {
             }
             return none()
         }
+        // `List<Int>()`, empty: nothing else holds any of it.
+        if fields.isEmpty {
+            return newGiven(FRESH_ALL)
+        }
         var carry: List<CostPlace> = []
         var at: List<Int> = []
         var parts: List<CostFresh> = []
@@ -2132,6 +2136,10 @@ internal class CostBuild(internal c: CostPass, internal body: Body) {
                 }
             }
             return built(def.owner, fields, start)
+        }
+        // The same value under another type.
+        if def.name == "__as" and x.items.count == 1 and c.cx.isPrelude(c.cx.source(x.a).file) {
+            return expr(x.items[0])
         }
         let receiver: Type? = if x.b >= 0 then body.exprs[x.b].ty else null
         let targets = c.targets(x.a, receiver, body.direct.contains(e))

@@ -889,12 +889,12 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
     }
     // Strings change places in the list's block: no string is counted.
     if __sameType<T, String>() {
-        var strings = __as<List<T>, List<String>>(list)
+        var strings = __as<List<T>, List<String>>(list).copy()
         strings.__sortStrings()
         return __as<List<String>, List<T>>(strings)
     }
     let n = list.count
-    var src = list
+    var src = list.copy()
     if n < 2 {
         return src
     }
@@ -915,53 +915,68 @@ fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
         }
         lo = hi
     }
-    var dst = src
+    if n <= run {
+        return src
+    }
+    var dst = src.copy()
     var width = run
-    while width < n {
-        var start = 0
-        while start < n {
-            let mid = if start + width < n { start + width } else { n }
-            let end = if start + 2 * width < n { start + 2 * width } else { n }
-            var a = start
-            var b = mid
-            var k = start
-            // Already in order across the seam: one copy, no comparisons.
-            if mid < end and not (src[mid - 1] > src[mid]) {
-                while k < end {
-                    dst[k] = src[k]
-                    k += 1
-                }
-                start = end
-                continue
-            }
-            while a < mid and b < end {
-                if src[b] < src[a] {
-                    dst[k] = src[b]
-                    b += 1
-                } else {
-                    dst[k] = src[a]
-                    a += 1
-                }
-                k += 1
-            }
-            while a < mid {
-                dst[k] = src[a]
-                a += 1
-                k += 1
-            }
-            while b < end {
-                dst[k] = src[b]
-                b += 1
+    while true {
+        __mergePassOrd(src, &dst, width)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __mergePassOrd(dst, &src, width)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__mergeSortOrd`: the runs of `width` in `from`, merged two by two
+// into `to`. The two lists change places by turns, so neither is ever held
+// twice and nothing is copied behind them (chapter 33.1).
+fun __mergePassOrd<T: Ord>(from: List<T>, to: inout List<T>, width: Int) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        // Already in order across the seam: one copy, no comparisons.
+        if mid < end and not (from[mid - 1] > from[mid]) {
+            while k < end {
+                to[k] = from[k]
                 k += 1
             }
             start = end
+            continue
         }
-        let t = src
-        src = dst
-        dst = t
-        width *= 2
+        while a < mid and b < end {
+            if from[b] < from[a] {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
     }
-    return src
 }
 
 // The positions of `keys` in sorted order, stable: `sortedBy` computes
@@ -995,44 +1010,59 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
         }
         lo = hi
     }
-    var dst = src
-    var width = run
-    while width < n {
-        var start = 0
-        while start < n {
-            let mid = if start + width < n { start + width } else { n }
-            let end = if start + 2 * width < n { start + 2 * width } else { n }
-            var a = start
-            var b = mid
-            var k = start
-            while a < mid and b < end {
-                if keys[src[b]] < keys[src[a]] {
-                    dst[k] = src[b]
-                    b += 1
-                } else {
-                    dst[k] = src[a]
-                    a += 1
-                }
-                k += 1
-            }
-            while a < mid {
-                dst[k] = src[a]
-                a += 1
-                k += 1
-            }
-            while b < end {
-                dst[k] = src[b]
-                b += 1
-                k += 1
-            }
-            start = end
-        }
-        let t = src
-        src = dst
-        dst = t
-        width *= 2
+    if n <= run {
+        return src
     }
-    return src
+    var dst = src.copy()
+    var width = run
+    while true {
+        __orderPass(src, &dst, width, keys)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __orderPass(dst, &src, width, keys)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__orderOf`: the runs of `width` in `from`, merged two by two
+// into `to`. The two lists change places by turns, so neither is ever held
+// twice and nothing is copied behind them (chapter 33.1).
+fun __orderPass<K: Ord>(from: List<Int>, to: inout List<Int>, width: Int, keys: List<K>) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        while a < mid and b < end {
+            if keys[from[b]] < keys[from[a]] {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
+    }
 }
 
 /// Whether a `T` is a number or a `Bool`, held by no reference count: there
@@ -1127,31 +1157,41 @@ fun __radixSort(list: List<Int>): List<Int> {
     let low = plan[0]
     let width = plan[1]
     let passes = plan[2]
+    var src = list.copy()
     if passes == 0 {
-        return list
+        return src
     }
     var offsets = __radixOffsets(list, low, width, passes)
+    var dst = list.copy()
+    var pass = 0
+    while true {
+        __radixPass(src, &dst, &offsets, low, width, pass)
+        pass += 1
+        if pass == passes {
+            return dst
+        }
+        __radixPass(dst, &src, &offsets, low, width, pass)
+        pass += 1
+        if pass == passes {
+            return src
+        }
+    }
+}
+
+// One pass of `__radixSort`: `from` in the order of the digit `pass`, into
+// `to`.
+fun __radixPass(from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, low: Int, width: Int, pass: Int) {
     let size = 1 << width
     let mask = size - 1
     let sign = -9223372036854775807 - 1
-    var src = list
-    var dst = list
-    var pass = 0
-    while pass < passes {
-        let base = pass * size
-        let shift = low + pass * width
-        for v in src {
-            let d = base + (((v ^ sign) >> shift) & mask)
-            let at = offsets[d]
-            dst[at] = v
-            offsets[d] = at + 1
-        }
-        let t = src
-        src = dst
-        dst = t
-        pass += 1
+    let base = pass * size
+    let shift = low + pass * width
+    for v in from {
+        let d = base + (((v ^ sign) >> shift) & mask)
+        let at = offsets[d]
+        to[at] = v
+        offsets[d] = at + 1
     }
-    return src
 }
 
 // `list` in the order of `keys`, the key of each element, stable. Every
@@ -1163,15 +1203,14 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
     let low = plan[0]
     let width = plan[1]
     let passes = plan[2]
+    var out = list.copy()
     if passes == 0 {
-        return list
+        return out
     }
     var offsets = __radixOffsets(keys, low, width, passes)
-    let size = 1 << width
-    let mask = size - 1
-    let sign = -9223372036854775807 - 1
-    var out = list
     if passes == 1 {
+        let mask = (1 << width) - 1
+        let sign = -9223372036854775807 - 1
         var i = 0
         while i < n {
             let d = ((keys[i] ^ sign) >> low) & mask
@@ -1182,8 +1221,8 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         }
         return out
     }
-    var ks = keys
-    var kd = keys
+    var ks = keys.copy()
+    var kd = keys.copy()
     var src = List<Int>()
     src.reserve(n)
     var p = 0
@@ -1191,40 +1230,62 @@ fun __radixBy<T>(list: List<T>, keys: List<Int>): List<T> {
         src.add(p)
         p += 1
     }
-    var dst = src
+    var dst = src.copy()
     var pass = 0
-    while pass < passes - 1 {
-        let base = pass * size
-        let shift = low + pass * width
-        var i = 0
-        while i < n {
-            let v = ks[i]
-            let d = base + (((v ^ sign) >> shift) & mask)
-            let at = offsets[d]
-            kd[at] = v
-            dst[at] = src[i]
-            offsets[d] = at + 1
-            i += 1
+    while true {
+        if pass == passes - 1 {
+            __radixPlace(list, &out, ks, src, &offsets, low, width, pass)
+            return out
         }
-        let tk = ks
-        ks = kd
-        kd = tk
-        let t = src
-        src = dst
-        dst = t
+        __radixPassBy(ks, &kd, src, &dst, &offsets, low, width, pass)
+        pass += 1
+        if pass == passes - 1 {
+            __radixPlace(list, &out, kd, dst, &offsets, low, width, pass)
+            return out
+        }
+        __radixPassBy(kd, &ks, dst, &src, &offsets, low, width, pass)
         pass += 1
     }
+}
+
+// One pass of `__radixBy`: the keys and their positions in the order of the
+// digit `pass`, into `keysTo` and `to`.
+fun __radixPassBy(keys: List<Int>, keysTo: inout List<Int>, from: List<Int>, to: inout List<Int>, offsets: inout List<Int>, low: Int, width: Int, pass: Int) {
+    let n = keys.count
+    let size = 1 << width
+    let mask = size - 1
+    let sign = -9223372036854775807 - 1
     let base = pass * size
     let shift = low + pass * width
     var i = 0
     while i < n {
-        let d = base + (((ks[i] ^ sign) >> shift) & mask)
+        let v = keys[i]
+        let d = base + (((v ^ sign) >> shift) & mask)
         let at = offsets[d]
-        out[at] = list[src[i]]
+        keysTo[at] = v
+        to[at] = from[i]
         offsets[d] = at + 1
         i += 1
     }
-    return out
+}
+
+// The last pass of `__radixBy`: each element of `list` in its place in
+// `out`, `keys` and `order` being as the passes before left them.
+fun __radixPlace<T>(list: List<T>, out: inout List<T>, keys: List<Int>, order: List<Int>, offsets: inout List<Int>, low: Int, width: Int, pass: Int) {
+    let n = keys.count
+    let size = 1 << width
+    let mask = size - 1
+    let sign = -9223372036854775807 - 1
+    let base = pass * size
+    let shift = low + pass * width
+    var i = 0
+    while i < n {
+        let d = base + (((keys[i] ^ sign) >> shift) & mask)
+        let at = offsets[d]
+        out[at] = list[order[i]]
+        offsets[d] = at + 1
+        i += 1
+    }
 }
 
 // The elements of `list` at `order`, in that order.
@@ -1241,7 +1302,7 @@ fun __gather<T>(list: List<T>, order: List<Int>): List<T> {
 // passes of doubling width between two buffers.
 fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
     let n = list.count
-    var src = list
+    var src = list.copy()
     if n < 2 {
         return src
     }
@@ -1262,44 +1323,59 @@ fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
         }
         lo = hi
     }
-    var dst = src
-    var width = run
-    while width < n {
-        var start = 0
-        while start < n {
-            let mid = if start + width < n { start + width } else { n }
-            let end = if start + 2 * width < n { start + 2 * width } else { n }
-            var a = start
-            var b = mid
-            var k = start
-            while a < mid and b < end {
-                if compare(src[b], src[a]) < 0 {
-                    dst[k] = src[b]
-                    b += 1
-                } else {
-                    dst[k] = src[a]
-                    a += 1
-                }
-                k += 1
-            }
-            while a < mid {
-                dst[k] = src[a]
-                a += 1
-                k += 1
-            }
-            while b < end {
-                dst[k] = src[b]
-                b += 1
-                k += 1
-            }
-            start = end
-        }
-        let t = src
-        src = dst
-        dst = t
-        width *= 2
+    if n <= run {
+        return src
     }
-    return src
+    var dst = src.copy()
+    var width = run
+    while true {
+        __mergePass(src, &dst, width, compare)
+        width *= 2
+        if width >= n {
+            return dst
+        }
+        __mergePass(dst, &src, width, compare)
+        width *= 2
+        if width >= n {
+            return src
+        }
+    }
+}
+
+// One pass of `__mergeSort`: the runs of `width` in `from`, merged two by two
+// into `to`. The two lists change places by turns, so neither is ever held
+// twice and nothing is copied behind them (chapter 33.1).
+fun __mergePass<T>(from: List<T>, to: inout List<T>, width: Int, compare: (T, T) -> Int) {
+    let n = from.count
+    var start = 0
+    while start < n {
+        let mid = if start + width < n { start + width } else { n }
+        let end = if start + 2 * width < n { start + 2 * width } else { n }
+        var a = start
+        var b = mid
+        var k = start
+        while a < mid and b < end {
+            if compare(from[b], from[a]) < 0 {
+                to[k] = from[b]
+                b += 1
+            } else {
+                to[k] = from[a]
+                a += 1
+            }
+            k += 1
+        }
+        while a < mid {
+            to[k] = from[a]
+            a += 1
+            k += 1
+        }
+        while b < end {
+            to[k] = from[b]
+            b += 1
+            k += 1
+        }
+        start = end
+    }
 }
 
 /// A sorted copy, in the order of `Ord` (chapter 25: floats by totalOrder).

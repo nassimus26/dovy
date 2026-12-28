@@ -361,7 +361,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.16 What is built | errors/type_condition_annotated.dovy, errors/type_condition_callers.dovy, errors/type_condition_places.dovy |
 | 32.17 What it costs to compile | none |
 | 32.18 Compared with other languages | none |
-| 33.1 Costs made visible | run/collection_copy.dovy, run/no_copy.dovy, errors/no_copy.dovy |
+| 33.1 Costs made visible | run/collection_copy.dovy, run/no_copy.dovy, run/no_copy_made.dovy, errors/no_copy.dovy |
 | 33.2 A method that needs a live object | run/live.dovy, errors/live.dovy, errors/live_std.dovy |
 | 33.3 A test and an action in two steps | none |
 | 33.4 Recorded runs | run/c_writes.dovy, errors/c_writes.dovy |
