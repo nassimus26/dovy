@@ -44,6 +44,15 @@ pub(crate) fn said_true(place: usize) -> Form {
 /// or the same variant of an enum.
 const SAME: FuncId = FuncId(u32::MAX);
 
+/// The text `s` as a message writes it. A long one, or one with an escape,
+/// is not shown.
+pub(super) fn shown_text(s: &str) -> String {
+    if s.len() > 40 || s.chars().any(|c| c.is_control() || "\"\\$".contains(c)) {
+        return "\u{1}".into();
+    }
+    format!("\"{s}\"")
+}
+
 /// Whether a part of `f` is a call of a predicate.
 pub(super) fn is_opaque(f: &Form) -> bool {
     f.places().into_iter().any(|p| p >= CALLED)
@@ -238,11 +247,7 @@ impl Flow<'_, '_> {
             return Arg::Value(n);
         }
         let text = match &w {
-            // A long one, or one with an escape, is not shown.
-            Written::Text(s) if s.len() > 40 || s.chars().any(|c| c.is_control() || "\"\\$".contains(c)) => {
-                "\u{1}".into()
-            }
-            Written::Text(s) => format!("\"{s}\""),
+            Written::Text(s) => shown_text(s),
             Written::Variant(a, v) => {
                 let def = self.ck.cx.hir.adt(*a);
                 format!("{}.{}", def.name, def.variants[*v].name)

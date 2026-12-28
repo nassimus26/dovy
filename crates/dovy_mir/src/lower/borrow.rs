@@ -39,7 +39,118 @@ pub(super) struct Changes {
     unknown: bool,
 }
 
+/// What letting go of a value may run: the `close()` of what goes with it.
+#[derive(Clone, Default)]
+pub(super) struct Ends {
+    pub(super) calls: Vec<(hir::FuncId, Vec<Ty>)>,
+    /// Not all of them are known here.
+    pub(super) unknown: bool,
+}
+
+impl Changes {
+    fn end(&mut self, ends: &Ends) {
+        self.calls.extend(ends.calls.iter().cloned());
+        self.unknown |= ends.unknown;
+    }
+}
+
 impl Lower<'_> {
+    /// Each `close()` that letting go of a `ty` may run, for the last
+    /// reference to it or to something it holds. That of a `shared` class
+    /// is left out: it reaches no field that a loan could rest on.
+    pub(super) fn ends_of(&mut self, ty: Ty) -> Rc<Ends> {
+        if let Some(known) = self.ends.get(&ty) {
+            return known.clone();
+        }
+        let mut out = Ends::default();
+        self.add_ends(ty, &mut Vec::new(), &mut out);
+        let out = Rc::new(out);
+        self.ends.insert(ty, out.clone());
+        out
+    }
+
+    fn add_ends(&mut self, ty: Ty, seen: &mut Vec<Ty>, out: &mut Ends) {
+        if out.unknown || seen.contains(&ty) {
+            return;
+        }
+        seen.push(ty);
+        let hir = self.hir;
+        let parts: Vec<Ty> = match ty {
+            Ty::Nullable(_) => vec![self.tys.inner(ty).unwrap()],
+            // Whatever the program puts in one, or a lambda captured.
+            Ty::Dyn(_) | Ty::Fn(_) => {
+                for (i, def) in hir.adts.iter().enumerate() {
+                    let id = hir::AdtId(i as u32);
+                    if !self.closes(id) || def.shared || hir.func(def.ctor).span.file == hir.prelude_file {
+                        continue;
+                    }
+                    if def.generics.is_empty() {
+                        self.add_close(Ty::Adt(id), out);
+                    } else {
+                        out.unknown = true;
+                    }
+                }
+                return;
+            }
+            _ if self.is_task(ty) => vec![self.task_result(ty)],
+            _ if self.list_elem(ty).is_some() => self.list_elem(ty).into_iter().collect(),
+            Ty::Adt(_) | Ty::App(_) => {
+                // The elements of an `Array` are in no field.
+                let (id, mut parts) = self.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())).unwrap();
+                let def = hir.adt(id);
+                if def.shared {
+                    return;
+                }
+                self.add_close(ty, out);
+                for (i, field) in def.fields.iter().enumerate() {
+                    if !field.weak {
+                        parts.push(self.field_ty(ty, i));
+                    }
+                }
+                for (v, variant) in def.variants.iter().enumerate() {
+                    for i in 0..variant.fields.len() {
+                        parts.push(self.variant_value_ty(ty, v, i));
+                    }
+                }
+                // An instance of a class below it may be there.
+                for (i, below) in hir.adts.iter().enumerate().filter(|(_, d)| def.open && d.parent.is_some()) {
+                    let below_id = hir::AdtId(i as u32);
+                    if below_id == id || self.top_of(below_id) != self.top_of(id) {
+                        continue;
+                    }
+                    if below.generics.is_empty() {
+                        parts.push(Ty::Adt(below_id));
+                    } else {
+                        out.unknown = true;
+                    }
+                }
+                parts
+            }
+            _ => return,
+        };
+        for p in parts {
+            self.add_ends(p, seen, out);
+        }
+    }
+
+    /// The `close()` of the class type `ty`, when it has one.
+    fn add_close(&mut self, ty: Ty, out: &mut Ends) {
+        if let Some(m) = self.close_method(ty) {
+            let call = self.instance_for(m, ty);
+            if !out.calls.contains(&call) {
+                out.calls.push(call);
+            }
+        }
+    }
+
+    /// Whether `f`, which the compiler writes, may let go of elements of
+    /// the collection it changes.
+    pub(super) fn drops_elements(&self, f: hir::FuncId) -> bool {
+        let def = self.hir.func(f);
+        matches!(def.kind, hir::FuncKind::Method { mutates: true, .. })
+            && !matches!(def.name.as_str(), "List.add" | "List.reserveExtra" | "List.appendCopies" | "List.appendUnset")
+    }
+
     /// The topmost class of the line of `adt`: a field has the same index
     /// in all of them.
     fn top_of(&self, mut adt: hir::AdtId) -> hir::AdtId {
@@ -60,6 +171,9 @@ impl Lower<'_> {
                         match s {
                             hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } => {
                                 targets.push(*target);
+                                // What was there may end.
+                                let ty = self.tys.subst(body.expr(*target).ty, subst);
+                                out.end(&self.ends_of(ty));
                             }
                             // It runs a `close()`.
                             hir::Stmt::Use { .. } => out.unknown = true,
@@ -147,6 +261,11 @@ impl Lower<'_> {
                 if def.name.ends_with(".show") {
                     for t in &key.1 {
                         out.unknown |= !self.shows(*t, &mut out.calls);
+                    }
+                }
+                if self.drops_elements(f) {
+                    for t in &key.1 {
+                        out.end(&self.ends_of(*t));
                     }
                 }
                 out
