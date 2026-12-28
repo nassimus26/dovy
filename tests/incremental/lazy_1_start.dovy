@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+class Cache(pub seed: Int) {
+    lazy let square = compute()
+
+    fun compute(): Int {
+        let c = Cache(7)
+        return seed * seed + c.seed
+    }
+
+    pub fun total(): Int = square
+}
+
+fun main() {
+    print(Cache(7).total())
+}
