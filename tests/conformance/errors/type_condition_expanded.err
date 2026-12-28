@@ -1,0 +1,57 @@
+error: this is never a `Port`: it is 0
+  --> type_condition_expanded.dovy:20:29
+   |
+20 |     print(json.encode<Port>(0))
+   |                             ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_expanded.dovy:21:40
+   |
+21 |     print(json.encode<List<Port>>([80, 0]))
+   |                                        ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_expanded.dovy:23:35
+   |
+23 |     print(json.encode<List<Port>>(all))
+   |                                   ^^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: this is never a `Port`: it is 0
+  --> type_condition_expanded.dovy:24:38
+   |
+24 |     print(json.encode<Box<Port>>(Box(0)))
+   |                                      ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: `decode` makes an `Int`, and does not test that it is a `Port`
+  --> type_condition_expanded.dovy:25:13
+   |
+25 |     let a = json.decode<Port>("0")
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `Int` and test what it gives, or make a type with a field that is a `Port`, which is tested
+error: `decode` makes a `List<Int>`, and does not test that it is a `List<Port>`
+  --> type_condition_expanded.dovy:26:13
+   |
+26 |     let b = json.decode<List<Port>>("[0]")
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `List<Int>` and test what it gives, or make a type with a field that is a `List<Port>`, which is tested
+error: `read` makes an `Int`, and does not test that it is a `Port`
+  --> type_condition_expanded.dovy:27:11
+   |
+27 |     print(read<Port>("0"))
+   |           ^^^^^^^^^^^^^^^
+   |
+help: write `Int` and test what it gives, or make a type with a field that is a `Port`, which is tested
+error: `first` makes an `Int`, and does not test that it is a `Port`
+  --> type_condition_expanded.dovy:28:13
+   |
+28 |     let c = first<Port>("0", 1)
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+help: write `Int` and test what it gives, or make a type with a field that is a `Port`, which is tested
+error: could not compile `type_condition_expanded`: 8 errors
