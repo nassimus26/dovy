@@ -1488,9 +1488,12 @@ internal class FactFlow(internal ck: BodyCk) {
         if not self.matters(e) and not self.mayBeNumber(e) {
             return null
         }
-        let start = body.exprs[e].start
+        let x = body.exprs[e]
+        let start = x.start
         here(start)
-        opaque.given.remove(e)
+        if not opaque.given.isEmpty {
+            opaque.given.remove(e)
+        }
         var v = computed(e)
         self.noteValue(e)
         if keepsKnown and trying == 0 {
@@ -1499,13 +1502,15 @@ internal class FactFlow(internal ck: BodyCk) {
         if flags {
             self.noteAsked(e)
         }
-        if body.exprs[e].kind == E_CALL or body.exprs[e].kind == E_FIELD {
+        if x.kind == E_CALL or x.kind == E_FIELD {
             v = resultMeets(e, v)
         }
-        sumsMet(e, v)
+        if v != null {
+            sumsMet(e, v)
+        }
         wholeSays(e)
         here(start)
-        let waiting = asks[e]
+        let waiting = if asks.isEmpty then null else asks[e]
         if waiting != null {
             // While a loop is read for its candidates nothing is settled.
             if trying == 0 {
@@ -1520,17 +1525,17 @@ internal class FactFlow(internal ck: BodyCk) {
                 }
             }
         }
-        let end = ck.ends[e]
+        let end = if ck.ends.isEmpty then null else ck.ends[e]
         if end != null {
             v = ensured(e, end, v)
         }
-        if ck.gives.contains(e) {
+        if not ck.gives.isEmpty and ck.gives.contains(e) {
             given(e, v)
         }
-        if ck.tries.contains(e) {
+        if not ck.tries.isEmpty and ck.tries.contains(e) {
             early(e)
         }
-        if body.exprs[e].ty == NEVER {
+        if x.ty == NEVER {
             st.live = false
         }
         return v
@@ -1576,7 +1581,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let x = body.exprs[e]
         let k = x.kind
         let isInt = x.ty.kind == TypeKind.Int
-        if k == E_BLOCK {
+        if k == E_BLOCK and not ck.pledges.isEmpty {
             let pledge = ck.pledges[e]
             if pledge != null {
                 pledged(e, pledge)
@@ -3320,7 +3325,7 @@ internal class FactFlow(internal ck: BodyCk) {
         var proved = false
         var limit = ""
         if goal != null {
-            let proof = st.facts.prove(goal)
+            let proof = st.facts.proveOrLimit(goal)
             limit = proof.limit
             proved = proof.proved
             if proved {
