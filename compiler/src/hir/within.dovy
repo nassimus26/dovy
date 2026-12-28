@@ -8,7 +8,7 @@
 // its parts. It follows crates/dovy_hir/src/within.rs.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, ERROR, marksText}
+import types.{Type, TypeKind, TraitRef, ERROR, marksText}
 
 // The condition of a type, among `Program.conds` or -1, and those of its
 // parts: one for each, or none where no part has one. `open`: nothing is
@@ -226,6 +226,43 @@ extend Program {
         return out
     }
 
+    // What the type arguments of the trait `tr` meet where the type `ty`
+    // implements it: `Port` in `class Ports : Source<Port>`. Nothing where
+    // it has none, or implements the trait more than once.
+    pub fun implementedConds(ty: Type, tr: Int): List<Within> {
+        let a = types.adtOf(ty)
+        if a < 0 {
+            return self.builtinImpl(ty, tr)?.conds ?? []
+        }
+        let of = adts[a].impls.filter { i -> i.traitRef.id == tr }
+        return if of.count == 1 then of[0].conds else []
+    }
+
+    // The conditions of the type arguments of `above`, a trait that `tr`
+    // extends, where those of `tr` are `conds`.
+    internal fun condsAbove(tr: Int, conds: List<Within>, above: Int): List<Within> {
+        if conds.isEmpty or tr == above {
+            return conds
+        }
+        var bound: List<WithinBind> = []
+        for (i, p) in traits[tr].generics.indexed() {
+            if i < conds.count {
+                bound.add(WithinBind(p, conds[i]))
+            }
+        }
+        for s in traits[tr].supers {
+            let of = s.args.map { a -> self.withBound(a, Within(), bound) }
+            let found = condsAbove(s.id, if of.all({ w -> w.isNone }) then [] else of, above)
+            if not found.isEmpty {
+                return found
+            }
+        }
+        return []
+    }
+
+    // The conditions of what `func` gives, and those of its parts.
+    internal fun retWhole(func: Int): Within = (retParts[func] ?? Within()).owning(retConds[func] ?? -1)
+
     // The conditions of the parameter `i` of `func`: its own, and those of
     // its parts.
     pub fun paramWhole(func: Int, i: Int): Within =
@@ -250,6 +287,24 @@ extend Collector {
         wholeFound = whole
         program.parts = program.parts or whole.parts.count > 0
         return t
+    }
+
+    // The trait written at `node`: `wholeFound` has the conditions of its
+    // type arguments as its parts, afterwards: `Source<Port>`.
+    internal fun traitWhole(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+        let outer = notedAliases
+        notedAliases = []
+        let tr = self.traitRef(file, tree, node, selfAdt)
+        let found = notedAliases ?? []
+        notedAliases = outer
+        wholeFound = Within()
+        if tr == null or not found.any({ n -> aliases[n.id].asks() }) {
+            return tr
+        }
+        let whole = self.writtenWithin(file, tree, node, found)
+        wholeFound = whole
+        program.parts = program.parts or whole.parts.count > 0
+        return tr
     }
 
     // The conditions of the type written at `node`, whose aliases are
@@ -284,7 +339,10 @@ extend Collector {
         if kind == Kind.NULLABLE_TYPE or kind == Kind.TUPLE_TYPE or kind == Kind.FUN_TYPE {
             return self.withinEach(file, tree, inside, found)
         }
-        // What implements the trait is not held to them.
+        // `any Source<Port>` gives ports, as what implements it does.
+        if kind == Kind.ANY_TYPE and inside.count == 1 {
+            return self.writtenWithin(file, tree, inside[0], found)
+        }
         for n in found {
             if tree.starts[n.node] >= tree.starts[node] and tree.ends[n.node] <= tree.ends[node] and aliases[n.id].asks() {
                 self.problem(file, tree, n.node, "`${aliases[n.id].name}` has a condition, which is not checked here yet", UNCHECKED)

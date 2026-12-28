@@ -534,8 +534,17 @@ impl Walk<'_, '_> {
                 }
                 Within::default()
             }
+            // `Ports : Source<Port>` seen as the trait gives ports.
+            ExprKind::ToDyn(x) => {
+                self.plain(*x);
+                let of = self.ck.cx.hir.dyn_of(ty).map(|t| t.trait_);
+                let from = self.ty(*x);
+                let conds = of.map(|t| within::implemented(&self.ck.cx.hir, from, t)).unwrap_or_default();
+                let got = Within::of(None, conds);
+                if want.open || fits(&self.ck.cx.hir, ty, &got, want) { got } else { Within::default() }
+            }
             // Seen as another type, it could be changed through it.
-            ExprKind::Upcast(x) | ExprKind::ToDyn(x) | ExprKind::Downcast(x) | ExprKind::Cast { value: x, .. } => {
+            ExprKind::Upcast(x) | ExprKind::Downcast(x) | ExprKind::Cast { value: x, .. } => {
                 self.plain(*x);
                 Within::default()
             }
@@ -701,10 +710,15 @@ impl Walk<'_, '_> {
                     let of = impls.iter().find(|i| i.trait_ref.trait_ == trait_);
                     let generics = &hir.traits[trait_.0 as usize].generics;
                     let args = of.map(|i| i.trait_ref.args.as_slice()).unwrap_or_default();
+                    let conds = within::implemented(hir, t, trait_);
                     let all: Bindings = generics
                         .iter()
                         .zip(args)
-                        .map(|(p, x)| (*p, with(hir, *x, &Within::default(), &bound)))
+                        .enumerate()
+                        .map(|(k, (p, x))| {
+                            let w = conds.get(k).filter(|_| only_read(hir, *p)).cloned().unwrap_or_default();
+                            (*p, with(hir, *x, &w, &bound))
+                        })
                         .collect();
                     bound = all;
                 }

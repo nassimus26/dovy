@@ -197,7 +197,8 @@ pub(crate) fn written(cx: &mut Cx, file: usize, node: &SyntaxNode, noted: &[(Tex
             written(cx, file, &types(node)[0], noted)
         }
         NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE => inner(cx, types(node)),
-        // What implements the trait is not held to them.
+        // `any Source<Port>` gives ports, as what implements it does.
+        ANY_TYPE if types(node).len() == 1 => written(cx, file, &types(node)[0], noted),
         _ => {
             let inside = |r: &TextRange| node.text_range().contains_range(*r);
             let stray = noted
@@ -237,6 +238,38 @@ pub fn bindings(hir: &Hir, ty: Ty, got: &Within) -> Bindings {
     let generics = &hir.adts[adt.0 as usize].generics;
     let part = |(i, p): (usize, &ParamId)| (*p, if only_read(hir, *p) { got.part(i) } else { Within::default() });
     generics.iter().enumerate().map(part).collect()
+}
+
+/// What the type arguments of the trait `trait_` meet where the type `ty`
+/// implements it: `Port` in `class Ports : Source<Port>`. Nothing where it
+/// has none, or implements the trait more than once.
+pub fn implemented(hir: &Hir, ty: Ty, trait_: crate::TraitId) -> Vec<Within> {
+    let Some((adt, _)) = hir.adt_of(ty) else {
+        return hir.builtin_impl(ty, trait_).map(|i| i.conds.clone()).unwrap_or_default();
+    };
+    let mut of = hir.adts[adt.0 as usize].impls.iter().filter(|i| i.trait_ref.trait_ == trait_);
+    match (of.next(), of.next()) {
+        (Some(i), None) => i.conds.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The conditions of the type arguments of `above`, a trait that `trait_`
+/// extends, where those of `trait_` are `conds`.
+pub(crate) fn above(hir: &Hir, trait_: crate::TraitId, conds: &[Within], above: crate::TraitId) -> Vec<Within> {
+    if conds.is_empty() || trait_ == above {
+        return conds.to_vec();
+    }
+    let def = &hir.traits[trait_.0 as usize];
+    let bound: Bindings = def.generics.iter().copied().zip(conds.iter().cloned()).collect();
+    def.supers
+        .iter()
+        .map(|s| {
+            let of: Vec<Within> = s.args.iter().map(|a| with(hir, *a, &Within::default(), &bound)).collect();
+            self::above(hir, s.trait_, if of.iter().all(Within::is_none) { &[] } else { &of }, above)
+        })
+        .find(|of| !of.is_empty())
+        .unwrap_or_default()
 }
 
 /// `ty` as it is shown, with the names of its conditions.

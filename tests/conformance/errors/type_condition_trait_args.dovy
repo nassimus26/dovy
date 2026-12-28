@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type with a condition (32.2) as a type argument of a trait: a member that
+// does not say it gives what meets it, or that asks it of what it takes, which
+// `Sink<Int>` would not, is an error, as is a value seen as a trait of another
+// type. A result that others can change is what the trait says.
+
+type Port = Int where it >= 1 and it <= 65535
+type Low = Int where it >= 1 and it <= 1023
+
+class Kept<T>(pub var value: T)
+
+trait Source<T> {
+    fun next(): T
+}
+
+trait Sink<T> {
+    fun put(x: T)
+}
+
+trait Each<T> {
+    fun each(f: (T) -> Unit)
+}
+
+trait Shelf {
+    fun kept(): Kept<Int>
+}
+
+class Plain : Source<Port> {
+    fun next(): Int = 0
+}
+
+class Wrong : Source<Port> {
+    fun next() = 0
+}
+
+class Lows : Source<Port> {
+    fun next(): Low = 80
+}
+
+class Takes : Sink<Port> {
+    fun put(x: Port) {}
+}
+
+class Any : Each<Port> {
+    fun each(f: (Int) -> Unit) {
+        f(0)
+    }
+}
+
+class Ports : Each<Port> {
+    fun each(f: (Port) -> Unit) {
+        f(80)
+        f(0)
+    }
+}
+
+class Held : Shelf {
+    let mine: Kept<Port> = Kept(80)
+
+    fun kept(): Kept<Port> = mine
+}
+
+class Ints : Source<Int> {
+    fun next(): Int = 0
+}
+
+class Passed(let part: Ints) : Source<Port> by part
+
+extend Int : Source<Port> {
+    fun next(): Int = self
+}
+
+extend Port : Sink<Int> {
+    fun put(x: Int) {}
+}
+
+fun lowest(from: any Source<Port>): Port = from.next()
+
+fun low(from: any Source<Low>): Low = from.next()
+
+fun main() {
+    print(lowest(Ints()))
+    print(low(Lows()))
+    let any: any Source<Int> = Lows()
+    print(lowest(any))
+}
