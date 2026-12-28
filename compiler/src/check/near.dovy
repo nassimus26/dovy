@@ -56,6 +56,9 @@ internal class Near(count: Int) {
         asked[first] = asked[first] or isTest
     }
 
+    // The group of `l`, by a number.
+    internal fun group(l: Int): Int = head(l)
+
     internal fun has(l: Int): Bool {
         let at = head(l)
         return asked[at] and said[at] > 1
