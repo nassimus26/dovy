@@ -1,9 +1,9 @@
 // `async` blocks (chapter 11): the task a block becomes, and what it may
 // capture (`async_expr` of check.rs, `shareable` of lib.rs).
 
+import hir.{AdtKind, holdsGo, GO_HELP}
 import syntax.{Kind}
 import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER, ERROR, SHARED}
-import hir.{AdtKind, holdsGo, GO_HELP}
 
 extend BodyCk {
     // Whether values of `t` can be used from two fibers at once without

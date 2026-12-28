@@ -64,7 +64,9 @@ extend BodyCk {
                 }
             } else {
                 let k = tree.kinds[at]
-                if not (k == Kind.LITERAL or k == Kind.PATH_EXPR or k == Kind.NAME_REF or k == Kind.PAREN_EXPR or k == Kind.BIN_EXPR or k == Kind.PREFIX_EXPR or k == Kind.INDEX_EXPR or k == Kind.ARG) {
+                if not (
+                    k == Kind.LITERAL or k == Kind.PATH_EXPR or k == Kind.NAME_REF or k == Kind.PAREN_EXPR or k == Kind.BIN_EXPR or k == Kind.PREFIX_EXPR or k == Kind.INDEX_EXPR or k == Kind.ARG
+                ) {
                     return null
                 }
                 if k == Kind.INDEX_EXPR and squeezed(tree.textOf(at)) == text {

@@ -503,7 +503,7 @@ extend FactFlow {
     }
 
     // Whether every value the fact `text` is about has a name.
-    fun hasName(text: String): Bool = not text.contains("\u{1}") and not text.contains("the start") and not text.contains("the end")
+    fun hasName(text: String): Bool = not text.contains("\u{1}") and not text.contains("the start") and not text.contains("the end") and not text.contains("old(")
 }
 
 // Adds the warnings and the hints of the lint to those of the program.

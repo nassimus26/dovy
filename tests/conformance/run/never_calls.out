@@ -1,0 +1,10 @@
+Pair(first=Name(text=h, n=1, key=b!), second=Name(text=h, n=2, key=c!))
+stop: none
+null
+stop: none
+null
+stop: b!!
+null
+1!
+stop: 2!
+null

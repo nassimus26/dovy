@@ -20,7 +20,15 @@ import types.{Type, TypeKind, Bind, adtType, ERROR, UNIT, NEVER, BOOL, INT}
 import hir.{MEMBER_METHOD, MEMBER_GETTER}
 
 // One channel arm of a `select`.
-class ChannelArm(pub name: String?, pub adt: Int, pub channel: Int, pub channelTy: Type, pub elem: Type, pub item: Int, pub body: Int)
+class ChannelArm(
+    pub name: String?,
+    pub adt: Int,
+    pub channel: Int,
+    pub channelTy: Type,
+    pub elem: Type,
+    pub item: Int,
+    pub body: Int,
+)
 
 extend BodyCk {
     // The item type of `adt<args>` when it can be selected on like a
@@ -49,7 +57,16 @@ extend BodyCk {
 
     // `recv.name(args)` on the select's channel or selector `recv` of
     // type `rty`, a member of `adt`.
-    internal fun selectCall(adt: Int, recv: Int, rty: Type, name: String, args: List<Int>, t: Type, start: Int, end: Int): Int {
+    internal fun selectCall(
+        adt: Int,
+        recv: Int,
+        rty: Type,
+        name: String,
+        args: List<Int>,
+        t: Type,
+        start: Int,
+        end: Int,
+    ): Int {
         let m = ck.cx.member(adt, name)
         var func = if m != null then m.id else -1
         var targs = types.argsOf(rty)
@@ -152,7 +169,11 @@ extend BodyCk {
             if pk == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
                 name = nameOf(pat)
             } else if pk != Kind.WILDCARD_PAT {
-                self.notYetSaid(tree.starts[pat], tree.ends[pat], "a pattern other than a name in a `select` arm")
+                self.notYetSaid(
+                    tree.starts[pat],
+                    tree.ends[pat],
+                    "a pattern other than a name in a `select` arm",
+                )
             }
             let c = expr(source, INFER)
             let cty = ty(c)
@@ -174,7 +195,17 @@ extend BodyCk {
             let itemTy = if elem.kind == TypeKind.Error then ERROR else types.nullable(elem)
             let item = temp(itemTy)
             let adt = if fa >= 0 then fa else channel
-            arms.add(ChannelArm(name, adt, local, cty, elem, item, if kids.count > 2 then kids[2] else -1))
+            arms.add(
+                ChannelArm(
+                    name,
+                    adt,
+                    local,
+                    cty,
+                    elem,
+                    item,
+                    if kids.count > 2 then kids[2] else -1,
+                ),
+            )
         }
         for a in arms {
             if a.elem.kind == TypeKind.Error {
@@ -188,7 +219,8 @@ extend BodyCk {
 
         for a in arms {
             let s = self.selectLocal(sel, start, end)
-            let watch = self.selectCall(a.adt, a.channel, a.channelTy, "watch", [s], UNIT, start, end)
+            let watch =
+                self.selectCall(a.adt, a.channel, a.channelTy, "watch", [s], UNIT, start, end)
             stmts.add(exprStmt(watch))
         }
         var deadline = -1
@@ -237,7 +269,16 @@ extend BodyCk {
         } else {
             var drained = -1
             for a in arms {
-                let d = self.selectCall(a.adt, a.channel, a.channelTy, "isDrained", [], BOOL, start, end)
+                let d = self.selectCall(
+                    a.adt,
+                    a.channel,
+                    a.channelTy,
+                    "isDrained",
+                    [],
+                    BOOL,
+                    start,
+                    end,
+                )
                 if drained < 0 {
                     drained = d
                 } else {
@@ -264,7 +305,8 @@ extend BodyCk {
         while i >= 0 {
             let a = arms[i]
             let itemTy = body.locals[a.item].ty
-            let received = self.selectCall(a.adt, a.channel, a.channelTy, "tryReceive", [], itemTy, start, end)
+            let received =
+                self.selectCall(a.adt, a.channel, a.channelTy, "tryReceive", [], itemTy, start, end)
             let target = self.selectLocal(a.item, start, end)
             let item = self.selectLocal(a.item, start, end)
             let got = alloc(E_IS_NULL, BOOL, start, end)
@@ -301,7 +343,8 @@ extend BodyCk {
         stmts.add(exprStmt(body.exprs.count - 1))
         for a in arms {
             let s = self.selectLocal(sel, start, end)
-            let unwatch = self.selectCall(a.adt, a.channel, a.channelTy, "unwatch", [s], UNIT, start, end)
+            let unwatch =
+                self.selectCall(a.adt, a.channel, a.channelTy, "unwatch", [s], UNIT, start, end)
             stmts.add(exprStmt(unwatch))
         }
 
@@ -362,7 +405,12 @@ extend BodyCk {
                 let bt = ty(b)
                 let u = lub(t, bt)
                 if u == null {
-                    error(body.exprs[b].start, "the arms of this `select` have different types: `${show(t)}` and `${show(bt)}`", body.exprs[b].end, "every arm must give a value of the same type")
+                    error(
+                        body.exprs[b].start,
+                        "the arms of this `select` have different types: `${show(t)}` and `${show(bt)}`",
+                        body.exprs[b].end,
+                        "every arm must give a value of the same type",
+                    )
                     return errorExpr(start, end)
                 }
                 t = u

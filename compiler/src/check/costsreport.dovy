@@ -23,7 +23,17 @@ const COST_CHECK: Int = 8
 const COST_NOTE: Int = 9
 
 lazy let ONE_COST: List<String> =
-    ["allocation", "buffer copy", "box", "dynamic call", "lock", "park", "transfer", "unknown call", "check"]
+    [
+        "allocation",
+        "buffer copy",
+        "box",
+        "dynamic call",
+        "lock",
+        "park",
+        "transfer",
+        "unknown call",
+        "check",
+    ]
 lazy let MANY_COSTS: List<String> = [
     "allocations",
     "buffer copies",
@@ -59,7 +69,12 @@ pub value CostPart(pub file: Int, pub name: String, pub line: Int, pub text: Str
 // The report as printed. `displays` are the names of the files: a function
 // of the program is what is meant, before one of the standard library.
 // `counted` gives what `--counts` adds for a function.
-pub fun costsText(parts: List<CostPart>, displays: List<String>, name: String, counted: (CostPart) -> String): String {
+pub fun costsText(
+    parts: List<CostPart>,
+    displays: List<String>,
+    name: String,
+    counted: (CostPart) -> String,
+): String {
     let shown = { file: Int -> if file < displays.count then displays[file] else "<prelude>" }
     var own = parts.filter { p -> not shown(p.file).startsWith("<") }
     if own.isEmpty {
@@ -95,7 +110,9 @@ internal fun costsReport(ck: Checker, name: String, deep: Bool): List<CostPart> 
     var f = 0
     while f < pass.program.funcs.count {
         let full = pass.nameOf(f)
-        if (full == name or full.endsWith(".$name")) and not full.startsWith("__Lambda_") and pass.bodyOf(f) != null {
+        if (
+            full == name or full.endsWith(".$name")
+        ) and not full.startsWith("__Lambda_") and pass.bodyOf(f) != null {
             hits.add(f)
             if full == name {
                 exact.add(f)
@@ -120,7 +137,14 @@ internal fun costsReport(ck: Checker, name: String, deep: Bool): List<CostPart> 
             report.expand(h, [h], &out)
         }
         report.done = Set()
-        parts.add(CostPart(ck.cx.source(h).file, pass.nameOf(h), pass.lineNamed(h), "${out.join("\n")}\n"))
+        parts.add(
+            CostPart(
+                ck.cx.source(h).file,
+                pass.nameOf(h),
+                pass.lineNamed(h),
+                "${out.join("\n")}\n",
+            ),
+        )
     }
     return parts
 }

@@ -64,7 +64,9 @@ class LiveMarks(ck: Checker) {
             var t = 0
             while t < program.traits.count {
                 let def = program.traits[t]
-                if def.name == "Closeable" and def.members.count > 0 and cx.isPrelude(cx.source(def.members[0].func).file) {
+                if def.name == "Closeable" and def.members.count > 0 and cx.isPrelude(
+                    cx.source(def.members[0].func).file,
+                ) {
                     closeable = t
                     var close: Set<Int> = Set()
                     close.add(def.members[0].func)
@@ -108,12 +110,18 @@ class LiveMarks(ck: Checker) {
                 continue
             }
             let def = program.funcs[u.id]
-            var message = "`${def.name}` is `@Live`, but it is not a method of a class or of a trait"
-            var help = "`@Live` says that a method needs an object that is not finished; remove it here"
-            if def.kind == FuncKind.Member and not program.traits[def.owner].members[def.index].isStatic {
+            var message =
+                "`${def.name}` is `@Live`, but it is not a method of a class or of a trait"
+            var help =
+                "`@Live` says that a method needs an object that is not finished; remove it here"
+            if def.kind == FuncKind.Member and not program.traits[
+                def.owner
+            ].members[def.index].isStatic {
                 continue
             }
-            if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and program.adts[def.owner].kind == AdtKind.Class {
+            if (
+                def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+            ) and program.adts[def.owner].kind == AdtKind.Class {
                 if canFinish(def.owner) {
                     continue
                 }
