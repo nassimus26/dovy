@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Two keys of one `ConcurrentMap` may be under two of its locks, so the
 // function that `compute` runs under one changes no map (chapter 11.6).
 import sync.ConcurrentMap

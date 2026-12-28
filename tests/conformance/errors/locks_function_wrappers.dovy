@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A function that is given a function and runs it under a lock, when it is
 // called through a value (chapter 11.6): kept in a variable, made by another
 // function, given to `forEach`, or taking the lock with `locked`. Here, a variable.

@@ -1,7 +1,7 @@
 error: lock-order cycle: `Cache` → `Stats` → `Cache`
-  --> locks_cache_through.dovy:23:9
+  --> locks_cache_through.dovy:26:9
    |
-23 |     _ = load(c) { stats.seen() }
+26 |     _ = load(c) { stats.seen() }
    |         ^
    |
 help: main holds Cache and calls Stats.seen

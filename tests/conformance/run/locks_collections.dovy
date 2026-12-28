@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What a function given to a `ConcurrentMap` may do under the map's lock
 // (chapter 11.6): read any map, make another, wait, and call an object that
 // never comes back to a map.

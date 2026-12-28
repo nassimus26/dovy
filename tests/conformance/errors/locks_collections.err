@@ -1,7 +1,7 @@
 error: lock-order cycle: `MapStripe` → `Stats` → `MapStripe`
-  --> locks_collections.dovy:22:9
+  --> locks_collections.dovy:25:9
    |
-22 |     _ = m.getOrPut(1) { stats.seen() }
+25 |     _ = m.getOrPut(1) { stats.seen() }
    |         ^
    |
 help: main holds MapStripe and calls Stats.seen
