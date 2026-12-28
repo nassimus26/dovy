@@ -122,6 +122,36 @@ internal fun heldKind(s: Int): Int = s - s % HELD_SHARED
 
 internal fun heldStep(s: Int): Int = s % HELD_SHARED
 
+// The field whose value `l` is a copy of, when the compiler changes the
+// copy and then gives it back whole: a field with a guard (chapter 4.4),
+// or whose type has a rule. -1 when it is none.
+internal fun copiedField(body: Body, l: Int): Int {
+    if not body.locals[l].name.startsWith("<") {
+        return -1
+    }
+    for e in body.exprs {
+        if e.kind == E_BLOCK {
+            for s in e.stmts {
+                if s.kind == S_LET and s.a == l and s.b >= 0 {
+                    return if body.exprs[s.b].kind == E_FIELD then s.b else -1
+                }
+            }
+        }
+    }
+    return -1
+}
+
+// Whether `p` is the copy of a field that a change is made in, still held
+// by the field.
+internal fun copyOfField(body: Body, graph: CostGraph, p: CostPlace, state: Int): Bool {
+    if state == HELD_ONCE or (
+        state > HELD_ONCE and graph.nodes[heldStep(state)].kind == STEP_CHANGE
+    ) {
+        return false
+    }
+    return copiedField(body, p.local) >= 0
+}
+
 internal class CostStates(internal at: Map<Int, Int>)
 
 // A value given to a parameter: the local, or the parameter of this
@@ -1200,6 +1230,9 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
         }
         let body = bodyOf(f) ?? Body()
         let state = stateOf(graph, s, p, ty)
+        if copyOfField(body, graph, p, state) {
+            return "the field takes its new value whole, so the change is made in a copy"
+        }
         if state <= HELD_ONCE {
             return if body.params.contains(p.local) or body.locals[p.local].isSelf then "the caller may hold it" else "it is not known to be held once"
         }
@@ -1423,13 +1456,14 @@ internal class CostBuild(internal c: CostPass, internal body: Body) {
     fun text(e: Int): String {
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
-            return "`${body.locals[x.a].name}`"
+            let field = copiedField(body, x.a)
+            return if field >= 0 then text(field) else "`${body.locals[x.a].name}`"
         }
         if x.kind == E_FIELD {
             let adt = c.types.adtOf(body.exprs[x.a].ty)
             let name = if adt >= 0 and x.b < program.adts[adt].fields.count then program.adts[adt].fields[x.b].name else "?"
             let base = text(x.a)
-            return if base.startsWith("`") and base.endsWith("`") then "${base.take(base.charCount() - 1)}.$name`" else "`$name`"
+            return if base.startsWith("`") and base.endsWith("`") and not base.startsWith("`<") then "${base.take(base.charCount() - 1)}.$name`" else "`$name`"
         }
         if x.kind == E_NON_NULL {
             return text(x.a)
@@ -1703,6 +1737,12 @@ internal class CostBuild(internal c: CostPass, internal body: Body) {
         }
         if k == E_IF {
             _ = expr(x.a)
+            // One element too many is taken back, and the program stops
+            // there (guard_count.dovy): no cost of the change.
+            let test = body.exprs[x.a]
+            if test.kind == E_BINARY and test.c == B_GT and test.start == test.end {
+                return merged([])
+            }
             let split = push(STEP_NOTHING, start)
             let a = expr(x.b)
             var out: List<CostGiven> = []

@@ -186,7 +186,7 @@ class Team(pub var names: List<String>) {
 }
 ```
 
-Any other guard has a cost for a collection: each change copies it. So does the guard of an `open class`, which a subclass may replace, that of a `shared class`, and that of a field with a constraint or a condition. To make many changes, make them in a `var` and assign it once:
+Any other guard has a cost for a collection: each change copies it, and `dovy check --costs` ([33.1](33-costs-states-compatibility.md#331-costs-made-visible)) names the copy. So does the guard of an `open class`, which a subclass may replace, that of a `shared class`, and that of a field with a constraint or a condition. To make many changes, make them in a `var` and assign it once:
 
 ```kotlin
 var names = team.names

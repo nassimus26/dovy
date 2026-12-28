@@ -552,8 +552,8 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
                 );
             }
             if let Some(test) = between(help, "`if ", " { ... }`") {
-                let edits = require_before(a, file, p.range, test, help.contains("put it in a `let`"));
-                add("Test it first with `require`".into(), edits, true, FixClass::Compiles);
+                let edits = require_before(a, file, p.range, test, help.contains(NAMED), &[]);
+                add(TEST_FIRST.into(), edits, true, FixClass::Compiles);
             }
         }
         match p.code {
@@ -749,10 +749,23 @@ fn missing_arms(a: &Analysis, file: usize, range: TextRange) -> Vec<Edit> {
     }
 }
 
+const TEST_FIRST: &str = "Test it first with `require`";
+const NAMED: &str = "put it in a `let`";
+
+/// The name that `fix`, of the problem `p`, gives a value, and its edits
+/// with a name that is not one of `used`; none when it names no value.
+pub fn named_apart(a: &Analysis, p: &Problem, fix: &Action, used: &[String]) -> Option<(String, Vec<Edit>)> {
+    let help = p.help.as_deref().filter(|h| fix.title == TEST_FIRST && h.contains(NAMED))?;
+    let test = between(help, "`if ", " { ... }`")?;
+    let edits = require_before(a, p.file, p.range, test, true, used);
+    Some((edits.last()?.2.clone(), edits))
+}
+
 /// `require(test)` before the statement that `range` is in, where all of
 /// that statement runs. With `named`, the value has no name yet: it is put
-/// in a `let` first, called as `test` calls it.
-fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named: bool) -> Vec<Edit> {
+/// in a `let` first, called as `test` calls it, or with a number after it
+/// where a local of the function or `used` has that name.
+fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named: bool, used: &[String]) -> Vec<Edit> {
     let Some((name, ty)) = test.split_once(" is ") else { return Vec::new() };
     let mut at = node_at(a, file, range);
     let stmt = loop {
@@ -789,7 +802,7 @@ fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named
         .unwrap_or_default();
     let mut own = name.to_string();
     let mut i = 2;
-    while taken.contains(&own.as_str()) {
+    while taken.contains(&own.as_str()) || used.contains(&own) {
         own = format!("{name}{i}");
         i += 1;
     }

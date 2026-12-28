@@ -189,6 +189,19 @@ trims (report.dovy:97)
    97  fun trims() {      lets go of 2 references as it ends
    99  let backup = data  counts `data`
   102  print(backup)      lets go of 1 reference
+$ dovy check report.dovy --costs guarded
+guarded (report.dovy:200)
+  201  team.names.add(name)    copy of the buffer always: the field takes its new value whole, so the change is made in a copy, grows with team.names.count
+                               allocation always: the copy
+  202  team.ages[name] = 1     copy of the buffer always: the field takes its new value whole, so the change is made in a copy, grows with team.ages.count
+                               allocation always: the copy
+  203  team.ages.remove(name)  copy of the buffer if it writes: the field takes its new value whole, so the change is made in a copy, grows with team.ages.count
+                               allocation if it is copied
+  206  team.names.add(name)    copy of the buffer always: the field takes its new value whole, so the change is made in a copy, grows with team.names.count
+                               allocation always: the copy
+  207  names.add(name)         copy of the buffer if shared: where it came from may hold it, grows with names.count
+                               allocation if it is copied or the buffer is full
+  total: 2 allocations always, 1 allocation if, 2 buffer copies always, 1 buffer copy if; in the loop of line 205: 1 allocation always, 1 allocation if, 1 buffer copy always, 1 buffer copy if
 $ dovy check report.dovy --costs List.map --counts
 List.map (<prelude>:424)
   426  out.reserve(count)     allocation if the buffer is full, grows with out.count
