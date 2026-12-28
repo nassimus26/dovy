@@ -1,0 +1,106 @@
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_fields.dovy:11:60
+   |
+11 | class Server(pub var port: Port, pub var names: NonEmpty = []) {
+   |                                                            ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:12:23
+   |
+12 |     var other: Port = 0
+   |                       ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:25:21
+   |
+25 |     var a = Address(0, [])
+   |                     ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_fields.dovy:25:24
+   |
+25 |     var a = Address(0, [])
+   |                        ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:26:14
+   |
+26 |     a.port = 0
+   |              ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `zero` could leave in `a.port` what is not a `Port`
+  --> type_condition_fields.dovy:27:5
+   |
+27 |     zero(&a.port)
+   |     ^^^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: `removeLast` could leave in `a.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:28:5
+   |
+28 |     a.names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: `clear` could leave in `a.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:29:5
+   |
+29 |     a.names.clear()
+   |     ^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: this is never a `Port`: it is 70000
+  --> type_condition_fields.dovy:31:20
+   |
+31 |     let s = Server(70000)
+   |                    ^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `zero` could leave what is not a `Port`
+  --> type_condition_fields.dovy:32:5
+   |
+32 |     zero(&s.port)
+   |     ^^^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: `removeLast` could leave in `s.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:33:5
+   |
+33 |     s.names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: `removeLast` could leave in `s.names` what is not a `NonEmpty`
+  --> type_condition_fields.dovy:35:5
+   |
+35 |     s.names.removeLast()
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:36:14
+   |
+36 |     s.port = 0
+   |              ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: the parameter is an `inout` of a `Port`, and this is not declared a `Port`
+  --> type_condition_fields.dovy:38:11
+   |
+38 |     next(&p.port)
+   |           ^^^^^^
+   |
+help: declare the variable with the type `Port`, so that it meets the condition before and after
+error: this is never a `Port`: it is 0
+  --> type_condition_fields.dovy:39:27
+   |
+39 |     let b = a.copy(port = 0)
+   |                           ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: could not compile `type_condition_fields`: 15 errors

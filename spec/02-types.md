@@ -230,6 +230,7 @@ fun main() {
 - `Point?` is stored inline with a tag and costs no allocation. A nullable class reference uses the null pointer and costs nothing.
 - After a null check the compiler narrows the type, so there is no `!!` operator.
 - Narrowing applies to `let` bindings and parameters. A `var`, and a field of any kind, is copied to a `let` first: a `var` field can change between the check and the use. Narrowing is one kind of fact about a value; [chapter 32](32-facts.md) gives the rules for all of them, and extends them to `var` locals and to fields that cannot change.
+- Testing again a name that an earlier test made a `T` is a warning and not an error: the answer is known (`known-condition`, [32.13](32-facts.md#3213-messages)). `x != null` on a name declared as a `T` is an error, since its type leaves nothing to test.
 - `T?` is a real sum type, so `T??` is representable. `?.` flattens: a call through `?.` to a method returning `U?` gives `U?`.
 - `T??` is never written by hand in ordinary code; it appears when a generic type is used with a nullable argument, as in `Map<K, V?>.get`, which returns `V??`. Its two absent states are told apart with no extra syntax:
   - `null` is always the outermost absent state of the expected type. A value of type `T?`, null or not, is accepted where `T??` is expected and is then *present*.
@@ -272,7 +273,7 @@ type Handler = (Request) -> Response
 type Headers = Map<String, List<String>>
 ```
 
-An alias is another name for the same type. For a distinct type, use a one-field `value`. An alias may add a condition its values satisfy, `type Port = Int where 1 <= it and it <= 65535` ([32.2](32-facts.md#322-types-with-a-condition), a design, not built yet).
+An alias is another name for the same type. For a distinct type, use a one-field `value`. An alias may add a condition its values satisfy, `type Port = Int where 1 <= it and it <= 65535` ([32.2](32-facts.md#322-types-with-a-condition)).
 
 - An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
 - Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.
@@ -419,7 +420,7 @@ if x is String then print(x.upper())        // narrowed to String
 These apply to class hierarchies, trait objects and `dyn`. Numeric conversion uses the type name, not `as`.
 
 - A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an `any` value, or the `T` of a `T?`. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. `x as? T` gives `null` where `x as T` fails with the message `the value is not a T`.
-- `x is Port`, `x as? Port` and `x as Port`, for a type with a condition ([32.2](32-facts.md#322-types-with-a-condition)), test the condition *(a design, with chapter 32)*.
+- `x is Port`, `x as? Port` and `x as Port`, for a type with a condition ([32.2](32-facts.md#322-types-with-a-condition)), test the condition.
 - After `x is T` in a condition, a `let` local or a parameter `x` is a `T` where the test holds, as after a null check; in a `match`, an `is T` arm narrows the subject the same way.
 - Status: implemented for class hierarchies, `any` values, nullable values and `dyn` values.
 

@@ -13,8 +13,8 @@
 // `var at = 0; while at < xs.count { let (i, v) = (at, loadPartial(xs, at));
 // at += N; ... }`, which takes no reference and copies nothing.
 
-import types.{Type, TypeKind, BOOL, INT, UNIT}
 import hir.{FuncKind, MEMBER_STATIC}
+import types.{Type, TypeKind, BOOL, INT, UNIT}
 
 extend BodyCk {
     // The loop over the list itself for the `for` loop whose source is

@@ -104,6 +104,7 @@ syntax_kinds! {
         FROM_KW = "from", SEQ_KW = "seq", BLOCKING_KW = "blocking", DYN_KW = "dyn",
         READ_KW = "read", ANY_KW = "any", SOME_KW = "some",
         REQUIRES_KW = "requires", ENSURES_KW = "ensures",
+        FACT_KW = "fact", DEPENDS_KW = "depends",
     }
     nodes {
         SOURCE_FILE,
@@ -136,6 +137,9 @@ syntax_kinds! {
         // `quote { ... }`: code an annotation generates (13.9), its tokens
         // kept as written
         QUOTE_EXPR,
+        // `fact Loaded(path: String) depends path`, and the facts of a type,
+        // `Customer[Loaded("orders")]` (13.6)
+        FACT_DECL, FACT_DEPENDS, FACT_LIST, FACT_USE,
     }
 }
 

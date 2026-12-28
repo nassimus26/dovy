@@ -291,12 +291,28 @@ fun atComparison(p: Parser): Bool {
     return k == Kind.NOT_KW and p.nthAt(1, Kind.IN_KW)
 }
 
+// `NonEmpty<Int>` after `is`: comparisons do not chain, so a `<` there opens
+// type arguments.
+fun atGenericType(p: Parser): Bool {
+    var n = 0
+    while p.nthAt(n, Kind.IDENT) and p.nthAt(n + 1, Kind.DOT) {
+        n += 2
+    }
+    return p.nthAt(n, Kind.IDENT) and p.nthAt(n + 1, Kind.LT)
+}
+
 fun comparisonRest(p: Parser, lhs: Done): Done {
     let m = p.precede(lhs)
     if p.at(Kind.IS_KW) {
         p.bump(Kind.IS_KW)
         p.eat(Kind.NOT_KW)
-        pattern(p)
+        if atGenericType(p) {
+            let t = p.start()
+            typeExpr(p)
+            p.complete(t, Kind.TYPE_PAT)
+        } else {
+            pattern(p)
+        }
         return p.complete(m, Kind.IS_EXPR)
     }
     if p.at(Kind.NOT_KW) {
@@ -362,7 +378,10 @@ fun cast(p: Parser): Done? {
         if p.at(Kind.QUESTION) {
             p.bump(Kind.QUESTION)
         }
+        let outer = p.testedType
+        p.testedType = true
         typeExpr(p)
+        p.testedType = outer
         lhs = p.complete(m, Kind.CAST_EXPR)
     }
     return lhs

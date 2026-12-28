@@ -85,7 +85,7 @@ In Rust, shared ownership is opt-in with `Rc` or `Arc`. In Dovy, every class ins
 
 Counting alone leaks cycles, as with `Rc` in Rust. Dovy gives three answers ([10.5](../spec/10-memory.md#105-cycles)):
 
-- `weak var` for a known back-pointer, like Rust's `Weak`: it does not count and reads as null once the object is gone.
+- `weak var` for a known back-pointer, like Rust's `Weak`: it does not count and reads as null once the object is gone. A variable may let go of its object at its last use, before the end of the block; `use` keeps it to the end.
 - The compiler proves most classes **acyclic by type** and gives them no cycle handling at all.
 - For the rest, a **cycle collector** runs per fiber, over that fiber's own objects only, with no locks and no pause for other fibers. Rust has no equivalent: there, a cycle without `Weak` is a leak.
 
@@ -124,6 +124,17 @@ error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its bl
 ```
 
 Failure paths are exempt; cleanup on them is `use` and `close`. The rules are in [10.14](../spec/10-memory.md#1014-types-that-must-be-consumed).
+
+### Objects used after they were closed
+
+In Rust, a method that takes `self` by value ends the variable, so a file cannot be read after it was given away. In Dovy an object can have several names, and reading its fields or closing it again after `close()` is fine. What cannot work is refused: the author of a type marks with `@Live` the methods that need an open object, and calling one after this function closed the object does not compile. The standard library's files, sockets and HTTP streams are marked.
+
+```text
+error: `readLine` needs a live `File`, and `input` was closed on line 13
+help: call `readLine` before that, or give `input` a new object
+```
+
+When the object is closed on some paths only, it is the warning `maybe-finished`. An object closed elsewhere, by a function it was passed to or under another name, is not seen by the compiler, and the call fails when it runs. The rules are in [33.2](../spec/33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object).
 
 ### `unsafe`
 

@@ -28,6 +28,7 @@ fn dovyc(dir: &Path) -> PathBuf {
         .arg(root().join("compiler"))
         .arg("-o")
         .arg(&exe)
+        .env("DOVY_VERIFY_MIR", "0")
         .output()
         .expect("runs dovy");
     assert!(
@@ -4014,7 +4015,7 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
                 .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
             c
         };
-        cmd.arg("check").current_dir(&work).env("NO_COLOR", "1");
+        cmd.arg("check").current_dir(&work).env("NO_COLOR", "1").env("DOVY_VERIFY_MIR", "0");
         cmd
     };
     for who in ["rust", "dovyc"] {
@@ -4048,6 +4049,13 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         settle.contains("Ledger.settle\n  holds the lock of `Ledger`\n  may park: Ledger.settle → `sleep`\n"),
         "{settle}"
     );
+    // A call that is not written, `show()` in a string, counts too.
+    let shown = include_str!("effects/shown.dovy");
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "shown.dovy", shown);
+    }
+    let shown = same(&["shown.dovy", "--effects", "label"]).1;
+    assert!(shown.starts_with("label\n  may park: label → Slow.show → `sleep`\n"), "{shown}");
     assert!(same(&["--effects", "plain"]).1.contains("plain\n  @NoSuspend\n  never parks\n  never allocates\n"));
     assert_eq!(same(&["--effects", "nope"]).1, "no function with a body is called `nope`\n");
     // With no name, a line for each function with a mark or taking one.
@@ -4060,7 +4068,26 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for who in ["rust", "dovyc"] {
         write(&base.join(format!("by-{who}")), "costly.dovy", costly);
     }
-    for name in ["append", "all", "total", "More", "plain", "trims", "unread", "tell", "keyed", "List.map", "nope"] {
+    let asked = [
+        "append",
+        "all",
+        "total",
+        "More",
+        "plain",
+        "trims",
+        "unread",
+        "tell",
+        "keyed",
+        "spots",
+        "Spot.show",
+        "halved",
+        "checks",
+        "early",
+        "below",
+        "List.map",
+        "nope",
+    ];
+    for name in asked {
         assert_eq!(same(&["costly.dovy", "--costs", name]).0, Some(0), "{name}");
     }
     for name in ["all", "even", "diamond", "String.split"] {
@@ -4068,6 +4095,19 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     }
     for name in ["append", "all", "trims", "tell", "keyed", "List.map", "String.split"] {
         assert_eq!(same(&["costly.dovy", "--counts", "--costs", name]).0, Some(0), "{name}");
+    }
+    // The code an annotation makes, and lines written again before they
+    // are read.
+    for (file, text, name) in [
+        ("owned.dovy", include_str!("../../../tests/conformance/run/security_owned.dovy"), "countByItem"),
+        ("events.dovy", include_str!("../../../tests/conformance/run/transactional_events.dovy"), "place"),
+        ("wraps.dovy", include_str!("../../../tests/conformance/run/type_wraps.dovy"), "cancel"),
+        ("budget.dovy", include_str!("../../../tests/conformance/run/autodiff_budget.dovy"), "main"),
+    ] {
+        for who in ["rust", "dovyc"] {
+            write(&base.join(format!("by-{who}")), file, text);
+        }
+        assert_eq!(same(&[file, "--costs", name]).0, Some(0), "{file}");
     }
     // And which conditions are proved, and by what (32.12).
     let listing = include_str!("facts/listing.dovy");
@@ -4077,6 +4117,23 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
     for args in
         [&["listing.dovy", "--facts"][..], &["listing.dovy", "--facts", "sort"], &["--facts=nope", "listing.dovy"]]
     {
+        assert_eq!(same(args).0, Some(0), "{args:?}");
+    }
+    // The same as data.
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "data.dovy", include_str!("facts/data.dovy"));
+        write(&base.join(format!("by-{who}")), "limits.dovy", include_str!("facts/limits.dovy"));
+        write(&base.join(format!("by-{who}")), "callers.dovy", include_str!("facts/callers.dovy"));
+        write(&base.join(format!("by-{who}")), "given.dovy", include_str!("facts/given.dovy"));
+    }
+    for args in [
+        &["data.dovy", "--facts", "--json"][..],
+        &["data.dovy", "--facts=half", "--json"],
+        &["limits.dovy", "--facts", "--json"],
+        &["callers.dovy", "--facts"],
+        &["given.dovy", "--facts"],
+        &["given.dovy", "--facts", "--json"],
+    ] {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }
     // Each says in its own words how the command is used.

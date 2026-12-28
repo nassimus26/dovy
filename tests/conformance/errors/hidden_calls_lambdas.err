@@ -1,0 +1,64 @@
+error: `own` is `@NoSuspend`, but may park: own → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:20:5
+   |
+20 | fun own(): Int {
+   |     ^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `variable` is `@NoSuspend`, but may park: variable → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:27:5
+   |
+27 | fun variable(): Int {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `result` is `@NoSuspend`, but may park: result → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:34:5
+   |
+34 | fun result() {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `through` is `@NoSuspend`, but may park: through → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:39:5
+   |
+39 | fun through() {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `nested` is `@NoSuspend`, but may park: nested → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:44:5
+   |
+44 | fun nested() {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `maybe` is `@NoSuspend`, but may park: maybe → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:50:5
+   |
+50 | fun maybe(some: Bool) {
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `replaced` is `@NoSuspend`, but may park: replaced → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:57:5
+   |
+57 | fun replaced(b: Button) {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `dropped` is `@NoSuspend`, but may park: dropped → Line.close → `sleep`
+  --> hidden_calls_lambdas.dovy:62:5
+   |
+62 | fun dropped() {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Screen.set` holds the lock of `Screen` and `Line.close`, which letting go of an object runs, may park (Line.close → `sleep`)
+  --> hidden_calls_lambdas.dovy:73:9
+   |
+73 |         draw = f
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `hidden_calls_lambdas`: 9 errors

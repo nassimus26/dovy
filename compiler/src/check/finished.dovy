@@ -1,0 +1,529 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Live` (chapter 33.2), as finished.rs: a method so marked needs an
+// object that is not finished, and is not called through a name whose
+// object certainly is.
+//
+// Each function body is followed with the names whose object is finished
+// on the path walked: after `name.close()`, after a `@Consumes` method
+// that returns `Unit`, and after one that returns a `Result` once its `?`
+// let the program go on. Assigning the name or passing it `inout` makes
+// it unknown again. Where branches join, an object finished on one of
+// them only is *maybe* finished. A `@Live` call is an error on a finished
+// object, and the lint `maybe-finished` on one that may be. What a
+// lambda, a callee or another name finishes is not looked for, and a
+// lambda's body starts with nothing finished, since it may run at any
+// time.
+
+import types.{Type, TypeKind}
+import hir.{Program, Problem, Collected, FuncKind, AdtKind, Param, ON_FUNC}
+
+// `@Live` calls on an object that is certainly finished, and `@Live`
+// written where nothing can finish the object.
+internal fun finishedCalls(ck: Checker): List<BodyError> {
+    let marks = LiveMarks(ck)
+    if marks.live.isEmpty {
+        return []
+    }
+    var out = marks.misplaced()
+    for p in marks.found(true) {
+        out.add(BodyError(p.file, p.start, p.message, end = p.end, help = p.help))
+    }
+    return out
+}
+
+// The lint `maybe-finished`: `@Live` calls on an object that is finished
+// on some of the paths that arrive.
+internal fun maybeFinished(ck: Checker): List<Problem> {
+    let marks = LiveMarks(ck)
+    return if marks.live.isEmpty then [] else marks.found(false)
+}
+
+// How the object of the name `local` was finished: on every path that
+// arrives when `certain`, by the call `at`.
+value Done(local: Int, certain: Bool, closed: Bool, at: Int)
+
+// A `@Live` call on an object finished before it, `ty` being the type of
+// the receiver.
+value LiveCall(call: Int, method: Int, ty: Type, done: Done)
+
+// The methods that matter, with those that implement or replace one.
+class LiveMarks(ck: Checker) {
+    let cx: Collected = ck.cx
+    let program: Program = ck.cx.program
+    internal let live: Set<Int> = heldTo(ck.cx, "Live")
+    internal var consumes: Set<Int> = Set()
+    // `close` of `Closeable`.
+    internal var closes: Set<Int> = Set()
+    var closeable: Int = -1
+
+    init {
+        if not live.isEmpty {
+            consumes = heldTo(cx, "Consumes")
+            var t = 0
+            while t < program.traits.count {
+                let def = program.traits[t]
+                if def.name == "Closeable" and def.members.count > 0 and cx.isPrelude(
+                    cx.source(def.members[0].func).file,
+                ) {
+                    closeable = t
+                    var close: Set<Int> = Set()
+                    close.add(def.members[0].func)
+                    closes = heldFrom(cx, close)
+                }
+                t += 1
+            }
+        }
+    }
+
+    // Whether something can finish an instance of `adt`: it, or a class it
+    // extends, is `Closeable` or has a `@Consumes` method.
+    fun canFinish(adt: Int): Bool {
+        var a = adt
+        while a >= 0 {
+            let def = program.adts[a]
+            for i in def.impls {
+                if i.traitRef.id == closeable {
+                    return true
+                }
+            }
+            for f in consumes {
+                let d = program.funcs[f]
+                if (d.kind == FuncKind.Method or d.kind == FuncKind.MutMethod) and d.owner == a {
+                    return true
+                }
+            }
+            let parent = def.parent ?? return false
+            a = program.types.adtOf(parent)
+        }
+        return false
+    }
+
+    // `@Live` is written on a method of a class that can be finished, or
+    // of a trait.
+    internal fun misplaced(): List<BodyError> {
+        var out: List<BodyError> = []
+        for u in program.annotations {
+            let ann = program.annotationDefs[u.ann]
+            if u.on != ON_FUNC or not ann.builtin or ann.name != "Live" {
+                continue
+            }
+            let def = program.funcs[u.id]
+            var message =
+                "`${def.name}` is `@Live`, but it is not a method of a class or of a trait"
+            var help =
+                "`@Live` says that a method needs an object that is not finished; remove it here"
+            if def.kind == FuncKind.Member and not program.traits[
+                def.owner
+            ].members[def.index].isStatic {
+                continue
+            }
+            if (
+                def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+            ) and program.adts[def.owner].kind == AdtKind.Class {
+                if canFinish(def.owner) {
+                    continue
+                }
+                message = "`${def.name}` is `@Live`, but nothing finishes a `${program.adts[def.owner].name}`: it is not `Closeable` and has no `@Consumes` method"
+                help = "remove `@Live`, or mark the method that finishes the object `@Consumes`"
+            }
+            out.add(BodyError(cx.source(u.id).file, startOfName(cx, u.id), message, help = help))
+        }
+        return out
+    }
+
+    // The calls to report, those on a `certain`ly finished object or the
+    // others, in the order of the files.
+    internal fun found(certain: Bool): List<Problem> {
+        var out: List<Problem> = []
+        var f = 0
+        while f < program.funcs.count {
+            let here = f
+            f += 1
+            let body = ck.bodies[here] ?? continue
+            if body.root < 0 or not matters(body) or (not certain and lintSuppressed(ck, here, "maybe-finished")) {
+                continue
+            }
+            let w = FinishedWalk(self, program, body, changedInLambdas(program, body))
+            _ = w.expr(body.root, [])
+            for c in w.found {
+                if c.done.certain != certain {
+                    continue
+                }
+                let p = report(here, body, c)
+                var known = false
+                for o in out {
+                    known = known or (o.file == p.file and o.start == p.start and o.end == p.end)
+                }
+                if not known {
+                    out.add(p)
+                }
+            }
+        }
+        return sortedProblems(out)
+    }
+
+    // Whether a body calls both a `@Live` method and one that finishes.
+    fun matters(body: Body): Bool {
+        var needs = false
+        var ends = false
+        for e in body.exprs {
+            if e.kind == E_CALL {
+                needs = needs or live.contains(e.a)
+                ends = ends or closes.contains(e.a) or consumes.contains(e.a)
+            }
+        }
+        return needs and ends
+    }
+
+    fun report(f: Int, body: Body, c: LiveCall): Problem {
+        let x = body.exprs[c.call]
+        let pieces = program.funcs[c.method].name.split(".")
+        let method = pieces[pieces.count - 1]
+        let name = body.locals[c.done.local].name
+        let how = if c.done.closed then "closed" else "consumed"
+        let line = lineAt(cx.source(f).tree.text, body.exprs[c.done.at].start)
+        let needs = "`$method` needs a live `${program.types.show(c.ty, ck.names)}`, and `$name`"
+        if c.done.certain {
+            return Problem(cx.source(f).file, x.start, x.end, "$needs was $how on line $line", "call `$method` before that, or give `$name` a new object")
+        }
+        return Problem(cx.source(f).file, x.start, x.end, "maybe-finished: $needs may have been $how on line $line", "call `$method` only on the paths where `$name` is live, or write `@Suppress(\"maybe-finished\")` on the function")
+    }
+}
+
+// Whether the parameter `i` is `inout`: a C function takes more arguments
+// than it lists (`printf`).
+fun isInoutAt(params: List<Param>, i: Int): Bool = i < params.count and params[i].isInout
+
+// The locals that a lambda assigns or passes `inout`: what they hold can
+// change at any time.
+fun changedInLambdas(program: Program, body: Body): Set<Int> {
+    var out: Set<Int> = Set()
+    for x in body.exprs {
+        if x.kind != E_LAMBDA {
+            continue
+        }
+        var changed: List<Int> = []
+        var todo: List<Int> = [x.a]
+        while not todo.isEmpty {
+            let e = todo[todo.count - 1]
+            _ = todo.removeLast()
+            let y = body.exprs[e]
+            for s in y.stmts {
+                if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                    changed.add(s.a)
+                }
+            }
+            if y.kind == E_CALL {
+                var i = 0
+                while i < y.items.count {
+                    if isInoutAt(program.funcs[y.a].params, y.places[i]) {
+                        changed.add(y.items[i])
+                    }
+                    i += 1
+                }
+            }
+            for c in children(body, e) {
+                todo.add(c)
+            }
+        }
+        for c in changed {
+            let l = body.exprs[c]
+            if l.kind == E_LOCAL and (l.a < x.b or l.a >= x.c) {
+                out.add(l.a)
+            }
+        }
+    }
+    return out
+}
+
+// The states a loop's `break`s and `continue`s leave with.
+class LoopEnds {
+    internal var breaks: List<Done>? = null
+    internal var turns: List<Done>? = null
+}
+
+fun forget(st: List<Done>, l: Int): List<Done> {
+    var out: List<Done> = []
+    for d in st {
+        if d.local != l {
+            out.add(d)
+        }
+    }
+    return out
+}
+
+fun doneAs(st: List<Done>, l: Int): Done? {
+    for d in st {
+        if d.local == l {
+            return d
+        }
+    }
+    return null
+}
+
+// What holds where two paths meet; null is a path that does not arrive.
+fun meet(a: List<Done>?, b: List<Done>?): List<Done>? {
+    let x = a ?? return b
+    let y = b ?? return a
+    var out: List<Done> = []
+    for d in x {
+        let o = doneAs(y, d.local)
+        out.add(Done(d.local, d.certain and o != null and o.certain, d.closed, d.at))
+    }
+    for d in y {
+        if doneAs(x, d.local) == null {
+            out.add(Done(d.local, false, d.closed, d.at))
+        }
+    }
+    return out
+}
+
+class FinishedWalk(marks: LiveMarks, program: Program, body: Body, changed: Set<Int>) {
+    var loops: List<LoopEnds> = []
+    // Above 0 while a loop's body is walked for what it leaves only.
+    var quiet = 0
+    internal var found: List<LiveCall> = []
+
+    // The name a receiver is, seen through what only changes its type, or
+    // -1.
+    fun nameOf(receiver: Int): Int {
+        var x = body.exprs[receiver]
+        while x.kind == E_NON_NULL or x.kind == E_UPCAST or x.kind == E_DOWNCAST or x.kind == E_TO_DYN {
+            x = body.exprs[x.a]
+        }
+        if x.kind != E_LOCAL or body.locals[x.a].isSelf or changed.contains(x.a) {
+            return -1
+        }
+        return x.a
+    }
+
+    // `e`, a call that returned, finished the object of its receiver.
+    fun finish(e: Int, closed: Bool, st: List<Done>): List<Done> {
+        let x = body.exprs[e]
+        let l = if x.b >= 0 then nameOf(x.b) else -1
+        if l < 0 {
+            return st
+        }
+        let known = doneAs(st, l)
+        if known != null and known.certain {
+            return st
+        }
+        var out = forget(st, l)
+        out.add(Done(l, true, closed, e))
+        return out
+    }
+
+    internal fun expr(e: Int, st: List<Done>): List<Done>? {
+        let x = body.exprs[e]
+        let out = step(e, x, st)
+        return if x.ty.kind == TypeKind.Never then null else out
+    }
+
+    fun step(e: Int, x: Expr, st0: List<Done>): List<Done>? {
+        var st = st0
+        let k = x.kind
+        if k == E_LAMBDA {
+            let outer = loops
+            loops = []
+            _ = expr(x.a, [])
+            loops = outer
+            return st
+        }
+        if k == E_CALL {
+            return call(e, x, st)
+        }
+        if k == E_TRY {
+            st = expr(x.a, st) ?? return null
+            // Past the `?`, the call succeeded.
+            let c = body.exprs[x.a]
+            if c.kind == E_CALL and marks.consumes.contains(c.a) and program.types.adtOf(c.ty) == program.result {
+                st = finish(x.a, false, st)
+            }
+            return st
+        }
+        if k == E_BLOCK {
+            for s in x.stmts {
+                st = stmt(s, st) ?? return null
+            }
+            return if x.a >= 0 then expr(x.a, st) else st
+        }
+        if k == E_IF {
+            st = expr(x.a, st) ?? return null
+            let other = if x.c >= 0 then expr(x.c, st) else st
+            return meet(expr(x.b, st), other)
+        }
+        if k == E_MATCH {
+            return matched(x, st)
+        }
+        if k == E_MATCHES {
+            st = expr(x.a, st) ?? return null
+            return bound(x.b, st)
+        }
+        if k == E_WHILE {
+            return looped(x, st)
+        }
+        if k == E_FOR_EACH {
+            st = expr(x.a, st) ?? return null
+            return looped(x, st)
+        }
+        if k == E_FOR_RANGE {
+            st = expr(x.a, st) ?? return null
+            st = expr(x.b, st) ?? return null
+            return looped(x, st)
+        }
+        if k == E_BREAK or k == E_CONTINUE {
+            // The innermost loop is 0, or -1 when the checker wrote the jump.
+            let at = loops.count - 1 - (if x.a > 0 then x.a else 0)
+            if at >= 0 {
+                let l = loops[at]
+                if k == E_BREAK {
+                    l.breaks = meet(l.breaks, st)
+                } else {
+                    l.turns = meet(l.turns, st)
+                }
+            }
+            return null
+        }
+        if k == E_RETURN {
+            if x.a >= 0 {
+                _ = expr(x.a, st)
+            }
+            return null
+        }
+        if k == E_LOGIC or k == E_ELVIS {
+            st = expr(x.a, st) ?? return null
+            return meet(st, expr(x.b, st))
+        }
+        if k == E_SAFE_ACCESS {
+            st = expr(x.a, st) ?? return null
+            st = forget(st, x.b)
+            return meet(st, expr(x.c, st))
+        }
+        for c in children(body, e) {
+            st = expr(c, st) ?? return null
+        }
+        return st
+    }
+
+    fun call(e: Int, x: Expr, st0: List<Done>): List<Done>? {
+        var st = st0
+        for c in children(body, e) {
+            st = expr(c, st) ?? return null
+        }
+        if x.b >= 0 and quiet == 0 and marks.live.contains(x.a) {
+            let done = doneAs(st, nameOf(x.b))
+            if done != null {
+                found.add(LiveCall(e, x.a, body.exprs[x.b].ty, done))
+            }
+        }
+        let closes = marks.closes.contains(x.a)
+        if closes or (x.ty.kind == TypeKind.Unit and marks.consumes.contains(x.a)) {
+            st = finish(e, closes, st)
+        }
+        var i = 0
+        while i < x.items.count {
+            let a = body.exprs[x.items[i]]
+            if a.kind == E_LOCAL and isInoutAt(program.funcs[x.a].params, x.places[i]) {
+                st = forget(st, a.a)
+            }
+            i += 1
+        }
+        return st
+    }
+
+    fun matched(x: Expr, st0: List<Done>): List<Done>? {
+        // A guard that fails leaves its state to the arms after it.
+        var next: List<Done>? = if x.a >= 0 then expr(x.a, st0) else st0
+        var out: List<Done>? = null
+        for arm in x.arms {
+            var st = next ?? break
+            if arm.pat >= 0 {
+                st = bound(arm.pat, st)
+            }
+            var taken: List<Done>? = st
+            if arm.guard >= 0 {
+                taken = expr(arm.guard, st)
+                next = meet(next, taken)
+            }
+            let s = taken ?? continue
+            out = meet(out, expr(arm.body, s))
+        }
+        return out
+    }
+
+    fun stmt(s: Stmt, st0: List<Done>): List<Done>? {
+        if s.kind == S_EXPR {
+            return expr(s.a, st0)
+        }
+        var st = st0
+        if s.b >= 0 {
+            st = expr(s.b, st) ?? return null
+        }
+        // The `close` of a `use` runs when the block ends, after every
+        // call here.
+        if s.kind == S_LET or s.kind == S_USE {
+            return forget(st, s.a)
+        }
+        st = expr(s.a, st) ?? return null
+        let target = body.exprs[s.a]
+        return if target.kind == E_LOCAL then forget(st, target.a) else st
+    }
+
+    // The names a pattern binds start again.
+    fun bound(pat: Int, st0: List<Done>): List<Done> {
+        var st = st0
+        let p = body.pats[pat]
+        if (p.kind == P_BIND or p.kind == P_TYPE or p.kind == P_LIST) and p.a >= 0 {
+            st = forget(st, p.a)
+        }
+        if p.kind == P_SOME {
+            st = bound(p.a, st)
+        }
+        for q in p.items {
+            st = bound(q, st)
+        }
+        if p.kind == P_LIST {
+            for q in p.more {
+                st = bound(q, st)
+            }
+        }
+        return st
+    }
+
+    // One turn of the loop `x`: the state the loop ends with when it takes
+    // no other, and the one the turn leaves with.
+    fun turn(x: Expr, st: List<Done>): (List<Done>?, List<Done>?) {
+        if x.kind == E_WHILE {
+            let after = expr(x.a, st) ?? return (null, null)
+            return (after, expr(x.b, after))
+        }
+        let inner = if x.kind == E_FOR_EACH then x.b else x.d
+        return (st, expr(inner, forget(st, x.c)))
+    }
+
+    // A loop entered with `st`. What a turn leaves arrives at the top of
+    // the next, so the turn is walked once for that and once to report: a
+    // turn finishes a name, renews it or leaves it as it was, whatever the
+    // others do, so a third walk would find nothing more.
+    fun looped(x: Expr, st: List<Done>): List<Done>? {
+        quiet += 1
+        let first = LoopEnds()
+        loops.add(first)
+        let (_, end) = turn(x, st)
+        _ = loops.removeLast()
+        quiet -= 1
+        let top = meet(st, meet(end, first.turns)) ?? return null
+        let second = LoopEnds()
+        loops.add(second)
+        let (done, _) = turn(x, top)
+        _ = loops.removeLast()
+        var forever = false
+        if x.kind == E_WHILE {
+            let c = body.exprs[x.a]
+            forever = c.kind == E_LIT and c.lit.kind == L_BOOL and c.lit.int == 1
+        }
+        return meet(if forever then null else done, second.breaks)
+    }
+}

@@ -9,9 +9,9 @@
 // written in Dovy, in `std/validation`. It follows
 // crates/dovy_hir/src/check/enforce.rs of the compiler written in Rust.
 
+import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace, WHOLE}
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR, NEVER}
-import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace, WHOLE}
 
 const PACKAGE: String = "std.validation"
 
@@ -263,7 +263,7 @@ extend BodyCk {
 
     // A call of the function `name` of the `validation` package for the
     // field `index`, or -1.
-    fun fieldCheck(name: String, at: Constrained, index: Int, args: List<Int>, start: Int, end: Int): Int {
+    internal fun fieldCheck(name: String, at: Constrained, index: Int, args: List<Int>, start: Int, end: Int): Int {
         let f = self.ck.validationFunc(name)
         if f < 0 {
             return -1
@@ -549,14 +549,14 @@ extend BodyCk {
 
     // Report a write to `place` that changes alone a field that a rule of
     // `init` reads: the rule would no longer be known to hold.
-    fun refuseRuled(place: Int) {
+    internal fun refuseRuled(place: Int, until: Int = -1): Bool {
         var at = place
-        while true {
+        while at != until {
             let e = self.body.exprs[at]
             if e.kind == E_FIELD {
                 let adt = self.types.adtOf(self.ty(e.a))
                 if adt < 0 {
-                    return
+                    return false
                 }
                 let def = self.program.adts[adt]
                 if self.ck.ruled(adt).contains(e.b) {
@@ -565,10 +565,10 @@ extend BodyCk {
                     let help = if def.kind == AdtKind.Class and not data then "make a new `${def.name}`, whose constructor checks the rule" else "make a new one, which checks the rule: `x.copy($field = ...)`"
                     let p = self.body.exprs[place]
                     self.error(p.start, "`$field` cannot change on its own: a rule of `${def.name}`'s `init` reads it", p.end, help)
-                    return
+                    return true
                 }
                 if def.kind == AdtKind.Class {
-                    return
+                    return false
                 }
                 at = e.a
             } else if e.kind == E_NON_NULL {
@@ -576,9 +576,10 @@ extend BodyCk {
             } else if e.kind == E_CALL and e.b >= 0 and self.rowOfRows(at) {
                 at = e.b
             } else {
-                return
+                return false
             }
         }
+        return false
     }
 
     // `target op= value` on a constrained field: the result is computed,
@@ -598,7 +599,9 @@ extend BodyCk {
         e.c = op
         e.a = read
         e.b = value
-        let result = Stmt(S_ASSIGN, target, self.body.exprs.count - 1, -1)
+        let sum = self.body.exprs.count - 1
+        self.holdAssigned(target, sum)
+        let result = Stmt(S_ASSIGN, target, sum, -1)
         if stmts.count == 0 {
             return result
         }
@@ -626,6 +629,14 @@ extend BodyCk {
         let read = self.localExpr(held, e.start, e.end)
         takeKind(e, self.body.exprs[read])
         return [Stmt(S_LET, held, init, -1)]
+    }
+
+    // The value that `e` checks against the constraints of a field, which it
+    // gives back, or `e` itself.
+    internal fun constrained(e: Int): Int {
+        let x = self.body.exprs[e]
+        let isKept = x.kind == E_CALL and x.b < 0 and x.items.count > 0 and self.program.funcs[x.a].name.startsWith("__kept")
+        return if isKept then x.items[0] else e
     }
 
     // `e`, about to be changed in place by a call, is a constrained field
@@ -675,6 +686,7 @@ extend BodyCk {
         self.inoutPre.add(Stmt(S_LET, copy, read, -1))
         let changed = self.localExpr(copy, field.start, field.end)
         takeKind(field, self.body.exprs[changed])
+        self.holdAssigned(target, changed)
         self.inoutPost.add(Stmt(S_ASSIGN, target, changed, -1))
     }
 
@@ -737,18 +749,19 @@ extend BodyCk {
         if made.kind != E_CALL or made.ty.kind == TypeKind.Error {
             return self.errorExpr(start, end)
         }
-        var held: List<Int> = []
-        for e in made.items {
+        var held: List<HeldArg> = []
+        for k in 0..<made.items.count {
+            let e = made.items[k]
             let local = self.temp(self.ty(e))
             stmts.add(Stmt(S_LET, local, e, -1))
-            held.add(local)
+            held.add(HeldArg(made.places[k], local, self.ty(e)))
         }
         let first = self.body.locals.count
         self.lambdaStarts.add(first)
         self.lambdaCaptures.add([])
         var args: List<Int> = []
         for l in held {
-            args.add(self.localExpr(l, start, end))
+            args.add(self.localExpr(l.local, start, end))
         }
         let c = self.alloc(E_CALL, made.ty, start, end)
         c.a = made.a
@@ -757,9 +770,27 @@ extend BodyCk {
         c.places = made.places
         c.more = made.more
         c.tys = made.tys
-        let body = self.body.exprs.count - 1
+        var body = self.body.exprs.count - 1
         self.body.mayBreak.add(body)
+        let settling = self.settleParts(made.a, made.ty, held, start, end)
+        if settling != null {
+            // What an argument breaks is in the result, a constant too.
+            let written = made.items
+            self.asks = self.asks.filter { a -> not written.contains(a.target) }
+            for e in written {
+                self.settled.add(e)
+            }
+            for e in args {
+                self.settled.add(e)
+                self.trusted.add(e)
+            }
+            let whole = self.alloc(E_BLOCK, made.ty, start, end)
+            whole.stmts = [settling]
+            whole.a = body
+            body = self.body.exprs.count - 1
+        }
         self.body.mayBreak.add(inner)
+        let last = self.body.locals.count
         self.lambdaStarts.removeLast()
         let captures = self.lambdaCaptures.removeLast() ?? []
         let l = self.alloc(E_LAMBDA, self.types.function([], made.ty, false), start, end)
@@ -767,7 +798,7 @@ extend BodyCk {
         l.a = body
         l.places = captures
         l.b = first
-        l.c = first
+        l.c = last
         let make = self.body.exprs.count - 1
         let f = self.ck.validationFunc("__checked")
         if f < 0 {
@@ -798,6 +829,6 @@ extend BodyCk {
             }
             i += 1
         }
-        return self.ck.ruled(adt).count > 0
+        return self.asksParts(self.program.adts[adt].ctor) or self.ck.ruled(adt).count > 0
     }
 }

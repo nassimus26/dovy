@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants and values computed on first use, `lazy let`, whose type has a
+// condition (32.2): at the top of a file, in a type and in a trait. What
+// they are is checked once, and known wherever they are read.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Names = List<String> where it.count > 0
+
+const WEB: Port = 80
+pub const BASE: Port = WEB + 1
+lazy let START: Port = read(5)
+const MADE: Low = twice(21)
+const LIST: Names = split(3)
+lazy let NAMES: Names = ["a", "b"]
+
+fun read(n: Int): Int = n * 2
+
+fun twice(n: Int): Int {
+    var out = n
+    for i in 0..<1 {
+        out += n + i
+    }
+    return out
+}
+
+fun split(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("part $i")
+    }
+    return out
+}
+
+fun open(p: Port): String = "open $p"
+
+value Server(n: Int) {
+    pub static const HOME: Port = 90
+    pub static lazy let LAST: Low = read(500)
+}
+
+trait Kind {
+    pub static const FIRST: Low = 1
+    pub static lazy let NEXT: Low = read(3)
+}
+
+fun main() {
+    print(open(WEB))
+    print(open(BASE))
+    print(open(START))
+    print(NAMES[0])
+    print(open(Server.HOME))
+    print(open(Server.LAST))
+    print(open(Kind.FIRST))
+    print(open(Kind.NEXT))
+    print(open(MADE))
+    print(LIST[0])
+    let low: Low = Server.LAST
+    print(low)
+}

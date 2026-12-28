@@ -58,20 +58,38 @@ fun main() {
 
 class Node(pub let v: Int) {
     pub weak var up: Node? = null
-}
+    pub var below: Node? = null
 
-// A weak reference is read as a counted one, which keeps its object.
-@NoCount
-fun parent(n: Node): Int = n.up?.v ?? 0
-
-fun made(v: Int): Result<Node, String> = if v > 0 then Ok(Node(v)) else Err("none")
-
-// The part that a `match` names is counted, the result being let go of.
-@NoCount
-fun part(v: Int): Node? {
-    let r = made(v)
-    return match r {
-        Ok(n)  -> n
-        Err(_) -> null
+    pub fun cut(): Int {
+        below = null
+        return v
     }
 }
+
+// What the method lets go of could hold the object: counted meanwhile.
+@NoCount
+fun parent(n: Node): Int = n.up?.cut() ?? 0
+
+class Box(pub let node: Node) : Closeable {
+    pub fun close() { print(node.v) }
+}
+
+// The `close()` of the object may read the field, which it still holds.
+@NoCount
+fun part(v: Int): Node {
+    let b = Box(Node(v))
+    return b.node
+}
+
+// So is one read from a field that the method empties.
+class Top(pub var kid: Node?) {
+    pub fun drop(): Int {
+        kid = null
+        return 1
+    }
+}
+
+fun Node.leave(t: Top): Int = t.drop() + v
+
+@NoCount
+fun leaving(t: Top): Int = t.kid?.leave(t) ?? 0

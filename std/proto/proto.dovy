@@ -670,10 +670,7 @@ fun expect(wire: Int, wanted: Int, n: Int): Result<Unit, ProtoError> {
 pub fun decode<T>(data: Bytes): Result<T, ProtoError> {
     let fields = Fields(data, 0)
     fields.scan(0, data.count)?
-    let (out, found) = validation.decoded<T, ProtoError> { takeWhole(fields) }?
-    if found.count > 0 {
-        return Err(ProtoError(ValidationErrors(found).message))
-    }
+    let out = validation.decode<T, ProtoError>({ found -> ProtoError(ValidationErrors(found).message) }) { takeWhole(fields) }?
     return Ok(out)
 }
 
@@ -971,10 +968,17 @@ fun takeBody<T>(m: Fields): Result<T, ProtoError> {
         m.sort()
         let seconds: Int = takeField(m, 1, "seconds")?
         let nanos: i32 = takeField(m, 2, "nanos")?
-        if seconds > 9223372035 or seconds < -9223372035 {
+        // Of one sign, so that no sum on the way passes the ends.
+        var s = clamp(seconds, -10000000000, 10000000000) + Int(nanos) / 1000000000
+        var n = Int(nanos) % 1000000000
+        if s < 0 and n > 0 {
+            s += 1
+            n -= 1000000000
+        }
+        if s > 9223372036 or s < -9223372036 or (s == 9223372036 and n > 854775807) or (s == -9223372036 and n < -854775808) {
             return Err(damaged("$seconds seconds are more than a `${T.name}` holds"))
         }
-        return Ok(T.construct { f -> seconds * 1000000000 + Int(nanos) })
+        return Ok(T.construct { f -> s * 1000000000 + n })
     } else if T.kind == Enum {
         // The last variant written holds; its own parts are together.
         let last = lastOf(m, T.variants.count)

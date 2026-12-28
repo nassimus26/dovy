@@ -22,14 +22,27 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     for e in mustConsume(ck) {
         found.add(e)
     }
+    for e in finishedCalls(ck) {
+        found.add(e)
+    }
     for e in requiredKeys(ck) {
+        found.add(e)
+    }
+    for e in impurePredicates(ck) {
         found.add(e)
     }
     for e in backendOnly(ck) {
         found.add(e)
     }
     if needsMain and cx.program.entry < 0 and known == 0 and found.count == 0 {
-        found.add(BodyError(0, 0, "this program has no `fun main`", help = "a program starts at `fun main() { ... }` in `src/main.dovy`"))
+        found.add(
+            BodyError(
+                0,
+                0,
+                "this program has no `fun main`",
+                help = "a program starts at `fun main() { ... }` in `src/main.dovy`",
+            ),
+        )
     }
     if known > 0 or found.count > 0 {
         return found
@@ -52,6 +65,7 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
         found = locks.errors
         if found.count == 0 {
             locks.markPureStages()
+            ck.program.locksFound = locks.locksFound()
         }
     }
     // Copies of buffers that `@NoCopy` refuses (chapter 33.1).
@@ -101,7 +115,8 @@ fun mustUse(ck: Checker): List<BodyError> {
                     let adt = program.types.adtOf(x.ty)
                     let byType = adt >= 0 and cx.adtHas(adt, "MustUse")
                     if cx.funcHas(x.a, "MustUse") or byType {
-                        let what = if byType then "its result, a `${program.types.show(x.ty, ck.names)}`, is marked `@MustUse`" else "`${program.funcs[x.a].name}` is marked `@MustUse`"
+                        let what =
+                            if byType then "its result, a `${program.types.show(x.ty, ck.names)}`, is marked `@MustUse`" else "`${program.funcs[x.a].name}` is marked `@MustUse`"
                         out.add(BodyError(file, x.start, "the result of this call is dropped, but $what", end = x.end, help = "use it, or drop it on purpose with `let _ = ...`"))
                     }
                 }

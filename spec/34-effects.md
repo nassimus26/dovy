@@ -44,7 +44,7 @@ The rule is the same for the three effects. What an operation does by itself is 
 
 ## 34.2 Marks on function types
 
-- **Where.** One or more marks stand before a function type, in any order, and before `shared`: `@NoSuspend shared (Event) -> Unit`. A mark restricts the arrow it stands before: in `(@NoFail (Int) -> Int) -> Int`, only the parameter is restricted. Other annotations than the three marks and `@Convention(C)` are refused there, and so is the same mark twice.
+- **Where.** One or more marks stand before a function type, in any order, and before `shared`: `@NoSuspend shared (Event) -> Unit`. The type may be that of a parameter, a field, a type argument or a result: `fun pick(): @NoFail (Int) -> Int`. A mark restricts the arrow it stands before: in `(@NoFail (Int) -> Int) -> Int`, only the parameter is restricted. Other annotations than the three marks and `@Convention(C)` are refused there, and so is the same mark twice.
 - **Part of the type.** `@NoFail (Int) -> Int` and `(Int) -> Int` are two types. As type arguments they are different, like any two types: a `List<@NoFail (Int) -> Int>` is not a `List<(Int) -> Int>`.
 - **A mark can be dropped.** A value whose type has more marks is accepted where fewer are asked for, as a `shared` function is accepted where a plain one is.
 - **A mark is gained in one way**: a lambda, or the name of a function, written where a marked type is expected. It is then held to the mark as a marked function is. A plain function value never becomes marked, even when every function it could be is free of the effect; the program gives the marked type to the variable, field or parameter it comes from.
@@ -170,9 +170,71 @@ Dovy is nearest to Nim here. What it takes from Koka is the inference for functi
 | `@NoSuspend` by the rule of 34.1, on functions, trait methods and `open` methods | Built (`errors/function_effects.dovy`) | Built, with the same messages |
 | `@NoSuspend` in function types | Built (`run/function_effects.dovy`, `errors/function_effects_lambdas.dovy`, `errors/function_effect_types.dovy`) | The same |
 | `@NoAlloc` and `@NoFail` by the same rule, on functions, trait methods and `open` methods, and in function types | Built, on the lowered program (`run/function_effects_alloc_fail.dovy`, `errors/function_effects_alloc_fail.dovy`) | The same |
-| `dovy check --effects` | Built, by name and for the whole project | The same |
+| Calls that are not written ([11.6](11-concurrency.md#116-shared-class)): `show()` in a string, reading a `lazy let`, `close()` when an object, or a lambda that holds one, is let go of | Count for `@NoSuspend`, `@NoAlloc`, the proof that nothing parks under a lock and the order in which locks are taken (`run/hidden_calls.dovy`, `errors/hidden_calls_locks.dovy`, `errors/hidden_calls_no_suspend.dovy`, `errors/hidden_calls_no_alloc.dovy`, `errors/hidden_calls_lock_order.dovy`, `errors/hidden_calls_lock_pairs.dovy`, `errors/hidden_calls_lock_lambdas.dovy`, `run/hidden_calls_lock_pairs.dovy`, `errors/locks_subclass.dovy`, `errors/locked_no_order.dovy`, `run/locked_classes.dovy`, `run/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas_followed.dovy`, `run/hidden_calls_lambdas_collections.dovy`, `errors/hidden_calls_lambdas_collections.dovy`, `errors/hidden_calls_lambdas_places.dovy`, `run/hidden_calls_lambdas_moved.dovy`, `errors/hidden_calls_lambdas_inout.dovy`, `errors/hidden_calls_lambdas_locks.dovy`) | The same |
+| A function given to a collection of the standard library that runs it under its own lock: `getOrPut`, `compute`, `merge` and `removeIf` of a `ConcurrentMap`, `getOrPut` of a `Cache` ([11.6](11-concurrency.md#116-shared-class)) | What it takes is in the order of the locks, also when other functions give it on (`errors/locks_collections.dovy`, `errors/locks_map_merge.dovy`, `errors/locks_map_remove_if.dovy`, `errors/locks_map_two_keys.dovy`, `errors/locks_cache_through.dovy`, `run/locks_collections.dovy`) | The same |
+| A trait's method called on a type parameter (`a > b` with `T : Ord`) | Counts for the type `T` stands for in each use (`run/waiting_compare.dovy`, `errors/hidden_calls_generic.dovy`) | The same |
+| `dovy check --effects` | Built, by name and for the whole project, with those calls | The same |
 
 The lock proof of 11.6 counts a function value the same way: under a lock, `each(self.handler)` is refused when a function of that type may park, as `self.handler()` is, and handing it to a function that only keeps it is not (`errors/lock_given_function.dovy`).
+
+A failure in the `close()` of an object let go of does not count for `@NoFail`: it is reported and the cleanup goes on ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)), so the function itself does not fail (`run/close_failure.dovy`). In a `use` block, where such a failure does leave the function, it counts.
+
+What a lambda holds is not known from its type, since `() -> Unit` is the type of many lambdas that have nothing in common. So the compiler follows which lambda a value is: through variables, parameters, results, what other lambdas captured, the fields of classes, collections, and calls of function values. A field counts as every lambda the program puts in that field, in any object, and a collection as every lambda that is put in it. In the function that makes a lambda, what it captured and something else still holds does not end with it. A function that lets go of a lambda it was given, such as one that writes an `inout` parameter, is refused when a caller gives it one that holds such an object.
+
+```dovy
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+@NoSuspend
+fun read(line: Line): Int {
+    let f: @NoSuspend () -> Int = { line.n }     // the caller holds `line`
+    return f()
+}
+```
+
+So clearing a list is refused only when the program puts in it a lambda that holds such an object:
+
+```dovy
+class Handlers {
+    var all: List<() -> Int> = []
+
+    pub fun on(f: () -> Int) {
+        all.add(f)
+    }
+
+    @NoSuspend
+    pub fun clear() {
+        all.clear()     // refused if the program gives `on` a lambda that holds a `Line`
+    }
+}
+```
+
+A function that only reads or moves lambdas ends none of them. So these can promise that they do not park, whatever the lambdas hold: calling, copying and passing on a parameter, going through a list or a map that was given, `insert`, `add`, `swap`, `sort` and `sortWith` on a list, and two elements or two fields swapped by hand (`run/hidden_calls_lambdas_moved.dovy`):
+
+```dovy
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+@NoSuspend
+fun swapFirst(xs: inout List<() -> Int>) {
+    let t = xs[0]
+    xs[0] = xs[1]     // `t` holds what was there
+    xs[1] = t         // and `xs[0]` this
+}
+
+@NoSuspend
+fun stopFirst(xs: inout List<() -> Int>) {
+    xs[0] = { 0 }     // refused if a caller's list has a lambda that holds a `Line`
+}
+```
+
+The compiler sees that the swap ends nothing when the reads and the writes follow each other with no other call and no loop between them. A new list made from the lambdas of a field or of an `inout` parameter, as `xs.filter(…)` and `xs.indexed()` make one, still counts as letting go of them, since the field may hold others by then.
 
 ---
 

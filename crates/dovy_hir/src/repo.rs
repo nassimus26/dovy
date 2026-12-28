@@ -270,6 +270,7 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let Some(fname) = name_of(&f) else { continue };
                 order.push(fname.clone());
                 let ty = f.children().find(is_type).map(|t| t.text().to_string()).unwrap_or_default();
+                let ty = crate::conds::unaliased(files, &ty);
                 let rel = ["HasMany", "HasOne", "BelongsTo", "ManyToMany"]
                     .into_iter()
                     .find_map(|k| annotation_named(&f, k).map(|a| (k, a)));
@@ -1128,7 +1129,8 @@ fn repository(
         }
         let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
         let ret = ret.trim().trim_start_matches(':').trim().to_string();
-        let ps = params_of(&fun);
+        let mut ps = params_of(&fun);
+        ps.iter_mut().for_each(|p| p.ty = crate::conds::unaliased(files, &p.ty));
         let sig =
             format!("    pub fun {fname}({}): {ret}", ps.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join(", "));
         macro_rules! fail {
@@ -1648,20 +1650,42 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
     head.extend(stamps(&["CreatedAt", "UpdatedAt"], &["CreatedBy", "UpdatedBy"], true));
     head.push("let v = sql.values(w)".to_string());
     let insert_head = head.join("\n        ");
+    // What is given back has the relations of `x`: no column holds them, so
+    // a row that is read again, or made by a hook, may not have them.
+    let related = |given: String, again: bool| {
+        if rt.rels.is_empty() || !again {
+            return format!("return Ok({given})");
+        }
+        let args: Vec<String> = rt
+            .order
+            .iter()
+            .map(|f| format!("{f} = {}.{f}", if rt.rels.iter().any(|r| r.field == *f) { "x" } else { "back" }))
+            .collect();
+        format!("let back = {given}\n        return Ok({row}({}))", args.join(", "))
+    };
     let insert = if fields[k].generated {
         let others: Vec<usize> = (0..fields.len()).filter(|i| *i != k).collect();
         format!(
-            "{insert_head}\n        let key = sql.inserted(db, \"insert into {table} ({}) values ({})\", [{}], \"{id}\")?\n        return Ok(sql.exactlyOne<{row}>(db, \"select {all} from {table} where {id} = ?\", [sql.SqlValue.Integer(key)])?)",
+            "{insert_head}\n        let key = sql.inserted(db, \"insert into {table} ({}) values ({})\", [{}], \"{id}\")?\n        {}",
             others.iter().map(|i| cols[*i]).collect::<Vec<_>>().join(", "),
             marks(others.len()),
-            others.iter().map(|i| inserted_value(*i)).collect::<Vec<_>>().join(", ")
+            others.iter().map(|i| inserted_value(*i)).collect::<Vec<_>>().join(", "),
+            related(
+                format!(
+                    "sql.exactlyOne<{row}>(db, \"select {all} from {table} where {id} = ?\", [sql.SqlValue.Integer(key)])?"
+                ),
+                true
+            )
         )
     } else {
         format!(
-            "{insert_head}\n        sql.changed(db, \"insert into {table} ({all}) values ({})\", [{}])?\n        return Ok({})",
+            "{insert_head}\n        sql.changed(db, \"insert into {table} ({all}) values ({})\", [{}])?\n        {}",
             marks(fields.len()),
             (0..fields.len()).map(inserted_value).collect::<Vec<_>>().join(", "),
-            written(&["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "TenantId"], false)
+            related(
+                written(&["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "TenantId"], false),
+                rt.hooked("BeforeInsert") != "x"
+            )
         )
     };
     // The update writes every column but the key and what only an insert
@@ -1718,11 +1742,11 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
         None => missing,
     };
     let update = format!(
-        "{}\n        let n = sql.changed(db, \"update {table} set {} where {cond}\", [{}])?\n        if n == 0 {{\n            {on_none}\n        }}\n        return Ok({})",
+        "{}\n        let n = sql.changed(db, \"update {table} set {} where {cond}\", [{}])?\n        if n == 0 {{\n            {on_none}\n        }}\n        {}",
         head.join("\n        "),
         sets.join(", "),
         vals.join(", "),
-        written(&["UpdatedAt", "UpdatedBy"], version.is_some())
+        related(written(&["UpdatedAt", "UpdatedBy"], version.is_some()), rt.hooked("BeforeUpdate") != "x")
     );
     (insert, update)
 }

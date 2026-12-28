@@ -85,6 +85,11 @@ the design of the language": facts about values (chapter 32, lane
 `claude/lang-facts-9788cb`), effects in function types, `@NoCount` (planned as `@Owned`, 10.15; built in both compilers: `lower/borrow` and `mir/moved` make the loans and the moves, `mir/effects` proves), a
 machine-checked core, and traits over type constructors as considered, not
 planned. What exists today about facts, by compiler, is in spec 32.16.
+Named facts (13.6: `fact`, `T[f]`, `@Gives`) are in `named.rs` and `check/named.rs` of
+`dovy_hir`, `hir/named.dovy` and `check/named.dovy` of the other compiler: a tree `Tags`
+beside each type, found when asked for, checked once the body is whole. Nothing
+is left of the rules of 13.6 (`target.gives`, `@WhenMissing` and `dovy audit` included); `dovy audit`
+does not look at vulnerabilities, `unsafe` or foreign code yet.
 What chapter 32 holds to: no contract is trusted in release builds, a value of a
 type with a condition meets it at every moment (changes in place proved
 or refused), the compiler adds no pass over a collection, function
@@ -94,14 +99,25 @@ checked (no facts on thread-safe collections, on classes, or from the
 annotations of 24.1; changes in place only through callees that cannot
 fail or park). The decision log has one row for each. Further changes to the chapter should come from
 implementation problems, counterexamples or measured costs.
+The lint `known-condition` (32.13: `tested.rs` and `check/flow/tested.rs` of
+`dovy_hir`, `check/tested.dovy`) reports tests whose answer the facts give,
+in builds and in editors. It asks the same proof as the conditions do, so a new
+kind of fact reaches it with no more work. `check/flow/near.rs` and
+`check/near.dovy` choose the names worth following when a body has nothing else
+to prove; a new source of facts about a name says so there too. The quick fix, the
+clean-up of a whole file and `dovy fix` remove such tests (`lsp/known.rs` of
+`dovy_cli`, `lsp_known.dovy`). A test the lint finds is in no build, dev builds
+included (32.10): `Body.settled` and `Body.never_taken`, read by
+`lower/settled.rs` of `dovy_mir` and `lower/settled.dovy`.
 Chapter 33 (costs and `@NoCopy`, `@Live`, the check-then-act lint, recorded
 runs, compatibility checking) is a frozen design;
 `check-then-act` (33.3: `lints.rs`, `lints.dovy`), `dovy check --compatibility`
 (33.5: `compat.rs` of `dovy_cli`, `driver/compat.dovy`, over the lines
 `dovy check --summaries` prints; contracts in `contracts/compat.rs` of `dovy_hir` and
 `hir/implied.dovy`, with the cases of `tests/facts/contracts.txt`), `@NoCopy` and `dovy check --costs` (33.1: `costs.rs` and `costs_report.rs` of
-`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`)
-and recorded runs (33.4) are built, and its 24
+`dovy_hir`, `costs.dovy` and `costsreport.dovy` of `compiler/src/check`),
+`@Live` with the lint `maybe-finished` (33.2: `finished.rs` of `dovy_hir`,
+`finished.dovy` of `compiler/src/check`) and recorded runs (33.4) are built, and its 24
 cases are the conformance programs to write as the rest is.
 Chapter 34 (effects in function types) is built in both compilers.
 `crates/dovy_hir/src/marks.rs` and `compiler/src/check/marks.dovy` prove
@@ -113,6 +129,50 @@ types of function values and of the methods called through a table
 two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
 11.6 the function values a call hands to a function that calls them. Nothing
 is left of the design.
+A lambda given to a locked method counts under its lock only when the method may
+call it (`Pass::called`, `LockPass.called`); `Step::Value` opens what is given to
+a function value not known. One gap is left: a parameter put in a list whose
+elements the method gives to another function value (`[f].forEach(h)`) is not
+followed, since a rule by type would refuse the methods that only keep it.
+Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
+go of) are found on the lowered program: `Effect::Park` in both `effects`
+files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
+checked program, which keeps its messages. `letgo.rs` and `letgo.dovy` say
+which releases may end an object: not one of a reference something else holds,
+nor of what a method takes out of a field and gives back. `held.rs`
+and `held.dovy` find those that are safe because the function holds another
+reference still, as in a swap by hand, and name the local that then ends the
+object instead. Locks of the
+prelude's own classes and of the generic classes of `std` are not reported on.
+A real wait under a lock is marked `@ParksLocked`; closing a socket is
+`__fsNow`, which never counts as waiting. A trait's method called on a type
+parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
+checked program would count every type's method. The checked program's
+lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
+`lockorder.rs` / `lockorder.dovy` add the edges of these calls and report the
+cycles that need one. They read the program a third time (`Effect::Lock`): what
+is promised not to park takes locks all the same. A lock is known by whose it
+is (`Whose`: a parameter or local of a function, any object, one that is let go
+of), so two objects of one class are a cycle and the same one is not. A lambda
+known only by its type says nothing of two objects of one class, unless a call
+of the function made it (`Origins`): else every `() -> Unit` of the program
+would count. `Under` is the parameters a function runs under locks, `locked`'s
+third included (`Marks.both`). `locked(a, b)` of two classes takes them in the
+order `Order::choose` finds in the whole graph (`dovy_rt_monitor_enter_order`,
+put in place by `settle` once the proof is done); by address, a program that
+passed the proof could deadlock. An object of a subclass has one lock under two
+names: `kin` (`Locks.kin`, `lockKin`) adds the edges of the one to the other.
+A failing `close()` on release never fails the function, so
+`@NoFail` rightly ignores it. What a lambda holds is followed by value in
+`lambdas.rs` / `lambdas.dovy` (taking every lambda of the same type refused 49
+correct programs of `run/`; this refuses none). A collection counts for every
+lambda put in it (origins with a length look in the blocks too, `Ask::Stored` is
+what a function puts in a parameter's), and a call of a function value for what
+the lambdas it may be give back (`Origin::Made`). A lambda's own parameters are
+what the calls of its type give it (`by_type`). What a function lets go of that
+a caller gave it is a step of the caller; for the function's own promise or lock
+it is in `Found::promised`, which callers do not see. It costs 1% to 3.4% of a
+`dovyc check`.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
@@ -134,15 +194,57 @@ covered in full. By case number:
 - **In part.** 12 compares the whole message, which does not name the fibers yet.
 
 The first stage of chapter 32 is on `main` in both compilers, and of the second the
-facts along a body, the tests of a value and `dovy check --facts`
-(`run/type_condition*`, `errors/type_condition*`, `tests/facts`). The proofs are in
-`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). Not built:
-the removal of proved checks (32.10), the lint `unproved-condition`, `--facts --json`,
-the messages of 32.13, conditions on fields, `var`s and `inout` parameters. Of the third stage, `requires` and
+facts along a body and about fields, conditions on `var`s, `inout` parameters and the
+fields of values and classes, the lint `unproved-condition` (`[lints]` in `dovy.toml`), the
+tests of a value, `dovy check --facts` with `--json`, and the checks a proof removes
+(32.10: `Flow.needed` fills `body.proved`, which lowering reads). Programs:
+`run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
+`check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
+leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
+`@NoFail`. A condition that is no set of numbers is `Cond::sums`, clauses over `it`
+(`summed_cond` in `collect.rs`, `summedCond` in `hir/resolve.dovy`); one on the fields of a
+value (`Subject::Fields`, `OF_FIELDS`) is read by `contracts/fields.rs` (`readConds` in
+`hir/contracts.dovy`) once the fields have their types, and `assign_held` (`assignHeld`)
+makes `s.lo = 9` an assignment of the whole. Not built: a condition on
+the type an extension is on, in a function an annotation wraps, and a change in place of
+an element, `rows[0].add(2)` on a `List<Few>`. Conditions inside a type (`List<Port>`, `Port?`,
+`(Port) -> Int`) are beside it, in `Within` (`within.rs`, `hir/within.dovy`), and followed
+over the checked body by `check/inside.rs` (`check/inside.dovy`), only in a program that
+writes one; `check/each.rs` (`check/each.dovy`) makes the tests of a decoder.
+A member of the library that keeps what it is given (`send`, `emit`, `store`) asks for the
+condition; the few that only compare it are listed in `LOOKS`. A route's parameters are tested
+by the constructor of a type made for them (`given` in `web.rs`, `givenOf` in `web.dovy`), and
+`PLAIN` (`annotations.rs`, `PASSIVE` in Dovy) lists the annotations that leave a function's
+calls as they are. A change in place is proved from what the operation says of the count
+(`stated.rs`, `check/stated.dovy`). Parameters and results of methods,
+properties, extensions and members of traits are built: `conds::inherit` (`conds.rs`,
+`inheritConds` in `hir/conds.dovy`) holds an implementation or an override to what it
+stands for, and gives what the compiler writes for `by` the same conditions; a function
+wrapped by an annotation is refused there. A broken condition of a field in a decoder or in `T.checked` is noted
+by `__unmet` (`check/unmet.rs`, `check/unmet.dovy`) and the constructor ends by
+`__unmade`; `made` in `std/validation` catches it, and `std/json/broken.dovy` reads the
+document again for the other violations. A field of
+a variant, of a trait, a `lazy let` and a type an annotation builds are done: `keep_cond`
+(`collect.rs`), `part_meets` (`check/pattern.rs`), `Cx::builds` for `@Builder`, whose own
+code is trusted; `conds::unaliased` gives repositories and mappers the type an alias stands
+for. `@Soa` refuses such a field (32.2). A form (`ui/core/src/form.dovy`) reads its value with `validation.attempted`: a lambda without parameters that ends in a constructor's
+call tells everything it breaks (`tell_all` in `check/unmet.rs`, `tellAll` in
+`check/unmet.dovy`). A value made in the arguments is null when it cannot be built
+(`told_call`, `toldCall`), so what the others break is told too. One gap: a lambda that ends in
+a variant of an enum, or a condition on a field that a trait gives, tells only the first broken
+condition. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
-32.16 lists what is left of 32.6. A clause is compared in exact integers by `__exact` and
+32.16 lists what is left of 32.6. A clause names fields too (`Named.path`,
+`ClauseName.path`): `check/flow/parts.rs` and `check/parts.dovy` hold what is known of the
+fields of a value an expression gave. A clause is compared in exact integers by `__exact` and
 its companions in the prelude.
+A float is known by its *rank*, its bits as a signed ordinal, and is two places, one for
+`<` and `<=` and the next for `>` and `>=` (32.9, rule 11; `check/flow/measured.rs`,
+`check/measured.dovy`): NaN is above every rank in the first and below every one in the
+second, so no test that is false for NaN proves anything of it. They are kept only in a
+program that has a condition or a clause on a float. A string is known by its `byteCount`.
+A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
@@ -161,7 +263,12 @@ digest only: a new source of settings must read with it too. The cost in
 33.4 is processor time, the least of five runs on a busy Mac; the elapsed time is
 still to be measured on a quiet machine.
 
-Left on hidden settings (24.3, 33.4), found by reading `std/config/config.dovy` and not yet tested: a `@Hidden` field of a value held in a map or a list (`Map<String, Pool>`) is not masked by `config.explain` nor left out of a recording; `config.explain` shows a visible setting built from a hidden one (`url = "http://me:${token}@host"`); a variable named directly by both a hidden and a visible setting is recorded in clear by the visible one; the error of a placeholder that names nothing quotes a part of a hidden value that holds `${`; the check of configuration files does not warn of plain text in a hidden group (`meta.rs`, `configmeta.dovy`). `@Fixed` on a group is not handed on either.
+Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
+hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
+answers for `explain`, errors and recordings, and `hide` marks a setting made of
+a hidden one. `dovy check`
+knows the same paths (`Prop.hidden_in`, `hiddenIn`); it does not check the names
+of the keys inside a map's, a list's or a variant's values.
 
 ## Where progress is recorded
 
@@ -5699,7 +5806,10 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 `compiler/src/driver/svd.dovy`, which write the same text (`tests/svd.rs`, and
 `dovyc_binds_a_chip_as_dovy_does`). `runtime = "freestanding"`
 (`facts::bare_main`, `dovy_board_bare`, the `__wrap_` functions of
-`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB. `cortex.rs` and `riscv.rs` hold what depends on
+`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB.
+The text of a failure is made in 512 static bytes there (`brief.rs`, tested by
+`dovy_cli`'s `tests/brief.rs`; the proof's list is `brief` in `effects.rs` and
+`BRIEF` in `effects.dovy`). `cortex.rs` and `riscv.rs` hold what depends on
 the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
 Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:
@@ -5762,3 +5872,32 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   `whole_projects`, which copies a project with a `../dovy/...` path
   dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
   as tutorials.rs does (no link in the repo).
+
+### Opaque conditions (32.7), 27 Dec 2026
+
+- Built in both compilers: `check/opaque.rs`, and `hir/opaque.dovy` with
+  `check/opaque.dovy`. Programs: `opaque_*` in `run` and `errors`. To compare
+  the two compilers on them, build `dovyc` and run `check` and `check --facts`
+  with both; `DOVY_LOWER_ONLY=opaque_` limits `selfhost_lower`.
+- Left: `xs is Sorted` inside a clause, a predicate on an `inout` parameter,
+  and the arm `Sorted ->`.
+
+### Two rare failures of the test machines, 27 Dec 2026
+
+- `db/replicate-stream`, "Invalid transaction state transition": `packages/kafka`
+  made each transactional call of librdkafka in 1 ms steps. When the first step
+  of a resumed commit ran out of time, librdkafka forgot the commit, took its
+  answer for an abort and stopped. Seen in a C program with librdkafka 2.0.2 on
+  one busy core; the code is the same up to 2.10. Each call is now made once,
+  with all its time. To confirm: repeat `dovy test -p dovydb_replicate_stream`
+  on Linux.
+- `the_dovy_compiler_checks_incrementally_as_from_scratch`, a memory fault with
+  no message, once, on x86-64: the flight recorder's look at the stack
+  (`crates/dovy_runtime/src/walk.rs`) read outside it when the frame register
+  held -16 or -8, which code without frame pointers may leave there. It could
+  stop any program that computes for a while. Tested by `walk.rs` of `dovy_cli`.
+  The fault of that run left no address, so that it was this one is likely, not
+  proved: if it comes back, look at the address first. Ruled out by reading: the
+  incremental check (one fiber, no task, no `unsafe`), the change from plain to
+  atomic counts, the stacks given back, the allocator while allocations are
+  sampled.

@@ -350,7 +350,7 @@ pub(crate) fn inherited_impls(cx: &mut Cx, id: AdtId, names: &HashMap<String, Me
                 _ => *g,
             })
             .collect();
-        out.push(Impl { trait_ref: tr, funcs });
+        out.push(Impl { trait_ref: tr, funcs, conds: imp.conds.clone() });
     }
     out
 }
@@ -553,6 +553,15 @@ fn parent_init(cx: &mut Cx, adt: AdtId, adts: &[AdtSyntax]) {
         generics: def.generics.clone(),
     };
     let f = cx.add_func(init, Source::ParentInit { file: syntax.file, node: syntax.node.clone() }, RetState::Known);
+    // It asks of its arguments what the constructor does (32.2).
+    for i in 0..ctor.params.len() {
+        if let Some(&c) = cx.hir.param_conds.get(&(def.ctor, i)) {
+            cx.hir.param_conds.insert((f, i), c);
+        }
+        if let Some(w) = cx.hir.param_parts.get(&(def.ctor, i)).cloned() {
+            cx.hir.param_parts.insert((f, i), w);
+        }
+    }
     cx.hir.parent_inits.insert(adt, (f, state));
 }
 

@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
-use dovy_hir::conds::{Set, Subject};
-use dovy_hir::contracts::compat::{Answer, Question, Whole, implied};
+use dovy_hir::conds::{Set, Subject, ranks};
+use dovy_hir::contracts::compat::{Answer, Question, Shape, Whole, implied, predicates};
 
 use crate::api::{Decl, Fun, Surface};
 
@@ -209,19 +209,30 @@ fn held(of: &Surface, path: &str, signature: &str, depth: usize) -> Option<Set> 
         "u8" => Set::between(0, end(8) - 1),
         "u16" => Set::between(0, end(16) - 1),
         "u32" => Set::between(0, end(32) - 1),
-        _ if base.starts_with("List <") => Set::between(0, i128::MAX),
+        "f64" | "f32" => ranks(),
+        "String" => Set::between(0, i128::MAX),
+        _ if ["List <", "Map <", "Set <"].iter().any(|t| base.starts_with(t)) => Set::between(0, i128::MAX),
         // Another type of the package, with a condition of its own or not.
         _ => {
             let package = path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
             let name = format!("{package}{}", base.split(" <").next()?);
-            let [first] = of.get(&name)?.as_slice() else { return None };
-            if depth > 20 || !has_word(&first.signature, "type") {
+            let first = of.parts.get(&name)?.alias.as_ref()?;
+            if depth > 20 {
                 return None;
             }
             let all = held(of, &name, &first.signature, depth + 1)?;
-            if first.cond.is_empty() { all } else { all.intersect(&dovy_hir::conds::written(&first.cond)?.1) }
+            if first.cond.is_empty() {
+                all
+            } else {
+                all.intersect(&dovy_hir::conds::written(&first.cond, written_base(&first.signature))?.1)
+            }
         }
     })
+}
+
+/// What the alias declared by `signature` names, as it is written.
+fn written_base(signature: &str) -> &str {
+    unconditioned(signature).split_once(" = ").map_or("", |b| b.1).trim()
 }
 
 /// A type whose condition changed and nothing else, or `None`. Callers
@@ -235,7 +246,7 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
         return None;
     }
     let what = match (was.cond.as_str(), is.cond.as_str()) {
-        ("", "") => return None,
+        (before, now) if before == now => return None,
         ("", now) => {
             return Some(change(
                 Breaking,
@@ -250,19 +261,38 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
         }
         (before, now) => format!("the condition changed from `{before}` to `{now}`"),
     };
-    let read = |d: &Decl| dovy_hir::conds::written(&d.cond);
+    if !predicates(&was.cond).is_empty() || !predicates(&is.cond).is_empty() {
+        let it = |of: &Surface, d: &Decl| whole(of, path, "it", written_base(&d.signature));
+        let params = vec![it(old, was)];
+        let q = Question { old: vec![was.cond.clone()], new: vec![is.cond.clone()], params, ..Question::default() };
+        return Some(match (implied(&q, false), implied(&q, true)) {
+            (Answer::Implied, Answer::Implied) => change(Compatible, path, what, "the two hold the same values"),
+            (Answer::Witness(v), _) => {
+                change(Breaking, path, what, format!("a caller that passes one with {} is now refused", places(&v)))
+            }
+            (_, Answer::Witness(v)) => {
+                change(Breaking, path, what, format!("a caller can now be given one with {}", places(&v)))
+            }
+            _ => change(NotDecided, path, what, "whether the two mean the same is not decided"),
+        });
+    }
+    let read = |d: &Decl| dovy_hir::conds::written(&d.cond, written_base(&d.signature));
     let bases = held(old, path, &was.signature, 0).zip(held(new, path, &is.signature, 0));
     let (Some((s, before)), Some((t, now)), Some((p, q))) = (read(was), read(is), bases) else {
         return Some(change(NotDecided, path, what, "whether the two mean the same is not decided"));
     };
-    if s != t {
+    let (before, now) = (before.intersect(&p), now.intersect(&q));
+    if s != t || s == Subject::Float && before != now {
         return Some(change(NotDecided, path, what, "whether the two mean the same is not decided"));
     }
-    let (before, now) = (before.intersect(&p), now.intersect(&q));
     let only = |a: &Set, b: &Set| {
         let least = a.intersect(&b.complement()).ends()?.0;
         let n = if Set::all().ends()?.0 == least { i128::from(i64::MIN) } else { least };
-        Some(if s == Subject::Count { format!("a list whose `count` is {n}") } else { n.to_string() })
+        Some(match s {
+            Subject::Count => format!("a list whose `count` is {n}"),
+            Subject::Bytes => format!("a string whose `byteCount` is {n}"),
+            _ => n.to_string(),
+        })
     };
     let effect = match (only(&before, &now), only(&now, &before)) {
         (Some(v), _) => format!("a caller that passes {v} compiled and is now refused"),
@@ -277,15 +307,17 @@ fn condition(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
 fn whole(of: &Surface, path: &str, name: &str, ty: &str) -> Whole {
     let (inout, ty) = ty.strip_prefix("inout ").map_or((false, ty), |ty| (true, ty));
     let mut out = Whole { name: name.into(), base: ty.into(), conds: Vec::new(), inout };
-    let package = path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
+    let package = package(path);
     for _ in 0..20 {
+        // `() -> Int ?` gives an `Int?`, and is not null itself.
+        if out.base.ends_with(" ?") && !(out.base.starts_with('(') && out.base.contains("->")) {
+            out.base = "?".into();
+            break;
+        }
         let head = out.base.split(" <").next().unwrap_or_default().to_string();
-        let alias = match of.get(&format!("{package}{head}")).map(Vec::as_slice) {
-            Some([d]) if has_word(&d.signature, "type") => d,
-            _ => {
-                out.base = head;
-                break;
-            }
+        let Some(alias) = of.parts.get(&format!("{package}{head}")).and_then(|p| p.alias.as_ref()) else {
+            out.base = head;
+            break;
         };
         if !alias.cond.is_empty() {
             out.conds.push(alias.cond.clone());
@@ -293,6 +325,40 @@ fn whole(of: &Surface, path: &str, name: &str, ty: &str) -> Whole {
         out.base = unconditioned(&alias.signature).split_once(" = ").map_or("", |b| b.1).to_string();
     }
     out
+}
+
+/// The package of a declaration, `json/` for `json/Point.x`.
+fn package(path: &str) -> String {
+    path.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"))
+}
+
+/// The types of the package with fields that a clause reaches from these.
+fn shapes<'a>(of: &Surface, path: &str, from: impl Iterator<Item = &'a Whole>) -> Vec<Shape> {
+    let mut left: Vec<String> = from.map(|w| w.base.clone()).collect();
+    let mut out: Vec<Shape> = Vec::new();
+    while let Some(name) = left.pop() {
+        let part = of.parts.get(&format!("{}{name}", package(path)));
+        let Some(part) = part.filter(|p| !p.fields.is_empty() && !out.iter().any(|s| s.name == name)) else {
+            continue;
+        };
+        let fields: Vec<Whole> = part.fields.iter().map(|(n, t)| whole(of, path, n, t)).collect();
+        left.extend(fields.iter().map(|w| w.base.clone()));
+        out.push(Shape { name, fields });
+    }
+    out
+}
+
+/// The object of a method or an extension, which a clause names as `self`.
+fn object(of: &Surface, path: &str, d: &Decl) -> Option<Whole> {
+    let (owner, _) = path.rsplit_once('/').map_or(path, |(_, p)| p).rsplit_once('.')?;
+    let ty = owner.replace('<', " <");
+    (!inside(of, path, "trait")).then(|| Whole { inout: has_word(bare(d).1, "mut"), ..whole(of, path, "self", &ty) })
+}
+
+/// What each place of a witness holds.
+fn places(found: &[(String, String)]) -> String {
+    let all: Vec<String> = found.iter().map(|(p, v)| format!("`{p}` = {v}")).collect();
+    if all.is_empty() { "any values".to_string() } else { all.join(" and ") }
 }
 
 /// What a changed `requires` or `ensures` means (33.5).
@@ -314,18 +380,19 @@ fn contracts(old: &Surface, new: &Surface, path: &str, was: &Decl, is: &Decl) ->
             (before, []) => format!("no longer {verb} {}", shown(before)),
             (before, now) => format!("what it {verb} changed from {} to {}", shown(before), shown(now)),
         };
+        let params: Vec<Whole> = was.fun.params.iter().map(|(n, t)| whole(old, path, n, t)).collect();
+        let params: Vec<Whole> = params.into_iter().chain(object(old, path, was)).collect();
+        let result = ensures.then(|| whole(new, path, "result", &is.fun.ret));
         let question = Question {
             old: before,
             new: now,
             assumed: if ensures { was.fun.requires.clone() } else { Vec::new() },
-            params: was.fun.params.iter().map(|(n, t)| whole(old, path, n, t)).collect(),
+            shapes: shapes(old, path, params.iter().chain(&result)),
+            params,
             ensures,
-            result: ensures.then(|| whole(new, path, "result", &is.fun.ret)),
+            result,
         };
-        let at = |found: &[(String, String)]| {
-            let all: Vec<String> = found.iter().map(|(p, v)| format!("`{p}` = {v}")).collect();
-            if all.is_empty() { "any values".to_string() } else { all.join(" and ") }
-        };
+        let at = places;
         // Callers rely on the old `requires` and `ensures`.
         let callers = implied(&question, ensures);
         let (verdict, effect) = match (&callers, held.then(|| implied(&question, !ensures))) {
@@ -359,10 +426,75 @@ fn implements(path: &str) -> Option<(&str, &str)> {
     path.split_once(": ")
 }
 
+/// The aliases that are not public and that a public declaration names, or
+/// another of them does: a caller passes and is given their values. And the
+/// predicates (32.7) of the conditions and of the contracts a caller meets.
+fn reached(of: &Surface) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut aliases, mut called) = (BTreeSet::new(), BTreeSet::new());
+    let mut left: Vec<(String, &Decl)> =
+        of.iter().flat_map(|(path, all)| all.iter().map(move |d| (package(path), d))).collect();
+    while let Some((package, d)) = left.pop() {
+        let words: Vec<&str> = d.signature.split(' ').collect();
+        for (i, w) in words.iter().enumerate().filter(|(i, _)| *i == 0 || words[i - 1] != ".") {
+            let path = format!("{package}{w}");
+            let alias = of.parts.get(&path).and_then(|p| p.alias.as_ref());
+            if let Some(alias) = alias.filter(|_| i > 0 && !of.contains_key(&path) && aliases.insert(path.clone())) {
+                left.push((package.clone(), alias));
+            }
+        }
+        let clauses = d.fun.requires.iter().chain(&d.fun.ensures).chain((!d.cond.is_empty()).then_some(&d.cond));
+        for name in clauses.flat_map(|c| predicates(c)) {
+            let path = if name.contains('.') { name.replace('.', "/") } else { format!("{package}{name}") };
+            called.extend(of.parts.contains_key(&path).then_some(path));
+        }
+    }
+    (aliases, called)
+}
+
+/// The words of the function `path` and of those of its package it names.
+fn written(of: &Surface, path: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let mut left = vec![path.to_string()];
+    while let Some(path) = left.pop() {
+        let Some(part) = of.parts.get(&path).filter(|p| !p.words.is_empty() && !out.contains_key(&path)) else {
+            continue;
+        };
+        left.extend(part.words.iter().map(|w| format!("{}{w}", package(&path))));
+        out.insert(path, part.words.clone());
+    }
+    out
+}
+
+/// What changed in what the public declarations are made from.
+fn behind(old: &Surface, new: &Surface) -> Vec<Change> {
+    let mut out = Vec::new();
+    let ((a, p), (b, q)) = (reached(old), reached(new));
+    for path in &a {
+        let alias = |of: &Surface| of.parts.get(path).and_then(|p| p.alias.clone());
+        // One that was made public is as reached as before.
+        let (Some(was), Some(is)) = (alias(old), alias(new).filter(|_| b.contains(path) || new.contains_key(path)))
+        else {
+            continue;
+        };
+        if was.signature != is.signature {
+            let changed = || {
+                let what = format!("`{}` is now `{}`", was.signature, is.signature);
+                change(Verdict::Breaking, path, what, "")
+            };
+            out.push(condition(old, new, path, &was, &is).unwrap_or_else(changed));
+        }
+    }
+    for path in p.intersection(&q).filter(|p| written(old, p) != written(new, p)) {
+        let effect = "whether the condition still means the same is not decided";
+        out.push(change(Verdict::NotDecided, path, "a condition calls it, and what it does may have changed", effect));
+    }
+    out
+}
+
 /// The differences of the signatures.
 pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
     use Verdict::{Breaking, Compatible, Note};
-    let mut out = Vec::new();
+    let mut out = behind(old, new);
     let gone = |o: &str, of: &Surface, from: &Surface| from.contains_key(o) && !of.contains_key(o);
     let owner_gone = |path: &str, of: &Surface, from: &Surface| match implements(path) {
         // An implementation goes with its type and with its trait.
@@ -373,7 +505,7 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
         }
         None => path.rsplit_once('.').is_some_and(|(o, _)| gone(o, of, from)),
     };
-    for (path, decls) in old {
+    for (path, decls) in old.iter() {
         let Some(now) = new.get(path) else {
             // The members of a removed type go with it.
             if !owner_gone(path, new, old) {
@@ -405,10 +537,13 @@ pub fn signatures(old: &Surface, new: &Surface) -> Vec<Change> {
             let found: Option<Vec<Change>> =
                 gone.chain(come).map(|(x, added)| annotated(old, new, path, rest, x, added)).collect();
             out.extend(found.unwrap_or_else(|| vec![changed()]));
+            if is.required && !was.required {
+                out.push(change(Breaking, path, "no longer has a body", "what implements the trait must now have it"));
+            }
             out.extend(contracts(old, new, path, was, is));
         }
     }
-    for (path, decls) in new {
+    for (path, decls) in new.iter() {
         if owner_gone(path, old, new) {
             continue;
         }
@@ -531,7 +666,7 @@ impl Summaries {
 pub fn inferred(old: (&Surface, &Summaries), new: (&Surface, &Summaries)) -> Vec<Change> {
     use Verdict::{Breaking, Compatible, Note};
     let mut out = Vec::new();
-    for (path, decls) in old.0 {
+    for (path, decls) in old.0.iter() {
         let Some(now) = new.0.get(path) else { continue };
         for (was, is) in pairs(decls, now) {
             let marked = |m: &str| annotations(&was.signature).0.iter().any(|a| a[2..] == *m);
@@ -857,6 +992,11 @@ mod tests {
                 "compatible json/f: added",
             ]
         );
+        // A body gone from a trait's member, and one it gains.
+        let with = "pub trait T {\n    fun a(): Int = 4\n    fun b(): Int\n}\n";
+        let without = "pub trait T {\n    fun a(): Int\n    fun b(): Int = 4\n}\n";
+        assert_eq!(told(with, without), ["breaking json/T.a: no longer has a body"]);
+        assert_eq!(told(without, with), ["breaking json/T.b: no longer has a body"]);
         // An overload more, and one that changes.
         let one = "pub fun f(n: Int) {}\n";
         let two = "pub fun f(n: Int) {}\npub fun f(s: String) {}\n";

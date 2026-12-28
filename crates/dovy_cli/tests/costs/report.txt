@@ -17,26 +17,34 @@ all (report.dovy:65)
   70  print(total([shape, Sq(3)], { it + k }))  allocation always: a list
                                                 box always: a value made `any Shape`
                                                 allocation always: a lambda that captures
+                                                check always: that the result fits `Int`
                                                 see total
   71  c.add()                                   lock always: that of a `Counter`
+                                                see Counter.add
   72  c.twice()                                 lock always: that of a `Counter`
+                                                see Counter.twice
   73  let t = async { c.twice() }               allocation always: a task
                                                 lock always: that of a `Counter`
+                                                see Counter.twice
   74  await t                                   park if the task is not done
   76  xs.add(1)                                 allocation if the buffer is full, grows with xs.count
   78  s += "abc"                                allocation if the buffer is full, grows with s.byteCount
-  79  _ = ys.map { it + 1 }                     see List.map
+  79  _ = ys.map { it + 1 }                     check always: that the result fits `Int`
+                                                see List.map
   81  _ = xs.removeAt(0)                        no copy: the buffer is held once
   82  _ = even(3)                               see even
   83  let m = More()                            allocation always: a `More`
   84  sleep(1ms)                                park always: `sleep`
-  85  print(m.go() + b.go())                    dynamic call always: `Base.go` is `open`
-  total: 6 allocations always, 1 buffer copy always, 2 boxes always, 1 dynamic call always, 3 locks always, 1 park always, 1 park if; in the loop of line 75: 2 allocations if
+  85  print(m.go() + b.go())                    check always: that the result fits `Int`
+                                                dynamic call always: `Base.go` is `open`
+  total: 6 allocations always, 1 buffer copy always, 2 boxes always, 1 dynamic call always, 3 locks always, 1 park always, 1 park if, 2 checks always; in the loop of line 75: 2 allocations if, 1 check always
 $ dovy check report.dovy --costs total
 total (report.dovy:53)
-  56  n += f(s.area())  dynamic call always: the function value `f`, unknown here
+  56  n += f(s.area())  check always: that the result fits `Int`
+                        dynamic call always: the function value `f`, unknown here
                         dynamic call always: `area` of `any Shape`
-  total: nothing outside loops; in the loop of line 55: 2 dynamic calls always
+                        see Sq.area
+  total: nothing outside loops; in the loop of line 55: 2 dynamic calls always, 1 check always
 $ dovy check report.dovy --costs More
 More (report.dovy:20)
   no cost
@@ -73,12 +81,14 @@ tell (report.dovy:119)
   total: 1 allocation always, 1 allocation if, 1 buffer copy if; in the loop of line 123: 1 allocation always, 1 allocation if, 1 buffer copy if
 $ dovy check report.dovy --costs even --deep
 even (report.dovy:61)
-  61  fun even(n: Int): Bool = if n == 0 then true el…  see odd
-  total: nothing of its own
+  61  fun even(n: Int): Bool = if n == 0 then true el…  check always: that the result fits `Int`
+                                                        see odd
+  total: 1 check always; nothing in a loop
   odd (report.dovy:63)
     63  fun odd(n: Int): Bool = if n == 0 then false el…  allocation always: a new string
+                                                          check always: that the result fits `Int`
                                                           see even
-    total: 1 allocation always; nothing in a loop
+    total: 1 allocation always, 1 check always; nothing in a loop
     even: recursive
 $ dovy check report.dovy --costs diamond --deep
 diamond (report.dovy:135)
@@ -113,6 +123,45 @@ keyed (report.dovy:139)
   143  m["d"] = names.count      allocation if the buffer is full, grows with m.count
   145  print("$m $none")         allocation always: a new string
   total: 2 allocations always, 2 allocations if; nothing in a loop
+$ dovy check report.dovy --costs spots
+spots (report.dovy:150)
+  152  print(s)         see Spot.show
+  153  print(s.show())  see Spot.show
+  154  print([s])       allocation always: a list
+                        see Spot.show
+  total: 1 allocation always; nothing in a loop
+$ dovy check report.dovy --costs Spot.show
+Spot.show (report.dovy:148)
+  148  value Spot(x: Int, y: Int)  allocation always: a new string
+  total: 1 allocation always; nothing in a loop
+$ dovy check report.dovy --costs halved
+halved (report.dovy:159)
+  no cost
+$ dovy check report.dovy --costs checks
+checks (report.dovy:161)
+  162  var n = xs[i] + xs[i]                  check always: that the result fits `Int`
+                                              check always: that the index is in the list
+  163  n += 1                                 check always: that the result fits `Int`
+  164  n = halved(n) / i                      check always: that the divisor is not 0
+                                              check always: `halved` requires `n >= 0`
+  165  let small = u8(n)                      check always: that the number fits `u8`
+  166  let whole = Int(f)                     check always: that the number fits `Int`
+  168  let turned = (n << i) + (n << 3)       check always: that the result fits `Int`
+                                              check always: that the shift is less than the 64 bits of `Int`
+  169  let raised = n ** 2 + n ** i           check always: that the result fits `Int`
+                                              check always: that the exponent is not negative and the result fits `Int`
+  171  n -= -xs[k]                            check always: that the result fits `Int`
+  174  print("$whole $wide $turned $raised")  allocation always: a new string
+  175  return n - 1                           check always: that this is a `Port`, which meets `it in 1..65535`
+  total: 1 allocation always, 12 checks always; in the loop of line 170: 1 check always
+$ dovy check report.dovy --costs early
+early (report.dovy:180)
+  181  let a = asked(n)?  check if `?` ends the function: `early` ensures `n >= 0`
+  182  return Ok(a)       check always: `early` ensures `n >= 0`
+  total: 1 check always, 1 check if; nothing in a loop
+$ dovy check report.dovy --costs below
+below (report.dovy:185)
+  no cost
 $ dovy check report.dovy --costs nope
 no function with a body is called `nope`
 $ dovy check report.dovy --costs append --counts
@@ -141,9 +190,9 @@ trims (report.dovy:97)
    99  let backup = data  counts `data`
   102  print(backup)      lets go of 1 reference
 $ dovy check report.dovy --costs List.map --counts
-List.map (<prelude>:420)
-  422  out.reserve(count)     allocation if the buffer is full, grows with out.count
-  424  out.add(transform(e))  dynamic call always: the function value `transform`, unknown here
+List.map (<prelude>:424)
+  426  out.reserve(count)     allocation if the buffer is full, grows with out.count
+  428  out.add(transform(e))  dynamic call always: the function value `transform`, unknown here
                               allocation if the buffer is full, grows with out.count
-  total: 1 allocation if; in the loop of line 423: 1 allocation if, 1 dynamic call always
+  total: 1 allocation if; in the loop of line 427: 1 allocation if, 1 dynamic call always
   counts and large copies left by this compiler: none

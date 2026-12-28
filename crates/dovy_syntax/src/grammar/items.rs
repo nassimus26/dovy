@@ -27,6 +27,7 @@ enum Head {
     Extend,
     TypeAlias,
     AnnotationDecl,
+    Fact,
     Const,
     Let,
     Test,
@@ -62,6 +63,7 @@ fn head_at(p: &Parser<'_>, mut n: usize, ctx: Ctx) -> Option<Head> {
         IDENT if word(VALUE_KW) && p.nth_at(n + 1, IDENT) => Head::Value,
         IDENT if word(TYPE_KW) && p.nth_at(n + 1, IDENT) && !p.nth_line_break(n + 1) => Head::TypeAlias,
         IDENT if word(ANNOTATION_KW) && p.nth_at(n + 1, IDENT) => Head::AnnotationDecl,
+        IDENT if ctx == Ctx::Top && word(FACT_KW) && p.nth_at(n + 1, IDENT) && !p.nth_line_break(n + 1) => Head::Fact,
         IDENT if ctx == Ctx::Top && word(TEST_KW) && p.nth_at(n + 1, STR_OPEN) => Head::Test,
         IDENT if ctx == Ctx::Top && word(BENCH_KW) && p.nth_at(n + 1, STR_OPEN) => Head::Bench,
         // At the top level, a property is an extension property: `get String.isBlank = ...`.
@@ -126,6 +128,7 @@ pub(crate) fn decl(p: &mut Parser<'_>, ctx: Ctx) -> Option<SyntaxKind> {
         Head::Extend => extend_decl(p),
         Head::TypeAlias => type_alias(p),
         Head::AnnotationDecl => annotation_decl(p),
+        Head::Fact => fact_decl(p),
         Head::Const => const_decl(p),
         Head::Let if ctx == Ctx::Member => body_field(p),
         Head::Let => let_decl(p),
@@ -289,6 +292,13 @@ fn receiver_and_name(p: &Parser<'_>) -> (usize, bool) {
                 }
             }
         }
+        // `fun Order[Paid].ship()`: the facts of the receiver (13.6).
+        if p.nth_at(n, L_BRACK) {
+            while !matches!(p.nth(n), R_BRACK | EOF | L_BRACE | R_BRACE | EQ) {
+                n += 1;
+            }
+            n += 1;
+        }
         while matches!(p.nth(n), QUESTION) {
             n += 1;
         }
@@ -342,7 +352,9 @@ fn fun_decl(p: &mut Parser<'_>) -> SyntaxKind {
         let m = p.start();
         p.bump(COLON);
         // `): @NotEmpty List<Receipt>`: constraints of the result (24.1).
-        while p.at(AT) {
+        // Before a function type, `): @NoFail (Int) -> Int`, they are its
+        // marks (34.2).
+        while p.at(AT) && !types::at_marked_function_type(p) {
             annotation(p);
         }
         type_(p);
@@ -744,6 +756,36 @@ fn annotation_decl(p: &mut Parser<'_>) -> SyntaxKind {
         body(p);
     }
     ANNOTATION_DECL
+}
+
+/// `fact Loaded(path: String) on Row depends path` (13.6).
+fn fact_decl(p: &mut Parser<'_>) -> SyntaxKind {
+    p.bump_remap(FACT_KW);
+    name(p);
+    if p.at(L_PAREN) {
+        header(p);
+    }
+    if p.at_contextual(ON_KW) {
+        p.bump_remap(ON_KW);
+        types::type_(p);
+    }
+    if p.at_contextual(DEPENDS_KW) {
+        let m = p.start();
+        p.bump_remap(DEPENDS_KW);
+        loop {
+            if p.at(IDENT) {
+                name_ref(p);
+            } else {
+                p.error("expected the name of a field, or of a parameter that holds one");
+                break;
+            }
+            if !p.eat(COMMA) {
+                break;
+            }
+        }
+        m.complete(p, FACT_DEPENDS);
+    }
+    FACT_DECL
 }
 
 fn const_decl(p: &mut Parser<'_>) -> SyntaxKind {

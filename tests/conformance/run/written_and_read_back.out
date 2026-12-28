@@ -1,0 +1,23 @@
+Ok([-0,0,-1])
+Err(line 1: half a character in a string)
+Err(line 1: half a character in a string)
+Err(line 1: expected four hexadecimal digits after `\u`)
+Ok("😀")
+Ok(Holder(items=[Nothing(), Nothing()], hidden=[Hidden(a=7), Hidden(a=7), Hidden(a=7)], after=5))
+Err(BinaryError(reason=a length of 1000000000 is more than the data left))
+PT2562047H47M16.854775807S true
+-PT2562047H47M16.854775808S true
+-PT0.000000001S true
+PT1S true
+PT2562047H47M16.854775808S null
+-PT2562047H47M16.854775809S null
+PT99999999999999999999H null
+PT-6H3M -PT5H57M
+-P1DT1H -PT25H
+true
+2
+compress: zip: the files hold more than 199999 bytes
+compress: zip: the files hold more than 1000 bytes
+false
+nested more than 256 deep
+null

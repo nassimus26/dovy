@@ -303,6 +303,13 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
         .and_then(|p| written_type(&p))
         .map(|t| t.text().to_string());
     let calls: Vec<SyntaxNode> = fun.descendants().filter(|n| n.kind() == CALL_EXPR).collect();
+    let gives = format!("{target}.gives");
+    let mut given = false;
+    for c in calls.iter().filter(|c| c.children().next().is_some_and(|f| f.text().to_string() == gives)) {
+        let params = params.iter().map(|p| p.0.clone()).collect();
+        cx.fact_gives.push(crate::named::Gives { ann, file, call: c.clone(), params });
+        given = true;
+    }
     let wrap =
         calls.iter().find(|c| c.children().next().is_some_and(|f| f.text().to_string() == format!("{target}.wrap")));
     let act = if let Some(c) = wrap {
@@ -354,6 +361,7 @@ pub(crate) fn read_apply(cx: &mut Cx, file: usize, ann: AnnId, decl: &SyntaxNode
         });
         match add {
             Some((registry, entry)) => Act::Register { registry, entry },
+            None if given => return,
             None => {
                 cx.not_yet(
                     file,
@@ -797,6 +805,17 @@ pub(crate) fn generate(cx: &mut Cx) {
                     span.range,
                     format!("`{name}` is wrapped by an annotation, and its `requires` or `ensures` is not checked yet"),
                     Some("write `require(...)` in the body (32.16)".into()),
+                );
+            } else if crate::conds::asks(cx, f) {
+                let def = &cx.hir.funcs[f.0 as usize];
+                let (span, name) = (def.span, def.name.clone());
+                cx.error(
+                    span.file,
+                    span.range,
+                    format!(
+                        "`{name}` is wrapped by an annotation, and the conditions of its types are not checked yet"
+                    ),
+                    Some("write the types without a condition, and test the values in the body (32.16)".into()),
                 );
             }
             wrap_function(cx, f, &list);

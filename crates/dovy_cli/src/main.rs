@@ -28,6 +28,7 @@ mod diag;
 mod doc;
 mod docexamples;
 mod emitted;
+mod facts_json;
 mod fingerprint;
 mod fix;
 mod fmt;
@@ -79,6 +80,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Dovy: build, run and check Dovy programs.
+/// A path that may be empty, as when `--record` names no file: the parser of
+/// a path refuses that.
+fn maybe_path() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::{OsStringValueParser, TypedValueParser};
+    OsStringValueParser::new().map(PathBuf::from)
+}
+
 #[derive(Parser)]
 #[command(name = "dovy", version, about, disable_help_subcommand = true)]
 struct Cli {
@@ -121,7 +129,7 @@ enum Command {
         /// Record the run (chapter 33.4): what the program takes from
         /// outside goes to FILE, `<name>.dovytrace` when none is given,
         /// and `dovy replay FILE` runs the same build again on it.
-        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "")]
+        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "", value_parser = maybe_path())]
         record: Option<PathBuf>,
         /// Stop recording, not the program, when the recording reaches
         /// this size: bytes, or a number followed by K, M or G.
@@ -205,7 +213,8 @@ enum Command {
         deep: bool,
         /// Print each place where a value must meet the condition of a
         /// type, whether it is proved or checked, and why (chapter 32.12):
-        /// in the functions of this name, or in all of them.
+        /// in the functions of this name, or in all of them. With `--json`,
+        /// for tools.
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
         facts: Option<String>,
         /// With `--costs`, the reference counts and the copies of large
@@ -226,6 +235,7 @@ enum Command {
         summaries: bool,
         /// Print every problem as JSON, with its fixes and their class
         /// (`proven` or `compiles`) and the problem it shares a cause with.
+        /// With `--facts`, print its conditions as JSON instead.
         #[arg(long)]
         json: bool,
     },
@@ -442,6 +452,10 @@ enum Command {
     /// out of an annotation of their type (13.6). Without a file, the
     /// project of the current directory.
     Explain { what: String, file: Option<PathBuf> },
+    /// List what the program trusts without a check: each named fact, the
+    /// package that answers for it and the functions that give it (13.6).
+    /// Without a path, the project of the current directory.
+    Audit { path: Option<PathBuf> },
     /// Work on what the `security` package needs (24.12).
     Security {
         #[command(subcommand)]
@@ -737,8 +751,14 @@ fn start() -> ExitCode {
     dovy_hir::inject::set_profile(cli.profile.clone());
     // `dovy run` and `dovy test` run in `dev` unless a profile is chosen
     // (24.3).
-    if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..) | Command::Explain { .. })
-    {
+    if matches!(
+        cli.command,
+        Command::Run { .. }
+            | Command::Replay { .. }
+            | Command::Test(..)
+            | Command::Explain { .. }
+            | Command::Audit { .. }
+    ) {
         dovy_hir::inject::set_command_profile(Some("dev".into()));
     }
     if matches!(cli.command, Command::Run { .. } | Command::Replay { .. } | Command::Test(..)) {
@@ -918,6 +938,7 @@ fn command(cli: Cli) -> ExitCode {
         }
         Command::Expand { file } => expand(&file),
         Command::Explain { what, file } => explain(&what, file.as_deref()),
+        Command::Audit { path } => audit(path.as_deref()),
         Command::Security { action } => apikey::run(action),
         Command::Bind { lang, header, name, out, include } => {
             if lang == "rust" {
@@ -1336,6 +1357,10 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     if !features.is_empty() {
         layout.push_str(&format!("features {}\n", features.join(",")));
     }
+    // `[lints] unproved-condition` (32.8).
+    if let Some(deny) = unit.scopes.first().and_then(|s| s.unproved) {
+        layout.push_str(if deny { "unproved deny\n" } else { "unproved warn\n" });
+    }
     // What `embed` and `embedBytes` read (13.4), by file and path.
     let embeds = project::embeds(&unit);
     let mut read: Vec<_> = embeds.iter().collect();
@@ -1490,6 +1515,15 @@ fn explain(what: &str, file: Option<&Path>) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `dovy audit [PATH]` (13.6, 18.11).
+fn audit(path: Option<&Path>) -> Result<ExitCode, Failure> {
+    let (unit, hir, _) = checked_file(path.unwrap_or(Path::new(".")))?;
+    let files: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+    let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
+    print!("{}", dovy_hir::named::trusted(&hir, &files, &packages));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `dovy expand`: the file in its project, checked, with the members its
 /// annotations generated.
 fn expand(file: &Path) -> Result<ExitCode, Failure> {
@@ -1531,6 +1565,9 @@ fn check_and_lower(
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
     dovy_hir::embed::set_embeds(project::embeds(unit));
+    if dovy_hir::facts_report::marks_no_fail(unit.files.iter().map(|f| f.text.as_str()).zip(&parses)) {
+        dovy_hir::facts_report::prove_checks();
+    }
     // The code the compiler writes for annotations (`@Data`, `@Builder`,
     // `@Derive`) is written as a file beside the output, and has its
     // positions there: a debugger shows it and steps through it (20.2). A
@@ -1727,7 +1764,7 @@ fn check_and_lower(
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.
         dovy_hir::effects::complete_report(|asked, paths| dovy_mir::effects::says(&program, asked, paths));
-        let breaches = dovy_mir::effects::check(&program, dovy_hir::facts::bare_main());
+        let breaches = dovy_mir::effects::check(&mut program, dovy_hir::facts::bare_main());
         if breaches.is_empty() {
             // Files, the network and other programs (chapter 23.8).
             if dovy_hir::facts::os() == "none"
@@ -1746,6 +1783,14 @@ fn check_and_lower(
             let short = f.name.rsplit('.').next().unwrap_or(&f.name);
             let end = (start + short.len()).min(text.len());
             let end = if text.get(start..end) == Some(short) { end } else { start };
+            // Or the call in it that is at fault.
+            let (start, end) = match &b.at {
+                Some(at) => {
+                    let start = offset_of(text, at.line as usize, at.col as usize);
+                    (start, start)
+                }
+                None => (start, end),
+            };
             eprint!(
                 "{}",
                 diag::render(&diag::Diagnostic {
@@ -1863,6 +1908,7 @@ fn cluster(action: &ClusterAction) -> Result<ExitCode, Failure> {
 /// one incremental session (chapter 21.3), until interrupted.
 fn watch(path: Option<&Path>) -> Result<ExitCode, Failure> {
     let mut session = dovy_hir::incremental::Session::new();
+    session.only_checks = true;
     let mut last: Option<Vec<String>> = None;
     loop {
         let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), &deps_options())?;
@@ -1985,7 +2031,7 @@ fn check(
         if watching {
             return watch(path);
         }
-        if json {
+        if json && facts.is_none() {
             return fix::check_json(path);
         }
         if let Some(name) = effects {
@@ -2008,6 +2054,10 @@ fn check(
                 Err(e) => Err(Failure::from(e)),
             };
         }
+        // What `--effects` and `--costs` say of the program depends on them.
+        if effects.is_none() && costs.is_none() {
+            dovy_hir::facts_report::only_check();
+        }
         let checked = frontend(path, &std::env::temp_dir());
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");
@@ -2024,6 +2074,9 @@ fn check(
             print!("{text}");
         }
         let named: Vec<(&str, &str)> = unit.files.iter().map(|f| (f.display.as_str(), f.text.as_str())).collect();
+        if json && let Some(found) = dovy_hir::facts_report::take_conditions(&named) {
+            println!("{}", facts_json::text(&found, &named));
+        }
         if let Some(text) = dovy_hir::facts_report::take_report(&named) {
             print!("{text}");
         }
@@ -2823,15 +2876,13 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
 
 /// Run the program with `more` added to its environment.
 pub(crate) fn run_with(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<ExitCode, Failure> {
-    Ok(match run_status(exe, args, more)? {
-        Some(code) => ExitCode::from(code as u8),
-        None => ExitCode::from(1),
-    })
+    Ok(ExitCode::from(run_status(exe, args, more)? as u8))
 }
 
 /// Run the program with `more` added to its environment: its exit
-/// status, or `None` when a signal ended it.
-pub(crate) fn run_status(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<Option<i32>, Failure> {
+/// status. When a signal ended it, that is said, and the status is 128 and
+/// the signal's number, as a shell gives it.
+pub(crate) fn run_status(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<i32, Failure> {
     let mut command = match STARTED_BY.get().and_then(|words| words.split_first()) {
         Some((program, words)) => {
             if !args.is_empty() {
@@ -2848,7 +2899,43 @@ pub(crate) fn run_status(exe: &Path, args: &[String], more: &[(&str, String)]) -
     command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     command.envs(more.iter().map(|(k, v)| (k, v)));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    Ok(status.code())
+    if let Some(n) = signal_of(status) {
+        eprintln!("error: the program was stopped by {}", signal_name(n));
+        return Ok(128 + n);
+    }
+    Ok(status.code().unwrap_or(1))
+}
+
+/// The signal that ended a program, when one did.
+pub(crate) fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+/// The signal `n` as a message names it: `SIGSEGV (segmentation fault)`.
+pub(crate) fn signal_name(n: i32) -> String {
+    let (name, what) = match (n, cfg!(target_os = "macos")) {
+        (1, _) => ("SIGHUP", "its terminal closed"),
+        (2, _) => ("SIGINT", "interrupted"),
+        (3, _) => ("SIGQUIT", "asked to quit"),
+        (4, _) => ("SIGILL", "illegal instruction"),
+        (5, _) => ("SIGTRAP", "breakpoint"),
+        (6, _) => ("SIGABRT", "aborted"),
+        (7, false) | (10, true) => ("SIGBUS", "bus error"),
+        (8, _) => ("SIGFPE", "arithmetic error"),
+        (9, _) => ("SIGKILL", "killed"),
+        (11, _) => ("SIGSEGV", "segmentation fault"),
+        (13, _) => ("SIGPIPE", "its output was closed"),
+        (15, _) => ("SIGTERM", "asked to end"),
+        (24, _) => ("SIGXCPU", "out of processor time"),
+        _ => return format!("signal {n}"),
+    };
+    format!("{name} ({what})")
 }
 
 /// `dovy interpret`: run the program's MIR, unoptimized, in the

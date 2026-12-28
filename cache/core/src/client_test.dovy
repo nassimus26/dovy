@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The client and a server that answers wrongly, late or not at all: an
+// answer goes to the command that asked for it, or to none, and a command
+// that may have run is not run again.
+
+import net.{TcpListener, TcpStream}
+
+shared class Asked() {
+    var words: List<String> = []
+
+    internal fun add(word: String) {
+        words.add(word)
+    }
+
+    internal fun take(): List<String> {
+        let out = words
+        words = []
+        return out
+    }
+}
+
+lazy let asked: Asked = Asked()
+
+// Answers each command by the text it ends with.
+fun oddServer(stream: TcpStream) {
+    while true {
+        let got = (stream.read(65536).ok() ?? Bytes.empty()).decodeUtf8() ?? ""
+        if got == "" {
+            break
+        }
+        let parts = got.split("\r\n")
+        let what = parts[parts.count - 2]
+        asked.add("${parts[2]} $what")
+        let answer = match what {
+            "two" -> "+first\r\n+second\r\n"
+            "number" -> ":12x\r\n"
+            "length" -> "\$9223372036854775807\r\nabc\r\n"
+            "negative" -> "\$-7\r\nabc\r\n"
+            "end" -> "\$3\r\nabcdef\r\n"
+            "type" -> "Hello\r\n"
+            "deep" -> "*1\r\n".repeat(100000)
+            "closes" -> ""
+            "slow" -> {
+                sleep(200ms)
+                "+slow\r\n"
+            }
+            "never" -> {
+                sleep(30s)
+                ""
+            }
+            else -> "+$what\r\n"
+        }
+        if answer == "" or stream.writeText(answer).ok() == null {
+            break
+        }
+    }
+    stream.close()
+}
+
+fun asks(client: CacheClient, name: String, what: String): String {
+    let r = timeout(5s) { send(client, [name.bytes(), what.bytes()]) }
+    return if r == null { "nothing in time" } else { showReply(r) }
+}
+
+test "the client takes no answer for another's, and sends nothing twice that may have run" {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? fail("bind")
+    let port = (listener.localAddress().ok() ?? fail("address")).port
+    let scope = TaskScope()
+    scope.spawn {
+        while true {
+            let stream = listener.accept().ok() ?? break
+            scope.spawn { oddServer(stream) }
+        }
+    }
+    let client = CacheClient.connect("127.0.0.1", port, patience = 300ms)
+    for what in ["two", "number", "length", "negative", "end", "type", "deep"] {
+        let got = asks(client, "INCR", what)
+        assert got.startsWith("(error) UNKNOWN the server sent"), "$what: $got"
+        assert asks(client, "INCR", "next") == "next"
+    }
+    _ = asked.take()
+
+    // The connection ends after the command: it may have run.
+    assert asks(client, "INCR", "closes") == "(error) UNKNOWN the connection was lost: the command may have run"
+    assert asked.take() == ["INCR closes"]
+    // Reading twice does no harm.
+    _ = asks(client, "GET", "closes")
+    assert asked.take().count > 1
+
+    // No answer, and a caller that gives up before it.
+    assert asks(client, "INCR", "never") == "(error) UNKNOWN no answer within 300 ms: the command may have run"
+    assert asks(client, "INCR", "next") == "next"
+    for _ in 0..<3 {
+        assert timeout(20ms) { send(client, ["INCR".bytes(), "slow".bytes()]) } == null
+        assert asks(client, "INCR", "next") == "next"
+    }
+    disconnect(client)
+    listener.close()
+    scope.close()
+}

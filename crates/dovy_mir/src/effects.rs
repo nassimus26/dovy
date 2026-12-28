@@ -40,6 +40,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::Loc;
+use crate::letgo::LetGo;
 use crate::{
     Base, BinOp, Callee, Const, FuncId, LocalId, Num, Operand, Place, Program, RuntimeFn, Rvalue, Stmt, Terminator,
     TrapKind, UnOp,
@@ -51,6 +53,15 @@ pub enum Effect {
     Alloc,
     Fail,
     Count,
+    /// `@NoSuspend` and the object locks (chapter 11.6): the proof on the
+    /// checked program (`dovy_hir`'s `effects.rs` and `marks.rs`) reads the
+    /// calls that are written. This one finds those that are not:
+    /// `show()`, reading a `lazy let`, and `close()` when an object is let
+    /// go of.
+    Park,
+    /// No mark: what runs what, whatever is promised, for the order of the
+    /// locks (chapter 11.6). Taking a lock is not parking.
+    Lock,
 }
 
 impl Effect {
@@ -59,6 +70,8 @@ impl Effect {
             Effect::Alloc => "NoAlloc",
             Effect::Fail => "NoFail",
             Effect::Count => "NoCount",
+            Effect::Park => "NoSuspend",
+            Effect::Lock => "",
         }
     }
 
@@ -67,6 +80,8 @@ impl Effect {
             Effect::Alloc => "allocate",
             Effect::Fail => "fail",
             Effect::Count => "count a reference",
+            Effect::Park => "park",
+            Effect::Lock => "take a lock",
         }
     }
 }
@@ -79,6 +94,8 @@ pub struct Breach {
     /// `` `f` is `@NoAlloc`, but may allocate: f → g → ... ``
     pub message: String,
     pub help: String,
+    /// Where, when that is not the function's name.
+    pub at: Option<Loc>,
 }
 
 /// What a function is held to, and what lowering knows of the function
@@ -87,6 +104,26 @@ pub struct Breach {
 pub struct Marks {
     pub no_alloc: Option<Held>,
     pub no_fail: Option<Held>,
+    pub no_suspend: Option<Held>,
+    /// The name of a function of the prelude that parks by itself.
+    pub parks: Option<String>,
+    /// The lock held for the whole call.
+    pub lock: Option<Lock>,
+    /// The classes of the two objects whose locks `locked` holds while it
+    /// runs its third parameter.
+    pub both: Vec<Option<u32>>,
+    /// The class with a lock whose method this is, or is written in.
+    pub object: Option<u32>,
+    /// The number of a lambda's type, whatever is written before it.
+    pub lambda: Option<u32>,
+    /// What each reference let go of was to, by where it is: a number of
+    /// [`crate::Program::let_go`].
+    pub releases: Vec<(Base, u32, u32)>,
+    /// Where the block of each function value let go of was.
+    pub values: Vec<(Base, u32)>,
+    /// The locals that point to an object whose field at this offset holds
+    /// a function value, and the class the field is written in.
+    pub objects: Vec<(LocalId, u32, u32)>,
     /// `@NoCount` (chapter 10.15), only ever written on it.
     pub no_count: Option<Held>,
     /// `@NoCopy` (chapter 33.1): the checker proved that it copies the
@@ -95,6 +132,9 @@ pub struct Marks {
     /// In a program with a `@NoCount` function: what the references that
     /// are counted are in the source, for its error.
     pub kept: BTreeMap<LocalId, Kept>,
+    /// The locals that hold an object read without a count, and counted
+    /// for the call of a method on it ([`crate::lent`]).
+    pub peeked: Vec<LocalId>,
     /// Its number in the checked program, for one written there.
     pub of: Option<u32>,
     /// By the place that holds the address called, or the function value.
@@ -102,6 +142,29 @@ pub struct Marks {
     /// The variables that may be assigned again: what one holds is not
     /// known where it is called.
     pub vars: Vec<LocalId>,
+    /// What an operation of the prelude's `List` does with the elements.
+    pub list: Option<ListOp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListOp {
+    /// Gives the element at an index, which the list keeps.
+    Get,
+    /// Puts one at an index, in place of another.
+    Set,
+    /// Adds some: the list holds all it held, and those.
+    Moves,
+    /// Changes their order only. What it is given to compare them with is
+    /// not one of them.
+    Sorts,
+}
+
+/// The lock of its object that a method of a `shared class` holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lock {
+    pub class: String,
+    /// `@ParksLocked`: it may park all the same.
+    pub parks: bool,
 }
 
 /// What a local that is counted holds, as the source writes it, and where
@@ -128,16 +191,16 @@ pub enum Held {
 pub struct Known {
     pub base: Base,
     pub offset: u32,
-    /// Its type, or the method called, has the mark.
-    pub no_alloc: bool,
-    pub no_fail: bool,
+    /// What its type, or the method called, is marked with.
+    pub marks: dovy_hir::FnMarks,
     pub what: What,
 }
 
 #[derive(Debug, Clone)]
 pub enum What {
-    /// A function value, by the name of what holds it.
-    Value(Option<String>),
+    /// A function value, by the name of what holds it, and the number of
+    /// its type ([`Marks::lambda`]).
+    Value(Option<String>, Option<u32>),
     /// A member of the method table of the trait type with this key.
     Trait(u32),
     /// One of these methods of the checked program.
@@ -150,6 +213,8 @@ impl Marks {
             Effect::Alloc => self.no_alloc.as_ref(),
             Effect::Fail => self.no_fail.as_ref(),
             Effect::Count => self.no_count.as_ref(),
+            Effect::Park => self.no_suspend.as_ref(),
+            Effect::Lock => None,
         }
     }
 
@@ -161,9 +226,10 @@ impl Marks {
     /// Whether what is at `p` is marked.
     fn free(&self, p: &Place, effect: Effect) -> bool {
         self.at(p).any(|k| match effect {
-            Effect::Alloc => k.no_alloc,
-            Effect::Fail => k.no_fail,
-            Effect::Count => false,
+            Effect::Alloc => k.marks.no_alloc,
+            Effect::Fail => k.marks.no_fail,
+            Effect::Park => k.marks.no_suspend,
+            Effect::Count | Effect::Lock => false,
         })
     }
 }
@@ -180,7 +246,7 @@ enum Why {
 
 /// Where a function value comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum From {
+pub(crate) enum From {
     Func(FuncId),
     /// This parameter of this function, by its place among them.
     Param(FuncId, usize),
@@ -188,10 +254,14 @@ enum From {
     Capture(FuncId, u32),
     /// Its type has the mark, or it is null.
     Free,
+    /// What a local of this function that is not assigned again got from a
+    /// call or read from a place: any value, but one that is told from
+    /// others ([`Effect::Lock`], for whose lock is taken).
+    Local(FuncId, LocalId),
     Any,
 }
 
-type Froms = BTreeSet<From>;
+pub(crate) type Froms = BTreeSet<From>;
 
 /// The function values a function may call that are given to it: the
 /// parameters, its own or those of the function whose lambda it is, each
@@ -199,36 +269,76 @@ type Froms = BTreeSet<From>;
 type Open = HashMap<FuncId, BTreeMap<(FuncId, usize), Why>>;
 
 /// What was found for one effect.
-struct Found {
+pub(crate) struct Found {
     why: HashMap<FuncId, Why>,
     open: Open,
+    /// The type of each of those parameters, for
+    /// [`Effect::Park`] and [`Effect::Lock`].
+    types: HashMap<(FuncId, usize), u32>,
+}
+
+impl Found {
+    /// The parameters `f` may call: its own, or those of the function whose
+    /// lambda it is.
+    pub(crate) fn calls(&self, f: FuncId) -> impl Iterator<Item = (FuncId, usize)> {
+        self.open.get(&f).into_iter().flat_map(|o| o.keys().copied())
+    }
+
+    /// The type of such a parameter.
+    pub(crate) fn ty(&self, param: (FuncId, usize)) -> Option<u32> {
+        self.types.get(&param).copied()
+    }
 }
 
 /// The breaches of the program's marked functions, one per function and
 /// effect, in the order of the functions. Instances of one generic
 /// function share its position and are reported once. With `bare`, the
 /// program has no heap (`freestanding`, chapter 23.8): its `main` is held
-/// to `@NoAlloc` too.
-pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
+/// to `@NoAlloc` too, and has no task to give way to. The order in which
+/// `locked` takes two locks is settled here, once those of the whole
+/// program are known.
+pub fn check(program: &mut Program, bare: bool) -> Vec<Breach> {
+    let (out, firsts) = proved(program, bare);
+    crate::lockorder::settle(program, &firsts);
+    out
+}
+
+fn proved(program: &Program, bare: bool) -> (Vec<Breach>, crate::lockorder::Firsts) {
     let mut out = Vec::new();
-    // A program shown as it was lowered, whose references were not moved.
-    let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
-    for effect in [Effect::Alloc, Effect::Fail, Effect::Count] {
-        if raw && effect == Effect::Count {
-            continue;
-        }
-        let bare_main = |f: FuncId| effect == Effect::Alloc && bare && program.entry == Some(f);
+    let mut firsts = crate::lockorder::Firsts::new();
+    // A program shown as it was lowered, for a test of the passes: its
+    // references were not moved, and what a function gives back is still
+    // retained and let go of there. No program is built from it.
+    if std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1") {
+        return (out, firsts);
+    }
+    let takes = |f: &crate::Function| {
+        f.marks.lock.is_some() || !f.marks.both.is_empty() || crate::lockorder::lock_of(program, f).is_some()
+    };
+    let locks = program.functions.iter().any(takes);
+    let held = [Effect::Alloc, Effect::Fail, Effect::Count, Effect::Park];
+    if !bare && !locks && !program.functions.iter().any(|f| held.iter().any(|e| f.marks.held(*e).is_some())) {
+        return (out, firsts);
+    }
+    let mut ends = LetGo::new(program);
+    ends.bare = bare;
+    ends.lambdas = crate::lambdas::ends(program, &ends);
+    for effect in held {
+        let bare_main = |f: FuncId| matches!(effect, Effect::Alloc | Effect::Park) && bare && program.entry == Some(f);
         let marked: Vec<FuncId> = (0..program.functions.len() as u32)
             .map(FuncId)
             .filter(|f| program.functions[f.0 as usize].marks.held(effect).is_some() || bare_main(*f))
             .collect();
-        if marked.is_empty() {
+        if marked.is_empty() && !(locks && effect == Effect::Park) {
             continue;
         }
         // What a `@NoCopy` function runs copies no buffer, so there making a
         // list's block unshared counts nothing.
-        let once = (effect == Effect::Count).then(|| solve(program, effect, false, None));
-        let all = solve(program, effect, true, once.as_ref());
+        let once = (effect == Effect::Count).then(|| solve(program, &ends, effect, false, None, None));
+        let all = solve(program, &ends, effect, true, once.as_ref(), None);
+        if effect == Effect::Park && locks {
+            out.extend(under_locks(program, &ends, &all, &mut firsts));
+        }
         out.extend(marked.into_iter().filter_map(|f| {
             let found = once.as_ref().filter(|_| program.functions[f.0 as usize].marks.no_copy).unwrap_or(&all);
             breach(program, found, effect, f)
@@ -239,9 +349,9 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     let mut seen = std::collections::HashSet::new();
     out.retain(|b| {
         let loc = program.functions[b.func.0 as usize].loc;
-        seen.insert((loc.file, loc.line, loc.col, b.effect))
+        seen.insert((loc.file, loc.line, loc.col, b.effect, b.at.is_some()))
     });
-    out
+    (out, firsts)
 }
 
 fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option<Breach> {
@@ -252,14 +362,26 @@ fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option
         Effect::Alloc => "move what allocates out of it",
         Effect::Fail => "handle the case that fails (or use `wrappingAdd` and the like for arithmetic)",
         Effect::Count => "make the object where it is kept, or give it away at its last use",
+        Effect::Park | Effect::Lock => "move the call that parks out of it",
     };
     let Some(held) = func.marks.held(effect) else {
+        if effect == Effect::Park {
+            return Some(Breach {
+                func: f,
+                effect,
+                message: format!("a `freestanding` program has no tasks, but `{name}` may park: {path}"),
+                help: "wait with `board.rest()`, or write `runtime = \"embedded\"` under `[profile]` to have tasks"
+                    .to_string(),
+                at: None,
+            });
+        }
         return Some(Breach {
             func: f,
             effect,
             message: format!("a `freestanding` program has no heap, but `{name}` may allocate: {path}"),
             help: "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap"
                 .to_string(),
+            at: None,
         });
     };
     // What is counted in the function itself says it all.
@@ -283,7 +405,7 @@ fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option
         (Held::As(owner), _) => format!("{fix}, or remove `@{mark}` from `{owner}`"),
         _ => format!("{fix}, or remove `@{mark}`"),
     };
-    Some(Breach { func: f, effect, message, help })
+    Some(Breach { func: f, effect, message, help, at: None })
 }
 
 /// The name of the parameter at `k`.
@@ -294,15 +416,18 @@ fn param(f: &crate::Function, k: usize) -> &str {
 
 /// What `dovy check --effects` says of allocating and failing for each of
 /// `asked`, functions of the checked program: `may allocate: f → g → what`,
-/// without the path unless `paths`. `None` for a function the program has
+/// without the path unless `paths`. Before them `may park: …` for one that
+/// may, also in calls that are not written. `None` for a function the program has
 /// no code of: a generic one that nothing calls.
 pub fn says(program: &Program, asked: &[u32], paths: bool) -> Vec<Option<Vec<String>>> {
     let mut out: Vec<Option<Vec<String>>> = vec![None; asked.len()];
     if asked.is_empty() {
         return out;
     }
-    for effect in [Effect::Alloc, Effect::Fail] {
-        let found = solve(program, effect, true, None);
+    let mut ends = LetGo::new(program);
+    ends.lambdas = crate::lambdas::ends(program, &ends);
+    for effect in [Effect::Park, Effect::Alloc, Effect::Fail] {
+        let found = solve(program, &ends, effect, true, None, None);
         let does = if effect == Effect::Alloc { "allocates" } else { "fails" };
         for (of, lines) in asked.iter().zip(&mut out) {
             let instances: Vec<FuncId> = (0..program.functions.len() as u32)
@@ -313,6 +438,10 @@ pub fn says(program: &Program, asked: &[u32], paths: bool) -> Vec<Option<Vec<Str
             let line = if let Some(f) = instances.iter().find(|f| found.why.contains_key(f)) {
                 let path = path(program, &found, *f).filter(|_| paths);
                 format!("may {}{}", effect.verb(), path.map_or(String::new(), |p| format!(": {p}")))
+            } else if effect == Effect::Park {
+                // What the checked program says holds.
+                lines.get_or_insert_default();
+                continue;
             } else if let Some(open) = instances.iter().find_map(|f| found.open.get(f)) {
                 let func = &program.functions[first.0 as usize];
                 let names: Vec<String> = open.keys().map(|(_, k)| format!("`{}`", param(func, *k))).collect();
@@ -335,7 +464,13 @@ fn path(program: &Program, found: &Found, f: FuncId) -> Option<String> {
     let mut seen = HashSet::new();
     loop {
         let name = &program.functions[at.0 as usize].name;
-        if !name.contains(".<lambda:") {
+        // Nor have the functions the compiler makes for what is let go of,
+        // `close T` and `drop T`, and a `lazy let` says it all.
+        let made = name.starts_with("close ") || name.starts_with("drop ");
+        let again = name.strip_suffix(".init").is_some_and(|n| parts.last().is_some_and(|p| p == n));
+        // One that parks by itself is named by what it does.
+        let itself = matches!(found.why.get(&at), Some(Why::Here(w)) if program.functions[at.0 as usize].marks.parks.as_ref().is_some_and(|p| *w == format!("`{p}`")));
+        if !name.contains(".<lambda:") && !made && !again && !itself {
             parts.push(name.clone());
         }
         if !seen.insert((at, given)) {
@@ -371,6 +506,12 @@ fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms
             out.entry(l).or_default().insert(from);
         }
     };
+    // Read from a place or given back by a call, in one place only.
+    let mut once: HashSet<LocalId> = HashSet::new();
+    let mut got = |p: &Place| match p.base {
+        Base::Local(l) if effect == Effect::Lock && p.offset == 0 && once.insert(l) => From::Local(me, l),
+        _ => From::Any,
+    };
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
         match &s.kind {
             Stmt::Assign(p, rv) => {
@@ -380,6 +521,7 @@ fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms
                         Rvalue::Use(Operand::Const(Const::Int(0, _))) => put(p, From::Free),
                         Rvalue::Use(Operand::Copy(q)) => match (p.base, source(f, me, q, effect)) {
                             (Base::Local(l), Err(from)) => copies.push((l, from)),
+                            (_, Ok(From::Any)) => put(p, got(p)),
                             (_, Ok(from)) => put(p, from),
                             _ => {}
                         },
@@ -397,7 +539,7 @@ fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms
             },
             Stmt::Call { dest, callee, args } => {
                 if let Some(d) = dest {
-                    put(d, From::Any);
+                    put(d, got(d));
                 }
                 for (i, a) in args.iter().enumerate() {
                     let Operand::Addr(q) = a else { continue };
@@ -409,7 +551,7 @@ fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms
                             g.params.get(i).is_some_and(|p| !g.by_ref.contains_key(p))
                         }
                         // A function value takes no storage.
-                        Callee::Indirect(p) => f.marks.at(p).any(|k| matches!(k.what, What::Value(_))),
+                        Callee::Indirect(p) => f.marks.at(p).any(|k| matches!(k.what, What::Value(..))),
                         _ => false,
                     };
                     if !copied {
@@ -448,21 +590,48 @@ fn source(f: &crate::Function, me: FuncId, p: &Place, effect: Effect) -> Result<
 }
 
 /// One thing a function does that may have the effect.
-enum Step {
+pub(crate) enum Step {
     /// Calls this function, giving it what each argument holds.
     Call(FuncId, Vec<Froms>),
-    /// Calls a function value.
-    Value(Froms, Vec<Froms>, String),
+    /// Calls a function value, of the type with this number.
+    Value(Froms, Vec<Froms>, String, Option<u32>),
+    /// Lets go of a reference, which may run this.
+    LetGo(FuncId),
 }
 
 /// Every function that may have the effect, with why, to a fixed point
 /// over the calls. With `copies`, making a list's block unshared may copy
-/// it, except in what `once` answers for: the `@NoCopy` functions.
-fn solve(program: &Program, effect: Effect, copies: bool, once: Option<&Found>) -> Found {
+/// it, except in what `once` answers for: the `@NoCopy` functions. With
+/// `any`, what parks at all, a `waitUntil` on the object whose method waits
+/// does not count between the methods of one class: it gives the lock back.
+fn solve(
+    program: &Program,
+    ends: &LetGo,
+    effect: Effect,
+    copies: bool,
+    once: Option<&Found>,
+    any: Option<&Found>,
+) -> Found {
+    let (steps, found) = read(program, ends, effect, copies, once, any.is_some());
+    settle(program, effect, &steps, found, any)
+}
+
+/// What each function does, in the order it is written, each with where.
+pub(crate) type Steps = Vec<Vec<(Step, Loc)>>;
+
+/// The steps of every function, and what each does by itself.
+fn read(
+    program: &Program,
+    ends: &LetGo,
+    effect: Effect,
+    copies: bool,
+    once: Option<&Found>,
+    own_waits: bool,
+) -> (Steps, Found) {
     let count = program.functions.len();
     let mut why: HashMap<FuncId, Why> = HashMap::new();
     let mut open: Open = HashMap::new();
-    let mut steps: Vec<Vec<Step>> = Vec::with_capacity(count);
+    let mut steps: Steps = Vec::with_capacity(count);
     // What each lambda captured, by its offset, over the places that make it.
     let mut captured: HashMap<(FuncId, u32), Froms> = HashMap::new();
     for (i, f) in program.functions.iter().enumerate() {
@@ -487,6 +656,17 @@ fn solve(program: &Program, effect: Effect, copies: bool, once: Option<&Found>) 
                 {
                     captured.entry((lambda, *offset)).or_default().extend(from(src));
                 }
+                // A reference, for whose lock is taken.
+                if effect == Effect::Lock
+                    && let Stmt::Assign(Place { base: Base::Deref(e), offset, .. }, rv) = &s.kind
+                    && *e == env
+                {
+                    let held = match rv {
+                        Rvalue::Use(Operand::Copy(src)) => from(src),
+                        _ => [From::Any].into(),
+                    };
+                    captured.entry((lambda, *offset)).or_default().extend(held);
+                }
             }
         }
         let given = |args: &[Operand]| -> Vec<Froms> {
@@ -497,42 +677,109 @@ fn solve(program: &Program, effect: Effect, copies: bool, once: Option<&Found>) 
             };
             args.iter().map(one).collect()
         };
-        let mut mine = Vec::new();
+        let mut mine: Vec<(Step, Loc)> = Vec::new();
+        let released = |at: (usize, usize), args: &[Operand]| -> Vec<FuncId> {
+            let Some(Operand::Copy(p)) = args.first() else { return Vec::new() };
+            if effect == Effect::Fail || !ends.may_end(me, at, p) {
+                return Vec::new();
+            }
+            let mut runs: Vec<FuncId> = Vec::new();
+            for (_, _, k) in f.marks.releases.iter().filter(|(b, o, _)| *b == p.base && *o == p.offset) {
+                runs.extend(program.let_go.get(*k as usize).into_iter().flatten());
+            }
+            runs.dedup();
+            runs
+        };
         let mut here: Option<String> = None;
+        // What parks by itself is known by its name, not by what it does.
+        if effect == Effect::Park
+            && let Some(name) = &f.marks.parks
+        {
+            why.insert(me, Why::Here(format!("`{name}`")));
+            steps.push(mine);
+            continue;
+        }
+        let doomed = if effect == Effect::Alloc { failing_blocks(f, ends.bare) } else { Vec::new() };
         let counted = if effect == Effect::Fail { counted_steps(f) } else { HashSet::new() };
         for (b, block) in f.blocks.iter().enumerate() {
+            // The text of a failure is made once the function has failed,
+            // so it says nothing of what the function does. A program with
+            // no heap has a place for it, for the texts of [`brief`].
+            let text_only = doomed.get(b).copied().unwrap_or(false);
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
+                if effect != Effect::Fail {
+                    let locked = effect == Effect::Park && f.marks.lock.as_ref().is_some_and(|l| !l.parks);
+                    let own = (locked || effect == Effect::Lock || f.marks.held(effect).is_some())
+                        .then_some(&ends.lambdas.promised);
+                    let mut all: Vec<FuncId> = Vec::new();
+                    for from in [Some(&ends.lambdas.all), own].into_iter().flatten() {
+                        for g in from.get(i).and_then(|l| l.get(&(b, k))).into_iter().flatten() {
+                            if !all.contains(g) {
+                                all.push(*g);
+                            }
+                        }
+                    }
+                    mine.extend(all.into_iter().map(|g| (Step::LetGo(g), s.loc)));
+                }
                 match &s.kind {
                     Stmt::Call { callee, args, .. } => match callee {
                         // What a marked function does is its own affair.
-                        Callee::Func(g) if program.functions[g.0 as usize].marks.held(effect).is_some() => {}
-                        Callee::Func(g) => mine.push(Step::Call(*g, given(args))),
+                        // It may take a lock all the same.
+                        Callee::Func(g)
+                            if effect != Effect::Park
+                                && program.functions[g.0 as usize].marks.held(effect).is_some() => {}
+                        Callee::Func(g) => mine.push((Step::Call(*g, given(args)), s.loc)),
                         // A cleanup on the way of a failure raises it again:
                         // what failed is counted already.
                         Callee::Runtime(RuntimeFn::Rethrow) if matches!(args[..], [Operand::Copy(Place { base: Base::Local(l), .. })] if Some(l) == f.exn) =>
                             {}
                         Callee::Runtime(rt) => {
+                            // A `close()` that fails is reported, and the
+                            // code that let go of the object goes on.
+                            if matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn) {
+                                mine.extend(released((b, k), args).into_iter().map(|g| (Step::LetGo(g), s.loc)));
+                            }
+                            if *rt == RuntimeFn::ReleaseExact
+                                && effect != Effect::Fail
+                                && let Some(Operand::Const(Const::FuncAddr(g))) = args.get(3)
+                            {
+                                mine.push((Step::LetGo(*g), s.loc));
+                            }
                             if here.is_none()
                                 && let Some(what) = match effect {
+                                    Effect::Lock => None,
                                     Effect::Count => counts(f, *rt, args, block.stmts.get(k + 1), copies),
-                                    _ => runtime(*rt, effect).map(str::to_string),
+                                    Effect::Park => {
+                                        parking(*rt, own_waits && f.marks.object.is_some()).map(str::to_string)
+                                    }
+                                    _ => runtime(*rt, effect)
+                                        .filter(|what| {
+                                            !(text_only && *what == "a new string" && (!ends.bare || brief(*rt)))
+                                        })
+                                        .map(str::to_string),
                                 }
                             {
-                                here = Some(format!("{what} ({})", at()));
+                                here = Some(if effect == Effect::Park { what } else { format!("{what} ({})", at()) });
                             }
                         }
-                        Callee::Indirect(p) if f.marks.free(p, effect) => {}
+                        Callee::Indirect(p)
+                            if f.marks.free(p, effect)
+                                && !(effect == Effect::Park
+                                    && matches!(
+                                        f.marks.at(p).next().map(|k| &k.what),
+                                        Some(What::Trait(_) | What::Class(_))
+                                    )) => {}
                         Callee::Indirect(p) => match f.marks.at(p).next().map(|k| &k.what) {
                             Some(What::Trait(_) | What::Class(_)) => {
                                 let what = f.marks.at(p).next().map(|k| &k.what);
                                 let to = methods(program, what, p.offset);
                                 let args = given(args);
-                                mine.extend(to.into_iter().map(|g| Step::Call(g, args.clone())));
+                                mine.extend(to.into_iter().map(|g| (Step::Call(g, args.clone()), s.loc)));
                             }
                             what => {
                                 let name = match what {
-                                    Some(What::Value(Some(name))) => format!("`{name}`"),
+                                    Some(What::Value(Some(name), _)) => format!("`{name}`"),
                                     _ => "a function value".to_string(),
                                 };
                                 let text = match effect {
@@ -544,7 +791,11 @@ fn solve(program: &Program, effect: Effect, copies: bool, once: Option<&Found>) 
                                         format!("a call through {name}, whose type is not `@{mark}` ({})", at())
                                     }
                                 };
-                                mine.push(Step::Value(from(p), given(args), text));
+                                let ty = match what {
+                                    Some(What::Value(_, ty)) => *ty,
+                                    _ => None,
+                                };
+                                mine.push((Step::Value(from(p), given(args), text, ty), s.loc));
                             }
                         },
                         Callee::IndirectC(_) | Callee::Foreign(_) | Callee::ForeignPtr(..) => {}
@@ -572,34 +823,58 @@ fn solve(program: &Program, effect: Effect, copies: bool, once: Option<&Found>) 
         }
         steps.push(mine);
     }
-    for s in steps.iter_mut().flatten() {
-        let (Step::Call(_, args) | Step::Value(_, args, _)) = s;
+    let mut types: HashMap<(FuncId, usize), u32> = HashMap::new();
+    for (s, _) in steps.iter_mut().flatten() {
+        let (Step::Call(_, args) | Step::Value(_, args, ..)) = s else { continue };
         args.iter_mut().for_each(|a| uncapture(&captured, a));
         if let Step::Value(what, ..) = s {
             uncapture(&captured, what);
         }
-    }
-    let mut found = Found { why, open };
-    loop {
-        let mut opened: Vec<(FuncId, (FuncId, usize), Why)> = Vec::new();
-        let mut may: Vec<(FuncId, Why)> = Vec::new();
-        for (i, mine) in steps.iter().enumerate() {
-            let mut run = Run { program, effect, found: &found, me: FuncId(i as u32), opens: Vec::new(), why: None };
-            for s in mine {
-                match s {
-                    Step::Call(g, args) => run.call(*g, Some(args)),
-                    Step::Value(what, args, text) => {
-                        for w in what {
-                            match w {
-                                From::Func(g) => run.call(*g, Some(args)),
-                                From::Param(f, k) => run.opens.push(((*f, *k), Why::Here(text.clone()))),
-                                From::Free => {}
-                                From::Any | From::Capture(..) => run.may(Why::Here(text.clone())),
-                            }
-                        }
-                    }
+        if let Step::Value(what, _, _, Some(ty)) = s {
+            for w in what.iter() {
+                if let From::Param(f, k) = w {
+                    types.insert((*f, *k), *ty);
                 }
             }
+        }
+    }
+    (steps, Found { why, open, types })
+}
+/// The lambdas of the program, by the number of their type.
+fn lambdas(program: &Program) -> HashMap<u32, Vec<FuncId>> {
+    let mut out: HashMap<u32, Vec<FuncId>> = HashMap::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        if let Some(ty) = f.marks.lambda {
+            out.entry(ty).or_default().push(FuncId(i as u32));
+        }
+    }
+    out
+}
+
+/// What the steps make each function do, to a fixed point.
+fn settle(program: &Program, effect: Effect, steps: &Steps, mut found: Found, any: Option<&Found>) -> Found {
+    let lambdas = if effect == Effect::Park { lambdas(program) } else { HashMap::new() };
+    loop {
+        let mut opened: Vec<(FuncId, (FuncId, usize), Why)> = Vec::new();
+        let mut typed: Vec<((FuncId, usize), u32)> = Vec::new();
+        let mut may: Vec<(FuncId, Why)> = Vec::new();
+        for (i, mine) in steps.iter().enumerate() {
+            let me = FuncId(i as u32);
+            let mut run = Run {
+                program,
+                effect,
+                found: &found,
+                any,
+                lambdas: &lambdas,
+                me,
+                opens: Vec::new(),
+                typed: Vec::new(),
+                why: None,
+            };
+            for (s, _) in mine {
+                run.step(s);
+            }
+            typed.extend(run.typed.drain(..).filter(|(k, _)| !found.types.contains_key(k)));
             let known = found.open.get(&run.me);
             let mut news: BTreeSet<(FuncId, usize)> = BTreeSet::new();
             for (k, w) in run.opens {
@@ -613,12 +888,13 @@ fn solve(program: &Program, effect: Effect, copies: bool, once: Option<&Found>) 
                 may.push((run.me, w));
             }
         }
-        if opened.is_empty() && may.is_empty() {
+        if opened.is_empty() && may.is_empty() && typed.is_empty() {
             return found;
         }
         for (f, k, w) in opened {
             found.open.entry(f).or_default().insert(k, w);
         }
+        found.types.extend(typed);
         found.why.extend(may);
     }
 }
@@ -628,26 +904,94 @@ struct Run<'a> {
     program: &'a Program,
     effect: Effect,
     found: &'a Found,
+    /// See [`solve`].
+    any: Option<&'a Found>,
+    /// The lambdas a function value of each type may be, for
+    /// [`Effect::Park`].
+    lambdas: &'a HashMap<u32, Vec<FuncId>>,
     me: FuncId,
     opens: Vec<((FuncId, usize), Why)>,
+    /// The types of those given on to a function that calls them.
+    typed: Vec<((FuncId, usize), u32)>,
     why: Option<Why>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
     fn may(&mut self, why: Why) {
         self.why.get_or_insert(why);
+    }
+
+    fn step(&mut self, s: &Step) {
+        match s {
+            Step::LetGo(g) => self.call(*g, None),
+            Step::Call(g, args) => self.call(*g, Some(args)),
+            Step::Value(what, args, text, ty) => {
+                // What a function not known here is given it may call; for
+                // the other effects, it may do anything already.
+                let hidden = what.iter().any(|w| !matches!(w, From::Func(_) | From::Free));
+                if hidden && matches!(self.effect, Effect::Park | Effect::Lock) {
+                    for from in args.iter().flatten() {
+                        if let From::Param(f, k) = from {
+                            self.opens.push(((*f, *k), Why::Here(text.clone())));
+                        }
+                    }
+                }
+                for w in what {
+                    match w {
+                        From::Func(g) => self.call(*g, Some(args)),
+                        From::Param(f, k) => self.opens.push(((*f, *k), Why::Here(text.clone()))),
+                        From::Free => {}
+                        From::Any | From::Local(..) | From::Capture(..) => {
+                            self.unknown(*ty, Why::Here(text.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A function value of the type `ty`, not known here, is called. The
+    /// proof on the checked program said what its type allows; what is left
+    /// is the calls that are not written, in any lambda it may be.
+    fn unknown(&mut self, ty: Option<u32>, why: Why) {
+        match self.effect {
+            Effect::Park => {}
+            // Which lambdas it may be is asked where a lock is held.
+            Effect::Lock => return,
+            _ => return self.may(why),
+        }
+        let lambdas = self.lambdas;
+        for l in ty.and_then(|t| lambdas.get(&t)).into_iter().flatten() {
+            if self.table(*l).why.contains_key(l) && self.held(*l).is_none() {
+                self.may(Why::Via(*l));
+            }
+        }
+    }
+
+    fn held(&self, g: FuncId) -> Option<&Held> {
+        self.program.functions[g.0 as usize].marks.held(self.effect)
+    }
+
+    /// What is known of `g`, as this function calls it.
+    fn table(&self, g: FuncId) -> &'a Found {
+        let object = |f: FuncId| self.program.functions[f.0 as usize].marks.object;
+        match self.any {
+            Some(any) if object(g).is_none() || object(g) != object(self.me) => any,
+            _ => self.found,
+        }
     }
 
     /// A call of `g` with these arguments; without them, one that a
     /// function `g` is given to makes.
     fn call(&mut self, g: FuncId, args: Option<&[Froms]>) {
-        if self.program.functions[g.0 as usize].marks.held(self.effect).is_some() {
+        if self.held(g).is_some() {
             return;
         }
-        if self.found.why.contains_key(&g) {
+        let table = self.table(g);
+        if table.why.contains_key(&g) {
             self.may(Why::Via(g));
         }
-        let Some(open) = self.found.open.get(&g) else { return };
+        let Some(open) = table.open.get(&g) else { return };
         for (owner, k) in open.keys() {
             // A lambda calls what the function that wrote it was given.
             if *owner != g {
@@ -655,15 +999,20 @@ impl Run<'_> {
                 continue;
             }
             let Some(given) = args.and_then(|a| a.get(*k)) else {
-                self.may(Why::Open(g));
+                self.unknown(table.types.get(&(*owner, *k)).copied(), Why::Open(g));
                 continue;
             };
             for from in given {
                 match from {
                     From::Func(l) => self.call(*l, None),
-                    From::Param(f, i) => self.opens.push(((*f, *i), Why::Open(g))),
+                    From::Param(f, i) => {
+                        self.opens.push(((*f, *i), Why::Open(g)));
+                        self.typed.extend(table.types.get(&(*owner, *k)).map(|t| ((*f, *i), *t)));
+                    }
                     From::Free => {}
-                    From::Any | From::Capture(..) => self.may(Why::Open(g)),
+                    From::Any | From::Local(..) | From::Capture(..) => {
+                        self.unknown(table.types.get(&(*owner, *k)).copied(), Why::Open(g));
+                    }
                 }
             }
         }
@@ -672,7 +1021,7 @@ impl Run<'_> {
 
 /// The lambdas `f` makes, each with the local that points to the block of
 /// what it captures.
-fn closures(f: &crate::Function) -> Vec<(FuncId, LocalId)> {
+pub(crate) fn closures(f: &crate::Function) -> Vec<(FuncId, LocalId)> {
     let mut code: HashMap<LocalId, FuncId> = HashMap::new();
     let mut out = Vec::new();
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
@@ -713,7 +1062,7 @@ fn uncapture(captured: &HashMap<(FuncId, u32), Froms>, froms: &mut Froms) {
 
 /// The functions a call through a method table may run: those the tables
 /// of the program have at `offset`.
-fn methods(program: &Program, what: Option<&What>, offset: u32) -> Vec<FuncId> {
+pub(crate) fn methods(program: &Program, what: Option<&What>, offset: u32) -> Vec<FuncId> {
     let word = offset / program.ptr_bytes;
     let mut out: Vec<FuncId> = match what {
         Some(What::Trait(key)) => {
@@ -860,6 +1209,8 @@ fn trap(kind: TrapKind) -> &'static str {
 /// What an operation that may fail is.
 fn failing(rv: &Rvalue) -> Option<&'static str> {
     match rv {
+        // Proved not to (32.10).
+        Rvalue::Bin(.., site) | Rvalue::Un(.., site) | Rvalue::Cast { site, .. } if *site == crate::PROVED => None,
         Rvalue::Bin(op, Num::Int { .. }, ..) => match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul => Some("an integer overflow"),
             // A constant divisor other than 0 and -1 cannot fail, nor a
@@ -900,6 +1251,43 @@ fn holds(from: Num, to: Num) -> bool {
     }
 }
 
+/// The blocks that make the text of a `fail`: every way out of them leads to
+/// it, and they neither print nor call a function, which may use a text for
+/// something else. Where there is a heap, all that the last one does counts.
+fn failing_blocks(f: &crate::Function, bare: bool) -> Vec<bool> {
+    let only_text = |b: &crate::Block| {
+        b.stmts.iter().all(|s| match &s.kind {
+            Stmt::Call { callee: Callee::Runtime(rt), .. } => *rt != RuntimeFn::Print,
+            Stmt::Call { .. } => false,
+            _ => true,
+        })
+    };
+    let only: Vec<bool> = f.blocks.iter().map(only_text).collect();
+    let mut out: Vec<bool> =
+        f.blocks.iter().zip(&only).map(|(b, o)| matches!(b.term, Terminator::Fail { .. }) && (*o || !bare)).collect();
+    loop {
+        let mut changed = false;
+        for (i, b) in f.blocks.iter().enumerate() {
+            let fails = match &b.term {
+                Terminator::Goto(to) => out[to.0 as usize],
+                Terminator::Branch { then, els, .. } => out[then.0 as usize] && out[els.0 as usize],
+                _ => false,
+            };
+            changed |= fails && only[i] && !std::mem::replace(&mut out[i], true);
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// Whether a program with no heap can make this part of the text of a
+/// failure: the functions of `dovy_runtime_web`'s `brief.rs`.
+fn brief(rt: RuntimeFn) -> bool {
+    use RuntimeFn::*;
+    matches!(rt, Concat | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtF64 | FmtF32 | FmtBool | FmtChar)
+}
+
 /// What a runtime function does that has the effect, or `None` when it
 /// cannot. Functions not known to be free of it count as having it.
 fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
@@ -912,12 +1300,13 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | StrFind | StrAsciiState | SortStrs | CompareBytes | AppendWords | AddBytes | Crc32c | Prefetch
             | OrderStrs | StrCuts | SplitInto | Rehash | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain
             | Release | ReleaseInto | ReleaseExact | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
-            | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | CatchEnter | CatchLeave
-            | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorExitPair | Rethrow
-            | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
+            | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | WeakPeek | CatchEnter
+            | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair
+            | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
             | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover
             | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe
-            | OnceBegin | OnceDone | OnceFailed | OnceValue => None,
+            // The report of a `close()` that failed.
+            | OnceBegin | OnceDone | OnceFailed | OnceValue | CloseFailed => None,
             Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
             | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrFromBytes | StrAsciiCase | ToC | FromC => {
                 Some("a new string")
@@ -934,9 +1323,101 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             _ if rt.raises() => Some("a cancellation"),
             _ => None,
         },
-        // See `counts`.
-        Effect::Count => None,
+        // See `counts` and `parking`.
+        Effect::Count | Effect::Park | Effect::Lock => None,
     }
+}
+
+/// What parks the fiber, as the program knows it. With `own_waits`, a
+/// `waitUntil` does not count.
+fn parking(rt: RuntimeFn, own_waits: bool) -> Option<&'static str> {
+    match rt {
+        RuntimeFn::Sleep => Some("`sleep`"),
+        RuntimeFn::FiberWait => Some("`await`"),
+        RuntimeFn::FiberJoin | RuntimeFn::TaskWait => Some("waiting for a task"),
+        RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait if !own_waits => Some("`waitUntil`"),
+        _ => None,
+    }
+}
+
+/// The errors of what may park while it holds the lock of an object
+/// (chapter 11.6), in calls that are not written: one for each function.
+fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate::lockorder::Firsts) -> Vec<Breach> {
+    let (steps, found) = read(program, ends, Effect::Park, true, None, true);
+    let strict = settle(program, Effect::Park, &steps, found, Some(any));
+    let lambdas = lambdas(program);
+    let both = |f: &crate::Function| {
+        let mut all = f.blocks.iter().flat_map(|b| &b.stmts);
+        all.any(|s| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::MonitorEnterPair), .. }))
+    };
+    let pairs: HashSet<FuncId> =
+        program.functions.iter().enumerate().filter(|(_, f)| both(f)).map(|(i, _)| FuncId(i as u32)).collect();
+    let mut out = Vec::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let me = FuncId(i as u32);
+        let own = f.marks.lock.as_ref().filter(|l| !l.parks);
+        let run = |any| Run {
+            program,
+            effect: Effect::Park,
+            found: &strict,
+            any: Some(any),
+            lambdas: &lambdas,
+            me,
+            opens: Vec::new(),
+            typed: Vec::new(),
+            why: None,
+        };
+        let breach = steps[i].iter().find_map(|(s, at)| {
+            if let Some(lock) = own {
+                let mut run = run(any);
+                run.step(s);
+                if let Some(Why::Via(g)) = run.why {
+                    let path = path(program, run.table(g), g)?;
+                    let who = format!("`{}` holds the lock of `{}`", f.name, lock.class);
+                    return Some((who, path, matches!(s, Step::LetGo(_)), *at));
+                }
+            }
+            // A lambda given to what holds a lock runs under it.
+            let Step::Call(g, args) = s else { return None };
+            let to = &program.functions[g.0 as usize];
+            if to.marks.no_suspend.is_some() {
+                return None;
+            }
+            let who = match &to.marks.lock {
+                Some(l) if !l.parks => {
+                    format!("`{}` holds the lock of `{}` while it runs this lambda,", to.name, l.class)
+                }
+                None if pairs.contains(g) => format!("`{}` holds two locks while it runs this lambda,", to.name),
+                _ => return None,
+            };
+            let open = any.open.get(g)?;
+            let given = open.keys().filter(|(owner, _)| owner == g).filter_map(|(_, k)| args.get(*k));
+            let mut lambdas = given.flatten().filter_map(|x| if let From::Func(l) = x { Some(*l) } else { None });
+            let l = lambdas.find(|l| any.why.contains_key(l))?;
+            Some((who, path(program, any, l)?, false, *at))
+        });
+        let Some((who, path, let_go, at)) = breach else { continue };
+        let first = path.split(" → ").next().unwrap_or_default();
+        let what = match (let_go, path.contains(" → ")) {
+            (_, false) => format!("{who} and {}{path} parks", if let_go { "letting go of an object, " } else { "" }),
+            (true, _) => format!("{who} and `{first}`, which letting go of an object runs, may park ({path})"),
+            _ => format!("{who} and `{first}` may park ({path})"),
+        };
+        let mut help =
+            "do the slow work outside the lock and call a short locked method to store the result".to_string();
+        if own.is_some() {
+            help += "; or mark the method `@ParksLocked` if waiting under the lock is intended";
+        }
+        out.push(Breach { func: me, effect: Effect::Park, message: what, help, at: Some(at) });
+    }
+    if !program.locks.names.is_empty() {
+        let (steps, found) = read(program, ends, Effect::Lock, true, None, false);
+        let calls = settle(program, Effect::Lock, &steps, found, None);
+        let (cycles, order) = crate::lockorder::cycles(program, &steps, &calls, &lambdas);
+        out.extend(cycles);
+        *firsts = order;
+    }
+    out
 }
 
 /// The statements of `f` that add one to a counter just tested to be

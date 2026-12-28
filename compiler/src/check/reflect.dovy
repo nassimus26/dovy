@@ -843,6 +843,12 @@ extend BodyCk {
             if name == "isResult" {
                 return self.boolExpr(types.resultOf(t) != null, start, end)
             }
+            // Whether making one may break the condition of a field, of its
+            // own or of what its constructor makes (32.2): a type of the
+            // program has such a field.
+            if name == "hasConditions" {
+                return self.boolExpr(program.fieldConds, start, end)
+            }
             if name == "hasChecks" {
                 let adt = types.adtOf(t)
                 return self.boolExpr(adt >= 0 and ck.hasChecks(adt), start, end)
@@ -1613,6 +1619,14 @@ extend BodyCk {
             if name == "annotation" {
                 return self.reflectAnnotation(call, start, end)
             }
+            if meta.kind == META_FIELD and name == "__told" {
+                let field = program.adts[meta.adt].fields[meta.index]
+                return self.reflectTold(self.fieldPart(meta.adt, field.name), field.whole(), args, start, end)
+            }
+            if meta.kind == META_VARIANT_FIELD and name == "__told" {
+                let field = program.adts[meta.adt].variants[meta.variant].fields[meta.index]
+                return self.reflectTold(self.variantPart(meta.adt, field.name), field.whole(), args, start, end)
+            }
             if meta.kind == META_FIELD and name == "skips" {
                 return self.reflectSkips(meta, args, start, end)
             }
@@ -1889,6 +1903,7 @@ extend BodyCk {
         if not ok {
             return errorExpr(start, end)
         }
+        self.holdAssigned(target, value)
         let b = alloc(E_BLOCK, UNIT, start, end)
         b.stmts = [Stmt(S_ASSIGN, target, value, -1)]
         b.a = -1
@@ -2725,11 +2740,38 @@ extend BodyCk {
                 places.add(i)
                 i += 1
             }
+            // As `T.construct`: all are computed before any is checked.
+            var stmts: List<Stmt> = []
+            if vd.fields.any({ f -> not f.whole().isNone }) and ck.validationFunc("__unmet") >= 0 {
+                var asking: List<HeldPart> = []
+                for k in 0..<items.count {
+                    let vt = ty(items[k])
+                    let local = temp(vt)
+                    stmts.add(Stmt(S_LET, local, items[k], -1))
+                    if not vd.fields[k].whole().isNone {
+                        asking.add(HeldPart(self.variantPart(meta.adt, vd.fields[k].name), vd.fields[k].whole(), local, vt))
+                    }
+                    items[k] = self.localExpr(local, start, end)
+                    trusted.add(items[k])
+                }
+                let settling = self.settle(asking, meta.owner, [], start, end)
+                if settling != null {
+                    stmts.add(settling)
+                }
+            }
             let v = alloc(E_VARIANT, meta.owner, start, end)
             v.a = meta.adt
             v.b = meta.index
             v.items = items
             v.places = places
+            let made = body.exprs.count - 1
+            self.holdParts(made, isWritten = true)
+            if stmts.isEmpty {
+                return made
+            }
+            let whole = alloc(E_BLOCK, meta.owner, start, end)
+            whole.stmts = stmts
+            whole.a = made
             return body.exprs.count - 1
         }
         if meta.kind != META_TYPE {
@@ -2800,12 +2842,38 @@ extend BodyCk {
             places.add(k)
             k += 1
         }
+        // Every value is computed before any is checked, so that a decoder
+        // tells all that is broken (32.2).
+        var stmts: List<Stmt> = []
+        if self.asksParts(def.ctor) and ck.validationFunc("__unmet") >= 0 {
+            var held: List<HeldArg> = []
+            for i in 0..<items.count {
+                let vt = ty(items[i])
+                let local = temp(vt)
+                stmts.add(Stmt(S_LET, local, items[i], -1))
+                held.add(HeldArg(places[i], local, vt))
+                items[i] = self.localExpr(local, start, end)
+                trusted.add(items[i])
+            }
+            let settling = self.settleParts(def.ctor, t, held, start, end)
+            if settling != null {
+                stmts.add(settling)
+            }
+        }
         let c = alloc(E_CALL, t, start, end)
         c.a = def.ctor
         c.b = -1
         c.items = items
         c.places = places
         c.tys = targs
+        let made = body.exprs.count - 1
+        self.holdParts(made, isWritten = true)
+        if stmts.isEmpty {
+            return made
+        }
+        let whole = alloc(E_BLOCK, t, start, end)
+        whole.stmts = stmts
+        whole.a = made
         return body.exprs.count - 1
     }
 }

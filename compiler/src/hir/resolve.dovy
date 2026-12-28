@@ -141,7 +141,10 @@ extend Collector {
         condFile = file
         condNode = node
         condFound = -1
+        let outerNoted = notedAliases
+        notedAliases = null
         let t = resolveType(file, tree, node, selfAdt)
+        notedAliases = outerNoted
         condFile = outerFile
         condNode = outerNode
         return t
@@ -159,42 +162,177 @@ extend Collector {
         if expr < 0 {
             return inherited
         }
-        let reader = CondReader(a.tree)
-        let read = reader.read(expr)
-        var set = read.set
-        var form = read.form
-        if reader.failed >= 0 {
-            problem(a.file, a.tree, reader.failed, "this part of the condition of `${a.name}` is not read yet", UNREAD)
-            return inherited
+        for n in expr..<a.tree.afters[expr] {
+            if a.tree.kinds[n] == Kind.CALL_EXPR {
+                return opaqueCond(a, expr, t, inherited)
+            }
         }
         if t.kind == TypeKind.Error {
             return inherited
         }
-        let count = reader.subject == 1
         let adt = program.types.adtOf(t)
-        let fits = if count then adt >= 0 and adt == preludeAdt("List") else t.kind == TypeKind.Int
+        let isCounted = adt >= 0 and countedTypes().contains(adt)
+        if adt >= 0 and not isCounted and program.adts[adt].kind == AdtKind.Value {
+            return fieldsCond(a, expr, t, inherited)
+        }
+        let base = match {
+            t.kind == TypeKind.Str   -> CondBase(BASE_STRING)
+            t.kind == TypeKind.Float -> CondBase(BASE_FLOAT, t.id)
+            isCounted                -> CondBase(BASE_LIST)
+            else                     -> CondBase(BASE_OTHER)
+        }
+        let reader = CondReader(a.tree, base)
+        var read = reader.read(expr)
+        var subject = reader.subject
+        var sums: List<Clause> = []
+        if reader.failed >= 0 {
+            if base.kind == BASE_FLOAT {
+                problem(a.file, a.tree, reader.failed, "this part of the condition of `${a.name}` is not a bound on a float", NOT_BOUNDS)
+                return inherited
+            }
+            (read, sums) = summedCond(a, expr, t, base) ?? return inherited
+            subject = subjectOf(t)
+        }
+        var set = read.set
+        var form = read.form
+        var bounds = read.bounds
+        let fits = match subject {
+            OF_COUNT -> isCounted
+            OF_BYTES -> t.kind == TypeKind.Str
+            else     -> t.kind == TypeKind.Int or t.kind == TypeKind.Float
+        }
         if not fits {
-            let what = if count then "`it.count`" else "`it`"
-            let needs = if count then "a `List`" else "an integer type"
+            let what = match subject {
+                OF_COUNT -> "`it.count`"
+                OF_BYTES -> "`it.byteCount`"
+                else     -> "`it`"
+            }
+            let needs = match subject {
+                OF_COUNT -> "a `List`, a `Map` or a `Set`"
+                OF_BYTES -> "a `String`"
+                else     -> "a number"
+            }
             let shown = program.types.show(t, program.names())
             problem(a.file, a.tree, expr, "the condition of `${a.name}` compares $what with numbers, and `$shown` is not $needs", UNREAD)
             return inherited
         }
         var text = oneLine(a.tree.textOf(expr))
+        var opaque: List<Clause> = []
         if inherited >= 0 {
             let first = program.conds[inherited]
-            if first.count == count {
+            opaque = first.opaque
+            let own = sums
+            sums = first.sums
+            sums.addAll(own)
+            if first.subject == subject {
                 set = set.intersect(first.set)
                 form = Form.All([first.form, form])
+                let own = bounds
+                let outer = first.bounds
+                bounds = if own != null and outer != null then Bounds.All([outer, own]) else own ?? outer
                 text = "${first.text} and $text"
             }
         }
         // What the base type can hold: `i8 where it > 200` has no value either.
-        let reach = if not count and t.kind == TypeKind.Int then between(leastOf(t), mostOf(t)) else between(0, MOST)
+        let reach = match subject {
+            OF_IT    -> between(leastOf(t), mostOf(t))
+            OF_FLOAT -> allRanks()
+            else     -> between(0, MOST)
+        }
         if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(TypeCond(a.name, text, count, set, form))
+        program.conds.add(TypeCond(a.name, text, subject, set, form, t, bounds, opaque, sums))
+        return program.conds.count - 1
+    }
+
+    // The condition `expr` of the alias `a` on a value, read once its type
+    // has its fields.
+    fun fieldsCond(a: AliasDecl, expr: Int, t: Type, first: Int): Int {
+        var text = oneLine(a.tree.textOf(expr))
+        var opaque: List<Clause> = []
+        if first >= 0 {
+            text = "${program.conds[first].text} and $text"
+            opaque = program.conds[first].opaque
+        }
+        program.conds.add(TypeCond(a.name, text, OF_FIELDS, allNumbers(), Form.All([]), t, null, opaque))
+        unreadConds.add(UnreadCond(program.conds.count - 1, first, a.file, a.tree, expr))
+        return program.conds.count - 1
+    }
+
+    // What a condition on a `t` speaks of.
+    fun subjectOf(t: Type): Int = match t.kind {
+        TypeKind.Int   -> OF_IT
+        TypeKind.Float -> OF_FLOAT
+        TypeKind.Str   -> OF_BYTES
+        else           -> OF_COUNT
+    }
+
+    // The condition `expr` of the alias `a`, on a `t`, with a part that no
+    // set of intervals says: the set of the other parts, and those as
+    // clauses.
+    fun summedCond(a: AliasDecl, expr: Int, t: Type, base: CondBase): (CondRead, List<Clause>)? {
+        let types = program.types
+        let it = Param("it", t, -1, false, false, false)
+        var set = allNumbers()
+        var forms: List<Form> = []
+        var sums: List<Clause> = []
+        for part in CondReader(a.tree, base).eachPart(expr) {
+            let reader = CondReader(a.tree, base)
+            let read = reader.read(part)
+            if reader.failed < 0 and reader.subject == subjectOf(t) {
+                set = set.intersect(read.set)
+                forms.add(read.form)
+                continue
+            }
+            let clauses = ClauseReader(a.tree, [it], countedTypes(), { u: Type -> types.adtOf(u) })
+            let clause = clauses.readCondition(part)
+            // `1 <= 2` says nothing of the value.
+            if clause == null or clause.named.isEmpty {
+                let at = if clause == null then clauses.at else part
+                problem(a.file, a.tree, at, "this part of the condition of `${a.name}` is not read yet", UNREAD)
+                return null
+            }
+            sums.add(clause)
+        }
+        return (CondRead(set, Form.All(forms)), sums)
+    }
+
+    // The condition `expr` of the alias `a` of the type `t`, which calls a
+    // predicate (32.7).
+    fun opaqueCond(a: AliasDecl, expr: Int, t: Type, inherited: Int): Int {
+        if t.kind == TypeKind.Error {
+            return inherited
+        }
+        let types = program.types
+        let it = Param("it", t, -1, false, false, false)
+        let reader = ClauseReader(a.tree, [it], countedTypes(), { u: Type -> types.adtOf(u) })
+        let clause = reader.readCondition(expr) ?? {
+            let float = reader.help == CLAUSE_BOUNDS
+            let what = if float then "is not a bound on a float" else "is not read yet"
+            problem(a.file, a.tree, reader.at, "this part of the condition of `${a.name}` $what", if float then NOT_BOUNDS else UNREAD)
+            return inherited
+        }
+        for c in clause.calls {
+            c.file = a.file
+        }
+        var text = clause.text
+        var set = allNumbers()
+        var form = Form.All([])
+        var bounds: Bounds? = null
+        var opaque: List<Clause> = []
+        var sums: List<Clause> = []
+        if inherited >= 0 {
+            let first = program.conds[inherited]
+            sums = first.sums
+            text = "${first.text} and $text"
+            set = first.set
+            form = first.form
+            bounds = first.bounds
+            opaque = first.opaque
+        }
+        opaque.add(clause)
+        program.conds.add(TypeCond(a.name, text, subjectOf(t), set, form, t, bounds, opaque, sums))
         return program.conds.count - 1
     }
 
@@ -202,6 +340,7 @@ extend Collector {
     internal fun resolveType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
         let kind = tree.kinds[node]
         if kind == Kind.PATH_TYPE {
+            self.strayFacts(file, tree, node)
             return pathType(file, tree, node, selfAdt)
         }
         if kind == Kind.SELF_TYPE {
@@ -480,6 +619,10 @@ extend Collector {
             afterAny = false
             let tr = traitRef(file, tree, node, selfAdt) ?? return ERROR
             pendingDyn.add(PendingDyn(tr.id, file, tree, node))
+            // In a body, where the members of every trait are known.
+            if dynChecked {
+                self.checkDyn()
+            }
             return program.types.dynamic(tr)
         }
         if found.kind == ALIAS {
@@ -562,14 +705,14 @@ extend Collector {
         scope = a.generics
         let target = typeNode(a.tree, a.node)
         var t = ERROR
-        var inherited = -1
         if target >= 0 {
-            t = resolveWithCond(a.file, a.tree, target, -1)
-            inherited = condFound
-            // Not the condition of the type that named this alias.
-            condFound = -1
+            t = self.resolveWhole(a.file, a.tree, target, -1)
         }
-        a.cond = aliasCond(id, t, inherited)
+        // Not the condition of the type that named this alias.
+        let inherited = if target >= 0 then wholeFound else Within()
+        wholeFound = Within()
+        a.cond = aliasCond(id, t, inherited.own)
+        a.parts = inherited.parts
         scope = outer
         a.busy = false
         let done = a.ty ?? t
@@ -580,10 +723,15 @@ extend Collector {
     // A written use of the alias `id`, with its type arguments.
     fun aliasOf(file: Int, tree: Tree, node: Int, name: String, id: Int, given: TypeArgs, selfAdt: Int): Type {
         let t = aliasType(id)
-        if aliases[id].cond >= 0 {
-            if condFile == file and condNode == node {
+        let notes = notedAliases
+        if notes != null {
+            var more = notes
+            more.add(NotedAlias(node, id))
+            notedAliases = more
+        } else if aliases[id].asks() {
+            if condFile == file and condNode == node and aliases[id].parts.count == 0 {
                 condFound = aliases[id].cond
-            } else {
+            } else if not repeatsTypes {
                 problem(file, tree, node, "`$name` has a condition, which is not checked here yet", UNCHECKED)
             }
         }
@@ -621,7 +769,7 @@ extend Collector {
         return ty
     }
 
-    fun selfType(selfAdt: Int): Type {
+    internal fun selfType(selfAdt: Int): Type {
         // Inside a trait, `Self` is a type parameter of that name.
         let p = scoped("Self")
         if p >= 0 {
@@ -675,6 +823,7 @@ extend Collector {
 
     // A trait named with its type arguments: `Shape`, `Into<String>`.
     internal fun traitRef(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+        self.strayFacts(file, tree, node)
         var names: List<Int> = []
         if tree.kinds[node] == Kind.PATH_TYPE {
             let path = tree.child(node, Kind.PATH)

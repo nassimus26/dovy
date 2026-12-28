@@ -186,7 +186,7 @@ impl BodyCk<'_> {
     /// The type `base` and the field's own type, for the checks of the field
     /// `index` of a `base`: `None` when it has no constraint, or when its
     /// type is a type parameter's, known only where the program runs.
-    fn constrained_field(&mut self, base: Ty, index: usize) -> Option<(Ty, Ty)> {
+    pub(super) fn constrained_field(&mut self, base: Ty, index: usize) -> Option<(Ty, Ty)> {
         let (adt, args) = self.cx.hir.adt_of(base).map(|(a, x)| (a, x.to_vec()))?;
         if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Enum || !constrained(self.cx, adt, index) {
             return None;
@@ -245,6 +245,38 @@ impl BodyCk<'_> {
         let name = self.cx.hir.adts[adt.0 as usize].name.clone();
         let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
         Some(Stmt::Expr(self.plain_call(refuse, vec![name, found?], Ty::Unit, range)))
+    }
+
+    /// What the arguments `held` of the constructor of `owner` break of the
+    /// constraints of their fields, noted for a decoder.
+    pub(super) fn parts_check(
+        &mut self,
+        owner: Ty,
+        held: &[(usize, crate::LocalId, Ty)],
+        range: TextRange,
+    ) -> Option<Stmt> {
+        let (none, refuse) = (function(self.cx, "__none")?, function(self.cx, "__refuse")?);
+        let adt = self.cx.hir.adt_of(owner)?.0;
+        let list = self.cx.hir.funcs[none.0 as usize].ret;
+        let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+        let mut found = None;
+        for &(i, local, ty) in held {
+            let name = &self.cx.hir.funcs[ctor.0 as usize].params[i].name;
+            let Some(index) = self.cx.hir.adts[adt.0 as usize].fields.iter().position(|f| f.name == *name) else {
+                continue;
+            };
+            let Some(at) = self.constrained_field(owner, index).filter(|at| at.1 == ty) else { continue };
+            let so_far = match found {
+                Some(e) => e,
+                None => self.plain_call(none, Vec::new(), list, range),
+            };
+            let value = self.alloc(ExprKind::Local(local), ty, range);
+            found = Some(self.field_check("__ruled", at, index, vec![value, so_far], range)?);
+        }
+        let found = found?;
+        let name = self.cx.hir.adts[adt.0 as usize].name.clone();
+        let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+        Some(Stmt::Expr(self.plain_call(refuse, vec![name, found], Ty::Unit, range)))
     }
 
     /// The check of the constraints written on the type `adt`, on the
@@ -419,7 +451,7 @@ impl BodyCk<'_> {
                 .filter(|(_, t, _)| matches!(self.kind(*t), ExprKind::Field { .. }))
                 .collect();
             for (k, target, value) in writes {
-                self.refuse_ruled(target);
+                self.refuse_ruled(target, None);
                 let ExprKind::Field { base, index } = *self.kind(target) else { continue };
                 let Some(at) = self.constrained_field(self.ty(base), index) else { continue };
                 if k >= usize::MAX / 2 || self.ty(value) == Ty::Error {
@@ -434,14 +466,23 @@ impl BodyCk<'_> {
         }
     }
 
+    /// The value that `e` checks against the constraints of a field, which
+    /// it gives back.
+    pub(super) fn constrained(&self, e: ExprId) -> Option<ExprId> {
+        let ExprKind::Call { func, receiver: None, args, .. } = self.kind(e) else { return None };
+        let kept = self.cx.hir.funcs[func.0 as usize].name.starts_with("__kept");
+        args.first().filter(|_| kept).map(|a| a.1)
+    }
+
     /// Report a write to `place` that changes alone a field that a rule of
-    /// `init` reads: the rule would no longer be known to hold.
-    fn refuse_ruled(&mut self, place: ExprId) {
+    /// `init` reads: the rule would no longer be known to hold. Looks no further than the value
+    /// `until`, and gives whether it did.
+    pub(super) fn refuse_ruled(&mut self, place: ExprId, until: Option<ExprId>) -> bool {
         let mut at = place;
-        loop {
+        while Some(at) != until {
             match *self.kind(at) {
                 ExprKind::Field { base, index } => {
-                    let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return };
+                    let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return false };
                     if ruled(self.cx, adt).contains(&index) {
                         let def = &self.cx.hir.adts[adt.0 as usize];
                         let (field, name, class) =
@@ -458,18 +499,19 @@ impl BodyCk<'_> {
                             format!("`{field}` cannot change on its own: a rule of `{name}`'s `init` reads it"),
                             help,
                         );
-                        return;
+                        return true;
                     }
                     if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Class {
-                        return;
+                        return false;
                     }
                     at = base;
                 }
                 ExprKind::NonNull(e) => at = e,
                 ExprKind::Call { receiver: Some(r), .. } if self.row_of_rows(at) => at = r,
-                _ => return,
+                _ => return false,
             }
         }
+        false
     }
 
     /// `target op= value` on a constrained field: the result is computed,
@@ -483,6 +525,7 @@ impl BodyCk<'_> {
         let read = self.reread(target)?;
         let ty = self.ty(target);
         let value = self.alloc(ExprKind::Binary(op, read, value), ty, range);
+        self.hold_assigned(target, value);
         if stmts.is_empty() {
             return Some(Stmt::Assign { target, value });
         }
@@ -513,7 +556,7 @@ impl BodyCk<'_> {
     /// or inside one: the call changes a copy of the field instead, which
     /// is checked and stored when the call returns (`inout_copies`).
     pub(super) fn copy_constrained(&mut self, e: ExprId) {
-        self.refuse_ruled(e);
+        self.refuse_ruled(e, None);
         let mut at = e;
         let (field, base, index) = loop {
             match *self.kind(at) {
@@ -547,6 +590,7 @@ impl BodyCk<'_> {
         pre.push(Stmt::Let { local: copy, init: Some(read) });
         let changed = self.alloc(ExprKind::Local(copy), ty, range);
         self.body.exprs[field.0 as usize].kind = self.kind(changed).clone();
+        self.hold_assigned(target, changed);
         self.inout_copies.0.extend(pre);
         self.inout_copies.1.push(Stmt::Assign { target, value: changed });
     }
@@ -599,6 +643,7 @@ impl BodyCk<'_> {
         if ty == Ty::Error {
             return self.error_expr(range);
         }
+        let written: Vec<ExprId> = args.iter().map(|a| a.1).collect();
         let mut held = Vec::new();
         for (i, e) in args {
             let t = self.ty(e);
@@ -609,16 +654,29 @@ impl BodyCk<'_> {
         let start = self.body.locals.len() as u32;
         self.lambdas.push(super::LambdaFrame { start, captures: Vec::new() });
         let mut args = Vec::new();
-        for (i, l, t) in held {
+        for &(i, l, t) in &held {
             args.push((i, self.alloc(ExprKind::Local(l), t, range)));
         }
+        let tested: Vec<ExprId> = args.iter().map(|a| a.1).collect();
         let body = self.alloc(ExprKind::Call { func, receiver: None, args, defaults, targs }, ty, range);
         self.body.may_break.push(body);
+        let body = match self.settle_parts(func, ty, &held, range) {
+            Some(first) => {
+                // What an argument breaks is in the result, a constant too.
+                self.asks.retain(|a| !written.contains(&a.value));
+                self.settled.extend(written);
+                self.trusted.extend(tested.iter().copied());
+                self.settled.extend(tested);
+                self.alloc(ExprKind::Block { stmts: vec![first], tail: Some(body) }, ty, range)
+            }
+            None => body,
+        };
         self.body.may_break.push(inner);
         let frame = self.lambdas.pop().unwrap();
+        let end = self.body.locals.len() as u32;
         let fty = self.cx.hir.fn_(Vec::new(), ty);
         let make = self.alloc(
-            ExprKind::Lambda { params: Vec::new(), body, captures: frame.captures, locals: (start, start) },
+            ExprKind::Lambda { params: Vec::new(), body, captures: frame.captures, locals: (start, end) },
             fty,
             range,
         );
@@ -635,6 +693,7 @@ impl BodyCk<'_> {
         self.cx.hir.adts[adt.0 as usize].kind != AdtKind::Enum
             && function(self.cx, "__checked").is_some()
             && ((0..self.cx.hir.adts[adt.0 as usize].fields.len()).any(|i| constrained(self.cx, adt, i))
+                || self.asks_parts(self.cx.hir.adts[adt.0 as usize].ctor)
                 || !ruled(self.cx, adt).is_empty())
     }
 }

@@ -111,6 +111,9 @@ fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             if p.at(LT) && at_type_args(p) {
                 type_args(p);
             }
+            if at_facts(p) {
+                fact_list(p);
+            }
             PATH_TYPE
         }
         _ => {
@@ -120,6 +123,31 @@ fn type_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         }
     };
     Some(m.complete(p, kind))
+}
+
+/// `[Loaded("orders")]` after the name of a type: the facts of its values
+/// (13.6). After `as` and `is` a bracket reads an element, as in
+/// `x as Table[0]`, so a name must follow it, then what a fact can hold.
+fn at_facts(p: &Parser<'_>) -> bool {
+    p.at(L_BRACK) && !p.at_line_break() && !p.tested_type && p.nth_at(1, IDENT)
+}
+
+fn fact_list(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(L_BRACK);
+    while p.at(IDENT) {
+        let f = p.start();
+        path(p);
+        if p.at(L_PAREN) {
+            exprs::arg_list(p);
+        }
+        f.complete(p, FACT_USE);
+        if !p.eat(COMMA) {
+            break;
+        }
+    }
+    p.expect(R_BRACK);
+    m.complete(p, FACT_LIST);
 }
 
 /// The lookahead index after the group in parentheses that starts at `n`.
@@ -156,8 +184,9 @@ fn after_type_annotation(p: &Parser<'_>, n: usize) -> (usize, bool) {
 }
 
 /// Whether the annotations here stand before a function type, rather than
-/// being constraints of a type argument: `List<@NoSuspend () -> Unit>`.
-fn at_marked_function_type(p: &Parser<'_>) -> bool {
+/// being constraints of a type argument or of a result:
+/// `List<@NoSuspend () -> Unit>`.
+pub(super) fn at_marked_function_type(p: &Parser<'_>) -> bool {
     let mut n = 0;
     while p.nth(n) == AT {
         n = after_type_annotation(p, n).0;
@@ -187,21 +216,30 @@ pub(crate) fn at_type_args(p: &Parser<'_>) -> bool {
 }
 
 /// The lookahead index just after the `>` matching the `<` at the current
-/// position, if the tokens between can form type arguments.
+/// position, if the tokens between can form type arguments. A bracket that
+/// closes one opened before the `<` ends the search, and so does a `>`
+/// inside a bracket opened after it.
 pub(crate) fn matching_angle(p: &Parser<'_>) -> Option<usize> {
-    let mut depth = 0i32;
+    let mut open = Vec::new();
     let mut pos = p.pos();
     loop {
         match p.raw_kind(pos) {
-            LT => depth += 1,
-            GT => {
-                depth -= 1;
-                if depth == 0 {
+            k @ (LT | L_PAREN | L_BRACK) => open.push(k),
+            k @ (GT | R_PAREN | R_BRACK) => {
+                let start = match k {
+                    GT => LT,
+                    R_PAREN => L_PAREN,
+                    _ => L_BRACK,
+                };
+                if open.pop() != Some(start) {
+                    return None;
+                }
+                if open.is_empty() {
                     return Some(pos + 1);
                 }
             }
-            IDENT | COMMA | DOT | QUESTION | L_PAREN | R_PAREN | ARROW | INT_NUMBER | L_BRACK | R_BRACK
-            | SELF_TYPE_KW | MINUS | COLON | STR_OPEN | STR_TEXT | STR_CLOSE => {}
+            IDENT | COMMA | DOT | QUESTION | ARROW | INT_NUMBER | SELF_TYPE_KW | MINUS | COLON | STR_OPEN
+            | STR_TEXT | STR_CLOSE => {}
             AT => {
                 pos = after_annotation(p, pos)?;
                 continue;

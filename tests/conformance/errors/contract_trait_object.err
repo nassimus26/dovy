@@ -1,0 +1,78 @@
+error: `version` is a `var` field of a trait, which code out of sight can change
+  --> contract_trait_object.dovy:12:18
+   |
+12 |         requires version > 0
+   |                  ^^^^^^^
+   |
+help: a clause names a `let` field, or a field of a value (32.5)
+error: `size` is computed at each read, and a clause reads a field
+  --> contract_trait_object.dovy:16:18
+   |
+16 |         requires size > 0
+   |                  ^^^^
+   |
+help: name the fields it is made from
+error: `self.key` does not exist: `Entity` has no field of that name
+  --> contract_trait_object.dovy:20:18
+   |
+20 |         requires self.key > 0
+   |                  ^^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: a `Self` is never a `Sku`
+  --> contract_trait_object.dovy:24:26
+   |
+24 |         requires self is Sku
+   |                          ^^^
+   |
+help: types are tested on classes that have subclasses and on `any` values
+error: a clause names the function's parameters, and `id` is not one
+  --> contract_trait_object.dovy:33:18
+   |
+33 |         requires id > 1
+   |                  ^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `e` ensures `result > 0`, which never holds here: `result` is 0
+  --> contract_trait_object.dovy:42:24
+   |
+42 |     pub fun e(): Int = 0
+   |                        ^
+   |
+help: give a result that meets the clause, or change the clause
+error: `e.name` is private to `Entity`
+  --> contract_trait_object.dovy:47:14
+   |
+47 |     requires e.name.byteCount > 3
+   |              ^^^^^^^^^^^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Entity`
+error: `t.id` does not exist: `T` has no field of that name
+  --> contract_trait_object.dovy:53:14
+   |
+53 |     requires t.id > 3
+   |              ^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `e` requires `id > 1`, which never holds here: `id` is at most 1
+  --> contract_trait_object.dovy:67:15
+   |
+67 |         print(s.e())
+   |               ^^^^^
+   |
+help: test the values before the call, or pass others
+error: `pick` requires `t.id > 3`, which never holds here: `t.id` is at most 1
+  --> contract_trait_object.dovy:68:15
+   |
+68 |         print(pick(s))
+   |               ^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `e` requires `id > 1`, which never holds here: `id` is 0
+  --> contract_trait_object.dovy:72:15
+   |
+72 |         print(e.e())
+   |               ^^^^^
+   |
+help: test the values before the call, or pass others
+error: could not compile `contract_trait_object`: 11 errors

@@ -137,6 +137,26 @@ pub trait Driver {
         return Ok(Isolation.Default)
     }
 
+    // Whether the transaction begun is still open, asked after each
+    // statement of one. A database may end it by itself: MySQL at a
+    // deadlock, SQLite at `insert or rollback`. What ran next would then
+    // be kept on its own, so a driver whose database does so says it here.
+    fun transactionOpen(): Bool = true
+
+    // A second connection to the same database, for a method that runs
+    // outside the transaction open on this one (`RequiresNew`,
+    // `NotSupported`), or an error that says why there is none. Neither the
+    // wait for it nor its wait for a row the suspended transaction holds
+    // may last for ever: that transaction goes on only once the method
+    // ends. `letGo` is called on it when the method is over.
+    fun another(): Result<any Driver, DbError> =
+        Err(DbError(DbErrorKind.Driver, "the driver of this database (`${dialect()}`) has one connection: it has no `another` that opens a second"))
+
+    // This connection, given by `another`, is not used any more. Whatever
+    // transaction is left on it is rolled back.
+    fun letGo() {
+    }
+
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
     // (PostgreSQL's pipelining); this one runs them one by one, stopping
@@ -176,13 +196,99 @@ fun rank(isolation: Isolation): Int = match isolation {
 // Whether `text` gives rows: a `select`, `with`, `values`, `show` or
 // `explain`, or a statement with `returning`.
 pub fun reads(text: String): Bool {
-    let t = text.trim().lower()
+    let t = bare(text)
     for word in ["select", "with", "values", "show", "explain", "table"] {
         if t.startsWith(word) {
             return true
         }
     }
     return t.contains(" returning ")
+}
+
+// The words a statement begins with, in lower case, past spaces, comments
+// and the `;` of empty statements: at most `most`, up to the first thing
+// that is not a word, given as "" (or "(") when it comes first. `dialect`
+// is asked when the text has what databases read differently: MySQL runs
+// what is inside `/*! */`, and its comments do not nest.
+pub fun leadingWords(text: String, most: Int, dialect: () -> String): List<String> {
+    let b = text.bytes()
+    var out: List<String> = []
+    var at = 0
+    while out.count < most {
+        at = pastComments(b, at, out.count == 0, dialect)
+        let from = at
+        while at < b.count and isWordByte(b.readU8(at)) {
+            at += 1
+        }
+        if at == from {
+            if out.count == 0 and at < b.count {
+                out.add(if b.readU8(at) == 40 { "(" } else { "" })
+            }
+            break
+        }
+        out.add((b.slice(from, at).decodeUtf8() ?? "").lower())
+    }
+    return out
+}
+
+fun isWordByte(c: Int): Bool = c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95 or c >= 128
+
+// Where the next word may begin in `b`, from `from`: past the spaces and
+// the comments, and with `semis` past every `;`.
+fun pastComments(b: Bytes, from: Int, semis: Bool, dialect: () -> String): Int {
+    fun byte(i: Int): Int = if i < b.count { b.readU8(i) } else { -1 }
+    var at = from
+    while at < b.count {
+        let c = byte(at)
+        if c <= 32 or semis and c == 59 {
+            at += 1
+        } else if at == 0 and c == 0xEF and byte(1) == 0xBB and byte(2) == 0xBF {
+            // A byte order mark, a space to SQLite.
+            at = 3
+        } else if c == 45 and byte(at + 1) == 45 or c == 35 and dialect() == "mysql" {
+            while at < b.count and byte(at) != 10 and not (byte(at) == 13 and endsAtReturn(dialect())) {
+                at += 1
+            }
+        } else if c == 42 and byte(at + 1) == 47 {
+            // The end of a `/*!` whose inside is read.
+            at += 2
+        } else if c == 47 and byte(at + 1) == 42 {
+            let mark = if byte(at + 2) == 77 { at + 3 } else { at + 2 }
+            if byte(mark) == 33 and dialect() == "mysql" {
+                at = mark + 1
+                while byte(at) >= 48 and byte(at) <= 57 {
+                    at += 1
+                }
+                continue
+            }
+            var open = 1
+            at += 2
+            while at < b.count and open > 0 {
+                if byte(at) == 42 and byte(at + 1) == 47 {
+                    open -= 1
+                    at += 2
+                } else if byte(at) == 47 and byte(at + 1) == 42 and dialect() != "mysql" and dialect() != "sqlite" {
+                    open += 1
+                    at += 2
+                } else {
+                    at += 1
+                }
+            }
+        } else {
+            break
+        }
+    }
+    return at
+}
+
+// Whether a carriage return ends a `--` comment, as in PostgreSQL.
+fun endsAtReturn(dialect: String): Bool = dialect == "postgres" or dialect == "dovydb"
+
+// `text` from its first word on, in lower case.
+fun bare(text: String): String {
+    let b = text.bytes()
+    let at = pastComments(b, 0, false) { "mysql" }
+    return (if at == 0 { text } else { text.slice(StrIndex(at)) }).trim().lower()
 }
 
 // A statement of a pipeline: its SQL and its parameters.
@@ -206,11 +312,76 @@ fun succeeded<R>(r: Result<R>): Bool = match r {
 class Unsettled(db: Database, held: events.Held) : Closeable {
     // Set once the transaction ends another way.
     internal var settled = false
+    // Set while it commits: cut short then, whether it did is not known.
+    internal var committing = false
 
     pub fun close() {
         if not settled {
-            db.abandon(held)
+            db.abandon(held, committing)
         }
+    }
+}
+
+// A method that joined the transaction open, left by a failure or a
+// cancellation: part of its work is in the transaction, which can then
+// only roll back.
+class Joined(db: Database) : Closeable {
+    internal var ended = false
+
+    pub fun close() {
+        if not ended {
+            db.doom(DbError(DbErrorKind.Driver, "the transaction was rolled back: a method that joined it failed or was cancelled"))
+        }
+    }
+}
+
+// Where a `Nested` method began in the transaction open: its savepoint,
+// and what waited for the commit already.
+value Mark(point: String, depth: Int, doomed: DbError?, hooks: Int, held: events.Held?, waiting: Int, before: Int)
+
+// The end of a `Nested` method that a failure or a cancellation leaves:
+// what it did is rolled back, and the transaction goes on.
+class Nesting(db: Database, mark: Mark) : Closeable {
+    internal var ended = false
+
+    pub fun close() {
+        if not ended {
+            db.unnest(mark)
+        }
+    }
+}
+
+// The transaction open that a method runs outside of, as it was: what the
+// `Database` holds of it.
+class Suspended(
+    internal let on: (any Driver)?,
+    internal let depth: Int,
+    internal let reading: Bool,
+    internal let level: Isolation,
+    internal let doomed: DbError?,
+    internal let gone: Bool,
+    internal let publishing: events.Held?,
+    internal let onReplica: Int,
+    internal let versioned: List<String>,
+    internal let onCommit: List<() -> Unit>,
+    internal let onRollback: List<() -> Unit>,
+    internal let touched: List<String>,
+    internal let fence: fencing.Fence?,
+    internal let guards: List<fencing.Fence>,
+)
+
+// The end of a method that ran outside the transaction open, which goes on.
+class Resuming(db: Database, was: Suspended, other: any Driver) : Closeable {
+    pub fun close() {
+        other.letGo()
+        db.resume(was)
+    }
+}
+
+// The end of a read-only method: writes are allowed again.
+class ReadOnly(db: Database) : Closeable {
+    pub fun close() {
+        db.writesAgain()
     }
 }
 
@@ -227,8 +398,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // The level the open transaction is known to have.
     var level = Isolation.Default
     // Why the open transaction can only roll back: a method that joined it
-    // ran past its `timeout`, and part of its work is in it.
-    var expired: DbError? = null
+    // failed or ran past its `timeout`, and part of its work is in it.
+    var doomed: DbError? = null
+    // Whether the database ended the open transaction by itself: a
+    // statement run now would be kept alone, so none is.
+    var gone = false
+    // The events published in the open transaction.
+    var publishing: events.Held? = null
     // The replica the open transaction runs on, or -1 for the primary.
     var onReplica = -1
     var nextReplica = 0
@@ -254,6 +430,14 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Tables written in the open transaction: their cache is dropped
     // again when it ends.
     var touched: List<String> = []
+    // The second connection, while a method runs outside the transaction
+    // open on the first (`outside`).
+    var second: (any Driver)? = null
+    // The fence admitted in the open transaction, whose row in
+    // `dovy_fences` it holds until it ends, and those of the transactions
+    // that wait: no newer token is admitted while they hold them.
+    var fence: fencing.Fence? = null
+    var guards: List<fencing.Fence> = []
 
     // The time written into `@CreatedAt`, `@UpdatedAt` and `@DeletedAt`:
     // the clock in context, a `TestClock`'s in tests.
@@ -366,7 +550,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
 
     // The driver writes go to, outside the routing to replicas: for tools
     // such as the `migrate` package, which run their own transactions.
-    pub fun primary(): any Driver = driver
+    pub fun primary(): any Driver = second ?? driver
 
     // The kind of database this is (`Driver.dialect`).
     pub fun dialect(): String = driver.dialect()
@@ -376,7 +560,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if onReplica >= 0 {
             return replicas[onReplica]
         }
-        return driver
+        return primary()
     }
 
     // The driver a read goes to.
@@ -386,7 +570,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         }
         let w = wroteAt
         if w != null and now() - w < stickiness {
-            return driver
+            return primary()
         }
         let r = replicas[nextReplica % replicas.count]
         nextReplica += 1
@@ -394,20 +578,86 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
+        going()?
+        refuseControl(text)?
+        return watched(text, executed(text, params))
+    }
+
+    // An error when `text` begins or commits a transaction inside the one
+    // open: MySQL commits what came before at a `begin`, and what a method
+    // that then fails wrote would be kept.
+    fun refuseControl(text: String): Result<Unit, DbError> {
+        if depth == 0 {
+            return Ok(())
+        }
+        refuseWords(text, leadingWords(text, 6) { driver.dialect() })?
+        // A `/*!99999 x */` is a comment to a server older than it says.
+        if text.contains("/*") {
+            refuseWords(text, leadingWords(text, 6) { "" })?
+        }
+        return Ok(())
+    }
+
+    fun refuseWords(text: String, words: List<String>): Result<Unit, DbError> {
+        let first = words.first ?? return Ok(())
+        // `begin not atomic` is a block of statements of MariaDB.
+        if first == "begin" and not (words.count > 1 and words[1] == "not") or first == "start" and words.count > 1 and words[1] == "transaction" {
+            return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`"))
+        }
+        if first == "commit" or first == "end" {
+            return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: it commits when its method returns `Ok`"))
+        }
+        if first == "rollback" or first == "abort" {
+            if words.join(" ").endsWith(" and chain") or words.join(" ").contains(" and chain ") {
+                return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction, which it would replace by another: it rolls back when its method returns `Err`"))
+            }
+        }
+        return Ok(())
+    }
+
+    // An error when the database ended the transaction open by itself.
+    fun going(): Result<Unit, DbError> {
+        let why = doomed
+        if depth > 0 and gone and why != null {
+            return Err(why)
+        }
+        return Ok(())
+    }
+
+    // What the statement `text` gave; when it ended the transaction open,
+    // the transaction can only fail, and runs no other.
+    fun watched<R>(text: String, out: Result<R, DbError>): Result<R, DbError> {
+        if depth == 0 or gone or current().transactionOpen() {
+            return out
+        }
+        gone = true
+        doomed = match out {
+            Ok(_) -> DbError(DbErrorKind.Driver, "the transaction cannot go on: `${text.trim()}` ended it")
+            Err(e) -> DbError(e.kind, "the database ended the transaction when a statement failed: ${e.detail}")
+        }
+        return out
+    }
+
+    // `execute` in a transaction of its own.
+    fun executedAlone(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let outer = transaction {
+            let r: Result<Exec, any Error> = match execute(text, params) {
+                Ok(v) -> Ok(v)
+                Err(e) -> Err(e)
+            }
+            r
+        }
+        return match outer {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err((e as? DbError) ?? DbError(DbErrorKind.Driver, e.message))
+        }
+    }
+
+    fun executed(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         // A write under a fence outside a transaction is one, so that the
         // fence is checked with it.
         if depth == 0 and fencing.fence() != null and writeTarget(text) != null {
-            let outer = transaction {
-                let r: Result<Exec, any Error> = match execute(text, params) {
-                    Ok(v) -> Ok(v)
-                    Err(e) -> Err(e)
-                }
-                r
-            }
-            return match outer {
-                Ok(v) -> Ok(v)
-                Err(e) -> Err((e as? DbError) ?? DbError(DbErrorKind.Driver, e.message))
-            }
+            return executedAlone(text, params)
         }
         if reading {
             return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${text.trim()}"))
@@ -438,34 +688,26 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             // The writer goes with the commit (`dovy.changed_by`), set in
             // the transaction that writes, on its connection.
             namedWriter = true
+            if depth == 0 {
+                return executedAlone(text, params)
+            }
             let naming = if by != null { "set dovy.changed_by = '${by.replace("'", "''")}'" } else { "reset dovy.changed_by" }
-            if depth > 0 {
-                current().execute(naming, [])?
-                return current().execute(text, params)
-            }
-            current().execute("begin", [])?
-            var out = current().execute(naming, [])
-            if out.ok() != null {
-                out = current().execute(text, params)
-            }
-            match out {
-                Ok(_) -> current().execute("commit", [])?
-                Err(_) -> current().execute("rollback", [])?
-            }
-            return out
-        }
-        if depth > 0 {
-            return keptWrite(target, key, text, params)
+            current().execute(naming, [])?
+            return current().execute(text, params)
         }
         // Outside a transaction, the row and its version are written in
         // one of their own.
-        current().execute("begin", [])?
-        let out = keptWrite(target, key, text, params)
-        match out {
-            Ok(_) -> current().execute("commit", [])?
-            Err(_) -> current().execute("rollback", [])?
+        if depth == 0 {
+            return executedAlone(text, params)
         }
-        return out
+        return keptWrite(target, key, text, params)
+    }
+
+    // An error met once a row was written and its version was not: the
+    // transaction, which has the one without the other, can only roll back.
+    fun halfKept(e: DbError): DbError {
+        doom(DbError(e.kind, "the transaction was rolled back: a write whose version was not kept is in it: ${e.detail}"))
+        return e
     }
 
     // A write to a table that keeps its history: the rows it touches are
@@ -483,8 +725,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                     keys.add(params[at])
                 }
             }
-            archive(target.table, key, keys, false)?
-            return Ok(done)
+            return match archive(target.table, key, keys, false) {
+                Ok(_) -> Ok(done)
+                Err(e) -> Err(halfKept(e))
+            }
         }
         let lower = text.lower()
         let w = lower.indexOf(" where ")
@@ -518,10 +762,12 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             return Ok(done)
         }
         if done.rows != keys.count {
-            return Err(DbError(DbErrorKind.Conflict, "the rows of `${target.table}` changed while their versions were kept [40001]"))
+            return Err(halfKept(DbError(DbErrorKind.Conflict, "the rows of `${target.table}` changed while their versions were kept [40001]")))
         }
-        archive(target.table, key, keys, target.kind == "delete")?
-        return Ok(done)
+        return match archive(target.table, key, keys, target.kind == "delete") {
+            Ok(_) -> Ok(done)
+            Err(e) -> Err(halfKept(e))
+        }
     }
 
     // Ask a database that keeps row versions (Dovy-DB) to keep those of
@@ -579,8 +825,16 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     pub fun query(given: String, params: List<SqlValue> = []): Result<Rows, DbError> {
+        if reading and writeTarget(given) != null {
+            return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${given.trim()}"))
+        }
         let text = unfiltered(onKeptVersions(given)?)
-        let table = if depth == 0 { cachedTable(text) } else { null }
+        if depth > 0 {
+            going()?
+            refuseControl(text)?
+            return watched(text, reader().query(text, params))
+        }
+        let table = cachedTable(text)
         if table == null {
             return reader().query(text, params)
         }
@@ -644,7 +898,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     pub fun pipeline(statements: List<Statement>): Result<List<Done>, DbError> {
         if reading {
             for s in statements {
-                if not reads(s.text) {
+                if not reads(s.text) or writeTarget(s.text) != null {
                     return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${s.text.trim()}"))
                 }
             }
@@ -656,7 +910,11 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 evict(target.table)
             }
         }
-        return current().pipeline(statements)
+        going()?
+        for s in statements {
+            refuseControl(s.text)?
+        }
+        return watched("the pipeline", current().pipeline(statements))
     }
 
     // Run `body` in a transaction: committed when it returns `Ok`, rolled
@@ -665,7 +923,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     @Binds(openTransaction)
     pub fun transaction<R>(body: () -> Result<R>): Result<R> {
         if depth > 0 {
-            return body()
+            return joining(Isolation.Default, null, body)
         }
         return begun(Isolation.Default, null, body)
     }
@@ -674,7 +932,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // once `limit` has passed.
     fun begun<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
         onReplica = -1
-        expired = null
+        doomed = null
+        gone = false
         onCommit = []
         onRollback = []
         if reading and replicas.count > 0 {
@@ -695,40 +954,50 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             }
         }
         depth = 1
+        publishing = held
         let ran = openTransaction.with(self) {
             events.holding(held) { within(limit) { withBeforeCommit(held, body) } }
         }
-        depth = 0
         let out = ran ?? Err(late(limit))
-        let doomed = expired
-        end.settled = true
-        if succeeded(out) and doomed != null {
-            _ = current().execute("rollback", [])
-            return settle(held, false, Err(doomed))
+        let why = doomed
+        if succeeded(out) and why == null {
+            end.committing = true
+            let closed = current().execute("commit", [])
+            // A commit refused (a constraint checked at the commit) may
+            // leave the transaction open.
+            if closed.ok() == null and current().transactionOpen() {
+                _ = current().execute("rollback", [])
+            }
+            end.settled = true
+            depth = 0
+            let result = settle(held, closed.ok() != null, out)
+            closed?
+            return result
         }
-        let closed = match out {
-            Ok(_) -> current().execute("commit", [])
-            Err(_) -> current().execute("rollback", [])
-        }
-        let result = settle(held, succeeded(out) and closed.ok() != null, out)
         // What `body` failed with says more than a rollback that failed
         // after it: nothing is committed either way.
-        if succeeded(out) {
-            closed?
-        }
-        return result
+        _ = current().execute("rollback", [])
+        end.settled = true
+        depth = 0
+        return settle(held, false, if succeeded(out) and why != null { Err(why) } else { out })
     }
 
     // Begin at `isolation`, under the fence in context when there is one.
     fun started(isolation: Isolation): Result<Isolation, DbError> {
         let f = fencing.fence() ?? return current().begin(isolation)
+        if guards.contains(f) {
+            return current().begin(isolation)
+        }
         if not fencesReady {
             current().execute("create table if not exists dovy_fences (name text primary key, token bigint not null)", [])?
             fencesReady = true
         }
         let l = current().begin(isolation)?
         match admitFence(f) {
-            Ok(_) -> return Ok(l)
+            Ok(_) -> {
+                fence = f
+                return Ok(l)
+            }
             Err(e) -> {
                 _ = current().execute("rollback", [])
                 return Err(e)
@@ -754,11 +1023,18 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return out
     }
 
-    // Roll back the transaction a failure or a cancellation left.
-    internal fun abandon(held: events.Held) {
+    // Roll back the transaction a failure or a cancellation left. One cut
+    // short while it committed may be there: then neither what waits for a
+    // commit nor what waits for a rollback runs.
+    internal fun abandon(held: events.Held, committing: Bool) {
         depth = 0
-        reading = false
         _ = current().execute("rollback", [])
+        if committing {
+            onCommit = []
+            onRollback = []
+            ended()
+            return
+        }
         let nothing: Result<Unit> = Ok(())
         _ = settle(held, false, nothing)
     }
@@ -787,17 +1063,139 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     fun late(limit: Duration?): DbError = DbError(DbErrorKind.TimedOut, "the transaction ran past its timeout of ${limit ?? 0s} and was rolled back")
 
     // Run `body` in the transaction open, which has to have `isolation`.
-    // Past `limit`, what `body` did is part of the transaction, which can
-    // then only roll back.
+    // When it fails, is cancelled or runs past `limit`, part of its work is
+    // in the transaction, which can then only roll back.
     fun joining<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
         holds(isolation)?
+        use joined = Joined(self)
         let r = within(limit, body)
-        if r != null {
-            return r
+        joined.ended = true
+        if r == null {
+            let e = late(limit)
+            doom(e)
+            return Err(e)
         }
-        let e = late(limit)
-        expired = e
-        return Err(e)
+        match r {
+            Ok(_) -> {}
+            Err(e) -> doom(DbError((e as? DbError)?.kind ?? DbErrorKind.Driver, "the transaction was rolled back: a method that joined it failed: ${e.message}"))
+        }
+        return r
+    }
+
+    // The open transaction can only roll back, because of `why`. The first
+    // reason is the one its caller is given.
+    internal fun doom(why: DbError) {
+        if doomed == null {
+            doomed = why
+        }
+    }
+
+    // Run `body` in a savepoint of the transaction open: when it fails, is
+    // cancelled or runs past `limit`, what it did is rolled back alone.
+    fun nesting<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
+        holds(isolation)?
+        going()?
+        let held = publishing
+        let mark = Mark("dovy_sp$depth", depth, doomed, onCommit.count, held, held?.count ?? 0, held?.checks ?? 0)
+        control("savepoint ${mark.point}")?
+        doomed = null
+        depth += 1
+        use nested = Nesting(self, mark)
+        let out = within(limit, body) ?? Err(late(limit))
+        let why = doomed
+        if succeeded(out) and why == null {
+            let released = control("release savepoint ${mark.point}")
+            nested.ended = true
+            depth = mark.depth
+            doomed = if gone { doomed } else { mark.doomed }
+            match released {
+                Ok(_) -> return out
+                Err(e) -> {
+                    doom(e)
+                    return Err(e)
+                }
+            }
+        }
+        unnest(mark)
+        nested.ended = true
+        return if succeeded(out) and why != null { Err(why) } else { out }
+    }
+
+    // Run `body` outside the transaction open, which waits: on a second
+    // connection, with no transaction. `body` does not run when the
+    // database has no other connection to give.
+    fun outside<R>(body: () -> Result<R>): Result<R> {
+        let other = match primary().another() {
+            Ok(d) -> d
+            Err(e) -> return Err(DbError(e.kind, "a method that runs outside the open transaction needs a second connection: ${e.detail}"))
+        }
+        let was = Suspended(second, depth, reading, level, doomed, gone, publishing, onReplica, versioned, onCommit, onRollback, touched, fence, guards)
+        let holds = fence
+        if holds != null {
+            var held = guards
+            held.add(holds)
+            guards = held
+        }
+        use back = Resuming(self, was, other)
+        second = other
+        depth = 0
+        versioned = []
+        onCommit = []
+        onRollback = []
+        touched = []
+        reading = false
+        ended()
+        return events.notHolding { __unbound(openTransaction, body) }
+    }
+
+    internal fun resume(was: Suspended) {
+        second = was.on
+        depth = was.depth
+        reading = was.reading
+        level = was.level
+        doomed = was.doomed
+        gone = was.gone
+        publishing = was.publishing
+        onReplica = was.onReplica
+        versioned = was.versioned
+        onCommit = was.onCommit
+        onRollback = was.onRollback
+        touched = was.touched
+        fence = was.fence
+        guards = was.guards
+    }
+
+    // Take back what a `Nested` method did: its writes, and the events and
+    // the actions that wait for the commit.
+    internal fun unnest(mark: Mark) {
+        depth = mark.depth
+        if gone {
+            return
+        }
+        doomed = mark.doomed
+        match control("rollback to savepoint ${mark.point}") {
+            Ok(_) -> {}
+            Err(e) -> doom(DbError(e.kind, "the transaction was rolled back: a nested method failed and could not be rolled back alone: ${e.detail}"))
+        }
+        onCommit = onCommit.take(mark.hooks)
+        mark.held?.forget(mark.waiting, mark.before)
+    }
+
+    // A statement of the transaction itself.
+    fun control(text: String): Result<Exec, DbError> = watched(text, current().execute(text, []))
+
+    // Run `body` with every write an error when `readOnly`.
+    fun readOnlyIf<R>(readOnly: Bool, body: () -> Result<R>): Result<R> {
+        if not readOnly or reading {
+            return body()
+        }
+        reading = true
+        use end = ReadOnly(self)
+        return body()
+    }
+
+    internal fun writesAgain() {
+        reading = false
     }
 
     // Whether the transaction open has the guarantees of `isolation`: its
@@ -876,7 +1274,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     fun ended() {
         onReplica = -1
         level = Isolation.Default
-        expired = null
+        doomed = null
+        gone = false
+        publishing = null
+        fence = null
         for t in touched {
             evict(t)
         }
@@ -898,12 +1299,14 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // transaction, an error that `isTransient` (a conflict, a deadlock)
     // runs the whole transaction again, a new one each time, up to `times`
     // attempts, waiting `delay`, then `backoff` times longer each time.
-    // Inside one, it joins it and is not retried: the outermost retries.
+    // Inside one, it joins it and is not retried: the outermost retries. A
+    // method that runs outside it is retried, since it is whole.
     // `on`: the kinds of error retried (`@Retry(on = ["Conflict"])`), or
     // with none, the transient ones. `isolation` and `timeout` are each
     // attempt's.
     pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
-        if depth > 0 {
+        let apart = propagation == Propagation.RequiresNew or propagation == Propagation.NotSupported
+        if depth > 0 and not apart {
             return run(propagation, readOnly, isolation, timeout, body)
         }
         var attempt = 1
@@ -927,8 +1330,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     // Run `body` as `@Transactional` asks (24.6): joining the transaction
-    // open, in a savepoint of it, or in one of its own, as `propagation`
-    // says; with `readOnly`, a write inside it is an error. The transaction
+    // open, in a savepoint of it, in one of its own or in none, as
+    // `propagation` says; with `readOnly`, a write inside it is an error. The transaction
     // has the guarantees of `isolation`, or `body` does not run; past
     // `timeout`, `body` is cancelled and the transaction rolled back.
     pub fun run<R>(propagation: Propagation, readOnly: Bool, isolation: Isolation = Isolation.Default, timeout: Duration? = null, body: () -> Result<R>): Result<R> {
@@ -937,48 +1340,37 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 if depth == 0 {
                     return Err(DbError(DbErrorKind.Driver, "a `Mandatory` transactional method was called outside a transaction"))
                 }
-                return joining(isolation, timeout, body)
+                return readOnlyIf(readOnly) { joining(isolation, timeout, body) }
             }
             Propagation.Never | Propagation.Supports | Propagation.NotSupported -> {
                 if isolation != Isolation.Default or timeout != null {
                     return Err(DbError(DbErrorKind.Driver, "`isolation` and `timeout` are for a transaction, and `$propagation` starts none"))
                 }
-                if propagation == Propagation.Never and depth > 0 {
+                if depth == 0 {
+                    return readOnlyIf(readOnly, body)
+                }
+                if propagation == Propagation.Never {
                     return Err(DbError(DbErrorKind.Driver, "a `Never` transactional method was called inside a transaction"))
                 }
-                return body()
+                if propagation == Propagation.NotSupported {
+                    return outside { readOnlyIf(readOnly, body) }
+                }
+                return readOnlyIf(readOnly) { joining(isolation, timeout, body) }
             }
             Propagation.Nested -> {
-                if depth == 0 {
-                    return guarded(readOnly, isolation, timeout, body)
+                return readOnlyIf(readOnly) {
+                    if depth == 0 { begun(isolation, timeout, body) } else { nesting(isolation, timeout, body) }
                 }
-                holds(isolation)?
-                let point = "dovy_sp$depth"
-                current().execute("savepoint $point", [])?
-                depth += 1
-                let out = within(timeout, body) ?? Err(late(timeout))
-                depth -= 1
-                match out {
-                    Ok(_) -> current().execute("release savepoint $point", [])?
-                    Err(_) -> current().execute("rollback to savepoint $point", [])?
-                }
-                return out
+            }
+            Propagation.RequiresNew if depth > 0 -> {
+                return outside { readOnlyIf(readOnly) { begun(isolation, timeout, body) } }
             }
             else -> {
-                if depth > 0 {
-                    return joining(isolation, timeout, body)
+                return readOnlyIf(readOnly) {
+                    if depth == 0 { begun(isolation, timeout, body) } else { joining(isolation, timeout, body) }
                 }
-                return guarded(readOnly, isolation, timeout, body)
             }
         }
-    }
-
-    fun guarded<R>(readOnly: Bool, isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
-        let before = reading
-        reading = readOnly
-        let out = begun(isolation, limit, body)
-        reading = before
-        return out
     }
 
     // Apply the migrations not applied yet, in the order of their names,
@@ -1004,20 +1396,25 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 continue
             }
             driver.execute("begin", [])?
-            for statement in statements(upSection(m.text)) {
-                match driver.execute(statement, []) {
-                    Ok(_) -> {}
-                    Err(e) -> {
-                        driver.execute("rollback", [])?
-                        return Err(DbError(e.kind, "${m.name}: ${e.detail}"))
-                    }
+            match applying(m) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    _ = driver.execute("rollback", [])
+                    return Err(DbError(e.kind, "${m.name}: ${e.detail}"))
                 }
             }
-            driver.execute("insert into dovy_migrations (name) values (?)", [SqlValue.Text(m.name)])?
-            driver.execute("commit", [])?
             out.add(m.name)
         }
         return Ok(out)
+    }
+
+    fun applying(m: Migration): Result<Unit, DbError> {
+        for statement in statements(upSection(m.text), driver.dialect()) {
+            driver.execute(statement, [])?
+        }
+        driver.execute("insert into dovy_migrations (name) values (?)", [SqlValue.Text(m.name)])?
+        driver.execute("commit", [])?
+        return Ok(())
     }
 
     // Apply the `.sql` files of a directory, `0001_create_todos.sql` and
@@ -1060,7 +1457,7 @@ value CachedRead(rows: Rows, until: Instant)
 value WriteTarget(kind: String, table: String)
 
 fun writeTarget(text: String): WriteTarget? {
-    let t = text.trim().lower()
+    let t = bare(text)
     for (kind, head) in [("insert", "insert into "), ("update", "update "), ("delete", "delete from ")] {
         if t.startsWith(head) {
             return WriteTarget(kind, firstWord(t.slice(StrIndex(head.byteCount)).trim()))
@@ -1105,7 +1502,7 @@ lazy let filtersOffKey: ContextKey<List<String>> = ContextKey<List<String>>()
 // and the `migrate` package read it.
 pub fun upSection(text: String): String {
     var at = 0
-    for line in text.split("\n") {
+    for line in text.replace("\r", "\n").split("\n") {
         if line.trim().lower() == "-- down" {
             return text.__slice(0, at)
         }
@@ -1144,93 +1541,222 @@ fun text(v: SqlValue): String = match v {
     else -> v.show()
 }
 
-// The statements of a migration's SQL: split at `;` outside quotes
-// (`'...'`, `"..."`), PostgreSQL's dollar quotes (`$$...$$`, `$f$...$f$`)
-// and comments, which are left out.
-pub fun statements(text: String): List<String> {
-    var out: List<String> = []
+// The statements of a migration's SQL, split at each `;` that ends one: not
+// in quotes, in PostgreSQL's dollar quotes (`$$...$$`, `$f$...$f$`), nor in
+// the body of a trigger or a procedure (`begin ... end`). Comments are left
+// out, except those a database reads: hints (`/*+ */`), and MySQL's
+// `/*! */`. `dialect` (`Driver.dialect`) says what databases read
+// differently; a line of a file ends at `\n`, `\r` or both.
+pub fun statements(text: String, dialect: String = ""): List<String> {
+    let cut = Splitter(text.chars().toList(), dialect)
+    cut.run()
+    return cut.out
+}
+
+class Splitter(cs: List<Char>, dialect: String) {
+    internal var out: List<String> = []
     let current = StringBuilder()
-    let cs = text.chars().toList()
     var i = 0
-    let n = cs.count
-    while i < n {
-        let c = cs[i]
-        let next = if i + 1 < n then cs[i + 1] else ' '
-        if c == '-' and next == '-' {
-            while i < n and cs[i] != '\n' {
-                i += 1
-            }
-            continue
-        }
-        if c == '/' and next == '*' {
-            i += 2
-            while i + 1 < n and not (cs[i] == '*' and cs[i + 1] == '/') {
-                i += 1
-            }
-            i += 2
-            continue
-        }
-        if c == '\'' or c == '"' or c == '`' {
-            current.appendChar(c)
-            i += 1
-            while i < n {
+    // The word being read, those the statement begins with, and the one
+    // before the last.
+    let word = StringBuilder()
+    var words: List<String> = []
+    var before = ""
+    // How many `begin` and `case` are open in a body.
+    var depth = 0
+    // Inside a `/*! */`, which is sent as it is.
+    var special = false
+
+    let mysql: Bool = dialect == "mysql"
+    let nests: Bool = dialect == "postgres" or dialect == "dovydb"
+    let dollars: Bool = dialect != "mysql" and dialect != "sqlite"
+
+    fun at(k: Int): Char = if k >= 0 and k < cs.count { cs[k] } else { '\0' }
+
+    fun isWord(c: Char): Bool = c.isAlphanumeric or c == '_'
+
+    // Copy the next `n` characters.
+    fun copy(n: Int) {
+        for k in 0..<n {
+            if i < cs.count {
                 current.appendChar(cs[i])
-                if cs[i] == c {
-                    if i + 1 < n and cs[i + 1] == c {
-                        current.appendChar(c)
-                        i += 2
-                        continue
-                    }
-                    break
-                }
                 i += 1
             }
-            i += 1
-            continue
         }
-        if c == '$' {
-            // A dollar quote: `$tag$` up to the same `$tag$`.
-            var j = i + 1
-            while j < n and (cs[j].isAlphanumeric or cs[j] == '_') {
-                j += 1
-            }
-            if j < n and cs[j] == '$' and not (j > i + 1 and cs[i + 1].isDigit) {
-                let tag = cs.slice(i, j + 1)
-                for t in tag {
-                    current.appendChar(t)
-                }
-                i = j + 1
-                while i < n {
-                    if cs[i] == '$' and i + tag.count <= n and cs.slice(i, i + tag.count) == tag {
-                        for t in tag {
-                            current.appendChar(t)
-                        }
-                        i += tag.count
-                        break
-                    }
-                    current.appendChar(cs[i])
-                    i += 1
-                }
+    }
+
+    internal fun run() {
+        // A byte order mark is not of the SQL.
+        if at(0) == '\u{FEFF}' {
+            i = 1
+        }
+        while i < cs.count {
+            let c = cs[i]
+            if isWord(c) {
+                word.appendChar(c)
+                copy(1)
                 continue
             }
-        }
-        if c == ';' {
-            let s = current.build().trim()
-            if s != "" {
-                out.add(s)
+            wordEnds()
+            let next = at(i + 1)
+            if c == '-' and next == '-' and (not mysql or i + 2 >= cs.count or at(i + 2) <= ' ') or c == '#' and mysql {
+                while i < cs.count and cs[i] != '\n' and cs[i] != '\r' {
+                    i += 1
+                }
+            } else if c == '/' and next == '*' {
+                comment()
+            } else if special and c == '*' and next == '/' {
+                special = false
+                copy(2)
+            } else if c == '\'' or c == '"' or c == '`' {
+                quoted(c)
+            } else if c == '[' and dialect == "sqlite" {
+                while i < cs.count and cs[i] != ']' {
+                    copy(1)
+                }
+                copy(1)
+            } else if c == '$' and dollars and not isWord(at(i - 1)) and at(i - 1) != '$' and tagEnd() > 0 {
+                let tag = cs.slice(i, tagEnd())
+                copy(tag.count)
+                while i < cs.count and not (cs[i] == '$' and i + tag.count <= cs.count and cs.slice(i, i + tag.count) == tag) {
+                    copy(1)
+                }
+                copy(tag.count)
+            } else if c == ';' and depth == 0 and not special {
+                i += 1
+                ends()
+            } else {
+                if c > ' ' {
+                    // `end; if` is not the end of an `if`.
+                    before = ""
+                }
+                copy(1)
             }
-            current.clear()
-            i += 1
-            continue
         }
-        current.appendChar(c)
-        i += 1
+        wordEnds()
+        ends()
     }
-    let last = current.build().trim()
-    if last != "" {
-        out.add(last)
+
+    // The statement read so far is over.
+    fun ends() {
+        let s = current.build().trim()
+        if s != "" {
+            out.add(s)
+        }
+        current.clear()
+        words = []
+        before = ""
+        depth = 0
     }
-    return out
+
+    // A comment is a space, so that it parts two words. One that does not
+    // end is left for the database to refuse.
+    fun comment() {
+        let mark = if at(i + 2) == 'M' { at(i + 3) } else { at(i + 2) }
+        if mysql and mark == '!' {
+            special = true
+            copy(if at(i + 2) == 'M' { 4 } else { 3 })
+            while at(i).isDigit {
+                copy(1)
+            }
+            return
+        }
+        var open = 1
+        var k = i + 2
+        while k < cs.count and open > 0 {
+            if cs[k] == '*' and at(k + 1) == '/' {
+                open -= 1
+                k += 2
+            } else if nests and cs[k] == '/' and at(k + 1) == '*' {
+                open += 1
+                k += 2
+            } else {
+                k += 1
+            }
+        }
+        if open > 0 or at(i + 2) == '+' {
+            copy(k - i)
+        } else {
+            i = k
+            current.append(" ")
+        }
+    }
+
+    // Up to the end of what `q` quotes; `qq` is one inside. A backslash
+    // takes the next character with it in MySQL, and in an `E'...'`.
+    fun quoted(q: Char) {
+        let escapes = q != '`' and mysql or q == '\'' and dollars and (at(i - 1) == 'E' or at(i - 1) == 'e') and not isWord(at(i - 2))
+        copy(1)
+        while i < cs.count {
+            if escapes and cs[i] == '\\' {
+                copy(2)
+            } else if cs[i] == q {
+                if at(i + 1) != q {
+                    break
+                }
+                copy(2)
+            } else {
+                copy(1)
+            }
+        }
+        copy(1)
+    }
+
+    // Where the `$tag$` at `i` ends, or 0 when there is none.
+    fun tagEnd(): Int {
+        var j = i + 1
+        while isWord(at(j)) {
+            j += 1
+        }
+        return if at(j) == '$' and not at(i + 1).isDigit { j + 1 } else { 0 }
+    }
+
+    fun wordEnds() {
+        let w = word.build().lower()
+        if w == "" {
+            return
+        }
+        word.clear()
+        let last = before
+        before = w
+        if words.count < 12 {
+            words.add(w)
+        }
+        // MariaDB's block of statements, whose `begin` came before `not`.
+        if words.count == 2 and w == "not" and words[0] == "begin" {
+            depth = 1
+            return
+        }
+        if not hasBody() {
+            return
+        }
+        if w == "begin" and not nests or w == "atomic" and last == "begin" or w == "case" and last != "end" {
+            depth += 1
+        } else if last == "end" and ["if", "loop", "while", "repeat", "for"].contains(w) {
+            // The `end` was of one of these, which are not counted.
+            depth += 1
+        } else if w == "end" and depth > 0 {
+            depth -= 1
+        }
+    }
+
+    // Whether the statement makes what has a body of statements, or is one.
+    fun hasBody(): Bool {
+        if words.count > 1 and words[0] == "begin" and words[1] == "not" {
+            return true
+        }
+        if words[0] != "create" and words[0] != "alter" {
+            return false
+        }
+        for w in words {
+            match w {
+                "trigger" | "procedure" | "function" | "event" | "package" -> return true
+                "table" | "view" | "index" | "schema" | "database" | "type" | "sequence" -> return false
+                else -> {}
+            }
+        }
+        return false
+    }
 }
 
 // ------------------------------------------------------------- mapping
@@ -1325,11 +1851,9 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
         }
         return Err(DbError(DbErrorKind.Mapping, "`$column`: `$name` is not a `${T.name}`"))
     } else if T.kind == Value and T.fields.count == 1 {
-        let (x, found) = validation.decoded<T, DbError> { Ok(T.construct { f -> fromValue(v, column)? }) }?
-        if found.count > 0 {
-            return Err(DbError(DbErrorKind.Mapping, "`$column`: ${found.map { it.message }.join("; ")}"))
-        }
-        return Ok(x)
+        return validation.decode<T, DbError>({ found ->
+            DbError(DbErrorKind.Mapping, "`$column`: ${found.map { it.message }.join("; ")}")
+        }) { Ok(T.construct { f -> fromValue(v, column)? }) }
     } else {
         compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
     }
@@ -1373,11 +1897,9 @@ fun column<F>(v: F): SqlValue? {
 // Row `i` of `rows` as a `T`, each field read from the column of its
 // name, and each relation not loaded.
 pub fun decodeRow<T>(rows: Rows, i: Int): Result<T, DbError> {
-    let (x, found) = validation.decoded<T, DbError> { decodeAt(rows, rows.rows[i], "") }?
-    if found.count > 0 {
-        return Err(DbError(DbErrorKind.Mapping, ValidationErrors(found).message))
+    return validation.decode<T, DbError>({ found -> DbError(DbErrorKind.Mapping, ValidationErrors(found).message) }) {
+        decodeAt(rows, rows.rows[i], "")
     }
-    return Ok(x)
 }
 
 // A row as a `T` whose columns are named after `prefix`: the fields of an
@@ -1541,6 +2063,11 @@ fun opened(v: SqlValue, column: String): Result<SqlValue, DbError> {
 
 // ------------------------------------------------------------ relations
 
+// The relation at `path`, `orders` or `orders.lines`, was read with the row
+// (24.6): `Customer[Loaded("orders")]`.
+@WhenMissing("add `@Load({path})` to the repository method that read it, call `repo.load(x, {path})`, or mark the parameter `@Loaded({path})`")
+pub fact Loaded(path: String) depends path
+
 // A relation of a row (24.6): the related rows once a query with `@Load`
 // or `load` has read them. Reading one not loaded fails, naming it; a
 // relation is never read behind the program's back.
@@ -1555,6 +2082,166 @@ pub value Rel<T>(items: List<T> = []) {
 }
 
 pub fun loaded<T>(value: T): Rel<T> = Rel([value])
+
+// What a method written by hand gives in place of a method of a
+// `@Repository` trait (24.6), which promises relations: the compiler puts
+// these around its results where it does not know that they are loaded.
+
+// `got`, whose rows have the relations at `paths`, those of the `@Load` of
+// the method replaced.
+pub fun withLoaded<V>(got: V, paths: List<String>, method: String): V {
+    for path in paths {
+        require(hasLoaded(got, path), "`$method` gives a row whose `$path` is not loaded, and the method it replaces loads it: call `load`, or give the rows with `sql.loaded`")
+    }
+    return got
+}
+
+// `got`, the row or the rows that an `insert`, a `save` or a `load` gives
+// for `given`: they have the relations of `given`, and the one at `path`
+// for `load(given, path)`. `T` is the type of the rows.
+pub fun withRelations<V, G, T>(got: V, given: G, path: String, method: String): V {
+    var before: List<T> = []
+    addRows(given, &before)
+    var after: List<T> = []
+    addRows(got, &after)
+    if path != "" {
+        for x in after {
+            require(hasLoaded(x, path), "`$method` gives a row whose `$path` is not loaded")
+        }
+    }
+    require(keepsLoaded(before, after, path.split(".")[0]), "`$method` gives a row without a relation that is loaded in the one it was given: give that one, or a copy of it")
+    return got
+}
+
+fun hasLoaded<V>(v: V, path: String): Bool {
+    comptime if V.kind == Nullable {
+        let x = v ?? return true
+        return hasLoaded(x, path)
+    } else if V.name == "Result" {
+        match v {
+            Ok(x) -> return hasLoaded(x, path)
+            Err(_) -> return true
+        }
+    } else if V.name == "List" {
+        for x in v {
+            if not hasLoaded(x, path) {
+                return false
+            }
+        }
+        return true
+    } else if V.fields.count > 0 {
+        let parts = path.split(".")
+        let rest = parts.drop(1).join(".")
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                if f.name == parts[0] {
+                    let rel = v.get(f)
+                    return rel.isLoaded and (rest == "" or hasLoaded(rel.value, rest))
+                }
+            } else if f.type.name == "List" {
+                // A page holds its rows in a list.
+                if not hasLoaded(v.get(f), path) {
+                    return false
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
+
+// The rows that `v` holds, added to `out`.
+fun addRows<V, T>(v: V, out: inout List<T>) {
+    comptime if V.kind == Nullable {
+        let x = v ?? return
+        addRows(x, &out)
+    } else if V.name == "Result" {
+        match v {
+            Ok(x) -> addRows(x, &out)
+            Err(_) -> {}
+        }
+    } else if V.name == "List" {
+        for x in v {
+            addRows(x, &out)
+        }
+    } else {
+        out.add(v)
+    }
+}
+
+// Whether each relation loaded in all of `given` is in all of `got`, and
+// in the rows below, but for the relation `but`.
+fun keepsLoaded<V>(given: List<V>, got: List<V>, but: String): Bool {
+    if got.isEmpty {
+        return true
+    }
+    if given.isEmpty {
+        // Nothing says which relations a row had: all of them, since what
+        // holds of every row of an empty list is anything.
+        return allLoaded(got)
+    }
+    comptime if V.kind == Nullable {
+        var before: List<V.inner> = []
+        addRows(given, &before)
+        var after: List<V.inner> = []
+        addRows(got, &after)
+        return keepsLoaded(before, after, but)
+    } else if V.name == "List" {
+        var before: V = []
+        var after: V = []
+        for xs in given {
+            before.addAll(xs)
+        }
+        for xs in got {
+            after.addAll(xs)
+        }
+        return keepsLoaded(before, after, but)
+    } else if V.fields.count > 0 {
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                if f.name != but and given.all({ x -> x.get(f).isLoaded }) {
+                    if not got.all({ x -> x.get(f).isLoaded }) {
+                        return false
+                    }
+                    if not keepsLoaded(given.map { x -> x.get(f).value }, got.map { x -> x.get(f).value }, "") {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
+
+// Whether every relation of the rows of `v` is loaded, and of the rows below.
+fun allLoaded<V>(v: V): Bool {
+    comptime if V.kind == Nullable {
+        let x = v ?? return true
+        return allLoaded(x)
+    } else if V.name == "List" {
+        for x in v {
+            if not allLoaded(x) {
+                return false
+            }
+        }
+        return true
+    } else if V.fields.count > 0 {
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                let rel = v.get(f)
+                if not rel.isLoaded or not allLoaded(rel.value) {
+                    return false
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
 
 // A typed query in groups (`Query.groupBy`): each aggregate gives a map
 // from the text of each group's key to its value.

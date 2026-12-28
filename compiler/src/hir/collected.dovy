@@ -66,6 +66,7 @@ pub const ITEM_FUNC: Int = 3
 pub const ITEM_CONST: Int = 4
 pub const ITEM_ANNOTATION: Int = 5
 pub const ITEM_ALIAS: Int = 6
+pub const ITEM_FACT: Int = 7
 
 // A member of a type: `kind` is one of the constants below, `id` its
 // function, or its place among the fields or the variants.
@@ -364,6 +365,9 @@ pub class Collected(c: Collector) {
     // The value type holding the fields of trait `t`.
     pub fun traitParts(t: Int): Int = c.traitParts[t] ?? -1
 
+    // Whether the field `i` of the type `adt` is `@Hidden`.
+    pub fun isHidden(adt: Int, i: Int): Bool = c.isHidden(adt, i)
+
     // The trait whose field `name` of type `adt` is, if it is one.
     pub fun traitFieldOwner(adt: Int, name: String): String? {
         let tr = c.traitStateRefs[adt] ?? return null
@@ -635,6 +639,56 @@ pub class Collected(c: Collector) {
     // Where the code of `f` is written when an annotation's `quote` made
     // it, or null.
     pub fun quotedAt(f: Int): QuotedAt? = c.quotedAt[f]
+
+    pub fun fileText(file: Int): String = c.files[file].text
+
+    // Where the trait is written that the type `adt` was made for by an
+    // annotation, whose code stands after the text of the file, or -1.
+    fun madeFor(adt: Int, file: Int): Int {
+        for imp in c.program.adts[adt].impls {
+            for t in c.traitSyntax {
+                if t.id == imp.traitRef.id and t.file == file and t.tree === c.files[file] {
+                    let n = t.tree.child(t.node, Kind.NAME)
+                    let at = t.tree.starts[if n >= 0 then n else t.node]
+                    if at < c.written[file] {
+                        return at
+                    }
+                }
+            }
+        }
+        return -1
+    }
+
+    // Where the type is written that the compiler wrote `f` for, such as
+    // the `show()` of a type that has none, or -1.
+    pub fun writtenFor(f: Int): Int {
+        let src = source(f)
+        let owner = c.program.funcs[f].owner
+        // The code of a wrapping annotation is where the annotation is.
+        let asked = wrapAts[f]
+        if asked != null and wrapNames[f] != null and src.kind == SOURCE_GENERATED {
+            return asked
+        }
+        if owner < 0 or src.node < 0 {
+            return -1
+        }
+        // What `@Transactional` runs around a method is where that method
+        // is.
+        let around = c.genAt[f] ?? -1
+        if around >= 0 {
+            return around
+        }
+        if src.tree === c.files[src.file] {
+            return if src.tree.starts[src.node] < c.written[src.file] then -1 else self.madeFor(owner, src.file)
+        }
+        for a in c.syntax {
+            if a.id == owner and a.file == src.file and a.tree === c.files[a.file] {
+                let n = a.tree.child(a.node, Kind.NAME)
+                return a.tree.starts[if n >= 0 then n else a.node]
+            }
+        }
+        return -1
+    }
 
     // Where the annotation that wrapped `f` is written, or -1.
     pub fun wrapAt(f: Int): Int = wrapAts[f] ?? (c.genAt[f] ?? -1)
@@ -1265,11 +1319,41 @@ pub class Collected(c: Collector) {
         return ty
     }
 
+    // The type written at `node` as `resolveType` reads it, which may have
+    // conditions, itself or in its parts (32.2): `wholeFound` gives them
+    // afterwards.
+    pub fun resolveWhole(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)?): Type {
+        let outer = c.scope
+        let outerMeta = c.metaHook
+        // Whether a declaration has such a type does not depend on the
+        // bodies already checked.
+        let parts = c.program.parts
+        c.scope = scope
+        c.metaHook = meta
+        let ty = c.resolveWhole(file, tree, node, selfAdt)
+        c.scope = outer
+        c.metaHook = outerMeta
+        c.program.parts = parts
+        return ty
+    }
+
+    pub fun wholeFound(): Within = c.wholeFound
+
+    // `ty` as it is shown, with the names of its conditions.
+    pub fun shownWithin(ty: Type, w: Within): String = c.shownWithin(ty, w)
+
+    // Whether `adt` is what a `@Builder` declared.
+    pub fun builds(adt: Int): Bool = c.builds(adt)
+
+    // Whether `name` is that of a type a `@Builder` declared.
+    pub fun buildsNamed(name: String): Bool = c.builders.any { b -> c.program.adts[b.builder].name == name }
+
     // The condition of the alias the last held type named, or -1.
     pub fun condFound(): Int = c.condFound
 
     pub fun clearCond() {
         c.condFound = -1
+        c.wholeFound = Within()
     }
 
     // A trait named with its type arguments in a body, as `resolveType`; null
@@ -1329,6 +1413,9 @@ pub class Collected(c: Collector) {
 
     // The type arguments written on `node`: `<A, B>`.
     // A trait named with its type arguments, or null (reported).
+    // What `dovy audit` says of the named facts (13.6).
+    pub fun trustedFacts(shown: List<String>): String = c.trustedFacts(shown)
+
     pub fun traitRefAt(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? = c.traitRef(file, tree, node, selfAdt)
 
     pub fun typeArgNodes(tree: Tree, node: Int): List<Int> = typeArgs(tree, node).nodes
@@ -1692,6 +1779,9 @@ pub class Collected(c: Collector) {
             if c.program.annotationDefs[u.ann].name != name {
                 continue
             }
+            if name == "Transactional" and not c.hasTransaction(u) {
+                continue
+            }
             if u.on == ON_FUNC {
                 out.add(u.id)
             } else if u.on == ON_ADT {
@@ -1811,7 +1901,25 @@ pub class Collected(c: Collector) {
 
     pub get costsDeep: Bool = c.layout.costsDeep
 
+    // The lines that the places of `f` are in, as they were written.
+    pub fun linesOf(f: Int): List<String> {
+        let src = source(f)
+        if self.writtenFor(f) < 0 and src.tree !== c.files[src.file] {
+            return src.tree.text.split("\n")
+        }
+        let written = c.layout.asWritten
+        return (if src.file < written.count then written[src.file] else c.files[src.file].text).split("\n")
+    }
+
     pub get factsOf: String? = c.layout.factsOf
+
+    // What is made of a condition that is not proved (32.8).
+    pub get unproved: String = c.layout.unproved
+
+    pub get onlyChecked: Bool = c.layout.onlyChecked
+
+    pub get keepsKnown: Bool = c.layout.keepsKnown
+
     pub get costsCounts: Bool = c.layout.costsCounts
 
     // Whether the build enables the feature `name` (chapter 12.7).
@@ -2121,6 +2229,9 @@ pub class Collected(c: Collector) {
         }
         return true
     }
+
+    // The project of each file, the prelude left out.
+    pub get fileScopes: List<Int> = c.layout.fileScope
 
     // Whether `file` is of the project checked, not of a dependency.
     pub fun inProject(file: Int): Bool = file < c.files.count and (file >= c.layout.fileScope.count or c.layout.fileScope[file] == 0)

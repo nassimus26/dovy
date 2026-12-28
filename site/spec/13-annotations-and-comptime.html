@@ -217,7 +217,7 @@ annotation Route(method: String, path: String) on Function</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li>An annotation is declared like a value type, with the <code>annotation</code> keyword. Its parameters are its data.</li>
-<li><code>on</code> lists where it may be used: <code>Type</code>, <code>Function</code>, <code>Field</code>, <code>Parameter</code>, <code>Variant</code>, <code>Property</code>, <code>Constant</code>, <code>Import</code>, and <code>TypeArgument</code> for validation constraints written on a type argument or a result type (<code>List&lt;@Email String&gt;</code>, 24.1). Several targets are separated by commas. Without <code>on</code>, it may be used anywhere.</li>
+<li><code>on</code> lists where it may be used: <code>Type</code>, <code>Function</code>, <code>Field</code>, <code>Parameter</code>, <code>Variant</code>, <code>Property</code>, <code>Constant</code>, <code>Import</code>, <code>Fact</code>, and <code>TypeArgument</code> for validation constraints written on a type argument or a result type (<code>List&lt;@Email String&gt;</code>, 24.1). Several targets are separated by commas. Without <code>on</code>, it may be used anywhere.</li>
 <li>An annotation with nothing else is <strong>metadata</strong>: it does nothing by itself and can be read by compile-time code.</li>
 <li>Annotations have visibility and are imported like any other declaration.<details class="more"><summary>Read more</summary>
 <p>Their names are their own, read only after <code>@</code>, so an annotation may share a name with a type, a function or a constant: the prelude has both <code>@Range</code> (24.2) and <code>Range&lt;T&gt;</code> (7.8). <code>import pkg.{Name}</code> imports both when the package has both.</p>
@@ -468,22 +468,59 @@ fun main() {
 <p>Names are hygienic: a local introduced inside a quote never captures or shadows a name of the code around it, and a name the quote uses refers to what it meant where the quote was written, not at the insertion point.</p>
 <p>Errors in generated code point at the quote, with a note naming the annotation and the declaration it applied to.</p>
 <p>Annotations run in source order of their declarations, each annotation once per target, and an annotation cannot see the members another adds in the same pass: what one generates is visible to the next pass only, and a cycle between passes is an error.</p>
-<p><strong>Facts.</strong> A fact is a compile-time tag on a value's type, declared by a library: <code>fact Loaded(path: String) on Row</code>.</p>
-<p>A function's result can state the facts it gives (<code>target.gives(Loaded("orders"))</code>), a parameter can require them (<code>@Requires(Loaded("orders"))</code>, or a library's own shorthand such as <code>@Loaded("orders")</code>), and a member can be declared to need one.</p>
-<p>The compiler carries facts with the value through <code>let</code>, <code>if</code>, <code>match</code>, collections and <code>copy</code>, the way it carries a narrowed nullable type, and reading a member whose fact is missing is a compile error whose text the library writes.</p>
-<p>Facts cost nothing at run time: they exist only in the compiler, and they are shown in messages and the editor as <code>Customer[orders]</code>.</p>
+<p><strong>Facts.</strong> A fact is a compile-time tag on a value's type, declared by a package. A function's result type names the facts it gives, a parameter's type names those it needs, and a call without them is a compile error:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Line(item: String, price: Int)
+
+value Order(id: Int, note: String, lines: List&lt;Line&gt;) {
+    pub fun total(): Int = lines.sumOf { it.price }
+}
+
+fact Paid on Order depends id, lines
+
+@Gives
+fun pay(o: Order, amount: Int): Result&lt;Order[Paid], String&gt; =
+    if amount &gt;= o.total() { Ok(o) } else { Err("$amount is not enough") }
+
+fun ship(o: Order[Paid]): String = "shipped ${o.id}"
+
+fun main(): Result&lt;Unit, String&gt; {
+    let order = Order(1, "", [Line("lamp", 30)])
+    // ship(order) is an error: `ship` needs `Paid` on `o`, which is not known here
+    let paid = pay(order, 30)?
+    print(ship(paid))
+    print(ship(paid.copy(note = "ring twice")))
+    return Ok(())
+}</code></pre></div>
+<p><code>fact</code> is followed by its name, what it is given if anything, the type or the trait its values have after <code>on</code> (left out, it is a fact of any type), and what it speaks of after <code>depends</code>.</p>
+<p>The compiler carries facts with the value through <code>let</code>, <code>if</code>, <code>match</code>, <code>?</code>, collections, lambdas and what they give, tasks and <code>copy</code>, the way it carries a narrowed nullable type. Facts cost nothing at run time: they exist only in the compiler.</p>
 <p>A fact declared this way is an opaque condition of <a href="32-facts.html#327-opaque-conditions">chapter 32</a>, which gives the rules every kind of fact follows, narrowing and conditions on numbers included.</p>
 <p>The rules for facts:</p>
 <ul>
-<li><strong>A fact belongs to the static type of an expression</strong>, written <code>T[f1, f2]</code>; <code>T[f1]</code> is a subtype of <code>T</code>, and <code>T[f1, f2]</code> of <code>T[f1]</code>. A function's parameter and result types can name facts; nothing else can.</li>
-<li><strong>Introduction.</strong> Only a function the fact's declaring package marks with <code>gives(...)</code> introduces a fact, and the package is trusted for it, as a library is trusted for its <code>unsafe</code> code.<details class="more"><summary>Read more</summary>
-<p>A library generating such a function must establish what the fact promises in the code it generates (for <code>Loaded("orders")</code>, that the relation was read).</p>
-<p>Whether a package's facts are trustworthy is a review question like any <code>unsafe</code>; <code>dovy audit</code> lists every fact a build trusts and who gives it.</p>
+<li><strong>A fact belongs to the static type of an expression</strong>, written <code>T[f1, f2]</code>; <code>T[f1]</code> is a subtype of <code>T</code>, and <code>T[f1, f2]</code> of <code>T[f1]</code>.<details class="more"><summary>Read more</summary>
+<p>A function's receiver, parameter and result types can name facts, also inside other types, <code>Result&lt;List&lt;Order[Paid]&gt;&gt;</code>; nothing else can but a bound of a function's type parameter.</p>
+<p>What a fact is given is a constant or a parameter of the function: <code>fun checked(o: Order, field: String): Order[Checked(field)]</code>.</p>
 </details></li>
+<li><strong>Introduction.</strong> Only a function marked <code>@Gives</code>, in the package that declares the fact, introduces it, and the package is trusted for it, as a library is trusted for its <code>unsafe</code> code.<details class="more"><summary>Read more</summary>
+<p>A function whose result names a fact without <code>@Gives</code>, or a fact of another package, is held to it at each result. Whether a package's facts are trustworthy is a review question like any <code>unsafe</code>; <code>dovy audit</code> lists every fact a build trusts and who gives it.</p>
+</details></li>
+<li><strong>Given by an annotation.</strong> An annotation on functions of the package that declares a fact may give it too: <code>target.gives(Checked)</code> in its <code>apply</code>, alone or beside <code>target.wrap</code>.<details class="more"><summary>Read more</summary>
+<p>Each value of the result that the fact is about then has it, <code>Order?</code> and <code>Result&lt;List&lt;Order&gt;&gt;</code> included. What the annotation is given can be part of the fact, <code>target.gives(Under(max))</code>, and is then a constant where it is written.</p>
+<p>This is how a library's own <code>@Load("orders")</code> or <code>@Audited</code> says what a function returns.</p>
+</details></li>
+<li><strong>Messages.</strong> The error names the call, the value and the fact. The package that declares the fact writes what to do about it: <code>@WhenMissing("call </code>pay(order, amount)<code> first")</code> on the <code>fact</code>, where <code>{path}</code> stands for what the fact is given as <code>path</code>. Without it, the help names the functions that give the fact.</li>
 <li><strong>Joins.</strong> Where two branches meet (<code>if</code>, <code>match</code>, <code>??</code>) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is <code>List&lt;Row&gt;</code>.</li>
-<li><strong>Copies.</strong> <code>copy(...)</code> keeps the facts that do not depend on the replaced fields. Each fact declares what it depends on (<code>fact Loaded(path: String) on Row depends path</code>): <code>copy(orders = xs)</code> keeps <code>Loaded("orders")</code> only if <code>xs</code> itself has the facts the relation needs, otherwise it drops it.</li>
-<li><strong>Invalidation.</strong> Assigning a field that a fact depends on drops the fact from that variable from then on. A <code>var</code> of type <code>T[f]</code> cannot receive a <code>T</code> without the fact.</li>
-<li><strong>Generics.</strong> A bound may require facts: <code>fun total&lt;R: Row[Loaded("orders")]&gt;(r: R)</code>. Type arguments carry their facts.</li>
+<li><strong>Copies.</strong> <code>copy(...)</code> keeps the facts that do not depend on the replaced fields.<details class="more"><summary>Read more</summary>
+<p>Each fact declares what it depends on, fields or a parameter that holds the name of one (<code>fact Loaded(path: String) depends path</code>); one that declares nothing depends on every field.</p>
+<p>A fact depends on every field that says which thing it is about: a payment is that of one order, so <code>Paid</code> depends on <code>id</code> as well as on <code>lines</code>, and <code>paid.copy(id = 2)</code> is not paid.</p>
+<p><code>copy(orders = xs)</code> keeps <code>Loaded("orders")</code> only if <code>xs</code> itself has the facts the relation needs, otherwise it drops it.</p>
+</details></li>
+<li><strong>Variables.</strong> A <code>let</code> keeps the facts of its value; one that is given its value in the branches of an <code>if</code> or a <code>match</code> has those that every branch gives. A <code>var</code> has none, whatever it is assigned, as a null check does not narrow one: it can change. Keep the value in a <code>let</code>, and make a changed one with <code>copy</code>.</li>
+<li><strong>Members.</strong> <code>@Requires(Paid)</code> on a method, a property or a member of a trait says that what it is called on has the fact: <code>order.invoice()</code> is an error on an order that is not known to be paid.<details class="more"><summary>Read more</summary>
+<p>A member that implements or replaces another needs no fact that one does not ask for, and gives those it promises.</p>
+</details></li>
+<li><strong>Function values.</strong> A function that needs a fact is called, not passed: <code>orders.map { o -&gt; ship(o) }</code>.</li>
+<li><strong>Generics.</strong> A bound may require facts: <code>fun total&lt;R: Row[Loaded("orders")]&gt;(rows: List&lt;R&gt;)</code> asks for them on each row it is given. Type arguments carry their facts.</li>
+<li><strong>Fields that change.</strong> A fact cannot depend on a <code>var</code> field of a class: another holder of the object could change it unseen. A fact on a class that depends on nothing it names is the package's to keep.</li>
 </ul>
 <p>Wrapping replaces the function with one that calls the original:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Timed on Function {
@@ -500,7 +537,7 @@ fun main() {
 <details class="deep status"><summary>Implementation status</summary>
 <ul>
 <li>Status: <code>apply</code> is compiled in two forms.<details class="more"><summary>Read more</summary>
-<ul><li><code>target.wrap { call -&gt; ... }</code> wraps a free function or a method. The block is checked again for each function it wraps, with <code>target.argsType</code> and <code>target.returnType</code> bound to its types.</li><li>Inside the block: <code>call.proceed()</code>, <code>call.args</code>, <code>call.argument(name)</code>, <code>call.site</code> (the call's site, as user interfaces need, 30.2), and <code>target.name</code>, <code>target.qualifiedName</code> and <code>target.params</code>.</li><li>A <code>lazy let</code> at the start of the block is made once per wrapped function: the state of <code>@Cached</code> or <code>@CircuitBreaker</code>.</li><li>Several wrapping annotations nest in the order written, the first outermost.</li><li><code>registry.add(entry)</code> collects entries at compile time, such as <code>@On</code>'s event subscriptions. <code>registry.all()</code> lists them in source order.</li><li>A <code>mut fun</code> of a value is wrapped too, and each retry sees what the previous one changed.</li><li>Errors point into the block and say for which types it failed.</li><li>Not yet: static functions of generic types, <code>quote</code>, <code>implement</code> and facts. Neither compiler has the <code>fact</code> declaration, <code>T[f]</code> types or <code>gives</code>; loaded relations (24.6) are followed by a checker of their own (<a href="32-facts.html#3216-what-is-built">32.16</a>).</li></ul></details></li>
+<ul><li><code>target.wrap { call -&gt; ... }</code> wraps a free function or a method. The block is checked again for each function it wraps, with <code>target.argsType</code> and <code>target.returnType</code> bound to its types.</li><li>Inside the block: <code>call.proceed()</code>, <code>call.args</code>, <code>call.argument(name)</code>, <code>call.site</code> (the call's site, as user interfaces need, 30.2), and <code>target.name</code>, <code>target.qualifiedName</code> and <code>target.params</code>.</li><li>A <code>lazy let</code> at the start of the block is made once per wrapped function: the state of <code>@Cached</code> or <code>@CircuitBreaker</code>.</li><li>Several wrapping annotations nest in the order written, the first outermost.</li><li><code>registry.add(entry)</code> collects entries at compile time, such as <code>@On</code>'s event subscriptions. <code>registry.all()</code> lists them in source order.</li><li>A <code>mut fun</code> of a value is wrapped too, and each retry sees what the previous one changed.</li><li>Errors point into the block and say for which types it failed.</li><li>Facts, in both compilers: <code>fact</code>, <code>T[f]</code> in receivers, parameters, results and bounds, <code>@Gives</code>, <code>@Requires(Paid)</code>, <code>target.gives(...)</code>, <code>@WhenMissing</code>, <code>dovy audit</code>, and the rules above. Loaded relations (24.6) are the fact <code>Loaded</code> of the <code>sql</code> package.</li><li>Not yet: static functions of generic types, <code>quote</code> and <code>implement</code>.</li></ul></details></li>
 </ul>
 </details>
 <h3 id="aspects-wrapping-a-whole-type-and-composed-annotations">Aspects: wrapping a whole type, and composed annotations</h3>

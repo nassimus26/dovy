@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A predicate depends on its arguments only (32.7, 24.1).
+
+import time.{Instant}
+
+trait Shape { fun area(): Int }
+
+value Rule(test: (Int) -> Bool)
+
+fun isNoisy(n: Int): Bool {
+    print(n)
+    return n > 0
+}
+
+fun isLoud(n: Int): Bool = isNoisy(n + 1)
+
+fun isLate(n: Int): Bool = Instant.now().nanos > n
+
+fun isMeasured(n: Int): Bool {
+    let shapes: List<any Shape> = []
+    return shapes.all { it.area() > n }
+}
+
+fun isMet(n: Int): Bool {
+    let r = Rule { it > 0 }
+    return (r.test)(n)
+}
+
+fun isCounted(n: Int) = n
+
+fun isPlain(n: Int): Bool = [1, 2].all { it < n } and "$n" != "3"
+
+fun a(n: Int): Int requires isNoisy(n) = 1
+
+fun b(n: Int): Int requires isLoud(n) = 1
+
+fun c(n: Int): Int requires isLate(n) = 1
+
+fun d(n: Int): Int requires isMeasured(n) = 1
+
+fun e(n: Int): Int requires isMet(n) = 1
+
+fun f(n: Int): Int requires isCounted(n) = 1
+
+fun g(n: Int): Int requires isPlain(n) = 1
+
+fun main() {}

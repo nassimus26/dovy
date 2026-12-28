@@ -619,6 +619,18 @@ impl Analysis {
         None
     }
 
+    /// What the facts of chapter 32 say of the variable or the field read
+    /// at `range`, the name alone: `` `1 <= port` (line 3) ``.
+    pub fn known_at(&self, file: usize, range: TextRange) -> Vec<String> {
+        let func = self.func_at(file, range.start().into());
+        let Some(body) = func.and_then(|f| self.hir.func(f).body.as_ref()) else { return Vec::new() };
+        let of = body.known.iter().find(|k| k.range.end() == range.end() && k.range.contains_range(range));
+        let text = &self.files[file].text;
+        let line = |at: u32| text[..(at as usize).min(text.len())].matches('\n').count() + 1;
+        let shown = |f: &(String, u32)| format!("`{}` (line {})", f.0, line(f.1));
+        of.map(|k| k.facts.iter().map(shown).collect()).unwrap_or_default()
+    }
+
     /// How `target` is shown on hover, in Dovy.
     pub fn describe(&self, target: Target) -> String {
         let hir = &self.hir;
@@ -628,7 +640,13 @@ impl Analysis {
                 let body = hir.func(f).body.as_ref();
                 let Some(local) = body.map(|b| b.local(l)) else { return String::new() };
                 let param = body.is_some_and(|b| b.params.contains(&l));
-                let ty = hir.show(local.ty);
+                let ty = match body.and_then(|b| b.facts.iter().find(|x| x.0 == l)) {
+                    Some((_, tags)) => {
+                        let names: Vec<String> = hir.func(f).params.iter().map(|p| p.name.clone()).collect();
+                        hir.show_with_facts(local.ty, tags, &names)
+                    }
+                    None => hir.show(local.ty),
+                };
                 if param {
                     format!("{}: {ty}", local.name)
                 } else {
@@ -719,8 +737,9 @@ impl Analysis {
         let def = self.hir.func(f);
         def.params
             .iter()
-            .filter(|p| p.name != "self")
-            .map(|p| {
+            .enumerate()
+            .filter(|(_, p)| p.name != "self")
+            .map(|(i, p)| {
                 let ty = if p.variadic {
                     match self.hir.adt_of(p.ty) {
                         Some((_, [elem])) => format!("{}...", self.hir.show(*elem)),
@@ -732,7 +751,7 @@ impl Analysis {
                         _ => self.hir.show(p.ty),
                     }
                 } else {
-                    self.hir.show(p.ty)
+                    self.hir.show_param(f, i)
                 };
                 let inout = if p.inout { "inout " } else { "" };
                 let default = if p.default.is_some() { " = ..." } else { "" };
@@ -751,7 +770,7 @@ impl Analysis {
         if let FuncKind::Ctor { adt } = def.kind {
             return self.describe(Target::Adt(adt));
         }
-        let ret = if def.ret == Ty::Unit { String::new() } else { format!(": {}", self.hir.show(def.ret)) };
+        let ret = if def.ret == Ty::Unit { String::new() } else { format!(": {}", self.hir.show_result(f)) };
         let static_ = if matches!(def.kind, FuncKind::Static { .. }) { "static " } else { "" };
         format!("{static_}fun {}({}){ret}", def.name, self.params(f))
     }
@@ -779,6 +798,7 @@ impl Analysis {
                     | LET_DECL
                     | TYPE_ALIAS
                     | ANNOTATION_DECL
+                    | FACT_DECL
             )
         })?;
         let mut lines = Vec::new();
@@ -1270,6 +1290,7 @@ fn walk_decls(node: &SyntaxNode, parent: Option<usize>, out: &mut Vec<Decl>) {
                 | EXTEND_DECL
                 | TYPE_ALIAS
                 | ANNOTATION_DECL
+                | FACT_DECL
                 | CONST_DECL
                 | LET_DECL
                 | FIELD

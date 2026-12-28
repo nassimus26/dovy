@@ -1,0 +1,15 @@
+not refused
+mail: `` cannot name a header field
+mail: `X Bad` cannot name a header field
+mail: `X:Bad` cannot name a header field
+mail: `X-é` cannot name a header field
+mail: `X-A Bcc: eve@example.com X-B` cannot name a header field
+not refused
+mail: a header field has a word of more than 998 characters
+From: =?UTF-8?B?PT91dGYtOD9xP3g/PQ==?= <a@example.com>
+To: Ann <b@example.com>
+Subject: =?UTF-8?B?PT91dGYtOD9xP3g/PQ==?=
+Content-Disposition: attachment; filename*=UTF-8''a%20%22b%22%20c%5Cd.txt
+Content-Type: text/plain; name="plain.txt"
+Content-Disposition: attachment; filename="plain.txt"
+true

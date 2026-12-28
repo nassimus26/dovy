@@ -25,7 +25,7 @@ import hir.{AdtKind, FuncKind, FuncDef, QuotedAt}
 import hir.{SOURCE_LAZY_GETTER}
 import types.{paramType, Type, TypeKind, Bind, INT, UNIT, STR, BOOL, NULL, NEVER, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{BinOp, Block, Callee, Const, DbgTy, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Num, Operand, Place, RcKind, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TrapKind, UnOp, Var}
-import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT, VTABLE_HEADER_WORDS, TYPE_INFO_WORDS}
+import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT, VTABLE_HEADER_WORDS, PROVED, TYPE_INFO_WORDS}
 
 // An expression's result.
 internal enum Val {
@@ -37,6 +37,9 @@ internal enum Val {
 }
 
 internal fun at(p: Place): Val = if isAgg(p.ty) then Val.Mem(p) else Val.Op(Operand.Copy(p))
+
+// Whether `v` is read from an object, or from what a caller lent.
+internal fun inHeap(v: Val): Bool = placeOf(v)?.deref ?? false
 
 internal fun placeOf(v: Val): Place? = match v {
     Val.Mem(p) -> p
@@ -139,11 +142,17 @@ extend Lower {
         }
         if k == TypeKind.Dyn {
             let p = placeOf(v) ?? fail("lowering: a trait value is in memory")
+            if release {
+                self.knowRelease(b.func, p.field(0, MTy.Ptr), ty, false)
+            }
             b.call(if release then RuntimeFn.ReleaseDyn else RuntimeFn.RetainDyn, [Operand.Copy(p.field(0, MTy.Ptr)), Operand.Copy(p.field(word, MTy.Ptr))])
             return
         }
         if k == TypeKind.Fn {
             let p = placeOf(v) ?? fail("lowering: a function value is in memory")
+            if release {
+                self.knowRelease(b.func, p.field(word, MTy.Ptr), ty, false)
+            }
             b.call(if release then RuntimeFn.Release else RuntimeFn.Retain, [Operand.Copy(p.field(word, MTy.Ptr))])
             return
         }
@@ -160,7 +169,7 @@ extend Lower {
             return
         }
         if k == TypeKind.Nullable or isClass(ty) or isList(ty) {
-            rcPtr(b, v, release)
+            rcPtr(b, v, ty, release)
             return
         }
         let p = placeOf(v) ?? fail("lowering: a value type is in memory")
@@ -213,7 +222,7 @@ extend Lower {
         }
     }
 
-    fun rcPtr(b: Builder, v: Val, release: Bool) {
+    fun rcPtr(b: Builder, v: Val, ty: Type, release: Bool) {
         match v {
             Val.Op(o) -> {
                 match o {
@@ -224,6 +233,11 @@ extend Lower {
                             }
                         }
                         else            -> {}
+                    }
+                    Operand.Copy(p)  -> {
+                        if release {
+                            self.knowRelease(b.func, p, ty, false)
+                        }
                     }
                     else             -> {}
                 }
@@ -279,6 +293,15 @@ internal fun isIntrinsic(body: Body, e: Int): Bool {
     return false
 }
 
+// What may change between finding a place and its use.
+internal enum Holding {
+    No
+    // What objects hold.
+    Objects
+    // The variables of the function too.
+    Everything
+}
+
 internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub body: Body) {
     pub var func: Function = Function("", "")
     pub var cur: Int = 0
@@ -310,6 +333,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     internal var origins: List<(Place, Int)> = []
     pub var lent: List<Int> = []
     pub var reading: Bool = false
+    // Whether the place being found is used after more code has run, or by
+    // code that may let go of the object it is in: that object is held
+    // until the end of the statement.
+    internal var holding: Holding = Holding.No
     pub var handlers: Map<String, Int> = [:]
     pub var inHandler: Bool = false
     pub var forcedUnwind: Int = -1
@@ -477,6 +504,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let p = writtenAt(body.exprs[e].start, body.exprs[e].end)
         return l.loc(p.0, p.1)
     }
+
+    // Where the operation `e` fails, written at `at`; nowhere when it is
+    // proved not to (32.10).
+    internal fun siteOf(e: Int, at: Int): Int = if body.proved.contains(e) then PROVED else site(at)
 
     internal fun site(e: Int): Int {
         let p = writtenAt(body.exprs[e].start, body.exprs[e].end)
@@ -701,6 +732,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The `Bool` `e`, with the temporaries made for it released before
     // the code that depends on it.
     internal fun condition(e: Int): Operand {
+        let known = knownBool(e)
+        if known >= 0 {
+            return intOp(known, MTy.I8)
+        }
         openTemps()
         let v = expr(e)
         return op(settle(v, BOOL), MTy.I8)
@@ -908,6 +943,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let failing = tasksFailing(t)
         if cellLocals[local] ?? false {
+            l.knowRelease(func, p, t, true)
             push(Stmt.Call(null, rt(RuntimeFn.Release), [Operand.Copy(p)]))
         } else {
             release(at(p), t)
@@ -1144,7 +1180,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_INTERP {
             for a in x.items {
-                if a >= 0 and mayWrite(a) {
+                if a >= 0 and mayWriteShown(a) {
                     return true
                 }
             }
@@ -1181,6 +1217,98 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return not l.closed(x.a, substAll(x.tys))
         }
         return true
+    }
+
+    // Whether evaluating `e` and making its text can.
+    fun mayWriteShown(e: Int): Bool = mayWrite(e) or not l.showsQuietly(ty(e), 0)
+
+    // Whether what `access` calls with can, the call itself left out.
+    internal fun argsWrite(access: Int): Bool {
+        let x = body.exprs[access]
+        if x.kind != E_CALL {
+            return mayWrite(access)
+        }
+        if not x.more.isEmpty or (x.b >= 0 and mayWrite(x.b)) {
+            return true
+        }
+        for a in x.items {
+            if mayWrite(a) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether `v`, read from `e`, may be let go of by code that runs
+    // before `v` is used: nothing this function has keeps it. `anywhere`
+    // when that code may change variables of this function too.
+    internal fun loose(v: Val, e: Int, anywhere: Bool): Bool {
+        let fixed = unchangingLocal(e)
+        if not inHeap(v) and (fixed or not anywhere) {
+            return false
+        }
+        let x = body.exprs[e]
+        return not (fixed and (isParam(x.a) or lent.contains(x.a))) and not self.lentPath(e) and self.fixedElement(e) < 0
+    }
+
+    // `v`, read from `e`, with a reference of its own until the end of the
+    // statement: one that `mir/lent.dovy` takes out again where nothing
+    // can let go of the object meanwhile.
+    internal fun hold(v: Val, e: Int): Val {
+        let t = ty(e)
+        if not l.managed(t) {
+            return snapshot(v)
+        }
+        let p = placeOf(v) ?? return v
+        let isOwned = owned.any { samePlace(it.place, p) }
+        if isOwned or self.literal(v) {
+            return v
+        }
+        let isObject = l.isClass(t) or l.niche(t)
+        if p.ty != MTy.Ptr or not isObject or l.shareable(t) {
+            return pin(v, t)
+        }
+        let copy = snapshot(v)
+        let q = placeOf(copy)
+        if q != null {
+            func.peeked.add(q.local)
+        }
+        self.noteOrigin(copy, e)
+        retain(copy, t)
+        return own(copy, t)
+    }
+
+    // A local that holds the pointer `obj`: the one that `hold` counted,
+    // which a copy would not name as the one that is counted.
+    internal fun objectLocal(obj: Operand): Int {
+        match obj {
+            Operand.Copy(p) -> {
+                if not p.deref and p.offset == 0 and func.peeked.contains(p.local) {
+                    return p.local
+                }
+            }
+            else            -> {}
+        }
+        let t = temp(MTy.Ptr)
+        assign(t, Rvalue.Use(obj))
+        return t.local
+    }
+
+    // `place` for a use that comes after other code, or in it.
+    internal fun heldPlace(e: Int, how: Holding): Place? {
+        let outer = holding
+        holding = how
+        let p = place(e)
+        holding = outer
+        return p
+    }
+
+    // `v`, read from `e`, for its `show()`, which may let go of it.
+    fun heldForText(v: Val, e: Int): Val {
+        if inHeap(v) and not l.showsQuietly(ty(e), 0) and loose(v, e, false) {
+            return hold(v, e)
+        }
+        return v
     }
 
     internal fun substAll(list: List<Type>): List<Type> {
@@ -1222,7 +1350,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < exprs.count {
             let e = exprs[i]
             let kept = if call == 1 then self.keptElement(e, exprs) else -1
-            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0]) else expr(e)
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0], body.proved.contains(e)) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false
@@ -1235,14 +1363,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             let t = ty(e)
             if l.managed(t) {
-                let p = placeOf(v)
-                let inHeap = p != null and p.deref
                 // A parameter that nothing reassigns is the caller's to
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
                 let x = body.exprs[e]
                 let isLent = (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.lentPath(e) or self.fixedElement(e) >= 0 or kept >= 0
-                let pinned = call > 0 and not isLent and (call == 2 or (inHeap and not closed))
+                let pinned = call > 0 and not isLent and (call == 2 or (inHeap(v) and not closed))
                 if laterWrites and self.lentPath(e) {
                     v = snapshot(v)
                 } else if pinned or laterWrites {
@@ -1330,7 +1456,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_BINARY {
             let vals = evalArgs([x.a, x.b], 0, false)
-            let s = site(e)
+            let s = siteOf(e, e)
             grow = growing == e
             let r = binary(s, x.c, ty(x.a), vals[0], vals[1])
             grow = false
@@ -1469,7 +1595,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_IS_NULL {
             let vt = ty(x.a)
-            let v = expr(x.a)
+            let v = self.peek(x.a) ?? expr(x.a)
             if vt.kind == TypeKind.Null {
                 return Val.Op(intOp(if x.flag then 0 else 1, MTy.I8))
             }
@@ -1593,8 +1719,22 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             if part < 0 {
                 texts.add(strLit(x.texts[i]))
             } else {
-                let v = expr(part)
                 let pt = ty(part)
+                var v = expr(part)
+                if pt.kind != TypeKind.Str {
+                    v = heldForText(v, part)
+                } else if not unchangingLocal(part) {
+                    // It is joined after the parts that follow.
+                    var later = false
+                    var j = i + 1
+                    while j < x.items.count and not later {
+                        later = x.items[j] >= 0 and mayWriteShown(x.items[j])
+                        j += 1
+                    }
+                    if later {
+                        v = if loose(v, part, true) then hold(v, part) else snapshot(v)
+                    }
+                }
                 // Joined by the caller and not kept: its text needs no block of
                 // its own.
                 texts.add(if pt.kind == TypeKind.Int and (x.items.count > 1 or framed == e) then self.showInFrame(v, pt) else show(v, pt))
@@ -1693,6 +1833,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // Only this place is read: what is evaluated to find it is not.
         let wasReading = reading
         reading = false
+        let how = holding
+        holding = Holding.No
         let x = body.exprs[e]
         if x.kind == E_LOCAL {
             return varPlace(x.a)
@@ -1706,15 +1848,17 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return null
             }
             if l.hir.adts[adt].kind == AdtKind.Class {
-                let v = expr(x.a)
-                let ptr = op(v, MTy.Ptr)
-                let t = temp(MTy.Ptr)
-                assign(t, Rvalue.Use(ptr))
-                if x.b < l.hir.adts[adt].fields.count {
-                    func.fields.add(LocalFlag(t.local, not l.hir.adts[adt].fields[x.b].mutable))
-                    func.fieldAt.add(LocalNumber(t.local, OBJECT_HEADER + f.offset))
+                var v = expr(x.a)
+                if how != Holding.No and loose(v, x.a, how == Holding.Everything) {
+                    v = hold(v, x.a)
                 }
-                return Place(true, t.local, OBJECT_HEADER + f.offset, f.ty)
+                let t = objectLocal(op(v, MTy.Ptr))
+                if x.b < l.hir.adts[adt].fields.count {
+                    func.fields.add(LocalFlag(t, not l.hir.adts[adt].fields[x.b].mutable))
+                    func.fieldAt.add(LocalNumber(t, OBJECT_HEADER + f.offset))
+                }
+                l.knowField(func, t, OBJECT_HEADER + f.offset, bt, x.b)
+                return Place(true, t, OBJECT_HEADER + f.offset, f.ty)
             }
             if wasReading {
                 let found = Flag(false)
@@ -1724,7 +1868,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     return bp.field(f.offset, f.ty)
                 }
             }
-            let bp = (if wasReading then readPlace(x.a) else place(x.a)) ?? return null
+            let bp = (if wasReading then readPlace(x.a) else heldPlace(x.a, how)) ?? return null
             return bp.field(f.offset, f.ty)
         }
         let m = l.mty(ty(e)) ?? return null
@@ -1838,7 +1982,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let fixed = self.fixedElement(e)
         if fixed >= 0 {
-            return self.lendElement(fixed, x.items[0])
+            return self.lendElement(fixed, x.items[0], body.proved.contains(e))
         }
         if self.rowElement(e) {
             return self.getInRow(e)
@@ -1854,7 +1998,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return fusedValue
         }
         let direct = body.direct.contains(e)
-        return callWith(x.a, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
+        let callee = if body.proved.contains(e) then l.withoutCheck(x.a) else x.a
+        return callWith(callee, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
     }
 
     internal fun callWith(func0: Int, targs0: List<Type>, receiver: Int, args: List<Int>, params: List<Int>, defaults: List<Int>, retTy0: Type, direct: Bool): Val {
@@ -1930,6 +2075,18 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // A `@NoCopy` function is given collections held once (33.1).
         let ready = l.noCopy.contains(f)
         var held: List<(Int, Type)> = []
+        // What the place it changes is in must live as long as the call, and
+        // through what the arguments run.
+        var how = Holding.No
+        let changes = recvByRef or params.any { it < def.params.count and def.params[it].isInout }
+        if changes {
+            let argsMay = args.any { mayWrite(it) }
+            if argsMay {
+                how = Holding.Everything
+            } else if not defaults.isEmpty or not l.closed(f, targs) {
+                how = Holding.Objects
+            }
+        }
         if receiver >= 0 {
             if recvByRef {
                 if ready {
@@ -1940,7 +2097,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     indices = self.pathIndices(path)
                     operands.add(intOp(0, MTy.Ptr))
                 } else {
-                    let p = place(receiver) ?? return unported("a value that takes no space changed")
+                    let p = heldPlace(receiver, how) ?? return unported("a value that takes no space changed")
                     operands.add(Operand.Addr(p))
                 }
             } else {
@@ -1980,7 +2137,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 copies.add(snapshot(v))
             }
             vals = copies
-            operands[0] = self.pathSlot(path, indices) ?? return unported("a list that takes no space")
+            operands[0] = self.pathSlot(path, indices, how) ?? return unported("a list that takes no space")
         }
         var next = 0
         var indirect: Place? = null
@@ -1999,8 +2156,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
                 operands.add(Operand.Copy(fat.field(0, MTy.Ptr)))
             } else if classSlot >= 0 and m != null {
-                let objp = temp(MTy.Ptr)
-                assign(objp, Rvalue.Use(op(vals[0], MTy.Ptr)))
+                let objp = localPlace(objectLocal(op(vals[0], MTy.Ptr)), MTy.Ptr)
                 let info = temp(MTy.Ptr)
                 assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
                 let slot = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + classSlot), MTy.Ptr)
@@ -2024,7 +2180,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         while i < args.count {
             let pi = params[i]
             if pi < def.params.count and def.params[pi].isInout {
-                let p = place(args[i])
+                let p = heldPlace(args[i], how)
                 // Storage that takes no space: any address will do.
                 places[pi] = if p != null then Operand.Addr(p) else intOp(OBJECT_HEADER, MTy.Ptr)
             }
@@ -2169,7 +2325,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     fun builtin(e: Int, x: Expr): Val {
         if x.a == BI_PRINT {
-            let v = expr(x.items[0])
+            let v = heldForText(expr(x.items[0]), x.items[0])
             let s = show(v, ty(x.items[0]))
             push(Stmt.Call(null, rt(RuntimeFn.Print), [Operand.Addr(s)]))
             return Val.None
@@ -2187,7 +2343,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let num = l.num(ty(x.a))
         let v = expr(x.a)
         let o = op(v, numTy(num))
-        let s = site(e)
+        let s = siteOf(e, e)
         let rv = if x.b == U_NOT then Rvalue.Bin(BinOp.Xor, num, o, intOp(1, MTy.I8), s) else if x.b == U_NEG then Rvalue.Un(UnOp.Neg, num, o, s) else Rvalue.Un(UnOp.Not, num, o, s)
         return Val.Op(compute(numTy(num), rv))
     }
@@ -2213,11 +2369,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
             }
             if def.kind == AdtKind.Class and (o == B_EQ or o == B_NE) {
-                // A class that derives `Eq` compares by its `__eq`.
-                if l.eqMethods(adt) == null {
-                    return unported("`==` on a class")
-                }
-                structural = true
+                // A class that derives `Eq` compares by its `__eq`. Any other
+                // is compared by identity, as a map does with its keys.
+                structural = l.eqMethods(adt) != null
             }
         }
         if structural and (o == B_EQ or o == B_NE) {
@@ -2354,7 +2508,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun logic(x: Expr): Val {
+        // A side whose answer is known, and that does nothing else.
+        let neutral = if x.c == 1 then 0 else 1
+        if knownBool(x.b) == neutral {
+            return expr(x.a)
+        }
+        let first = self.decided(x.a)
+        if first == 1 - neutral {
+            return Val.Op(intOp(first, MTy.I8))
+        }
         let result = temp(MTy.I8)
+        if first >= 0 {
+            branchInto(result, BOOL, x.b)
+            return Val.Op(Operand.Copy(result))
+        }
         let ca = condition(x.a)
         let rhs = newBlock()
         let short = newBlock()
@@ -2372,7 +2539,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // 1 or 0, and -1 when it is not known. A literal, a comparison of size
     // parameters and numbers, a constant, the prelude's `__sameType`, and
     // those joined by `and`, `or` and `not`.
-    fun knownBool(e: Int): Int {
+    internal fun knownBool(e: Int): Int {
+        let settled = self.quietAnswer(e)
+        if settled >= 0 {
+            return settled
+        }
         let x = body.exprs[e]
         let k = x.kind
         if k == E_LIT {
@@ -2459,7 +2630,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         // A condition known for this instance: only the branch taken is
         // lowered, so that what the other one calls is not made an
         // instance of.
-        let known = knownBool(cond)
+        let known = self.decided(cond)
         if known >= 0 {
             let km = l.mty(t)
             var kr: Place? = null
@@ -2503,6 +2674,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun whileLoop(x: Expr): Val {
+        if self.always(x.a, 0) {
+            return Val.None
+        }
         let plan = self.smallLoop(x.a, x.b)
         if plan != null {
             self.smallWhile(plan, x.a, x.b)
@@ -2653,8 +2827,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             return
         }
+        let how = if mayWrite(s.b) then Holding.Everything else Holding.No
         if s.kind == S_ASSIGN {
-            let p = place(s.a)
+            let p = heldPlace(s.a, how)
             let target = body.exprs[s.a]
             let value = body.exprs[s.b]
             if value.kind == E_BINARY and value.c == B_ADD and grows(s.a) and body.exprs[value.a].kind == E_LOCAL and body.exprs[value.a].a == target.a {
@@ -2678,10 +2853,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return
         }
         // `target op= value`.
-        let p = place(s.a) ?? return
+        let p = heldPlace(s.a, how) ?? return
         var current = at(p)
-        if mayWrite(s.b) {
-            current = snapshot(current)
+        if how != Holding.No {
+            current = if l.managed(ty(s.a)) and not self.isApart(s.a, [s.b]) then pin(current, ty(s.a)) else snapshot(current)
         }
         // `s += "$x,$y"`: each part goes into the room of `s`, with no
         // string made of them first.
@@ -2703,7 +2878,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return
         }
         let v = expr(s.b)
-        let st = site(s.b)
+        let st = siteOf(s.a, s.b)
         grow = s.c == B_ADD and grows(s.a)
         let target = body.exprs[s.a]
         let counted = target.kind == E_LOCAL and (counters[target.a] ?? false)

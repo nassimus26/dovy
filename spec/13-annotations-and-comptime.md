@@ -75,7 +75,7 @@ annotation Route(method: String, path: String) on Function
 ```
 
 - An annotation is declared like a value type, with the `annotation` keyword. Its parameters are its data.
-- `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`, and `TypeArgument` for validation constraints written on a type argument or a result type (`List<@Email String>`, 24.1). Several targets are separated by commas. Without `on`, it may be used anywhere.
+- `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`, `Fact`, and `TypeArgument` for validation constraints written on a type argument or a result type (`List<@Email String>`, 24.1). Several targets are separated by commas. Without `on`, it may be used anywhere.
 - An annotation with nothing else is **metadata**: it does nothing by itself and can be read by compile-time code.
 - Annotations have visibility and are imported like any other declaration. Their names are their own, read only after `@`, so an annotation may share a name with a type, a function or a constant: the prelude has both `@Range` (24.2) and `Range<T>` (7.8). `import pkg.{Name}` imports both when the package has both.
 - Arguments are matched to parameters as in a call: positional first, then named. Each argument, and each default a use relies on, is computed by the compiler like a `const` ([13.4](#134-compile-time-evaluation)); one that cannot be computed is an error at the argument.
@@ -260,16 +260,48 @@ annotation Rpc(service: String) on Trait {
 
 **Generated code.** A quoted body is checked twice: once as written, with each spliced `Code` at its declared type, and again where it is inserted, as if written there. Names are hygienic: a local introduced inside a quote never captures or shadows a name of the code around it, and a name the quote uses refers to what it meant where the quote was written, not at the insertion point. Errors in generated code point at the quote, with a note naming the annotation and the declaration it applied to. Annotations run in source order of their declarations, each annotation once per target, and an annotation cannot see the members another adds in the same pass: what one generates is visible to the next pass only, and a cycle between passes is an error.
 
-**Facts.** A fact is a compile-time tag on a value's type, declared by a library: `fact Loaded(path: String) on Row`. A function's result can state the facts it gives (`target.gives(Loaded("orders"))`), a parameter can require them (`@Requires(Loaded("orders"))`, or a library's own shorthand such as `@Loaded("orders")`), and a member can be declared to need one. The compiler carries facts with the value through `let`, `if`, `match`, collections and `copy`, the way it carries a narrowed nullable type, and reading a member whose fact is missing is a compile error whose text the library writes. Facts cost nothing at run time: they exist only in the compiler, and they are shown in messages and the editor as `Customer[orders]`. A fact declared this way is an opaque condition of [chapter 32](32-facts.md#327-opaque-conditions), which gives the rules every kind of fact follows, narrowing and conditions on numbers included.
+**Facts.** A fact is a compile-time tag on a value's type, declared by a package. A function's result type names the facts it gives, a parameter's type names those it needs, and a call without them is a compile error:
+
+```kotlin dovy
+value Line(item: String, price: Int)
+
+value Order(id: Int, note: String, lines: List<Line>) {
+    pub fun total(): Int = lines.sumOf { it.price }
+}
+
+fact Paid on Order depends id, lines
+
+@Gives
+fun pay(o: Order, amount: Int): Result<Order[Paid], String> =
+    if amount >= o.total() { Ok(o) } else { Err("$amount is not enough") }
+
+fun ship(o: Order[Paid]): String = "shipped ${o.id}"
+
+fun main(): Result<Unit, String> {
+    let order = Order(1, "", [Line("lamp", 30)])
+    // ship(order) is an error: `ship` needs `Paid` on `o`, which is not known here
+    let paid = pay(order, 30)?
+    print(ship(paid))
+    print(ship(paid.copy(note = "ring twice")))
+    return Ok(())
+}
+```
+
+`fact` is followed by its name, what it is given if anything, the type or the trait its values have after `on` (left out, it is a fact of any type), and what it speaks of after `depends`. The compiler carries facts with the value through `let`, `if`, `match`, `?`, collections, lambdas and what they give, tasks and `copy`, the way it carries a narrowed nullable type. Facts cost nothing at run time: they exist only in the compiler. A fact declared this way is an opaque condition of [chapter 32](32-facts.md#327-opaque-conditions), which gives the rules every kind of fact follows, narrowing and conditions on numbers included.
 
 The rules for facts:
 
-- **A fact belongs to the static type of an expression**, written `T[f1, f2]`; `T[f1]` is a subtype of `T`, and `T[f1, f2]` of `T[f1]`. A function's parameter and result types can name facts; nothing else can.
-- **Introduction.** Only a function the fact's declaring package marks with `gives(...)` introduces a fact, and the package is trusted for it, as a library is trusted for its `unsafe` code. A library generating such a function must establish what the fact promises in the code it generates (for `Loaded("orders")`, that the relation was read). Whether a package's facts are trustworthy is a review question like any `unsafe`; `dovy audit` lists every fact a build trusts and who gives it.
+- **A fact belongs to the static type of an expression**, written `T[f1, f2]`; `T[f1]` is a subtype of `T`, and `T[f1, f2]` of `T[f1]`. A function's receiver, parameter and result types can name facts, also inside other types, `Result<List<Order[Paid]>>`; nothing else can but a bound of a function's type parameter. What a fact is given is a constant or a parameter of the function: `fun checked(o: Order, field: String): Order[Checked(field)]`.
+- **Introduction.** Only a function marked `@Gives`, in the package that declares the fact, introduces it, and the package is trusted for it, as a library is trusted for its `unsafe` code. A function whose result names a fact without `@Gives`, or a fact of another package, is held to it at each result. Whether a package's facts are trustworthy is a review question like any `unsafe`; `dovy audit` lists every fact a build trusts and who gives it.
+- **Given by an annotation.** An annotation on functions of the package that declares a fact may give it too: `target.gives(Checked)` in its `apply`, alone or beside `target.wrap`. Each value of the result that the fact is about then has it, `Order?` and `Result<List<Order>>` included. What the annotation is given can be part of the fact, `target.gives(Under(max))`, and is then a constant where it is written. This is how a library's own `@Load("orders")` or `@Audited` says what a function returns.
+- **Messages.** The error names the call, the value and the fact. The package that declares the fact writes what to do about it: `@WhenMissing("call `pay(order, amount)` first")` on the `fact`, where `{path}` stands for what the fact is given as `path`. Without it, the help names the functions that give the fact.
 - **Joins.** Where two branches meet (`if`, `match`, `??`) the result keeps the facts both have. A collection's element type keeps the facts every element has: a list of loaded and unloaded rows is `List<Row>`.
-- **Copies.** `copy(...)` keeps the facts that do not depend on the replaced fields. Each fact declares what it depends on (`fact Loaded(path: String) on Row depends path`): `copy(orders = xs)` keeps `Loaded("orders")` only if `xs` itself has the facts the relation needs, otherwise it drops it.
-- **Invalidation.** Assigning a field that a fact depends on drops the fact from that variable from then on. A `var` of type `T[f]` cannot receive a `T` without the fact.
-- **Generics.** A bound may require facts: `fun total<R: Row[Loaded("orders")]>(r: R)`. Type arguments carry their facts.
+- **Copies.** `copy(...)` keeps the facts that do not depend on the replaced fields. Each fact declares what it depends on, fields or a parameter that holds the name of one (`fact Loaded(path: String) depends path`); one that declares nothing depends on every field. A fact depends on every field that says which thing it is about: a payment is that of one order, so `Paid` depends on `id` as well as on `lines`, and `paid.copy(id = 2)` is not paid. `copy(orders = xs)` keeps `Loaded("orders")` only if `xs` itself has the facts the relation needs, otherwise it drops it.
+- **Variables.** A `let` keeps the facts of its value; one that is given its value in the branches of an `if` or a `match` has those that every branch gives. A `var` has none, whatever it is assigned, as a null check does not narrow one: it can change. Keep the value in a `let`, and make a changed one with `copy`.
+- **Members.** `@Requires(Paid)` on a method, a property or a member of a trait says that what it is called on has the fact: `order.invoice()` is an error on an order that is not known to be paid. A member that implements or replaces another needs no fact that one does not ask for, and gives those it promises.
+- **Function values.** A function that needs a fact is called, not passed: `orders.map { o -> ship(o) }`.
+- **Generics.** A bound may require facts: `fun total<R: Row[Loaded("orders")]>(rows: List<R>)` asks for them on each row it is given. Type arguments carry their facts.
+- **Fields that change.** A fact cannot depend on a `var` field of a class: another holder of the object could change it unseen. A fact on a class that depends on nothing it names is the package's to keep.
 
 Wrapping replaces the function with one that calls the original:
 
@@ -294,7 +326,8 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - `registry.add(entry)` collects entries at compile time, such as `@On`'s event subscriptions. `registry.all()` lists them in source order.
   - A `mut fun` of a value is wrapped too, and each retry sees what the previous one changed.
   - Errors point into the block and say for which types it failed.
-  - Not yet: static functions of generic types, `quote`, `implement` and facts. Neither compiler has the `fact` declaration, `T[f]` types or `gives`; loaded relations (24.6) are followed by a checker of their own ([32.16](32-facts.md#3216-what-is-built)).
+  - Facts, in both compilers: `fact`, `T[f]` in receivers, parameters, results and bounds, `@Gives`, `@Requires(Paid)`, `target.gives(...)`, `@WhenMissing`, `dovy audit`, and the rules above. Loaded relations (24.6) are the fact `Loaded` of the `sql` package.
+  - Not yet: static functions of generic types, `quote` and `implement`.
 
 ### Aspects: wrapping a whole type, and composed annotations
 

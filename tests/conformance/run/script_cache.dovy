@@ -15,6 +15,9 @@ fun entries(dir: String): Int = (fs.list(dir).ok() ?? []).filter { it.endsWith("
 
 fun main() {
     let dir = fs.join(os.tempDir(), "dovy-script-cache-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(dir)
     let api = ScriptApi("shop", version = 1)
         .function("price", ["item: String"], result = "Int") { call -> Ok(ScriptValue.int((call.string(0)?).byteCount * 10)) }
     let source = """

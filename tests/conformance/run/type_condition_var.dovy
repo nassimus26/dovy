@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `var` and an `inout` parameter of a type with a condition (32.2): the
+// condition holds at every moment. An assignment is proved, or checked
+// before the write; an operation of a list is proved to keep it.
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+
+fun open(p: Port): Int = p
+fun reset(p: inout Port, to: Int) { p = to }
+
+fun trim(names: inout NonEmpty) {
+    if names.count > 1 {
+        names.removeLast()
+    }
+    names.add(4)
+    names[0] = 9
+}
+
+fun sum(xs: NonEmpty): Int = xs[0] + xs[xs.count - 1]
+
+fun main() {
+    var port: Port = 8080
+    port += 1
+    print(open(port))
+    port = port - 1
+    reset(&port, 443)
+    print(open(port))
+    var names: NonEmpty = [1]
+    names.add(2)
+    print(sum(names))
+    names.removeLast()
+    trim(&names)
+    print(sum(names))
+    var i = 0
+    while i < 3 {
+        names.add(i)
+        port = port * 2
+        i += 1
+    }
+    var other: Port = 7
+    let bump = { -> other += 1 }
+    bump()
+    print(open(other))
+    print("${open(port)} ${names}")
+    port = "0".toInt() ?? 5
+    print(port)
+}

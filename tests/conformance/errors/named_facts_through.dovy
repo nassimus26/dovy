@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lambda or a task whose result is not known to have a named fact (13.6)
+// does not give it: on one branch only, in a `var`, with an early `return`.
+
+value Order(id: Int, note: String)
+fact Paid on Order
+@Gives
+fun pay(o: Order): Order[Paid] = o
+fun ship(o: Order[Paid]): String = "shipped ${o.id}"
+fun main() {
+    let f = { x: Order -> x }
+    print(ship(f(Order(1, ""))))
+    var g = { x: Order -> pay(x) }
+    g = f
+    print(ship(g(Order(1, ""))))
+    print(ship(await async { Order(3, "") }))
+    let c = Order(2, "").id == 2
+    let h = if c { f } else { { x: Order -> pay(x) } }
+    print(ship(h(Order(1, ""))))
+    let early = { x: Order ->
+        if x.id == 0 { return x }
+        pay(x)
+    }
+    print(ship(early(Order(1, ""))))
+}

@@ -1,0 +1,23 @@
+1 9 3
+2
+2
+onlyOne: index out of range
+[2, 5]
+2
+valued: division by zero
+4
+shown: this is not a `Digit`, which meets `it >= 0 and it <= 9`: it is 21
+4
+asked: `digit` requires `d >= 0 and d <= 9`: d is 21
+3
+standard: division by zero
+3
+raised: division by zero
+3
+steps: index out of range
+40
+even: division by zero
+17
+pick: division by zero
+3
+over: division by zero

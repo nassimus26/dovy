@@ -1,0 +1,517 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What the facts of a body say of the tests written in it, for the lint
+//! `known-condition` (`crate::tested`), and the facts only a test needs:
+//! whether a local is null, and what a `Bool` local holds. Such a local is
+//! a place that is 0 or 1. Its facts live and die as those of numbers do,
+//! and never join them: a condition of a type is proved as without them.
+
+use std::collections::{HashMap, HashSet};
+
+use dovy_syntax::{TextRange, TextSize};
+use smallvec::smallvec;
+
+use super::near::Near;
+use super::parts::question;
+use super::{BodyCk, Flow, Key, Linear, Place, State, Test, Unnamed, inferred, is_temp, stated};
+use crate::check::opaque::is_opaque;
+use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
+use crate::contracts::Asks;
+use crate::tested::{Kind, Tested, Verdict};
+use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
+
+/// The tests of a body, as they are read.
+#[derive(Default)]
+pub(super) struct Tests {
+    /// Whether they are noted.
+    pub wanted: bool,
+    pub found: Vec<Tested>,
+    /// What each condition, and each pattern of an arm, was found to give
+    /// wherever it was read.
+    answers: HashMap<ExprId, Verdict>,
+    arms: HashMap<PatId, Verdict>,
+    /// The text of the test being read: its parts that stand for all of
+    /// it, as the two comparisons of `x in 1..9`, are not tests.
+    whole: Option<TextRange>,
+    /// A part of it says nothing here, or not all it asks.
+    vague: bool,
+    kind: Kind,
+    /// It says that a name is not null, which is known, but the code after
+    /// it reads that name as a `T` thanks to it.
+    needed: bool,
+    /// What was known once the values of a comparison were computed, when a
+    /// function called there says something of its result.
+    pub told: Option<State>,
+    /// The locals a test could be settled by, or none for all of them.
+    pub near: Option<Near>,
+    /// With `near`, the expressions that name one of them or end the code
+    /// around them: the others change nothing.
+    pub matters: Vec<bool>,
+    /// Where a `let` was given a value written in the source.
+    written: HashSet<u32>,
+}
+
+/// What was found of the tests read since some point.
+pub(super) struct Found {
+    found: Vec<Tested>,
+    answers: HashMap<ExprId, Verdict>,
+    arms: HashMap<PatId, Verdict>,
+}
+
+impl Tests {
+    /// Gives what was found so far, and starts again without it.
+    pub fn set_aside(&mut self) -> Found {
+        Found {
+            found: std::mem::take(&mut self.found),
+            answers: std::mem::take(&mut self.answers),
+            arms: std::mem::take(&mut self.arms),
+        }
+    }
+
+    pub fn take_back(&mut self, before: Found) {
+        (self.found, self.answers, self.arms) = (before.found, before.answers, before.arms);
+    }
+
+    pub fn add(&mut self, since: Found) {
+        self.found.extend(since.found);
+        since.answers.into_iter().for_each(|(e, v)| answered(&mut self.answers, e, v));
+        since.arms.into_iter().for_each(|(p, v)| answered(&mut self.arms, p, v));
+    }
+
+    /// Only the code of the project checked is read for its tests, as it
+    /// was written: not what an annotation or a type made of it.
+    pub fn of(ck: &BodyCk) -> Tests {
+        let pkgs = &ck.cx.pkgs;
+        let name = pkgs.names[pkgs.pkg_of(ck.file)].as_str();
+        let own = pkgs.file_scope.get(ck.file).is_none_or(|s| *s == 0)
+            && pkgs.pkg_of(ck.file) != pkgs.prelude
+            && name != "std"
+            && !name.starts_with("std.");
+        let written = !ck.cx.in_generated_body && !ck.cx.in_generated_code && !ck.cx.reflect.is_expansion(ck.func);
+        let tests = |kind: &ExprKind| {
+            matches!(
+                kind,
+                ExprKind::If { .. }
+                    | ExprKind::While { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::Logic(..)
+                    | ExprKind::Unary(UnOp::Not, _)
+                    | ExprKind::Builtin(Builtin::Require, _)
+            )
+        };
+        let wanted = own && written && ck.body.exprs.iter().any(|e| tests(&e.kind));
+        Tests { wanted, ..Tests::default() }
+    }
+
+    /// The conditions with one answer, and the patterns that never match.
+    pub fn settled(&self) -> (Vec<(ExprId, bool)>, Vec<PatId>) {
+        let of = |(e, v): (&ExprId, &Verdict)| (*v != Verdict::Open).then_some((*e, *v == Verdict::Always));
+        let mut tests: Vec<(ExprId, bool)> = self.answers.iter().filter_map(of).collect();
+        tests.sort_unstable_by_key(|t| t.0.0);
+        let mut arms: Vec<PatId> = self.arms.iter().filter(|a| *a.1 == Verdict::Never).map(|a| *a.0).collect();
+        arms.sort_unstable_by_key(|p| p.0);
+        (tests, arms)
+    }
+
+    /// Whether what `l` holds is of use here.
+    pub fn follows(&self, l: LocalId) -> bool {
+        self.near.as_ref().is_none_or(|n| n.has(l))
+    }
+}
+
+/// `of` was found to give `v`: code read twice must give it both times.
+fn answered<T: Eq + std::hash::Hash>(all: &mut HashMap<T, Verdict>, of: T, v: Verdict) {
+    all.entry(of).and_modify(|was| *was = if *was == v { v } else { Verdict::Open }).or_insert(v);
+}
+
+/// The text of a value without a name is not kept.
+fn leave_nameless(facts: &mut [(String, u32)]) {
+    let nameless =
+        |f: &str| f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(");
+    facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
+}
+
+impl Flow<'_, '_> {
+    /// Evaluates the condition `e`, and notes what was known of it.
+    pub(super) fn test(&mut self, e: ExprId) -> Test {
+        let range = self.ck.range(e);
+        let part = self.tests.whole == Some(range);
+        let joins = match *self.ck.kind(e) {
+            ExprKind::Unary(UnOp::Not, a) | ExprKind::Logic(_, a, _) => self.ck.range(a) != range,
+            ExprKind::Lit(_) => true,
+            _ => false,
+        };
+        let noted = self.tests.wanted && self.trying == 0 && self.st.live && !self.st.idle;
+        if !noted || part || joins || self.ck.body.comptime_conds.contains(&e) {
+            let t = self.split(e);
+            self.tests.vague |= part && (t.holds.is_none() || t.fails.is_none());
+            return t;
+        }
+        let mut before = self.st.clone();
+        let outer = (self.tests.whole.replace(range), std::mem::take(&mut self.tests.vague));
+        let needed = std::mem::take(&mut self.tests.needed);
+        let mut t = self.split(e);
+        let vague = std::mem::replace(&mut self.tests.vague, outer.1);
+        self.tests.whole = outer.0;
+        if std::mem::replace(&mut self.tests.needed, needed) {
+            self.tests.needed = outer.0.is_some();
+            self.tests.found.push(Tested::open(range));
+            answered(&mut self.tests.answers, e, Verdict::Open);
+            return t;
+        }
+        let plain = matches!(self.ck.kind(e), ExprKind::Binary(..) | ExprKind::Call { .. });
+        if let Some(told) = self.tests.told.take().filter(|_| plain) {
+            before = told;
+        }
+        // What the test says is read where its values were computed.
+        let holds = t.holds.as_ref().filter(|f| t.yes.agrees(&before, f));
+        // Of a float that may be NaN, only what holds is concluded.
+        let exact = !vague && (t.fails.is_some() || self.is_float_test(e));
+        let verdict = self.note(range, self.tests.kind, before, holds, exact);
+        answered(&mut self.tests.answers, e, verdict);
+        match verdict {
+            Verdict::Always => t.no.idle = true,
+            Verdict::Never => t.yes.idle = true,
+            Verdict::Open => {}
+        }
+        t
+    }
+
+    /// The condition of a `require`, or of an `assert`: that one states a
+    /// step on purpose, so nothing is said of it.
+    pub(super) fn test_required(&mut self, e: ExprId, require: bool) -> Test {
+        let kind = std::mem::replace(&mut self.tests.kind, Kind::Require);
+        let wanted = self.tests.wanted;
+        self.tests.wanted &= require;
+        let t = self.test(e);
+        self.tests.wanted = wanted;
+        self.tests.kind = kind;
+        t
+    }
+
+    /// The arm `a` of a `match`, whose pattern says `says`, before `later`.
+    /// One that nothing reaches can go only where another takes the rest.
+    pub(super) fn arm(&mut self, a: &Arm, says: Option<&Form>, later: &[Arm]) {
+        let Some(p) = a.pat.filter(|_| self.tests.wanted && self.trying == 0 && self.st.live && !self.st.idle) else {
+            return;
+        };
+        let takes_all = |a: &Arm| {
+            a.guard.is_none()
+                && a.pat.is_none_or(|p| matches!(self.ck.body.pat(p).kind, PatKind::Wild | PatKind::Bind(_)))
+        };
+        if later.iter().any(takes_all) {
+            let range = self.ck.body.pat(p).span.range;
+            let verdict = self.note(range, Kind::Arm, self.st.clone(), says, false);
+            answered(&mut self.tests.arms, p, verdict);
+        }
+    }
+
+    /// Notes what the facts of `st` say of a test that asks `holds`, and
+    /// with `exact`, no more than that. Gives that answer.
+    fn note(&mut self, range: TextRange, kind: Kind, st: State, holds: Option<&Form>, exact: bool) -> Verdict {
+        let here = std::mem::take(&mut self.st);
+        self.go_to(st);
+        let (mut verdict, mut facts, mut written) = (Verdict::Open, Vec::new(), false);
+        // A comparison of constants is a switch: `if LEVEL > 2`.
+        if let Some(f) = holds.filter(|f| !f.places().is_empty()) {
+            let not = f.contrary();
+            if is_opaque(f) {
+                (verdict, facts) = self.said_before(f, &not, exact);
+                leave_nameless(&mut facts);
+                self.st = here;
+                self.tests.found.push(Tested { range, kind, verdict, facts, written });
+                return verdict;
+            }
+            let (yes, no) = (self.st.facts.prove(f), self.st.facts.prove(&not));
+            if yes.proved && no.proved {
+                // What is known contradicts itself: nothing comes here.
+                self.st = here;
+                return Verdict::Open;
+            }
+            let known = if yes.proved && exact { Some((Verdict::Always, yes, f)) } else { None };
+            if let Some((v, proof, goal)) = known.or_else(|| no.proved.then_some((Verdict::Never, no, &not))) {
+                verdict = v;
+                let used = proof.used.iter().map(|&n| self.st.facts.list[n].at).filter(|&at| at != BY_TYPE);
+                written = used.into_iter().any(|at| self.tests.written.contains(&at));
+                facts = self.reasons(Some(goal)).1;
+                leave_nameless(&mut facts);
+            }
+        }
+        self.st = here;
+        self.tests.found.push(Tested { range, kind, verdict, facts, written });
+        verdict
+    }
+
+    /// The same of a test `f` that calls a predicate (32.7), whose contrary
+    /// is `not`: known where the predicate said it of the same values.
+    fn said_before(&self, f: &Form, not: &Form, exact: bool) -> (Verdict, Vec<(String, u32)>) {
+        match (self.st.knows(f), self.st.knows(not)) {
+            (true, false) if exact => (Verdict::Always, self.said_of(f)),
+            (false, true) => (Verdict::Never, self.said_of(not)),
+            _ => (Verdict::Open, Vec::new()),
+        }
+    }
+
+    /// Whether `e` can be a number that names no local, such as `-1`, or
+    /// the count of a list written there.
+    pub(super) fn may_be_number(&self, e: ExprId) -> bool {
+        match self.ck.kind(e) {
+            ExprKind::Block { stmts, .. } => stmts.is_empty(),
+            ExprKind::Call { func, .. } => stated::is_bound(self.ck, *func) || inferred::infers(self.ck.cx, *func),
+            ExprKind::Lit(_)
+            | ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::ListLit(_)
+            | ExprKind::Builtin(Builtin::Convert | Builtin::ByteCount, _) => true,
+            _ => false,
+        }
+    }
+
+    // ------------------------------------------------------- null and Bool
+
+    /// The place that says whether `key`'s local is null, or true.
+    fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
+        let mutable = self.ck.body.locals[l.0 as usize].mutable;
+        if !self.is_followed(l)
+            || is_temp(self.ck, l)
+            || self.ck.lazy_locals.contains(&l)
+            || self.shared.contains(&l)
+            || (mutable && l.0 < self.lambda)
+        {
+            return None;
+        }
+        Some(Linear::place(self.place(key, 0, 1)))
+    }
+
+    /// What the condition `e` says when it is a null test of a local, or
+    /// a `Bool` local.
+    pub(super) fn yes_or_no(&mut self, e: ExprId) -> Option<Form> {
+        if self.flags && !matches!(*self.ck.kind(self.asked_of(e)), ExprKind::Local(l) if !is_temp(self.ck, l)) {
+            let (of, asks, negated) = question(self.ck, e)?;
+            let at = self.asked_part(of, asks)?;
+            return if negated { at.at_most(&Linear::default(), 0) } else { Linear::constant(1).at_most(&at, 0) };
+        }
+        let (l, key, yes) = match *self.ck.kind(e) {
+            ExprKind::IsNull { value, negated } => match *self.ck.kind(value) {
+                ExprKind::Local(l) => (l, Key::Null(l, Vec::new()), !negated),
+                _ => return None,
+            },
+            ExprKind::Local(l) if self.ck.ty(e) == Ty::Bool => (l, Key::Flag(l, Vec::new()), true),
+            _ => return None,
+        };
+        let at = self.yes_or_no_of(l, key)?;
+        if let ExprKind::IsNull { value, .. } = *self.ck.kind(e)
+            && self.tests.wanted
+            && !self.ck.tested_again.contains(&value)
+            && at.at_most(&Linear::default(), 0).is_some_and(|f| self.st.facts.prove(&f).proved)
+        {
+            self.tests.needed |= self.narrows(l, self.ck.range(e).start());
+        }
+        if yes { Linear::constant(1).at_most(&at, 0) } else { at.at_most(&Linear::default(), 0) }
+    }
+
+    /// Whether `e` is made of comparisons.
+    pub(super) fn decides(&self, e: ExprId) -> bool {
+        match self.ck.kind(e) {
+            ExprKind::Unary(UnOp::Not, _) | ExprKind::Logic(..) => true,
+            ExprKind::Binary(op, ..) => op.is_comparison(),
+            _ => false,
+        }
+    }
+
+    /// Evaluates `e`, made of comparisons, for its value: it is true where
+    /// they hold.
+    pub(super) fn decided(&mut self, e: ExprId) {
+        let t = self.test(e);
+        self.go_to(t.yes);
+        let at = self.new_flag(e);
+        let mut yes = std::mem::take(&mut self.st);
+        self.go_to(t.no);
+        let mut no = std::mem::take(&mut self.st);
+        let says = |f: Option<Form>, more: Option<Form>| match (f, more) {
+            (Some(f), Some(g)) => Some(Form::All(vec![f, g])),
+            (f, g) => f.or(g),
+        };
+        let (is, not) = (Linear::constant(1).at_most(&at, 0), at.at_most(&Linear::default(), 0));
+        yes = yes.with(&is);
+        no = no.with(&not);
+        let (st, _) = self.either((yes, says(is, t.holds)), (no, says(not, t.fails)));
+        self.st = st;
+        self.learn_part(e, Vec::new(), Asks::Flag, at);
+    }
+
+    /// What a null test is about, or `e` itself.
+    fn asked_of(&self, e: ExprId) -> ExprId {
+        if let ExprKind::IsNull { value, .. } = *self.ck.kind(e) { value } else { e }
+    }
+
+    /// Whether the code from `start` on reads `l`, a `T?`, as a `T`.
+    fn narrows(&self, l: LocalId, start: TextSize) -> bool {
+        self.ck.body.exprs.iter().any(|x| match x.kind {
+            ExprKind::NonNull(v) => {
+                x.span.range.start() >= start && matches!(*self.ck.kind(v), ExprKind::Local(m) if m == l)
+            }
+            _ => false,
+        })
+    }
+
+    /// `l` is declared with `init`.
+    pub(super) fn begins(&mut self, l: LocalId, init: Option<ExprId>) {
+        let Some(init) = init else { return };
+        let mutable = self.ck.body.locals[l.0 as usize].mutable;
+        if self.tests.wanted && !mutable && self.is_written(init) {
+            self.tests.written.insert(self.ck.range(init).start().into());
+        }
+        self.holds(l, init);
+    }
+
+    /// `target` was given `value`.
+    pub(super) fn assigned(&mut self, target: ExprId, value: ExprId) {
+        if let ExprKind::Local(l) = *self.ck.kind(target) {
+            // With `flags`, what was known went when it was stored, and
+            // what the value has was kept then.
+            if !self.flags {
+                self.forget(l);
+            }
+            self.holds(l, value);
+        }
+    }
+
+    /// Whether `e` is a value written in the source: `20`, `[1, 2]`.
+    fn is_written(&self, e: ExprId) -> bool {
+        match self.ck.kind(e) {
+            ExprKind::Lit(_) | ExprKind::ListLit(_) => true,
+            ExprKind::Lift(x) | ExprKind::Unary(_, x) => self.is_written(*x),
+            ExprKind::Binary(_, x, y) => self.is_written(*x) && self.is_written(*y),
+            _ => false,
+        }
+    }
+
+    /// `l` holds what `e` gave: null, not null, `true` or `false`, or what
+    /// another local holds.
+    fn holds(&mut self, l: LocalId, e: ExprId) {
+        if !self.tests.wanted && !self.flags {
+            return;
+        }
+        let ty = self.ck.body.locals[l.0 as usize].ty;
+        let nullable = matches!(ty, Ty::Nullable(_));
+        if !nullable && ty != Ty::Bool {
+            return;
+        }
+        let key = |l| if nullable { Key::Null(l, Vec::new()) } else { Key::Flag(l, Vec::new()) };
+        let value = match *self.ck.kind(e) {
+            ExprKind::Lit(Lit::Null) => Some(Linear::constant(1)),
+            ExprKind::Lift(_) => Some(Linear::default()),
+            ExprKind::Lit(Lit::Bool(b)) => Some(Linear::constant(b.into())),
+            // `keep_parts` said it.
+            ExprKind::Local(_) if self.flags => None,
+            ExprKind::Local(m) if m != l && self.ck.ty(e) == ty => self.yes_or_no_of(m, key(m)),
+            _ => None,
+        };
+        if let Some(v) = value
+            && let Some(at) = self.yes_or_no_of(l, key(l))
+            && let Some(f) = at.equals(&v)
+        {
+            self.st.facts.add(&f);
+        }
+    }
+
+    /// `l` holds another value: what a test said of it is gone.
+    pub(super) fn forget(&mut self, l: LocalId) {
+        for p in 0..self.places.len() {
+            if matches!(self.places[p].key, Key::Null(x, _) | Key::Flag(x, _) | Key::Variant(x, _) | Key::Is(x, ..) if x == l)
+            {
+                self.change(p, None);
+            }
+        }
+    }
+
+    /// The local that the place `p` is about.
+    pub(super) fn local_of(&self, p: usize) -> Option<LocalId> {
+        if let Key::Element(l, ..) = self.places[p].key {
+            return Some(l);
+        }
+        self.places[p].key.path().map(|(l, _)| l)
+    }
+
+    /// Whether `f` is about null or a `Bool`, not about numbers.
+    pub(super) fn is_yes_or_no(&self, f: &Form) -> bool {
+        f.places().iter().any(|&p| self.says_yes_or_no(p))
+    }
+
+    /// The call of a predicate is a place that is not one of these.
+    fn says_yes_or_no(&self, p: usize) -> bool {
+        self.places.get(p).is_some_and(|p| p.asks.yes_or_no())
+    }
+
+    /// Two conditions one of which decided, to be joined by `or`: both
+    /// about numbers, with what else they say left out, or neither.
+    pub(super) fn of_one_kind(&self, a: Option<Form>, b: Option<Form>) -> (Option<Form>, Option<Form>) {
+        let (Some(a), Some(b)) = (a, b) else { return (None, None) };
+        if self.flags {
+            return (Some(a), Some(b));
+        }
+        let only = |f: &Form| f.places().iter().all(|&p| self.says_yes_or_no(p));
+        if only(&a) && only(&b) && !a.places().is_empty() && !b.places().is_empty() {
+            return (Some(a), Some(b));
+        }
+        (self.of_numbers(a), self.of_numbers(b))
+    }
+
+    fn of_numbers(&self, f: Form) -> Option<Form> {
+        if !self.is_yes_or_no(&f) {
+            return Some(f);
+        }
+        let Form::All(parts) = f else { return None };
+        let mut kept: Vec<Form> = parts.into_iter().filter_map(|p| self.of_numbers(p)).collect();
+        match kept.len() {
+            0 => None,
+            1 => kept.pop(),
+            _ => Some(Form::All(kept)),
+        }
+    }
+
+    /// `a` and `b`, two answers, where `i` says that `b` is yes when `a` is.
+    pub(super) fn follows(&self, i: &Ineq) -> Option<(usize, usize)> {
+        let &[(p, c), (q, d)] = i.terms.as_slice() else { return None };
+        let both = self.says_yes_or_no(p) && self.says_yes_or_no(q);
+        match (c, d) {
+            _ if !both || i.k.number() != Some(0) => None,
+            (1, -1) => Some((p, q)),
+            (-1, 1) => Some((q, p)),
+            _ => None,
+        }
+    }
+
+    /// Whether `f` is what `decided` said: a comparison is true where it
+    /// holds, which no listing needs to say.
+    pub(super) fn is_decided(&self, f: &Form) -> bool {
+        let Form::Any(parts) = f else { return false };
+        parts.iter().all(|p| matches!(p, Form::All(_)))
+            && f.places().iter().any(|&p| match self.places.get(p) {
+                Some(Place { key: Key::Value(Unnamed::At(e)), asks: Asks::Flag, .. }) => {
+                    self.decides(*e) && parts.iter().all(|f| f.places().contains(&p))
+                }
+                _ => false,
+            })
+    }
+
+    /// A fact about null or a `Bool`, as the program would say it.
+    pub(super) fn shown_yes_or_no(&self, i: &Ineq) -> String {
+        if let Some((a, b)) = self.follows(i) {
+            let one = |p: usize| Ineq { terms: smallvec![(p, -1)], k: Exact::new(-1) };
+            let not = Ineq { terms: smallvec![(a, 1)], k: Exact::new(0) };
+            return format!("{} or {}", self.shown_yes_or_no(&not), self.shown_yes_or_no(&one(b)));
+        }
+        let &[(p, c)] = i.terms.as_slice() else { return String::new() };
+        let name = self.shown_place(p);
+        match (self.places[p].asks, c < 0) {
+            (Asks::Null, true) => format!("{name} == null"),
+            (Asks::Null, false) => format!("{name} != null"),
+            (Asks::Is(t), yes) => format!("{name} is {}{}", if yes { "" } else { "not " }, self.ck.show(t)),
+            (_, true) => name,
+            (_, false) => format!("not {name}"),
+        }
+    }
+}

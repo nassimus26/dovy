@@ -1851,6 +1851,10 @@ impl<'p> Machine<'p> {
                 self.weak_release(arg(0)?)?;
                 None
             }
+            R::WeakPeek => {
+                let b = arg(0)?;
+                Some(if b == 0 || self.strong(b)? == 0 { 0 } else { b })
+            }
             R::WeakLoad => {
                 let b = arg(0)?;
                 if b == 0 || self.strong(b)? == 0 {
@@ -2205,6 +2209,11 @@ impl<'p> Machine<'p> {
                 if hi != lo {
                     self.monitor_enter(hi)?;
                 }
+                None
+            }
+            R::MonitorEnterOrder => {
+                self.monitor_enter(arg(0)?)?;
+                self.monitor_enter(arg(1)?)?;
                 None
             }
             R::MonitorExitPair => {

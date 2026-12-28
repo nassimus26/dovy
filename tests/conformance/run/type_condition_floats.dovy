@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions on floats (32.1): bounds, which NaN never meets. A comparison
+// that is false says nothing, so what is not proved here is checked, and
+// the checks below fail for NaN and for nothing else.
+
+type Probability = f64 where 0.0 <= it and it <= 1.0
+type Positive = f64 where it > 0
+type Small = Probability where it < 0.5
+type Outside = f64 where it < -1.0 or 1 < it
+type Tenth = f32 where it <= 0.1
+type AtLeastZero = f64 where it >= 0.0
+
+value Point(x: f64, y: f64)
+
+fun num(s: String): f64 = s.toFloat() ?? 0.0
+fun nan(): f64 = num("0") / num("0")
+fun chance(p: Probability): f64 = p
+fun above(x: Positive): f64 = 1.0 / x
+fun small(x: Small): f64 = chance(x)
+fun outside(x: Outside): f64 = x
+fun tenth(x: Tenth): f32 = x
+fun half(x: AtLeastZero): AtLeastZero = x / 2.0
+
+fun attempt(what: String, body: () -> f64) {
+    match catchFailure(body) {
+        Ok(x) -> print("$what: $x")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
+
+// Proved in the branch where the test holds.
+fun inside(x: f64): f64 {
+    if 0.0 <= x and x <= 1.0 then return chance(x)
+    return -1.0
+}
+
+// Not (x > 1.0) and not (x < 0.0) is met by NaN: checked.
+fun guarded(x: f64): f64 {
+    if x < 0.0 or x > 1.0 then return -1.0
+    return chance(x)
+}
+
+// Neither branch is `x > 1.0`, where NaN goes too.
+fun other(x: f64): f64 {
+    if x <= 1.0 then return -1.0
+    return outside(x)
+}
+
+// One of the two is true of every number, and neither of NaN.
+fun either(x: f64): String {
+    if x <= 1.0 or x >= 0.5 then return "a number"
+    return "not a number"
+}
+
+fun tests(x: f64): String {
+    if x is Small then return "small ${small(x)}"
+    if x is not Probability then return "none"
+    return "probability ${chance(x)}"
+}
+
+fun copies(x: f64): f64 {
+    var y = x
+    if y >= 0.25 and y <= 0.75 {
+        let z = y
+        y = 9.0
+        let a = chance(z)
+        y = z
+        return a + chance(y) + chance(-0.0) + chance(1)
+    }
+    return 0.0
+}
+
+fun fields(p: Point): f64 {
+    var q = p
+    if q.x > 0.0 and q.y > 0.0 {
+        let a = above(q.x)
+        q.x = -1.0
+        return a + above(q.y) + outside(q.x * 2.0)
+    }
+    return 0.0
+}
+
+// Every turn leaves `p` between 0 and 1, and `q` not.
+fun loops(x: f64, start: Probability): f64 {
+    var p: f64 = start
+    var q: f64 = start
+    var n = 0
+    while n < 3 {
+        let was = chance(p) + chance(q)
+        if x < was { p = 0.5 } else { p = 0.25 }
+        q = q / 2.0
+        n += 1
+    }
+    return chance(p)
+}
+
+fun main() {
+    for x in [0.0, -0.0, 0.3, 0.5, 1.0, 1.5, -2.0, nan(), 1.0 / num("0")] {
+        print("$x: ${inside(x)}, ${either(x)}, ${tests(x)}, ${x as? Probability}, ${x is Outside}, ${copies(x)}")
+    }
+    for x in [0.5, 1.0, 2.0] {
+        print("${guarded(x)} ${other(x)}")
+    }
+    attempt("guarded") { guarded(nan()) }
+    attempt("other") { other(nan()) }
+    attempt("above") { above(num("-0.0")) }
+    attempt("Positive(4)") { above(Positive(num("4"))) }
+    attempt("as Small") { small(num("0.5") as Small) }
+    attempt("half") { half(half(num("3"))) }
+    attempt("half of NaN") { half(nan()) }
+    attempt("tenth") { f64(tenth(f32(num("0.1")))) * 0.0 }
+    attempt("more than a tenth") { f64(tenth(f32(num("0.11")))) }
+    print(fields(Point(2.0, 4.0)))
+    print(loops(0.75, 1.0))
+}

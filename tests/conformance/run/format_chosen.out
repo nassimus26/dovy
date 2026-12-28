@@ -27,7 +27,7 @@ Err(EncodingError(reason=qty: must be greater than 0))
 201 application/json (varies): {"sku":"pen","qty":3,"on":"2026-12-25"}
 201 application/json (varies): {"sku":"pen","qty":3,"on":"2026-12-25"}
 400 text/plain; charset=utf-8: cannot decode the value: the data ends inside a value
-400 text/plain; charset=utf-8: /Item.qty: must be greater than 0
+400 text/plain; charset=utf-8: /Item/qty: must be greater than 0
 415 text/plain; charset=utf-8: the body is read as application/json, not as application/xml
 {"description":"OK","content":{"text/csv":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/Item"}}}}}
 {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Item"}},"application/toml":{"schema":{"$ref":"#/components/schemas/Item"}},"application/yaml":{"schema":{"$ref":"#/components/schemas/Item"}},"application/xml":{"schema":{"$ref":"#/components/schemas/Item"}},"application/x-dovy-binary":{"schema":{}},"avro/binary":{"schema":{}},"application/x-protobuf":{"schema":{}}}}

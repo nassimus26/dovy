@@ -1,0 +1,169 @@
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:11:35
+   |
+11 | const DEFAULTS: List<Port> = [80, 0]
+   |                                   ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:12:34
+   |
+12 | lazy let LATER: List<Port> = [1, 0]
+   |                                  ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:13:27
+   |
+13 | fun opt(xs: List<Port> = [0]): Int = xs.count
+   |                           ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: `A.ports` gives a `List<Int>`, and `Source.ports` gives a `List<Port>`
+  --> type_condition_parts.dovy:17:9
+   |
+17 |     fun ports(): List<Int> = [0]
+   |         ^^^^^
+   |
+help: write `List<Port>` as the type it gives
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:21:32
+   |
+21 |     fun ports(): List<Port> = [0]
+   |                                ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:25:48
+   |
+25 | fun changePorts(xs: inout List<Port>) { xs.add(0) }
+   |                                                ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:33:17
+   |
+33 |     s.ports.add(0)
+   |                 ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:34:16
+   |
+34 |     s.ports = [0]
+   |                ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:35:18
+   |
+35 |     s.ports[0] = 0
+   |                  ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_parts.dovy:37:15
+   |
+37 |     s.ports = ints
+   |               ^^^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: expected `List<Int>`, found `List<Port>`
+  --> type_condition_parts.dovy:39:13
+   |
+39 |     change(&ports)
+   |             ^^^^^
+   |
+help: what is written or given through a `List<Int>` would not be checked: write `List<Port>` here too
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_parts.dovy:40:18
+   |
+40 |     changePorts(&ints)
+   |                  ^^^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:41:18
+   |
+41 |     push(&ports, 0)
+   |                  ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:42:38
+   |
+42 |     let m: Map<String, Port> = ["a": 0]
+   |                                      ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:44:14
+   |
+44 |     n["x"] = 0
+   |              ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `Box<Port>`, found `Box<Int>`
+  --> type_condition_parts.dovy:46:24
+   |
+46 |     let c: Box<Port> = b
+   |                        ^
+   |
+help: a condition inside a type is not checked for you: write `Box<Port>` where the value is made, from what is a `Port`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:49:33
+   |
+49 |     let t: Task<Port> = async { 0 }
+   |                                 ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:51:27
+   |
+51 |         if x > 3 { return 0 }
+   |                           ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:54:38
+   |
+54 |     let r: Result<Port, String> = Ok(0)
+   |                                      ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:56:12
+   |
+56 |     all(1, 0)
+   |            ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:57:43
+   |
+57 |     let nested: List<List<Port>> = [[1], [0]]
+   |                                           ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:59:8
+   |
+59 |     g([0])
+   |        ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts.dovy:61:17
+   |
+61 |     anyone.put([0])
+   |                 ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_parts.dovy:67:13
+   |
+67 |     ports = loose
+   |             ^^^^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: could not compile `type_condition_parts`: 24 errors

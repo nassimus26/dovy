@@ -6,6 +6,7 @@
 // with `begin`, and a server without it is an error; a statement past the
 // `timeout` of @Transactional is stopped on the server, the transaction
 // rolled back, and the connection serves the next one, alone or in a pool.
+// A pool opens a new connection for one the server closed.
 
 import net.{TcpListener, TcpStream}
 import postgres
@@ -118,6 +119,10 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<Int>) {
                 _ = stops.receive()
                 refused = ("57014", "canceling statement due to user request")
             }
+            if text == "stops" {
+                peer.error("57P01", "terminating connection due to administrator command")
+                return
+            }
             if refused.0 != "" {
                 if state == 'T' {
                     state = 'E'
@@ -126,6 +131,10 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<Int>) {
                 peer.error(refused.0, refused.1)
             } else {
                 peer.send('C', cstring(tag))
+            }
+            if text == "leave" {
+                peer.send('Z', Bytes.of([u8(Int(state))]))
+                return
             }
         }
     }
@@ -164,6 +173,15 @@ class Service(db: sql.Database) {
     @Transactional
     pub fun waits(): Result<Unit> = run("slow")
 
+    // The statement's error is dropped, and the method goes on.
+    @Transactional
+    pub fun drops(text: String): Result<Unit> {
+        run("work")?
+        print("  dropped: ${run(text)}")
+        print("  then: ${run("work")}")
+        return Ok(())
+    }
+
     fun run(text: String): Result<Unit> {
         db.execute(text)?
         return Ok(())
@@ -183,6 +201,68 @@ fun all(db: sql.Database) {
     print("cancelled: ${timeout(200ms) { s.waits() } == null}")
     print("cancelled: ${timeout(200ms) { db.execute("slow") } == null}")
     print("usual: ${s.usual()}")
+}
+
+// A pool whose server closes connections: the next statement or transaction
+// runs on a new one, and never the rest of a transaction.
+fun closing(pool: Pool) {
+    let db = pool.database()
+    let s = Service(db)
+    print("leaves: ${db.execute("leave").ok() != null}")
+    print("usual, at once: ${s.usual()}")
+    print("leaves: ${db.execute("leave").ok() != null}")
+    print("alone, at once: ${db.execute("work").ok() != null}")
+    print("alone, again: ${db.execute("work").ok() != null}")
+    print("leaves: ${db.execute("leave").ok() != null}")
+    sleep(700ms)
+    print("alone, after a rest: ${db.execute("work").ok() != null}")
+    print("in a transaction: ${s.drops("leave").ok() != null}")
+    print("usual: ${s.usual()}")
+    print("stops: ${db.execute("stops")}")
+    print("usual: ${s.usual()}")
+    print("open ${pool.open}, idle ${pool.idle}, in a transaction: ${db.inTransaction}")
+}
+
+// Methods that run outside the transaction of their caller: on a second
+// connection, whose waits for a lock have a limit while they use it.
+class Outside(db: sql.Database) {
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun record(): Result<Unit> = run("record")
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun note(): Result<Unit> = run("note")
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun deeper(): Result<Unit> {
+        run("deeper")?
+        return record()
+    }
+
+    @Transactional
+    pub fun both(): Result<Unit> {
+        run("first")?
+        print("  record: ${record()}")
+        print("  note: ${note()}")
+        return run("last")
+    }
+
+    @Transactional
+    pub fun deep(): Result<Unit> {
+        run("first")?
+        print("  deeper: ${deeper()}")
+        return run("last")
+    }
+
+    fun run(text: String): Result<Unit> {
+        db.execute(text)?
+        return Ok(())
+    }
+}
+
+fun outside(db: sql.Database) {
+    let s = Outside(db)
+    print("both: ${s.both()}")
+    print("deep: ${s.deep()}")
 }
 
 fun main(): Result<Unit> {
@@ -211,7 +291,22 @@ fun main(): Result<Unit> {
     let pool = Pool(config, size = 1)
     all(pool.database())
     print("open ${pool.open}, idle ${pool.idle}")
+    closing(pool)
     pool.close()
+    print("outside, a pool of two")
+    let two = Pool(config, size = 2, patience = 100ms)
+    outside(two.database())
+    print("open ${two.open}, idle ${two.idle}")
+    two.close()
+    print("outside, a pool of one")
+    let single = Pool(config, size = 1)
+    outside(single.database())
+    print("open ${single.open}, idle ${single.idle}")
+    single.close()
+    print("outside, one connection")
+    let alone = postgres.Connection.open(config)?
+    outside(sql.Database(postgres.PgDriver(alone)))
+    alone.close()
     server.close()
     return Ok(())
 }

@@ -5,11 +5,17 @@
 // index, and each place where a value must meet the condition of a type,
 // whether it is proved or checked, and the facts that decide it.
 
+import hir.Problem
+
 // One condition of the listing: the value is at `start..end` of the file,
 // the type is `name`, empty for an index or a call, and `needs` is what is
 // needed. `label` is shown in place of the value: `ensures result >= 0`.
 // `facts` are those of the proof, or those known of the value, with where
-// each was established.
+// each was established, `kind` is `index`, `conversion`, `division`,
+// `overflow`, `requires`, `ensures` or `type`, and `limit` what stopped the
+// proof (32.9, 9), empty when nothing did.
+// `given` is the package that gives a named fact (13.6), empty for the root
+// package and null for any other condition.
 pub value FactEntry(
     pub file: Int,
     pub function: String,
@@ -20,7 +26,58 @@ pub value FactEntry(
     pub proved: Bool,
     pub facts: List<(String, Int)>,
     pub label: String = "",
+    pub kind: String = "",
+    pub limit: String = "",
+    pub given: String? = null,
+    internal held: KeptTest = KeptTest.Unknown,
 )
+
+// Whether a test of a value says something of it later: only a place has
+// facts (32.1).
+internal enum KeptTest {
+    // No test is proposed.
+    Unknown
+    // What has to be put in a `let` first.
+    Loose
+    // A variable, or a field that only the code in sight changes.
+    Place
+    // A `let`, given its value there.
+    Let(at: Int)
+    // A parameter of a function that is not a method: its type can say it.
+    Parameter
+}
+
+// What to write for the text of `e` to be known to meet its condition: a
+// test ready to copy, and where (32.13).
+fun remedy(e: FactEntry, source: String): String {
+    let text = source.__slice(e.start, e.end)
+    var isName = not text.split(".").contains("")
+    for c in text.chars() {
+        isName = isName and (c.isLetter or c.isDigit or c == '_' or c == '.')
+    }
+    return match e.held {
+        KeptTest.Unknown                                                  -> "test it before, as with `if` or `require`"
+        KeptTest.Loose                                                    -> ownNameTest(e.name)
+        _ if not isName                                                   -> ownNameTest(e.name)
+        KeptTest.Parameter                                                -> "take it as `$text: ${e.name}`, or test it first: ${testOf(text, e.name)}"
+        KeptTest.Let(at) if lineAt(source, at) != lineAt(source, e.start) -> "it gets its value on line ${lineAt(source, at)}: test it after that, as ${testOf(text, e.name)}"
+        KeptTest.Place | KeptTest.Let(_)                                  -> "test it first: ${testOf(text, e.name)}"
+    }
+}
+
+const KEYWORDS_AS_NAMES: List<String> = ["async", "await", "break", "class", "const", "enum", "extend", "for", "fun", "if", "import", "in", "is", "let", "match", "not", "or", "self", "static", "super", "test", "trait", "var", "weak", "where", "while"]
+
+fun testOf(x: String, name: String): String = "`if $x is $name { ... }`"
+
+// The test of a value that has no name, put in a `let` named after the type
+// `name`.
+fun ownNameTest(name: String): String {
+    let parts = name.split(".")
+    let last = parts[parts.count - 1]
+    let word = last.__slice(0, 1).lower() + last.__slice(1, last.byteCount)
+    let own = if KEYWORDS_AS_NAMES.contains(word) then "${word}Value" else word
+    return "put it in a `let` and test that, as ${testOf(own, name)}"
+}
 
 // How much of a value is shown.
 const VALUE_WIDTH: Int = 30
@@ -33,7 +90,11 @@ internal fun textBetween(start: Int, end: Int): String = "\u{1}$start-$end\u{1}"
 internal fun listsFunction(asked: String, name: String): Bool =
     asked == "" or name == asked or name.endsWith(".$asked")
 
-fun shortened(text: String): String {
+// Who gives a named fact, as the listing says it.
+internal fun givenBy(package: String): String =
+    if package == "" then "given by the root package" else "given by package $package"
+
+fun onOneLine(text: String): String {
     var words: List<String> = []
     var word = StringBuilder()
     for c in text.chars() {
@@ -49,7 +110,11 @@ fun shortened(text: String): String {
     if word.byteCount > 0 {
         words.add(word.build())
     }
-    let line = words.join(" ")
+    return words.join(" ")
+}
+
+fun shortened(text: String): String {
+    let line = onOneLine(text)
     if line.charCount() <= VALUE_WIDTH {
         return line
     }
@@ -61,29 +126,26 @@ fun shortened(text: String): String {
 }
 
 // `text` with the program's own text where `textBetween` stands.
-fun withSources(text: String, source: String): String {
+fun withSources(text: String, source: String): String =
+    withTexts(text, source, { t -> shortened(t) })
+
+// The same with those texts whole.
+pub fun withFullSources(text: String, source: String): String =
+    withTexts(text, source, { t -> onOneLine(t) })
+
+fun withTexts(text: String, source: String, show: (String) -> String): String {
     var out = StringBuilder()
     var i = 0
     for piece in text.split("\u{1}") {
         let ends = piece.split("-")
         if i % 2 == 1 and ends.count == 2 {
-            out.append(shortened(source.__slice(ends[0].toInt() ?? 0, ends[1].toInt() ?? 0)))
+            out.append(show(source.__slice(ends[0].toInt() ?? 0, ends[1].toInt() ?? 0)))
         } else {
             out.append(piece)
         }
         i += 1
     }
     return out.build()
-}
-
-fun lineAt(source: String, at: Int): Int {
-    var line = 1
-    for i in 0..<at {
-        if source.byteAt(i) == 10 {
-            line += 1
-        }
-    }
-    return line
 }
 
 fun counted(n: Int, what: String): String = if n == 1 then "1 $what" else "$n ${what}s"
@@ -117,17 +179,49 @@ fun inOrder(all: List<FactEntry>): List<FactEntry> {
     return out
 }
 
+// The program's own conditions among `all`, in order and each once.
+pub fun factsFound(all: List<FactEntry>, displays: List<String>, texts: List<String>): List<FactEntry> {
+    // The standard library is not the program's, and the code of a member an
+    // annotation makes stands after the text of the file.
+    return inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
+}
+
+// The lint `unproved-condition` (32.8), for a program without errors: each
+// condition of the project's own code that is checked at run time, but in
+// what `@Suppress` names. `texts` are those of the program's files.
+pub fun unprovedConditions(ck: Checker, texts: List<String>): List<Problem> {
+    let scopes = ck.cx.fileScopes
+    let own = ck.unproved.filter { u ->
+        not u.1.proved and u.1.file < scopes.count and scopes[u.1.file] == 0 and u.1.end <= texts[u.1.file].byteCount and not lintSuppressed(ck, u.0, UNPROVED)
+    }
+    return inOrder(own.map { u -> u.1 }).map { e -> unprovedProblem(e, texts[e.file]) }
+}
+
+const UNPROVED: String = "unproved-condition"
+
+fun unprovedProblem(e: FactEntry, source: String): Problem {
+    let needs = withFullSources(e.needs, source)
+    let what = if e.name == "" then "needs $needs" else "needs a `${e.name}`, which meets `$needs`"
+    let facts = e.facts.map { f -> "${withFullSources(f.0, source)} (line ${lineAt(source, f.1)})" }
+    let known = if facts.isEmpty then "nothing is known of it here" else "known: ${facts.join(", ")}"
+    return Problem(
+        e.file,
+        e.start,
+        e.end,
+        "$UNPROVED: this $what, and that is only checked when it runs",
+        "$known; ${remedy(e, source)}, or write `@Suppress(\"$UNPROVED\")` on the function to accept its checks",
+    )
+}
+
 // The report as printed. `displays` and `texts` are the names and the texts
 // of the program's files; `name` is what was asked for.
 pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<String>, name: String): String {
-    // The standard library is not the program's, and the code of a member an
-    // annotation makes stands after the text of the file.
-    let found = inOrder(all.filter { e -> e.file < displays.count and not displays[e.file].startsWith("<") and e.end <= texts[e.file].byteCount })
+    let found = factsFound(all, displays, texts)
     if found.isEmpty {
         if name == "" {
-            return "nothing to prove: no index, no clause of a function, and no value of a type with a condition\n"
+            return "nothing to prove: no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition\n"
         }
-        return "no index, no clause of a function, and no value of a type with a condition, in a function called `$name`\n"
+        return "no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition, in a function called `$name`\n"
     }
     let shown = found.map { e ->
         let text = shortened(if e.label != "" then e.label else texts[e.file].__slice(e.start, e.end))
@@ -161,8 +255,9 @@ pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<Stri
         }
         let known = facts.join(", ")
         let needs = withSources(e.needs, source)
+        let given = e.given
         let why = match {
-            e.proved and facts.isEmpty -> "known while compiling"
+            e.proved and facts.isEmpty -> if given != null then givenBy(given) else "known while compiling"
             e.proved                   -> known
             facts.isEmpty              -> "needs $needs"
             else                       -> "needs $needs; known: $known"
@@ -171,6 +266,8 @@ pub fun factsText(all: List<FactEntry>, displays: List<String>, texts: List<Stri
         let how = if e.proved then "proved " else "checked"
         out.append("  ${"${lineAt(source, e.start)}".padStart(4)}  $how  ${shown[i].padEnd(width)}  $why\n")
     }
-    out.append("${counted(files, "file")}: ${counted(found.count, "condition")}, $proved proved, ${found.count - proved} checked\n")
+    let onGiven = found.filter { e -> e.given != null }.count
+    let how = if onGiven == 0 then "" else " ($onGiven on a given fact)"
+    out.append("${counted(files, "file")}: ${counted(found.count, "condition")}, $proved proved$how, ${found.count - proved} checked\n")
     return out.build()
 }

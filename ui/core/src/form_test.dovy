@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Forms (30.11): a form binds to a value with validation annotations,
-// shows each field's error under it and gates submission.
+// shows each field's error under it and gates submission. So does a value
+// whose fields have types with a condition (32.2).
 
 value SignUp(
     @Length(min = 3) pub user: String,
@@ -67,4 +68,197 @@ test "a valid form submits its value" {
     screen.find(byLabel("Create")).click()
     assert(created.peek() == "ada")
     expect(screen.find(byRole(Role.Alert))).toFindNone()
+}
+
+type Port = Int where 1 <= it and it <= 65535
+
+value Address(@NotBlank pub host: String, pub port: Port)
+
+value Backup(@Length(min = 3) pub name: String, pub to: Address)
+
+class Kept() {
+    var form: FormModel<Address>? = null
+    var port: State<String>? = null
+}
+
+@View
+fun AddressForm(kept: Kept, saved: State<String>, start: String = "") {
+    let host = state("")
+    let port = state(start)
+    let f = form { Address(host.value, port.value.toInt() ?? 0) }
+    kept.form = f
+    kept.port = port
+    Column(gap = 8.dp) {
+        FormField(f, "host") {
+            TextField(host, label = "Host")
+        }
+        FormField(f, "port") {
+            TextField(port, label = "Port")
+        }
+        Button("Save", role = ButtonRole.Default) {
+            f.submit { v -> saved.value = "${v.host}:${v.port}" }
+        }
+    }
+}
+
+@View
+fun BackupForm(saved: State<String>) {
+    let name = state("")
+    let port = state("")
+    let f = form { Backup(name.value, Address("h", port.value.toInt() ?? 0)) }
+    Column(gap = 8.dp) {
+        FormField(f, "name") {
+            TextField(name, label = "Name")
+        }
+        FormField(f, "to.port") {
+            TextField(port, label = "Port")
+        }
+        Button("Save", role = ButtonRole.Default) {
+            f.submit { v -> saved.value = "${v.name}:${v.to.port}" }
+        }
+    }
+}
+
+fun nothingSaved(): State<String> = State<String>("", Tracker(), { a, b -> a == b })
+
+test "a field keeps what was typed while it breaks the condition of its type" {
+    let kept = Kept()
+    let screen = render { AddressForm(kept, nothingSaved()) }
+    let f = kept.form ?? fail("no form")
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+    assert(f.value == null and not f.valid and f.errors.count == 2)
+    screen.find(byLabel("Port")).type("70000")
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be between 1 and 65535")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    assert(kept.port?.peek() == "70000")
+    assert(f.value == null)
+    assert(f.errors.find({ it.path == "port" })?.rejected == "70000")
+}
+
+test "the value is given once every condition holds" {
+    let kept = Kept()
+    let saved = nothingSaved()
+    let screen = render { AddressForm(kept, saved) }
+    let f = kept.form ?? fail("no form")
+    screen.find(byLabel("Port")).type("80")
+    // The host breaks its constraint and was not touched.
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+    assert(f.value == null)
+    screen.find(byLabel("Save")).click()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must not be blank")
+    expect(screen.find(byLabel("Host"))).toBeFocused()
+    assert(saved.peek() == "")
+    screen.find(byLabel("Host")).type("h")
+    assert(f.valid and f.value == Address("h", 80))
+    screen.find(byLabel("Save")).click()
+    assert(saved.peek() == "h:80")
+}
+
+test "submit shows a broken condition and focuses its field" {
+    let kept = Kept()
+    let saved = nothingSaved()
+    let screen = render { AddressForm(kept, saved) }
+    screen.find(byLabel("Host")).type("h")
+    screen.find(byLabel("Save")).click()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be between 1 and 65535")
+    expect(screen.find(byLabel("Port"))).toBeFocused()
+    assert(saved.peek() == "")
+}
+
+test "a value that was right at first shows the condition it breaks after a change" {
+    let kept = Kept()
+    let screen = render { AddressForm(kept, nothingSaved(), "80") }
+    screen.find(byLabel("Port")).type("000")
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be between 1 and 65535")
+    let f = kept.form ?? fail("no form")
+    f.reset()
+    assert(f.error("port") == null and f.errors.count > 0)
+}
+
+test "a condition broken inside a nested value shows under its own field" {
+    let saved = nothingSaved()
+    let screen = render { BackupForm(saved) }
+    screen.find(byLabel("Port")).type("00")
+    screen.find(byLabel("Name")).type("ab")
+    screen.find(byLabel("Save")).click()
+    assert(screen.find(byRole(Role.Alert)).count == 2)
+    screen.find(byLabel("Name")).type("c")
+    screen.find(byLabel("Save")).click()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be between 1 and 65535")
+    expect(screen.find(byLabel("Port"))).toBeFocused()
+    screen.find(byLabel("Port")).type("9")
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+    screen.find(byLabel("Save")).click()
+    assert(saved.peek() == "abc:9")
+}
+
+type Names = List<String> where it.count > 0
+type Pin = Int where it >= 1000
+
+value Team(pub names: Names, @Hidden pub pin: Pin, @Length(min = 3) pub title: String)
+
+@View
+fun TeamForm(names: State<List<String>>, pin: State<Int>) {
+    let title = state("")
+    let f = form { Team(names.value, pin.value, title.value) }
+    Column {
+        FormField(f, "names") {
+            Text("names")
+        }
+        FormField(f, "pin") {
+            Text("pin")
+        }
+        FormField(f, "title") {
+            TextField(title, label = "Title")
+        }
+    }
+}
+
+test "a list and a hidden field that were wrong at first show their error once changed" {
+    let names = State<List<String>>([], Tracker(), { a, b -> a == b })
+    let pin = State<Int>(1, Tracker(), { a, b -> a == b })
+    let screen = render { TeamForm(names, pin) }
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+    pin.value = 2
+    screen.find(byLabel("Title")).type("abc")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be at least 1000")
+    pin.value = 2000
+    names.value = ["a"]
+    screen.find(byLabel("Title")).type("d")
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+}
+
+test "the outer value tells its errors while the value inside it is wrong" {
+    let screen = render { BackupForm(nothingSaved()) }
+    screen.find(byLabel("Name")).type("a")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("length must be at least 3")
+    screen.find(byLabel("Save")).click()
+    assert(screen.find(byRole(Role.Alert)).count == 2)
+    expect(screen.find(byLabel("Name"))).toBeFocused()
+}
+
+value Route(pub start: Address, pub end: Address)
+
+@View
+fun RouteForm() {
+    let a = state("1")
+    let b = state("1")
+    let f = form { Route(Address("h", a.value.toInt() ?? 0), Address("h", b.value.toInt() ?? 0)) }
+    Column {
+        FormField(f, "start.port") {
+            TextField(a, label = "Start")
+        }
+        FormField(f, "end.port") {
+            TextField(b, label = "End")
+        }
+    }
+}
+
+test "two values of the same type each show their own error" {
+    let screen = render { RouteForm() }
+    screen.find(byLabel("End")).type("70000")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be between 1 and 65535")
 }

@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What never meets the condition is refused where it is yielded, sent or
+// put into a value that holds it (32.2), an empty list too.
+
+type Port = Int where 1 <= it and it <= 65535
+type Few = List<Int> where it.count >= 1
+
+fun ports(): Seq<Port> = seq { yield(0) }
+
+fun few(): Seq<Few> = seq { yield([]) }
+
+fun made(): Seq<Port> = Seq.produce { to -> to.emit(70000) }
+
+fun main() {
+    let sent: Channel<Port> = Channel(1)
+    sent.send(0)
+    let some: List<Few> = [[1], []]
+    let one: Few? = []
+    let pair: (Few, Int) = ([], 1)
+    let by: Map<String, Few> = ["a": []]
+}

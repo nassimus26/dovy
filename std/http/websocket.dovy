@@ -63,7 +63,7 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
         let key = base64Encode(crypto.random(16))
         let standard = (not secure and u.port == 80) or (secure and u.port == 443)
         let hostHeader = if standard { u.host } else { "${u.host}:${u.port}" }
-        let offered = if protocols.isEmpty { "" } else { "Sec-WebSocket-Protocol: ${protocols.join(", ")}\r\n" }
+        let offered = if protocols.isEmpty { "" } else { "Sec-WebSocket-Protocol: ${oneLine(protocols.join(", "))}\r\n" }
         var extra = ""
         for h in headers.entries {
             extra = "$extra${oneLine(h.name)}: ${oneLine(h.value)}\r\n"
@@ -96,10 +96,13 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
         return Ok(socket)
     }
 
+    @Live
     pub fun send(text: String): Result<Unit, HttpError> = frame(1, text.bytes())
 
+    @Live
     pub fun sendBytes(data: Bytes): Result<Unit, HttpError> = frame(2, data)
 
+    @Live
     pub fun ping(data: Bytes = Bytes.empty()): Result<Unit, HttpError> = frame(9, data)
 
     // Write one frame; a client masks it.
@@ -231,8 +234,28 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
     }
 
     // Start the closing handshake with `code` and wait for the peer's
-    // answer, dropping what it still sends.
-    pub fun closeWith(code: Int) {
+    // answer, `within` at most, dropping what it still sends.
+    @Consumes
+    pub fun closeWith(code: Int, within: Duration = 5s) {
+        if not over {
+            over = true
+            // Not `timeout`, whose function would hold this socket: `close()`
+            // also runs once nothing holds it any more.
+            let c = conn.socket
+            use scope = TaskScope()
+            scope.spawn {
+                sleep(within)
+                c.close()
+            }
+            shake(code)
+            scope.close()
+        }
+        conn.close()
+    }
+
+    var over = false
+
+    internal fun shake(code: Int) {
         if not closeSent {
             _ = frame(8, Bytes.of([u8(code >> 8), u8(code & 255)]))
         }
@@ -248,7 +271,6 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
                 }
             }
         }
-        conn.close()
     }
 
     pub fun close() {

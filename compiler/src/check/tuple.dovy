@@ -34,11 +34,21 @@ extend BodyCk {
             return body.exprs.count - 1
         }
         if elems.count == 1 {
-            error(start, "a tuple has two or more elements", end, "drop the comma to group an expression")
+            error(
+                start,
+                "a tuple has two or more elements",
+                end,
+                "drop the comma to group an expression",
+            )
             return errorExpr(start, end)
         }
         if elems.count > MAX_TUPLE {
-            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}", end, "declare a `value` with named fields")
+            error(
+                start,
+                "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}",
+                end,
+                "declare a `value` with named fields",
+            )
             return errorExpr(start, end)
         }
         ck.cx.lintTuple(file, start, end, elems.count)
@@ -80,7 +90,12 @@ extend BodyCk {
         while i < tys.count {
             let t = tys[i]
             if t == NULL {
-                error(body.exprs[ids[i]].start, "the type of `null` alone is unknown", body.exprs[ids[i]].end, "write the tuple's type: `let t: (Int?, String) = (null, \"\")`")
+                error(
+                    body.exprs[ids[i]].start,
+                    "the type of `null` alone is unknown",
+                    body.exprs[ids[i]].end,
+                    "write the tuple's type: `let t: (Int?, String) = (null, \"\")`",
+                )
                 return errorExpr(start, end)
             }
             fixed.add(if t == NEVER then UNIT else t)
@@ -126,7 +141,11 @@ extend BodyCk {
             indexes.add(part.toInt() ?? 0)
         }
         if not ok {
-            errorAt(tok, "`.$text` is not an element of a tuple", "elements are numbered from 0: `t.0`, `t.1`")
+            errorAt(
+                tok,
+                "`.$text` is not an element of a tuple",
+                "elements are numbered from 0: `t.0`, `t.1`",
+            )
             return errorExpr(start, end)
         }
         let base = expr(baseNode, INFER)
@@ -153,7 +172,8 @@ extend BodyCk {
         }
         let n = tupleArity(bt)
         if n < 0 {
-            let help = if tupleArity(strip(bt)) >= 0 then "it may be null: read it with `?.`" else "read a field by its name"
+            let help =
+                if tupleArity(strip(bt)) >= 0 then "it may be null: read it with `?.`" else "read a field by its name"
             error(at, "`.$index` reads an element of a tuple, and this is ${articled(show(bt))}", atEnd, help)
             return errorExpr(wholeStart, atEnd)
         }
@@ -182,6 +202,7 @@ extend BodyCk {
         let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
         let t = declared ?? ty(init)
         let tmp = temp(t)
+        self.tagFrom(tmp, init)
         let lets = letPattern(pat, t, tmp, mutable)
         for l in lets {
             pending.add(l)
@@ -193,7 +214,12 @@ extend BodyCk {
     // must always match (chapter 3.1).
     internal fun letPattern(node: Int, t: Type, src: Int, mutable: Bool): List<Stmt> {
         let binds = Binds()
+        let before = met.count
         let p = pattern(node, t, binds)
+        // A `var` is of the base type: it may take any value of it.
+        while mutable and met.count > before {
+            _ = met.removeLast()
+        }
         var i = 0
         while i < binds.names.count {
             let name = binds.names[i]
@@ -219,7 +245,9 @@ extend BodyCk {
             error(bad, "this pattern can fail to match, and a binding needs one that always does", help = "test it with `if x is ...` or `match`")
             return []
         }
-        return bindParts(p, src, [])
+        let out = bindParts(p, src, [])
+        self.tagLets(out)
+        return out
     }
 
     // Where `p` can fail to match, or -1.
@@ -377,6 +405,7 @@ extend BodyCk {
                 i += 1
             }
             self.coerce(value, self.ty(target))
+            self.holdAssigned(target, value)
             self.pending.add(Stmt(S_ASSIGN, target, value, -1))
             return
         }

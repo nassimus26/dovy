@@ -16,6 +16,11 @@
 
 pub mod counts;
 pub mod effects;
+mod held;
+mod lambdas;
+mod lent;
+mod letgo;
+mod lockorder;
 pub mod lower;
 pub mod moved;
 pub mod opt;
@@ -163,6 +168,13 @@ pub struct Program {
     data_ids: std::collections::HashMap<Vec<u8>, DataId>,
     pub layouts: Vec<Layout>,
     pub vtables: Vec<VTable>,
+    /// What letting go of the last reference to each kind of value may run,
+    /// by the numbers in [`effects::Marks::releases`].
+    #[serde(skip)]
+    pub let_go: Vec<Vec<FuncId>>,
+    /// The order of the locks taken in calls that are written (chapter 11.6).
+    #[serde(skip)]
+    pub locks: dovy_hir::effects::Locks,
     pub type_infos: Vec<TypeInfo>,
     /// The enum tags the debug information names.
     pub tags: Vec<TagNames>,
@@ -285,6 +297,8 @@ impl Program {
             data_ids: Default::default(),
             layouts: vec![s],
             vtables: Vec::new(),
+            let_go: Vec::new(),
+            locks: dovy_hir::effects::Locks::default(),
             type_infos: Vec::new(),
             tags: Vec::new(),
             entry: None,
@@ -717,7 +731,7 @@ pub struct Statement {
     pub unwind: Option<BlockId>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Base {
     Local(LocalId),
     /// The memory a pointer local points to.
@@ -777,7 +791,7 @@ pub enum Operand {
     Const(Const),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Add,
     /// Integer addition that wraps around instead of failing: only for
@@ -835,6 +849,10 @@ pub enum TrapKind {
 
 /// Where a check sits in the source, as text such as `src/main.dovy:3`.
 pub type Site = DataId;
+
+/// The site of an operation that is proved not to fail (32.10): it has no
+/// check.
+pub const PROVED: Site = DataId(u32::MAX);
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum Rvalue {
@@ -1131,6 +1149,10 @@ pub enum RuntimeFn {
     WeakRetain,
     WeakRelease,
     WeakLoad,
+    /// `(block) -> block`: the target of a weak reference, or null when it
+    /// is gone, looked at without a reference of its own: for a read that
+    /// nothing can come before, of an object no other fiber can reach.
+    WeakPeek,
     /// `(block) -> Int`: the address that names an object, in a program
     /// built for a recorded run, where a replay gives the recorded one.
     Identity,
@@ -1170,6 +1192,9 @@ pub enum RuntimeFn {
     /// `(a, b)`: take the locks of two instances in the order of their
     /// addresses, or give them back in reverse (`locked(a, b)`, 11.6).
     MonitorEnterPair,
+    /// `(first, second: Ptr)`: `locked(a, b)` of two classes, whose locks
+    /// the whole program takes in this order (`lockorder.rs`).
+    MonitorEnterOrder,
     MonitorExitPair,
     /// `(failure)`: raise a failure again; does not return.
     Rethrow,
@@ -1433,6 +1458,7 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain => "dovy_rt_weak_retain",
             RuntimeFn::WeakRelease => "dovy_rt_weak_release",
             RuntimeFn::WeakLoad => "dovy_rt_weak_load",
+            RuntimeFn::WeakPeek => "dovy_rt_weak_peek",
             RuntimeFn::Identity => "dovy_rt_identity",
             RuntimeFn::FiberStart => "dovy_rt_fiber_start",
             RuntimeFn::TaskWait => "dovy_rt_task_wait",
@@ -1447,6 +1473,7 @@ impl RuntimeFn {
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
             RuntimeFn::MonitorRewait => "dovy_rt_monitor_rewait",
             RuntimeFn::MonitorEnterPair => "dovy_rt_monitor_enter_pair",
+            RuntimeFn::MonitorEnterOrder => "dovy_rt_monitor_enter_order",
             RuntimeFn::MonitorExitPair => "dovy_rt_monitor_exit_pair",
             RuntimeFn::Rethrow => "dovy_rt_rethrow",
             RuntimeFn::TaskFailure => "dovy_rt_task_failure",
@@ -1579,7 +1606,7 @@ impl RuntimeFn {
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
-            RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
+            RuntimeFn::WeakLoad | RuntimeFn::WeakPeek => (&[Ptr], Some(Ptr)),
             RuntimeFn::Identity => (&[Ptr], Some(I64)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr, Ptr], Some(Ptr)),
             RuntimeFn::TaskWait => (&[Ptr, Ptr], None),
@@ -1591,7 +1618,9 @@ impl RuntimeFn {
             RuntimeFn::Sleep => (&[I64], None),
             RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),
             RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => (&[Ptr, I64], None),
-            RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorExitPair => (&[Ptr, Ptr], None),
+            RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorEnterOrder | RuntimeFn::MonitorExitPair => {
+                (&[Ptr, Ptr], None)
+            }
             RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure | RuntimeFn::CloseFailed => (&[Ptr], None),
             RuntimeFn::Suppress => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),

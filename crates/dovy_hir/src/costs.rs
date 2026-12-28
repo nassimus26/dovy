@@ -230,6 +230,12 @@ impl Files {
         text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count() + 1
     }
 
+    /// Whether a place is in the text of the program: what an annotation
+    /// makes stands after it.
+    pub fn written(&self, span: Span) -> bool {
+        self.0.get(span.file).is_some_and(|t| (u32::from(span.range.start()) as usize) < t.len())
+    }
+
     /// The text of a line, without the space around it.
     pub fn text(&self, file: usize, line: usize) -> &str {
         self.0.get(file).and_then(|t| t.lines().nth(line - 1)).map_or("", str::trim)
@@ -265,15 +271,26 @@ pub(crate) struct Costs<'a> {
 /// The functions marked `@NoCopy`, and those that implement or replace a
 /// member that is: they are held to it too.
 pub fn no_copy(hir: &Hir) -> std::collections::HashSet<FuncId> {
-    let mut out: std::collections::HashSet<FuncId> = hir
-        .annotations
-        .iter()
-        .filter(|u| hir.builtin_name_of(u.ann) == Some("NoCopy"))
-        .filter_map(|u| match u.owner {
-            Annotated::Func(f) => Some(f),
-            _ => None,
-        })
-        .collect();
+    held_to(hir, "NoCopy")
+}
+
+/// The functions marked with the prelude's annotation `name`, and those
+/// that implement or replace one.
+pub(crate) fn held_to(hir: &Hir, name: &str) -> std::collections::HashSet<FuncId> {
+    let marked = hir.annotations.iter().filter(|u| hir.builtin_name_of(u.ann) == Some(name));
+    held_from(
+        hir,
+        marked
+            .filter_map(|u| match u.owner {
+                Annotated::Func(f) => Some(f),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// `out`, with the functions that implement or replace one of them.
+pub(crate) fn held_from(hir: &Hir, mut out: std::collections::HashSet<FuncId>) -> std::collections::HashSet<FuncId> {
     if out.is_empty() {
         return out;
     }

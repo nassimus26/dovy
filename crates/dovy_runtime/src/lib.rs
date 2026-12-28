@@ -44,6 +44,7 @@ mod stats;
 mod sys;
 mod unwind;
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+mod walk;
 mod watch;
 
 use core::ffi::{c_char, c_int};
@@ -910,6 +911,18 @@ pub unsafe extern "C" fn dovy_rt_weak_load(block: *mut u8) -> *mut u8 {
     // SAFETY: guaranteed by the caller.
     unsafe { dovy_rt_retain(block) };
     block
+}
+
+/// Look at the target of a weak reference: the block, or null when its
+/// contents are gone, with no reference more. The compiler calls it where
+/// no other fiber can reach the object and nothing runs before its field
+/// is read, so it cannot end meanwhile.
+///
+/// # Safety
+/// As [`dovy_rt_weak_load`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_weak_peek(block: *mut u8) -> *mut u8 {
+    if block.is_null() || load(block.cast()) & STRONG == 0 { core::ptr::null_mut() } else { block }
 }
 
 /// The address that names an object, which the program shows or uses as a

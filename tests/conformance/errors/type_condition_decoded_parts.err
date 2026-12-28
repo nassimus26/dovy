@@ -1,0 +1,36 @@
+error: a decoder cannot test what is inside a `Box<Port>`
+  --> type_condition_decoded_parts.dovy:31:11
+   |
+31 |     print(Changes.checked(box))
+   |           ^^^^^^^^^^^^^^^^^^^^
+   |
+help: its field `value` can change after the test: make it a `let`, or write the base type here
+error: a decoder cannot test what is inside a `Base<Port>`
+  --> type_condition_decoded_parts.dovy:33:11
+   |
+33 |     print(Extended.checked(base))
+   |           ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: `Base` is an `open class`, and a class that extends it may hold more: write the base type here
+error: a decoder cannot test what is inside a `Tree<Port>`
+  --> type_condition_decoded_parts.dovy:35:11
+   |
+35 |     print(Endless.checked(tree))
+   |           ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `Tree` holds others like it: write the base type here
+error: a decoder cannot test what is inside a `Way<Port>`
+  --> type_condition_decoded_parts.dovy:37:11
+   |
+37 |     print(Chosen.checked([way]))
+   |           ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: it tests what is in a list, a map, a tuple, a value, a class or a nullable type: write the base type here
+error: a decoder cannot test what is inside a `() -> Port`
+  --> type_condition_decoded_parts.dovy:39:11
+   |
+39 |     print(Called.checked(named))
+   |           ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: it tests what is in a list, a map, a tuple, a value, a class or a nullable type: write the base type here
+error: could not compile `type_condition_decoded_parts`: 5 errors

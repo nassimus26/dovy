@@ -1,0 +1,373 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The kind of a value (chapter 32.1), where a clause of the program asks
+// for one: which variant of an enum it is, a number among those of its
+// variants, and whether it is of a type, a yes or a no. It follows
+// crates/dovy_hir/src/check/flow/kinds.rs of the compiler written in Rust.
+
+import types.{Type, TypeKind, BOOL, STR}
+import hir.{AdtKind, Asks, Clause, ClauseName, FuncKind, Exact, Form, Ineq, Linear, Program, constantSum, exact, small}
+
+// What the patterns of a `match` ask of its subject: the integer it is, or
+// the variant, or whether it is true; whether it is null; and of which
+// types it is.
+internal value MatchSubject(
+    internal number: StampedSum? = null,
+    internal isNull: StampedSum? = null,
+    internal kinds: List<(Type, StampedSum)> = [],
+    // The text or the enum it is, where a clause asks for no variant.
+    internal given: PredicateArg? = null,
+)
+
+// The types that the clauses of the program test for, in the order of the
+// functions.
+internal fun testedFor(program: Program): List<Type> {
+    var all: List<Clause> = []
+    for f in program.contracts.keys.sorted() {
+        all.addAll(program.contracts[f] ?? [])
+    }
+    for c in program.conds {
+        all.addAll(c.sums)
+    }
+    var out: List<Type> = []
+    for c in all {
+        for n in c.named {
+            match n.asks {
+                Asks.Is(t) -> {
+                    if not out.contains(t) {
+                        out.add(t)
+                    }
+                }
+                else       -> {}
+            }
+        }
+    }
+    return out
+}
+
+extend BodyCk {
+    // The values whose kind the test or the `match` `e` asks for, and what
+    // it asks, with the type of the answer.
+    internal fun kindsAsked(e: Int): List<(Int, Asks, Type)> {
+        let x = body.exprs[e]
+        var of: List<Int> = []
+        if x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE) {
+            of = [x.a, x.b]
+        } else if (x.kind == E_MATCH or x.kind == E_MATCHES) and x.a >= 0 {
+            of = [x.a]
+        }
+        var out: List<(Int, Asks, Type)> = []
+        for v in of {
+            let ty = body.exprs[v].ty
+            if ty == BOOL {
+                out.add((v, Asks.Flag, ty))
+            } else if ty.kind == TypeKind.Nullable {
+                out.add((v, Asks.Null, BOOL))
+            } else if enumOf(ty) >= 0 {
+                out.add((v, Asks.Variant, ty))
+            }
+        }
+        return out
+    }
+
+    // What `e` is before it is seen as another type, where that changes
+    // nothing to what `asks` asks of it.
+    internal fun seenAs(e: Int, asks: Asks): Int {
+        let isType = match asks {
+            Asks.Is(_) -> true
+            else       -> false
+        }
+        let isFilled = isType or asks == Asks.Flag or asks == Asks.Variant
+        var at = e
+        while true {
+            let kind = body.exprs[at].kind
+            let isCast = kind == E_LIFT or kind == E_UPCAST or kind == E_DOWNCAST
+            if not (kind == E_NON_NULL and isFilled) and not (isCast and isType) {
+                return at
+            }
+            at = body.exprs[at].a
+        }
+    }
+
+    // The types that the patterns test for.
+    fun targetsOf(pats: List<Int>): List<Type> {
+        var out: List<Type> = []
+        for p in pats {
+            let x = body.pats[p]
+            if x.kind == P_TYPE and not out.contains(x.target) {
+                out.add(x.target)
+            } else if x.kind == P_OR {
+                out.addAll(targetsOf(x.items))
+            }
+        }
+        return out
+    }
+
+    // How a message says yes and no to what `asks` asks.
+    internal fun wordsOf(asks: Asks): (String, String) = match asks {
+        Asks.Null  -> ("null", "not null")
+        Asks.Is(t) -> {
+            let name = show(t)
+            ("${pronoun(name)} `$name`", "not ${pronoun(name)} `$name`")
+        }
+        else       -> ("true", "false")
+    }
+
+    // The value `read` of what `asks` says, as a message shows it: `null`,
+    // `a Circle`, or the name of a variant.
+    internal fun kindText(read: Int, asks: Asks, start: Int, end: Int): Int {
+        if asks == Asks.Itself or asks == Asks.Count or asks == Asks.Flag {
+            return read
+        }
+        if asks == Asks.Variant {
+            let ty = body.exprs[read].ty
+            let adt = enumOf(ty)
+            if adt < 0 {
+                return read
+            }
+            var arms: List<Arm> = []
+            for (i, v) in program.adts[adt].variants.indexed() {
+                let p = self.allocPat(P_VARIANT, ty, start, end)
+                p.a = adt
+                p.b = i
+                let pat = body.pats.count - 1
+                arms.add(Arm(pat, -1, wordAt(v.name, start, end)))
+            }
+            let shown = alloc(E_MATCH, STR, start, end)
+            shown.a = read
+            shown.arms = arms
+            return body.exprs.count - 1
+        }
+        let (yes, no) = wordsOf(asks)
+        let first = wordAt(yes, start, end)
+        let second = wordAt(no, start, end)
+        let word = alloc(E_IF, STR, start, end)
+        word.a = read
+        word.b = first
+        word.c = second
+        return body.exprs.count - 1
+    }
+
+    fun wordAt(w: String, start: Int, end: Int): Int {
+        let lit = alloc(E_LIT, STR, start, end)
+        lit.lit = Lit(L_STR, 0, w)
+        return body.exprs.count - 1
+    }
+}
+
+extend FactFlow {
+    // The value of `e`, just computed: what is sure of its kind is kept.
+    internal fun noteKind(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_VARIANT {
+            self.learnPart(e, [], Asks.Variant, constantSum(exact(x.b)))
+            return
+        }
+        let isSame = x.kind == E_LIFT or x.kind == E_NON_NULL or x.kind == E_UPCAST or x.kind == E_DOWNCAST or x.kind == E_TO_DYN
+        let from = if isSame then x.a else -1
+        if from >= 0 and ck.enumOf(body.exprs[from].ty) >= 0 {
+            let v = self.askedPart(from, Asks.Variant)
+            if v != null {
+                self.learnPart(e, [], Asks.Variant, v)
+            }
+        }
+        for t in kinds {
+            let known = isOf(e, t)
+            let v = match {
+                known != null -> constantSum(exact(if known == true then 1 else 0))
+                from >= 0     -> self.askedPart(from, Asks.Is(t))
+                else          -> null
+            }
+            if v != null {
+                self.learnPart(e, [], Asks.Is(t), v)
+            }
+        }
+    }
+
+    // Whether the value of `e` is a `t`, where its type, or the constructor
+    // that made it, says it.
+    fun isOf(e: Int, t: Type): Bool? {
+        let x = body.exprs[e]
+        let adt = ck.types.adtOf(t)
+        let isClass = adt >= 0 and ck.program.adts[adt].kind == AdtKind.Class
+        if x.ty == t or (isClass and ck.ancestor(x.ty, adt) == t) {
+            return true
+        }
+        if x.kind == E_LIFT or x.kind == E_UPCAST or x.kind == E_TO_DYN {
+            return isOf(x.a, t)
+        }
+        return if x.kind == E_CALL and ck.program.funcs[x.a].kind == FuncKind.Ctor then false else null
+    }
+
+    // The number of the variant that `e` names alone, `Color.Red`, or -1.
+    fun namedAlone(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind != E_VARIANT or not ck.program.adts[x.a].variants[x.b].fields.isEmpty {
+            return -1
+        }
+        let eq = ck.preludeTrait("Eq")
+        return if ck.program.adts[x.a].impls.any({ i -> i.traitRef.id == eq }) then -1 else x.b
+    }
+
+    // `a == Color.Red`, both computed.
+    internal fun variantTest(op: Int, a: Int, b: Int): Form? {
+        if not flags or (op != B_EQ and op != B_NE) {
+            return null
+        }
+        let first = namedAlone(a)
+        let second = namedAlone(b)
+        let n = if second >= 0 then second else first
+        let of = if second >= 0 then a else b
+        if n < 0 or ck.enumOf(body.exprs[of].ty) < 0 {
+            return null
+        }
+        return self.compared(op, self.askedOrNew(of, Asks.Variant), constantSum(exact(n)))
+    }
+
+    // What the patterns `pats` ask of the value of `e`, just computed; `v`
+    // is the integer it is.
+    internal fun subjectOf(e: Int, pats: List<Int>, v: Linear?): MatchSubject {
+        let held = { s: Linear? -> if s == null then null else self.stamped(s) }
+        let ty = body.exprs[e].ty
+        if not flags or ty.kind == TypeKind.Int {
+            return MatchSubject(held(v), given = if asksSame(e) then opaque.given[e] else null)
+        }
+        var out = MatchSubject()
+        if ty.kind == TypeKind.Nullable {
+            out.isNull = held(self.askedOrNew(e, Asks.Null))
+        } else if ty == BOOL or ck.enumOf(ty) >= 0 {
+            out.number = held(self.askedOrNew(e, if ty == BOOL then Asks.Flag else Asks.Variant))
+        }
+        for t in ck.targetsOf(pats) {
+            if kinds.contains(t) {
+                out.kinds.add((t, self.stamped(self.askedOrNew(e, Asks.Is(t)))))
+            }
+        }
+        return out
+    }
+
+    fun nowOf(h: StampedSum?): Linear? = if h != null and self.still(h) then h.sum else null
+
+    fun takesAll(p: Int): Bool = body.pats[p].kind == P_WILD or body.pats[p].kind == P_BIND
+
+    // Whether what the text or the enum `e` is the same as is kept: which
+    // variant it is is a number where a clause asks for one.
+    internal fun asksSame(e: Int): Bool = ck.isSameAsked(e) and (not flags or body.exprs[e].ty == STR)
+
+    // What `v` meets when it matches `p`, and whether that is all the
+    // pattern asks.
+    internal fun pattern(p: Int, v: MatchSubject): PatternSays {
+        let x = body.pats[p]
+        let number = nowOf(v.number)
+        let isWhole = x.ty.kind == TypeKind.Int
+        if x.kind == P_WILD or x.kind == P_BIND {
+            return PatternSays(Form.All([]), true)
+        }
+        let of = v.given
+        if of != null and x.kind == P_LIT and x.lit.kind == L_STR {
+            let w = self.writtenValue(WrittenValue(x.lit.text))
+            return PatternSays(self.isWrittenAs(of, w), true)
+        }
+        if of != null and x.kind == P_VARIANT and x.items.isEmpty {
+            let w = self.writtenValue(WrittenValue("", x.a, x.b))
+            return PatternSays(self.isWrittenAs(of, w), true)
+        }
+        if x.kind == P_LIT and x.lit.kind == L_INT and isWhole {
+            let n = literalOf(x.lit)
+            return self.inRangeOf(number, n, n)
+        }
+        if x.kind == P_LIT and x.lit.kind == L_BOOL and flags {
+            let n = exact(if x.lit.int != 0 then 1 else 0)
+            return self.inRangeOf(number, n, n)
+        }
+        if x.kind == P_RANGE and x.lit.kind == L_INT and x.hi.kind == L_INT and isWhole {
+            let hi = literalOf(x.hi)
+            return self.inRangeOf(number, literalOf(x.lit), if x.flag then hi else hi.plus(exact(-1)))
+        }
+        if x.kind == P_OR {
+            var entire = true
+            var all = true
+            var forms: List<Form> = []
+            for part in x.items {
+                let says = pattern(part, v)
+                entire = entire and says.whole
+                let f = says.form
+                if f != null {
+                    forms.add(f)
+                } else {
+                    all = false
+                }
+            }
+            return PatternSays(if all then Form.Any(forms) else null, entire)
+        }
+        if x.kind == P_VARIANT and flags {
+            let says = self.inRangeOf(number, exact(x.b), exact(x.b))
+            return PatternSays(says.form, says.whole and x.items.all({ q -> takesAll(q) }))
+        }
+        if x.kind == P_NULL {
+            return self.inRangeOf(nowOf(v.isNull), exact(1), exact(1))
+        }
+        if x.kind == P_SOME {
+            let says = self.inRangeOf(nowOf(v.isNull), exact(0), exact(0))
+            return PatternSays(says.form, says.whole and takesAll(x.a))
+        }
+        if x.kind == P_TYPE {
+            for (t, h) in v.kinds {
+                if t == x.target {
+                    return self.inRangeOf(nowOf(h), exact(1), exact(1))
+                }
+            }
+        }
+        return PatternSays(null, false)
+    }
+
+    // Whether `i` says something of the variant of one value.
+    internal fun isOfVariant(i: Ineq): Bool =
+        i.places.count == 1 and i.places[0] < places.count and places[i.places[0]].variants >= 0
+
+    // A fact about which variant a value is, `i` with `op` as `shownLine`
+    // takes them, as the program would say it.
+    internal fun shownVariant(i: Ineq, op: String): String? {
+        if not isOfVariant(i) {
+            return null
+        }
+        let p = i.places[0]
+        let c = i.coeffs[0]
+        let all = ck.program.adts[places[p].variants].variants
+        let k = small(i.k) ?? return null
+        let name = self.shownPlace(p)
+        if op == "==" or op == "!=" {
+            // `x <= k or k + 2 <= x`.
+            let n = if op == "==" then k * c else k + 1
+            if n < 0 or n >= all.count {
+                return null
+            }
+            return if op == "==" then "$name is ${all[n].name}" else "$name is not ${all[n].name}"
+        }
+        var yes: List<String> = []
+        var no: List<String> = []
+        for n in 0..<all.count {
+            if c * n <= k {
+                yes.add(all[n].name)
+            } else {
+                no.add(all[n].name)
+            }
+        }
+        return if no.count == 1 and yes.count > 1 then "$name is not ${no[0]}" else "$name is ${yes.join(" or ")}"
+    }
+
+    // Whether `f` is a bound that the number of no variant meets.
+    internal fun isNoVariant(f: Form): Bool {
+        let i = match f {
+            Form.One(x) -> x
+            else        -> return false
+        }
+        if not isOfVariant(i) {
+            return false
+        }
+        let k = small(i.k) ?? return false
+        let count = ck.program.adts[places[i.places[0]].variants].variants.count
+        return (0..<count).toList().all { n -> i.coeffs[0] * n > k }
+    }
+}

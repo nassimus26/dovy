@@ -1,0 +1,41 @@
+joined 3
+twice 2
+twice: 3 is too big
+twice: 3 is too big
+1
+close 1
+null
+Ok(2)
+close 2
+Err(no-2)
+Ok(3)
+close 3
+a4 none a5 []
+6
+close 6
+true
+close 11
+10
+close 10
+0
+close 0
+2
+close 20
+close 30
+60
+3
+close 40
+close 53
+[50, 51, 52]
+close 50
+close 51
+close 52
+close 60
+close 61
+close 100
+[62, 62]
+close 107
+close 70
+failed
+62
+close 62

@@ -1,0 +1,29 @@
+$ dovy check copied.dovy --facts
+copied.dovy
+  grown
+    17  proved   ensures result.lo == s.lo and ...  known while compiling
+    17  checked  s.hi + by                          needs by + s.hi <= 9223372036854775807; known: 0 <= by (line 14)
+  plain
+    23  proved   width(t)                           s.lo <= s.hi (line 21), s.hi <= t.hi (line 22), t.lo <= s.lo (line 22)
+    25  proved   width(u)                           s.lo <= s.hi (line 21), s.hi <= t.hi (line 22), t.lo <= s.lo (line 22), u.lo <= t.lo (line 24), t.hi <= u.hi (line 24)
+    27  checked  width(u)                           needs s.lo <= s.hi; known: u.lo == t.hi (line 26), u.hi == t.lo (line 26)
+  row
+    34  proved   width(t)                           r.a.lo <= r.a.hi (line 32), t.lo <= r.a.lo (line 33), r.a.hi <= t.hi (line 33)
+    36  proved   width(q.a)                         r.a.lo <= r.a.hi (line 32), q.a.lo <= r.a.lo (line 35), r.a.hi <= q.a.hi (line 35)
+    38  proved   width(q.b)                         r.a.lo <= r.a.hi (line 32), q.a.lo <= r.a.lo (line 35), r.a.hi <= q.a.hi (line 35), q.b.lo <= q.a.lo (line 37), q.a.hi <= q.b.hi (line 37)
+    40  proved   width(q.b)                         r.a.lo <= r.a.hi (line 32), q.b.lo <= r.a.lo (line 39), r.a.hi <= q.b.hi (line 39)
+  onward
+    51  proved   same(n.v)                          m.v == 7 (line 49), n.v == m.v (line 50)
+    52  proved   same(m.v)                          m.v == 7 (line 49)
+  chain
+    61  checked  same(n.v)                          needs a == 7
+    62  checked  same(n.more.v)                     needs a == 7
+  swapped
+    72  checked  same(o.v)                          needs a == 7
+    73  checked  same(n.v)                          needs a == 7
+  main
+    79  proved   grown(s, 3)                        known while compiling
+    80  proved   width(t)                           s.lo <= 2 (line 78), 5 <= s.hi (line 78), grown(s, 3).lo <= s.lo (line 79), s.hi + 3 <= grown(s, 3).hi (line 79), t.lo <= grown(s, 3).lo (line 79), grown(s, 3).hi <= t.hi (line 79)
+    81  proved   width(grown(t, 1))                 s.lo <= 2 (line 78), 5 <= s.hi (line 78), grown(s, 3).lo <= s.lo (line 79), s.hi + 3 <= grown(s, 3).hi (line 79), t.lo <= grown(s, 3).lo (line 79), grown(s, 3).hi <= t.hi (line 79), grown(t, 1).lo <= t.lo (line 81), t.hi < grown(t, 1).hi (line 81)
+    81  proved   grown(t, 1)                        known while compiling
+1 file: 19 conditions, 13 proved, 6 checked

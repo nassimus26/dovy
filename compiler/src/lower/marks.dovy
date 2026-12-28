@@ -1,15 +1,20 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// What the proof of `@NoAlloc` and `@NoFail` needs from lowering (chapter
+// What the proofs of mir/effects.dovy need from lowering (chapters 11.6 and
 // 34), as crates/dovy_mir/src/lower/marks.rs gives it: the marks a function
-// is held to, and, for the calls through function values and method tables,
-// what their types say.
+// is held to and the lock it holds, what is let go of where, and, for the
+// calls through function values and method tables, what their types say.
 
-import check.{E_LOCAL, E_FIELD}
-import types.{Type, TypeKind, NO_ALLOC, NO_FAIL}
-import mir.{Function, Known, Place, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
+import check.{E_LOCAL, E_FIELD, PARKS}
+import hir.{AdtKind, FuncKind}
 import mir.Held as HeldMark
+import mir.{Function, Known, ListOp, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
+import types.{Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
+
+lazy let CONTEXT_CELL: String = hexOf("ContextCell.")
+lazy let LIST_MOVES: Set<String> = ["add", "addAll", "insert", "reserve"]
+lazy let LIST_SORTS: Set<String> = ["swap", "sort", "sortBy", "sortDescending", "sortWith"]
 
 extend Lower {
     fun heldBy(f: Int, by: Int?): HeldMark? {
@@ -23,11 +28,191 @@ extend Lower {
     internal fun markFunc(func: Function, f: Int) {
         func.noAlloc = heldBy(f, noAlloc[f])
         func.noFail = heldBy(f, noFail[f])
+        func.noSuspend = heldBy(f, noSuspend[f])
         func.of = f
+        let name = hir.funcs[f].name
+        if cx.source(f).file == preludeFile and PARKS.contains(name) {
+            func.parks = name
+        }
+        func.list = listOp(f)
+        func.object = objectOf(f)
+        if func.object >= 0 and not ownLock(func.object) {
+            func.lockOf = hir.adts[func.object].name
+            func.parksLocked = hir.parksLocked.contains(f)
+        }
     }
 
-    // The marks of a lambda of type `t`.
-    internal fun markLambda(func: Function, t: Type) {
+    // What `f` does with the elements, when it is an operation of `List`.
+    fun listOp(f: Int): ListOp {
+        let def = hir.funcs[f]
+        if def.owner < 0 or cx.source(f).file != preludeFile or hir.adts[def.owner].name != "List" {
+            return ListOp.Other
+        }
+        let name = def.name.split(".").last ?? ""
+        return if name == "get" or name == "getUnchecked" {
+            ListOp.Get
+        } else if name == "set" or name == "__setUnchecked" {
+            ListOp.Set
+        } else if LIST_MOVES.contains(name) {
+            ListOp.Moves
+        } else if LIST_SORTS.contains(name) {
+            ListOp.Sorts
+        } else {
+            ListOp.Other
+        }
+    }
+
+    // The class with a lock whose method `f` is, or -1.
+    fun objectOf(f: Int): Int {
+        let def = hir.funcs[f]
+        if (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or def.owner < 0 or hir.unlocked.contains(f) {
+            return -1
+        }
+        let class_ = hir.adts[def.owner]
+        return if class_.kind == AdtKind.Class and class_.shared and class_.fields.any({ it.mutable }) then def.owner else -1
+    }
+
+    // The classes of the prelude, and the generic ones of the standard
+    // library, hold what the program gives them under locks of their own: a
+    // channel, a `ConcurrentMap`.
+    fun ownLock(adt: Int): Bool {
+        let file = cx.adtFile(adt)
+        return file == preludeFile or (not hir.adts[adt].generics.isEmpty and cx.inStd(file))
+    }
+
+    // In `func`, the reference at `p` is let go of: to a value of the type
+    // `t`, or to the cell of a captured `var` of it.
+    internal fun knowRelease(func: Function, p: Place, t: Type, cell: Bool) {
+        // What a `with` sets is its caller's still when its frame ends.
+        let adt = adtOf(tys.inner(t) ?? t)
+        let name = if adt >= 0 then hir.adts[adt].name else ""
+        if name == "ContextHeldValue" or name == "ContextCell" or func.name.startsWith(CONTEXT_CELL) {
+            return
+        }
+        if not cell and (tys.inner(t) ?? t).kind == TypeKind.Fn {
+            func.values.add(ValueAt(p.deref, p.local, p.offset))
+            return
+        }
+        let key = if cell then "cell ${tkey(t)}" else tkey(t)
+        var id = letGoIds[key] ?? -1
+        if id < 0 {
+            id = letGo.count
+            letGoIds[key] = id
+            letGo.add((t, cell))
+        }
+        let one = Release(p.deref, p.local, p.offset, id)
+        if not func.releases.contains(one) {
+            func.releases.add(one)
+        }
+    }
+
+    // In `func`, `local` points to an object of the class `t`, whose field
+    // `index` is read or written at `offset`.
+    internal fun knowField(func: Function, local: Int, offset: Int, t: Type, index: Int) {
+        let fty = fieldTy(t, index)
+        let adt = adtOf(t)
+        if adt >= 0 and keepsFn(fty) {
+            func.objects.add(ObjectAt(local, offset, declaringOf(adt, index)))
+        }
+    }
+
+    // Whether a value of `ty` is a function, or has one in it that is not in
+    // an object: in a collection, an optional or a value.
+    fun keepsFn(ty: Type): Bool {
+        let k = ty.kind
+        if k == TypeKind.Fn {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return keepsFn(tys.inner(ty) ?? return false)
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        let key = tkey(ty)
+        let known = fnsKept[key]
+        if known != null {
+            return known
+        }
+        // For a type that holds itself.
+        fnsKept[key] = false
+        var parts: List<Type> = []
+        if isList(ty) {
+            parts.add(listElem(ty) ?? return false)
+        } else if not isClass(ty) {
+            let def = hir.adts[adtOf(ty)]
+            for i in 0..<def.fields.count {
+                parts.add(fieldTy(ty, i))
+            }
+            for v in 0..<def.variants.count {
+                for i in 0..<def.variants[v].fields.count {
+                    parts.add(variantValueTy(ty, v, i))
+                }
+            }
+        }
+        let keeps = parts.any { p -> keepsFn(p) }
+        fnsKept[key] = keeps
+        return keeps
+    }
+
+    // The class the field `index` of `adt` is written in.
+    fun declaringOf(adt: Int, index: Int): Int {
+        let def = hir.adts[adt]
+        let parent = def.parent
+        let up = if parent != null and index < def.inherited then adtOf(parent) else -1
+        return if up >= 0 then declaringOf(up, index) else adt
+    }
+
+    // Once every type is known: what letting go of each kind of value may
+    // run. An `any Trait` may be whatever the program puts in one, and an
+    // instance of an `open` class one of a subclass. What a lambda holds is
+    // not known from its type.
+    internal fun findLetGo() {
+        for (t0, cell) in letGo {
+            var blocks: List<Int> = []
+            let t = if cell then t0 else tys.inner(t0) ?? t0
+            if cell {
+                blocks.add(envs[slotsKey([Slot(false, t)])] ?? -1)
+            } else if t.kind == TypeKind.Dyn {
+                for (held, dyn) in boxed {
+                    if dyn == t {
+                        blocks.add(infos[tkey(held)] ?? -1)
+                    }
+                }
+            } else if t.kind != TypeKind.Fn {
+                let own = infos[tkey(t)] ?? -1
+                if own >= 0 {
+                    for (_, i) in infoTypes {
+                        var at = i
+                        while at >= 0 and at != own {
+                            at = program.typeInfos[at].parent ?? -1
+                        }
+                        if at == own {
+                            blocks.add(i)
+                        }
+                    }
+                }
+            }
+            var runs: List<Int> = []
+            for i in blocks {
+                if i < 0 {
+                    continue
+                }
+                let info = program.typeInfos[i]
+                for f in [info.close, info.drop] {
+                    if f != null and not runs.contains(f) {
+                        runs.add(f)
+                    }
+                }
+            }
+            program.letGo.add(runs.sorted())
+        }
+    }
+
+    // The marks of a lambda of type `t`, written in the function `owner`.
+    internal fun markLambda(func: Function, owner: Int, t: Type) {
+        func.object = objectOf(owner)
+        func.lambda = fnKey(t)
         let marks = tys.marksOf(t)
         if (marks & NO_ALLOC) != 0 {
             func.noAlloc = HeldMark.Type(show(t))
@@ -35,7 +220,13 @@ extend Lower {
         if (marks & NO_FAIL) != 0 {
             func.noFail = HeldMark.Type(show(t))
         }
+        if (marks & NO_SUSPEND) != 0 {
+            func.noSuspend = HeldMark.Type(show(t))
+        }
     }
+
+    // The number of a function type, whatever is written before it, or -1.
+    internal fun fnKey(t: Type): Int = if t.kind == TypeKind.Fn then tys.withMarks(t, 0).id else -1
 
     // `f` and the methods that replace it.
     internal fun replacedBy(f: Int): List<Int> {
@@ -58,24 +249,25 @@ extend FnLower {
     // The method `f` is called through `at`, a slot of the method table of
     // the trait type `key`.
     internal fun knowTrait(at: Place, f: Int, key: Int) {
-        func.known.add(Known(at.deref, at.local, at.offset, f >= 0 and l.noAlloc[f] != null, f >= 0 and l.noFail[f] != null, KNOWN_TRAIT, "", key, []))
+        func.known.add(Known(at.deref, at.local, at.offset, f >= 0 and l.noAlloc[f] != null, f >= 0 and l.noFail[f] != null, f >= 0 and l.noSuspend[f] != null, KNOWN_TRAIT, "", key, []))
     }
 
     // The method `f` is called through `at`, a slot of a class's table.
     internal fun knowClass(at: Place, f: Int) {
-        func.known.add(Known(at.deref, at.local, at.offset, l.noAlloc[f] != null, l.noFail[f] != null, KNOWN_CLASS, "", -1, l.replacedBy(f)))
+        func.known.add(Known(at.deref, at.local, at.offset, l.noAlloc[f] != null, l.noFail[f] != null, l.noSuspend[f] != null, KNOWN_CLASS, "", -1, l.replacedBy(f)))
     }
 
     // The value at `at` has this type: worth knowing for a function type
     // with a mark.
     internal fun knowValue(at: Place, t: Type) {
-        let marks = l.tys.marksOf(l.tys.inner(t) ?? t)
-        if (marks & (NO_ALLOC | NO_FAIL)) == 0 {
+        let inner = l.tys.inner(t) ?? t
+        let marks = l.tys.marksOf(inner)
+        if (marks & (NO_ALLOC | NO_FAIL | NO_SUSPEND)) == 0 {
             return
         }
         let known = func.known.any { it.deref == at.deref and it.local == at.local and it.offset == at.offset }
         if not known {
-            func.known.add(Known(at.deref, at.local, at.offset, (marks & NO_ALLOC) != 0, (marks & NO_FAIL) != 0, KNOWN_VALUE, "", -1, []))
+            func.known.add(Known(at.deref, at.local, at.offset, (marks & NO_ALLOC) != 0, (marks & NO_FAIL) != 0, (marks & NO_SUSPEND) != 0, KNOWN_VALUE, "", l.fnKey(inner), []))
         }
     }
 
@@ -96,7 +288,7 @@ extend FnLower {
         }
         let marks = l.tys.marksOf(ty(callee))
         func.known = func.known.filter { it.deref != at.deref or it.local != at.local or it.offset != at.offset }
-        func.known.add(Known(at.deref, at.local, at.offset, (marks & NO_ALLOC) != 0, (marks & NO_FAIL) != 0, KNOWN_VALUE, name, -1, []))
+        func.known.add(Known(at.deref, at.local, at.offset, (marks & NO_ALLOC) != 0, (marks & NO_FAIL) != 0, (marks & NO_SUSPEND) != 0, KNOWN_VALUE, name, l.fnKey(ty(callee)), []))
     }
 
     // The variables of a function type: those with a mark, and those that

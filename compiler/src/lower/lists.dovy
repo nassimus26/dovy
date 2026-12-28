@@ -576,7 +576,9 @@ extend FnLower {
         // `replace` takes the value: taking it here as well counted a
         // local's reference twice.
         let v = expr(valueE)
-        checkIndexAgainst(n, index)
+        if not body.proved.contains(e) {
+            checkIndexAgainst(n, index)
+        }
         let p = elemPlace(block, index, elem)
         if p != null {
             replace(p, v, elem)
@@ -727,7 +729,9 @@ extend FnLower {
         }
         let iv = expr(idx)
         let index = op(iv, MTy.I64)
-        checkIndexAgainst(n, index)
+        if not body.proved.contains(e) {
+            checkIndexAgainst(n, index)
+        }
         let elem = l.listElem(ty(r)) ?? return Val.None
         let block = list ?? return Val.None
         let place = elemPlace(block, index, elem) ?? return Val.None
@@ -760,13 +764,15 @@ extend FnLower {
 
     // Element `idx` of the list `r`, checked and read where it is, with
     // no reference of its own: for a reader that the list outlives.
-    internal fun lendElement(r: Int, idx: Int): Val {
+    internal fun lendElement(r: Int, idx: Int, proved: Bool): Val {
         let elem = l.listElem(ty(r)) ?? return Val.None
         let lv = expr(r)
         let list = op(lv, MTy.Ptr)
         let iv = expr(idx)
         let index = op(iv, MTy.I64)
-        checkIndex(list, index)
+        if not proved {
+            checkIndex(list, index)
+        }
         let place = elemPlace(list, index, elem) ?? return Val.None
         // Read once into a temporary: whoever keeps the value counts and
         // stores that one reading.
@@ -863,7 +869,9 @@ extend FnLower {
         let block = list ?? return null
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
-        checkIndex(block, index)
+        if not body.proved.contains(e) {
+            checkIndex(block, index)
+        }
         let place = elemPlace(block, index, elem) ?? return null
         let t = temp(MTy.Ptr)
         store(t, at(place))
@@ -884,7 +892,9 @@ extend FnLower {
         let rowOp = lendRow(r) ?? return Val.None
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
-        checkIndex(rowOp, index)
+        if not body.proved.contains(e) {
+            checkIndex(rowOp, index)
+        }
         let place = elemPlace(rowOp, index, elem) ?? return Val.None
         // Read once into a temporary, which owns what it counts.
         let t = temp(place.ty)
@@ -942,8 +952,8 @@ extend FnLower {
     // changes it: each list on the way is checked and made its block's
     // only user, as a write to it does. Nothing else may run between
     // this and the call.
-    internal fun pathSlot(path: List<Step>, indices: List<Operand>): Operand? {
-        var p = place(path[0].list) ?? return null
+    internal fun pathSlot(path: List<Step>, indices: List<Operand>, how: Holding): Operand? {
+        var p = heldPlace(path[0].list, how) ?? return null
         var i = 0
         while i < path.count {
             let lt = ty(path[i].list)
@@ -1072,7 +1082,9 @@ extend FnLower {
         let iv = expr(x.items[0])
         let index = op(iv, MTy.I64)
         let known = if body.exprs[r].kind == E_LOCAL then listCounts[body.exprs[r].a] else null
-        if known != null {
+        if body.proved.contains(e) {
+            // Nothing to check.
+        } else if known != null {
             checkIndexAgainst(known, index)
         } else {
             checkIndex(list, index)
@@ -1113,7 +1125,9 @@ extend FnLower {
         let iv = expr(index)
         let p = op(list, MTy.Ptr)
         let i = op(iv, MTy.I64)
-        checkIndex(p, i)
+        if not body.proved.contains(e) {
+            checkIndex(p, i)
+        }
         return elemPlace(p, i, elem)
     }
 
@@ -1166,9 +1180,11 @@ extend FnLower {
             if place != null {
                 result = take(at(place), elem)
             }
-        } else if name == "set" {
+        } else if name == "set" or name == "__setUnchecked" {
             let index = Operand.Copy(params[0])
-            checkIndex(current, index)
+            if name == "set" {
+                checkIndex(current, index)
+            }
             reserve(slot, lt, 0)
             let place = elemPlace(current, index, elem)
             if place != null {

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What `dovy check --facts` lists: see listing.txt.
 
 type Port = Int where 1 <= it and it <= 65535
@@ -50,3 +53,26 @@ fun spans(xs: List<Int>, n: Int): Int {
     }
     return 0
 }
+
+value Span(lo: Int, hi: Int)
+
+class Window(let size: Int, let items: List<Int>) {
+    var at: Int = 0
+
+    pub fun first(): Int = if items.count > 0 { items[0] } else { 0 }
+    pub fun here(): Int = if 0 <= at and at < items.count { items[at] } else { 0 }
+}
+
+fun moved(a: Span, b: Span): Int {
+    var s = a
+    if 1 <= s.lo and s.lo < s.hi and s.hi <= 100 {
+        let one = lowest(s.lo)
+        s.lo = 0
+        let two = lowest(s.hi)
+        s = b
+        return one + two + lowest(s.hi)
+    }
+    return 0
+}
+
+fun lowest(p: Port): Int = p

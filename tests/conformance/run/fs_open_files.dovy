@@ -25,6 +25,9 @@ fun writeAll(path: String, lines: List<String>, fail: Bool): Result<Unit, IoErro
 
 fun main(): Result<Unit, IoError> {
     let root = fs.join(os.tempDir(), "dovy-files-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(root)
     fs.createDir(root)?
     let path = fs.join(root, "data.txt")
 
@@ -69,7 +72,10 @@ fun main(): Result<Unit, IoError> {
     log.syncData()?
     log.finish()?
     print(fs.readLines(path)?)
-    match log.write("late") {
+    // The same file under another name, which the compiler does not follow
+    // (33.2): the call fails when it runs.
+    let late = log
+    match late.write("late") {
         Ok(_) -> print("unexpected")
         Err(e) -> print(e.message.endsWith("already closed"))
     }

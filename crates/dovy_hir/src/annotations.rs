@@ -391,6 +391,44 @@ fn is_brought(cx: &Cx, ann: AnnId) -> bool {
     cx.applies.iter().any(|a| a.ann == ann) || !(pkg.starts_with("std.") || pkg.contains(".std."))
 }
 
+/// The built-in annotations that leave the calls of their function as they
+/// are: what is written there is checked at each (32.2). A route is called
+/// by the code of its controller, which tests what a request gives first.
+const PLAIN: &[&str] = &[
+    "Get",
+    "Post",
+    "Put",
+    "Patch",
+    "Delete",
+    "Produces",
+    "Deprecated",
+    "Experimental",
+    "MustUse",
+    "Suppress",
+    "Inline",
+    "NoInline",
+    "Cold",
+    "Hot",
+    "NoSuspend",
+    "NoAlloc",
+    "NoCopy",
+    "NoCount",
+    "NoFail",
+];
+
+/// Whether every annotation written on the function `decl` leaves its calls
+/// as they are.
+pub(crate) fn all_plain(cx: &Cx, file: usize, decl: &SyntaxNode) -> bool {
+    decl.children().filter(|n| n.kind() == ANNOTATION).all(|a| {
+        part_of(cx, file, &a).is_some_and(|ann| {
+            let def = &cx.hir.annotation_defs[ann.0 as usize];
+            let rules = cx.pkgs.names[cx.pkgs.pkg_of(def.span.file)] == "std.security"
+                && ["Auth", "Public", "Allow"].contains(&def.name.as_str());
+            rules || def.builtin && PLAIN.contains(&def.name.as_str())
+        })
+    })
+}
+
 /// Whether `owner` has the serialization annotation `ann` more than once,
 /// written there or brought by a composed one.
 fn twice(cx: &Cx, owner: Annotated, ann: AnnId) -> bool {
@@ -621,6 +659,11 @@ pub(crate) fn resolve(cx: &mut Cx) {
         let mut seen: Vec<AnnId> = Vec::new();
         let own = p.node.children().filter(|n| n.kind() == ANNOTATION);
         for a in p.uses.clone().unwrap_or_else(|| own.collect()) {
+            if let Annotated::Func(f) = p.owner
+                && crate::named::member_needs(cx, p.file, &p.node, &a, f)
+            {
+                continue;
+            }
             if let Some(id) = read_use(cx, p.file, &a, p.owner, p.target, None) {
                 if seen.contains(&id) || twice(cx, p.owner, id) {
                     let name = cx.hir.annotation_defs[id.0 as usize].name.clone();
@@ -1269,6 +1312,17 @@ impl Hir {
         self.builtin_on(owner, name).is_some()
     }
 
+    /// Whether `@Suppress("lint")` is written on the function or on its
+    /// type, once constants are computed.
+    pub(crate) fn lint_suppressed(&self, f: FuncId, lint: &str) -> bool {
+        let on = |owner: Annotated| {
+            self.annotations_on(owner).any(|u| {
+                self.builtin_name(u.ann) == Some("Suppress") && self.annotation_str(u, 0).as_deref() == Some(lint)
+            })
+        };
+        on(Annotated::Func(f)) || self.func_adt(f).is_some_and(|a| on(Annotated::Adt(a)))
+    }
+
     /// The computed value of a string argument, once constants are
     /// computed.
     pub fn annotation_str(&self, u: &AnnotationUse, index: usize) -> Option<String> {
@@ -1426,16 +1480,11 @@ pub(crate) fn deprecations(hir: &Hir) -> Vec<Diagnostic> {
         return out;
     }
     let deprecated = |owner: Annotated| hir.builtin_on(owner, "Deprecated");
-    let suppressed = |owner: Annotated| {
-        hir.annotations_on(owner).any(|u| {
-            hir.builtin_name(u.ann) == Some("Suppress") && hir.annotation_str(u, 0).as_deref() == Some("deprecation")
-        })
-    };
     for (i, def) in hir.funcs.iter().enumerate() {
         let here = FuncId(i as u32);
         let Some(body) = &def.body else { continue };
         let home = hir.func_adt(here);
-        if suppressed(Annotated::Func(here)) || home.is_some_and(|a| suppressed(Annotated::Adt(a))) {
+        if hir.lint_suppressed(here, "deprecation") {
             continue;
         }
         let inside = |owner: Annotated| match owner {

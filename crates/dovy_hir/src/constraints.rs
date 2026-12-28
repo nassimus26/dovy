@@ -503,6 +503,7 @@ const IMPURE: &[(&str, &str)] = &[
     ("readLine", "reads the input"),
     ("__printError", "prints"),
     ("__fs", "reads or writes files"),
+    ("__fsNow", "reads or writes files"),
     ("__fsStatus", "reads or writes files"),
     ("__argAt", "reads the command line"),
     ("__argCount", "reads the command line"),
@@ -517,7 +518,7 @@ const IMPURE: &[(&str, &str)] = &[
 ];
 
 /// What the expression `e` does that a constraint may not, itself.
-fn impure(hir: &Hir, e: &ExprKind) -> Option<&'static str> {
+pub(crate) fn impure(hir: &Hir, e: &ExprKind) -> Option<&'static str> {
     match e {
         ExprKind::Builtin(crate::Builtin::Print, _) => Some("prints"),
         ExprKind::Builtin(crate::Builtin::WaitUntil, _) => Some("waits"),

@@ -1,0 +1,99 @@
+error: `add` could leave in `xs[0]` what is not a `Few`
+  --> type_condition_lambdas.dovy:16:33
+   |
+16 | fun grow(xs: inout List<Few>) { xs[0].add(2) }
+   |                                 ^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:19:18
+   |
+19 |     print(make({ 0 }))
+   |                  ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:20:34
+   |
+20 |     let ports: List<Port> = [80, 0]
+   |                                  ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_lambdas.dovy:22:17
+   |
+22 |     print(total(ints))
+   |                 ^^^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:24:13
+   |
+24 |     print(f(0))
+   |             ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `(Int) -> Int`, found `(Port) -> Int`
+  --> type_condition_lambdas.dovy:25:27
+   |
+25 |     let g: (Int) -> Int = f
+   |                           ^
+   |
+help: this function takes only a `Port`: write `(Port) -> Int` here too, or give a lambda that checks
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:27:15
+   |
+27 |     b.value = 0
+   |               ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `Box<Int>`, found `Box<Port>`
+  --> type_condition_lambdas.dovy:28:10
+   |
+28 |     read(b)
+   |          ^
+   |
+help: what is written or given through a `Box<Int>` would not be checked: write `Box<Port>` here too
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:29:20
+   |
+29 |     let p: Port? = 0
+   |                    ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:30:30
+   |
+30 |     let pair: (Port, Int) = (0, 0)
+   |                              ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:31:31
+   |
+31 |     fun next(q: Port): Port = 0
+   |                               ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:32:16
+   |
+32 |     print(next(0))
+   |                ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:34:12
+   |
+34 |     xs.add(0)
+   |            ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_lambdas.dovy:35:13
+   |
+35 |     xs[0] = 0
+   |             ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: could not compile `type_condition_lambdas`: 14 errors

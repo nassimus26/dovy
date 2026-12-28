@@ -234,7 +234,7 @@ fun network(seed: Int): Sequential = Sequential([
 // A model trained on a device, saved, goes on on the CPU, and the other
 // way, its running statistics with it.
 fun checkpoints(dev: Device): Result<Unit> {
-    let path = "${os.tempDir()}/dovy_ml_device_layers_${os.env("DOVY_TEST_DEVICE") ?? "cpu"}.safetensors"
+    let path = "${os.tempDir()}/dovy_ml_device_layers_${os.env("DOVY_TEST_DEVICE") ?? "cpu"}-${__wallNanos()}.safetensors"
     let x: Tensor<f32> = randn([4, 2, 6, 6], seed = 9)
     let net = onDevice(network(1), dev)?
     let opt = DeviceAdam(net.parameters(), rate = 0.01)

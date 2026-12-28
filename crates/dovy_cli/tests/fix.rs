@@ -79,3 +79,133 @@ fn fix_applies_proven_fixes_and_lists_the_others() {
     let run = dovy(dir.path(), &["run", "main.dovy"]);
     assert_eq!(String::from_utf8_lossy(&run.stdout), "6\n4\n");
 }
+
+/// A test whose answer is known goes with the code it never lets run; one
+/// that calls a function, or that lets a name of its block out, stays. The
+/// program prints the same after it.
+#[test]
+fn fix_removes_the_tests_whose_answer_is_known() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(from.join("known.dovy"), dir.path().join("main.dovy")).unwrap();
+    let before = dovy(dir.path(), &["run", "main.dovy"]);
+    assert!(before.status.success(), "{}", String::from_utf8_lossy(&before.stderr));
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+    assert_eq!(fixed, std::fs::read_to_string(from.join("known.fixed.dovy")).unwrap());
+    let after = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
+}
+
+/// `.value` on a relation that is loaded gives its rows, with a warning
+/// whose fix drops it (24.6). The program prints the same after it.
+#[test]
+fn fix_drops_the_value_of_a_loaded_relation() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(from.join("loaded.dovy"), dir.path().join("main.dovy")).unwrap();
+    let before = dovy(dir.path(), &["run", "main.dovy"]);
+    let said = String::from_utf8_lossy(&before.stderr).into_owned();
+    assert!(before.status.success(), "{said}");
+    assert_eq!(said.matches("is loaded here, so this already is its rows").count(), 3, "{said}");
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+    assert!(!fixed.contains("orders.value"), "{fixed}");
+    let after = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
+    assert!(!String::from_utf8_lossy(&after.stderr).contains("warning"));
+}
+
+/// A project whose `dovy.toml` asks for the lint `unproved-condition`.
+fn unproved(dir: &Path) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix/unproved.dovy");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::copy(from, dir.join("src/main.dovy")).unwrap();
+    let manifest = "[package]\nname = \"unproved\"\nversion = \"0.1.0\"\n\n[lints]\nunproved-condition = \"warn\"\n";
+    std::fs::write(dir.join("dovy.toml"), manifest).unwrap();
+}
+
+/// A condition that is not proved has a code, and a fix that tests the
+/// value before (32.13): the program prints the same after it, and only
+/// what may not run where the test would stand is still reported.
+#[test]
+fn fix_tests_what_is_not_proved() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let dir = tempfile::tempdir().unwrap();
+    unproved(dir.path());
+    let codes = |fixes: bool| {
+        let out = dovy(dir.path(), &["check", "--json"]);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
+        let all = v["problems"].as_array().unwrap().clone();
+        let known = all.iter().filter(|p| p["code"] == "unproved-condition");
+        known.filter(|p| !fixes || p["fixes"].to_string().contains("Test it first with `require`")).count()
+    };
+    assert_eq!((codes(false), codes(true)), (7, 5));
+    let before = dovy(dir.path(), &["run"]);
+    assert!(before.status.success(), "{}", String::from_utf8_lossy(&before.stderr));
+    let out = dovy(dir.path(), &["fix", "--compiles"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(dir.path().join("src/main.dovy")).unwrap();
+    assert_eq!(fixed, std::fs::read_to_string(from.join("unproved.fixed.dovy")).unwrap());
+    let after = dovy(dir.path(), &["run"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
+    assert_eq!((codes(false), codes(true)), (2, 0));
+}
+
+/// Without the test of `n > 2`, `digit(y)` surely fails and the program is
+/// refused: that test stays, and the others go.
+#[test]
+fn fix_keeps_a_test_that_hides_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = r#"type Digit = Int where it >= 0 and it <= 9
+
+fun digit(d: Digit): Int = d
+
+fun last(n: Int): Int {
+    var y = 3
+    if n > 5 {
+        if n > 1 { print("one") }
+        if n > 2 { y = 20 }
+        if n > 3 { print("three") }
+        return digit(y)
+    }
+    return y
+}
+
+fun main() {
+    print(last(1))
+}
+"#;
+    std::fs::write(dir.path().join("main.dovy"), program).unwrap();
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("kept: without this test, the compiler finds an error"), "{said}");
+    let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+    let want = program.replace("if n > 1 { print(\"one\") }", "print(\"one\")");
+    assert_eq!(fixed, want.replace("if n > 3 { print(\"three\") }", "print(\"three\")"));
+    let run = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n");
+}
+
+/// Tests that can each go alone but not together: one goes, the other
+/// stays or is a choice, and nothing is said to be fixed that is not.
+#[test]
+fn fix_judges_the_tests_that_go_together() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let cases = [
+        ("hides", "m > 1", "m > 1", "fixed 0 problems in 0 files; 1 fix needs a choice"),
+        ("both", "m > 2 and m > 1", "m > 1", "fixed 1 problem in 1 file; 0 fixes need a choice"),
+        ("leaves", "m > 2 and m > 1", "m > 1", "fixed 1 problem in 1 file; 1 fix needs a choice"),
+    ];
+    for (name, old, new, said) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let program = std::fs::read_to_string(from.join(format!("{name}.dovy"))).unwrap();
+        std::fs::write(dir.path().join("main.dovy"), &program).unwrap();
+        let out = dovy(dir.path(), &["fix", "main.dovy"]);
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), said, "{name}");
+        let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+        assert_eq!(fixed, program.replace(old, new), "{name}");
+    }
+}

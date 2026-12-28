@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Types with a condition (32.2), first stage: a function the compiler may
-// call itself is not checked yet (32.16), since no call written in the
-// program passes its arguments: `main`, and a function with an annotation,
-// such as a route or an export to C. A base type that holds no value of the
+// Types with a condition (32.2), first stage: a function called from outside
+// the program is not checked yet (32.16), since no call written in it passes
+// the arguments: `main`, and an export to C. An annotation that calls
+// nothing, such as `@Suppress`, leaves the conditions as they are. A base type that holds no value of the
 // type is refused as well.
 
 type Port = Int where 1 <= it and it <= 65535

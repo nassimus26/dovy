@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What a clause cannot state for now, or never can (32.1, 32.6).
 
 fun size(n: Int): Int = n
@@ -12,7 +15,9 @@ fun text(s: String): Int requires s.count > 0 = 1
 
 fun list(xs: List<Int>): Int requires xs > 0 = 1
 
-fun float(x: f64): f64 requires x > 0 = x
+fun map(m: Map<String, Int>): Int requires m == 0 = 1
+
+fun float(x: f64): f64 requires x + 1.0 > 0.0 = x
 
 fun early(a: Int): Int requires result > a = a + 1
 
@@ -22,7 +27,15 @@ fun named(result: Int): Int ensures result > 0 = result
 
 fun later(a: lazy Int): Int requires a > 0 = 1
 
-fun divided(a: Int): Int requires a / 2 > 0 = a
+fun divided(a: Int): Int requires 8 / a > 0 = a
+
+fun nothing(a: Int): Int requires a % 0 == 0 = a
+
+fun sums(a: Int, b: Int): Int requires (a + b) / 2 > 0 = a
+
+fun twice(a: Int): Int requires a / 2 / 2 > 0 = a
+
+fun byte(a: u8): u8 requires a / 300 == 0 = a
 
 fun large(a: Int): Int requires a * 2000000000 > 0 = a
 
@@ -33,14 +46,13 @@ fun plain(a: Int): Int requires a = a
 fun one(a: Int): Int requires a > 0 = a
 
 value Point(x: Int) {
-    fun up(by: Int): Int requires by > x = x + by
+    fun up(by: Int): Int requires by > y = x + by
 }
 
 @Deprecated("use `one`")
 fun marked(a: Int): Int requires a > 0 = a
 
 fun main() {
-    let f = one
     fun inner(a: Int): Int requires a > 0 = a
     print(inner(1))
 }

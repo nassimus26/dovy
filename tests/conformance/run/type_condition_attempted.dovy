@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `validation.attempted` makes a value that may be wrong, as a form does
+// (24.1, 32.2): it gives everything the value breaks, in the order of its
+// fields, and no value while a field breaks the condition of its type.
+import validation
+import validation.{Violation}
+
+type Port = Int where 1 <= it and it <= 65535
+type Share = f64 where 0.0 <= it and it <= 1.0
+type Tag = String where it.byteCount in 1..5
+type Names = List<String> where it.count > 0
+
+value Address(@NotBlank host: String, port: Port, @Hidden @Length(min = 3) key: String = "abc")
+
+value Backup(@Length(min = 3) name: String, to: Address, copies: Int = 1)
+
+value Deep(level: Port, backup: Backup)
+
+value Pair(first: Address, second: Address)
+
+value Mixed(share: Share, tag: Tag, names: Names, @Hidden secret: Port)
+
+class Server(@NotBlank let host: String, let port: Port) {
+    init { print("made $host:$port") }
+}
+
+fun number(s: String): Int = s.toInt() ?? 0
+
+fun said(s: String): Int {
+    print("computed $s")
+    return number(s)
+}
+
+fun broken(): Address = Address("h", number("0"))
+
+fun text(s: String): String = s.trim()
+
+fun show(found: List<Violation>) {
+    for v in found {
+        print("  ${v.path}: ${v.message}, given ${v.rejected ?? "nothing to show"}")
+    }
+}
+
+fun replaced(n: Int): Address = catchFailure({ Address("h", n) }).ok() ?? Address("h", 80)
+
+fun main() {
+    let (a, wrongs) = validation.attempted { Address(text(" "), number("70000"), text("k")) }
+    print(a == null)
+    show(wrongs)
+    let (b, blank) = validation.attempted { Address(text(" "), number("80")) }
+    print(b?.port)
+    show(blank)
+    let (c, none) = validation.attempted { Address(text("h"), number("80")) }
+    print("$c $none")
+
+    // Inside a nested value: told from the outer one, with what the outer
+    // one breaks itself.
+    show(validation.attempted { Backup(text("disk"), Address(text(""), number("0"))) }.1)
+    show(validation.attempted { Backup(text("a"), Address("h", number("1"))) }.1)
+    show(validation.attempted { Pair(Address("h", 1), Address("h", number("0"))) }.1)
+
+    show(
+        validation.attempted { Pair(
+            Address(text(""), number("0")),
+            Address(text(""), number("0")),
+        ) }.1,
+    )
+    show(
+        validation.attempted { Deep(
+            number("0"),
+            Backup(text("a"), Address(text(""), number("0"))),
+        ) }.1,
+    )
+    show(
+        validation.attempted { Deep(
+            number("0"),
+            Backup(text("a"), Address(text(""), number("1"))),
+        ) }.1,
+    )
+    print(
+        validation.attempted { Deep(
+            number("1"),
+            Backup(text("abc"), Address("h", number("1"))),
+        ) }.0,
+    )
+
+    // The arguments are still computed in the order they are written.
+    print(
+        validation.attempted { Deep(
+            said("0"),
+            Backup("abc", Address("h", said("0")), said("3")),
+        ) }.0,
+    )
+    print(
+        validation.attempted { Deep(
+            said("1"),
+            Backup("abc", Address("h", said("2")), said("3")),
+        ) }.0,
+    )
+
+    // Made by a function: told from the outer one too.
+    show(validation.attempted { Backup(text("disk"), broken()) }.1)
+    show(validation.attempted { Pair(Address("h", 1), broken()) }.1)
+
+    show(
+        validation.attempted { Mixed(
+            f64(number("2")),
+            text("abcdef"),
+            List<String>(),
+            number("0"),
+        ) }.1,
+    )
+    let (server, wrong) = validation.attempted { Server(text(""), number("0")) }
+    print(server == null)
+    show(wrong)
+    print(validation.attempted { Server("h", number("8")) }.1.count)
+
+    // What the program caught and replaced breaks nothing.
+    let (kept, unmet) = validation.attempted { replaced(number("0")) }
+    print("$kept ${unmet.count}")
+    show(validation.attempted { Pair(replaced(number("0")), Address("h", number("0"))) }.1)
+    show(validation.attempted { Pair(Address("h", number("0")), replaced(number("0"))) }.1)
+
+    // Nobody is told here: the first broken condition is a failure.
+    let make: () -> Address = { Address(text(""), number("0")) }
+    match catchFailure(make) {
+        Ok(_)  -> print("made")
+        Err(e) -> print(e.message)
+    }
+    // What makes the arguments still fails as it did.
+    let divided = catchFailure { validation.attempted { Address("h", 10 / number("0")) } }
+    match divided {
+        Ok(_)  -> print("made")
+        Err(e) -> print(e.message)
+    }
+}

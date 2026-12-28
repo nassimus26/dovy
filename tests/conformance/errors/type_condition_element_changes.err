@@ -1,0 +1,120 @@
+error: `add` could leave in `rows[0]` what is not a `Few`
+  --> type_condition_element_changes.dovy:19:5
+   |
+19 |     rows[0].add(1)
+   |     ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[0]` what is not a `Few`
+  --> type_condition_element_changes.dovy:22:9
+   |
+22 |         rows[0].add(2)
+   |         ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[i]` what is not a `Few`
+  --> type_condition_element_changes.dovy:28:9
+   |
+28 |         rows[i].add(1)
+   |         ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[0]` what is not a `Few`
+  --> type_condition_element_changes.dovy:32:9
+   |
+32 |         rows[0].add(1)
+   |         ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[0]` what is not a `Few`
+  --> type_condition_element_changes.dovy:36:9
+   |
+36 |         rows[0].add(1)
+   |         ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[0]` what is not a `Few`
+  --> type_condition_element_changes.dovy:40:9
+   |
+40 |         rows[0].add(1)
+   |         ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[1]` what is not a `Few`
+  --> type_condition_element_changes.dovy:47:13
+   |
+47 |             rows[1].add(k)
+   |             ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[n]` what is not a `Few`
+  --> type_condition_element_changes.dovy:52:9
+   |
+52 |         rows[n].add(1)
+   |         ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `rows[k]` what is not a `Few`
+  --> type_condition_element_changes.dovy:60:13
+   |
+60 |             rows[k].add(k)
+   |             ^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `t.rows[0]` what is not a `Few`
+  --> type_condition_element_changes.dovy:68:9
+   |
+68 |         t.rows[0].add(1)
+   |         ^^^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `t.rows[0]` what is not a `Few`
+  --> type_condition_element_changes.dovy:72:9
+   |
+72 |         t.rows[0].add(1)
+   |         ^^^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `clear` could leave in `some[0]` what is not a `Some`
+  --> type_condition_element_changes.dovy:74:5
+   |
+74 |     some[0].clear()
+   |     ^^^^^^^^^^^^^^^
+   |
+help: a `Some` meets `it.count >= 1`: test first that it still will, or change a copy and assign it back
+error: `add` could leave in `box.value` what is not a `Few`
+  --> type_condition_element_changes.dovy:75:5
+   |
+75 |     box.value.add(1)
+   |     ^^^^^^^^^^^^^^^^
+   |
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
+error: `first` requires `ones(rows)`, which is not known here
+  --> type_condition_element_changes.dovy:87:15
+   |
+87 |         print(first(rows))
+   |               ^^^^^^^^^^^
+   |
+help: test it before the call: `if ones(rows) { ... }`, or `require(ones(rows))`
+error: `first` requires `ones(rows)`, which is not known here
+  --> type_condition_element_changes.dovy:89:15
+   |
+89 |         print(first(rows))
+   |               ^^^^^^^^^^^
+   |
+help: test it before the call: `if ones(rows) { ... }`, or `require(ones(rows))`
+error: `first` requires `ones(rows)`, which is not known here
+  --> type_condition_element_changes.dovy:93:19
+   |
+93 |             print(first(rows))
+   |                   ^^^^^^^^^^^
+   |
+help: test it before the call: `if ones(rows) { ... }`, or `require(ones(rows))`
+error: `first` requires `ones(rows)`, which is not known here
+   --> type_condition_element_changes.dovy:100:15
+    |
+100 |         print(first(rows))
+    |               ^^^^^^^^^^^
+    |
+help: test it before the call: `if ones(rows) { ... }`, or `require(ones(rows))`
+error: could not compile `type_condition_element_changes`: 17 errors

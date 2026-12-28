@@ -6,7 +6,10 @@
 // the transaction that begins next, on its connection; a statement past
 // the `timeout` of @Transactional is stopped on the server and the
 // transaction rolled back. A pool keeps the connection, and one used alone
-// is closed.
+// is closed. After a deadlock, which rolls the whole transaction back, the
+// method runs nothing more; after a lock waited for too long, the server
+// is asked whether the transaction is open. A pool opens a new connection
+// for one the server closed.
 
 import mysql
 import mysql.{Config, Pool, TlsMode}
@@ -75,6 +78,7 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
     _ = peer.packet() ?? return
     peer.ok(2)
     var status = 2
+    var guarded = false
     while true {
         let p = peer.packet() ?? return
         peer.sequence = 1
@@ -91,9 +95,22 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
         print("  server $id: $text")
         if text == "begin" {
             status = 3
+            guarded = false
+        } else if text == "savepoint dovy_guard" {
+            guarded = true
+        } else if text == "call restarts" {
+            // Commits, and begins another transaction.
+            guarded = false
+        } else if text == "release savepoint dovy_guard" and not guarded {
+            let out = ByteBuffer()
+            out.add(u8(0xFF))
+            out.addU16(1305)
+            out.addText("#42000SAVEPOINT dovy_guard does not exist")
+            peer.send(out.toBytes())
+            continue
         } else if text == "commit" or text == "rollback" {
             status = 2
-        } else if text == "slow" {
+        } else if text == "set slow" {
             let how = stops.receive() ?? ""
             if not how.startsWith("kill query") {
                 return
@@ -104,23 +121,66 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
             out.addText("#70100Query execution was interrupted")
             peer.send(out.toBytes())
             continue
+        } else if text == "set deadlock" or text == "set locked" {
+            let dead = text == "set deadlock"
+            if dead {
+                status = 2
+            }
+            let out = ByteBuffer()
+            out.add(u8(0xFF))
+            out.addU16(if dead { 1213 } else { 1205 })
+            out.addText(if dead { "#40001Deadlock found when trying to get lock" } else { "#HY000Lock wait timeout exceeded" })
+            peer.send(out.toBytes())
+            continue
+        }
+        if text == "create table t" {
+            // The server commits, then fails, and its error says nothing of
+            // the transaction.
+            status = 2
+            let out = ByteBuffer()
+            out.add(u8(0xFF))
+            out.addU16(1050)
+            out.addText("#42S01Table 't' already exists")
+            peer.send(out.toBytes())
+            continue
         }
         peer.ok(status)
+        if text == "set leave" {
+            return
+        }
     }
 }
 
 class Service(db: sql.Database) {
     @Transactional(isolation = Isolation.RepeatableRead)
-    pub fun steady(): Result<Unit> = run("work")
+    pub fun steady(): Result<Unit> = run("set work")
 
     @Transactional
-    pub fun usual(): Result<Unit> = run("work")
+    pub fun usual(): Result<Unit> = run("set work")
 
     @Transactional
     pub fun steadyInside(): Result<Unit> = steady()
 
     @Transactional(timeout = 200ms)
-    pub fun slow(): Result<Unit> = run("slow")
+    pub fun slow(): Result<Unit> = run("set slow")
+
+    // The statement's error is dropped, and the method goes on.
+    @Transactional
+    pub fun drops(text: String): Result<Unit> {
+        run("set work")?
+        print("  dropped: ${run(text)}")
+        print("  then: ${run("set work")}")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.Nested)
+    pub fun part(text: String): Result<Unit> = run(text)
+
+    @Transactional
+    pub fun around(text: String): Result<Unit> {
+        print("  inside: ${part(text)}")
+        return run("set work")
+    }
 
     fun run(text: String): Result<Unit> {
         db.execute(text)?
@@ -133,8 +193,79 @@ fun all(db: sql.Database) {
     print("steady: ${s.steady()}")
     print("usual: ${s.usual()}")
     print("steadyInside: ${s.steadyInside()}")
+    print("drops: ${s.drops("set deadlock")}")
+    print("drops: ${s.drops("set locked")}")
+    print("around: ${s.around("set deadlock")}")
+    print("drops: ${s.drops("create table t")}")
+    print("around: ${s.around("create table t")}")
+    print("drops: ${s.drops("call restarts")}")
+    print("drops: ${s.drops("call plain")}")
+    print("drops: ${s.drops("begin not atomic work; end")}")
+    for text in ["# a\nbegin", "/*!50000 commit */", "/*M!100100 begin */", "/*!99999 x */ commit", "/* a /* b */ commit", "rollback and chain"] {
+        print("drops: ${s.drops(text)}")
+    }
     print("slow: ${s.slow()}")
     print("usual: ${s.usual()}")
+}
+
+// A pool whose server closes connections: the next statement or transaction
+// runs on a new one, and never the rest of a transaction.
+fun closing(pool: Pool) {
+    let db = pool.database()
+    let s = Service(db)
+    print("leaves: ${db.execute("set leave").ok() != null}")
+    print("usual, at once: ${s.usual()}")
+    print("leaves: ${db.execute("set leave").ok() != null}")
+    print("alone, at once: ${db.execute("set work").ok() != null}")
+    print("alone, again: ${db.execute("set work").ok() != null}")
+    print("leaves: ${db.execute("set leave").ok() != null}")
+    sleep(700ms)
+    print("alone, after a rest: ${db.execute("set work").ok() != null}")
+    print("in a transaction: ${s.drops("set leave").ok() != null}")
+    print("usual: ${s.usual()}")
+    print("open ${pool.open}, idle ${pool.idle}, in a transaction: ${db.inTransaction}")
+}
+
+// Methods that run outside the transaction of their caller: on a second
+// connection, whose waits for a lock have a limit while they use it.
+class Outside(db: sql.Database) {
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun record(): Result<Unit> = run("set record")
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun note(): Result<Unit> = run("set note")
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun deeper(): Result<Unit> {
+        run("set deeper")?
+        return record()
+    }
+
+    @Transactional
+    pub fun both(): Result<Unit> {
+        run("set first")?
+        print("  record: ${record()}")
+        print("  note: ${note()}")
+        return run("set last")
+    }
+
+    @Transactional
+    pub fun deep(): Result<Unit> {
+        run("set first")?
+        print("  deeper: ${deeper()}")
+        return run("set last")
+    }
+
+    fun run(text: String): Result<Unit> {
+        db.execute(text)?
+        return Ok(())
+    }
+}
+
+fun outside(db: sql.Database) {
+    let s = Outside(db)
+    print("both: ${s.both()}")
+    print("deep: ${s.deep()}")
 }
 
 fun main(): Result<Unit> {
@@ -159,11 +290,26 @@ fun main(): Result<Unit> {
     let pool = Pool(config, size = 1)
     all(pool.database())
     print("open ${pool.open}, idle ${pool.idle}")
+    closing(pool)
     pool.close()
     print("one connection")
     let c = mysql.Connection.open(config)?
     all(sql.Database(mysql.MySqlDriver(c)))
     c.close()
+    print("outside, a pool of two")
+    let two = Pool(config, size = 2, patience = 100ms)
+    outside(two.database())
+    print("open ${two.open}, idle ${two.idle}")
+    two.close()
+    print("outside, a pool of one")
+    let single = Pool(config, size = 1)
+    outside(single.database())
+    print("open ${single.open}, idle ${single.idle}")
+    single.close()
+    print("outside, one connection")
+    let alone = mysql.Connection.open(config)?
+    outside(sql.Database(mysql.MySqlDriver(alone)))
+    alone.close()
     server.close()
     return Ok(())
 }

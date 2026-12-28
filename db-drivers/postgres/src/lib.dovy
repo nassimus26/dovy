@@ -323,8 +323,15 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         let exchange = Exchange(self)
         let done = exchanged(statements)
         exchange.over = true
+        if transport.broken {
+            alive = false
+            transport.close()
+        }
         return done
     }
+
+    // Whether the connection can run another statement.
+    pub get isOpen: Bool = alive
 
     internal get session: Session = Session(processId, secretKey)
 
@@ -380,7 +387,8 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         var rows: List<List<SqlValue>> = []
         var started = false
         while true {
-            let m = transport.message()?
+            // A server that stops says why before it closes the connection.
+            let m = transport.message().ok() ?? return Err(failure ?? driverError("the server closed the connection"))
             let f = Fields(m.body)
             if not started and at < queued.count {
                 types = columnTypes.get(queued[at].sqlText) ?? []
@@ -487,7 +495,10 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                     }
                     return Ok(done)
                 }
-                else -> return Err(driverError("unexpected message `${m.type}`"))
+                else -> {
+                    transport.broken = true
+                    return Err(driverError("unexpected message `${m.type}`"))
+                }
             }
         }
         return Err(driverError("unreachable"))
@@ -857,7 +868,7 @@ fun serverError(body: Bytes): DbError {
         DbErrorKind.Syntax
     } else if code.startsWith("42") {
         DbErrorKind.Schema
-    } else if code == "40001" or code == "40P01" {
+    } else if code == "40001" or code == "40P01" or code == "55P03" {
         DbErrorKind.Conflict
     } else {
         DbErrorKind.Driver
@@ -868,22 +879,47 @@ fun serverError(body: Bytes): DbError {
 
 // ------------------------------------------------------------- driver
 
+// How long a method that runs outside the transaction of its caller waits
+// for a second connection, and for a row that transaction holds.
+pub const PATIENCE: Duration = 5s
+
+// The statements that limit every wait for a lock on a connection, and
+// those that take the limit away.
+fun lockLimits(d: Duration): List<String> = ["set lock_timeout = '${max(d.millis, 1)}ms'"]
+
+const NO_LOCK_LIMITS: List<String> = ["reset lock_timeout"]
+
+// Whether `show server_version` names Dovy-DB, which keeps row versions;
+// null when it gave no answer.
+fun namesDovyDb(rows: Rows?): Bool? {
+    if rows == null or rows.count == 0 {
+        return null
+    }
+    return match rows.rows[0][0] {
+        SqlValue.Text(t) -> t.contains("Dovy-DB")
+        else -> false
+    }
+}
+
+// What the statement `text` did; an error when it was a commit that the
+// server made a rollback.
+fun execOf(text: String, o: Outcome): Result<Exec, DbError> {
+    committed(text, o)?
+    var last: Int? = null
+    if o.rows.count > 0 and o.rows.columns.count > 0 {
+        match o.rows.rows[0][0] {
+            SqlValue.Integer(n) -> { last = n }
+            else -> {}
+        }
+    }
+    return Ok(Exec(o.changed, last))
+}
+
 // A `sql.Driver` over one connection.
 pub class PgDriver(pub connection: Connection) : Driver {
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         let o = connection.run(text, params)?
-        committed(text, o)?
-        var last: Int? = null
-        if o.rows.count > 0 and o.rows.columns.count > 0 {
-            match o.rows.rows[0][0] {
-                SqlValue.Integer(n) -> {
-                    last = n
-                }
-                else                -> {
-                }
-            }
-        }
-        return Ok(Exec(o.changed, last))
+        return execOf(text, o)
     }
 
     pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
@@ -892,6 +928,19 @@ pub class PgDriver(pub connection: Connection) : Driver {
     }
 
     pub fun returnsKeys(): Bool = true
+
+    // A connection of its own, opened for the method and closed after it.
+    override fun another(): Result<any Driver, DbError> {
+        let c = Connection.open(connection.config)?
+        for text in lockLimits(PATIENCE) {
+            _ = c.run(text, [])
+        }
+        return Ok(PgDriver(c))
+    }
+
+    override fun letGo() {
+        connection.close()
+    }
 
     // Dovy-DB names itself in `server_version`, and keeps row versions.
     override fun keepsVersions(): Bool = (connection.parameters["server_version"] ?? "").contains("Dovy-DB")
@@ -903,6 +952,8 @@ pub class PgDriver(pub connection: Connection) : Driver {
         execute(beginText(isolation), [])?
         return Ok(given(isolation))
     }
+
+    override fun transactionOpen(): Bool = connection.isOpen and connection.inTransaction
 
     // Every statement in one round trip.
     override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> =
@@ -967,32 +1018,61 @@ fun applied(at: Config, dir: String): Result<Unit, DbError> {
 }
 
 // A statement for a pooled connection, and where its answer goes.
-value Job(statements: List<sql.Statement>, reply: Channel<Result<List<Outcome>, DbError>>)
+value Job(statements: List<sql.Statement>, reply: Channel<Answer>)
+
+// What a statement on a pooled connection gave, whether the connection can
+// be used again, and whether a transaction is open on it.
+internal value Answer(internal out: Result<List<Outcome>, DbError>, internal alive: Bool, internal open: Bool)
+
+// An answer that did not come.
+fun lostAnswer(why: String): Answer = Answer(Err(driverError(why)), false, false)
+
+// A connection idle for longer than this is asked whether it still
+// answers before a statement runs on it: servers close idle connections.
+const RESTED = 500ms
 
 // The connections of a pool, each run by a fiber of its own that takes
 // statements from its channel.
 shared class Slots(size: Int) {
     var idle: List<Int> = []
     var started = 0
+    // When each connection was given back, and when one was last found
+    // broken, on the clock that never goes back.
+    var rested: Map<Int, Int> = Map()
+    var broke = -1
 
-    // A connection's number, waiting until one is idle; -1 to start one.
+    // A connection's number, waiting until one is idle or can be started:
+    // -1 to start one.
     internal fun take(): Int {
-        if idle.count == 0 and started < size {
+        waitUntil { idle.count > 0 or started < size }
+        if idle.count == 0 {
             started += 1
             return -1
         }
-        waitUntil { idle.count > 0 }
         let n = idle[idle.count - 1]
         idle = idle.take(idle.count - 1)
         return n
     }
 
     internal fun give(n: Int) {
+        rested[n] = __monotonicNanos()
         idle.add(n)
     }
 
+    // Whether connection `n` may have been closed since it was last used:
+    // it was idle for long, or another was found broken after that.
+    internal fun doubtful(n: Int): Bool {
+        let at = rested[n] ?? return false
+        return at <= broke or __monotonicNanos() - at > RESTED.nanos
+    }
+
+    // A connection is gone, and leaves its place to a new one.
     internal fun lost() {
         started -= 1
+    }
+
+    internal fun broken() {
+        broke = __monotonicNanos()
     }
 
     internal fun count(): Int = started
@@ -1031,7 +1111,12 @@ shared class Lines() {
 // statement takes an idle connection and gives it back, and a transaction
 // keeps one from `begin` to `commit` or `rollback`. Connections are opened
 // when first needed.
-pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
+//
+// A method that runs outside the transaction of its caller (`RequiresNew`,
+// `NotSupported`) needs a second connection while that transaction keeps
+// its own: it waits for one no longer than `patience`, nor for a row that
+// transaction holds, and is then an error.
+pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Duration = PATIENCE) : Closeable {
     let slots = Slots(size)
     let lines = Lines()
     let scope = TaskScope()
@@ -1044,12 +1129,68 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 
     pub get idle: Int = slots.free()
 
-    internal fun acquire(): Result<Int, DbError> {
-        let n = slots.take()
-        if n >= 0 {
-            return Ok(n)
+    // A connection to run on: an idle one that answers, or a new one; with
+    // `limit`, an error when none is free by then.
+    internal fun acquire(limit: Duration? = null): Result<Int, DbError> {
+        while true {
+            let n = place(limit) ?? return Err(DbError(DbErrorKind.TimedOut, "the pool's $size connections were all in use for ${limit ?? 0s}"))
+            use taking = Taking(self, n)
+            if n < 0 {
+                let opened = start(taking)
+                taking.over = opened.ok() != null
+                return opened
+            }
+            if not slots.doubtful(n) or answers(n) {
+                taking.over = true
+                return Ok(n)
+            }
         }
+        return Err(driverError("unreachable"))
+    }
+
+    // What `slots.take()` gives, or null once `limit` has passed. What it
+    // gave is kept outside the wait, so that none is lost when both come
+    // together.
+    fun place(limit: Duration?): Int? {
+        let d = limit ?? return slots.take()
+        var got: Int? = null
+        _ = timeout(d) { got = slots.take() }
+        return got
+    }
+
+    // Another connection for a method that runs outside the transaction
+    // open on one, or why there is none.
+    internal fun second(): Result<Int, DbError> {
+        if size < 2 {
+            return Err(driverError("the pool has one connection, which that transaction keeps: give it a `size` of 2 or more"))
+        }
+        let n = acquire(patience)?
+        use kept = Keeping(self, n)
+        for text in lockLimits(patience) {
+            _ = run(n, text, [], true)
+        }
+        if isLost(n) {
+            return Err(driverError("the second connection was lost before it was used"))
+        }
+        kept.over = true
+        return Ok(n)
+    }
+
+    // Whether the server still answers on connection `n`.
+    fun answers(n: Int): Bool = timeout(SETTLE) { run(n, "select 1", [], false).out.ok() != null } ?? false
+
+    // Give up the connection `n`, or the place of the one that did not
+    // start.
+    internal fun drop(n: Int) {
+        if n >= 0 {
+            lines.lose(n)
+        }
+        slots.lost()
+    }
+
+    fun start(taking: Taking): Result<Int, DbError> {
         let line = Channel<Job>(capacity = 1)
+        taking.line = line
         let ready = Channel<Result<Session, DbError>>(capacity = 1)
         let settings = config
         scope.spawn {
@@ -1058,7 +1199,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
                     ready.send(Ok(c.session))
                     while true {
                         let job = line.receive() ?? break
-                        job.reply.send(c.pipeline(job.statements))
+                        let out = c.pipeline(job.statements)
+                        job.reply.send(Answer(out, c.isOpen, c.inTransaction))
+                        if not c.isOpen {
+                            break
+                        }
                     }
                     c.close()
                 }
@@ -1067,35 +1212,31 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
         }
         match ready.receive() {
             Ok(s)  -> return Ok(lines.add(line, s))
-            Err(e) -> {
-                slots.lost()
-                return Err(e)
-            }
-            null   -> {
-                slots.lost()
-                return Err(driverError("the pool's connection did not start"))
-            }
+            Err(e) -> return Err(e)
+            null   -> return Err(driverError("the pool's connection did not start"))
         }
     }
 
     // Run `text` on connection `n`; `stops`: whether the server is asked to
     // stop it when the caller is cancelled.
-    internal fun run(n: Int, text: String, params: List<SqlValue>, stops: Bool): Result<Outcome, DbError> {
-        let all = runAll(n, [sql.Statement(text, params)], stops)?
-        return Ok(all[0])
-    }
+    internal fun run(n: Int, text: String, params: List<SqlValue>, stops: Bool): Answer =
+        runAll(n, [sql.Statement(text, params)], stops)
 
-    internal fun runAll(n: Int, statements: List<sql.Statement>, stops: Bool): Result<List<Outcome>, DbError> {
+    internal fun runAll(n: Int, statements: List<sql.Statement>, stops: Bool): Answer {
         if lines.isLost(n) {
-            return Err(driverError("the connection was given up when a statement on it was cancelled"))
+            return lostAnswer("the connection was lost at a statement before this one")
         }
-        let reply = Channel<Result<List<Outcome>, DbError>>(capacity = 1)
+        let reply = Channel<Answer>(capacity = 1)
         use waiting = Waiting(self, n, reply, stops)
         lines.get(n).send(Job(statements, reply))
         waiting.sent = true
-        let answer = reply.receive()
+        let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
         waiting.answered = true
-        return answer ?? Err(driverError("the pool's connection stopped"))
+        if not answer.alive {
+            lines.lose(n)
+            slots.broken()
+        }
+        return answer
     }
 
     internal fun stop(n: Int) {
@@ -1104,16 +1245,18 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 
     // Whether connection `n` gives the answer nobody waits for any more, in
     // time to be used again; `stops`: the server is asked to hurry.
-    internal fun settles(n: Int, reply: Channel<Result<List<Outcome>, DbError>>, stops: Bool): Bool {
+    internal fun settles(n: Int, reply: Channel<Answer>, stops: Bool): Bool {
         if stops {
             _ = timeout(SETTLE) { stop(n) }
         }
-        return timeout(SETTLE) { reply.receive() != null } ?? false
+        return timeout(SETTLE) { reply.receive()?.alive ?? false } ?? false
     }
 
     internal fun lose(n: Int) {
         lines.lose(n)
     }
+
+    internal fun isLost(n: Int): Bool = lines.isLost(n)
 
     // A connection given up leaves its place to a new one.
     internal fun release(n: Int) {
@@ -1137,7 +1280,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 // the server is asked to stop the statement and its answer is awaited, so
 // that the connection is ready for the next one; a connection that does not
 // answer is given up, which rolls its transaction back.
-class Waiting(pool: Pool, n: Int, reply: Channel<Result<List<Outcome>, DbError>>, stops: Bool) : Closeable {
+class Waiting(pool: Pool, n: Int, reply: Channel<Answer>, stops: Bool) : Closeable {
     internal var sent = false
     internal var answered = false
 
@@ -1148,6 +1291,32 @@ class Waiting(pool: Pool, n: Int, reply: Channel<Result<List<Outcome>, DbError>>
         let settled = pool.settles(n, reply, stops)
         if not settled {
             pool.lose(n)
+        }
+    }
+}
+
+// A connection being taken from the pool. When the caller is cancelled, or
+// the connection does not answer, its place is free for a new one.
+class Taking(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+    internal var line: Channel<Job>? = null
+
+    pub fun close() {
+        if not over {
+            line?.close()
+            pool.drop(n)
+        }
+    }
+}
+
+// A second connection being made ready: given back when it is not used.
+class Keeping(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            pool.lose(n)
+            pool.release(n)
         }
     }
 }
@@ -1175,13 +1344,33 @@ class Lease(driver: PooledDriver, n: Int) : Closeable {
 // for the whole of a transaction.
 class PooledDriver(internal pool: Pool) : Driver {
     internal var held: Int? = null
+    // Of the last statement: whether it left a transaction open, and the
+    // connection usable.
+    var open = false
+    var alive = true
+
+    override fun transactionOpen(): Bool {
+        let n = held ?? return false
+        return open and not pool.isLost(n)
+    }
+
+    override fun another(): Result<any Driver, DbError> = Ok(Beside(pool, pool.second()?, versions))
+
     // Whether the server keeps row versions (Dovy-DB), once asked.
     var versions: Bool? = null
 
     override fun dialect(): String = if keepsVersions() then "dovydb" else "postgres"
 
     override fun begin(isolation: Isolation): Result<Isolation, DbError> {
-        execute(beginText(isolation), [])?
+        let begun = execute(beginText(isolation), [])
+        // The connection was closed since it was last used: nothing has
+        // begun, so another one is taken.
+        if begun.ok() == null and not alive {
+            alive = true
+            execute(beginText(isolation), [])?
+            return Ok(given(isolation))
+        }
+        begun?
         return Ok(given(isolation))
     }
 
@@ -1190,17 +1379,8 @@ class PooledDriver(internal pool: Pool) : Driver {
         if known != null {
             return known
         }
-        let rows = send("show server_version", []).ok()?.rows
-        var text = ""
-        if rows != null and rows.count > 0 {
-            match rows.rows[0][0] {
-                SqlValue.Text(t) -> { text = t }
-                else -> {}
-            }
-        }
-        let answer = text.contains("Dovy-DB")
-        versions = answer
-        return answer
+        versions = namesDovyDb(send("show server_version", []).ok()?.rows)
+        return versions ?? false
     }
 
     // Run `text` on the connection of the transaction open, or on one taken
@@ -1211,36 +1391,34 @@ class PooledDriver(internal pool: Pool) : Driver {
         let ends = word == "commit" or word == "rollback" or word == "end"
         let begins = word == "begin" or word.startsWith("begin ") or word.startsWith("start transaction")
         let h = held
+        if h == null and ends {
+            return if word == "rollback" { Ok(Outcome("", Rows([], []))) } else { Err(driverError("`commit` with no transaction")) }
+        }
         let n = h ?? pool.acquire()?
         use lease = Lease(self, n)
-        if ends {
-            held = null
-        } else if h == null and begins {
+        if h == null and begins {
             held = n
         }
         // The end of a transaction is not stopped half way.
-        let out = pool.run(n, text, params, not ends)
-        if h == null and begins and out.ok() == null {
+        let a = pool.run(n, text, params, not ends)
+        open = a.open
+        alive = a.alive
+        if ends {
+            // A connection still in the transaction is not given to another.
+            if a.open {
+                pool.lose(n)
+            }
+            held = null
+        } else if h == null and begins and a.out.ok() == null {
             held = null
         }
         lease.end()
-        return out
+        return Ok((a.out?)[0])
     }
 
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         let o = send(text, params)?
-        committed(text, o)?
-        var last: Int? = null
-        if o.rows.count > 0 and o.rows.columns.count > 0 {
-            match o.rows.rows[0][0] {
-                SqlValue.Integer(k) -> {
-                    last = k
-                }
-                else                -> {
-                }
-            }
-        }
-        return Ok(Exec(o.changed, last))
+        return execOf(text, o)
     }
 
     pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
@@ -1255,8 +1433,69 @@ class PooledDriver(internal pool: Pool) : Driver {
     override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> {
         let n = held ?? pool.acquire()?
         use lease = Lease(self, n)
-        let out = pool.runAll(n, statements, true)
+        let a = pool.runAll(n, statements, true)
+        open = a.open
+        alive = a.alive
         lease.end()
-        return Ok((out?).map { sql.Done(it.changed, it.rows) })
+        return Ok((a.out?).map { sql.Done(it.changed, it.rows) })
+    }
+}
+
+// The second connection of a method that runs outside the transaction of
+// its caller: every statement of the method runs on it, and it goes back to
+// the pool when the method is over.
+class Beside(pool: Pool, n: Int, var versions: Bool?) : Driver {
+    var open = false
+
+    override fun transactionOpen(): Bool = open and not pool.isLost(n)
+
+    override fun dialect(): String = if keepsVersions() then "dovydb" else "postgres"
+
+    override fun keepsVersions(): Bool {
+        if versions == null {
+            versions = namesDovyDb(send("show server_version", []).ok()?.rows)
+        }
+        return versions ?? false
+    }
+
+    override fun another(): Result<any Driver, DbError> = Ok(Beside(pool, pool.second()?, versions))
+
+    // A connection left in a transaction, or whose limits stay, is given up.
+    override fun letGo() {
+        var clean = not open
+        if clean {
+            for text in NO_LOCK_LIMITS {
+                clean = clean and pool.run(n, text, [], false).out.ok() != null
+            }
+        }
+        if not clean {
+            pool.lose(n)
+        }
+        pool.release(n)
+    }
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        execute(beginText(isolation), [])?
+        return Ok(given(isolation))
+    }
+
+    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let word = text.trim().lower()
+        let ends = word == "commit" or word == "rollback" or word == "end"
+        let a = pool.run(n, text, params, not ends)
+        open = a.open
+        return Ok((a.out?)[0])
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> = execOf(text, send(text, params)?)
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = Ok((send(text, params)?).rows)
+
+    pub fun returnsKeys(): Bool = true
+
+    override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> {
+        let a = pool.runAll(n, statements, true)
+        open = a.open
+        return Ok((a.out?).map { sql.Done(it.changed, it.rows) })
     }
 }

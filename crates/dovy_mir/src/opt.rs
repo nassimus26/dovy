@@ -191,6 +191,12 @@ fn next_release(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<
 /// between the retain and the release that could read a count or reach a
 /// local through its address, so the pair cancels whether or not the
 /// address of a local was taken, and nothing in between can raise.
+///
+/// A local that is itself counted in between keeps the reference it holds:
+/// in `m = l; return m` the count taken from `m` goes with the release of
+/// `m`, and the one taken from `l` belongs to `m` until then. Without it,
+/// `m` would name an object that only `l` holds, and what moves out of `m`
+/// later (`moved.rs`) would leave with a reference that `l` still releases.
 fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(usize, Vec<usize>)> {
     let local = |p: &Place| match p.base {
         Base::Local(l) if p.offset == 0 && p.ty == place.ty => Some(l),
@@ -203,8 +209,8 @@ fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(
                 [Operand::Copy(p)] if local(p).is_some_and(|l| holders.contains(&l)) => return Some((j, Vec::new())),
                 _ => return None,
             },
-            Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr), args }
-                if matches!(args.as_slice(), [Operand::Copy(_)]) => {}
+            Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr), args } if matches!(args.as_slice(), [Operand::Copy(p)] if !holders.iter().any(|l| uses(p, *l))) =>
+                {}
             Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) => {
                 let (d, from) = (local(dst)?, local(src)?);
                 let holds = holders.contains(&from);

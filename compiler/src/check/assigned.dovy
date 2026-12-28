@@ -107,7 +107,9 @@ extend BodyCk {
                 w.reported[i] = true
                 let name = self.body.locals[x.a].name
                 w.errorsAt.add(e)
-                w.errors.add(if st.maybe[i] then "`$name` is read here, but it is not assigned on every path that leads here" else "`$name` is read before it is assigned")
+                w.errors.add(
+                    if st.maybe[i] then "`$name` is read here, but it is not assigned on every path that leads here" else "`$name` is read before it is assigned",
+                )
                 w.helps.add(if st.maybe[i] then "assign it on each branch before this" else "assign it first: `$name = ...`")
             }
         } else if k == E_LAMBDA or k == E_ASYNC {

@@ -1,0 +1,16 @@
+  record: open true
+  note: open false
+  Ok(()) Ok(())
+  orphan: Err(FOREIGN KEY constraint failed [787])
+before: Err(the caller failed), rows [1, 2], open: false
+  record: Err(database is locked [5]: SQLite has one writer at a time, and the transaction that waits for this one may have written already)
+  note: Err(database is locked [5]: SQLite has one writer at a time, and the transaction that waits for this one may have written already)
+  at once: true
+after: Ok(()), rows [1, 4], open: false
+  Err(a method that runs outside the open transaction needs a second connection: a SQLite database in memory has the connection that made it and no other) Err(a method that runs outside the open transaction needs a second connection: a SQLite database in memory has the connection that made it and no other)
+  orphan: Err(a method that runs outside the open transaction needs a second connection: a SQLite database in memory has the connection that made it and no other)
+before: Err(the caller failed), rows [], open: false
+  record: Err(a method that runs outside the open transaction needs a second connection: a SQLite database in memory has the connection that made it and no other)
+  note: Err(a method that runs outside the open transaction needs a second connection: a SQLite database in memory has the connection that made it and no other)
+  at once: true
+after: Ok(()), rows [1, 4], open: false

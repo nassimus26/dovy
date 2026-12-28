@@ -31,6 +31,13 @@ pub const ON_EXTEND: Int = 7
 internal fun wrapKey(on: Int, id: Int, index: Int, ann: Int): String =
     if on == ON_EXTEND then "extend $index:$id:$ann" else "$id:$ann"
 
+// The built-in annotations that leave the calls of their function as they
+// are, `allPlain`.
+const PASSIVE: List<String> = [
+    "Get", "Post", "Put", "Patch", "Delete", "Produces", "Deprecated", "Experimental", "MustUse", "Suppress",
+    "Inline", "NoInline", "Cold", "Hot", "NoSuspend", "NoAlloc", "NoCopy", "NoCount", "NoFail",
+]
+
 // The built-in annotations, besides constraints and those of
 // serialization, that a composed one can list: the compiler finds them by
 // the declaration they are on, never by the text written there.
@@ -150,7 +157,7 @@ fun describeTarget(target: String): String = match target {
 }
 
 // The kinds of declaration `annotation Name on Kind` may list.
-internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument"]
+internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import", "TypeArgument", "Fact"]
 
 // A declaration with annotations, kept until every name is known.
 // `uses` are the annotations themselves for a type argument, whose `node`
@@ -365,6 +372,28 @@ extend Collector {
         return applies.any { a -> a.ann == ann } or not def.std
     }
 
+    // Whether every annotation written on the function `decl` leaves its
+    // calls as they are: what is written there is checked at each (32.2).
+    // A route is called by the code of its controller, which tests what a
+    // request gives first.
+    internal fun allPlain(file: Int, tree: Tree, decl: Int): Bool {
+        for n in tree.nodes(decl) {
+            if tree.kinds[n] != Kind.ANNOTATION {
+                continue
+            }
+            let ann = self.partOf(file, tree, n)
+            if ann < 0 {
+                return false
+            }
+            let def = program.annotationDefs[ann]
+            let isRule = def.std and ["Auth", "Public", "Allow"].contains(def.name)
+            if not isRule and not (def.builtin and PASSIVE.contains(def.name)) {
+                return false
+            }
+        }
+        return true
+    }
+
     // Whether the serialization annotation `ann` is there more than once,
     // written there or brought by a composed one.
     fun twice(ann: Int, on: Int, id: Int, index: Int): Bool {
@@ -511,7 +540,11 @@ extend Collector {
         scope = []
         checkComposed()
         for p in noted {
-            readUses(p.file, p.tree, if p.uses.count > 0 then p.uses else p.tree.nodes(p.node), p.on, p.id, p.index, p.target)
+            var uses = if p.uses.count > 0 then p.uses else p.tree.nodes(p.node)
+            if p.on == ON_FUNC and not program.namedFacts.isEmpty {
+                uses = uses.filter { a -> not self.memberNeeds(p.file, p.tree, p.node, a, p.id) }
+            }
+            readUses(p.file, p.tree, uses, p.on, p.id, p.index, p.target)
             if p.on == ON_FUNC {
                 self.readSignature(p.file, p.tree, p.node, p.id)
             }

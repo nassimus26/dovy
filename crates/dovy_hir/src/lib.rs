@@ -37,6 +37,7 @@ pub mod embed;
 mod exhaust;
 pub mod facts;
 pub mod facts_report;
+mod finished;
 pub mod foreign;
 mod formats;
 pub mod fused;
@@ -55,6 +56,7 @@ pub mod live;
 pub mod manifest;
 mod mapper;
 mod marks;
+pub mod named;
 mod names;
 pub mod native;
 mod packages;
@@ -70,6 +72,7 @@ mod sharing;
 mod signatures;
 mod swaps;
 pub mod switches;
+pub mod tested;
 pub mod testing;
 mod tx;
 pub mod ty;
@@ -77,6 +80,7 @@ pub mod uses;
 mod views;
 mod web;
 pub mod when;
+pub mod within;
 mod wrap;
 
 use dovy_syntax::Parse;
@@ -214,12 +218,13 @@ pub enum Target {
     Constant,
     Import,
     TypeArgument,
+    Fact,
     /// An `extend` block; no annotation names it as its target.
     Extend,
 }
 
 impl Target {
-    pub const ALL: [Target; 9] = [
+    pub const ALL: [Target; 10] = [
         Target::Type,
         Target::Function,
         Target::Field,
@@ -229,6 +234,7 @@ impl Target {
         Target::Constant,
         Target::Import,
         Target::TypeArgument,
+        Target::Fact,
     ];
 
     pub fn name(self) -> &'static str {
@@ -242,6 +248,7 @@ impl Target {
             Target::Constant => "Constant",
             Target::Import => "Import",
             Target::TypeArgument => "TypeArgument",
+            Target::Fact => "Fact",
             Target::Extend => "Extend",
         }
     }
@@ -259,6 +266,7 @@ impl Target {
             Target::Constant => "a constant",
             Target::Import => "an import",
             Target::TypeArgument => "a type argument",
+            Target::Fact => "a fact",
         }
     }
 }
@@ -363,8 +371,28 @@ pub struct Hir {
     pub conds: Vec<conds::Cond>,
     pub param_conds: std::collections::HashMap<(FuncId, usize), u32>,
     pub ret_conds: std::collections::HashMap<FuncId, u32>,
+    /// The conditions of the parts of these types: `List<Port>`.
+    pub param_parts: std::collections::HashMap<(FuncId, usize), within::Within>,
+    pub ret_parts: std::collections::HashMap<FuncId, within::Within>,
+    /// Whether a type written in a declaration has a part with a condition.
+    pub parts: bool,
+    /// Whether a field has a condition, or a part of one.
+    pub field_conds: bool,
     /// The `requires` and `ensures` of functions (32.6), in the order written.
     pub(crate) contracts: std::collections::HashMap<FuncId, Vec<contracts::Clause>>,
+    /// The functions a clause calls (32.7).
+    pub(crate) predicates: std::collections::HashSet<FuncId>,
+    /// The facts that packages declare (13.6), those the parameters and
+    /// results of functions name, and the functions marked `@Gives`.
+    pub named_facts: Vec<named::FactDef>,
+    pub(crate) param_facts: std::collections::HashMap<(FuncId, usize), named::Tags>,
+    pub(crate) ret_facts: std::collections::HashMap<FuncId, named::Tags>,
+    pub(crate) givers: std::collections::HashSet<FuncId>,
+    /// The facts that an annotation of their package gives the result of a
+    /// function, with `target.gives(...)`.
+    pub(crate) vouched: std::collections::HashMap<FuncId, Vec<(u32, AnnId)>>,
+    /// `sql.Loaded`, the fact of a loaded relation (24.6).
+    pub(crate) loaded_fact: Option<u32>,
     pub adts: Vec<AdtDef>,
     pub traits: Vec<TraitDef>,
     pub funcs: Vec<FuncDef>,
@@ -444,6 +472,9 @@ pub struct Hir {
     pub virtuals: std::collections::HashSet<FuncId>,
     /// Each `override` of a superclass member, and the member it replaces.
     pub overrides: std::collections::HashMap<FuncId, FuncId>,
+    /// What each private function was found to say of its result, place 0,
+    /// and of its parameters, from place 1 (32.6).
+    pub(crate) inferred: std::collections::HashMap<FuncId, check::prove::Form>,
     /// Per extended class: the function that computes its fields for a
     /// subclass's constructor, and the value type that holds them.
     pub parent_inits: std::collections::HashMap<AdtId, (FuncId, AdtId)>,
@@ -497,6 +528,8 @@ pub struct Hir {
     /// (`__dynCall`, chapter 2.15): each of those takes the lock, so these
     /// hold none, while they convert the arguments and the result.
     pub unlocked: std::collections::HashSet<FuncId>,
+    /// What the proof of lock order found in the calls that are written.
+    pub locks: effects::Locks,
     /// The functions held to `@NoCopy` (chapter 33.1): a call makes their
     /// `inout` arguments held once before it.
     pub no_copy: std::collections::HashSet<FuncId>,
@@ -579,6 +612,8 @@ pub struct Hir {
     pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.
     pub warnings: Vec<Diagnostic>,
+    /// What only an editor shows: true, and maybe wanted as it is.
+    pub hints: Vec<Diagnostic>,
     /// The remote tasks the compiler made, `on.run(node) { ... }`
     /// (chapter 29.4), for the cluster manifest (29.8).
     pub remote_tasks: Vec<RemoteTask>,
@@ -905,6 +940,9 @@ pub struct Impl {
     /// type: its own method, a property made from a field, or the trait's
     /// default.
     pub funcs: Vec<FuncId>,
+    /// The conditions of the type arguments, `Port` in `Source<Port>`, or
+    /// nothing where none has one (32.2).
+    pub conds: Vec<within::Within>,
 }
 
 /// An entry of a class's method table (chapter 5.6).
@@ -935,6 +973,13 @@ pub fn ancestor(adts: &[AdtDef], tys: &mut TyTable, mut ty: Ty, owner: AdtId) ->
 pub type Subst = [(ParamId, Ty)];
 
 impl Hir {
+    /// The conditions of the parameter `i` of `func`: its own, and those
+    /// of its parts.
+    pub fn param_whole(&self, func: FuncId, i: usize) -> within::Within {
+        let own = self.param_conds.get(&(func, i)).copied();
+        within::Within { own, ..self.param_parts.get(&(func, i)).cloned().unwrap_or_default() }
+    }
+
     /// Whether values of `ty` can be used from two fibers at once without
     /// a data race (chapter 11.5).
     pub fn shareable(&self, ty: Ty) -> bool {
@@ -1550,6 +1595,17 @@ pub struct FieldDef {
     /// `weak var`: a class reference that does not keep the instance
     /// alive, and reads as null once it is gone (chapter 10.5).
     pub weak: bool,
+    /// The condition its value always meets (32.2), among [`Hir::conds`].
+    pub cond: Option<u32>,
+    /// The conditions of the parts of its type: `List<Port>`.
+    pub parts: within::Within,
+}
+
+impl FieldDef {
+    /// Its condition, and those of its parts.
+    pub fn whole(&self) -> within::Within {
+        within::Within { own: self.cond, ..self.parts.clone() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1640,6 +1696,32 @@ pub struct Body {
     /// variable, and the loop as written, which lowering takes instead
     /// when a lambda captures the variable.
     pub live_lanes: Vec<(ExprId, LocalId, ExprId)>,
+    /// The tests of the body, for the lint `known-condition` (18.4).
+    pub tested: Vec<tested::Tested>,
+    /// The operations proved not to fail (32.10), which are made without a
+    /// check: `xs[i]`, read or written, integer arithmetic, conversions,
+    /// and `x += 1` by its `x`. In order.
+    pub proved: Vec<ExprId>,
+    /// The tests with the one answer they can give, and the patterns that
+    /// never match, which are not in the program made (32.10). In order.
+    pub settled: Vec<(ExprId, bool)>,
+    pub never_taken: Vec<PatId>,
+    /// The named facts (13.6) of the variables that have any, for the
+    /// language server.
+    pub facts: Vec<(LocalId, named::Tags)>,
+    /// The temporaries made once a lambda was checked, for a value inside
+    /// it: they are its own, outside the range it has.
+    pub late_locals: Vec<(LocalId, ExprId)>,
+    /// What the facts of chapter 32 say of the variables and the fields
+    /// read, each with where it was learned, for the language server.
+    pub known: Vec<Known>,
+}
+
+/// What is known of what is read at `range`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub range: TextRange,
+    pub facts: Vec<(String, u32)>,
 }
 
 impl Body {
@@ -2116,6 +2198,10 @@ pub struct ProjectScope {
     /// `[modules]` of its manifest (12.3): each module, by its package's
     /// name in the project, and the packages it may import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// `[lints] unproved-condition` of its manifest (32.8), which counts for
+    /// the first project alone: whether a condition of its code that is
+    /// checked at run time is a warning (`Some(false)`) or an error.
+    pub unproved: Option<bool>,
     /// What it says of Dovy's own libraries in place of Python packages
     /// (15.10, [`native`]).
     pub native: Vec<String>,
@@ -2538,6 +2624,7 @@ pub fn project_warnings(
 /// Every warning of checking `all` as `check_parses` does.
 fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     let mut cx = collect::collect_with(all, layout, TyTable::default());
+    cx.unproved_lint = layout.scopes.first().and_then(|s| s.unproved);
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
@@ -2546,8 +2633,11 @@ fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        tested::check(&mut cx.hir, all, layout.file_scope);
+        cx.hir.warnings.extend(facts_report::unproved(&cx, all, layout.file_scope));
     }
     cx.hir.warnings
 }
@@ -2759,7 +2849,9 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     annotations::must_use(&cx.hir, diags);
     annotations::experimental(cx, diags);
     consume::check(&cx.hir, diags);
+    finished::check(&cx.hir, all, diags);
     requires::check(cx, diags);
+    check::opaque::check_pure(&cx.hir, diags);
     kernel::check_backends(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {
@@ -2786,13 +2878,14 @@ fn after_bodies(cx: &mut collect::Cx, all: &[Parse], diags: &mut Vec<Diagnostic>
     if diags.is_empty() {
         let parking = effects::check(&cx.hir, &mut cx.incr, &|file| cx.pkgs.own(file), diags);
         mark_pure_stages(cx, &parking);
+        cx.hir.locks = parking.locks;
     }
     // Copies of buffers (chapter 33.1), and the report of `--costs`.
     cx.hir.no_copy = costs::no_copy(&cx.hir);
     if diags.is_empty() && (!cx.hir.no_copy.is_empty() || costs_report::asked()) {
         let files = costs::Files::new(all);
         costs::check(&cx.hir, &files, diags);
-        costs_report::make(&cx.hir, &files);
+        costs_report::make(&cx.hir, &files, &cx.trait_spans);
     }
     if diags.is_empty() {
         effects::complete_summaries(|funcs| costs::lines(&cx.hir, &costs::Files::new(all), funcs));
@@ -2816,7 +2909,13 @@ pub(crate) fn check_parses(
     incr: incremental::Incr,
 ) -> (Hir, Vec<Diagnostic>, incremental::Incr) {
     let mut cx = collect::collect_with(all, layout, tys);
-    cx.incr = incr;
+    cx.unproved_lint = layout.scopes.first().and_then(|s| s.unproved);
+    // What a body kept from the last check does not prove is not kept.
+    cx.incr = if cx.unproved_lint.is_some() {
+        incremental::Incr { enabled: incr.enabled, ..Default::default() }
+    } else {
+        incr
+    };
     incremental::keep_or_drop(&mut cx);
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
@@ -2827,8 +2926,12 @@ pub(crate) fn check_parses(
     cx.hir.warnings.extend(unused);
     if diags.is_empty() {
         cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+        cx.hir.warnings.extend(finished::lint(&cx.hir, all));
         let found = lints::check(&cx.hir, all, layout.file_scope);
         cx.hir.warnings.extend(found);
+        tested::check(&mut cx.hir, all, layout.file_scope);
+        let found = facts_report::unproved(&cx, all, layout.file_scope);
+        if cx.unproved_lint == Some(true) { diags = found } else { cx.hir.warnings.extend(found) }
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)

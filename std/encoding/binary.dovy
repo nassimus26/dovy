@@ -11,7 +11,9 @@
 // - `String` and `Bytes` as a length and the bytes;
 // - a nullable as a byte (0 for null) and the value;
 // - `List` and `Set` as a count and the items, `Map` as a count and the
-//   key and value of each entry, in their order;
+//   key and value of each entry, in their order; an item that takes no
+//   byte, as a value without fields, is followed by a 0, so that a count
+//   is never more than the bytes left;
 // - an enum as the index of its variant, then that variant's fields;
 // - a `value` as its fields in the order they are declared, without those
 //   marked `@Skip`, which take their default when the value is read.
@@ -38,10 +40,7 @@ pub fun encode<T>(x: T): Bytes {
 // The value of type `T` that `data` holds, all of it.
 pub fun decode<T>(data: Bytes): Result<T, BinaryError> {
     let r = BinaryReader(data)
-    let (out, found) = validation.decoded<T, BinaryError> { take(r) }?
-    if found.count > 0 {
-        return Err(BinaryError(ValidationErrors(found).message))
-    }
+    let out = validation.decode<T, BinaryError>({ found -> BinaryError(ValidationErrors(found).message) }) { take(r) }?
     if r.at != data.count {
         return Err(BinaryError("${data.count - r.at} bytes left after the value"))
     }
@@ -106,13 +105,21 @@ fun put<T>(x: T, out: ByteBuffer) {
     } else if T.name == "List" {
         putCount(x.count, out)
         out.reserve(x.count * fixedSize<T.inner>())
+        let bare = isBare<T.inner>()
         for item in x {
             put(item, out)
+            if bare {
+                out.add(u8(0))
+            }
         }
     } else if T.name == "Set" {
         putCount(x.count, out)
+        let bare = isBare<T.inner>()
         for item in x.elements {
             put(item, out)
+            if bare {
+                out.add(u8(0))
+            }
         }
     } else if T.name == "Map" {
         putCount(x.count, out)
@@ -247,6 +254,12 @@ internal class BinaryReader(data: Bytes, depth: Int = 0) {
         return Ok(b == 1)
     }
 
+    // The 0 after an item that takes no byte.
+    internal fun end(): Result<Unit, BinaryError> {
+        let b = byte()?
+        return if b == 0 { Ok(Unit) } else { Err(BinaryError("$b where a 0 is expected")) }
+    }
+
     internal fun ranged(low: Int, high: Int): Result<Int, BinaryError> {
         let n = int()?
         if n < low or n > high {
@@ -348,6 +361,31 @@ fun fixedSize<T>(): Int {
     }
 }
 
+// Whether every `T` takes no byte: a value whose fields, if it has any, are
+// all skipped or take none.
+fun isBare<T>(): Bool {
+    comptime if T.kind == Nullable {
+        return false
+    } else if T.hasCodec(Format.Binary) {
+        return false
+    } else if T.kind == Value and T.name != "Bytes" and T.name != "Duration" and T.name != "Array" and T.name != "Map" and T.name != "Set" and T.name != "List" or T.kind == Tuple {
+        comptime for f in T.fields {
+            comptime if f.skips(Format.Binary, Direction.Encode) {
+                // Not written.
+            } else if f.hasCodec(Format.Binary) {
+                return false
+            } else {
+                if not isBare<f.type>() {
+                    return false
+                }
+            }
+        }
+        return true
+    } else {
+        return false
+    }
+}
+
 // A value of fixed size, whose bytes are known to be there.
 fun plain<T>(r: BinaryReader): T {
     comptime if T.name == "f64" {
@@ -432,18 +470,26 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
             }
             return Ok(out)
         }
+        let bare = isBare<T.inner>()
         var k = 0
         while k < n {
             out.add(take(r)?)
+            if bare {
+                r.end()?
+            }
             k += 1
         }
         return Ok(out)
     } else if T.name == "Set" {
         let n = r.size()?
         var out: T = Set()
+        let bare = isBare<T.inner>()
         var k = 0
         while k < n {
             out.add(take(r)?)
+            if bare {
+                r.end()?
+            }
             k += 1
         }
         return Ok(out)
@@ -538,10 +584,7 @@ pub fun encodeWire<T>(x: T): Bytes {
 // The value of type `T` that `data` holds in the wire format, all of it.
 pub fun decodeWire<T>(data: Bytes): Result<T, BinaryError> {
     let r = BinaryReader(data)
-    let (out, found) = validation.decoded<T, BinaryError> { takeWire(r) }?
-    if found.count > 0 {
-        return Err(BinaryError(ValidationErrors(found).message))
-    }
+    let out = validation.decode<T, BinaryError>({ found -> BinaryError(ValidationErrors(found).message) }) { takeWire(r) }?
     if r.at != data.count {
         return Err(BinaryError("${data.count - r.at} bytes left after the value"))
     }

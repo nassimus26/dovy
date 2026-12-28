@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where a type with a condition is not checked yet (32.16): in a function
+// that an annotation wraps. One that leaves the calls as they are is fine.
+
+import metrics.Timed
+
+type Port = Int where 1 <= it and it <= 65535
+
+@Timed
+fun open(p: Port): Result<Int, String> = Ok(p)
+
+@Deprecated @Timed
+fun old(p: Port): Result<Int, String> = Ok(p)
+
+@Deprecated
+fun fine(p: Port): Int = p
+
+fun main() {
+    print(open(0))
+    print(fine(0))
+}

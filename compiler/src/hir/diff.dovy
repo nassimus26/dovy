@@ -4261,22 +4261,20 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
                         continue
                     }
                     var number = -1
-                    if part.byteCount > 0 {
-                        var ok = true
-                        var acc = 0
-                        var q = 0
-                        while q < part.byteCount {
-                            let b = part.__byte(q)
-                            if not isDigitByte(b) {
-                                ok = false
-                            } else if ok {
-                                acc = acc * 10 + (b - 0x30)
-                            }
-                            q += 1
+                    var ok = true
+                    var acc = 0
+                    var q = 0
+                    while q < part.byteCount {
+                        let b = part.__byte(q)
+                        if not isDigitByte(b) {
+                            ok = false
+                        } else if ok {
+                            acc = acc * 10 + (b - 0x30)
                         }
-                        if ok {
-                            number = acc
-                        }
+                        q += 1
+                    }
+                    if ok {
+                        number = acc
                     }
                     if number >= 0 and number < sig.params.count and not dtyConstant(sig.params[number]) {
                         picked.add(number)
@@ -5058,7 +5056,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
                 // `-1`, `f32(-1)`: a constant stays one.
                 return Dual("(-${a.v})", "", a.tensor)
             }
-            let d = if a.d == "" then "" else if a.tensor then "${a.d}.neg()" else "-${a.d}"
+            let d = if a.tensor then "${a.d}.neg()" else "-${a.d}"
             return bind("-${a.v}", d, a.tensor)
         }
         if k == Kind.BIN_EXPR {

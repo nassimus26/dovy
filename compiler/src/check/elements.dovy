@@ -23,19 +23,19 @@ internal value Taken(internal element: Int, internal local: Int, internal taking
 
 // The operator of a compound assignment, `+` for `+=`, or -1.
 internal fun compoundOp(k: Kind): Int = match k {
-    Kind.PLUS_EQ -> B_ADD
-    Kind.MINUS_EQ -> B_SUB
-    Kind.STAR_EQ -> B_MUL
-    Kind.SLASH_EQ -> B_DIV
+    Kind.PLUS_EQ    -> B_ADD
+    Kind.MINUS_EQ   -> B_SUB
+    Kind.STAR_EQ    -> B_MUL
+    Kind.SLASH_EQ   -> B_DIV
     Kind.PERCENT_EQ -> B_REM
-    Kind.AT_EQ -> B_MAT_MUL
-    Kind.STAR2_EQ -> B_POW
-    Kind.AMP_EQ -> B_BIT_AND
-    Kind.PIPE_EQ -> B_BIT_OR
-    Kind.CARET_EQ -> B_BIT_XOR
-    Kind.SHL_EQ -> B_SHL
-    Kind.SHR_EQ -> B_SHR
-    else -> -1
+    Kind.AT_EQ      -> B_MAT_MUL
+    Kind.STAR2_EQ   -> B_POW
+    Kind.AMP_EQ     -> B_BIT_AND
+    Kind.PIPE_EQ    -> B_BIT_OR
+    Kind.CARET_EQ   -> B_BIT_XOR
+    Kind.SHL_EQ     -> B_SHL
+    Kind.SHR_EQ     -> B_SHR
+    else            -> -1
 }
 
 fun replayableKind(k: Kind): Bool =
@@ -535,6 +535,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         let receiver = receiverFor(func, recv)
+        self.holdObject(func, receiver)
         let call = alloc(E_CALL, ret, start, end)
         call.a = func
         call.b = receiver

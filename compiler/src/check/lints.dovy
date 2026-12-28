@@ -119,7 +119,7 @@ internal fun lints(ck: Checker): List<Problem> {
     return out
 }
 
-fun order(a: Problem, b: Problem): Int {
+internal fun order(a: Problem, b: Problem): Int {
     if a.file != b.file {
         return a.file - b.file
     }
@@ -185,7 +185,7 @@ class ReadsWrites {
 // A function reached while summaries are made, and its next callee.
 value Reached(internal func: Int, internal at: Int)
 
-class LintPass(internal ck: Checker) {
+internal class LintPass(internal ck: Checker) {
     internal let cx: Collected = ck.cx
     internal let program: Program = ck.program
     internal let types: TypeTable = ck.program.types
@@ -1298,12 +1298,8 @@ class Meets(pass: LintPass) {
             }
         }
         let to = pass.targets(x.a, if x.b >= 0 then body.exprs[bare(body, x.b)].ty else null)
-        for t in to {
-            if not function(t, gives) {
-                next = false
-            }
-        }
-        return next and to.count > 0
+        // Through a trait, one implementation that meets none is enough.
+        return next and to.any { t -> function(t, gives) }
     }
 
     // Whether the function value `e`, given to a call, may return without

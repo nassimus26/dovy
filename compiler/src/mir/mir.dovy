@@ -201,6 +201,10 @@ pub enum TrapKind {
     IndexOutOfRange
 }
 
+// The site of an operation that is proved not to fail (32.10): it has no
+// check.
+pub const PROVED: Int = 4294967295
+
 // What an assignment computes. A `site` is the data that names where a
 // failure happened.
 pub enum Rvalue {
@@ -290,8 +294,8 @@ pub const KNOWN_TRAIT: Int = 1
 pub const KNOWN_CLASS: Int = 2
 
 // What is known of the function at a place: a function value, by the name
-// of what holds it or ""; a member of the method table of the trait type
-// `key`; one of the `methods` of the checked program. The marks are those
+// of what holds it or "" and the number `key` of its type (or -1); a
+// member of the method table of the trait type `key`; one of the `methods` of the checked program. The marks are those
 // of its type, or of the method called.
 pub value Known(
     pub deref: Bool,
@@ -299,15 +303,35 @@ pub value Known(
     pub offset: Int,
     pub noAlloc: Bool,
     pub noFail: Bool,
+    pub noSuspend: Bool,
     pub kind: Int,
     pub name: String,
     pub key: Int,
     pub methods: List<Int>,
 )
 
+// What a reference let go of was to, by where it is: a number of
+// `Program.letGo`.
+pub value Release(pub deref: Bool, pub local: Int, pub offset: Int, pub what: Int)
+
+// Where the block of a function value let go of was.
+pub value ValueAt(pub deref: Bool, pub local: Int, pub offset: Int)
+
+// A local that points to an object whose field at this offset holds a
+// function value, and the class the field is written in.
+pub value ObjectAt(pub local: Int, pub offset: Int, pub class_: Int)
+
+// What an operation of the prelude's `List` does with the elements: gives
+// the one at an index, which the list keeps; puts one at an index, in place
+// of another; adds some, and holds all it held; or changes their order only,
+// where what it is given to compare them with is not one of them.
+pub enum ListOp { Other, Get, Set, Moves, Sorts }
+
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
     pub var inline: Inline = Inline.Default
+    // Its references are moved where they are last used.
+    pub var moved: Bool = false
     pub var optimize: Bool = false
     pub var hot: Bool = false
     // `@NoAlloc` and `@NoFail` (chapter 34), with what `effectBreaches`
@@ -317,8 +341,27 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var noAlloc: Held? = null
     pub var noFail: Held? = null
     pub var of: Int = -1
+    // `@NoSuspend` and the object locks (chapter 11.6): the name of a
+    // function of the prelude that parks by itself, the class whose lock is
+    // held for the whole call, with whether it is `@ParksLocked`, the class
+    // with a lock whose method this is or is written in, the number of a
+    // lambda's type, and what is let go of.
+    pub var noSuspend: Held? = null
+    pub var parks: String = ""
+    pub var lockOf: String = ""
+    // The classes of the two objects whose locks `locked` holds while it
+    // runs its third parameter, or -1. What it calls to take them and to
+    // give them back has them too.
+    pub var both: List<Int> = []
+    pub var parksLocked: Bool = false
+    pub var object: Int = -1
+    pub var lambda: Int = -1
+    pub var releases: List<Release> = []
+    pub var values: List<ValueAt> = []
+    pub var objects: List<ObjectAt> = []
     pub var known: List<Known> = []
     pub var loose: List<Int> = []
+    pub var list: ListOp = ListOp.Other
     // `@NoCount` (chapter 10.15): proved with them.
     pub var noCount: Bool = false
     // `@NoCopy` (chapter 33.1): the checker proved that it copies the
@@ -327,6 +370,9 @@ pub class Function(pub name: String, pub symbol: String) {
     // In a program with a `@NoCount` function: what the references that are
     // counted are in the source, for its error.
     pub var kept: Map<Int, Kept> = [:]
+    // The locals that hold an object read without a count, and counted for
+    // the call of a method on it (`mir/lent.dovy`).
+    pub var peeked: List<Int> = []
     // `Idiom::DotAccumulate`, the one idiom there is.
     pub var dotAccumulate: Bool = false
     pub var ret: MTy? = null
@@ -380,6 +426,21 @@ pub class Program(pub var ptrBytes: Int) {
     pub var prototypes: List<CPrototype> = []
     pub var cStructDecls: List<CStructDecl> = []
     pub var functions: List<Function> = []
+    // What letting go of each kind of value may run, by the numbers the
+    // functions' `releases` have for them.
+    pub var letGo: List<List<Int>> = []
+    // The order of the locks taken in calls that are written (chapter
+    // 11.6): the classes whose objects have a lock, the locks each function
+    // of the checked program may take, with how, and those taken while
+    // another is held, with where that is said.
+    pub var lockNames: Map<Int, String> = [:]
+    pub var lockTakes: Map<Int, List<(Int, String)>> = [:]
+    pub var lockEdges: Map<(Int, Int), String> = [:]
+    // The classes an object of each may be of too, with the one lock it has.
+    pub var lockKin: Map<Int, List<Int>> = [:]
+    // Two classes whose locks `locked` takes, the first one first, as
+    // `lockCycles` last chose them.
+    pub var lockFirsts: Set<(Int, Int)> = Set()
     // Whether it is a library that a process holding the runtime loads: a
     // cell of a notebook (chapter 18.7).
     pub var hosted: Bool = false

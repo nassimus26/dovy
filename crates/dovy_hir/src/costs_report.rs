@@ -11,7 +11,10 @@ use std::sync::Mutex;
 
 use crate::costs::{self, Call, Change, Costs, Files, Holder, ONCE, State, States, Step, UNKNOWN};
 use crate::effects::{PARKS, children};
-use crate::{AdtKind, BinOp, Body, Builtin, ExprId, ExprKind, FuncId, FuncKind, Hir, InterpPart, LocalId, Span, Ty};
+use crate::{
+    AdtKind, BinOp, Body, Builtin, ExprId, ExprKind, FuncId, FuncKind, Hir, InterpPart, Lit, LocalId, Span, Stmt, Ty,
+    UnOp,
+};
 
 /// What `--costs` asks for.
 #[derive(Clone)]
@@ -84,14 +87,14 @@ pub fn asked() -> bool {
     REPORT.lock().unwrap().0.is_some()
 }
 
-pub(crate) fn make(hir: &Hir, files: &Files) {
+pub(crate) fn make(hir: &Hir, files: &Files, traits: &[Span]) {
     let Some(asked) = REPORT.lock().unwrap().0.clone() else { return };
-    let parts = report(hir, files, &asked);
+    let parts = report(hir, files, traits, &asked);
     REPORT.lock().unwrap().1 = Some(parts);
 }
 
 /// The kinds of cost, in the order the totals name them: one, several.
-const KINDS: [(&str, &str); 9] = [
+const KINDS: [(&str, &str); 10] = [
     ("allocation", "allocations"),
     ("buffer copy", "buffer copies"),
     ("box", "boxes"),
@@ -100,6 +103,7 @@ const KINDS: [(&str, &str); 9] = [
     ("park", "parks"),
     ("transfer", "transfers"),
     ("unknown call", "unknown calls"),
+    ("check", "checks"),
     ("", ""),
 ];
 const ALLOC: usize = 0;
@@ -110,8 +114,9 @@ const LOCK: usize = 4;
 const PARK: usize = 5;
 const TRANSFER: usize = 6;
 const OPAQUE: usize = 7;
+const CHECK: usize = 8;
 /// Not a cost: a copy that is not made, or a call to look at.
-const NOTE: usize = 8;
+const NOTE: usize = 9;
 
 struct Item {
     line: usize,
@@ -124,11 +129,12 @@ struct Item {
     calls: Vec<FuncId>,
 }
 
-fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<Part> {
+fn report(hir: &Hir, files: &Files, traits: &[Span], asked: &Asked) -> Vec<Part> {
     let mut hits: Vec<FuncId> = Vec::new();
     for (i, def) in hir.funcs.iter().enumerate() {
         let f = FuncId(i as u32);
         if (def.name == asked.name || def.name.ends_with(&format!(".{}", asked.name)))
+            && !def.name.starts_with("__Lambda_")
             && costs::body_of(hir, f).is_some()
         {
             hits.push(f);
@@ -140,7 +146,7 @@ fn report(hir: &Hir, files: &Files, asked: &Asked) -> Vec<Part> {
         hits.retain(exact);
     }
     let costs = Costs::new(hir, files, &hits);
-    let mut r = Report { c: costs, items: HashMap::new(), costly: HashSet::new() };
+    let mut r = Report { c: costs, traits, items: HashMap::new(), costly: HashSet::new() };
     r.solve();
     let mut parts = Vec::new();
     for f in hits {
@@ -170,6 +176,8 @@ fn of_prelude(hir: &Hir, f: FuncId) -> bool {
 
 struct Report<'a> {
     c: Costs<'a>,
+    /// Where the name of each trait is.
+    traits: &'a [Span],
     /// What each function reached costs, by itself.
     items: HashMap<FuncId, Vec<Item>>,
     /// Those that cost something, by themselves or through a call.
@@ -201,6 +209,21 @@ impl Report<'_> {
         }
     }
 
+    /// Where `f` is said to be: a type that an annotation made, whose code
+    /// is not in the text of the file, is where its trait is.
+    fn place(&self, f: FuncId) -> Span {
+        let (hir, files) = (self.c.hir, self.c.files);
+        let def = &hir.funcs[f.0 as usize];
+        let (FuncKind::Method { adt, .. } | FuncKind::Static { adt } | FuncKind::Ctor { adt }) = def.kind else {
+            return def.span;
+        };
+        if files.written(def.span) {
+            return def.span;
+        }
+        let of = hir.adts[adt.0 as usize].impls.iter().map(|i| self.traits[i.trait_ref.trait_.0 as usize]);
+        of.into_iter().find(|t| t.file == def.span.file && files.written(*t)).unwrap_or(def.span)
+    }
+
     fn name(&self, f: FuncId) -> &str {
         &self.c.hir.funcs[f.0 as usize].name
     }
@@ -209,12 +232,14 @@ impl Report<'_> {
     fn seen(&self, item: &Item) -> Vec<FuncId> {
         // The method of a lambda given as a trait only calls the lambda.
         let shown = |g: &FuncId| self.costly.contains(g) && !self.name(*g).starts_with("__Lambda_");
-        item.calls.iter().copied().filter(shown).collect()
+        let mut seen: Vec<FuncId> = item.calls.iter().copied().filter(shown).collect();
+        seen.sort_by_key(|g| self.name(*g));
+        seen
     }
 
     fn function(&self, f: FuncId, out: &mut String) {
         let def = &self.c.hir.funcs[f.0 as usize];
-        *out += &format!("{} (\u{1}{}\u{1}:{})\n", def.name, def.span.file, self.c.files.line(def.span));
+        *out += &format!("{} (\u{1}{}\u{1}:{})\n", def.name, def.span.file, self.c.files.line(self.place(f)));
         // Each line with what it costs, in the order of the text.
         let mut lines: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for i in &self.items[&f] {
@@ -333,6 +358,9 @@ impl Report<'_> {
             loops: Vec::new(),
             items: Vec::new(),
             made: BTreeSet::new(),
+            place: self.place(f),
+            written: body.expr(root).span.file != file || self.place(f) != hir.funcs[f.0 as usize].span,
+            early: false,
         };
         out.walk(root);
         let states = self.c.states(f, mode);
@@ -460,6 +488,12 @@ struct Collect<'a> {
     items: Vec<Item>,
     /// The literals already counted, by the local each is made in.
     made: BTreeSet<LocalId>,
+    /// Where the function is said to be.
+    place: Span,
+    /// Whether the compiler wrote the function, for a type.
+    written: bool,
+    /// Whether this runs only where a `?` ends the function.
+    early: bool,
 }
 
 impl Collect<'_> {
@@ -472,6 +506,8 @@ impl Collect<'_> {
     }
 
     fn item(&mut self, span: Span, kind: usize, always: bool, text: String, calls: Vec<FuncId>) {
+        // What the compiler wrote for a type costs where the type is.
+        let span = if self.written { self.place } else { span };
         // What an annotation or a default brings is not in the text here.
         if span.file != self.file {
             return;
@@ -540,11 +576,124 @@ impl Collect<'_> {
             }
             ExprKind::CallC { .. } => self.add(span, OPAQUE, true, "unknown: a C function".into()),
             ExprKind::New { adt, .. } => self.object_made(adt.0 as usize, span),
-            ExprKind::Call { func, receiver, .. } => self.called(e, *func, *receiver, span),
+            ExprKind::Call { func, receiver, .. } => {
+                let def = &self.hir.funcs[func.0 as usize];
+                if of_prelude(self.hir, *func) && matches!(def.name.as_str(), "List.get" | "List.set") {
+                    self.checked(e, span, "that the index is in the list".into());
+                }
+                self.called(e, *func, *receiver, span);
+            }
+            ExprKind::Binary(op, a, b) => self.arithmetic(e, *op, self.body.expr(*a).ty, *b, span),
+            ExprKind::Unary(UnOp::Neg, x) => self.arithmetic(e, BinOp::Sub, self.body.expr(*x).ty, *x, span),
+            ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
+                let (from, to) = (self.body.expr(args[0]).ty, self.body.expr(e).ty);
+                let fits = match (from, to) {
+                    (Ty::Int(from), Ty::Int(to)) => to.min() <= from.min() && from.max() <= to.max(),
+                    // The first number that is no character is 0xD800.
+                    (Ty::Int(from), Ty::Char) => from.min() == 0 && from.max() < 0xD800,
+                    (Ty::Float(_), Ty::Int(_)) => false,
+                    _ => true,
+                };
+                if !fits {
+                    self.checked(e, span, format!("that the number fits `{}`", self.hir.show(to)));
+                }
+            }
+            ExprKind::Builtin(Builtin::Require | Builtin::Assert, args) if !args.is_empty() => {
+                // The compiler's own is written nowhere: its test stands
+                // where it does.
+                if self.body.expr(args[0]).span == span
+                    && let Some(m) = args.get(1)
+                {
+                    // Every call of the function proves it.
+                    if self.is_proved(e) {
+                        return;
+                    }
+                    let text = self.said(*m);
+                    match self.early {
+                        true => self.add(span, CHECK, false, format!("check if `?` ends the function: {text}")),
+                        false => self.add(span, CHECK, true, format!("check always: {text}")),
+                    }
+                    return;
+                }
+                // The message is made only when it fails.
+                return self.walk(args[0]);
+            }
+            // What the compiler checks where a `?` ends the function.
+            ExprKind::If { cond, then, els: None }
+                if self.body.expr(*cond).span == span && self.body.expr(*then).span == span =>
+            {
+                let outer = std::mem::replace(&mut self.early, true);
+                self.walk(*then);
+                self.early = outer;
+                return;
+            }
+            ExprKind::Block { stmts, .. } => {
+                for s in stmts {
+                    if let Stmt::CompoundAssign { op, target, value } = s {
+                        let to = self.body.expr(*target);
+                        self.arithmetic(*target, *op, to.ty, *value, to.span);
+                    }
+                }
+            }
             _ => {}
         }
         for c in children(self.body, e) {
             self.walk(c);
+        }
+    }
+
+    fn is_proved(&self, e: ExprId) -> bool {
+        self.body.proved.binary_search_by_key(&e.0, |p| p.0).is_ok()
+    }
+
+    /// The operation `e` is checked, unless it is proved not to fail.
+    fn checked(&mut self, e: ExprId, span: Span, what: String) {
+        if !self.is_proved(e) {
+            self.add(span, CHECK, true, format!("check always: {what}"));
+        }
+    }
+
+    /// The check of an operation `op` on integers of the type `ty`, whose
+    /// second operand is `b`.
+    fn arithmetic(&mut self, e: ExprId, op: BinOp, ty: Ty, b: ExprId, span: Span) {
+        let Ty::Int(t) = ty else { return };
+        let shown = self.hir.show(ty);
+        let literal = match self.body.expr(b).kind {
+            ExprKind::Lit(Lit::Int(n)) if n >= 0 => Some(n),
+            _ => None,
+        };
+        let what = match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => format!("that the result fits `{shown}`"),
+            BinOp::Div | BinOp::Rem => "that the divisor is not 0".into(),
+            BinOp::Pow if literal.is_some() => format!("that the result fits `{shown}`"),
+            BinOp::Pow => format!("that the exponent is not negative and the result fits `{shown}`"),
+            BinOp::Shl | BinOp::Shr => {
+                let bits = i128::from(t.bits());
+                if literal.is_some_and(|n| n < bits) {
+                    return;
+                }
+                format!("that the shift is less than the {bits} bits of `{shown}`")
+            }
+            _ => return,
+        };
+        self.checked(e, span, what);
+    }
+
+    /// The condition that the message of a check of the compiler's names.
+    fn said(&self, message: ExprId) -> String {
+        let text = match &self.body.expr(message).kind {
+            ExprKind::Interp(parts) => match parts.first() {
+                Some(InterpPart::Text(t)) => t.as_str(),
+                _ => "",
+            },
+            ExprKind::Lit(Lit::Str(t)) => t,
+            _ => "",
+        };
+        // The values come after the condition.
+        let text = text.split_once("`: ").map_or(text.to_string(), |(said, _)| format!("{said}`"));
+        match text.strip_prefix("this is not ") {
+            Some(rest) => format!("that this is {rest}"),
+            None => text,
         }
     }
 

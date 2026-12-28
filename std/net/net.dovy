@@ -249,6 +249,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
 
     // Up to `max` bytes, as soon as some arrive; empty once the peer has
     // closed its side.
+    @Live
     pub fun read(max: Int = CHUNK): Result<Bytes, NetError> {
         let data = call(READ, "$max")?
         return Ok(data.bytes())
@@ -256,6 +257,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
 
     /// What arrives, chunk by chunk, until the peer closes its side, as a
     /// sequence (chapter 28.10). Closing the sequence leaves the stream open.
+    @Live
     pub fun chunks(max: Int = CHUNK): Seq<Bytes, NetError> {
         let stream = self
         return Seq<Bytes, NetError>.pulling({ -> stream.nextChunk(max) })
@@ -267,6 +269,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     }
 
     // Everything until the peer closes its side.
+    @Live
     pub fun readAll(): Result<Bytes, NetError> {
         var out: List<u8> = []
         while true {
@@ -280,54 +283,64 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     }
 
     // Everything until the peer closes its side, as text.
+    @Live
     pub fun readText(): Result<String, NetError> {
         let data = readAll()?
         return decoded(data.toList(), address)
     }
 
     // A reader of lines and text for one fiber.
+    @Live
     pub fun reader(): StreamReader = StreamReader(self)
 
     // Send all of `data`.
+    @Live
     pub fun write(data: Bytes): Result<Unit, NetError> {
         call(WRITE, "", __string(data.toList()))?
         return Ok(Unit)
     }
 
     // Send `text` as UTF-8.
+    @Live
     pub fun writeText(text: String): Result<Unit, NetError> {
         call(WRITE, "", text)?
         return Ok(Unit)
     }
 
     // Send `text` and a line ending.
+    @Live
     pub fun writeLine(text: String = ""): Result<Unit, NetError> = writeText("$text\n")
 
     // Tell the peer nothing more will be sent; reading goes on.
+    @Live
     pub fun shutdownWrite(): Result<Unit, NetError> {
         call(SHUTDOWN, "1")?
         return Ok(Unit)
     }
 
     // This end's address.
+    @Live
     pub fun localAddress(): Result<SocketAddress, NetError> {
         let text = call(LOCAL)?
         return Ok(addressOf(text))
     }
 
     // The peer's address.
+    @Live
     pub fun peerAddress(): Result<SocketAddress, NetError> {
         let text = call(PEER)?
         return Ok(addressOf(text))
     }
 
     // Send small writes at once rather than gather them (on by default).
+    @Live
     pub fun setNoDelay(on: Bool): Result<Unit, NetError> {
         call(OPTION, if on { "1 1" } else { "1 0" })?
         return Ok(Unit)
     }
 
     // Probe an idle connection so that a dead peer is noticed.
+    @Live
     pub fun setKeepAlive(on: Bool): Result<Unit, NetError> {
         call(OPTION, if on { "2 1" } else { "2 0" })?
         return Ok(Unit)
@@ -336,7 +349,7 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
     // Release the socket: a fiber waiting on it wakes and finds it closed.
     // A second call does nothing.
     fun close() {
-        __fs(CLOSE, "$handle", "")
+        __fsNow(CLOSE, "$handle", "")
     }
 }
 
@@ -443,6 +456,7 @@ pub shared class TcpListener(internal handle: Int, pub address: String) : Closea
     // has no descriptor or memory left for it, `accept` tries again until
     // some are free: a burst of clients makes the next ones wait, and does
     // not stop the server.
+    @Live
     pub fun accept(): Result<TcpStream, NetError> {
         var taken = answer(ACCEPT, "$handle", "", address)
         while isExhausted(taken) {
@@ -456,6 +470,7 @@ pub shared class TcpListener(internal handle: Int, pub address: String) : Closea
     }
 
     // The address it listens on, with the port the system picked.
+    @Live
     pub fun localAddress(): Result<SocketAddress, NetError> {
         let text = answer(LOCAL, "$handle", "", address)?
         return Ok(addressOf(text))
@@ -463,7 +478,7 @@ pub shared class TcpListener(internal handle: Int, pub address: String) : Closea
 
     // Stop listening; a second call does nothing.
     fun close() {
-        __fs(CLOSE, "$handle", "")
+        __fsNow(CLOSE, "$handle", "")
     }
 }
 
@@ -479,6 +494,7 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
     }
 
     // Send `data` as one datagram to `port` on `host`.
+    @Live
     pub fun sendTo(data: Bytes, host: String, port: Int): Result<Unit, NetError> {
         outgoing(host, port)?
         let to = targets(host, port)?
@@ -489,6 +505,7 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
     // The next datagram, up to `max` bytes of it, waiting for one: at most
     // `within`, when given, after which it gives a `TimedOut` error and
     // the socket stays open for the next call.
+    @Live
     pub fun receive(max: Int = CHUNK, within: Duration? = null): Result<Datagram, NetError> {
         if within != null {
             return timeout(within) { receiveNext(max) } ?? Err(NetError(NetErrorKind.TimedOut, address))
@@ -504,6 +521,7 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
     }
 
     // The address it is bound to, with the port the system picked.
+    @Live
     pub fun localAddress(): Result<SocketAddress, NetError> {
         let text = answer(LOCAL, "$handle", "", address)?
         return Ok(addressOf(text))
@@ -511,6 +529,6 @@ pub shared class UdpSocket(internal handle: Int, pub address: String) : Closeabl
 
     // Release the socket; a second call does nothing.
     fun close() {
-        __fs(CLOSE, "$handle", "")
+        __fsNow(CLOSE, "$handle", "")
     }
 }

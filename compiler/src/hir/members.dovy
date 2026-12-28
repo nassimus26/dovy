@@ -332,7 +332,7 @@ extend Collector {
 
     // Whether field `i` of `adt` is `@Hidden`, where it is declared: in the
     // type, in its superclass or in its trait with fields.
-    fun isHidden(adt: Int, i: Int): Bool {
+    internal fun isHidden(adt: Int, i: Int): Bool {
         if self.hasBuiltin(ON_FIELD, adt, i, "Hidden") {
             return true
         }

@@ -131,9 +131,11 @@ pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
         );
         let Some(f) = add_method(cx, id, file, at, "__dynCall", &text) else { continue };
         cx.hir.unlocked.insert(f);
-        cx.hir.adts[id.0 as usize]
-            .impls
-            .push(crate::Impl { trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() }, funcs: vec![f] });
+        cx.hir.adts[id.0 as usize].impls.push(crate::Impl {
+            trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() },
+            funcs: vec![f],
+            conds: Vec::new(),
+        });
     }
 }
 
@@ -149,7 +151,7 @@ pub(crate) fn reflectable(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
         let marked = cx.hir.reflected.iter().any(|(m, _)| *m == a.id);
         if (marked || above.is_some_and(|p| has(cx, p))) && !has(cx, a.id) {
             let trait_ref = crate::TraitRef { trait_: tr, args: Vec::new() };
-            cx.hir.adts[a.id.0 as usize].impls.push(crate::Impl { trait_ref, funcs: funcs.clone() });
+            cx.hir.adts[a.id.0 as usize].impls.push(crate::Impl { trait_ref, funcs: funcs.clone(), conds: Vec::new() });
             for m in cx.hir.trait_def(tr).members.clone() {
                 cx.members[a.id.0 as usize].entry(m.name).or_insert(Member::Method(m.func));
             }
@@ -728,7 +730,7 @@ fn part(cx: &Cx, expr: &str, ty: Ty) -> String {
 
 /// Whether field `i` of `adt` is `@Hidden`, where it is declared: in the
 /// type, in its superclass or in its trait with fields.
-fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
+pub(crate) fn is_hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
     if cx.hir.has_builtin(Annotated::Field(adt, i), "Hidden") {
         return true;
     }
@@ -737,7 +739,7 @@ fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
         return false;
     }
     match def.parent.and_then(|p| cx.hir.adt_of(p)) {
-        Some((parent, _)) => hidden(cx, parent, i),
+        Some((parent, _)) => is_hidden(cx, parent, i),
         None => cx
             .trait_states
             .get(&adt)
@@ -813,7 +815,7 @@ pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
                     .hir
                     .header_fields(id)
                     .into_iter()
-                    .filter(|i| !hidden(cx, id, *i))
+                    .filter(|i| !is_hidden(cx, id, *i))
                     .map(|i| &def.fields[i])
                     .map(|f| format!("{}={}", f.name, part(cx, &format!("self.{}", f.name), f.ty)))
                     .collect();
@@ -960,9 +962,11 @@ pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
             "pub fun __remoteCall(name: String, args: List<Bytes>): Result<Bytes, String> = match name {{\n{arms}        else -> Err(\"gone:$name\")\n    }}\n"
         );
         let Some(f) = add_method(cx, a.id, a.file, at, "__remoteCall", &text) else { continue };
-        cx.hir.adts[a.id.0 as usize]
-            .impls
-            .push(crate::Impl { trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() }, funcs: vec![f] });
+        cx.hir.adts[a.id.0 as usize].impls.push(crate::Impl {
+            trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() },
+            funcs: vec![f],
+            conds: Vec::new(),
+        });
         cx.hir.remote_classes.push((a.id, reached));
     }
 }

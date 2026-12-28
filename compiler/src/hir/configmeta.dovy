@@ -154,6 +154,22 @@ fun cfgDocBefore(tree: Tree, node: Int): String? {
     return if doc == "" then null else doc
 }
 
+// The style of the keys of a type's fields (`@Naming`).
+fun cfgNaming(tree: Tree, anns: List<CfgAnn>): String {
+    let naming = cfgAnnotation(anns, "Naming")
+    if naming != null and naming.args.count > 0 {
+        return cfgAfterDot(tree.textOf(naming.args[0]))
+    }
+    return "Camel"
+}
+
+// `path`, then `name`.
+fun cfgInside(path: List<String>, name: String): List<String> {
+    var out = path.map { it }
+    out.add(name)
+    return out
+}
+
 class ConfigCollect(c: Collector) {
     var meta = Meta()
     var names = c.program.names()
@@ -210,6 +226,10 @@ class ConfigCollect(c: Collector) {
         if name == "Duration" {
             return (kindOf(KindTag.Duration), false)
         }
+        if name == "JsonValue" {
+            // Whatever a file holds.
+            return (kindOf(KindTag.Other), false)
+        }
         if c.textForms.containsKey(adt) {
             // The standard types written as text, whose values a file is
             // checked for; another such type is a string.
@@ -234,11 +254,14 @@ class ConfigCollect(c: Collector) {
             return (kindHolding(KindTag.Map, kindOfType(args[1]).0), false)
         }
         if def.kind == AdtKind.Enum {
-            var variants: List<String> = []
+            let kind = enumKind([])
             for v in def.variants {
-                variants.add(v.name)
+                kind.names.add(v.name)
+                if v.fields.count > 0 {
+                    kind.holding.add(v.name)
+                }
             }
-            return (enumKind(variants), false)
+            return (kind, false)
         }
         if def.kind == AdtKind.Value and def.fields.count == 1 and not isConfig(adt) {
             return (kindOfType(def.fields[0].ty).0, false)
@@ -304,7 +327,85 @@ class ConfigCollect(c: Collector) {
         meta.props.add(p)
     }
 
-    internal fun walk(adt: Int, prefix: List<String>, env: String, depth: Int) {
+    // The paths of the hidden fields of the values that a `ty` at `path`
+    // holds, in `found`; those not looked into, `depth` levels down, in
+    // `deep`.
+    fun hiding(ty: Type, path: List<String>, depth: Int, found: inout List<List<String>>, deep: inout List<List<String>>) {
+        let types = c.program.types
+        let inner = types.inner(ty)
+        if inner != null {
+            hiding(inner, path, depth, &found, &deep)
+            return
+        }
+        let adt = types.adtOf(ty)
+        if adt < 0 {
+            return
+        }
+        let def = c.program.adts[adt]
+        let name = cfgShortName(def.name)
+        if name == "Duration" or name == "JsonValue" or c.textForms.containsKey(adt) {
+            return
+        }
+        if depth == 0 {
+            deep.add(path)
+            return
+        }
+        let args = types.argsOf(ty)
+        if (name == "List" or name == "Set") and args.count == 1 {
+            hiding(args[0], path, depth - 1, &found, &deep)
+            return
+        }
+        if name == "Map" and args.count == 2 {
+            hiding(args[1], cfgInside(path, "*"), depth - 1, &found, &deep)
+            return
+        }
+        if def.kind == AdtKind.Enum {
+            for v in def.variants {
+                for f in v.fields {
+                    hiding(f.ty, cfgInside(cfgInside(path, v.name), f.name), depth - 1, &found, &deep)
+                }
+            }
+            return
+        }
+        let written = decl(adt) ?? return
+        let tree = written.tree
+        let header = tree.child(written.node, Kind.HEADER)
+        if header < 0 {
+            return
+        }
+        let naming = cfgNaming(tree, cfgAnnotations(tree, written.node))
+        // A value of one field is written as that field.
+        let one = def.kind == AdtKind.Value and def.fields.count == 1
+        for field in tree.nodes(header) {
+            if tree.kinds[field] != Kind.FIELD {
+                continue
+            }
+            let nameNode = tree.child(field, Kind.NAME)
+            if nameNode < 0 {
+                continue
+            }
+            let fname = tree.textOf(nameNode)
+            let anns = cfgAnnotations(tree, field)
+            if cfgAnnotation(anns, "Skip") != null {
+                continue
+            }
+            let given = cfgFirstString(tree, cfgAnnotation(anns, "Name")) ?? fname
+            let at = if one then path else cfgInside(path, rename(given, naming))
+            if cfgAnnotation(anns, "Hidden") != null {
+                found.add(at)
+                continue
+            }
+            for f in def.fields {
+                if f.name == fname {
+                    hiding(f.ty, at, depth - 1, &found, &deep)
+                    break
+                }
+            }
+        }
+    }
+
+    // `inHidden` and `inFixed` when the settings are those of such a group.
+    internal fun walk(adt: Int, prefix: List<String>, env: String, depth: Int, inHidden: Bool, inFixed: Bool) {
         if depth > 8 {
             return
         }
@@ -313,11 +414,7 @@ class ConfigCollect(c: Collector) {
         let def = c.program.adts[adt]
         let owner = cfgShortName(def.name)
         let typeAnns = cfgAnnotations(tree, written.node)
-        var naming = "Camel"
-        let namingAnn = cfgAnnotation(typeAnns, "Naming")
-        if namingAnn != null and namingAnn.args.count > 0 {
-            naming = cfgAfterDot(tree.textOf(namingAnn.args[0]))
-        }
+        let naming = cfgNaming(tree, typeAnns)
         let header = tree.child(written.node, Kind.HEADER)
         if header < 0 {
             return
@@ -364,6 +461,8 @@ class ConfigCollect(c: Collector) {
                 at = tree.next(at)
             }
             let doc = cfgDocBefore(tree, field)
+            let hidden = inHidden or cfgAnnotation(anns, "Hidden") != null
+            let fixed = inFixed or cfgAnnotation(anns, "Fixed") != null
             let inner = nested(ty)
             if inner >= 0 {
                 if not hasGroup(path) {
@@ -384,7 +483,7 @@ class ConfigCollect(c: Collector) {
                     )
                     meta.groups[meta.groups.count - 1].follows = follows
                 }
-                walk(inner, path, env, depth + 1)
+                walk(inner, path, env, depth + 1, hidden, fixed)
                 continue
             }
             let kind = kindOfType(ty)
@@ -435,7 +534,12 @@ class ConfigCollect(c: Collector) {
             p.required = default == null and not kind.1
             p.default = default
             p.doc = doc
-            p.hidden = cfgAnnotation(anns, "Hidden") != null
+            p.hidden = hidden
+            var deep: List<List<String>> = []
+            hiding(ty, path, 6, &p.hiddenIn, &deep)
+            if p.hiddenIn.count > 0 {
+                p.hiddenIn.addAll(deep)
+            }
             p.min = min
             p.max = max
             p.renamed = renamed
@@ -443,7 +547,7 @@ class ConfigCollect(c: Collector) {
             if deprecated != null {
                 p.deprecated = cfgFirstString(tree, deprecated) ?? ""
             }
-            p.fixed = cfgAnnotation(anns, "Fixed") != null
+            p.fixed = fixed
             p.env = "${env}_${envParts.join("_")}"
             p.owner = owner
             p.defFile = written.file
@@ -502,7 +606,7 @@ internal fun configMetaOf(c: Collector): Meta {
                 0,
             )
         }
-        collect.walk(a, prefix, env, 0)
+        collect.walk(a, prefix, env, 0, false, false)
     }
     // `@Component(whenConfig = "search.enabled")`: an on/off setting the
     // wiring reads, which no configuration type declares.

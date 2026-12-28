@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy check --facts --json` (chapter 32.12): the conditions of the
+// listing as data, for tools, as facts_json.rs writes them.
+
+import check.{factsFound, withFullSources, FactEntry}
+import driver.Lines
+import json.JsonValue
+
+// The conditions, in the order of the listing. `displays` and `texts` are
+// the names and the texts of the program's files.
+internal fun factsJson(all: List<FactEntry>, displays: List<String>, texts: List<String>): String {
+    let lines = texts.map { t -> Lines(t) }
+    var out: List<JsonValue> = []
+    for e in factsFound(all, displays, texts) {
+        let source = texts[e.file]
+        var facts: List<JsonValue> = []
+        for (text, at) in e.facts {
+            let (line, _) = lines[e.file].lineCol(at)
+            facts.add(jobj([("line", jint(line)), ("text", jstr(withFullSources(text, source)))]))
+        }
+        let outcome = jstr(if e.proved then "proved" else "checked")
+        out.add(jobj([
+            ("end", factPosition(lines[e.file], e.end)),
+            ("evidence", if e.given != null then jstr("given") else outcome),
+            ("facts", jarr(facts)),
+            ("file", jstr(displays[e.file])),
+            ("function", jstr(e.function)),
+            ("kind", jstr(e.kind)),
+            ("limit", if e.limit == "" then jnull() else jstr(e.limit)),
+            ("needs", jstr(withFullSources(e.needs, source))),
+            ("outcome", outcome),
+            ("package", givenPackage(e.given)),
+            ("start", factPosition(lines[e.file], e.start)),
+            ("type", if e.name == "" then jnull() else jstr(e.name)),
+            ("value", jstr(source.__slice(e.start, e.end))),
+        ]))
+    }
+    return "${jobj([("conditions", jarr(out))]).show()}\n"
+}
+
+fun givenPackage(name: String?): JsonValue = if name == null then jnull() else jstr(name)
+
+fun factPosition(lines: Lines, offset: Int): JsonValue {
+    let (line, column) = lines.lineCol(offset)
+    return jobj([("column", jint(column)), ("line", jint(line))])
+}

@@ -157,7 +157,7 @@
 <tr><td><code>dovy task &lt;name&gt;</code></td><td>Run a task declared under <code>[tasks]</code> in <code>dovy.toml</code>, such as <code>dev = "run --watch"</code> or <code>seed = "run tools/seed.dovy"</code>; <code>dovy task</code> lists them (below)</td></tr>
 <tr><td><code>dovy db new</code> / <code>migrate</code> / <code>status</code></td><td>Manage database migrations; <a href="24-conveniences.html#246-databases">chapter 24</a></td></tr>
 <tr><td><code>dovy upgrade</code></td><td>Update the <code>dovy</code> tool itself</td></tr>
-<tr><td><code>dovy run</code></td><td>Build and run. <code>dovy run script.dovy</code> runs a single file</td></tr>
+<tr><td><code>dovy run</code></td><td>Build and run.<details class="more"><summary>Read more</summary><ul><li><code>dovy run script.dovy</code> runs a single file.</li><li>The exit status is the program's; when a signal stopped it, <code>dovy run</code> says which (<code>the program was stopped by SIGSEGV (segmentation fault)</code>) and exits with 128 plus its number, as a shell does</li></ul></details></td></tr>
 <tr><td><code>dovy build</code></td><td>Build. <code>--release</code> for an optimized binary, <code>--target</code> to cross-compile</td></tr>
 <tr><td><code>dovy targets</code></td><td>List the targets and what each still needs on this machine (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>)</td></tr>
 <tr><td><code>dovy check</code></td><td>Type-check without generating code; the fastest feedback.<details class="more"><summary>Read more</summary><ul><li><code>--watch</code> checks again on every change, incrementally; <code>--effects NAME</code> prints what the functions called <code>NAME</code> may do and through which call: park, allocate, fail, hold a lock, take other classes' locks (<a href="11-concurrency.html#116-shared-class">11.6</a>); without a name, one line for each function of the project that has a mark or takes a function (<a href="34-effects.html#346-the-listing">34.6</a>); <code>--costs NAME</code> prints what each of their lines costs, the copies of buffers, allocations, boxes, dynamic calls, locks and parks, and <code>--deep</code> adds the functions they call (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>); <code>--compatibility TAG</code> compares the public API with an earlier version of the package and says what breaks its users (<a href="33-costs-states-compatibility.html#335-compatibility-checked-by-the-compiler">33.5</a>); <code>--python-types</code> lists the names of Python modules used through <code>dyn</code>, and where their types would come from (<a href="15-interop.html#153-python">15.3</a>)</li></ul></details></td></tr>
@@ -172,7 +172,7 @@
 <tr><td><code>dovy tree</code> / <code>why</code></td><td>Show the dependency graph; <code>dovy tree --json</code> lists the packages with their versions, their source directories and whether the build with the features asked uses them (<a href="12-modules-and-packages.html#127-features-and-conditional-compilation">12.7</a>), for editors<details class="more"><summary>Read more</summary><ul><li><code>dovy tree --native</code> lists each Python package, the library of Dovy's own that replaces it, and the names the program takes from each (<a href="15-interop.html#1510-native-dovy-libraries-first">15.10</a>)</li></ul></details></td></tr>
 <tr><td><code>dovy fetch</code> / <code>vendor</code></td><td>Download locked dependencies; copy them into <code>vendor/</code> for offline builds</td></tr>
 <tr><td><code>dovy cache clean</code></td><td>Empty the machine's package cache</td></tr>
-<tr><td><code>dovy audit</code></td><td>Check dependencies against known vulnerabilities</td></tr>
+<tr><td><code>dovy audit</code></td><td>List what the program trusts, and check dependencies against known vulnerabilities</td></tr>
 <tr><td><code>dovy licences</code></td><td>Print the licence notices a distributed build must include (Dovy's and every linked dependency's); <code>--check</code> against the project's allowed licences (<a href="26-evolution.html#267-licence">26.7</a>)</td></tr>
 <tr><td><code>dovy release</code></td><td>Check the public API and create the version tag</td></tr>
 <tr><td><code>dovy publish</code>, <code>dovy search</code></td><td>Propose a released version to the registry, and search it (<a href="12-modules-and-packages.html#the-registry">12.4</a>)</td></tr>
@@ -242,6 +242,7 @@ help: handle the missing case
 </details></li>
 <li>Output is available as JSON for other tools: <code>dovy check --json</code> prints every problem, the checker's and the lints, with its place, message, help and fixes (title, class, edits)…<details class="more"><summary>Read more</summary>
 <p>…and <code>cause</code>, the index of the first problem with the same message and help, which the same change fixes (a name missing at each of its uses). Agents repair a program in one round from it: apply the <code>proven</code> fixes, choose among the others, once per cause.</p>
+<p><code>dovy check --facts --json</code> prints the conditions of the program instead, each with its place, its kind, whether it is proved or checked, and the facts that decide it (<a href="32-facts.html#3212-the-listing">32.12</a>).</p>
 </details></li>
 </ul>
 </details>
@@ -276,10 +277,11 @@ help: handle the missing case
 <div class="table"><table>
 <tr><th>Level</th><th>Meaning</th><th>Examples</th></tr>
 <tr><td>Error</td><td>Rejected by the compiler</td><td>Unused <code>Result</code>, a <code>match</code> arm that can never match (<a href="08-control-flow.html#82-match">8.2</a>)</td></tr>
-<tr><td>Warning</td><td>Reported by every build</td><td>Unused binding or import, <code>dyn</code> in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (<code>check-then-act</code>, <a href="33-costs-states-compatibility.html#333-a-test-and-an-action-in-two-steps">33.3</a>), a loop that nothing can cancel (<code>unresponsive-cancellation</code>, <a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>)</td></tr>
+<tr><td>Warning</td><td>Reported by every build</td><td>Unused binding or import, <code>dyn</code> in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (<code>check-then-act</code>, <a href="33-costs-states-compatibility.html#333-a-test-and-an-action-in-two-steps">33.3</a>)<details class="more"><summary>Read more</summary><ul><li>a loop that nothing can cancel (<code>unresponsive-cancellation</code>, <a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>), a call that needs a live object on one that may be closed (<code>maybe-finished</code>, <a href="33-costs-states-compatibility.html#332-a-method-that-needs-a-live-object">33.2</a>), a test whose answer is already known (<code>known-condition</code>, <a href="32-facts.html#3213-messages">32.13</a>)</li></ul></details></td></tr>
 <tr><td>Suggestion</td><td>Reported by <code>dovy lint</code></td><td><code>class</code> that could be a <code>value</code>, <code>open class</code> that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements</td></tr>
 </table></div>
-<p>A lint is silenced with <code>@Suppress("name")</code> on a declaration, or configured for the project in <code>dovy.toml</code>. <code>dovy lint --deny warnings</code> is the usual setting for continuous integration.</p>
+<p>A lint is silenced with <code>@Suppress("name")</code> on a declaration, or configured for the project under <code>[lints]</code> in <code>dovy.toml</code>: <code>unproved-condition = "warn"</code> or <code>"deny"</code> reports each condition that is checked at run time instead of proved (<a href="32-facts.html#328-when-a-condition-is-not-proved">32.8</a>).</p>
+<p><code>dovy lint --deny warnings</code> is the usual setting for continuous integration.</p>
 </details>
 <h2 id="185-editor-support">18.5 Editor support</h2>
 <p>VS Code, IntelliJ, Neovim, Zed and others share the same support: completion, navigation, renaming, errors as you type, and quick fixes.</p>
@@ -291,7 +293,7 @@ help: handle the missing case
 <tr><td>Navigation</td><td>Definition, implementations of a trait, references, call hierarchy, type hierarchy</td></tr>
 <tr><td>Information</td><td>Types on hover, inferred types and parameter names inline, documentation; for an annotation, the declaration its name means in that file</td></tr>
 <tr><td>Editing</td><td>Rename, extract function or variable, inline, change signature, convert <code>class</code> to <code>value</code></td></tr>
-<tr><td>Diagnostics</td><td>Errors and lints as you type, with quick fixes</td></tr>
+<tr><td>Diagnostics</td><td>Errors and lints as you type, with quick fixes; the tests of a file whose answer is known, removed together (<a href="32-facts.html#3213-messages">32.13</a>)</td></tr>
 <tr><td>Generated code</td><td>Show what <code>@Derive</code> and other annotations produced: on an annotation, what that one wrote, the types and declarations beside the type included; on the type, all of it</td></tr>
 <tr><td>Migration</td><td>Show the original Java, Python, PHP or Rust for a migrated declaration</td></tr>
 </table></div>
@@ -425,8 +427,11 @@ import sql "migrations/"                     // the schema used to check queries
 <ul>
 <li><code>dovy.lock</code> records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.</li>
 <li>Compile-time code cannot reach the network or the file system outside the project (<a href="13-annotations-and-comptime.html">chapter 13</a>), so building a dependency cannot run arbitrary actions.</li>
-<li><code>dovy audit</code> reports dependencies with known vulnerabilities, and uses of <code>unsafe</code> and foreign code in the dependency tree.</li>
+<li><code>dovy audit</code> reports dependencies with known vulnerabilities, and uses of <code>unsafe</code> and foreign code in the dependency tree. It lists the named facts the program trusts too (<a href="13-annotations-and-comptime.html#136-annotations-that-act">13.6</a>): where each is declared, the package that answers for it, and the functions that give it, with the annotation that says so.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: <code>dovy audit [PATH]</code> lists the named facts, in both compilers, and says what it does not look at. Not yet: known vulnerabilities, <code>unsafe</code> and foreign code.</p>
+</details>
 <h2 id="1812-bill-of-materials-and-provenance">18.12 Bill of materials and provenance</h2>
 <p>A release build also writes the list of everything it contains, in a standard format (CycloneDX or SPDX). The same source always gives the same list.</p>
 <details class="deep"><summary>Read more</summary>

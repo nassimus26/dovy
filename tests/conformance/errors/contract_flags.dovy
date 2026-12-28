@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun share(total: Int, people: Int, strict: Bool): Int
+    requires not strict or people > 0
+{
+    return if people > 0 then total / people else 0
+}
+
+fun named(name: String?): Int
+    requires name != null
+{
+    return 1
+}
+
+fun count(n: Int): Int
+    requires n != null
+{
+    return n
+}
+
+fun sum(a: Int, b: Int): Int
+    requires a + b == null
+{
+    return a + b
+}
+
+fun on(flag: Bool): Bool
+    ensures result == 1
+{
+    return flag
+}
+
+fun off(): Bool
+    ensures not result
+{
+    return true
+}
+
+fun clear(a: inout String?)
+    ensures a == null
+{
+    a = null
+}
+
+fun must(flag: Bool)
+    requires flag
+{
+}
+
+fun changed(n: Int) {
+    var name: String? = "Ada"
+    clear(&name)
+    print(named(name))
+    let big = n > 5
+    must(big or n <= 5)
+    if n < 3 {
+        must(big)
+    }
+}
+
+class Door(var open: Bool) {
+    fun enter()
+        requires open
+    {
+    }
+}
+
+fun main() {
+    print(share(10, 0, true))
+    print(named(null))
+    let strict = "x".isEmpty
+    if strict {
+        print(share(10, 0, strict))
+    }
+}
+
+fun sized(name: String?, other: inout String?): Int
+    requires (name != null or other != null) and other != null
+{
+    return name.byteCount + other.byteCount
+}

@@ -18,8 +18,10 @@
 pub mod actions;
 pub mod analysis;
 mod completion;
+mod known;
 mod lines;
 mod migrated;
+pub mod trial;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
@@ -130,6 +132,8 @@ struct Project {
     analysis: Option<Analysis>,
     /// The analysis's problems: the checker's and the lints.
     problems: Vec<actions::Problem>,
+    /// The useless tests that can go, by their file and those asked for.
+    tried: HashMap<(usize, Vec<usize>, bool), trial::Removable>,
     dirty: bool,
     /// The documents given diagnostics last time.
     published: HashSet<String>,
@@ -391,7 +395,7 @@ impl Server {
                         "callHierarchyProvider": true,
                         "typeHierarchyProvider": true,
                         "codeActionProvider": {
-                            "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite"],
+                            "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy"],
                         },
                         "referencesProvider": true,
                         "documentHighlightProvider": true,
@@ -576,7 +580,7 @@ impl Server {
             texts = self.texts(i);
         }
         let p = &mut self.projects[i];
-        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        p.tried.clear();
         let packages: Vec<&str> = p.unit.files.iter().map(|f| f.package.as_str()).collect();
         let scripts: Vec<bool> = p.unit.files.iter().map(|f| f.script).collect();
         p.session.set_packages(&packages);
@@ -599,11 +603,7 @@ impl Server {
         });
         p.session.set_tests(view);
         p.session.library = p.unit.library || p.unit.package_only;
-        // The schema the project's migrations build, as a build gives it:
-        // a query naming a table or a column that does not exist is
-        // reported in the editor, before anything is compiled (24.6).
-        dovy_hir::schema::set_migrations(p.unit.migrations.clone());
-        let (hir, diags) = p.session.check(&refs);
+        let (hir, diags) = p.run(&texts);
         let parses = p.session.parses();
         let mut files = Vec::new();
         for (k, (f, text)) in p.unit.files.iter().zip(texts).enumerate() {
@@ -1001,6 +1001,10 @@ impl Server {
             },
         };
         let mut value = format!("```dovy\n{code}\n```");
+        let known = a.known_at(fi, range);
+        if !known.is_empty() {
+            value.push_str(&format!("\n\nKnown here: {}", known.join(", ")));
+        }
         if let Some(d) = docs {
             value.push_str("\n\n");
             value.push_str(&d);
@@ -1271,13 +1275,27 @@ impl Server {
             .as_array()
             .map(|o| o.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        let fits = |kind: &str| {
+            // What changes the whole file is asked for by its kind.
+            if only.is_empty() {
+                return !kind.starts_with("source.");
+            }
+            only.iter().any(|k| kind == *k || kind.starts_with(&format!("{k}.")))
+        };
+        let mut found = actions::actions(a, &self.projects[pi].problems, fi, range);
+        found.retain(|x| fits(x.kind));
+        for x in found.iter_mut().filter(|x| !x.tests.is_empty()) {
+            let p = &mut self.projects[pi];
+            let kept = p.removable(fi, &x.tests, false).tests;
+            if kept.len() < x.tests.len() {
+                x.edits = p.without(fi, &kept);
+            }
+        }
+        found.retain(|x| !x.edits.is_empty());
+        let a = self.analysis(pi);
         let problems = &self.projects[pi].problems;
         let mut out = Vec::new();
-        for action in actions::actions(a, problems, fi, range) {
-            if !only.is_empty() && !only.iter().any(|k| action.kind == *k || action.kind.starts_with(&format!("{k}.")))
-            {
-                continue;
-            }
+        for action in found {
             let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
             for (file, range, text) in &action.edits {
                 let Some(uri) = self.file_uri(a, *file) else { continue };
@@ -1575,14 +1593,43 @@ impl Server {
 /// problems (the checker's and the lints): what `dovy fix` and
 /// `dovy check --json` read.
 pub fn analyze(key: &Path) -> Result<(Analysis, Vec<actions::Problem>), String> {
+    let p = checked(key)?;
+    Ok((p.analysis.ok_or("the project was not checked")?, p.problems))
+}
+
+/// The same, with the useless tests of each file that `wanted` picks and
+/// that can go, and the edits that remove them.
+/// With `sure`, the program surely does the same without them.
+#[allow(clippy::type_complexity)]
+pub fn analyze_without_tests(
+    key: &Path,
+    sure: bool,
+    wanted: impl Fn(&Analysis, &[actions::Problem], usize) -> bool,
+) -> Result<(Analysis, Vec<actions::Problem>, Vec<(trial::Removable, Vec<actions::Edit>)>), String> {
+    let mut p = checked(key)?;
+    let a = p.analysis.as_ref().ok_or("the project was not checked")?;
+    let mut tests: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for (i, x) in p.problems.iter().enumerate() {
+        if x.code == Some("known-condition") && wanted(a, &p.problems, i) {
+            tests.entry(x.file).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (file, all) in tests {
+        let found = p.removable(file, &all, sure);
+        let edits = p.without(file, &found.tests);
+        out.push((found, edits));
+    }
+    Ok((p.analysis.ok_or("the project was not checked")?, p.problems, out))
+}
+
+fn checked(key: &Path) -> Result<Project, String> {
     let single = key.is_file();
     let key = if single { key.to_path_buf() } else { canonical(key) };
     let mut server = Server::new(Box::new(std::io::sink()));
     server.projects.push(load(&key, single)?);
     server.check(0);
-    let p = server.projects.remove(0);
-    let analysis = p.analysis.ok_or("the project was not checked")?;
-    Ok((analysis, p.problems))
+    Ok(server.projects.remove(0))
 }
 
 /// Load a project, or a single file.
@@ -1594,15 +1641,19 @@ fn load(key: &Path, single: bool) -> Result<Project, String> {
         unit.files.iter().map(|f| (!f.display.starts_with('<')).then(|| canonical(&f.path))).collect();
     let texts: Vec<String> = unit.files.iter().map(|f| f.text.clone()).collect();
     let imports = imported(&unit, &texts);
+    let mut session = dovy_hir::incremental::Session::new();
+    session.only_checks = true;
+    dovy_hir::facts_report::keep_known();
     Ok(Project {
         key: key.to_path_buf(),
         single,
         unit,
         paths,
         imports,
-        session: dovy_hir::incremental::Session::new(),
+        session,
         analysis: None,
         problems: Vec::new(),
+        tried: HashMap::new(),
         dirty: true,
         published: HashSet::new(),
         meta: crate::config::Meta::default(),

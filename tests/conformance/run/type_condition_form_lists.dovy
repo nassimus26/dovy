@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A form whose value holds a list of ports: each one that breaks the
+// condition is told at its place, with what the other fields break (32.2).
+
+import validation
+
+type Port = Int where 1 <= it and it <= 65535
+
+value Ports(ports: List<Port>, @NotBlank name: String = "p")
+value Maybe(ports: List<Port>?)
+value Deep(rows: List<List<Port>>, one: Port)
+fun text(s: String): String = s + ""
+
+fun show(found: List<validation.Violation>) {
+    print(found.map { "${it.path}: ${it.message}" })
+}
+
+fun main() {
+    let bad = "0".toInt() ?? 5
+    show(validation.attempted { Ports([1, bad]) }.1)
+    show(validation.attempted { Ports([1, 2]) }.1)
+    show(validation.attempted { Ports([bad], text("")) }.1)
+    show(validation.attempted { Maybe([1, bad]) }.1)
+    show(validation.attempted { Deep([[1], [2, bad]], bad) }.1)
+    match catchFailure({ Ports([1, bad]) }) {
+        Ok(p) -> print(p)
+        Err(e) -> print(e.message)
+    }
+}

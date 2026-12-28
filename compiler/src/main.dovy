@@ -54,7 +54,7 @@ fun unitSignatures(preludeDir: String, dir: String): String {
 
 // A project as `dovy unit` writes it out: its layout and files, the
 // prelude last.
-class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
+internal class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
     // How messages name each file.
     internal var displays: List<String> = []
 }
@@ -132,6 +132,8 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sq
                 layout.targetOs = parts[0]
                 layout.targetArch = parts[1]
             }
+        } else if line.startsWith("unproved ") {
+            layout.unproved = line.drop(9)
         } else if line.startsWith("runtime ") {
             layout.runtime = line.drop(8)
         } else if line.startsWith("file ") {
@@ -365,7 +367,7 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "fix" {
         return fixCommand(args)
     }
-    if args.count >= 1 and args[0] == "check" and args.contains("--json") {
+    if args.count >= 1 and args[0] == "check" and args.contains("--json") and not args.any({ a -> a == "--facts" or a.startsWith("--facts=") }) {
         return checkJsonCommand(args)
     }
     if args.count >= 1 and args[0] == "check" {
@@ -376,6 +378,9 @@ fun commandOf(args: List<String>): Int {
     }
     if args.count >= 1 and args[0] == "bind" {
         return cppBindCommand(args)
+    }
+    if args.count >= 1 and args[0] == "audit" {
+        return expandCommand(args, "audit")
     }
     if args.count >= 1 and args[0] == "explain" {
         return explainCommand(args)
@@ -724,7 +729,7 @@ fun commandOf(args: List<String>): Int {
     print("       dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW")
     print("       dovyc db new NAME | migrate | status | queries | diff [NAME]")
     print("       dovyc jupyter install [--prefix DIR] | cell --state DIR | host --state DIR | build --state DIR | script --state DIR")
-    print("       dovyc check [PATH] [--json]")
+    print("       dovyc check [PATH] [--facts [NAME]] [--json]")
     print("       dovyc dap")
     print("       dovyc migrate kit --from LANGUAGE [--out DIR]")
     print("       dovyc migrate --from LANGUAGE FILES... [--out DIR] [--model-command COMMAND] [--types FILE] [--tests FILE] [--dry-run] [--retries N] [--compare] [--strict]")

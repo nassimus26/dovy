@@ -39,7 +39,11 @@ pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int
 }
 
 // A field of a type or of an enum's variant.
-pub value FieldDef(pub name: String, pub ty: Type, pub mutable: Bool, pub isWeak: Bool)
+// `cond` is the condition its value always meets (32.2), or -1.
+pub value FieldDef(pub name: String, pub ty: Type, pub mutable: Bool, pub isWeak: Bool, pub cond: Int = -1, pub parts: List<Within> = []) {
+    // Its condition, and those of the parts of its type.
+    pub fun whole(): Within = Within(cond, parts)
+}
 
 // A variant of an enum; `named` when its fields are written with names.
 pub value VariantDef(pub name: String, pub fields: List<FieldDef>, pub named: Bool)
@@ -72,7 +76,9 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
 // A trait implemented by a type: for each member of the trait, the
 // function that implements it, or the trait's own when it is not
 // replaced.
-pub value Impl(pub traitRef: TraitRef, pub funcs: List<Int>)
+// `conds`: the conditions of the type arguments of the trait, `Port` in
+// `Source<Port>`, or nothing where none has one (32.2).
+pub value Impl(pub traitRef: TraitRef, pub funcs: List<Int>, pub conds: List<Within> = [])
 
 // What a function is.
 pub enum FuncKind: Int {
@@ -254,15 +260,56 @@ pub value BuiltinImpl(pub ty: Type, pub imp: Impl)
 // function is placed at.
 pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool, pub func: Int, pub at: Int, pub end: Int)
 
+// The lock-order graph of the calls that are written (chapter 11.6), for
+// the proof on the lowered program, which adds those that are not. A class
+// is its number. Those of the prelude, which never run a program's code
+// under their locks, are left out.
+pub class LocksFound {
+    // The classes whose objects have a lock.
+    pub var names: Map<Int, String> = [:]
+    // The locks each function may take, by class, with how: `f → g → A.m`.
+    pub var takes: Map<Int, List<(Int, String)>> = [:]
+    // While the first is held the second is taken, and where that is said.
+    pub var edges: Map<(Int, Int), String> = [:]
+    // The classes an object of each may be of too, by inheritance, with the
+    // one lock it has.
+    pub var kin: Map<Int, List<Int>> = [:]
+}
+
 pub class Program {
+    // What the proof of lock order found in the calls that are written.
+    pub var locksFound: LocksFound = LocksFound()
     // The conditions of type aliases (32.2), and the parameters and
     // results whose written type has one: by function and position
     // (`func * 4096 + position`), and by function.
     pub var conds: List<TypeCond> = []
     pub var paramConds: Map<Int, Int> = [:]
     pub var retConds: Map<Int, Int> = [:]
+    // The conditions of the parts of these types: `List<Port>`.
+    pub var paramParts: Map<Int, Within> = [:]
+    pub var retParts: Map<Int, Within> = [:]
+    // Whether a type written in a declaration has a part with a condition.
+    pub var parts: Bool = false
+    // Whether a field has a condition, or a part of one.
+    pub var fieldConds: Bool = false
     // The `requires` and `ensures` of functions (32.6), in the order written.
     pub var contracts: Map<Int, List<Clause>> = [:]
+    // The functions a clause calls (32.7).
+    pub var predicates: Set<Int> = Set()
+    // The facts that packages declare (13.6), those the parameters and
+    // results of functions name (`func * 4096 + position`, and by
+    // function), the functions marked `@Gives`, and `sql.Loaded` or -1.
+    pub var namedFacts: List<FactDef> = []
+    pub var paramFacts: Map<Int, Tags> = [:]
+    pub var retFacts: Map<Int, Tags> = [:]
+    pub var givers: Set<Int> = Set()
+    // The facts that an annotation of their package gives the result of a
+    // function, with `target.gives(...)`.
+    pub var vouched: Map<Int, List<(Int, Int)>> = [:]
+    pub var loadedFact: Int = -1
+    // The prelude's `List`, `Map`, `Set` and `Array`.
+    pub var collections: List<Int> = []
+    pub var task: Int = -1
     pub var params: List<GenericParam> = []
     pub var lateShared: List<LateShared> = []
     pub var traits: List<TraitDef> = []
@@ -290,6 +337,8 @@ pub class Program {
     // (`__dynCall`, chapter 2.15): each of those takes the lock, so these
     // hold none, while they convert the arguments and the result.
     pub var unlocked: Set<Int> = Set()
+    // The methods marked `@ParksLocked` (chapter 11.6).
+    pub var parksLocked: Set<Int> = Set()
     // The methods a subclass may replace, or that replace one.
     pub var virtuals: Map<Int, Bool> = [:]
     // The fields of enum variants stored in a `__Indirect` box because
@@ -309,9 +358,13 @@ pub class Program {
     // memory of Dovy's and call nothing back, so a recorded run holds
     // their result (chapter 33.4).
     pub var foreignReads: Set<Int> = []
+    // The functions written in C, `@Foreign`.
+    pub var foreign: Set<Int> = []
     pub var problems: List<Problem> = []
     // What is allowed but likely a mistake, in the order found.
     pub var warnings: List<Problem> = []
+    // What only an editor shows: true, and maybe wanted as it is.
+    pub var hints: List<Problem> = []
     // The declarations the compiler wrote itself, parsed.
     pub var generated: List<Tree> = []
     // The `@Kernel` function (27.7) whose code each `__kernelPtx_name`
@@ -671,5 +724,75 @@ pub class Program {
         }
         return null
     }
+
+    // `Loaded("orders")`; `params` names what a parameter gives.
+    pub fun showFact(f: NamedFact, params: List<String>): String {
+        let name = namedFacts[f.fact].name
+        if f.args.isEmpty {
+            return name
+        }
+        var args: List<String> = []
+        for a in f.args {
+            args.add(
+                if a.kind == GIVEN_TEXT {
+                    "\"${a.text}\""
+                } else if a.kind == GIVEN_NUMBER {
+                    "${a.number}"
+                } else if a.kind == GIVEN_FLAG {
+                    if a.number != 0 { "true" } else { "false" }
+                } else {
+                    if a.number < params.count { params[a.number] } else { "..." }
+                },
+            )
+        }
+        return "$name(${args.join(", ")})"
+    }
+
+    // `ty` with the facts `tags` of its value, as the programmer writes it:
+    // `List<Order[Paid]>`. `show` writes a type.
+    pub fun showWithFacts(ty: Type, tags: Tags, params: List<String>, show: (Type) -> String): String {
+        if tags.never or tags.all().isEmpty {
+            return show(ty)
+        }
+        let inner = types.inner(ty)
+        if inner != null {
+            return "${self.showWithFacts(inner, tags, params, show)}?"
+        }
+        let adt = types.adtOf(ty)
+        let args = types.argsOf(ty)
+        var out = show(ty)
+        if adt >= 0 and args.count > 0 and args.count == tags.args.count {
+            var each: List<String> = []
+            for (i, a) in args.indexed() {
+                each.add(self.showWithFacts(a, tags.args[i], params, show))
+            }
+            let all = each.join(", ")
+            out = if tuples.contains(adt) then "($all)" else "${adts[adt].name}<$all>"
+        }
+        if tags.own.isEmpty {
+            return out
+        }
+        return "$out[${tags.own.map { f -> self.showFact(f, params) }.join(", ")}]"
+    }
+
+    // `own`, the facts of a row, on the rows that a `ty` holds: the
+    // elements of the list in a `Result<List<Customer>>`.
+    pub fun onRows(ty: Type, own: Tags): Tags {
+        let inner = types.inner(ty)
+        if inner != null {
+            return self.onRows(inner, own)
+        }
+        let args = types.argsOf(ty)
+        if args.isEmpty {
+            return own
+        }
+        var below: List<Tags> = []
+        for a in args {
+            below.add(self.onRows(a, own))
+        }
+        return Tags(false, KNOWN_NO, [], below)
+    }
+
+    pub fun parameterNames(f: Int): List<String> = funcs[f].params.map { p -> p.name }
 }
 

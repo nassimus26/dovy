@@ -378,16 +378,16 @@ pub fn replay(
         env.push(("DOVY_RECORD_KEY", absolute(key)?.display().to_string()));
     }
     let code = crate::run_status(&outputs[0], &[], &env)?;
-    if until.is_some() && code == Some(REACHED) {
+    if until.is_some() && code == REACHED {
         // The replay stopped where it was asked to, and said where.
         return Ok(ExitCode::SUCCESS);
     }
     if let End::Ended(status) = recording.end
-        && code == Some(status as i32)
+        && code == status as i32
     {
         eprintln!("Replayed {} operations of {}", recording.operations, file.display());
     }
-    Ok(ExitCode::from(code.unwrap_or(1) as u8))
+    Ok(ExitCode::from(code as u8))
 }
 
 /// The exit status of a replayed program that stopped at the operation

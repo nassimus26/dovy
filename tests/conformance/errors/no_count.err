@@ -47,18 +47,25 @@ error: `call` is `@NoCount`, but may count a reference: call → a call through 
    |     ^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: `parent` is `@NoCount`, but may count a reference: it reads a `weak` reference (no_count.dovy:65)
-  --> no_count.dovy:65:5
+error: `parent` is `@NoCount`, but must count a reference: it keeps `n.up`, which something else still holds (no_count.dovy:71)
+  --> no_count.dovy:71:5
    |
-65 | fun parent(n: Node): Int = n.up?.v ?? 0
+71 | fun parent(n: Node): Int = n.up?.cut() ?? 0
    |     ^^^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: `part` is `@NoCount`, but must count a reference: it keeps `n`, which something else still holds (no_count.dovy:73)
-  --> no_count.dovy:71:5
+error: `part` is `@NoCount`, but must count a reference: it gives `b.node`, which something else still holds (no_count.dovy:81)
+  --> no_count.dovy:79:5
    |
-71 | fun part(v: Int): Node? {
+79 | fun part(v: Int): Node {
    |     ^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: could not compile `no_count`: 9 errors
+error: `leaving` is `@NoCount`, but must count a reference: it keeps `t.kid`, which something else still holds (no_count.dovy:95)
+  --> no_count.dovy:95:5
+   |
+95 | fun leaving(t: Top): Int = t.kid?.leave(t) ?? 0
+   |     ^^^^^^^
+   |
+help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
+error: could not compile `no_count`: 10 errors

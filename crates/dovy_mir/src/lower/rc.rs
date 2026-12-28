@@ -21,6 +21,7 @@ use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, Ty};
 
 use super::closure::Slot;
+use super::marks::LetGo;
 use super::{FnLower, Lower, Val, Work};
 use crate::{
     Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Loc, LocalId, MTy, Num, OBJECT_HEADER, Operand,
@@ -68,7 +69,7 @@ pub(super) fn at(p: Place) -> Val {
 }
 
 /// The place a value is read from, if any.
-fn place_of(v: Val) -> Option<Place> {
+pub(super) fn place_of(v: Val) -> Option<Place> {
     match v {
         Val::Mem(p) | Val::Op(Operand::Copy(p)) => Some(p),
         _ => None,
@@ -237,6 +238,7 @@ impl Lower<'_> {
                         vec![Operand::Copy(block.field(off, mty)), list, depth, drop, class],
                     );
                 } else {
+                    self.know_field(b.func, LocalId(0), OBJECT_HEADER + off, ty, i);
                     self.rc(&mut b, at(block.field(off, mty)), fty, true);
                 }
             }
@@ -268,13 +270,19 @@ impl Lower<'_> {
             Ty::Dyn(_) => {
                 let p = mem(v);
                 let args = vec![Operand::Copy(p.field(0, MTy::Ptr)), Operand::Copy(p.field(word, MTy::Ptr))];
+                if release {
+                    self.know_release(b.func, args[0], LetGo::Value(ty));
+                }
                 b.call(pick(RuntimeFn::RetainDyn, RuntimeFn::ReleaseDyn), args);
             }
             Ty::Fn(_) => {
-                let p = mem(v);
-                b.call(pick(RuntimeFn::Retain, RuntimeFn::Release), vec![Operand::Copy(p.field(word, MTy::Ptr))]);
+                let env = Operand::Copy(mem(v).field(word, MTy::Ptr));
+                if release {
+                    self.know_release(b.func, env, LetGo::Value(ty));
+                }
+                b.call(pick(RuntimeFn::Retain, RuntimeFn::Release), vec![env]);
             }
-            Ty::Nullable(_) if self.niche(ty) => self.rc_ptr(b, v, release),
+            Ty::Nullable(_) if self.niche(ty) => self.rc_ptr(b, v, ty, release),
             Ty::Nullable(_) => {
                 let p = mem(v);
                 let inner = self.tys.inner(ty).unwrap();
@@ -286,7 +294,7 @@ impl Lower<'_> {
                 self.rc(b, at(p.field(off, imty)), inner, release);
                 b.term_to(Terminator::Goto(join), join);
             }
-            _ if self.is_class(ty) || self.list_elem(ty).is_some() => self.rc_ptr(b, v, release),
+            _ if self.is_class(ty) || self.list_elem(ty).is_some() => self.rc_ptr(b, v, ty, release),
             _ => {
                 let p = mem(v);
                 let (id, _) = self.tys.adt_of(ty).unwrap();
@@ -853,12 +861,15 @@ impl Lower<'_> {
         }
     }
 
-    fn rc_ptr(&mut self, b: &mut Builder, v: Val, release: bool) {
+    fn rc_ptr(&mut self, b: &mut Builder, v: Val, ty: Ty, release: bool) {
         let o = match v {
             Val::Op(Operand::Const(Const::Int(0, _))) => return,
             Val::Op(o) => o,
             v => panic!("{v:?} is not a reference"),
         };
+        if release {
+            self.know_release(b.func, o, LetGo::Value(ty));
+        }
         b.call(if release { RuntimeFn::Release } else { RuntimeFn::Retain }, vec![o]);
     }
 }
@@ -959,6 +970,9 @@ impl FnLower<'_, '_> {
     /// The `Bool` `e`, with the temporaries made for it released before
     /// the code that depends on it.
     pub(super) fn condition(&mut self, e: ExprId) -> Operand {
+        if let Some(known) = self.known_bool(e) {
+            return self.int(known as i64, MTy::I8);
+        }
         self.open_temps();
         let v = self.expr(e);
         let v = self.settle(v, Ty::Bool);
@@ -1101,6 +1115,7 @@ impl FnLower<'_, '_> {
         let failing = self.tasks_failing(ty);
         if self.cell_locals.contains(&l) {
             let args = vec![Operand::Copy(p)];
+            self.l.know_release(&mut self.func, args[0], LetGo::Cell(ty));
             self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Release), args });
         } else {
             self.release(at(p), ty);

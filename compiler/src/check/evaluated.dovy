@@ -445,23 +445,25 @@ fun ownArguments(it: Interp): List<BodyError> {
 // What makes the answer of a function depend on more than its arguments,
 // by the name of the prelude's function that does it; "" when nothing.
 fun impureName(name: String): String = match name {
-    "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos" -> "reads the clock"
-    "__sleepFor" | "__clockSettle" -> "waits"
-    "__cancelTask" -> "cancels a task"
-    "readLine" -> "reads the input"
-    "__printError" -> "prints"
-    "__fs" | "__fsStatus" -> "reads or writes files"
-    "__argAt" | "__argCount" -> "reads the command line"
-    "__setExitStatus" -> "sets the exit status"
-    "__contextGet" -> "reads the context"
-    "__contextSwap" -> "changes the context"
-    "__atomicLoad" -> "reads shared state"
+    "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos"                    -> "reads the clock"
+    "__sleepFor" | "__clockSettle"                                                    -> "waits"
+    "__cancelTask"                                                                    -> "cancels a task"
+    "readLine"                                                                        -> "reads the input"
+    "__printError"                                                                    -> "prints"
+    "__fs" | "__fsNow" | "__fsStatus"                                                 -> "reads or writes files"
+    "__argAt" | "__argCount"                                                          -> "reads the command line"
+    "__setExitStatus"                                                                 -> "sets the exit status"
+    "__contextGet"                                                                    -> "reads the context"
+    "__contextSwap"                                                                   -> "changes the context"
+    "__atomicLoad"                                                                    -> "reads shared state"
     "__atomicAdd" | "__atomicCas" | "__atomicStore" | "__atomicSwap" | "__clockGroup" -> "changes shared state"
-    else -> ""
+    else                                                                              -> ""
 }
 
 // What the expression `e` does that a constraint may not, itself, or "".
-fun impure(it: Interp, e: Expr): String {
+fun impure(it: Interp, e: Expr): String = impureIn(it.ck, e)
+
+internal fun impureIn(ck: Checker, e: Expr): String {
     if e.kind == E_BUILTIN {
         return if e.a == BI_PRINT then "prints" else if e.a == BI_WAIT_UNTIL then "waits" else ""
     }
@@ -474,13 +476,13 @@ fun impure(it: Interp, e: Expr): String {
     if e.kind != E_CALL {
         return ""
     }
-    if it.cx.isForeign(e.a) {
+    if ck.cx.isForeign(e.a) {
         return "calls C code"
     }
-    if not it.cx.isPrelude(it.fileOf(e.a)) {
+    if not ck.cx.isPrelude(ck.cx.source(e.a).file) {
         return ""
     }
-    let parts = it.program.funcs[e.a].name.split(".")
+    let parts = ck.cx.program.funcs[e.a].name.split(".")
     return impureName(parts[parts.count - 1])
 }
 

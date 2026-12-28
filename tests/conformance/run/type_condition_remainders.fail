@@ -1,0 +1,16 @@
+warning: known-condition: this test is always true: it follows from line 52
+  --> type_condition_remainders.dovy:53:11
+   |
+53 |     print(h is Half)
+   |           ^^^^^^^^^
+   |
+help: remove the test; `@Suppress("known-condition")` on the function keeps it as it is
+warning: known-condition: this test is always false: its type leaves no other answer
+  --> type_condition_remainders.dovy:63:31
+   |
+63 |     print("${n is OddPrime} ${2 is OddPrime} ${prime(OddPrime(7))}")
+   |                               ^^^^^^^^^^^^^
+   |
+help: remove the code it guards, or change the test; `@Suppress("known-condition")` on the function keeps it as it is
+failure: this is not an `Even`, which meets `it % 2 == 0`: it is 15
+  at main  type_condition_remainders.dovy:66

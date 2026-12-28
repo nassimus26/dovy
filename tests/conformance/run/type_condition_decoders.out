@@ -1,0 +1,43 @@
+Ok(Server(host=a, port=80, tries=4, tag=a))
+Err(port: must be between 1 and 65535; host: must not be blank; tries: must be at least 3)
+Err(port: must be between 1 and 65535; tag: byteCount must be between 1 and 5)
+Err(even: must meet `it == 2 or it == 4`; level: must be at most 9)
+made with 5
+ok
+port: must be between 1 and 65535
+Ok(Server(host=h, port=80, tries=4, tag=a))
+Err($.host: must not be blank; $.port: must be between 1 and 65535; $.tries: must be at least 3)
+$.names: must not be empty
+$.share: must meet `0.0 <= it and it <= 1.0`
+$.main.host: must not be blank
+$.main.port: must be between 1 and 65535
+$.all[1].port: must be between 1 and 65535
+$.by[k].port: must be between 1 and 65535
+$.spare.host: must not be blank
+Err($.server.port: must be between 1 and 65535)
+Err($.x: must be between 1 and 65535)
+Err($.x: must be between 1 and 65535)
+Err($.low: must be between 1 and 65535)
+Err(rows: must meet `isOrdered(it)`; port: must be between 1 and 65535)
+Ok(Table(name=t, rows=[1, 2], port=1))
+Ok(Table(name=t, rows=[1, 2], port=4))
+Err($[0].rows: must meet `isOrdered(it)`; $[0].port: must be between 1 and 65535)
+Err($.host: expected a string, found a number)
+Err($.port: must be between 1 and 65535)
+Err(/s/port: must be between 1 and 65535)
+Err(line 3, `port`: must be between 1 and 65535)
+Ok(Server(host=h, port=7, tries=4, tag=a))
+Ok(Server(host=h, port=7, tries=4, tag=a))
+Ok(Server(host=h, port=7, tries=4, tag=a))
+Ok([Server(host=h, port=7, tries=4, tag=a)])
+Err(BinaryError(reason=port: must be between 1 and 65535; tries: must be at least 3))
+Err(BinaryError(reason=port: must be between 1 and 65535; tries: must be at least 3))
+Err(AvroError(reason=port: must be between 1 and 65535; tries: must be at least 3))
+Err(ParquetError(detail=row 0: port: must be between 1 and 65535; tries: must be at least 3))
+Err(Mapping: port: must be between 1 and 65535)
+Err(CliError(kind=Usage, detail=option --port: must be between 1 and 65535))
+Err(port: must be between 1 and 65535)
+division by zero
+Halved type_condition_decoders.dovy:58
+main.<lambda:128> type_condition_decoders.dovy:128
+main type_condition_decoders.dovy:128

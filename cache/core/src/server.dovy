@@ -75,8 +75,12 @@ internal shared class LinkCell() {
 
     internal fun get(): CacheLink? = link
 
-    internal fun set(l: CacheLink) {
+    // Gives back the link it replaces: the last to hold one waits for its
+    // tasks, which must not happen under this lock.
+    internal fun set(l: CacheLink): CacheLink? {
+        let old = link
         link = l
+        return old
     }
 }
 
@@ -246,7 +250,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
     }
 
     internal fun setLink(l: CacheLink) {
-        cell.set(l)
+        let _ = cell.set(l)
     }
 
     internal fun acceptAll(secure: Bool = false) {
@@ -1292,7 +1296,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         let host = text(a[1])
         let port = parseInt(a[2]) ?? return notInteger()
         let destDb = parseInt(a[4]) ?? return notInteger()
-        _ = parseInt(a[5]) ?? return notInteger()
+        let millis = parseInt(a[5]) ?? return notInteger()
         var copy = false
         var replace = false
         var auth: List<Bytes> = []
@@ -1353,7 +1357,10 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if found.isEmpty {
             return Reply.Simple("NOKEY")
         }
-        let c = TcpStream.connect(host, port).ok() ?? return Reply.Error("IOERR error or timeout connecting to the client")
+        // The most a step may take, as Redis reads it: a second when it is
+        // not positive.
+        let within = Duration(if millis <= 0 or millis > 86_400_000 { 1000 } else { millis } * 1_000_000)
+        let c = timeout(within) { TcpStream.connect(host, port) }?.ok() ?? return Reply.Error("IOERR error or timeout connecting to the client")
         var requests: List<List<Bytes>> = []
         if not auth.isEmpty {
             requests.add(auth)
@@ -1372,9 +1379,14 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             if word(r[0]) == "SELECT" and destDb == 0 {
                 continue
             }
-            let got = exchange(c, requestBytes(r)) ?? {
-                c.close()
-                return Reply.Error("IOERR error or timeout reading to target instance")
+            let request = requestBytes(r)
+            let ended = timeout(within) { exchange(c, request) } ?? Exchanged.Unsent
+            let got = match ended {
+                Exchanged.Answered(reply) -> reply
+                else -> {
+                    c.close()
+                    return Reply.Error("IOERR error or timeout reading to target instance")
+                }
             }
             match got {
                 Error(m) -> {

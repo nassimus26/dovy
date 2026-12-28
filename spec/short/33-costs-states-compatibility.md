@@ -2,11 +2,11 @@
 
 ## Intro
 
-Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. `@NoCopy`, `copy()`, `dovy check --costs`, the `check-then-act` warning, `dovy check --compatibility` for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.
+Five tools that show what your program costs, catch the use of a finished object, find a race between a test and an action, replay a failure, and check that a new version of a package breaks nobody. `@NoCopy`, `copy()`, `@Live`, `dovy check --costs`, the `check-then-act` warning, `dovy check --compatibility` for signatures, annotations and waiting, and recorded runs work today; the rest is designed and not built yet.
 
 ## 33.1
 
-`dovy check --costs NAME` lists what a function does that its text does not show: a hidden copy, an allocation, a lock. The answer is the same in every build mode.
+`dovy check --costs NAME` lists what a function does that its text does not show: a hidden copy, an allocation, a lock, a check. The answer is the same in every build mode.
 
 ## What is a cost
 
@@ -46,7 +46,7 @@ The author of a type marks with `@Live` the methods that need an object still in
 
 - Reading a field, comparing, or closing again stays allowed.
 - If the object is closed on some paths only, you get a warning instead of an error.
-- Code that uses the type has nothing to write.
+- Code that uses the type has nothing to write. Files, sockets and HTTP streams of the standard library are marked already.
 
 ## 33.3
 

@@ -1,0 +1,92 @@
+error: `size` is computed at each read, and a clause reads a field
+  --> contract_receiver.dovy:18:18
+   |
+18 |         requires size < 10
+   |                  ^^^^
+   |
+help: name the fields it is made from
+error: `name` is a string
+  --> contract_receiver.dovy:25:18
+   |
+25 |         requires name > 0
+   |                  ^^^^
+   |
+help: compare its count: `name.byteCount`
+error: a clause names the function's parameters and the fields of its object, not `low`
+  --> contract_receiver.dovy:32:18
+   |
+32 |         requires low > 0
+   |                  ^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `hi` never changes, so `old` says nothing of it
+  --> contract_receiver.dovy:39:27
+   |
+39 |         ensures hi == old(hi)
+   |                           ^^
+   |
+help: `old` is for an `inout` parameter and what a `mut fun` changes: write the name alone
+error: a `requires` is read on entry, where `old` says nothing more
+  --> contract_receiver.dovy:46:18
+   |
+46 |         requires old(hi) > 0
+   |                  ^^^^^^^
+   |
+help: write `hi`
+error: a clause names the function's parameters, and `lo` is not one
+  --> contract_receiver.dovy:52:18
+   |
+52 |         requires lo > 0
+   |                  ^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `count` is a `var` field of a class, which code out of sight can change
+  --> contract_receiver.dovy:61:18
+   |
+61 |         requires count < most
+   |                  ^^^^^
+   |
+help: a clause names a `let` field, or a field of a value (32.5)
+error: `self.size` does not exist: `Self` has no field of that name
+  --> contract_receiver.dovy:69:18
+   |
+69 |         requires self.size > 0
+   |                  ^^^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `low == 2.0` is not a bound on a float
+  --> contract_receiver.dovy:75:50
+   |
+75 |         requires low >= 1 and self.low < 5.0 and low == 2.0
+   |                                                  ^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `kept` is not a list, a map or a set
+  --> contract_receiver.dovy:81:18
+   |
+81 |         requires kept.count > 0
+   |                  ^^^^^^^^^^
+   |
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `kept` is a list
+  --> contract_receiver.dovy:87:18
+   |
+87 |         requires kept > 0 or self > 1
+   |                  ^^^^
+   |
+help: compare its count: `kept.count`
+error: `width` requires `lo <= hi`, which never holds here: `lo` is 3, `hi` is 1
+  --> contract_receiver.dovy:94:11
+   |
+94 |     print(Span(3, 1, "a").width())
+   |           ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `width` requires `lo <= hi`, which never holds here: `lo` is 9, `hi` is 5
+  --> contract_receiver.dovy:97:11
+   |
+97 |     print(s.width())
+   |           ^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: could not compile `contract_receiver`: 13 errors

@@ -106,17 +106,22 @@ pub value Exact(pub a: Int, pub b: Int, pub c: Int, pub d: Int) {
         a < 16 and (a > -16 or (a == -16 and (b != 0 or c != 0 or d != 0)))
 }
 
+const LOW: Int = LIMB - 1
+
 fun carried(a: Int, b: Int, c: Int, d: Int): Exact {
-    let c2 = c + floorDiv(d, LIMB)
-    let b2 = b + floorDiv(c2, LIMB)
-    return Exact(a + floorDiv(b2, LIMB), floorMod(b2, LIMB), floorMod(c2, LIMB), floorMod(d, LIMB))
+    // A shift rounds down, and `LIMB` is 2^32.
+    let c2 = c + (d >> 32)
+    let b2 = b + (c2 >> 32)
+    return Exact(a + (b2 >> 32), b2 & LOW, c2 & LOW, d & LOW)
 }
 
 pub fun exact(n: Int): Exact = carried(0, 0, 0, n)
 
 // c1*p1 + ... + cn*pn <= k, the places in order and no coefficient zero.
 // With no place left it says 0 <= k.
-pub value Ineq(pub places: List<Int>, pub coeffs: List<Int>, pub k: Exact) {
+// Every state of a body holds many, so they are shared and not copied.
+@Derive(Eq)
+pub class Ineq(pub let places: List<Int>, pub let coeffs: List<Int>, pub let k: Exact) {
     pub fun sameLeft(o: Ineq): Bool = places == o.places and coeffs == o.coeffs
 
     // Whether it is `0 <= k` with a negative `k`: it never holds.
@@ -129,6 +134,9 @@ pub value Ineq(pub places: List<Int>, pub coeffs: List<Int>, pub k: Exact) {
         var g = 0
         for c in coeffs {
             g = gcd(if c < 0 then -c else c, g)
+            if g == 1 {
+                return self
+            }
         }
         if g <= 1 {
             return self
@@ -170,6 +178,26 @@ pub enum Form {
     Any(parts: List<Form>)
 }
 
+// The first inequality written in `f`.
+fun firstLine(f: Form): Ineq? {
+    match f {
+        Form.One(i)     -> { return i }
+        Form.All(parts) -> {
+            for p in parts {
+                let i = firstLine(p) ?? continue
+                return i
+            }
+        }
+        Form.Any(parts) -> {
+            for p in parts {
+                let i = firstLine(p) ?? continue
+                return i
+            }
+        }
+    }
+    return null
+}
+
 pub fun contraryOf(f: Form): Form = match f {
     Form.One(i)     -> Form.One(i.contrary())
     Form.All(parts) -> Form.Any(parts.map { p -> contraryOf(p) })
@@ -177,8 +205,10 @@ pub fun contraryOf(f: Form): Form = match f {
 }
 
 // `f` in normal form: what always holds is an `All` of nothing, and with
-// `drop`, so is an inequality whose numbers pass the bounds.
-fun normalForm(f: Form, drop: Bool): Form {
+// `drop`, so is an inequality whose numbers pass the bounds. An `or` loses
+// the cases that never hold with `drop`, and says nothing when one always
+// does.
+pub fun normalForm(f: Form, drop: Bool): Form {
     match f {
         Form.One(i)     -> {
             let n = i.normal()
@@ -210,12 +240,37 @@ fun normalForm(f: Form, drop: Bool): Form {
                             out.add(q)
                         }
                     }
-                    other           -> out.add(other)
+                    other           -> {
+                        if drop and saysNothing(other) and always(p) {
+                            return other
+                        }
+                        out.add(other)
+                    }
                 }
+            }
+            if drop and out.any({ f -> neverHolds(f) }) and not out.all({ f -> neverHolds(f) }) {
+                out = out.filter { f -> not neverHolds(f) }
             }
             return if out.count == 1 then out[0] else Form.Any(out)
         }
     }
+}
+
+// Whether `f` holds whatever the places are.
+fun always(f: Form): Bool = match f {
+    Form.One(i)     -> i.isTrue()
+    Form.All(parts) -> parts.all { p -> always(p) }
+    Form.Any(parts) -> parts.any { p -> always(p) }
+}
+
+fun saysNothing(f: Form): Bool = match f {
+    Form.All(parts) -> parts.isEmpty
+    else            -> false
+}
+
+fun neverHolds(f: Form): Bool = match f {
+    Form.One(i) -> i.isFalse()
+    else        -> false
 }
 
 fun formInBounds(f: Form): Bool = match f {
@@ -262,11 +317,25 @@ fun ineqsOf(f: Form, out: inout List<Ineq>) {
 }
 
 pub fun sameForm(a: Form, b: Form): Bool {
-    match (a, b) {
-        (Form.One(x), Form.One(y)) -> { return x == y }
-        (Form.All(x), Form.All(y)) -> { return sameForms(x, y) }
-        (Form.Any(x), Form.Any(y)) -> { return sameForms(x, y) }
-        else                       -> { return false }
+    match a {
+        Form.One(x) -> {
+            match b {
+                Form.One(y) -> { return x === y or x == y }
+                else        -> { return false }
+            }
+        }
+        Form.All(x) -> {
+            match b {
+                Form.All(y) -> { return sameForms(x, y) }
+                else        -> { return false }
+            }
+        }
+        Form.Any(x) -> {
+            match b {
+                Form.Any(y) -> { return sameForms(x, y) }
+                else        -> { return false }
+            }
+        }
     }
 }
 
@@ -493,24 +562,21 @@ class ProofQuery(against: Form) {
     // The positions of the facts taken, outward from the goal: those that
     // name a place of it, then those that name a place of these, and so
     // on. The first that passes a limit is left out with all after it.
-    pub fun collect(facts: List<Form>): List<Int> {
+    pub fun collect(known: Known): List<Int> {
         var taken: List<Int> = []
-        var isTaken = facts.map { _ -> false }
+        // The facts of the places reached before were all taken.
+        var reached = 0
         while true {
-            let reach = places
+            let next = known.naming(places.drop(reached))
+            reached = places.count
             let before = taken.count
-            for k in 0..<facts.count {
-                if isTaken[k] {
+            for k in next {
+                if taken.contains(k) {
                     continue
                 }
-                let own = ineqsIn(facts[k])
-                if not own.any({ i -> i.places.any({ p -> reach.contains(p) }) }) {
-                    continue
-                }
-                if not take(facts[k], own) {
+                if not take(known.facts[k], ineqsIn(known.facts[k])) {
                     return taken
                 }
-                isTaken[k] = true
                 taken.add(k)
             }
             if taken.count == before {
@@ -551,6 +617,34 @@ fun ineqsIn(f: Form): List<Ineq> {
     return out
 }
 
+// Whether `f` names one of `places`.
+fun namesOneOf(f: Form, places: List<Int>): Bool {
+    match f {
+        Form.One(i)     -> {
+            for p in i.places {
+                if places.contains(p) {
+                    return true
+                }
+            }
+        }
+        Form.All(parts) -> {
+            for p in parts {
+                if namesOneOf(p, places) {
+                    return true
+                }
+            }
+        }
+        Form.Any(parts) -> {
+            for p in parts {
+                if namesOneOf(p, places) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
 pub fun namesPlace(f: Form, place: Int): Bool = match f {
     Form.One(i)     -> i.places.contains(place)
     Form.All(parts) -> parts.any({ p -> namesPlace(p, place) })
@@ -558,7 +652,10 @@ pub fun namesPlace(f: Form, place: Int): Bool = match f {
 }
 
 // The places it names, each once.
-pub fun placesIn(f: Form): List<Int> = placesOf(ineqsIn(f), [])
+pub fun placesIn(f: Form): List<Int> = match f {
+    Form.One(i) -> i.places
+    else        -> placesOf(ineqsIn(f), [])
+}
 
 // What `f` says once `place` holds its old value plus `by`, or null when
 // the numbers pass those a fact holds.
@@ -587,10 +684,102 @@ fun allShifted(parts: List<Form>, place: Int, by: Exact): List<Form>? {
     return out
 }
 
+// Whether the fact `f` has the left side of `g` or, for a choice, is `g`;
+// with `states`, whether it says `g`.
+fun covers(f: Form, g: Form, states: Bool): Bool {
+    match f {
+        Form.One(j) -> {
+            match g {
+                Form.One(i) -> { return j === i or (
+                    j.sameLeft(i) and (not states or j.k.atMost(i.k))
+                ) }
+                else        -> { return false }
+            }
+        }
+        Form.Any(a) -> {
+            match g {
+                Form.Any(b) -> { return sameForms(a, b) }
+                else        -> { return false }
+            }
+        }
+        else        -> { return states and sameForm(f, g) }
+    }
+}
+
+// A place `f` names, or -1.
+fun aPlace(f: Form): Int {
+    match f {
+        Form.One(i)     -> { return i.places.last ?? -1 }
+        Form.All(parts) -> { return firstPlace(parts) }
+        Form.Any(parts) -> { return firstPlace(parts) }
+    }
+}
+
+fun firstPlace(parts: List<Form>): Int {
+    for p in parts {
+        let at = aPlace(p)
+        if at >= 0 {
+            return at
+        }
+    }
+    return -1
+}
+
+// The facts that name each place, so that a query reads those alone. It is
+// flat, since every branch copies it. A call of a predicate, numbered from
+// `CALLED`, has no entry: what looks for one reads all.
+value Named(
+    // How many facts are entered: all of them, or it says nothing.
+    facts: Int = 0,
+    // The last entry of each place, or -1.
+    last: List<Int> = [],
+    // Three numbers for each entry: its place, the position of the fact
+    // that names it, and the entry before it of the same place. They are in
+    // the order of the facts, and an entry is known by where it starts.
+    entries: List<Int> = [],
+) {
+    // Enters `f`, the fact that follows those entered.
+    internal mut fun enter(f: Form) {
+        for p in placesIn(f) {
+            if p >= CALLED {
+                continue
+            }
+            while last.count <= p {
+                last.add(-1)
+            }
+            let at = entries.count
+            entries.add(p)
+            entries.add(facts)
+            entries.add(last[p])
+            last[p] = at
+        }
+        facts += 1
+    }
+
+    // Takes out the facts from the position `first` on.
+    internal mut fun leave(first: Int) {
+        var end = entries.count
+        while end > 0 and entries[end - 2] >= first {
+            last[entries[end - 3]] = entries[end - 1]
+            end -= 3
+        }
+        if end < entries.count {
+            entries = entries.take(end)
+        }
+        facts = first
+    }
+}
+
 // The facts in force, in the order they were established. A second bound
 // on the same sum takes the first one's position, with the smaller
-// constant.
-pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: Int = 0) {
+// constant. What reads `facts` may also add to it or drop from it, and not
+// both.
+pub value Known(
+    pub facts: List<Form> = [],
+    pub lines: List<Int> = [],
+    pub now: Int = 0,
+    named: Named = Named(),
+) {
     // Records `f`; each part of an `and` is a fact of its own.
     pub mut fun add(f: Form) {
         match normalForm(f, true) {
@@ -606,55 +795,146 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
     // Records `f`, one inequality or one choice in normal form, established
     // at `at`.
     pub mut fun addOne(f: Form, at: Int) {
-        for k in 0..<facts.count {
-            match (f, facts[k]) {
-                (Form.One(i), Form.One(old)) -> {
-                    if old.sameLeft(i) {
-                        if not old.k.atMost(i.k) {
-                            facts[k] = f
-                            lines[k] = at
-                        }
-                        return
-                    }
+        if not self.isNamed() {
+            self.name()
+        }
+        let k = self.first(f, false)
+        if k < 0 {
+            named.enter(f)
+            facts.add(f)
+            lines.add(at)
+            return
+        }
+        match (f, facts[k]) {
+            (Form.One(i), Form.One(old)) -> {
+                if not old.k.atMost(i.k) {
+                    facts[k] = f
+                    lines[k] = at
                 }
-                // The same choice twice would only double the cases.
-                (Form.Any(a), Form.Any(b))   -> {
-                    if sameForms(a, b) {
-                        return
-                    }
+            }
+            else                         -> {}
+        }
+    }
+
+    // Whether every fact is entered in `named`.
+    fun isNamed(): Bool = named.facts == facts.count
+
+    mut fun name() {
+        named = Named()
+        for f in facts {
+            named.enter(f)
+        }
+    }
+
+    // The position of the first fact that has the left side of `g` or, for
+    // a choice, that is `g`; with `states`, that says `g`. -1 without one.
+    fun first(g: Form, states: Bool): Int {
+        let p = if self.isNamed() then aPlace(g) else -1
+        if p < 0 or p >= CALLED {
+            for k in 0..<facts.count {
+                if covers(facts[k], g, states) {
+                    return k
                 }
-                else                         -> {}
+            }
+            return -1
+        }
+        var out = -1
+        var at = if p < named.last.count then named.last[p] else -1
+        while at >= 0 {
+            let k = named.entries[at + 1]
+            if covers(facts[k], g, states) {
+                out = k
+            }
+            at = named.entries[at + 2]
+        }
+        return out
+    }
+
+    // The positions of the facts that name one of `places`, in order.
+    internal fun naming(places: List<Int>): List<Int> {
+        var out: List<Int> = []
+        if not self.isNamed() {
+            for k in 0..<facts.count {
+                if namesOneOf(facts[k], places) {
+                    out.add(k)
+                }
+            }
+            return out
+        }
+        for p in places {
+            var at = if p < named.last.count then named.last[p] else -1
+            while at >= 0 {
+                out.add(named.entries[at + 1])
+                at = named.entries[at + 2]
             }
         }
-        facts.add(f)
-        lines.add(at)
+        out.sort()
+        var each: List<Int> = []
+        for k in out {
+            if each.isEmpty or each[each.count - 1] != k {
+                each.add(k)
+            }
+        }
+        return each
     }
 
     // `place` now holds its old value plus `by`, or with null another
     // value: each fact that names it is rewritten where it stands, or
     // dropped.
     pub mut fun change(place: Int, by: Exact?) {
-        var out: List<Form> = []
-        var from: List<Int> = []
-        for k in 0..<facts.count {
-            if not namesPlace(facts[k], place) {
-                out.add(facts[k])
-                from.add(lines[k])
-            } else if by != null {
-                let moved = shifted(facts[k], place, by)
-                if moved != null {
-                    out.add(moved)
-                    from.add(now)
-                }
+        if not self.isNamed() {
+            self.name()
+        }
+        var gone: List<Int> = []
+        for k in self.naming([place]) {
+            // It names the same places.
+            let moved = if by == null then null else shifted(facts[k], place, by)
+            if moved == null {
+                gone.add(k)
+            } else {
+                facts[k] = moved
+                lines[k] = now
             }
         }
-        facts = out
-        lines = from
+        if gone.isEmpty {
+            return
+        }
+        // The facts before the first that is dropped keep their entries.
+        let first = gone[0]
+        let kept = facts.drop(first)
+        let from = lines.drop(first)
+        named.leave(first)
+        while facts.count > first {
+            facts.removeLast()
+            lines.removeLast()
+        }
+        var next = 0
+        for k in 0..<kept.count {
+            if next < gone.count and gone[next] == first + k {
+                next += 1
+                continue
+            }
+            named.enter(kept[k])
+            facts.add(kept[k])
+            lines.add(from[k])
+        }
+    }
+
+    // Only the first `n` facts stay.
+    mut fun keepFirst(n: Int) {
+        if self.isNamed() {
+            named.leave(n)
+        } else {
+            named = Named()
+        }
+        facts = facts.take(n)
+        lines = lines.take(n)
     }
 
     // The facts of two branches that meet (32.5): those of each that the
-    // other proves, the first's and then the second's.
-    pub fun meet(other: Known): Known {
+    // other proves, the first's and then the second's; with `byLookup`,
+    // those the other states.
+    pub fun meet(other: Known, byLookup: Bool = false): Known {
         var same = 0
         while same < facts.count and same < other.facts.count and sameForm(
             facts[same],
@@ -662,42 +942,49 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
         ) {
             same += 1
         }
-        var out = Known(facts.take(same), lines.take(same), now)
+        // What both begin with is kept, with its entries.
+        var out = self
+        if same < facts.count {
+            out.keepFirst(same)
+        }
         for k in same..<facts.count {
-            if other.prove(facts[k]).proved {
+            if other.gives(facts[k], byLookup) {
                 out.addOne(facts[k], lines[k])
             }
         }
         for k in same..<other.facts.count {
-            if prove(other.facts[k]).proved {
+            if gives(other.facts[k], byLookup) {
                 out.addOne(other.facts[k], other.lines[k])
             }
         }
         return out
     }
 
+    fun gives(f: Form, byLookup: Bool): Bool = stated(f) >= 0 or (not byLookup and prove(f).proved)
+
     // Whether `goal`, an inequality or a choice, is settled by lookup alone.
     pub fun states(goal: Form): Bool = stated(normalForm(goal, false)) >= 0
 
+    // Whether `goal`, with a part that calls a predicate, is known (32.7):
+    // each part of an `and`, and of an `or` one part or the whole as it
+    // stands. `numbers` are the facts without such a part.
+    pub fun knows(goal: Form, numbers: Known): Bool {
+        if not isOpaque(goal) {
+            return numbers.prove(goal).proved
+        }
+        let g = normalForm(goal, false)
+        return match g {
+            Form.All(parts) -> parts.all { p -> knows(p, numbers) }
+            Form.Any(parts) -> parts.any(
+                { p -> knows(p, numbers) },
+            ) or facts.any({ f -> sameForm(f, g) })
+            else            -> facts.any { f -> sameForm(f, g) }
+        }
+    }
+
     // The position of the fact that is `g`, or a smaller bound of the same
     // sum; -1 without one.
-    fun stated(g: Form): Int {
-        for k in 0..<facts.count {
-            match (facts[k], g) {
-                (Form.One(j), Form.One(i)) -> {
-                    if j.sameLeft(i) and j.k.atMost(i.k) {
-                        return k
-                    }
-                }
-                (f, _)                     -> {
-                    if sameForm(f, g) {
-                        return k
-                    }
-                }
-            }
-        }
-        return -1
-    }
+    fun stated(g: Form): Int = self.first(g, true)
 
     // Whether `goal` holds wherever the facts do: each part of an `and`
     // is a query of its own, and all must be proved.
@@ -721,6 +1008,36 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
         }
     }
 
+    // Whether `goal` can hold nowhere the facts do. Facts that contradict
+    // each other prove any contrary, and refute nothing: the code that has
+    // them does not run (32.8).
+    pub fun refutes(goal: Form): Bool {
+        if not prove(contraryOf(goal)).proved {
+            return false
+        }
+        let line = firstLine(goal) ?? return true
+        let one = Form.One(line)
+        return not (prove(one).proved and prove(contraryOf(one)).proved)
+    }
+
+    // Whether `g` is one inequality, and no fact names a place of it.
+    fun isAlone(g: Form): Bool {
+        match g {
+            Form.One(i) -> {
+                if not self.isNamed() or i.places.isEmpty or i.places.count > MOST_PLACES {
+                    return false
+                }
+                for p in i.places {
+                    if p >= CALLED or (p < named.last.count and named.last[p] >= 0) {
+                        return false
+                    }
+                }
+                return true
+            }
+            else        -> { return false }
+        }
+    }
+
     fun provePart(g: Form): Proof {
         if not formInBounds(g) {
             return Proof(false, "numbers")
@@ -734,11 +1051,15 @@ pub value Known(pub facts: List<Form> = [], pub lines: List<Int> = [], pub now: 
         if not formInBounds(against) {
             return Proof(false, "numbers")
         }
+        // One inequality of places that no fact names follows from none.
+        if self.isAlone(against) {
+            return Proof(false)
+        }
         let query = ProofQuery(against)
         if query.limit != "" {
             return Proof(false, query.limit)
         }
-        let taken = query.collect(facts)
+        let taken = query.collect(self)
         var forms = [against]
         var froms: List<u64> = [0]
         for n in 0..<taken.count {

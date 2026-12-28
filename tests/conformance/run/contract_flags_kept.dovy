@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is known of a `Bool` and of null ends where the variable changes: in
+// a loop, in a lambda, between two arguments, through `inout`. A clause
+// that is no longer known is checked.
+
+value Mode(strict: Bool, limit: Int?)
+
+class Job(let done: Bool, var note: String?) {
+    pub fun close(): Int
+        requires done
+    {
+        return 1
+    }
+}
+
+fun on(flag: Bool, n: Int): Int
+    requires flag
+{
+    return n
+}
+
+fun off(flag: Bool): Int
+    requires not flag
+{
+    return 0
+}
+
+fun filled(a: Int?): Int
+    requires a != null
+{
+    return a
+}
+
+fun swap(flag: inout Bool): Int
+    ensures (flag and not old(flag)) or (not flag and old(flag))
+{
+    flag = not flag
+    return 7
+}
+
+fun clear(a: inout Int?)
+    ensures a == null
+{
+    a = null
+}
+
+fun fill(a: inout Int?, n: Int)
+    ensures a != null and (old(a) == null or n >= 0)
+{
+    if n < 0 {
+        a = a ?? n
+        return
+    }
+    a = n
+}
+
+fun set(m: inout Mode)
+    ensures m.strict and m.limit == null
+{
+    m = Mode(true, null)
+}
+
+fun emptied(a: inout Int?): Int
+    requires a != null
+{
+    let had = a ?? -1
+    a = null
+    return had + (a ?? 100)
+}
+
+fun known(a: Int?, b: Bool): Bool
+    ensures not result or (a != null and b)
+{
+    return a != null and b
+}
+
+fun tried(what: String, act: () -> Int) {
+    let result = catchFailure { act() }
+    match result {
+        Ok(n) -> print("$what: $n")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+// Both traits ask the same, once.
+trait Door {
+    fun open(isLocked: Bool): Int
+        requires not isLocked
+}
+
+trait Gate {
+    fun open(isShut: Bool): Int
+        requires not isShut
+}
+
+class Entry(let n: Int) : Door, Gate {
+    pub fun open(isLocked: Bool): Int = n
+}
+
+fun main() {
+    let n = "3".toInt() ?? 0
+    tried("loop") {
+        var flag = true
+        var sum = 0
+        for i in 0..<n {
+            sum += on(flag, i)
+            flag = i < 1
+        }
+        sum
+    }
+    tried("arguments") {
+        var flag = true
+        on(flag, swap(&flag))
+    }
+    tried("after") {
+        var flag = true
+        let _ = swap(&flag)
+        off(flag)
+    }
+    tried("lambda") {
+        var flag = n > 2
+        let turn: () -> Unit = { flag = false }
+        if flag {
+            turn()
+            on(flag, 1)
+        } else {
+            2
+        }
+    }
+    tried("cleared") {
+        var a: Int? = n
+        let first = filled(a)
+        if first == n {
+            clear(&a)
+        }
+        first + filled(a)
+    }
+    tried("filled") {
+        var a: Int? = null
+        fill(&a, n)
+        filled(a)
+    }
+    tried("emptied") {
+        var a: Int? = n
+        emptied(&a)
+    }
+    tried("mode") {
+        var m = Mode(false, n)
+        let before = off(m.strict) + filled(m.limit)
+        set(&m)
+        before + on(m.strict, 1)
+    }
+    tried("copy") {
+        var m = Mode(n > 1, n)
+        let kept = m
+        m = m.copy(strict = n > 8)
+        on(kept.strict, 1) + on(m.strict, 1)
+    }
+    tried("job") { Job(n > 5, null).close() }
+    tried("known") {
+        let a = "4".toInt()
+        let both = known(a, n > 2)
+        if both then filled(a) + on(n > 2, 1) else 0
+    }
+    tried("match") {
+        let a = "4".toInt()
+        match a {
+            null -> 0
+            else -> filled(a)
+        }
+    }
+    tried("while") {
+        var a: Int? = n
+        var left = n
+        while a != null and left > 0 {
+            left -= filled(a)
+            a = if left > 0 then left else null
+        }
+        filled(a)
+    }
+    tried("either") {
+        let a = if n > 9 then n else null
+        let flag = a != null or n == 3
+        on(flag, 1) + on(not flag or n > 2, 1)
+    }
+    tried("entry") { Entry(4).open(n > 9) + Entry(5).open(n > 1) }
+}

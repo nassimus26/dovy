@@ -828,8 +828,8 @@ compress/zip/ZipReader.of	pub static fun of ( bytes : Bytes ) : Result < ZipRead
 compress/zip/ZipReader.open	pub static fun open ( path : String ) : Result < ZipReader , any Error >
 compress/zip/ZipReader.read	pub fun read ( entry : ZipEntry ) : Result < Bytes , CompressError >
 compress/zip/ZipReader.readFile	pub fun readFile ( name : String ) : Result < Bytes , CompressError >
-compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip : Int = 0 ) : Result < Int , any Error >
-compress/zip/unzip	pub fun unzip ( bytes : Bytes ) : Result < Map < String , Bytes > , CompressError >
+compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip : Int = 0 , limit : Int ? = null ) : Result < Int , any Error >
+compress/zip/unzip	pub fun unzip ( bytes : Bytes , limit : Int ? = null ) : Result < Map < String , Bytes > , CompressError >
 compress/zip/writeZip	pub fun writeZip ( files : List < ( String , Bytes ) > , modified : Int = 315532800 ) : Bytes
 compress/zlib	pub fun zlib ( data : Bytes ) : Bytes
 compress/zstd	pub fun zstd ( data : Bytes , checksum : Bool = true ) : Bytes
@@ -1122,6 +1122,7 @@ core/FunctionName	pub annotation FunctionName on Parameter
 core/Future	pub annotation Future ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/FutureOrPresent	pub annotation FutureOrPresent ( message : String = " " , messageKey : String = " " , groups : List < Group > = [ ] ) on Field , TypeArgument
 core/Get	pub annotation Get ( path : String = " " ) on Function
+core/Gives	pub annotation Gives on Function
 core/GraphQL	pub annotation GraphQL on Type
 core/GraphQLClient	pub annotation GraphQLClient ( schema : String ) on Type
 core/Group	pub value Group ( pub name : String )
@@ -1258,6 +1259,7 @@ core/List.zip	pub fun zip < U > ( other : List < U > ) : List < ( T , U ) >
 core/List<u8>.decodeUtf8	pub fun decodeUtf8 ( ) : String ?
 core/ListIterator	pub value ListIterator < T > ( items : List < T > , at : Int ) : Iterator < T >
 core/ListIterator.next	pub mut fun next ( ) : T ?
+core/Live	pub annotation Live on Function
 core/Load	pub annotation Load ( first : String , second : String = " " , third : String = " " , fourth : String = " " ) on Function
 core/Loaded	pub annotation Loaded ( first : String , second : String = " " , third : String = " " , fourth : String = " " ) on Parameter
 core/ManyToMany	pub annotation ManyToMany ( through : String , by : String = " " , to : String = " " ) on Field
@@ -1701,6 +1703,7 @@ core/Visibility.Private	Private
 core/Visibility.Protected	Protected
 core/Visibility.Pub	Pub
 core/Visibility.PubRead	PubRead
+core/WhenMissing	pub annotation WhenMissing ( help : String ) on Fact
 core/Wired	pub class Wired < T > ( pub value : T , closers : List < ( ) -> Unit > ) : Closeable
 core/Wired.close	pub fun close ( )
 core/WrapTarget	pub value WrapTarget ( pub name : String , pub qualifiedName : String , pub params : List < String > )
@@ -2404,7 +2407,9 @@ encoding/isStringTag	pub fun isStringTag ( tag : Int ) : Bool
 encoding/mediaType	pub fun mediaType ( format : Format ) : String
 encoding/wireId	pub fun wireId ( name : String ) : Int
 events/Held	pub shared class Held ( )
+events/Held.checks	pub get checks : Int
 events/Held.count	pub get count : Int
+events/Held.forget	pub fun forget ( waiting : Int , before : Int )
 events/On	pub annotation On ( phase : Phase = Phase . AfterCommit ) on Function
 events/Phase	pub enum Phase
 events/Phase.AfterCommit	AfterCommit
@@ -2428,6 +2433,7 @@ events/beforeCommit	pub fun beforeCommit ( held : Held ) : Failure ?
 events/deliverHeld	pub fun deliverHeld ( held : Held )
 events/dropHeld	pub fun dropHeld ( held : Held )
 events/holding	pub fun holding < R > ( held : Held , body : ( ) -> R ) : R
+events/notHolding	pub fun notHolding < R > ( body : ( ) -> R ) : R
 events/publish	pub fun publish < T > ( event : T )
 events/publishAndWait	pub fun publishAndWait < T > ( event : T ) : Result < Unit , Failure >
 events/publishNow	pub fun publishNow < T > ( event : T )
@@ -2442,33 +2448,33 @@ fs/EntryKind.File	File
 fs/EntryKind.Link	Link
 fs/EntryKind.Other	Other
 fs/File	pub class File ( internal var fd : Int , pub path : String , internal staging : String , pub direct : Bool = false ) : Closeable
-fs/File.allocate	pub fun allocate ( offset : Int , length : Int ) : Result < Unit , IoError >
+fs/File.allocate	@ Live pub fun allocate ( offset : Int , length : Int ) : Result < Unit , IoError >
 fs/File.append	pub static fun append ( path : String ) : Result < File , IoError >
-fs/File.chunks	pub fun chunks ( max : Int = CHUNK ) : Seq < Bytes , IoError >
+fs/File.chunks	@ Live pub fun chunks ( max : Int = CHUNK ) : Seq < Bytes , IoError >
 fs/File.create	pub static fun create ( path : String ) : Result < File , IoError >
-fs/File.dataSync	pub fun dataSync ( ) : DataSync
-fs/File.finish	pub fun finish ( ) : Result < Unit , IoError >
-fs/File.lines	pub fun lines ( ) : Seq < String , IoError >
-fs/File.lock	pub fun lock ( shared : Bool = false ) : Result < Unit , IoError >
+fs/File.dataSync	@ Live pub fun dataSync ( ) : DataSync
+fs/File.finish	@ Consumes pub fun finish ( ) : Result < Unit , IoError >
+fs/File.lines	@ Live pub fun lines ( ) : Seq < String , IoError >
+fs/File.lock	@ Live pub fun lock ( shared : Bool = false ) : Result < Unit , IoError >
 fs/File.open	pub static fun open ( path : String , direct : Bool = false ) : Result < File , IoError >
-fs/File.read	pub fun read ( max : Int = CHUNK ) : Result < String , IoError >
-fs/File.readAll	pub fun readAll ( ) : Result < String , IoError >
-fs/File.readAt	pub fun readAt ( offset : Int , count : Int ) : Result < String , IoError >
-fs/File.readBytes	pub fun readBytes ( max : Int = CHUNK ) : Result < Bytes , IoError >
-fs/File.readBytesAt	pub fun readBytesAt ( offset : Int , count : Int ) : Result < Bytes , IoError >
-fs/File.readInto	pub fun readInto ( buffer : ByteBuffer , offset : Int ? = null , max : Int = CHUNK ) : Result < Int , IoError >
-fs/File.readLine	pub fun readLine ( ) : Result < String ? , IoError >
-fs/File.size	pub fun size ( ) : Result < Int , IoError >
-fs/File.sync	pub fun sync ( ) : Result < Unit , IoError >
-fs/File.syncData	pub fun syncData ( ) : Result < Unit , IoError >
-fs/File.tryLock	pub fun tryLock ( shared : Bool = false ) : Result < Bool , IoError >
-fs/File.unlock	pub fun unlock ( ) : Result < Unit , IoError >
+fs/File.read	@ Live pub fun read ( max : Int = CHUNK ) : Result < String , IoError >
+fs/File.readAll	@ Live pub fun readAll ( ) : Result < String , IoError >
+fs/File.readAt	@ Live pub fun readAt ( offset : Int , count : Int ) : Result < String , IoError >
+fs/File.readBytes	@ Live pub fun readBytes ( max : Int = CHUNK ) : Result < Bytes , IoError >
+fs/File.readBytesAt	@ Live pub fun readBytesAt ( offset : Int , count : Int ) : Result < Bytes , IoError >
+fs/File.readInto	@ Live pub fun readInto ( buffer : ByteBuffer , offset : Int ? = null , max : Int = CHUNK ) : Result < Int , IoError >
+fs/File.readLine	@ Live pub fun readLine ( ) : Result < String ? , IoError >
+fs/File.size	@ Live pub fun size ( ) : Result < Int , IoError >
+fs/File.sync	@ Live pub fun sync ( ) : Result < Unit , IoError >
+fs/File.syncData	@ Live pub fun syncData ( ) : Result < Unit , IoError >
+fs/File.tryLock	@ Live pub fun tryLock ( shared : Bool = false ) : Result < Bool , IoError >
+fs/File.unlock	@ Live pub fun unlock ( ) : Result < Unit , IoError >
 fs/File.update	pub static fun update ( path : String , direct : Bool = false ) : Result < File , IoError >
-fs/File.write	pub fun write ( text : String ) : Result < Unit , IoError >
-fs/File.writeAt	pub fun writeAt ( offset : Int , text : String ) : Result < Unit , IoError >
-fs/File.writeBytes	pub fun writeBytes ( bytes : Bytes ) : Result < Unit , IoError >
-fs/File.writeBytesAt	pub fun writeBytesAt ( offset : Int , bytes : Bytes ) : Result < Unit , IoError >
-fs/File.writeLine	pub fun writeLine ( text : String = " " ) : Result < Unit , IoError >
+fs/File.write	@ Live pub fun write ( text : String ) : Result < Unit , IoError >
+fs/File.writeAt	@ Live pub fun writeAt ( offset : Int , text : String ) : Result < Unit , IoError >
+fs/File.writeBytes	@ Live pub fun writeBytes ( bytes : Bytes ) : Result < Unit , IoError >
+fs/File.writeBytesAt	@ Live pub fun writeBytesAt ( offset : Int , bytes : Bytes ) : Result < Unit , IoError >
+fs/File.writeLine	@ Live pub fun writeLine ( text : String = " " ) : Result < Unit , IoError >
 fs/FileInfo	pub value FileInfo ( pub isDirectory : Bool , pub size : Int = 0 )
 fs/IoError	pub value IoError ( pub kind : IoErrorKind , pub path : String , pub code : Int = 0 ) : Error
 fs/IoError.message	pub get message : String
@@ -2707,9 +2713,9 @@ http/ClientRequest	pub value ClientRequest ( pub method : String , pub url : Str
 http/ClientStream	pub class ClientStream ( internal client : Client , internal pooled : Pooled , internal h2 : H2Conn , internal id : Int ) : Closeable
 http/ClientStream.close	pub fun close ( )
 http/ClientStream.finish	pub fun finish ( ) : Result < Unit , HttpError >
-http/ClientStream.receive	pub fun receive ( within : Duration ? = null ) : Result < Bytes ? , HttpError >
+http/ClientStream.receive	@ Live pub fun receive ( within : Duration ? = null ) : Result < Bytes ? , HttpError >
 http/ClientStream.response	pub fun response ( ) : Response ?
-http/ClientStream.send	pub fun send ( data : Bytes ) : Result < Unit , HttpError >
+http/ClientStream.send	@ Live pub fun send ( data : Bytes ) : Result < Unit , HttpError >
 http/ClientStream.trailers	pub fun trailers ( ) : Headers
 http/EventSink	pub class EventSink ( internal conn : Connection ? , internal h2 : H2Conn ? , internal stream : Int , pub request : Request )
 http/EventSink.comment	pub fun comment ( text : String ) : Result < Unit , HttpError >
@@ -2718,17 +2724,17 @@ http/EventSink.send	pub fun send ( data : String , event : String ? = null , id 
 http/EventSource	pub class EventSource ( internal conn : Connection , internal wire : Wire , internal chunked : Bool ) : Closeable
 http/EventSource.close	pub fun close ( )
 http/EventSource.lastId	pub var lastId : String ?
-http/EventSource.next	pub fun next ( ) : Result < ServerEvent ? , HttpError >
+http/EventSource.next	@ Live pub fun next ( ) : Result < ServerEvent ? , HttpError >
 http/EventSource.open	pub static fun open ( url : String , headers : Headers = Headers ( ) , tls : TlsConfig = TlsConfig ( ) , proxy : Proxy = Proxy . fromEnvironment ( ) ) : Result < EventSource , HttpError >
 http/Exchange	pub class Exchange ( pub request : Request , internal inbox : Channel < Bytes > , internal out : Channel < H2Done > , internal stream : Int , internal state : ExchangeState = ExchangeState ( ) , internal extra : Headers = Headers ( ) , internal direct : Direct ? = null , pub let maxBody : Int = 16777216 , )
-http/Exchange.abort	pub fun abort ( )
-http/Exchange.finish	pub fun finish ( trailers : Headers = Headers ( ) )
+http/Exchange.abort	@ Consumes pub fun abort ( )
+http/Exchange.finish	@ Consumes pub fun finish ( trailers : Headers = Headers ( ) )
 http/Exchange.isCancelled	pub get isCancelled : Bool
 http/Exchange.isFinished	pub get isFinished : Bool
 http/Exchange.receive	pub fun receive ( ) : Bytes ?
-http/Exchange.respond	pub fun respond ( status : Int = 200 , headers : Headers = Headers ( ) )
+http/Exchange.respond	@ Live pub fun respond ( status : Int = 200 , headers : Headers = Headers ( ) )
 http/Exchange.responded	pub get responded : Bool
-http/Exchange.send	pub fun send ( data : Bytes )
+http/Exchange.send	@ Live pub fun send ( data : Bytes )
 http/Header	pub value Header ( pub name : String , pub value : String )
 http/Headers	pub value Headers ( pub entries : List < Header > = [ ] )
 http/Headers.all	pub fun all ( name : String ) : List < String >
@@ -2821,13 +2827,13 @@ http/Url.target	pub get target : String
 http/WebSocket	pub class WebSocket ( internal conn : Connection , internal wire : Wire , internal client : Bool , pub request : Request ) : Closeable
 http/WebSocket.close	pub fun close ( )
 http/WebSocket.closeCode	pub var closeCode : Int ?
-http/WebSocket.closeWith	pub fun closeWith ( code : Int )
+http/WebSocket.closeWith	@ Consumes pub fun closeWith ( code : Int , within : Duration = 5s )
 http/WebSocket.connect	pub static fun connect ( url : String , tls : TlsConfig = TlsConfig ( ) , maxMessage : Int = 16777216 , protocols : List < String > = [ ] , proxy : Proxy = Proxy . fromEnvironment ( ) , headers : Headers = Headers ( ) ) : Result < WebSocket , HttpError >
-http/WebSocket.ping	pub fun ping ( data : Bytes = Bytes . empty ( ) ) : Result < Unit , HttpError >
+http/WebSocket.ping	@ Live pub fun ping ( data : Bytes = Bytes . empty ( ) ) : Result < Unit , HttpError >
 http/WebSocket.protocol	pub var protocol : String ?
 http/WebSocket.receive	pub fun receive ( ) : Result < WsMessage ? , HttpError >
-http/WebSocket.send	pub fun send ( text : String ) : Result < Unit , HttpError >
-http/WebSocket.sendBytes	pub fun sendBytes ( data : Bytes ) : Result < Unit , HttpError >
+http/WebSocket.send	@ Live pub fun send ( text : String ) : Result < Unit , HttpError >
+http/WebSocket.sendBytes	@ Live pub fun sendBytes ( data : Bytes ) : Result < Unit , HttpError >
 http/WebSocket.waitFor	pub fun waitFor ( within : Duration ) : Result < Bool , HttpError >
 http/WsMessage	pub enum WsMessage
 http/WsMessage.Binary	Binary ( Bytes )
@@ -3048,7 +3054,7 @@ mail/Security	pub enum Security
 mail/Security.None	None
 mail/Security.StartTls	StartTls
 mail/Security.Tls	Tls
-mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , )
+mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , pub timeout : Duration = 5min , )
 mail/base64	pub fun base64 ( data : Bytes ) : String
 mail/mime	pub fun mime ( message : Message , date : Instant = Instant . now ( ) ) : String
 mail/quotedPrintable	pub fun quotedPrintable ( text : String ) : String
@@ -3353,26 +3359,26 @@ net/StreamReader.readText	pub fun readText ( ) : Result < String , NetError >
 net/SvcParam	pub value SvcParam ( pub key : Int , pub value : Bytes )
 net/SvcParam.name	pub get name : String
 net/TcpListener	pub shared class TcpListener ( internal handle : Int , pub address : String ) : Closeable
-net/TcpListener.accept	pub fun accept ( ) : Result < TcpStream , NetError >
+net/TcpListener.accept	@ Live pub fun accept ( ) : Result < TcpStream , NetError >
 net/TcpListener.bind	pub static fun bind ( host : String , port : Int , backlog : Int = 128 ) : Result < TcpListener , NetError >
 net/TcpListener.bindUnix	pub static fun bindUnix ( path : String , backlog : Int = 128 ) : Result < TcpListener , NetError >
-net/TcpListener.localAddress	pub fun localAddress ( ) : Result < SocketAddress , NetError >
+net/TcpListener.localAddress	@ Live pub fun localAddress ( ) : Result < SocketAddress , NetError >
 net/TcpStream	pub shared class TcpStream ( internal handle : Int , pub address : String ) : Closeable
-net/TcpStream.chunks	pub fun chunks ( max : Int = CHUNK ) : Seq < Bytes , NetError >
+net/TcpStream.chunks	@ Live pub fun chunks ( max : Int = CHUNK ) : Seq < Bytes , NetError >
 net/TcpStream.connect	pub static fun connect ( host : String , port : Int ) : Result < TcpStream , NetError >
 net/TcpStream.connectUnix	pub static fun connectUnix ( path : String ) : Result < TcpStream , NetError >
-net/TcpStream.localAddress	pub fun localAddress ( ) : Result < SocketAddress , NetError >
-net/TcpStream.peerAddress	pub fun peerAddress ( ) : Result < SocketAddress , NetError >
-net/TcpStream.read	pub fun read ( max : Int = CHUNK ) : Result < Bytes , NetError >
-net/TcpStream.readAll	pub fun readAll ( ) : Result < Bytes , NetError >
-net/TcpStream.readText	pub fun readText ( ) : Result < String , NetError >
-net/TcpStream.reader	pub fun reader ( ) : StreamReader
-net/TcpStream.setKeepAlive	pub fun setKeepAlive ( on : Bool ) : Result < Unit , NetError >
-net/TcpStream.setNoDelay	pub fun setNoDelay ( on : Bool ) : Result < Unit , NetError >
-net/TcpStream.shutdownWrite	pub fun shutdownWrite ( ) : Result < Unit , NetError >
-net/TcpStream.write	pub fun write ( data : Bytes ) : Result < Unit , NetError >
-net/TcpStream.writeLine	pub fun writeLine ( text : String = " " ) : Result < Unit , NetError >
-net/TcpStream.writeText	pub fun writeText ( text : String ) : Result < Unit , NetError >
+net/TcpStream.localAddress	@ Live pub fun localAddress ( ) : Result < SocketAddress , NetError >
+net/TcpStream.peerAddress	@ Live pub fun peerAddress ( ) : Result < SocketAddress , NetError >
+net/TcpStream.read	@ Live pub fun read ( max : Int = CHUNK ) : Result < Bytes , NetError >
+net/TcpStream.readAll	@ Live pub fun readAll ( ) : Result < Bytes , NetError >
+net/TcpStream.readText	@ Live pub fun readText ( ) : Result < String , NetError >
+net/TcpStream.reader	@ Live pub fun reader ( ) : StreamReader
+net/TcpStream.setKeepAlive	@ Live pub fun setKeepAlive ( on : Bool ) : Result < Unit , NetError >
+net/TcpStream.setNoDelay	@ Live pub fun setNoDelay ( on : Bool ) : Result < Unit , NetError >
+net/TcpStream.shutdownWrite	@ Live pub fun shutdownWrite ( ) : Result < Unit , NetError >
+net/TcpStream.write	@ Live pub fun write ( data : Bytes ) : Result < Unit , NetError >
+net/TcpStream.writeLine	@ Live pub fun writeLine ( text : String = " " ) : Result < Unit , NetError >
+net/TcpStream.writeText	@ Live pub fun writeText ( text : String ) : Result < Unit , NetError >
 net/Transport	pub enum Transport
 net/Transport.Https	Https
 net/Transport.Tcp	Tcp
@@ -3380,9 +3386,9 @@ net/Transport.Tls	Tls
 net/Transport.Udp	Udp
 net/UdpSocket	pub shared class UdpSocket ( internal handle : Int , pub address : String ) : Closeable
 net/UdpSocket.bind	pub static fun bind ( host : String , port : Int = 0 ) : Result < UdpSocket , NetError >
-net/UdpSocket.localAddress	pub fun localAddress ( ) : Result < SocketAddress , NetError >
-net/UdpSocket.receive	pub fun receive ( max : Int = CHUNK , within : Duration ? = null ) : Result < Datagram , NetError >
-net/UdpSocket.sendTo	pub fun sendTo ( data : Bytes , host : String , port : Int ) : Result < Unit , NetError >
+net/UdpSocket.localAddress	@ Live pub fun localAddress ( ) : Result < SocketAddress , NetError >
+net/UdpSocket.receive	@ Live pub fun receive ( max : Int = CHUNK , within : Duration ? = null ) : Result < Datagram , NetError >
+net/UdpSocket.sendTo	@ Live pub fun sendTo ( data : Bytes , host : String , port : Int ) : Result < Unit , NetError >
 net/alpn	pub fun alpn ( record : Record ) : List < String >
 net/base32Hex	pub fun base32Hex ( b : Bytes ) : String
 net/canonicalName	pub fun canonicalName ( name : String ) : Bytes
@@ -3505,13 +3511,13 @@ net/tls/TlsStream.connect	pub static fun connect ( host : String , port : Int , 
 net/tls/TlsStream.isCutShort	pub get isCutShort : Bool
 net/tls/TlsStream.over	pub static fun over ( tcp : TcpStream , serverName : String , config : TlsConfig = TlsConfig ( ) ) : Result < TlsStream , TlsError >
 net/tls/TlsStream.peerCertificates	pub var peerCertificates : List < Certificate >
-net/tls/TlsStream.read	pub fun read ( max : Int = MAX_RECORD ) : Result < Bytes , TlsError >
-net/tls/TlsStream.readAll	pub fun readAll ( ) : Result < Bytes , TlsError >
+net/tls/TlsStream.read	@ Live pub fun read ( max : Int = MAX_RECORD ) : Result < Bytes , TlsError >
+net/tls/TlsStream.readAll	@ Live pub fun readAll ( ) : Result < Bytes , TlsError >
 net/tls/TlsStream.session	pub get session : TlsSession
 net/tls/TlsStream.verifiedChain	pub var verifiedChain : described . VerifiedChain ?
-net/tls/TlsStream.write	pub fun write ( data : Bytes ) : Result < Unit , TlsError >
-net/tls/TlsStream.writeHalf	pub fun writeHalf ( ) : Result < TlsWriter , TlsError >
-net/tls/TlsStream.writeText	pub fun writeText ( text : String ) : Result < Unit , TlsError >
+net/tls/TlsStream.write	@ Live pub fun write ( data : Bytes ) : Result < Unit , TlsError >
+net/tls/TlsStream.writeHalf	@ Live pub fun writeHalf ( ) : Result < TlsWriter , TlsError >
+net/tls/TlsStream.writeText	@ Live pub fun writeText ( text : String ) : Result < Unit , TlsError >
 net/tls/TlsWriter	pub shared class TlsWriter ( internal tcp : TcpStream , internal suite : Suite , secret : Bytes , sequence : Int )
 net/tls/TlsWriter.close	@ ParksLocked pub fun close ( )
 net/tls/TlsWriter.write	@ ParksLocked pub fun write ( data : Bytes ) : Result < Unit , TlsError >
@@ -3611,10 +3617,10 @@ otel/Exporter.exportSpans	pub fun exportSpans ( spans : List < SpanRecord > ) : 
 otel/OtlpError	pub value OtlpError ( pub signal : String , pub detail : String ) : Error
 otel/OtlpError.message	pub get message : String
 otel/OtlpError.show	pub fun show ( ) : String
-otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , exportProfiles : Bool , limit : Int , )
+otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , limit : Int , exportProfiles : Bool = false , )
 otel/Pipeline.dropped	pub get dropped : Int
 otel/Pipeline.flush	pub fun flush ( ) : Result < Unit , OtlpError >
-otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , profiles : Bool = false , limit : Int = 10000 , scope : TaskScope = TaskScope . current , ) : Pipeline
+otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , limit : Int = 10000 , scope : TaskScope = TaskScope . current , profiles : Bool = false , ) : Pipeline
 otel/logsJson	pub fun logsJson ( records : List < Record > , resource : List < ( String , String ) > ) : String
 otel/metricsJson	pub fun metricsJson ( points : List < MetricSnapshot > , resource : List < ( String , String ) > , start : Int , now : Int ) : String
 otel/tracesJson	pub fun tracesJson ( spans : List < SpanRecord > , resource : List < ( String , String ) > ) : String
@@ -4189,13 +4195,16 @@ sql/DbErrorKind.Syntax	Syntax
 sql/DbErrorKind.TimedOut	TimedOut
 sql/Done	pub value Done ( pub changed : Int , pub rows : Rows )
 sql/Driver	pub trait Driver
+sql/Driver.another	fun another ( ) : Result < any Driver , DbError >
 sql/Driver.begin	fun begin ( isolation : Isolation ) : Result < Isolation , DbError >
 sql/Driver.dialect	fun dialect ( ) : String
 sql/Driver.execute	fun execute ( text : String , params : List < SqlValue > ) : Result < Exec , DbError >
 sql/Driver.keepsVersions	fun keepsVersions ( ) : Bool
+sql/Driver.letGo	fun letGo ( )
 sql/Driver.pipeline	fun pipeline ( statements : List < Statement > ) : Result < List < Done > , DbError >
 sql/Driver.query	fun query ( text : String , params : List < SqlValue > ) : Result < Rows , DbError >
 sql/Driver.returnsKeys	fun returnsKeys ( ) : Bool
+sql/Driver.transactionOpen	fun transactionOpen ( ) : Bool
 sql/Exec	pub value Exec ( pub rows : Int , pub lastId : Int ? = null )
 sql/Grouped	pub value Grouped < T > ( query : Query < T > , key : Column < T > )
 sql/Grouped.avg	pub fun avg ( c : Column < T > ) : Result < Map < String , f64 > >
@@ -4203,6 +4212,7 @@ sql/Grouped.count	pub fun count ( ) : Result < Map < String , Int > >
 sql/Grouped.max	pub fun max ( c : Column < T > ) : Result < Map < String , f64 > >
 sql/Grouped.min	pub fun min ( c : Column < T > ) : Result < Map < String , f64 > >
 sql/Grouped.sum	pub fun sum ( c : Column < T > ) : Result < Map < String , f64 > >
+sql/Loaded	@ WhenMissing ( " add `@Load({path})` to the repository method that read it, call `repo.load(x, {path})`, or mark the parameter `@Loaded({path})` " ) pub fact Loaded ( path : String ) depends path
 sql/MemoryDriver	pub class MemoryDriver ( ) : Driver
 sql/MemoryDriver.execute	pub fun execute ( text : String , params : List < SqlValue > ) : Result < Exec , DbError >
 sql/MemoryDriver.query	pub fun query ( text : String , params : List < SqlValue > ) : Result < Rows , DbError >
@@ -4264,6 +4274,7 @@ sql/exactlyOne	pub fun exactlyOne < T > ( db : Database , text : String , params
 sql/exists	pub fun exists ( db : Database , text : String , params : List < SqlValue > ) : Result < Bool , DbError >
 sql/fromValue	pub fun fromValue < T > ( v : SqlValue , column : String ) : Result < T , DbError >
 sql/inserted	pub fun inserted ( db : Database , text : String , params : List < SqlValue > , key : String = " id " ) : Result < Int , DbError >
+sql/leadingWords	pub fun leadingWords ( text : String , most : Int , dialect : ( ) -> String ) : List < String >
 sql/levelText	pub fun levelText ( isolation : Isolation ) : String
 sql/list	pub fun list < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < T > , DbError >
 sql/loaded	pub fun loaded < T > ( value : T ) : Rel < T >
@@ -4279,12 +4290,14 @@ sql/sealed	pub fun sealed ( v : SqlValue , deterministic : Bool ) : SqlValue
 sql/sealedIf	pub fun sealedIf ( v : SqlValue , deterministic : Bool ? ) : SqlValue
 sql/slice	pub fun slice < T > ( db : Database , text : String , params : List < SqlValue > , page : Page ) : Result < Slice < T > , DbError >
 sql/sorted	pub fun sorted < T > ( text : String , sort : Sort ) : Result < String , DbError >
-sql/statements	pub fun statements ( text : String ) : List < String >
+sql/statements	pub fun statements ( text : String , dialect : String = " " ) : List < String >
 sql/stream	pub fun stream < T > ( db : Database , text : String , params : List < SqlValue > ) : RowStream < T >
 sql/toValue	pub fun toValue < T > ( x : T ) : SqlValue
 sql/upSection	pub fun upSection ( text : String ) : String
 sql/values	pub fun values < T > ( x : T ) : List < SqlValue >
 sql/versions	pub fun versions < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < Version < T > > , DbError >
+sql/withLoaded	pub fun withLoaded < V > ( got : V , paths : List < String > , method : String ) : V
+sql/withRelations	pub fun withRelations < V , G , T > ( got : V , given : G , path : String , method : String ) : V
 sync/Atomic	pub shared class Atomic < T > ( initial : T ) : Closeable
 sync/Atomic.close	pub fun close ( )
 sync/Atomic.getAndUpdate	pub fun getAndUpdate ( change : ( T ) -> T ) : T
@@ -4755,8 +4768,10 @@ validation/Violation	pub value Violation ( pub path : String , pub message : Str
 validation/Violation.messageIn	pub fun messageIn ( locale : Locale ) : String
 validation/Violation.show	pub fun show ( ) : String
 validation/Violation.showIn	pub fun showIn ( locale : Locale ) : String
+validation/attempted	pub fun attempted < T > ( body : ( ) -> T ) : ( T ? , List < Violation > )
 validation/checked	pub fun checked < T > ( groups : List < Group > , body : ( ) -> T ) : Result < T , ValidationErrors >
 validation/collecting	pub fun collecting < R > ( body : ( ) -> R ) : R
+validation/decode	pub fun decode < T , E > ( refused : ( List < Violation > ) -> E , body : ( ) -> Result < T , E > ) : Result < T , E >
 validation/decoded	pub fun decoded < T , E > ( body : ( ) -> Result < T , E > ) : Result < ( T , List < Violation > ) , E >
 validation/isEmail	pub fun isEmail ( s : String ) : Bool
 validation/isHostname	pub fun isHostname ( s : String ) : Bool

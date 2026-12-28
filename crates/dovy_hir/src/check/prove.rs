@@ -10,6 +10,10 @@
 
 use std::rc::Rc;
 
+use smallvec::SmallVec;
+
+use super::opaque::CALLED;
+
 /// The limits of a query (32.9, 9).
 pub(crate) const MOST_PLACES: usize = 12;
 pub(crate) const MOST_CASES: usize = 8;
@@ -74,11 +78,21 @@ impl Exact {
     }
 }
 
+/// Places by their numbers, each with its coefficient. Nearly all sums have
+/// one or two, held in place.
+pub(crate) type Terms = SmallVec<[(usize, i64); 2]>;
+
+/// The places a condition names, each once: a few, held in place.
+pub(crate) type Places = SmallVec<[usize; 8]>;
+
+/// Positions of facts: those of one query are few.
+type Positions = SmallVec<[usize; 16]>;
+
 /// `c1*p1 + ... + cn*pn <= k`, the places in order and no coefficient
 /// zero. With no place left it says `0 <= k`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ineq {
-    pub terms: Vec<(usize, i64)>,
+    pub terms: Terms,
     pub k: Exact,
 }
 
@@ -139,12 +153,31 @@ impl Form {
     }
 
     pub(crate) fn names(&self, place: usize) -> bool {
-        self.lines().iter().any(|i| i.terms.iter().any(|t| t.0 == place))
+        match self {
+            Form::One(i) => i.terms.iter().any(|t| t.0 == place),
+            Form::All(parts) | Form::Any(parts) => parts.iter().any(|p| p.names(place)),
+        }
     }
 
     /// The places it names, each once.
-    pub(crate) fn places(&self) -> Vec<usize> {
-        places_of(&self.lines(), &[])
+    pub(crate) fn places(&self) -> Places {
+        let mut out = Places::new();
+        self.places_into(&mut out);
+        out
+    }
+
+    /// Adds to `out` the places it names that are not there.
+    fn places_into(&self, out: &mut Places) {
+        match self {
+            Form::One(i) => {
+                for &(p, _) in &i.terms {
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+            Form::All(parts) | Form::Any(parts) => parts.iter().for_each(|p| p.places_into(out)),
+        }
     }
 
     /// What it says once `place` holds its old value plus `by`, when the
@@ -163,8 +196,10 @@ impl Form {
     }
 
     /// In normal form: what always holds is an `All` of nothing, and with
-    /// `drop`, so is an inequality whose numbers pass the bounds.
-    fn normal(&self, drop: bool) -> Form {
+    /// `drop`, so is an inequality whose numbers pass the bounds. An `or`
+    /// loses the cases that never hold with `drop`, and says nothing when
+    /// one always does.
+    pub(crate) fn normal(&self, drop: bool) -> Form {
         let one = |mut out: Vec<Form>, join: fn(Vec<Form>) -> Form| {
             if out.len() == 1 { out.remove(0) } else { join(out) }
         };
@@ -188,11 +223,25 @@ impl Form {
                 for p in parts {
                     match p.normal(drop) {
                         Form::Any(inner) => out.extend(inner),
+                        Form::All(all) if drop && all.is_empty() && p.always() => return Form::All(all),
                         other => out.push(other),
                     }
                 }
+                let never = |f: &Form| matches!(f, Form::One(i) if i.is_false());
+                if drop && !out.iter().all(never) {
+                    out.retain(|f| !never(f));
+                }
                 one(out, Form::Any)
             }
+        }
+    }
+
+    /// Whether it holds whatever the places are.
+    fn always(&self) -> bool {
+        match self {
+            Form::One(i) => i.is_true(),
+            Form::All(parts) => parts.iter().all(Form::always),
+            Form::Any(parts) => parts.iter().any(Form::always),
         }
     }
 
@@ -205,16 +254,27 @@ impl Form {
         }
     }
 
-    /// Its inequalities, whatever joins them.
-    fn lines(&self) -> Vec<&Ineq> {
+    /// How many inequalities it has, whatever joins them.
+    fn size(&self) -> usize {
         match self {
-            Form::One(i) => vec![i],
-            Form::All(parts) | Form::Any(parts) => parts.iter().flat_map(Form::lines).collect(),
+            Form::One(_) => 1,
+            Form::All(parts) | Form::Any(parts) => parts.iter().map(Form::size).sum(),
+        }
+    }
+
+    /// The first of them.
+    fn first_line(&self) -> Option<&Ineq> {
+        match self {
+            Form::One(i) => Some(i),
+            Form::All(parts) | Form::Any(parts) => parts.iter().find_map(Form::first_line),
         }
     }
 
     fn in_bounds(&self) -> bool {
-        self.lines().iter().all(|i| i.in_bounds())
+        match self {
+            Form::One(i) => i.in_bounds(),
+            Form::All(parts) | Form::Any(parts) => parts.iter().all(Form::in_bounds),
+        }
     }
 }
 
@@ -271,7 +331,7 @@ fn contradiction(held: &[Held]) -> Option<u64> {
 fn joined(a: &Ineq, b: &Ineq, p: i64, q: i64) -> Ineq {
     let g = gcd(p.abs(), q.abs());
     let (ta, tb) = (q.abs() / g, p.abs() / g);
-    let mut terms = Vec::new();
+    let mut terms = Terms::new();
     let (mut x, mut y) = (0, 0);
     while x < a.terms.len() || y < b.terms.len() {
         match (a.terms.get(x), b.terms.get(y)) {
@@ -300,7 +360,8 @@ fn joined(a: &Ineq, b: &Ineq, p: i64, q: i64) -> Ineq {
 /// `held` without `place` (Fourier and Motzkin).
 fn without(held: &[Held], place: usize) -> Vec<Held> {
     let at = |h: &Held| h.ineq.terms.iter().find(|t| t.0 == place).map_or(0, |t| t.1);
-    let mut out: Vec<Held> = held.iter().filter(|h| at(h) == 0).cloned().collect();
+    let mut out: Vec<Held> = Vec::with_capacity(held.len());
+    out.extend(held.iter().filter(|h| at(h) == 0).cloned());
     for a in held.iter().filter(|h| at(h) > 0) {
         for b in held.iter().filter(|h| at(h) < 0) {
             hold(&joined(&a.ineq, &b.ineq, at(a), at(b)), a.from | b.from, &mut out);
@@ -362,26 +423,74 @@ impl Search {
     }
 }
 
-/// `known`, and the places of `lines` it does not have.
-fn places_of(lines: &[&Ineq], known: &[usize]) -> Vec<usize> {
-    let mut out = known.to_vec();
-    for &(p, _) in lines.iter().flat_map(|i| &i.terms) {
-        if !out.contains(&p) {
-            out.push(p);
+/// How often the numbers of an example are looked at again.
+const MOST_TRIES: usize = 6;
+
+/// Whether numbers are found at once for `places` that meet `against` and
+/// `facts`: from 0, each inequality that does not hold moves one place just
+/// enough. That none are found says nothing.
+fn has_example<'a>(against: &'a Form, places: &[usize], facts: impl Iterator<Item = &'a Form>) -> bool {
+    let mut at: SmallVec<[i128; 8]> = SmallVec::from_elem(0, places.len());
+    let mut all: SmallVec<[&Form; 16]> = smallvec::smallvec![against];
+    all.extend(facts);
+    for round in 0..MOST_TRIES {
+        let mut moved = false;
+        for f in &all {
+            match meets(f, places, &mut at, round) {
+                Some(now) => moved |= now,
+                None => return false,
+            }
+        }
+        if !moved {
+            return true;
         }
     }
-    out
+    false
+}
+
+/// Moves a place of `at` when `f` does not hold there, and says whether it
+/// did; `None` when no place can, or the numbers grow too large.
+fn meets(f: &Form, places: &[usize], at: &mut [i128], round: usize) -> Option<bool> {
+    match f {
+        Form::One(i) => {
+            let place = |p: usize| places.iter().position(|q| *q == p);
+            let mut sum = 0i128;
+            for &(p, c) in &i.terms {
+                sum = sum.checked_add(at[place(p)?].checked_mul(c.into())?)?;
+            }
+            let over = sum.checked_sub(i.k.number()?)?;
+            if over <= 0 {
+                return Some(false);
+            }
+            let (p, c) = *i.terms.get(round % i.terms.len().max(1))?;
+            let by = i128::from(c.abs());
+            let by = over / by + i128::from(over % by != 0);
+            let x = &mut at[place(p)?];
+            *x = if c > 0 { x.checked_sub(by)? } else { x.checked_add(by)? };
+            Some(true)
+        }
+        Form::All(parts) => parts.iter().try_fold(false, |moved, p| Some(meets(p, places, at, round)? | moved)),
+        Form::Any(parts) => {
+            // One of them is enough.
+            for p in parts {
+                let mut same: SmallVec<[i128; 8]> = SmallVec::from_slice(at);
+                if meets(p, places, &mut same, round) == Some(false) {
+                    return Some(false);
+                }
+            }
+            meets(parts.get(round % parts.len().max(1))?, places, at, round)
+        }
+    }
 }
 
 /// The positions of the facts a query takes, outward from the contrary of
 /// its goal: those that name a place of it, then those that name a place
 /// of these, and so on. The first that passes a limit is left out with all
 /// after it. An error is the limit the contrary passes on its own.
-fn collect(against: &Form, facts: &[Rc<Fact>]) -> Result<Vec<usize>, &'static str> {
-    let own = against.lines();
+fn collect(against: &Form, facts: &Facts) -> Result<(Positions, Places), &'static str> {
     let mut cases = against.cases();
-    let mut places = places_of(&own, &[]);
-    let mut size = own.len();
+    let mut places = against.places();
+    let mut size = against.size();
     if cases > MOST_CASES {
         return Err("cases");
     }
@@ -391,30 +500,32 @@ fn collect(against: &Form, facts: &[Rc<Fact>]) -> Result<Vec<usize>, &'static st
     if size > MOST_INEQS {
         return Err("inequalities");
     }
-    let mut taken = Vec::new();
+    let mut taken = Positions::new();
+    // The facts of the places reached before were all taken.
+    let mut reached = 0;
     loop {
-        let reach = places.clone();
+        let next = facts.list.naming(&places[reached..]);
+        reached = places.len();
         let before = taken.len();
-        for (k, f) in facts.iter().enumerate() {
+        for k in next {
             if taken.contains(&k) {
                 continue;
             }
-            let own = f.lines();
-            if !own.iter().any(|i| i.terms.iter().any(|t| reach.contains(&t.0))) {
-                continue;
-            }
-            let more = places_of(&own, &places);
+            let f = &facts.list[k];
+            let own = f.size();
+            let before = places.len();
+            f.places_into(&mut places);
             let split = cases * f.cases();
-            if more.len() > MOST_PLACES || size + own.len() > MOST_INEQS || split > MOST_CASES {
-                return Ok(taken);
+            if places.len() > MOST_PLACES || size + own > MOST_INEQS || split > MOST_CASES {
+                places.truncate(before);
+                return Ok((taken, places));
             }
-            places = more;
-            size += own.len();
+            size += own;
             cases = split;
             taken.push(k);
         }
         if taken.len() == before {
-            return Ok(taken);
+            return Ok((taken, places));
         }
     }
 }
@@ -427,14 +538,22 @@ pub(crate) struct Fact {
 }
 
 impl Form {
+    /// A place it names, if it names any.
+    fn a_place(&self) -> Option<usize> {
+        match self {
+            Form::One(i) => i.terms.last().map(|t| t.0),
+            Form::All(parts) | Form::Any(parts) => parts.iter().find_map(Form::a_place),
+        }
+    }
+
     /// The same said of `to` where this names `from`.
     pub(crate) fn renamed(&self, from: usize, to: usize) -> Form {
         let all = |parts: &[Form]| parts.iter().map(|p| p.renamed(from, to)).collect();
         match self {
             Form::One(i) => {
-                let mut terms: Vec<_> = i.terms.iter().map(|&(p, c)| (if p == from { to } else { p }, c)).collect();
+                let mut terms: Terms = i.terms.iter().map(|&(p, c)| (if p == from { to } else { p }, c)).collect();
                 terms.sort_unstable_by_key(|t| t.0);
-                Form::One(Ineq { terms, k: i.k.clone() })
+                Form::One(Ineq { terms, k: i.k })
             }
             Form::All(parts) => Form::All(all(parts)),
             Form::Any(parts) => Form::Any(all(parts)),
@@ -458,37 +577,205 @@ impl std::ops::Deref for Fact {
 /// with the smaller constant.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
-    pub list: Vec<Rc<Fact>>,
+    pub list: FactList,
     /// Where the facts recorded next are established.
     pub now: u32,
+}
+
+/// Facts, and those that name each place, so that a query reads those
+/// alone. Every branch copies it, so that a copy shares it until one of
+/// them changes. A call of a predicate,
+/// numbered from [`CALLED`], has no entry: what looks for one reads all.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FactList(Option<Rc<Indexed>>);
+
+#[derive(Debug, Clone, Default)]
+struct Indexed {
+    all: Vec<Rc<Fact>>,
+    /// The last entry of each place, counted from 1, or 0.
+    last: Vec<u32>,
+    /// A place, the position of a fact that names it, and the entry before
+    /// it of the same place. They are in the order of the facts.
+    entries: Vec<(u32, u32, u32)>,
+}
+
+impl std::ops::Deref for FactList {
+    type Target = [Rc<Fact>];
+
+    fn deref(&self) -> &[Rc<Fact>] {
+        self.0.as_ref().map_or(&[], |x| &x.all)
+    }
+}
+
+impl FromIterator<Rc<Fact>> for FactList {
+    fn from_iter<I: IntoIterator<Item = Rc<Fact>>>(facts: I) -> FactList {
+        let mut out = Indexed::default();
+        facts.into_iter().for_each(|f| out.push(f));
+        FactList(Some(Rc::new(out)))
+    }
+}
+
+impl IntoIterator for FactList {
+    type Item = Rc<Fact>;
+    type IntoIter = std::vec::IntoIter<Rc<Fact>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let all = self.0.map(|x| Rc::try_unwrap(x).map_or_else(|shared| shared.all.clone(), |own| own.all));
+        all.unwrap_or_default().into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a FactList {
+    type Item = &'a Rc<Fact>;
+    type IntoIter = std::slice::Iter<'a, Rc<Fact>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// A copy of `from` with room for a few more: what is copied is changed.
+fn with_room<T: Clone>(from: &[T]) -> Vec<T> {
+    let mut out = Vec::with_capacity(from.len() + 8);
+    out.extend_from_slice(from);
+    out
+}
+
+impl Indexed {
+    fn roomy(&self) -> Indexed {
+        Indexed { all: with_room(&self.all), last: with_room(&self.last), entries: with_room(&self.entries) }
+    }
+
+    fn push(&mut self, f: Rc<Fact>) {
+        for p in f.places().into_iter().filter(|&p| p < CALLED) {
+            if self.last.len() <= p {
+                self.last.resize(p + 1, 0);
+            }
+            self.entries.push((p as u32, self.all.len() as u32, self.last[p]));
+            self.last[p] = self.entries.len() as u32;
+        }
+        self.all.push(f);
+    }
+
+    /// Drops the facts at `gone`, which is in order. Those before the first
+    /// keep their entries.
+    fn drop_at(&mut self, gone: &[usize]) {
+        let Some(&first) = gone.first() else { return };
+        while let Some(&(p, fact, before)) = self.entries.last()
+            && fact as usize >= first
+        {
+            self.last[p as usize] = before;
+            self.entries.pop();
+        }
+        for (n, f) in self.all.split_off(first).into_iter().enumerate() {
+            if gone.binary_search(&(first + n)).is_err() {
+                self.push(f);
+            }
+        }
+    }
+
+    /// The positions of the facts that name `place`, the last one first.
+    fn of(&self, place: usize) -> impl Iterator<Item = usize> {
+        let mut at = self.last.get(place).copied().unwrap_or(0);
+        std::iter::from_fn(move || {
+            let (_, fact, before) = *self.entries.get((at as usize).checked_sub(1)?)?;
+            at = before;
+            Some(fact as usize)
+        })
+    }
+
+    /// The position of the first fact that `is` accepts, which names the
+    /// places that `g` does.
+    fn first(&self, g: &Form, is: impl Fn(&Form) -> bool) -> Option<usize> {
+        match g.a_place().filter(|&p| p < CALLED) {
+            Some(p) => self.of(p).filter(|&k| is(&self.all[k].form)).min(),
+            None => self.all.iter().position(|f| is(&f.form)),
+        }
+    }
+
+    /// The positions of the facts that name one of `places`, in order.
+    fn naming(&self, places: &[usize]) -> Positions {
+        let mut out: Positions = places.iter().flat_map(|&p| self.of(p)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+impl FactList {
+    /// The first `n` facts, with their entries.
+    fn head(&self, n: usize) -> FactList {
+        if n == self.len() {
+            return self.clone();
+        }
+        let Some(from) = self.0.as_ref().filter(|_| n > 0) else { return FactList::default() };
+        let kept = from.entries.partition_point(|e| (e.1 as usize) < n);
+        let mut last = from.last.clone();
+        for &(p, _, before) in from.entries[kept..].iter().rev() {
+            last[p as usize] = before;
+        }
+        let (all, entries) = (with_room(&from.all[..n]), with_room(&from.entries[..kept]));
+        FactList(Some(Rc::new(Indexed { all, last, entries })))
+    }
+
+    pub(crate) fn retain(&mut self, kept: impl FnMut(&Rc<Fact>) -> bool) {
+        let mut all = std::mem::take(self).into_iter().collect::<Vec<_>>();
+        all.retain(kept);
+        *self = all.into_iter().collect();
+    }
+
+    /// The facts, no longer shared with a copy.
+    fn own(&mut self) -> &mut Indexed {
+        let own = self.0.get_or_insert_default();
+        if Rc::get_mut(own).is_none() {
+            *own = Rc::new(own.roomy());
+        }
+        Rc::make_mut(own)
+    }
+
+    /// The position of the first fact that `is` accepts, which names the
+    /// places that `g` does.
+    fn first(&self, g: &Form, is: impl Fn(&Form) -> bool) -> Option<usize> {
+        self.0.as_ref()?.first(g, is)
+    }
+
+    /// The positions of the facts that name one of `places`, in order.
+    fn naming(&self, places: &[usize]) -> Positions {
+        self.0.as_ref().map_or_else(Positions::new, |x| x.naming(places))
+    }
 }
 
 impl Facts {
     /// Records `f`; each part of an `and` is a fact of its own.
     pub(crate) fn add(&mut self, f: &Form) {
         let at = self.now;
-        match f.normal(true) {
-            Form::All(parts) => parts.into_iter().for_each(|form| self.add_one(Rc::new(Fact { form, at }))),
-            form => self.add_one(Rc::new(Fact { form, at })),
+        match f {
+            Form::All(parts) => parts.iter().for_each(|p| self.add(p)),
+            _ => match f.normal(true) {
+                Form::All(parts) => parts.into_iter().for_each(|form| self.add_one(Rc::new(Fact { form, at }))),
+                form => self.add_one(Rc::new(Fact { form, at })),
+            },
         }
     }
 
     /// Records `f`, one inequality or one choice in normal form.
     pub(crate) fn add_one(&mut self, f: Rc<Fact>) {
-        for old in &mut self.list {
-            match (&f.form, &old.form) {
-                (Form::One(i), Form::One(o)) if o.terms == i.terms => {
-                    if i.k < o.k {
-                        *old = f;
-                    }
-                    return;
+        let old = self.list.first(&f.form, |old| match (&f.form, old) {
+            (Form::One(i), Form::One(o)) => o.terms == i.terms,
+            // The same choice twice would only double the cases.
+            (Form::Any(_), Form::Any(_)) => *old == f.form,
+            _ => false,
+        });
+        match old {
+            Some(k) => {
+                if let (Form::One(i), Form::One(o)) = (&f.form, &self.list[k].form)
+                    && i.k < o.k
+                {
+                    self.list.own().all[k] = f;
                 }
-                // The same choice twice would only double the cases.
-                (Form::Any(_), Form::Any(_)) if old.form == f.form => return,
-                _ => {}
             }
+            None => self.list.own().push(f),
         }
-        self.list.push(f);
     }
 
     /// `place` now holds its old value plus `by`, or with `None` another
@@ -496,28 +783,31 @@ impl Facts {
     /// dropped.
     pub(crate) fn change(&mut self, place: usize, by: Option<i128>) {
         let at = self.now;
-        self.list.retain_mut(|f| {
-            if !f.names(place) {
-                return true;
+        let mut gone = Vec::new();
+        for k in self.list.naming(&[place]) {
+            match by.and_then(|by| self.list[k].shifted(place, by)) {
+                // It names the same places.
+                Some(form) => self.list.own().all[k] = Rc::new(Fact { form, at }),
+                None => gone.push(k),
             }
-            match by.and_then(|by| f.shifted(place, by)) {
-                Some(form) => {
-                    *f = Rc::new(Fact { form, at });
-                    true
-                }
-                None => false,
-            }
-        });
+        }
+        if !gone.is_empty() {
+            self.list.own().drop_at(&gone);
+        }
     }
 
     /// The facts of two branches that meet (32.5): those of each that the
     /// other proves, the first's and then the second's.
-    pub(crate) fn meet(&self, other: &Facts) -> Facts {
+    /// With `lookup`, those that the other states.
+    pub(crate) fn meet(&self, other: &Facts, lookup: bool) -> Facts {
         let same = self.list.iter().zip(&other.list).take_while(|(a, b)| Rc::ptr_eq(a, b)).count();
-        let mut out = Facts { list: self.list[..same].to_vec(), now: self.now };
+        let mut out = Facts { list: self.list.head(same), now: self.now };
         for (mine, theirs) in [(self, other), (other, self)] {
             for f in &mine.list[same..] {
-                if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || theirs.prove(&f.form).proved {
+                // A fact is in normal form, and no `and`.
+                let given =
+                    |f: &Form| if lookup { theirs.stated(f).is_some() } else { theirs.prove_part(f, true).proved };
+                if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || given(&f.form) {
                     out.add_one(f.clone());
                 }
             }
@@ -528,7 +818,7 @@ impl Facts {
     /// Whether `goal`, one inequality or one choice in normal form, is
     /// recorded, or a smaller bound of the same sum: the position.
     fn stated(&self, g: &Form) -> Option<usize> {
-        self.list.iter().position(|f| match (&f.form, g) {
+        self.list.first(g, |f| match (f, g) {
             (Form::One(f), Form::One(g)) => f.terms == g.terms && f.k <= g.k,
             (f, _) => f == g,
         })
@@ -542,23 +832,59 @@ impl Facts {
     /// Whether `goal` holds wherever the facts do: each part of an `and`
     /// is a query of its own, and all must be proved.
     pub(crate) fn prove(&self, goal: &Form) -> Proof {
-        match goal.normal(false) {
-            Form::All(parts) => {
-                let mut used = std::collections::BTreeSet::new();
-                for p in &parts {
-                    let r = self.prove_part(p);
-                    if !r.proved {
-                        return r;
-                    }
-                    used.extend(r.used);
-                }
-                Proof::by(used.into_iter().collect())
+        self.prove_goal(goal, true)
+    }
+
+    /// The same, and the limit that stopped it, if one did.
+    pub(crate) fn prove_or_limit(&self, goal: &Form) -> Proof {
+        self.prove_goal(goal, false)
+    }
+
+    fn prove_goal(&self, goal: &Form, quick: bool) -> Proof {
+        let mut used = Vec::new();
+        if let Some(stopped) = self.prove_parts(goal, quick, &mut used) {
+            return stopped;
+        }
+        used.sort_unstable();
+        used.dedup();
+        Proof::by(used)
+    }
+
+    /// The first part of `goal` that is not proved, as its query ended; adds
+    /// what the proofs of the others leaned on to `used`.
+    fn prove_parts(&self, goal: &Form, quick: bool, used: &mut Vec<usize>) -> Option<Proof> {
+        let mut part = |p: &Form| {
+            let r = self.prove_part(p, quick);
+            if !r.proved {
+                return Some(r);
             }
-            other => self.prove_part(&other),
+            used.extend(r.used);
+            None
+        };
+        match goal {
+            Form::All(parts) => parts.iter().find_map(|p| self.prove_parts(p, quick, used)),
+            _ => match goal.normal(false) {
+                Form::All(parts) => parts.iter().find_map(part),
+                one => part(&one),
+            },
         }
     }
 
-    fn prove_part(&self, g: &Form) -> Proof {
+    /// Whether `goal` can hold nowhere the facts do. Facts that contradict
+    /// each other prove any contrary, and refute nothing: the code that has
+    /// them does not run (32.8).
+    pub(crate) fn refutes(&self, goal: &Form) -> bool {
+        if !self.prove(&goal.contrary()).proved {
+            return false;
+        }
+        let Some(line) = goal.first_line() else { return true };
+        let one = Form::One(line.clone());
+        !(self.prove(&one).proved && self.prove(&one.contrary()).proved)
+    }
+
+    /// With `quick`, one that is not proved does not say which limit
+    /// stopped it.
+    fn prove_part(&self, g: &Form, quick: bool) -> Proof {
         if !g.in_bounds() {
             return Proof::stopped("numbers");
         }
@@ -570,17 +896,26 @@ impl Facts {
         if !against.in_bounds() {
             return Proof::stopped("numbers");
         }
-        let taken = match collect(&against, &self.list) {
+        let (taken, places) = match collect(&against, self) {
             Ok(taken) => taken,
             Err(limit) => return Proof::stopped(limit),
         };
+        // One inequality that no fact is about can hold.
+        if taken.is_empty() && matches!(&against, Form::One(i) if !i.terms.is_empty()) {
+            return Proof::default();
+        }
+        // Most queries end here: numbers that meet the facts and the contrary
+        // are a case where the goal does not hold.
+        if quick && has_example(&against, &places, taken.iter().map(|&k| &self.list[k].form)) {
+            return Proof::default();
+        }
         // The last is taken first: the contrary, then the facts in the
         // order they were collected.
-        let mut todo: Vec<(&Form, u64)> =
-            taken.iter().enumerate().map(|(n, &k)| (&self.list[k].form, 1 << n)).rev().collect();
+        let mut todo: Vec<(&Form, u64)> = Vec::with_capacity(taken.len() + 4);
+        todo.extend(taken.iter().enumerate().map(|(n, &k)| (&self.list[k].form, 1 << n)).rev());
         todo.push((&against, 0));
         let mut search = Search::default();
-        if !search.closed(todo, Vec::new()) {
+        if !search.closed(todo, Vec::with_capacity(taken.len() + 4)) {
             return Proof::stopped(search.limit);
         }
         let mut used: Vec<usize> =
@@ -598,7 +933,25 @@ mod tests {
 
     /// c1*p1 + ... <= k.
     fn le(terms: &[(usize, i64)], k: i128) -> Form {
-        Form::One(Ineq { terms: terms.to_vec(), k: Exact::new(k) })
+        Form::One(Ineq { terms: Terms::from_slice(terms), k: Exact::new(k) })
+    }
+
+    /// The calls of predicates are too many to have entries of their own,
+    /// and are found all the same.
+    #[test]
+    fn calls_of_predicates_have_no_entry() {
+        let mut facts = Facts::default();
+        let (called, mixed) = (at_least(CALLED + 1, 1), Form::Any(vec![at_least(CALLED, 1), at_least(2, 5)]));
+        for f in [&called, &mixed, &called, &mixed] {
+            facts.add(f);
+        }
+        assert_eq!(facts.list.len(), 2);
+        assert!(facts.list.0.as_ref().unwrap().last.len() <= 3);
+        assert!(facts.states(&called) && facts.states(&mixed));
+        assert!(!facts.states(&at_least(CALLED + 2, 1)));
+        facts.change(2, None);
+        assert_eq!(facts.list.len(), 1);
+        assert!(facts.states(&called));
     }
 
     fn at_least(p: usize, n: i128) -> Form {
@@ -677,7 +1030,7 @@ mod tests {
             assert_eq!(knowing(&chain).prove(&le(&[(0, 1), (n - 1, -1)], 0)).proved, n <= 12);
         }
         let wide: Vec<(usize, i64)> = (0..13).map(|p| (p, 1)).collect();
-        assert_eq!(Facts::default().prove(&le(&wide, 0)).limit, "places");
+        assert_eq!(Facts::default().prove_or_limit(&le(&wide, 0)).limit, "places");
         // Cases.
         let three = [at_least(0, 0), at_most(0, 3), other(0, 1), other(0, 2), other(0, 0)];
         assert!(knowing(&three).prove(&at_least(0, 3)).proved);
@@ -685,8 +1038,8 @@ mod tests {
         assert!(!knowing(&four).prove(&at_least(0, 4)).proved);
         let nine: Vec<Form> = (0..9).map(|i| at_most(i % 3, i as i128)).collect();
         let either = |parts: &[Form]| Form::Any(vec![at_least(3, 0), Form::All(parts.to_vec())]);
-        assert_eq!(Facts::default().prove(&either(&nine)).limit, "cases");
-        assert_eq!(Facts::default().prove(&either(&nine[..8])).limit, "");
+        assert_eq!(Facts::default().prove_or_limit(&either(&nine)).limit, "cases");
+        assert_eq!(Facts::default().prove_or_limit(&either(&nine[..8])).limit, "");
         // Inequalities collected.
         for n in 60..=62 {
             let mut facts: Vec<Form> =
@@ -698,14 +1051,14 @@ mod tests {
         for n in 7..=8 {
             let mut facts: Vec<Form> = (1..=8).map(|i| le(&[(0, i), (2, 1), (3, 1)], 0)).collect();
             facts.extend((1..=n).map(|j| le(&[(1, 10 * j), (3, -1)], 0)));
-            let r = knowing(&facts).prove(&at_least(0, 0));
+            let r = knowing(&facts).prove_or_limit(&at_least(0, 0));
             assert_eq!((r.proved, r.limit), (false, if n == 7 { "" } else { "inequalities" }));
         }
         // Numbers, tested on the normal form.
         assert!(knowing(&[le(&[(0, 1 << 31), (1, -1)], 0)]).list.is_empty());
         let k = knowing(&[le(&[(0, (1 << 31) - 1), (1, -1)], 0)]);
         assert_eq!(k.list.len(), 1);
-        assert_eq!(k.prove(&le(&[(0, 1 << 31), (1, -1)], 0)).limit, "numbers");
+        assert_eq!(k.prove_or_limit(&le(&[(0, 1 << 31), (1, -1)], 0)).limit, "numbers");
         assert!(k.prove(&le(&[(0, (1 << 32) - 2), (1, -2)], 1)).proved);
         assert!(Exact::new((1 << 100) - 1).in_bounds() && !Exact::new(1 << 100).in_bounds());
         assert!(Exact::new(1 - (1 << 100)).in_bounds() && !Exact::new(-(1 << 100)).in_bounds());
@@ -755,7 +1108,7 @@ mod tests {
         let (mut a, mut b) = (base.clone(), base.clone());
         a.add(&Form::All(vec![at_most(0, 1), at_least(0, 1)]));
         b.add(&Form::All(vec![at_most(0, 2), at_least(0, 2)]));
-        let both = a.meet(&b);
+        let both = a.meet(&b, false);
         assert_eq!(both.list.len(), 3);
         assert!(both.prove(&Form::All(vec![at_least(0, 1), at_most(0, 2), at_least(1, 0)])).proved);
         assert!(!both.prove(&at_most(0, 1)).proved && !both.prove(&at_least(0, 2)).proved);
@@ -778,7 +1131,7 @@ mod tests {
         }
 
         fn line(&mut self) -> Form {
-            let terms: Vec<(usize, i64)> = (0..3).map(|p| (p, self.roll(7) - 3)).filter(|t| t.1 != 0).collect();
+            let terms: Terms = (0..3).map(|p| (p, self.roll(7) - 3)).filter(|t| t.1 != 0).collect();
             le(&terms, i128::from(self.roll(15) - 7))
         }
 
@@ -800,6 +1153,8 @@ mod tests {
             let mut facts: Vec<Form> = (0..3).flat_map(|p| [at_least(p, -4), at_most(p, 4)]).collect();
             facts.extend((0..3).map(|_| dice.form(1)));
             let goal = dice.form(2);
+            let k = knowing(&facts);
+            assert_eq!(k.prove(&goal).proved, k.prove_or_limit(&goal).proved);
             if knowing(&facts).prove(&goal).proved {
                 proved += 1;
                 for n in 0..729 {

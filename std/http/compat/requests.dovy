@@ -86,7 +86,7 @@ pub class Session : Closeable {
             bytes = form(data).bytes()
             sent = typed(sent, "application/x-www-form-urlencoded")
         }
-        var at = withParams(url, params)
+        var at = quoted(withParams(url, params))
         var verb = method.upper()
         var history: List<String> = []
         while true {
@@ -100,7 +100,7 @@ pub class Session : Closeable {
             }
             history.add(at)
             let from = parsed(at)?
-            at = joined(from, to)
+            at = quoted(joined(from, to))
             let next = parsed(at)?
             // Credentials stay with the origin they were given for.
             if next.host != from.host or next.port != from.port or next.scheme != from.scheme {
@@ -210,6 +210,15 @@ fun withParams(url: String, params: Map<String, String>): String {
 }
 
 // Where `to`, the `Location` of a response from `from`, leads.
+// `url` with its spaces and control characters written as `%20`.
+fun quoted(url: String): String {
+    let out = StringBuilder()
+    for c in url.chars() {
+        out.append(if c <= ' ' or c == '\u{7F}' { http.percentEncode("$c") } else { "$c" })
+    }
+    return out.build()
+}
+
 fun joined(from: Url, to: String): String {
     if to.startsWith("http://") or to.startsWith("https://") {
         return to

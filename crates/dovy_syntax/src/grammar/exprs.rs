@@ -321,13 +321,29 @@ fn at_comparison(p: &Parser<'_>) -> bool {
     }
 }
 
+/// `NonEmpty<Int>` after `is`: comparisons do not chain, so a `<` there
+/// opens type arguments.
+fn at_generic_type(p: &Parser<'_>) -> bool {
+    let mut n = 0;
+    while p.nth_at(n, IDENT) && p.nth_at(n + 1, DOT) {
+        n += 2;
+    }
+    p.nth_at(n, IDENT) && p.nth_at(n + 1, LT)
+}
+
 fn comparison(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     non_assoc(p, at_comparison, range, |p, lhs| {
         let m = lhs.precede(p);
         if p.at(IS_KW) {
             p.bump(IS_KW);
             p.eat(NOT_KW);
-            pattern(p);
+            if at_generic_type(p) {
+                let t = p.start();
+                type_(p);
+                t.complete(p, TYPE_PAT);
+            } else {
+                pattern(p);
+            }
             return m.complete(p, IS_EXPR);
         }
         if p.at(NOT_KW) {
@@ -388,7 +404,9 @@ fn cast(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         if p.at(QUESTION) {
             p.bump(QUESTION);
         }
+        let outer = std::mem::replace(&mut p.tested_type, true);
         type_(p);
+        p.tested_type = outer;
         lhs = m.complete(p, CAST_EXPR);
     }
     Some(lhs)

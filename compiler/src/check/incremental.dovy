@@ -15,6 +15,9 @@
 //   inferred result type, the field types a constructor infers, whether a
 //   generic function is reflective) is unchanged. Its positions move by
 //   however far its declaration moved.
+// - When only a header changes, the bodies checked again are those that
+//   name the item, those that handle a type that holds it (`Reaching`) and
+//   those with errors.
 // - Bodies that the checker writes (expansions, generated members), and
 //   bodies that leave records outside themselves, are checked each time.
 //
@@ -23,13 +26,18 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, ERROR}
-import hir.{Collected, Layout, Problem, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
+import hir.{Form, sameForm, Collected, Program, AdtDef, TraitDef, Layout, Problem, FieldDef, collectedWith, isDifferentiable, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
 
 // What checking one function produced, and what it read to produce it.
 internal class Cached(internal key: String, internal start: Int, internal body: Body) {
     // Its result type, and for a constructor its type's field types, then
     // `ERROR` when it is reflective: what other bodies may read of it.
     internal var exports: List<Type> = []
+    // What its body says of its result (32.6), and what those of the
+    // functions it calls said to it.
+    internal var says: Form? = null
+    internal var words: List<Int> = []
+    internal var wordSays: List<Form?> = []
     internal var reflective = false
     internal var errors: List<BodyError> = []
     // The functions whose exports it read, and what they were.
@@ -38,6 +46,13 @@ internal class Cached(internal key: String, internal start: Int, internal body: 
     // The names its text mentions, and the parts of its own name: the
     // functions and fields whose header it may have read.
     internal var idents: Map<String, Bool> = [:]
+}
+
+fun sameWord(a: Form?, b: Form?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return sameForm(a, b)
 }
 
 // How much work a check did.
@@ -104,6 +119,8 @@ pub class Session {
     var cache: Map<Int, Cached> = [:]
     var effects: Map<Int, EffCollected> = [:]
     var solved: Solved? = null
+    // The program of the last check.
+    var last: Program? = null
     pub var stats: IncrStats = IncrStats()
     // The errors of the last check, by file and start.
     pub var errors: List<Problem> = []
@@ -131,18 +148,21 @@ pub class Session {
             // declaration keeps its id, and a body that names none of
             // those items read nothing that changed.
             var names: Map<String, Bool> = [:]
+            var owners: Map<String, Bool> = [:]
             var i = 0
             while i < headers.count {
                 if headers[i].text != split.headers[i].text {
                     for n in split.headers[i].names {
                         names[n] = true
                     }
+                    owners[split.headers[i].owner] = true
                     incr.stats.signaturesChanged += 1
                 }
                 i += 1
             }
+            let changed = Reaching(last, owners).marked()
             for (f, c) in cache {
-                var reads = false
+                var reads = c.errors.count > 0 or changed.isHandledBy(c.body)
                 for (n, _) in names {
                     if c.idents[n] != null {
                         reads = true
@@ -163,11 +183,13 @@ pub class Session {
             let before = movableHeads(headers)
             let after = movableHeads(split.headers)
             var names: Map<String, Bool> = [:]
+            var owners: Map<String, Bool> = [:]
             for (k, h) in before {
                 if (after[k]?.count ?? -1) != h.count {
                     for n in h.names {
                         names[n] = true
                     }
+                    owners[h.owner] = true
                     incr.stats.declarationsChanged += 1
                 }
             }
@@ -176,13 +198,15 @@ pub class Session {
                     for n in h.names {
                         names[n] = true
                     }
+                    owners[h.owner] = true
                     incr.stats.declarationsChanged += 1
                 }
             }
+            let changed = Reaching(last, owners).marked()
             for (f, c) in cache {
                 // A body with errors may suggest names (`did you mean`),
                 // which read every name in scope.
-                var reads = c.errors.count > 0
+                var reads = c.errors.count > 0 or changed.isHandledBy(c.body)
                 for (n, _) in names {
                     if c.idents[n] != null {
                         reads = true
@@ -219,6 +243,7 @@ pub class Session {
             madeSolved = fresh.solved
             found = fresh.errors
         }
+        last = cx.program
         cache = produced
         effects = madeEffects
         solved = madeSolved
@@ -231,6 +256,117 @@ pub class Session {
         self.stats = stats
         errors = found
         return out
+    }
+}
+
+// The types and the traits of `program` that hold one of the `owners`, by
+// name. A body can use a member without naming it, nor the type it is of:
+// `make() == make()` reads every field, and a lambda given as an `any Sink`
+// is held to the method of the trait. It is checked again when a type it
+// handles holds one that changed. A trait holds the types of its members
+// and the traits it extends.
+class Reaching(program: Program?, owners: Map<String, Bool>) {
+    var types: List<Bool> = []
+    var traits: List<Bool> = []
+    var isAny = false
+    // What was found of the types asked.
+    var seen: Map<Type, Bool> = [:]
+
+    // Marks what holds one of them, until nothing more does.
+    internal fun marked(): Reaching {
+        let p = program
+        if p != null {
+            types = p.adts.map { a -> owners[a.name] != null }
+            traits = p.traits.map { t -> owners[t.name] != null }
+            isAny = types.any { it } or traits.any { it }
+            var again = isAny
+            while again {
+                again = false
+                for i in 0..<p.adts.count {
+                    if not types[i] and self.isIn(p, p.adts[i]) {
+                        types[i] = true
+                        again = true
+                    }
+                }
+                for i in 0..<p.traits.count {
+                    if not traits[i] and self.isInTrait(p, p.traits[i]) {
+                        traits[i] = true
+                        again = true
+                    }
+                }
+            }
+        }
+        return self
+    }
+
+    fun isIn(p: Program, a: AdtDef): Bool {
+        let parent = a.parent
+        return a.fields.any { f -> self.mentions(p, f.ty) } or a.variants.any { v -> v.fields.any { f -> self.mentions(p, f.ty) } } or (parent != null and self.mentions(p, parent))
+    }
+
+    fun isInTrait(p: Program, t: TraitDef): Bool =
+        t.supers.any { s -> traits[s.id] } or t.fields.any { f -> self.mentions(p, f.ty) } or t.members.any { m -> self.isInSignature(p, m.func) }
+
+    fun isInSignature(p: Program, f: Int): Bool =
+        p.funcs[f].params.any { x -> self.mentions(p, x.ty) } or self.mentions(p, p.funcs[f].ret)
+
+    fun mentions(p: Program, t: Type): Bool {
+        if t.kind == TypeKind.Adt {
+            return types[t.id]
+        }
+        if t.kind == TypeKind.Param {
+            return p.params[t.id].bounds.any { b -> traits[b.id] }
+        }
+        if t.kind == TypeKind.Nullable {
+            let inner = p.types.inner(t)
+            return inner != null and self.mentions(p, inner)
+        }
+        if t.kind == TypeKind.App {
+            return types[p.types.adtOf(t)] or p.types.argsOf(t).any { a -> self.mentions(p, a) }
+        }
+        if t.kind == TypeKind.Dyn {
+            let of = p.types.dynOf(t)
+            return of != null and (traits[of.id] or of.args.any { a -> self.mentions(p, a) })
+        }
+        if t.kind == TypeKind.Fn {
+            let result = p.types.resultOf(t)
+            return p.types.paramsOf(t).any { a -> self.mentions(p, a) } or (result != null and self.mentions(p, result))
+        }
+        return false
+    }
+
+    fun isAsked(p: Program, t: Type): Bool {
+        let had = seen[t]
+        if had != null {
+            return had
+        }
+        let found = self.mentions(p, t)
+        seen[t] = found
+        return found
+    }
+
+    // Whether `body` handles a value of one of these types, or calls a
+    // function that does.
+    internal fun isHandledBy(body: Body): Bool {
+        let p = program
+        if p == null or not isAny {
+            return false
+        }
+        if body.locals.any({ l -> self.isAsked(p, l.ty) }) {
+            return true
+        }
+        for x in body.exprs {
+            if self.isAsked(p, x.ty) {
+                return true
+            }
+            if x.kind == E_CALL and x.a >= 0 {
+                let f = p.funcs[x.a]
+                if f.params.any({ a -> self.isAsked(p, a.ty) }) or self.isAsked(p, f.ret) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }
 
@@ -250,6 +386,7 @@ fun fixedHeaders(heads: List<Head>): List<String> {
 internal class Movable {
     internal var count = 0
     internal var names: List<String> = []
+    internal var owner = ""
 }
 
 fun movableHeads(heads: List<Head>): Map<String, Movable> {
@@ -261,6 +398,7 @@ fun movableHeads(heads: List<Head>): Map<String, Movable> {
         let key = "${h.names.join(",")}|${h.text}"
         let m = out[key] ?? Movable()
         m.count += 1
+        m.owner = h.owner
         for n in h.names {
             m.names.add(n)
         }
@@ -282,13 +420,15 @@ internal fun declaredOf(cx: Collected): List<String> {
     for f in cx.program.funcs {
         out.add(f.name)
     }
-    out.add("${cx.program.params.count} ${cx.program.adts.count} ${cx.program.traits.count}")
+    // `T.hasConditions` reads whether a field has a condition, anywhere.
+    out.add("${cx.program.params.count} ${cx.program.adts.count} ${cx.program.traits.count} ${cx.program.fieldConds}")
     return out
 }
 
 // A named item of `Split`: the names whose mention marks a body as its
-// reader, and its whole header.
-internal value Head(names: List<String>, text: String, movable: Bool, siblings: List<String>)
+// reader, and its whole header. `owner` is the type of a field, or the
+// trait of a member of one, or empty.
+internal value Head(names: List<String>, text: String, movable: Bool, siblings: List<String>, owner: String)
 
 // The first pass's input split for `signature(item)`: every token
 // outside bodies, except that in the parameter and result types of named
@@ -359,7 +499,7 @@ fun splitPass(files: List<Tree>, layout: Layout, skipFree: Bool): Split {
                     head.append(" @$place")
                 }
                 let movable = field or (kind == Kind.FUN_DECL and isMovableFun(tree, at))
-                heads.add(Head(readersNames(tree, at), head.build(), movable, if field then fieldsOf(tree, at) else []))
+                heads.add(Head(readersNames(tree, at), head.build(), movable, if field then fieldsOf(tree, at) else [], ownerOf(tree, at)))
                 at = tree.afters[at]
                 continue
             }
@@ -521,6 +661,20 @@ fun readersNames(tree: Tree, n: Int): List<String> {
         }
     }
     return out
+}
+
+// The name of the type that declares the field `n`, or of the trait that
+// declares the function `n`, or empty.
+fun ownerOf(tree: Tree, n: Int): String {
+    if tree.kinds[n] != Kind.FUN_DECL {
+        let owner = fieldOwner(tree, n)
+        return if owner >= 0 then nameAt(tree, owner) else ""
+    }
+    var at = tree.parents[n]
+    while at >= 0 and tree.kinds[at] != Kind.TRAIT_DECL {
+        at = tree.parents[at]
+    }
+    return if at >= 0 then nameAt(tree, at) else ""
 }
 
 // The names of the fields of the type that declares the field `n`, in
@@ -736,6 +890,14 @@ internal fun movedBody(body: Body, delta: Int): Body {
     out.discarded = body.discarded
     out.direct = body.direct
     out.liveLanes = body.liveLanes
+    out.tested = body.tested.map { t -> t.moved(delta) }
+    out.proved = body.proved
+    out.settled = body.settled
+    out.neverTaken = body.neverTaken
+    out.known = body.known.map { k ->
+        KnownRead(k.start + delta, k.end + delta, k.facts.map { f -> (f.0, f.1 + delta) })
+    }
+    out.lateLocals = body.lateLocals
     for l in body.locals {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
         c.boxed = l.boxed
@@ -833,6 +995,11 @@ extend Checker {
         }
         let out = Cached(c.key, c.start, body)
         out.exports = c.exports
+        out.says = c.says
+        out.wordSays = c.wordSays
+        for g in c.words {
+            out.words.add(incr.newOf[g] ?? return null)
+        }
         out.reflective = c.reflective
         out.errors = c.errors
         out.idents = c.idents
@@ -891,6 +1058,22 @@ extend Checker {
         return not (incr.inferred[g] ?? false) and self.cx.source(g).kind == SOURCE_FUN
     }
 
+    // Whether a type is being inferred: the result type of a function, or
+    // the types of the fields of a constructor that made `f`'s body check.
+    internal fun inferring(f: Int): Bool {
+        let incr = self.incr ?? return false
+        for g in running {
+            if retState[g] != RET_KNOWN {
+                return true
+            }
+            let def = program.funcs[g]
+            if g != f and checked[g] != DONE and def.kind == FuncKind.Ctor and (incr.inferredFields[def.owner] ?? false) {
+                return true
+            }
+        }
+        return false
+    }
+
     // Take `f`'s body from the previous check, if its text is unchanged
     // and every fact it read from other bodies still holds.
     internal fun reuseBody(f: Int): Bool {
@@ -910,6 +1093,14 @@ extend Checker {
         if c.key != key or c.reflective != (self.reflective[f] ?? false) {
             return false
         }
+        // While a type is being inferred, here or in a body that made this
+        // one check, the bodies this one read are not made to check before
+        // their turn: one of them may need that type (a constructor and the
+        // getter of a `lazy` field without a type). Checked afresh, it
+        // reads them only as a check from scratch would.
+        if self.inferring(f) and c.reads.any({ g -> self.checked[g] == NOT_STARTED and not self.genericOnly(g) }) {
+            return false
+        }
         var i = 0
         while i < c.reads.count {
             let g = c.reads[i]
@@ -924,6 +1115,13 @@ extend Checker {
             }
             i += 1
         }
+        for k in 0..<c.words.count {
+            // One that calls this one makes a cycle, checked afresh.
+            let g = c.words[k]
+            if (g != f and not self.wordReady(g)) or not sameWord(said[g], c.wordSays[k]) {
+                return false
+            }
+        }
         let now = declStartOf(self.cx, f)
         let delta = now - c.start
         let def = self.program.funcs[f]
@@ -936,9 +1134,15 @@ extend Checker {
             var k = 0
             while k < adt.fields.count and k + 1 < c.exports.count {
                 let old = adt.fields[k]
-                adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak)
+                adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak, old.cond, old.parts)
                 k += 1
             }
+        }
+        let says = c.says
+        if says == null {
+            said.remove(f)
+        } else {
+            said[f] = says
         }
         self.bodies[f] = movedBody(c.body, delta)
         // Its errors are its own, not those of a body that asked for it.
@@ -955,6 +1159,9 @@ extend Checker {
         // Kept for the next check, at its new place.
         let kept = Cached(key, now, movedBody(c.body, delta))
         kept.exports = c.exports
+        kept.says = c.says
+        kept.words = c.words
+        kept.wordSays = c.wordSays
         kept.reflective = c.reflective
         kept.reads = c.reads
         kept.readExports = c.readExports

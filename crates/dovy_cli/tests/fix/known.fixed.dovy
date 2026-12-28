@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tests whose answer is known, in every place a test can stand; what
+// `dovy fix` makes of them is in known.fixed.dovy.
+
+fun ifs(n: Int, m: Int, xs: List<Int>): Int {
+    if n < 5 then return 0
+    // Kept.
+    // Inside.
+    print("a")
+
+    print("b")
+    print("else")
+    if m > 7 {
+        print("m")
+    } else {
+        print("second")
+    }
+    if m > 7 { print("m") }
+    if m == 2 { print("two") } else { print("three") }
+    if m > 3 { print("both") }
+    if (m > 3) { print("one") }
+    print("any")
+    print("deep")
+    let a = if n > 2 then m else 7
+    let c = 1 + if n > 2 then m * 2 else 7
+    if n > 2 {
+        let inner = m + 1
+        print(inner)
+        print("nested")
+    }
+    if m + 1 > 0 { print("sum") }
+    for _x in xs { }
+    print(xs.map { _x -> 0 }.count)
+    let b = match n {
+        6    -> 2
+        else -> 3
+    }
+    print("last")
+    return a + b + c
+}
+
+// Tests that stay: removing them would change the program, or needs a
+// choice.
+fun kept(n: Int): Int {
+    if n < 5 then return 0
+    if max(loud(n), n) > 4 { print("a call") }
+    let x = 1
+    if n > 3 {
+        let x = "inner"
+        print(x)
+    }
+    let maybe = if n > 3 then n else null
+    if maybe == null then return x
+    while n > 4 {
+        break
+    }
+    if n > 3 then return 9
+    return 1
+}
+
+fun loud(n: Int): Int {
+    print("loud")
+    return n
+}
+
+fun main() {
+    print(ifs(6, 2, [1]))
+    print(kept(6))
+}

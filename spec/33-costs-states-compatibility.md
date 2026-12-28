@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers but for the checks, which 33.1 does not list yet, the lint `check-then-act` (33.3) and `dovy check --compatibility` (33.5), both built in both, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
+Everything in this chapter is a **design**, except `@NoCopy`, `copy()` and `dovy check --costs` (33.1), which are built in both compilers, `@Live` with the lint `maybe-finished` (33.2), the lint `check-then-act` (33.3) and `dovy check --compatibility` (33.5), all built in both, and recorded runs (33.4), which are built in both compilers. It holds five additions. Four are reports and checks of the tools, and two small rules reach the language, each with one annotation: `@NoCopy` (33.1) and `@Live` (33.2). No syntax is added.
 
 | Section | What it adds | Kind |
 |---|---|---|
@@ -87,10 +87,28 @@ append (store.dovy:12)
 
   After `let backup = data; data.removeWhere { it < 0 }`, `data` is possibly shared: the removal detached it if it removed something. A `data.add(3)` that follows is reported with a copy `if` shared, not `always`. `@NoCopy` refuses a change to a place that is shared or possibly shared.
 - **Always** is said of a copy only when the holder is certain: a `let` that was given the place itself (`let backup = data`) and is read later. A holder that is a `var`, that took the place inside another value or on one path only, or that nothing reads again, gives `if shared`. A change to text that is not in a `var` of the function, and a change to a collection that a `for` goes over, are `always` too.
-- **Calls are not expanded**: a line that calls a function says `see NAME`, when something it does, or something it calls, is a cost; a call that costs nothing is not listed. `--costs --deep NAME` adds, under each call, the lines of the callee, through the call graph: a call through `any Trait` lists each implementation, and a call the build cannot see says `unknown`. A call to a function that is being expanded higher on the same path says `recursive` and is not expanded again; a function already expanded on another path (the bottom of a diamond) says `see NAME, above`. The functions of the prelude (`List.map`) are not expanded: `--costs List.map` asks for one. A name that both the program and the standard library have means the program's.
+- **Calls are not expanded**: a line that calls a function says `see NAME`, when something it does, or something it calls, is a cost; a call that costs nothing is not listed. What the compiler writes for a type, such as its `show()`, is called by the lines that use it, and costs at the line of the type. `--costs --deep NAME` adds, under each call, the lines of the callee, through the call graph: a call through `any Trait` lists each implementation, and a call the build cannot see says `unknown`. A call to a function that is being expanded higher on the same path says `recursive` and is not expanded again; a function already expanded on another path (the bottom of a diamond) says `see NAME, above`. The functions of the prelude (`List.map`) are not expanded: `--costs List.map` asks for one. A name that both the program and the standard library have means the program's.
 - **Totals count places in the code, not runs.** The total is the number of lines of each kind, `always` and `if`, outside loops, in the function's text, and names the loops that hold the others. Lines in the two branches of one `if` are both counted. It is not what a run pays: nothing is multiplied by the turns of a loop, and recursion gets no number.
 - **`--costs --counts NAME`** adds what this compiler leaves of the two informative kinds, once it has lent and moved what it can ([10.15](10-memory.md#1015-nocount-no-reference-counting-proved)): under the report of each function asked for, the lines that count a reference, with its name, those that let one go, and those that copy a value of more than 64 bytes. A generic function has one list for each way its instances differ. What only a failure runs is left out, and so is the code of a lambda, which is a function of its own. Whether a count is atomic is known only when the program runs: it is for an object that several fibers hold.
-- **Not listed yet:** checks, until the proofs of chapter 32 say which remain. A report never says that a function has no checks.
+- **Checks.** A line lists what is tested when it runs and written nowhere: that an index is in the list, that the result of an operation on integers fits its type, that a divisor is not 0, that a shift is less than the bits of its type, that a number fits the type it is converted to, and that a value meets the condition of its type or of a `requires` or an `ensures`. A check that is proved is not listed ([32.10](32-facts.md#3210-using-proofs) says which proofs remove the check from the program). `dovy check --facts NAME` gives the proof, or what is missing for one.
+
+  ```kotlin dovy
+  fun nth(xs: List<Int>, i: Int): Int {
+      if i < 0 or i >= xs.count {
+          return 0
+      }
+      return xs[i] + 1
+  }
+  ```
+
+  ```text
+  $ dovy check --costs nth
+  nth (store.dovy:20)
+    24  return xs[i] + 1  check always: that the result fits `Int`
+    total: 1 check always; nothing in a loop
+  ```
+
+  The index is proved, and the addition is not. A `require` or an `assert` of the program is in its text, so it is not listed, and neither is its message, which is made only when it fails. A check of an `ensures` where a `?` ends the function is made `if` it does. What a function of the standard library tests of its arguments, such as the position given to `removeAt`, belongs to that function and is not repeated at the call. In a generic function, an operation on a type parameter is not listed, since whether it is checked depends on the type.
 - The report is produced from the checked program before any backend runs. What a backend removes afterwards is the business of `--explain`, and `--costs` never claims it.
 
 ### `@NoCopy`
@@ -148,22 +166,30 @@ fun settle(tx: Tx): Result<Unit> {
 }
 ```
 
-**`@Live`** is written on a method of a class that is `Closeable` or has a `@Consumes` method ([10.14](10-memory.md#1014-types-that-must-be-consumed)), or on a trait method, where it binds every implementation. It is the author's declaration that the method needs a live object. The compiler trusts it and does not verify it: like `@Consumes`, it is a compile-time rule only, and what the method does at run time on a finished object is the type's own code, as today. So the error reports a call the author declared wrong, which for the standard library is a call that fails.
+**`@Live`** is written on a method of a class that is `Closeable` or has a `@Consumes` method ([10.14](10-memory.md#1014-types-that-must-be-consumed)), or on a trait method, where it binds every implementation. On an `open` method it binds every method that replaces it, and `@Consumes` binds in the same two ways. Written on anything else, where nothing could finish the object, it is an error. It is the author's declaration that the method needs a live object. The compiler trusts it and does not verify it: like `@Consumes`, it is a compile-time rule only, and what the method does at run time on a finished object is the type's own code, as today. So the error reports a call the author declared wrong, which for the standard library is a call that fails, or that gives something to read with which fails (`lines()` of a closed file).
 
-**When an object is finished.** A *name* is a `let`, a parameter, or a `var` that no lambda changes; `self` is not one. The object a name holds becomes finished, until the name is assigned again or passed `inout` (the callee may have put another object there: after `file.close(); reopen(&file)`, `file.readAll()` is accepted), after one of these, written as a statement through the name:
+**When an object is finished.** A *name* is a `let`, a parameter, or a `var` that no lambda changes; `self` is not one. The object a name holds becomes finished, until the name is assigned again or passed `inout` (the callee may have put another object there: after `file.close(); reopen(&file)`, `file.readAll()` is accepted), after one of these, written through the name:
 
 - `name.close()`, the `close` of `Closeable` (9.7), not another method of that name;
 - a call of a `@Consumes` method whose result is `Unit`;
-- a call of a `@Consumes` method or of the `finish()` of `Finish` (9.7) whose result is a `Result`, followed directly by `?`, as a statement or inside a larger expression (`let n = name.commit()?`). Past the `?`, it succeeded.
+- a call of a `@Consumes` method whose result is a `Result`, such as `finish()` of a file, followed directly by `?`, as a statement or inside a larger expression (`let n = name.commit()?`). Past the `?`, it succeeded.
 
 Nothing else finishes it: not `name?.close()`, not a `Result` that is matched or stored (the `Err` case is the program's to handle, as in `settle`), not a finish made by a callee, through another name or a field, by another fiber or inside a lambda. The body of a lambda starts with nothing finished, whatever was closed before it was written, since it may run at another time.
 
-**The error.** Calling a `@Live` method through a name is a compile error where the object is finished on every path that arrives. Where it is finished on some paths only (`if flag { file.close() }`, or a `close()` in a loop's body seen from the top of the next turn), the lint `maybe-finished` warns. Every other use of a finished object is accepted.
+**The error.** Calling a `@Live` method through a name is a compile error where the object is finished on every path that arrives. Where it is finished on some paths only (`if flag { file.close() }`, or a `close()` in a loop's body seen from the top of the next turn), the lint `maybe-finished` warns. Every other use of a finished object is accepted. `@Suppress("maybe-finished")` on the function or on its type silences the lint, like any lint ([18.4](18-tooling.md#184-lints)).
+
+```text
+error: `readAll` needs a live `File`, and `file` was closed on line 4
+help: call `readAll` before that, or give `file` a new object
+
+warning: maybe-finished: `write` needs a live `File`, and `file` may have been closed on line 12
+```
 
 - The error does not depend on who else holds the object: an object this function has closed is closed for everyone. That is why no ownership is needed.
 - No run-time check is added or removed. A call that certainly breaks the declared need for a live object becomes a compile error.
 - This is the per-function analysis `@MustConsume` already runs (10.14), reading the same calls. `@MustConsume` reports an instance that is not consumed on a path; this reports a `@Live` call after it certainly was. `@Consumes` keeps its meaning: it discharges an obligation and does not by itself forbid anything afterwards.
-- The standard library marks the reading and writing methods of files, sockets, streams, transactions and responses. Until a type marks its methods, nothing changes for it.
+- The standard library marks the methods that need an open object of files (`fs.File`), sockets (`net.TcpStream`, `TcpListener`, `UdpSocket`), TLS connections, WebSockets, event sources and streamed HTTP requests and responses. Until a type marks its methods, nothing changes for it.
+- The programs that show it: `run/live.dovy`, `errors/live.dovy`, `errors/live_std.dovy`.
 
 ## 33.3 A test and an action in two steps
 
@@ -328,7 +354,7 @@ compared: signatures, annotations, contracts, and which functions park, take a l
 - **The annotations that promise or ask something**, by the table below. Another annotation that differs is a changed signature. `@Deprecated` and `@Suppress` are always compatible.
 - **What its body may do** ([11.6](11-concurrency.md#116-shared-class)): park, take a lock, allocate, fail, copy a buffer that `@NoCopy` would refuse, or do one of these as a parameter does. Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.
 
-**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads today: comparisons of `it` or `it.count` with constants. So are the `requires` and `ensures` of a function, for the clauses 32.16 reads: sums of integers and of the counts of lists. A clause it does not read, a predicate among them, is not decided when it changed. The row on trait and `open` methods is built too, and waits for the compilers to accept clauses there. Of the row of notes, a function that newly may allocate, fail or copy a buffer is told; what newly happens to a parameter or a result is told only where it makes the function itself copy. Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out.
+**What is built.** All of the above, in both compilers, and the condition of a `pub` type, for the conditions that [32.16](32-facts.md#3216-what-is-built) reads: comparisons of `it` or `it.count` with constants, a flag, a value that may be null, a predicate. So are the `requires` and `ensures` of a function, a method, a trait method and an `open` method, for the clauses 32.16 reads, wherever the type with the condition is written: on a parameter, a result or a field, inside `List<Port>`, or in a function type. A type alias or a predicate that is not public is compared when something public names it. Of the row of notes, a function that newly may allocate, fail or copy a buffer is told; what newly happens to a parameter or a result is told only where it makes the function itself copy. Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out.
 
 **Conditions and contracts.** With chapter 32 a signature also carries conditions, and a changed one is not always breaking:
 
@@ -348,7 +374,7 @@ breaking     net/Port: the condition changed from `it in 1..65535` to `it in 102
 
 **Disproved needs a witness, found by a fixed search.** 32.9 proves; it does not produce a value when it fails. So when "*a* implies *b*" is not proved, the tool looks for values of the places that meet the assumptions and *a*, and not *b*. The search is fixed in every detail, so that every compiler reaches the same verdict:
 
-1. It applies only when the assumptions and both conditions are built from comparisons of integers and counts. For floats, flags, null, enum cases, type tests and opaque conditions there is no search: a proof gives compatible, and anything else is not decided.
+1. It applies only when the assumptions and both conditions are built from comparisons of integers and counts, from flags, and from tests for null. A flag, and whether a place holds null, is a place with the values 0 and 1. For floats, enum cases, type tests and opaque conditions there is no search: a proof gives compatible, and anything else is not decided.
 2. The places are numbered once for the two versions together, by 32.9's rule, reading in this order, and a place keeps the first number it gets: the old condition; the new condition; then the standing assumptions, which are the old `requires` clauses in the order they are declared, the type conditions of the parameters in the order of the parameters and then of the result, and last the other assumptions (`count >= 0`, the relations of 32.6), parameter by parameter in the same order and then the result.
 3. The candidates of a place are a set: each constant that a written comparison names for it, in the assumptions or either condition (declared type conditions and contracts included), read with the places on one side and the number on the other and divided by the factor of the place, rounded down (`3 * x != 21` names 7), that constant plus one and minus one, zero, and the two ends of its base type. The bounds a built-in integer type has by itself (32.9) give those two ends only, with no neighbours. Values outside the base type are dropped, duplicates count once, and the set is sorted in increasing order. An `Int` parameter compared only with 0 and 1 has exactly six candidates: the least `Int`, -1, 0, 1, 2 and the greatest `Int`.
 4. Assignments are tried in lexicographic order of the places' numbers, the highest-numbered place changing fastest. Each complete assignment counts as one, whether or not it meets the assumptions, and the search stops after 4,096.
@@ -357,7 +383,8 @@ breaking     net/Port: the condition changed from `it in 1..65535` to `it in 102
 With no proof and no witness the outcome is not decided.
 
 - All the `requires` of a function are compared as one condition, their conjunction, and so are its `ensures`. What counts is the meaning, not the number of clauses: a clause that is added and already follows from the others, or a redundant one that is removed, is compatible when that is proved.
-- A predicate is the same when it has the same full name and is applied to the same arguments. The metadata holds a digest of each predicate's body and of the functions it calls; when one differs, the outcome is not decided.
+- A clause joined by `and` is read as its parts, so that one part that cannot be decided does not hide what the others say.
+- A predicate is the same when it has the same full name and is applied to the same arguments. The metadata holds a digest of each predicate's body and of the functions it calls; when one differs, the outcome is not decided. The report says so once, under the name of the predicate, and not at each condition that calls it.
 
 | Change | Verdict |
 |---|---|
@@ -372,7 +399,7 @@ With no proof and no witness the outcome is not decided.
 | `@NoFail`, `@NoAlloc`, `@NoSuspend`, `@NoCopy` on a `pub` function | Removing one is breaking. Adding one is compatible, with two exceptions that are breaking: on a trait method or an `open` method, whose implementations and overrides in other packages must now meet it; and `@NoCopy` on a function with an `inout` collection or string parameter, which moves a copy to its callers |
 | `@Live` on a method (33.2) | Adding it is breaking: a caller can now be refused. Removing it is compatible |
 | `@MustConsume` on a type, `@Consumes` on a method | Adding `@MustConsume` is breaking. Removing `@Consumes` from a method of a `@MustConsume` type is breaking. Adding `@Consumes` is breaking when the type has a `@Live` method, since a call after it can now be refused, and compatible otherwise. Removing `@MustConsume` is compatible |
-| A method added to a `pub` trait with no default body | Breaking: every implementation in another package stops compiling |
+| A method added to a `pub` trait with no default body, or one that loses its default body | Breaking: every implementation in another package that does not write it stops compiling |
 | A trait an `extend` block no longer implements for a type, or implements for fewer (`extend<T> List<T>: Show` becoming `extend<T: Ord> List<T>: Show`) | Breaking: a value used as that trait stops compiling. One newly implemented is compatible |
 | A case added to a `pub` enum | A **note**: a `match` in another package that names every case, with no `else`, stops compiling ([8.2](08-control-flow.md#82-match)). It is not breaking, so that an enum can grow in a minor version, as it could before |
 | Any other declaration added | Compatible |

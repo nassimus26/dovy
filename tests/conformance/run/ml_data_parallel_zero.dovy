@@ -170,7 +170,7 @@ fun main() {
     print("same parameters after losing nodes: ${apart(nets[3], nets[0]) < f32(0.0001)}")
 
     // A checkpoint of the stage-3 run, resumed at stage 2.
-    let path = "${os.tempDir()}/zero-checkpoint.safetensors"
+    let path = "${os.tempDir()}/zero-checkpoint-${__wallNanos()}.safetensors"
     lossy.save(path).ok() ?? fail("save")
     let again = makeNet()
     let againOpt = Adam(again.parameters(), rate = f32(0.005))

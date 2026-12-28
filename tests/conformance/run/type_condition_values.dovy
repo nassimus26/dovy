@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition on the fields of a value (32.2): `it.lo <= it.hi` is known
+// wherever such a value is read, and every change of a field is proved or
+// checked before it is made.
+
+import json
+
+enum Length {
+    Metre
+    Foot
+}
+
+value Span(lo: Int, hi: Int)
+value Room(name: String, items: List<Int>, share: f64, unit: Length, open: Bool, note: String?)
+value Line(at: Ordered, name: String)
+
+type Ordered = Span where it.lo <= it.hi
+type Low = Ordered where it.lo >= 0 and it.hi % 2 == 0
+type Full = Room where it.items.count > 0 and it.name.byteCount <= 5 and it.share < 1.0 and it.unit == Length.Metre and it.open and it.note != null
+
+value Doc(span: Ordered)
+
+fun size(s: Ordered): Int {
+    // Known in the body.
+    assert s.hi - s.lo >= 0
+    return s.hi - s.lo
+}
+
+fun made(a: Int, b: Int): Ordered = if a <= b then Span(a, b) else Span(b, a)
+
+fun first(r: Full): Int = r.items[0]
+
+fun widen(s: inout Ordered, by: Int) {
+    if by > 0 {
+        s.hi += by
+    }
+}
+
+class Held(pub var span: Ordered)
+
+fun main() {
+    print("${size(made(3, 1))} ${size(Span(2, 9))}")
+    var s: Ordered = Span(1, 4)
+    s.hi = 9
+    s.lo += 2
+    widen(&s, 5)
+    print("${s.lo} ${s.hi} ${size(s)}")
+    let held = Held(s)
+    held.span.lo = 4
+    print(held.span.hi)
+    var line = Line(Span(0, 3), "a")
+    line.at.hi = 8
+    line.name = "b"
+    var all: List<Ordered> = [Span(1, 2), Span(3, 4)]
+    all[1].hi = 7
+    print("$all ${catchFailure { all[0].lo = 5 } is Err}")
+    print("${line.at.lo} ${line.at.hi} ${line.name}")
+    print([Span(1, 2), Span(3, 2), Span(-1, 2), Span(1, 3)].map { it is Ordered })
+    print([Span(1, 2), Span(3, 2), Span(-1, 2), Span(1, 3)].map { it is Low })
+    let room = Room("hall", [7], 0.5, Length.Metre, true, "x")
+    print("${first(room)} ${room is Full}")
+    print("${Room("hall", [], 0.5, Length.Metre, true, "x") is Full}")
+    print("${Room("hall", [1], 0.5, Length.Foot, true, "x") is Full} ${Room("hall", [1], 0.5, Length.Metre, true, null) is Full}")
+    print(json.decodeChecked<Doc>("{\"span\": {\"lo\": 1, \"hi\": 2}}"))
+    print(json.decodeChecked<Doc>("{\"span\": {\"lo\": 3, \"hi\": 2}}"))
+    let plain: Span = s
+    print((plain as? Ordered) != null)
+    s = plain
+    print(size(s))
+    s.lo = 20
+}

@@ -714,6 +714,8 @@ struct Info {
     counted: bool,
     /// Object locks the frame holds on it.
     locks: i32,
+    /// The tag of an enum of so many variants, whose number is below it.
+    variants: Option<i64>,
 }
 
 impl Info {
@@ -733,6 +735,7 @@ impl Info {
             alts: Vec::new(),
             counted: false,
             locks: 0,
+            variants: None,
         }
     }
 }
@@ -1225,8 +1228,22 @@ impl<'a> Prover<'a> {
             if f.eq.is_none() {
                 f.ne.insert(k);
             }
+            // Every variant refused: no value takes this path.
+            if let Some(n) = st.syms.get(&s).and_then(|i| i.variants) {
+                return f.eq.is_some() || !(0..n).all(|v| f.ne.contains(&v));
+            }
         }
         true
+    }
+
+    /// How many variants the enum has whose tag is read from a local.
+    fn tag_of(&self, o: &Operand) -> Option<i64> {
+        let Operand::Copy(Place { base: Base::Local(l), offset: 0, ty }) = o else { return None };
+        let MTy::Agg(layout) = self.func.locals[l.0 as usize] else { return None };
+        let layout = self.program.layout(layout);
+        let tag = layout.fields.first().is_some_and(|f| f.offset == 0);
+        (tag && !ty.is_agg() && !layout.refs.is_empty() && !layout.variants.is_empty())
+            .then_some(layout.variants.len() as i64)
     }
 
     // ------------------------------------------------------------ counts
@@ -1246,6 +1263,15 @@ impl<'a> Prover<'a> {
         match v {
             Av::Ptr(Region::Obj(s), _) => Av::Sym(s),
             v => v,
+        }
+    }
+
+    /// Whether `v` is null for sure.
+    fn null(st: &State, v: Av) -> bool {
+        match v {
+            Av::Int(n) => n == 0,
+            Av::Sym(s) => st.facts.get(&s).is_some_and(|f| f.eq == Some(0)),
+            _ => false,
         }
     }
 
@@ -1604,6 +1630,12 @@ impl<'a> Prover<'a> {
             if !self.stmt(&mut st, &s.kind, s.unwind, &pos, born, &mut out)? {
                 return Ok(out);
             }
+            // A call of a function that never returns ends the path: what is
+            // held here is let go of as it fails, which was looked at above.
+            let last = si + 1 == block.stmts.len() && block.term == Terminator::Unreachable;
+            if last && matches!(s.kind, Stmt::Call { callee: Callee::Func(_) | Callee::Indirect(_), .. }) {
+                return Ok(out);
+            }
             let dead = &self.dead_after[b as usize][si];
             for l in dead {
                 let keys: Vec<_> = st
@@ -1800,6 +1832,7 @@ impl<'a> Prover<'a> {
                     | R::MonitorWait
                     | R::MonitorRewait
                     | R::MonitorEnterPair
+                    | R::MonitorEnterOrder
                     | R::MonitorExitPair
                     | R::TaskFailure
                     | R::TaskDropFailure
@@ -1927,6 +1960,13 @@ impl<'a> Prover<'a> {
                 me.make_owned(st, r, off, &me.program.layout(STRING).refs, born);
             }
         };
+        // The runtime goes by the table: with one, it counts the data. Only a
+        // null that was written says so: one that a test found (`x as? T`
+        // compared with null) has a null table too, or its path is never
+        // taken.
+        if matches!(rt, R::RetainDyn | R::ReleaseDyn) && vals[0] == Av::Int(0) && !Self::null(st, vals[1]) {
+            return self.fail(pos, "counts a trait value whose data is gone and whose table is not".into());
+        }
         match rt {
             R::Retain | R::RetainStr | R::RetainDyn => self.retain(st, vals[0], false, pos)?,
             R::Release | R::ReleaseStr | R::ReleaseDyn | R::ReleaseInto | R::ReleaseExact => {
@@ -1992,6 +2032,14 @@ impl<'a> Prover<'a> {
                 }
                 _ => return self.fail(pos, "makes a list unique without the address of its slot".into()),
             },
+            // Borrowed, as what is read from a block is.
+            R::WeakPeek => {
+                let d = dest.expect("the runtime function has a result");
+                let (r, off) = self.resolve(st, d, pos, born)?;
+                let s = self.new_sym(st, Origin::Heap, born);
+                self.write(st, r, off, MTy::Ptr, Av::Sym(s));
+                return Ok(true);
+            }
             R::Alloc | R::WeakLoad | R::TaskFailure | R::OnceFailure => {
                 let d = dest.expect("the runtime function has a result");
                 let (r, off) = self.resolve(st, d, pos, born)?;
@@ -2049,8 +2097,12 @@ impl<'a> Prover<'a> {
         Ok(match rv {
             Rvalue::Use(o) => self.operand(st, o, pos, born)?,
             Rvalue::Bin(op, num, a, b, _) => {
+                let tag = self.tag_of(a);
                 let (a, b) = (self.operand(st, a, pos, born)?, self.operand(st, b, pos, born)?);
                 let int = matches!(num, Num::Int { .. });
+                if let (Some(n), Av::Sym(s)) = (tag, a) {
+                    self.info(st, s).variants = Some(n);
+                }
                 match (op, a, b) {
                     (BinOp::Eq | BinOp::Ne, Av::Int(x), Av::Int(y)) if int => {
                         Av::Int(i64::from((x == y) == (*op == BinOp::Eq)))

@@ -5,16 +5,16 @@
 // patterns, and the built-in operations, as in
 // crates/dovy_mir/src/lower.rs.
 
-import check.{Body, Expr, Pat, Lit}
-import check.{E_LOCAL, E_BLOCK, E_CALL}
-import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
-import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
-import check.{B_EQ, B_GE, B_LE, B_LT}
 import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL, BI_TO_C, BI_FROM_C}
+import check.{B_EQ, B_GE, B_LE, B_LT}
+import check.{Body, Expr, Pat, Lit}
+import check.{E_LOCAL, E_FIELD, E_BLOCK, E_CALL, E_UPCAST}
+import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
+import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
-import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, Const, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
 import mir.{localPlace, runtimeSymbol, hexOf, textOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS, OBJECT_HEADER, TYPE_INFO_WORDS}
+import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 
 extend Lower {
     // Room for the digits of a number shown in a function's own memory.
@@ -114,6 +114,13 @@ extend FnLower {
             push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FmtHex)), [Operand.Addr(out), n]))
             return own(Val.Mem(out), STR)
         }
+        // A check of the compiler's own that every call proves.
+        if b == BI_REQUIRE and body.proved.contains(e) {
+            return Val.None
+        }
+        if b == BI_REQUIRE and self.always(args[0], 1) {
+            return Val.None
+        }
         if b == BI_REQUIRE or b == BI_ASSERT {
             let cv = expr(args[0])
             let c = op(cv, MTy.I8)
@@ -142,7 +149,7 @@ extend FnLower {
                 return v
             }
             let value = op(v, numTy(from))
-            let st = site(e)
+            let st = siteOf(e, e)
             let out = compute(numTy(to), Rvalue.Cast(from, to, value, st))
             if ty(e) == CHAR {
                 // A Unicode scalar value: at most 0x10FFFF, and not a
@@ -273,12 +280,142 @@ extend FnLower {
         return payload(v, vt)
     }
 
+    // The object that `m[key]` reads from a map, or null, not counted: for
+    // a read that comes next. Only for a key whose `hash` and `==` run no
+    // code of the program, which could change the map.
+    fun entry(e: Int): Val? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.items.count != 1 {
+            return null
+        }
+        let def = l.hir.funcs[x.a]
+        if def.name != "Map.get" or l.cx.source(x.a).file != l.preludeFile {
+            return null
+        }
+        let from = body.exprs[x.b].kind
+        let key = x.items[0]
+        if (from != E_LOCAL and from != E_FIELD) or mayWrite(key) {
+            return null
+        }
+        let kt = ty(key)
+        let mt = ty(x.b)
+        let object = l.tys.inner(ty(e)) ?? return null
+        if not l.isClass(object) or (kt != STR and (l.managed(kt) or l.tys.adtOf(kt) >= 0)) {
+            return null
+        }
+        let find = l.mapFind
+        if find < 0 {
+            return null
+        }
+        let mapTy = l.mty(mt) ?? return null
+        let keyTy = l.mty(kt) ?? return null
+        let pair = l.listElem(l.fieldTy(mt, 0)) ?? return null
+        let pairs = l.field(mt, 0) ?? return null
+        let second = l.field(pair, 1) ?? return null
+        let map = mem(expr(x.b), mapTy)
+        let k = arg(expr(key), keyTy)
+        let at = temp(MTy.I64)
+        let callee = Callee.Func(l.funcId(find, substAll(x.tys)))
+        push(Stmt.Call(at, callee, [Operand.Addr(map), k]))
+        let out = temp(MTy.Ptr)
+        assign(out, Rvalue.Use(intOp(0, MTy.Ptr)))
+        let s = l.noSite()
+        let found = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, Num.Int(64, true), Operand.Copy(at), intOp(0, MTy.I64), s))
+        let yes = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(found, yes, join), yes)
+        let place = elemPlace(Operand.Copy(map.field(pairs.offset, MTy.Ptr)), Operand.Copy(at), pair)
+        if place != null {
+            assign(out, Rvalue.Use(Operand.Copy(place.field(second.offset, second.ty))))
+        }
+        termTo(Terminator.Goto(join), join)
+        return Val.Op(Operand.Copy(out))
+    }
+
+    // The object that `e` reads from a weak field or from an entry of a
+    // map, or null, not counted: for a read that comes next, before any
+    // code that could let go of it. The target of a weak field only when no
+    // other fiber can reach it (chapter 10.12).
+    internal fun peek(e: Int): Val? {
+        let found = entry(e)
+        if found != null {
+            return found
+        }
+        let x = body.exprs[e]
+        if x.kind != E_FIELD or not l.isWeak(ty(x.a), x.b) or l.shareable(ty(e)) {
+            return null
+        }
+        let p = place(e) ?? return null
+        let out = temp(MTy.Ptr)
+        push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.WeakPeek)), [Operand.Copy(p)]))
+        return Val.Op(Operand.Copy(out))
+    }
+
+    // The object that `base` reads from a weak field or from an entry of a
+    // map, counted for the one method that `access` calls on it: a count
+    // that `mir/lent.dovy` takes out again where nothing can let go of the
+    // object meanwhile. What was made to reach the object is let go of
+    // before a method that may change it (chapter 25.5).
+    fun peekHeld(base: Int, tmp: Int, access: Int): Val? {
+        let x = body.exprs[access]
+        if x.kind != E_CALL or x.b < 0 {
+            return null
+        }
+        let kind = l.hir.funcs[x.a].kind
+        if not [FuncKind.Method, FuncKind.MutMethod, FuncKind.Extension, FuncKind.Getter].contains(kind) {
+            return null
+        }
+        var on = body.exprs[x.b]
+        if on.kind == E_UPCAST {
+            on = body.exprs[on.a]
+        }
+        if on.kind != E_LOCAL or on.a != tmp {
+            return null
+        }
+        let t = ty(base)
+        if l.shareable(t) {
+            return null
+        }
+        openTemps()
+        let v = peek(base) ?? {
+            closeTemps()
+            return null
+        }
+        let p = placeOf(v)
+        if p != null {
+            func.peeked.add(p.local)
+        }
+        noteOrigin(v, base)
+        retain(v, t)
+        let held = own(v, t)
+        if mayWrite(access) {
+            return settle(held, t)
+        }
+        // They stay, for the statement to let go of.
+        tempScopes.removeLast()
+        return held
+    }
+
     // `base?.access`.
     internal fun safeAccess(t: Type, base: Int, tmp: Int, access: Int): Val {
         let bt = ty(base)
         let rm = l.mty(t)
         let result = if rm != null then temp(rm) else null
-        let v = subject(base, access)
+        // One field read through a weak reference or an entry of a map, and
+        // nothing else.
+        let read = body.exprs[access]
+        let direct = read.kind == E_FIELD and body.exprs[read.a].kind == E_LOCAL and body.exprs[read.a].a == tmp
+        let one = direct and (l.isWeak(ty(read.a), read.b) or not l.managed(ty(access)))
+        let seen = if one then peek(base) else peekHeld(base, tmp, access)
+        var v = seen ?? subject(base, access)
+        if seen == null {
+            // What the access runs may empty the place `base` was read from:
+            // the value stays held, as the receiver of a call is.
+            let writes = if inHeap(v) then mayWrite(access) else argsWrite(access)
+            if writes and loose(v, base, true) {
+                v = hold(v, base)
+            }
+        }
         let some = someFlag(v, bt)
         let yes = newBlock()
         let no = newBlock()
@@ -402,6 +539,9 @@ extend FnLower {
         let result = if rm != null then temp(rm) else null
         let join = newBlock()
         for arm in x.arms {
+            if body.neverTaken.contains(arm.pat) {
+                continue
+            }
             let next = newBlock()
             if arm.pat >= 0 and x.a >= 0 {
                 matchPat(arm.pat, place, sty, next)
@@ -423,16 +563,16 @@ extend FnLower {
     fun placeIn(v: Val, m: MTy?): Place? {
         match v {
             Val.Mem(p) -> return p
-            Val.Op(o) -> {
+            Val.Op(o)  -> {
                 match o {
                     Operand.Copy(p) -> return p
-                    else -> {}
+                    else            -> {}
                 }
                 let t = temp(m ?? MTy.I64)
                 assign(t, Rvalue.Use(o))
                 return t
             }
-            Val.None -> return null
+            Val.None   -> return null
         }
     }
 
@@ -512,6 +652,9 @@ extend FnLower {
             while i < pat.items.count {
                 let fty = l.fieldTy(t, pat.places[i])
                 let f = l.field(t, pat.places[i])
+                if f != null {
+                    l.knowField(func, ptr.local, OBJECT_HEADER + f.offset, t, pat.places[i])
+                }
                 matchPat(pat.items[i], if f != null then Place(true, ptr.local, OBJECT_HEADER + f.offset, f.ty) else null, fty, failB)
                 i += 1
             }
@@ -689,8 +832,7 @@ extend FnLower {
         // instance's method table (5.6).
         let slot = l.dispatchSlot(adt, f)
         if slot >= 0 {
-            let objp = temp(MTy.Ptr)
-            assign(objp, Rvalue.Use(op(v, MTy.Ptr)))
+            let objp = localPlace(objectLocal(op(v, MTy.Ptr)), MTy.Ptr)
             let info = temp(MTy.Ptr)
             assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
             let at = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + slot), MTy.Ptr)

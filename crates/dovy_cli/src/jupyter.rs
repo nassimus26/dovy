@@ -208,8 +208,8 @@ pub(crate) fn split(cell: &str, number: usize) -> Result<Parts, String> {
         use SyntaxKind::*;
         match kind {
             IMPORT => parts.imports.push(text.trim().to_string()),
-            FUN_DECL | VALUE_DECL | CLASS_DECL | TRAIT_DECL | ENUM_DECL | TYPE_ALIAS | ANNOTATION_DECL | CONST_DECL
-            | LET_DECL => {
+            FUN_DECL | VALUE_DECL | CLASS_DECL | TRAIT_DECL | ENUM_DECL | TYPE_ALIAS | ANNOTATION_DECL | FACT_DECL
+            | CONST_DECL | LET_DECL => {
                 let key = name_of(&node).map_or_else(|| text.clone(), |n| format!("{kind:?} {n}"));
                 parts.decls.push((key, text));
             }

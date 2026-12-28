@@ -9,6 +9,7 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, SyntaxNode, TextRange, TextSize};
 
 use super::analysis::{Analysis, Target, short};
+use super::known;
 
 /// A problem shown in the editor: an error or warning of the checker, or
 /// a lint.
@@ -50,7 +51,8 @@ impl FixClass {
 
 pub struct Action {
     pub title: String,
-    /// `quickfix`, `refactor.extract`, `refactor.inline`, `refactor.rewrite`.
+    /// `quickfix`, `refactor.extract`, `refactor.inline`, `refactor.rewrite`,
+    /// `source.fixAll.dovy`.
     pub kind: &'static str,
     /// The problem it fixes.
     pub problem: Option<usize>,
@@ -58,19 +60,32 @@ pub struct Action {
     pub preferred: bool,
     /// A quick fix's class; refactorings have none.
     pub class: Option<FixClass>,
+    /// The problems it removes the useless tests of: such an edit is tried
+    /// before it is offered (`trial.rs`).
+    pub tests: Vec<usize>,
 }
 
 /// Every problem of the program's files: the checker's, then the lints.
 pub fn problems(a: &Analysis) -> Vec<Problem> {
     let mut out: Vec<Problem> = Vec::new();
-    let checker = a.diags.iter().map(|d| (d, 1)).chain(a.hir.warnings.iter().map(|d| (d, 2)));
+    let warnings = a.hir.warnings.iter().map(|d| (d, 2));
+    // What is true and may be wanted as it is: only shown here.
+    let hints = a.hir.hints.iter().map(|d| (d, 3));
+    let checker = a.diags.iter().map(|d| (d, 1)).chain(warnings).chain(hints);
     for (d, severity) in checker {
         if a.files.get(d.file).is_some_and(|f| f.user) {
             let unnecessary =
                 d.message.ends_with("is imported but never used") || d.message.starts_with("nothing from");
-            // The checker's whole-program lint of chapter 18.4: an open
-            // class without fields that no code constructs.
-            let code = d.message.ends_with("that is never constructed").then_some("open-class-could-be-trait");
+            // The checker's lints of chapter 18.4 that read more than one
+            // file: an open class without fields that no code constructs,
+            // and a test whose answer is known.
+            let code = if d.message.ends_with("that is never constructed") {
+                Some("open-class-could-be-trait")
+            } else {
+                ["known-condition", "unproved-condition"]
+                    .into_iter()
+                    .find(|l| d.message.strip_prefix(l).is_some_and(|rest| rest.starts_with(": ")))
+            };
             out.push(Problem {
                 file: d.file,
                 range: d.range,
@@ -109,7 +124,7 @@ fn suppressed(a: &Analysis, p: &Problem) -> bool {
     })
 }
 
-fn node_at(a: &Analysis, file: usize, range: TextRange) -> Option<SyntaxNode> {
+pub(super) fn node_at(a: &Analysis, file: usize, range: TextRange) -> Option<SyntaxNode> {
     let root = a.files[file].parse.syntax();
     if range.end() > root.text_range().end() {
         return None;
@@ -487,13 +502,23 @@ fn possible_cycles(a: &Analysis, out: &mut Vec<Problem>) {
 /// the refactorings that apply.
 pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange) -> Vec<Action> {
     let mut out = Vec::new();
+    let mut on_known = false;
     for (i, p) in problems.iter().enumerate() {
         if p.file != file || !(p.range.intersect(range).is_some() || p.range.contains_range(range)) {
             continue;
         }
         let mut add = |title: String, edits: Vec<Edit>, preferred: bool, class: FixClass| {
             if !edits.is_empty() {
-                out.push(Action { title, kind: "quickfix", problem: Some(i), edits, preferred, class: Some(class) });
+                let tests = if p.code == Some("known-condition") { vec![i] } else { Vec::new() };
+                out.push(Action {
+                    title,
+                    kind: "quickfix",
+                    problem: Some(i),
+                    edits,
+                    preferred,
+                    class: Some(class),
+                    tests,
+                });
             }
         };
         let help = p.help.as_deref().unwrap_or("");
@@ -510,8 +535,26 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
             let at = TextRange::empty(p.range.start());
             add("Drop it with `let _ =`".into(), vec![(file, at, "let _ = ".into())], true, FixClass::Proven);
         }
+        if help == "drop `.value`" && a.text(file, p.range).trim() == ".value" {
+            add("Drop `.value`".into(), vec![(file, p.range, String::new())], true, FixClass::Proven);
+        }
         if p.message.contains("is private to") && help.starts_with("mark it `pub`") {
             add("Make it `pub`".into(), make_pub(a, file, p.range), false, FixClass::Compiles);
+        }
+        // A value that is not known to meet the condition of a type (32.13).
+        if p.code == Some("unproved-condition") || p.message.starts_with("this is not known to be a") {
+            if let Some(typed) = between(help, "take it as `", "`") {
+                add(
+                    format!("Declare it `{typed}`"),
+                    type_parameter(a, file, p.range, typed),
+                    false,
+                    FixClass::Compiles,
+                );
+            }
+            if let Some(test) = between(help, "`if ", " { ... }`") {
+                let edits = require_before(a, file, p.range, test, help.contains("put it in a `let`"));
+                add("Test it first with `require`".into(), edits, true, FixClass::Compiles);
+            }
         }
         match p.code {
             Some("unused-binding") => {
@@ -522,6 +565,16 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
                     false,
                     FixClass::Proven,
                 );
+            }
+            Some("known-condition") => {
+                if let Some(known::Cleaned { edits, same, .. }) = known::without(a, file, std::iter::once(p)) {
+                    let what = if p.message.contains("this arm is never taken") { "arm" } else { "test" };
+                    // One known from a value written for a `let` is kept
+                    // until someone chooses.
+                    let class = if same && p.severity == 2 { FixClass::Proven } else { FixClass::Compiles };
+                    add(format!("Remove this {what}"), edits, true, class);
+                }
+                on_known |= p.severity == 2;
             }
             Some("possible-cycle") => {
                 let field = node_at(a, file, p.range)
@@ -551,6 +604,20 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
             }
             _ => {}
         }
+    }
+    // All of them, where the cursor is on one, and for the whole file.
+    let of_file = |p: &&Problem| p.file == file && p.severity == 2 && p.code == Some("known-condition");
+    let tests = || problems.iter().filter(of_file);
+    if tests().next().is_some()
+        && let Some(known::Cleaned { edits, .. }) = known::without(a, file, tests())
+    {
+        let all: Vec<usize> = (0..problems.len()).filter(|&i| of_file(&&problems[i])).collect();
+        let title = "Remove every useless test of this file".to_string();
+        let action = |kind| Action { title, kind, problem: None, edits, preferred: false, class: None, tests: all };
+        if on_known && tests().nth(1).is_some() {
+            out.push(action.clone()("quickfix"));
+        }
+        out.push(action("source.fixAll.dovy"));
     }
     out.extend(add_type(a, file, range));
     out.extend(extract_variable(a, file, range));
@@ -682,6 +749,68 @@ fn missing_arms(a: &Analysis, file: usize, range: TextRange) -> Vec<Edit> {
     }
 }
 
+/// `require(test)` before the statement that `range` is in, where all of
+/// that statement runs. With `named`, the value has no name yet: it is put
+/// in a `let` first, called as `test` calls it.
+fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named: bool) -> Vec<Edit> {
+    let Some((name, ty)) = test.split_once(" is ") else { return Vec::new() };
+    let mut at = node_at(a, file, range);
+    let stmt = loop {
+        let Some(n) = at else { return Vec::new() };
+        let has = |k| n.children_with_tokens().any(|e| e.kind() == k);
+        let may_skip = matches!(
+            n.kind(),
+            IF_EXPR | MATCH_EXPR | LAMBDA | FOR_STMT | WHILE_STMT | SELECT_EXPR | COMPTIME_EXPR | BLOCK | FUN_DECL
+        ) || n.kind() == BIN_EXPR && (has(AND_KW) || has(OR_KW) || has(QUESTION));
+        if may_skip {
+            return Vec::new();
+        }
+        let up = n.parent();
+        if up.as_ref().is_some_and(|p| p.kind() == BLOCK) {
+            break n;
+        }
+        at = up;
+    };
+    let text = &a.files[file].text;
+    let s: usize = stmt.text_range().start().into();
+    let line_start = text[..s].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &text[line_start..s];
+    if !indent.trim().is_empty() {
+        return Vec::new();
+    }
+    let before = TextRange::empty(TextSize::from(line_start as u32));
+    if !named {
+        return vec![(file, before, format!("{indent}require({test})\n"))];
+    }
+    let taken: Vec<&str> = a
+        .func_at(file, range.start().into())
+        .and_then(|f| a.hir.func(f).body.as_ref())
+        .map(|b| b.locals.iter().map(|l| l.name.as_str()).collect())
+        .unwrap_or_default();
+    let mut own = name.to_string();
+    let mut i = 2;
+    while taken.contains(&own.as_str()) {
+        own = format!("{name}{i}");
+        i += 1;
+    }
+    let value = a.text(file, range);
+    vec![(file, before, format!("{indent}let {own} = {value}\n{indent}require({own} is {ty})\n")), (file, range, own)]
+}
+
+/// `typed`, `port: Port`, as the declaration of the parameter it names, of
+/// the function around `range`.
+fn type_parameter(a: &Analysis, file: usize, range: TextRange, typed: &str) -> Vec<Edit> {
+    let Some((name, ty)) = typed.split_once(": ") else { return Vec::new() };
+    let decl = node_at(a, file, range).and_then(|n| n.ancestors().find(|x| x.kind() == FUN_DECL));
+    let Some(list) = decl.and_then(|d| d.children().find(|c| c.kind() == PARAM_LIST)) else { return Vec::new() };
+    let is_it = |p: &SyntaxNode| {
+        p.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == IDENT && t.text() == name)
+    };
+    let param = list.children().find(|p| p.kind() == PARAM && is_it(p));
+    let written = param.and_then(|p| p.children().find(|c| c.kind() == PATH_TYPE));
+    written.map(|t| vec![(file, t.text_range(), ty.to_string())]).unwrap_or_default()
+}
+
 /// `pub` on the declaration of what the problem at `range` names.
 fn make_pub(a: &Analysis, file: usize, range: TextRange) -> Vec<Edit> {
     let Some(occ) = a.occ_at(file, range.start().into()) else { return Vec::new() };
@@ -737,6 +866,7 @@ fn add_type(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
         edits: vec![(file, TextRange::empty(at), label)],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -788,6 +918,7 @@ fn extract_variable(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
         ],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -848,6 +979,7 @@ fn inline_variable(a: &Analysis, file: usize, range: TextRange) -> Option<Action
         edits,
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -970,6 +1102,7 @@ fn extract_function(a: &Analysis, file: usize, range: TextRange) -> Option<Actio
         edits: vec![(file, range, call), (file, TextRange::empty(decl.text_range().end()), new_fun)],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -1139,6 +1272,7 @@ fn inline_function(a: &Analysis, file: usize, range: TextRange) -> Option<Action
         edits: vec![(file, call.text_range(), text)],
         preferred: false,
         class: None,
+        tests: Vec::new(),
     })
 }
 
@@ -1207,6 +1341,7 @@ fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> 
                 edits,
                 preferred: false,
                 class: None,
+                tests: Vec::new(),
             });
         }
     }
@@ -1232,6 +1367,7 @@ fn change_signature(a: &Analysis, file: usize, range: TextRange) -> Vec<Action> 
             edits,
             preferred: false,
             class: None,
+            tests: Vec::new(),
         });
     }
     out

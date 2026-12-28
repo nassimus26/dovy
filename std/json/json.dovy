@@ -122,16 +122,18 @@ pub fun parse(text: String): Result<JsonValue, DecodeError> {
 // well, and the tree reader tells everything that is broken.
 // The constraints of `groups` are checked too.
 pub fun decode<T>(text: String, groups: List<Group> = []): Result<T, DecodeError> {
-    let (out, found) = decodeChecked<T>(text, groups)?
-    if found.count > 0 {
-        let (path, reason) = validation.located(found, "\$")
-        return Err(DecodeError(path, reason))
-    }
-    return Ok(out)
+    return __decodeOr<T, DecodeError>(text, groups, { found -> refused(found) }, { e -> e })
+}
+
+fun refused(found: List<validation.Violation>): DecodeError {
+    let (path, reason) = validation.located(found, "\$")
+    return DecodeError(path, reason)
 }
 
 // The document read as a `T`, with the constraints of 24.1 it breaks: for
-// one who tells them apart, as a controller does in its answer.
+// one who tells them apart, as a controller does in its answer. A field
+// that breaks the condition of its type (32.2) leaves no value to give,
+// and is an error.
 pub fun decodeChecked<T>(text: String, groups: List<Group> = []): Result<(T, List<validation.Violation>), DecodeError> {
     let fast: Result<Result<T, Unread>, Failure> = catchFailure { readWhole<T>(text) }
     match fast {
@@ -141,12 +143,65 @@ pub fun decodeChecked<T>(text: String, groups: List<Group> = []): Result<(T, Lis
         }
         Err(_) -> {}
     }
-    let tree = parse(text)?
-    var (out, found) = validation.decoded<T, DecodeError> { read<T, 0>(tree, "\$") }?
-    if groups.count > 0 {
-        found.addAll(validation.violations(out, only = groups))
+    let (read, found) = treeChecked<T, 0>(parse(text)?, groups)?
+    let out = read ?? return Err(refused(found))
+    return Ok((out[0], found))
+}
+
+// The document read as a `T`, or the error of the caller: `broken` makes
+// it of what the constraints and the conditions of types refuse, and
+// `unread` of why the document is no `T`.
+pub fun __decodeOr<T, E>(
+    text: String,
+    groups: List<Group>,
+    broken: (List<validation.Violation>) -> E,
+    unread: (DecodeError) -> E,
+): Result<T, E> {
+    let fast: Result<Result<T, Unread>, Failure> = catchFailure { readWhole<T>(text) }
+    match fast {
+        Ok(r) -> match r {
+            Ok(out) -> {
+                let found = if groups.count > 0 { validation.violations(out, only = groups) } else { [] }
+                return if found.count > 0 { Err(broken(found)) } else { Ok(out) }
+            }
+            Err(_) -> {}
+        }
+        Err(_) -> {}
     }
-    return Ok((out, found))
+    match parse(text) {
+        Ok(tree) -> return __fromTreeOr<T, 0, E>(tree, groups, broken, unread)
+        Err(e) -> return Err(unread(e))
+    }
+}
+
+// The same, of a document already parsed, with the `@Skip`s of `F`.
+pub fun __fromTreeOr<T, F: Int, E>(
+    tree: JsonValue,
+    groups: List<Group>,
+    broken: (List<validation.Violation>) -> E,
+    unread: (DecodeError) -> E,
+): Result<T, E> {
+    match treeChecked<T, F>(tree, groups) {
+        Ok(r) -> {
+            let out = r.0 ?? return Err(broken(r.1))
+            return if r.1.count > 0 { Err(broken(r.1)) } else { Ok(out[0]) }
+        }
+        Err(e) -> return Err(unread(e))
+    }
+}
+
+// `tree` read as a `T`, alone in a list, with what it breaks; null in its
+// place when it could not be made.
+fun treeChecked<T, F: Int>(tree: JsonValue, groups: List<Group>): Result<(List<T>?, List<validation.Violation>), DecodeError> {
+    let (read, noted) = validation.__decoded<T, DecodeError> { read<T, F>(tree, "\$") }?
+    if read == null {
+        return Ok((null, allBroken<T, F>(tree, noted)))
+    }
+    var found = noted
+    if groups.count > 0 {
+        found.addAll(validation.violations(read[0], only = groups))
+    }
+    return Ok((read, found))
 }
 
 // The document read as a `T` by the direct reader, with nothing but
@@ -164,7 +219,7 @@ fun readWhole<T>(text: String): Result<T, Unread> {
 
 // Read a `T` from a document already parsed. What breaks a constraint of
 // 24.1 is an error, unless `check` is false: then the value is given as
-// it is, inside `validation.decoded`, which tells what it breaks.
+// it is, inside `validation.decode`, which tells what it breaks.
 pub fun fromJson<T>(v: JsonValue, check: Bool = true): Result<T, DecodeError> = __fromTree<T, 0>(v, check)
 
 // The place in `Format` of a form that is no format of its own, such as
@@ -177,12 +232,7 @@ pub fun __fromTree<T, F: Int>(v: JsonValue, check: Bool = true): Result<T, Decod
     if not check {
         return read<T, F>(v, "\$")
     }
-    let (out, found) = validation.decoded<T, DecodeError> { read<T, F>(v, "\$") }?
-    if found.count > 0 {
-        let (path, reason) = validation.located(found, "\$")
-        return Err(DecodeError(path, reason))
-    }
-    return Ok(out)
+    return __fromTreeOr<T, F, DecodeError>(v, [], { found -> refused(found) }, { e -> e })
 }
 
 // The bytes of `text`, then sixteen zero bytes.
@@ -914,7 +964,7 @@ internal class Parser(text: String) {
                 return null
             }
             i = k
-            return f64(if negative { -m } else { m })
+            return if negative { -f64(m) } else { f64(m) }
         }
         if not many and m < 9007199254740992 and scale >= -22 and scale <= 22 {
             var p = 1.0
@@ -980,6 +1030,10 @@ internal class Parser(text: String) {
             while k < i {
                 n = n * 10 + (Int(at(k)) - 48)
                 k += 1
+            }
+            if n == 0 and digits > start {
+                // `-0`, which only a float can hold.
+                return Ok(JsonValue.Number(-0.0))
             }
             return Ok(JsonValue.Integer(if digits > start { -n } else { n }))
         }
@@ -1079,7 +1133,7 @@ fun fitsFloat32(x: f64): Bool = x != x or x - x != 0.0 or (x <= 3.40282346638528
 // `F` is the format whose `@Skip`s hold, its place in `Format`: the trees
 // of TOML and YAML are read here too. One past the last is no format, as
 // for configuration, and two past it every field (`WHOLE`).
-fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
+internal fun read<T, F: Int>(v: JsonValue, path: String): Result<T, DecodeError> {
     comptime if T.name == "JsonValue" {
         return Ok(v)
     } else if T.kind == Nullable {
@@ -1305,7 +1359,7 @@ fun treeOf(x: codec.Datum): JsonValue = match x {
 }
 
 // What a codec reads of `v`.
-fun datumOf(v: JsonValue): codec.Datum = match v {
+internal fun datumOf(v: JsonValue): codec.Datum = match v {
     JsonValue.Null -> codec.Datum.Null
     JsonValue.Str(s) -> codec.Datum.Text(s)
     JsonValue.Integer(n) -> codec.Datum.Int(n)
@@ -1316,7 +1370,7 @@ fun datumOf(v: JsonValue): codec.Datum = match v {
 }
 
 // What a codec read, or its error at `path`.
-fun coded<T>(r: Result<T, codec.CodecError>, path: String): Result<T, DecodeError> = match r {
+internal fun coded<T>(r: Result<T, codec.CodecError>, path: String): Result<T, DecodeError> = match r {
     Ok(x) -> Ok(x)
     Err(e) -> Err(DecodeError(path, e.reason))
 }

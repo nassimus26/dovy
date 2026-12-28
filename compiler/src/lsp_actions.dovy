@@ -19,6 +19,9 @@ internal class Action(internal title: String, internal kind: String, internal pr
     // program does the same after it, "compiles" when someone has to
     // choose it; "" for a refactoring.
     internal var fixClass: String = ""
+    // The problems it removes the useless tests of: such an edit is tried
+    // before it is offered.
+    internal var tests: List<Int> = []
 }
 
 // Every problem of the program's files: the checker's, then the lints.
@@ -30,6 +33,10 @@ internal fun problemsOf(a: Analysis, checked: Checked): List<LspProblem> {
     }
     for d in checked.warnings {
         addChecker(a, d, 2, &out)
+    }
+    // What is true and may be wanted as it is: only shown here.
+    for d in checked.hints {
+        addChecker(a, d, 3, &out)
     }
     var lints: List<LspProblem> = []
     unusedBindings(a, &lints)
@@ -64,10 +71,15 @@ fun addChecker(a: Analysis, d: Problem, severity: Int, out: inout List<LspProble
     }
     let p = LspProblem(d.file, d.start, end, d.message, if d.help == "" then null else d.help, severity)
     p.unnecessary = d.message.endsWith("is imported but never used") or d.message.startsWith("nothing from")
-    // The checker's whole-program lint of chapter 18.4: an open class
-    // without fields that no code constructs.
+    // The checker's lints of chapter 18.4 that read more than one file: an
+    // open class without fields that no code constructs, and a test whose
+    // answer is known.
     if d.message.endsWith("that is never constructed") {
         p.code = "open-class-could-be-trait"
+    } else if d.message.startsWith("known-condition: ") {
+        p.code = "known-condition"
+    } else if d.message.startsWith("unproved-condition: ") {
+        p.code = "unproved-condition"
     }
     out.add(p)
 }
@@ -80,7 +92,7 @@ fun lint(file: Int, s: Int, e: Int, message: String, help: String, severity: Int
 }
 
 // The node around `s..e` of `file`, or -1.
-fun nodeIn(a: Analysis, file: Int, s: Int, e: Int): Int {
+internal fun nodeIn(a: Analysis, file: Int, s: Int, e: Int): Int {
     let tree = a.files[file].tree
     if e > tree.text.byteCount or s < 0 {
         return -1
@@ -193,7 +205,7 @@ fun traitNamed(a: Analysis, name: String): Int {
     return -1
 }
 
-fun adtNamed(a: Analysis, name: String): Int {
+internal fun adtNamed(a: Analysis, name: String): Int {
     var i = 0
     while i < a.program.adts.count {
         if a.program.adts[i].name == name {
@@ -534,6 +546,7 @@ fun possibleCycles(a: Analysis, out: inout List<LspProblem>) {
 // refactorings that apply.
 internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: Int, e: Int): List<Action> {
     var out: List<Action> = []
+    var onKnown = false
     var i = 0
     while i < problems.count {
         let p = problems[i]
@@ -556,13 +569,39 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
         if p.message.startsWith("the result of this call is dropped") {
             add(&out, "Drop it with `let _ =`", [Edit(file, p.start, p.start, "let _ = ")], true, i, "proven")
         }
+        if help == "drop `.value`" and a.text(file, p.start, p.end).trim() == ".value" {
+            add(&out, "Drop `.value`", [Edit(file, p.start, p.end, "")], true, i, "proven")
+        }
         if p.message.contains("is private to") and help.startsWith("mark it `pub`") {
             add(&out, "Make it `pub`", makePub(a, file, p.start), false, i, "compiles")
         }
         let code = p.code ?? ""
+        // A value that is not known to meet the condition of a type (32.13).
+        if code == "unproved-condition" or p.message.startsWith("this is not known to be a") {
+            let typed = between(help, "take it as `", "`")
+            if typed != null {
+                add(&out, "Declare it `$typed`", typeParameter(a, file, p.start, p.end, typed), false, i, "compiles")
+            }
+            let test = between(help, "`if ", " { ... }`")
+            if test != null {
+                let edits = requireBefore(a, file, p.start, p.end, test, help.contains("put it in a `let`"))
+                add(&out, "Test it first with `require`", edits, true, i, "compiles")
+            }
+        }
         if code == "unused-binding" {
             let text = a.text(file, p.start, p.end)
             add(&out, "Rename to `_$text`", renameAll(a, file, p.start, "_$text"), false, i, "proven")
+        } else if code == "known-condition" {
+            let cleaned = withoutTests(a, file, [p])
+            if cleaned != null {
+                let what = if p.message.contains("this arm is never taken") then "arm" else "test"
+                // One known from a value written for a `let` is kept until
+                // someone chooses.
+                let fixClass = if cleaned.same and p.severity == 2 then "proven" else "compiles"
+                add(&out, "Remove this $what", cleaned.edits, true, i, fixClass)
+                out[out.count - 1].tests = [i]
+            }
+            onKnown = onKnown or p.severity == 2
         } else if code == "possible-cycle" {
             let tree = a.files[file].tree
             let field = ancestorOf(tree, nodeIn(a, file, p.start, p.end), [Kind.FIELD, Kind.BODY_FIELD])
@@ -589,6 +628,27 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
             }
         }
         i += 1
+    }
+    // All of them, where the cursor is on one, and for the whole file.
+    let tests = problems.filter { p -> p.file == file and p.severity == 2 and p.code == "known-condition" }
+    let cleaned = if tests.isEmpty then null else withoutTests(a, file, tests)
+    if cleaned != null {
+        let title = "Remove every useless test of this file"
+        var all: List<Int> = []
+        for k in 0..<problems.count {
+            let p = problems[k]
+            if p.file == file and p.severity == 2 and p.code == "known-condition" {
+                all.add(k)
+            }
+        }
+        if onKnown and tests.count > 1 {
+            let every = Action(title, "quickfix", -1, cleaned.edits, false)
+            every.tests = all
+            out.add(every)
+        }
+        let whole = Action(title, "source.fixAll.dovy", -1, cleaned.edits, false)
+        whole.tests = all
+        out.add(whole)
     }
     for x in addType(a, file, s, e) {
         out.add(x)
@@ -634,7 +694,7 @@ fun between(text: String, open: String, close: String): String? {
 
 fun isBlank(text: String): Bool = text.trim() == ""
 
-fun lineStartOf(text: String, at: Int): Int {
+internal fun lineStartOf(text: String, at: Int): Int {
     var i = at
     while i > 0 and text.__byte(i - 1) != 10 {
         i -= 1
@@ -819,6 +879,95 @@ fun missingArms(a: Analysis, file: Int, s: Int, e: Int): List<Edit> {
 }
 
 // `pub` on the declaration of what the problem at `s` names.
+const MAY_SKIP: List<Kind> = [Kind.IF_EXPR, Kind.MATCH_EXPR, Kind.LAMBDA, Kind.FOR_STMT, Kind.WHILE_STMT, Kind.SELECT_EXPR, Kind.COMPTIME_EXPR, Kind.BLOCK, Kind.FUN_DECL]
+const SKIP_WORDS: List<Kind> = [Kind.AND_KW, Kind.OR_KW, Kind.QUESTION]
+
+// `require(test)` before the statement that `s..e` is in, where all of that
+// statement runs. With `isNamed`, the value has no name yet: it is put in a
+// `let` first, called as `test` calls it.
+fun requireBefore(a: Analysis, file: Int, s: Int, e: Int, test: String, isNamed: Bool): List<Edit> {
+    let cut = test.__find(" is ", 0)
+    if cut < 0 {
+        return []
+    }
+    let name = test.__slice(0, cut)
+    let ty = test.__slice(cut + 4, test.byteCount)
+    let tree = a.files[file].tree
+    var n = nodeIn(a, file, s, e)
+    while true {
+        if n < 0 or MAY_SKIP.contains(tree.kinds[n]) {
+            return []
+        }
+        if tree.kinds[n] == Kind.BIN_EXPR and childrenOf(tree, n).any({ c -> SKIP_WORDS.contains(tree.kinds[c]) }) {
+            return []
+        }
+        let p = tree.parents[n]
+        if p >= 0 and tree.kinds[p] == Kind.BLOCK {
+            break
+        }
+        n = p
+    }
+    let text = a.files[file].text
+    let st = tree.starts[n]
+    let ls = lineStartOf(text, st)
+    let indent = text.__slice(ls, st)
+    if not isBlank(indent) {
+        return []
+    }
+    if not isNamed {
+        return [Edit(file, ls, ls, "${indent}require($test)\n")]
+    }
+    var taken: List<String> = []
+    let f = a.funcAt(file, s)
+    let b = if f >= 0 then a.body(f) else null
+    if b != null {
+        taken = b.locals.map { l -> l.name }
+    }
+    var own = name
+    var i = 2
+    while taken.contains(own) {
+        own = "$name$i"
+        i += 1
+    }
+    let given = a.text(file, s, e)
+    return [Edit(file, ls, ls, "${indent}let $own = $given\n${indent}require($own is $ty)\n"), Edit(file, s, e, own)]
+}
+
+// `typed`, `port: Port`, as the declaration of the parameter it names, of
+// the function around `s..e`.
+fun typeParameter(a: Analysis, file: Int, s: Int, e: Int, typed: String): List<Edit> {
+    let cut = typed.__find(": ", 0)
+    if cut < 0 {
+        return []
+    }
+    let name = typed.__slice(0, cut)
+    let tree = a.files[file].tree
+    let decl = ancestorOf(tree, nodeIn(a, file, s, e), [Kind.FUN_DECL])
+    if decl < 0 {
+        return []
+    }
+    for list in childrenOf(tree, decl) {
+        if tree.kinds[list] != Kind.PARAM_LIST {
+            continue
+        }
+        for p in childrenOf(tree, list) {
+            let parts = childrenOf(tree, p)
+            let isIt = tree.kinds[p] == Kind.PARAM and parts.any { c ->
+                tree.kinds[c] == Kind.IDENT and a.text(file, tree.starts[c], tree.ends[c]) == name
+            }
+            if not isIt {
+                continue
+            }
+            for c in parts {
+                if tree.kinds[c] == Kind.PATH_TYPE {
+                    return [Edit(file, tree.starts[c], tree.ends[c], typed.__slice(cut + 2, typed.byteCount))]
+                }
+            }
+        }
+    }
+    return []
+}
+
 fun makePub(a: Analysis, file: Int, s: Int): List<Edit> {
     let occ = a.occAt(file, s) ?? return []
     let d = a.defOf(occ.target) ?? return []

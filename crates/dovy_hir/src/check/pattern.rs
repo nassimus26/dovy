@@ -4,6 +4,7 @@
 //! `match` and patterns (chapter 8.2).
 
 use super::*;
+use crate::conds::{LEAST, MOST};
 use crate::{Arm, Pat, PatId, PatKind};
 
 /// The names a pattern binds. Inside the second and later alternatives of
@@ -80,7 +81,12 @@ impl BodyCk<'_> {
             } else if let Some(t) = sty {
                 if let Some(p) = kids.first().filter(|n| is_pattern(n.kind())) {
                     let errors = self.cx.diags.len();
-                    pat = Some(self.top_pattern(p, t, null_seen));
+                    let top = self.top_pattern(p, t, null_seen);
+                    if let Some(s) = scrutinee {
+                        let t = self.tags_of(s);
+                        self.tag_pattern(top, &t);
+                    }
+                    pat = Some(top);
                     if self.cx.diags.len() > errors {
                         bad.push(arms.len());
                     }
@@ -325,14 +331,20 @@ impl BodyCk<'_> {
                 let alts: Vec<SyntaxNode> = node.children().filter(|n| is_pattern(n.kind())).collect();
                 let start = binds.list.len();
                 let mut out = Vec::new();
+                // A name meets a condition when each alternative says so.
+                let before = self.met.len();
+                let mut common = Vec::new();
                 for (i, alt) in alts.iter().enumerate() {
                     if i == 0 {
                         out.push(self.pattern(alt, ty, binds));
+                        common = self.met.split_off(before);
                         continue;
                     }
                     let first = binds.list[start..].to_vec();
                     let mut b = Binds { list: Vec::new(), first: Some(first.clone()), rests: binds.rests.clone() };
                     out.push(self.pattern(alt, ty, &mut b));
+                    let met = self.met.split_off(before);
+                    common.retain(|m| met.contains(m));
                     for (name, ..) in first.iter().filter(|(n, ..)| !b.list.iter().any(|(m, ..)| m == n)) {
                         self.error_help(
                             alt.text_range(),
@@ -341,6 +353,7 @@ impl BodyCk<'_> {
                         );
                     }
                 }
+                self.met.append(&mut common);
                 PatKind::Or(out)
             }
             BIND_PAT => {
@@ -516,12 +529,17 @@ impl BodyCk<'_> {
         let cond = self.cx.hir.conds[c as usize].clone();
         let to = self.cx.alias_type(alias);
         let Ty::Int(t) = to else { return None };
+        if !cond.opaque.is_empty() || !cond.sums.is_empty() {
+            return None;
+        }
         if !self.condition_fits(ty, to, c, range) {
             return Some(PatKind::Wild);
         }
         let mut parts = Vec::new();
         for &(lo, hi) in &cond.set.0 {
-            let (lo, hi) = (lo.max(t.min()), hi.min(t.max()));
+            // An open end is the type's own.
+            let lo = if lo <= LEAST { t.min() } else { lo.max(t.min()) };
+            let hi = if hi >= MOST { t.max() } else { hi.min(t.max()) };
             let kind = match lo.cmp(&hi) {
                 std::cmp::Ordering::Greater => continue,
                 std::cmp::Ordering::Equal => PatKind::Lit(Lit::Int(lo)),
@@ -816,6 +834,7 @@ impl BodyCk<'_> {
                 self.error(f.text_range(), format!("`{fname}` is matched twice"));
                 continue;
             }
+            self.part_meets(sub, adt, variant, index);
             out.push((index, sub));
         }
         let given_all = seen_named || field_nodes.is_empty() || positional == fields.len();
@@ -948,7 +967,12 @@ impl BodyCk<'_> {
     /// pattern must always match (chapter 3.1).
     pub(super) fn let_pattern(&mut self, node: &SyntaxNode, ty: Ty, src: LocalId, mutable: bool) -> Vec<Stmt> {
         let mut binds = Binds::default();
+        let before = self.met.len();
         let p = self.pattern(node, ty, &mut binds);
+        if mutable {
+            // A `var` is of the base type: it may take any value of it.
+            self.met.truncate(before);
+        }
         for (name, l, _) in binds.list {
             if self.scopes.in_last(&name) {
                 let range =
@@ -972,6 +996,7 @@ impl BodyCk<'_> {
             return out;
         }
         self.bind_parts(p, src, &mut Vec::new(), &mut out);
+        self.tag_lets(&out);
         out
     }
 
@@ -1047,9 +1072,22 @@ impl BodyCk<'_> {
         super::note_fields(self.cx, adt);
         let mut out = Vec::new();
         for (i, p) in inner.iter().enumerate() {
-            out.push((i, self.pattern(p, fields[i], binds)));
+            let sub = self.pattern(p, fields[i], binds);
+            self.part_meets(sub, adt, None, i);
+            out.push((i, sub));
         }
         PatKind::Fields { adt, fields: out }
+    }
+
+    /// The name that `p` binds to the field `index` meets the condition of
+    /// the field's type (32.2).
+    fn part_meets(&mut self, p: PatId, adt: AdtId, variant: Option<usize>, index: usize) {
+        let PatKind::Bind(l) = self.body.pat(p).kind else { return };
+        let def = &self.cx.hir.adts[adt.0 as usize];
+        let fields = variant.map_or(&def.fields, |v| &def.variants[v].fields);
+        if let Some(c) = fields.get(index).and_then(|f| f.cond) {
+            self.meets(l, c);
+        }
     }
 
     /// The parts a tuple pattern takes apart: a tuple's elements, a value's

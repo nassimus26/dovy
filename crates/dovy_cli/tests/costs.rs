@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const ASKED: [&[&str]; 15] = [
+const ASKED: [&[&str]; 21] = [
     &["append"],
     &["all"],
     &["total"],
@@ -20,6 +20,12 @@ const ASKED: [&[&str]; 15] = [
     &["even", "--deep"],
     &["diamond", "--deep"],
     &["keyed"],
+    &["spots"],
+    &["Spot.show"],
+    &["halved"],
+    &["checks"],
+    &["early"],
+    &["below"],
     &["nope"],
     &["append", "--counts"],
     &["trims", "--counts"],
@@ -48,6 +54,31 @@ fn costs_are_reported_line_by_line() {
     }
     let expected = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
     assert!(actual == expected, "it says:\n{actual}\nnot:\n{expected}");
+}
+
+/// The code an annotation makes is where the trait, the method or the
+/// annotation is, and a line is shown as it was written.
+#[test]
+fn generated_code_is_where_it_was_asked_for() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run");
+    for (file, name, at, line) in [
+        ("security_owned.dovy", "countByItem", "OrdersImpl.countByItem", "trait Orders : Paging<Order, Int> {"),
+        ("transactional_events.dovy", "place", "Orders.place", "pub fun place(id: Int, fail: Bool): Result<Unit"),
+        ("type_wraps.dovy", "cancel", "OrderService.cancel", "@Logged(tag = \"own\")"),
+        ("autodiff_budget.dovy", "main", "main", "let (v, g) = valueAndGrad(unlimited)(x, w1, w2)"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["check", file, "--costs", name])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let number = text.lines().position(|l| l.trim().starts_with(line)).unwrap() + 1;
+        assert!(said.contains(&format!("{at} ({file}:")), "{said}");
+        assert!(said.lines().any(|l| l.trim_start().starts_with(&format!("{number}  {line}"))), "{line}:\n{said}");
+    }
 }
 
 #[test]

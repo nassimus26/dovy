@@ -13,8 +13,37 @@ use std::collections::{BTreeMap, BTreeSet};
 use dovy_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
 
 /// Each public declaration, by its path (`json/Parser.parse`): several for
-/// overloads.
-pub type Surface = BTreeMap<String, Vec<Decl>>;
+/// overloads. Beside them, what they are made from: every type and function
+/// of a file, public or not.
+#[derive(Debug, Clone, Default)]
+pub struct Surface {
+    decls: BTreeMap<String, Vec<Decl>>,
+    pub parts: BTreeMap<String, Part>,
+}
+
+/// A type or a function written in a file, by its path.
+#[derive(Debug, Clone, Default)]
+pub struct Part {
+    /// An alias, without the `pub` of its signature.
+    pub alias: Option<Decl>,
+    /// The fields of a value or a class, with their types.
+    pub fields: Vec<(String, String)>,
+    /// The words of the functions of this name.
+    pub words: Vec<String>,
+}
+
+impl std::ops::Deref for Surface {
+    type Target = BTreeMap<String, Vec<Decl>>;
+    fn deref(&self) -> &Self::Target {
+        &self.decls
+    }
+}
+
+impl std::ops::DerefMut for Surface {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.decls
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Decl {
@@ -32,8 +61,7 @@ pub struct Decl {
 /// What a function's contract (32.6) speaks of, as it is written.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Fun {
-    /// Its parameters with their types, `lazy` ones left out: `inout List
-    /// < Int >` for one that is `inout`.
+    /// As [`params`] gives them.
     pub params: Vec<(String, String)>,
     pub ret: String,
     pub requires: Vec<String>,
@@ -42,9 +70,14 @@ pub struct Fun {
     pub written: String,
 }
 
-fn fun(n: &SyntaxNode) -> Fun {
-    let mut out = Fun::default();
-    let kids = |n: &SyntaxNode, k: SyntaxKind| n.children().filter(move |c| c.kind() == k).collect::<Vec<_>>();
+fn kids(n: &SyntaxNode, k: SyntaxKind) -> Vec<SyntaxNode> {
+    n.children().filter(|c| c.kind() == k).collect()
+}
+
+/// The parameters of a function with their types, `lazy` ones left out:
+/// `inout List < Int >` for one that is `inout`.
+fn params(n: &SyntaxNode) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     for p in kids(n, SyntaxKind::PARAM_LIST).iter().flat_map(|l| kids(l, SyntaxKind::PARAM)) {
         let has = |k: SyntaxKind| p.children_with_tokens().any(|t| t.kind() == k);
         let mut parts = p.children().filter(|c| c.kind() != SyntaxKind::ANNOTATION);
@@ -52,9 +85,42 @@ fn fun(n: &SyntaxNode) -> Fun {
             let ty = words(&ty).join(" ");
             let ty = if has(SyntaxKind::DOT3) { format!("List < {ty} >") } else { ty };
             let ty = if has(SyntaxKind::INOUT_KW) { format!("inout {ty}") } else { ty };
-            out.params.push((name.text().to_string(), ty));
+            out.push((name.text().to_string(), ty));
         }
     }
+    out
+}
+
+/// The type or the function `n` declares.
+fn part(n: &SyntaxNode, file: &str, at: &mut Part) {
+    match kind_name(n).as_str() {
+        "TYPE_ALIAS" => {
+            let written = signature(n);
+            at.alias = Some(Decl {
+                signature: written.strip_prefix("pub ").unwrap_or(&written).to_string(),
+                required: false,
+                file: file.to_string(),
+                start: 0,
+                cond: condition(n),
+                fun: Fun::default(),
+            });
+        }
+        "FUN_DECL" => at.words.extend(words(n)),
+        _ => {
+            let of = |list, field| kids(n, list).into_iter().flat_map(move |l| kids(&l, field));
+            let header = of(SyntaxKind::HEADER, SyntaxKind::FIELD);
+            for f in header.chain(of(SyntaxKind::BODY, SyntaxKind::BODY_FIELD)) {
+                let ty = f.children().find(|c| kind_name(c).ends_with("_TYPE"));
+                if let (Some(name), Some(ty)) = (name_of(&f), ty) {
+                    at.fields.push((name.text().to_string(), words(&ty).join(" ")));
+                }
+            }
+        }
+    }
+}
+
+fn fun(n: &SyntaxNode) -> Fun {
+    let mut out = Fun { params: params(n), ..Fun::default() };
     out.ret =
         kids(n, SyntaxKind::RET_TYPE).iter().flat_map(|r| r.children().next()).map(|t| words(&t).join(" ")).collect();
     for c in kids(n, SyntaxKind::CONTRACT) {
@@ -70,7 +136,7 @@ fn fun(n: &SyntaxNode) -> Fun {
 /// The surface of a package's source files, given as paths relative to
 /// `src/` with their text.
 pub fn surface(files: &[(String, String)]) -> Surface {
-    let mut out = Surface::new();
+    let mut out = Surface::default();
     let mut hidden: BTreeSet<(String, String)> = BTreeSet::new();
     let mut implemented = Vec::new();
     for (path, text) in files {
@@ -79,6 +145,9 @@ pub fn surface(files: &[(String, String)]) -> Surface {
         let root = dovy_syntax::parse(text).syntax();
         walk(&root, path, &prefix, None, &mut out);
         for c in root.children().filter(is_decl) {
+            if let Some(name) = name_of(&c) {
+                part(&c, path, out.parts.entry(format!("{prefix}{}", name.text())).or_default());
+            }
             if c.kind() == SyntaxKind::EXTEND_DECL {
                 implemented.extend(implementations(&c, path, &prefix).into_iter().map(|i| (prefix.clone(), i)));
             } else if let Some(name) = name_of(&c).filter(|_| !is_public(&c)) {
@@ -376,14 +445,16 @@ pub let LIMIT: Int = 3
             std::fs::write(&recorded, lines.collect::<String>()).unwrap();
             return;
         }
-        let mut old = Surface::new();
+        let mut old = Surface::default();
         for line in std::fs::read_to_string(&recorded).unwrap().lines() {
             let (path, sig) = line.split_once('\t').unwrap();
             // A package that joined the list is no longer held to it.
             if !changing.iter().any(|c| path.starts_with(&format!("{c}/"))) {
                 old.entry(path.to_string()).or_default().push(Decl {
                     signature: sig.to_string(),
-                    required: false,
+                    // The record does not say which had a body: none is told
+                    // to have lost it.
+                    required: true,
                     file: String::new(),
                     start: 0,
                     cond: String::new(),

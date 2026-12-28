@@ -89,6 +89,7 @@ pub enum RuntimeFn {
     WeakRetain
     WeakRelease
     WeakLoad
+    WeakPeek
     Identity
     FiberStart
     TaskWait
@@ -103,6 +104,7 @@ pub enum RuntimeFn {
     MonitorWait
     MonitorRewait
     MonitorEnterPair
+    MonitorEnterOrder
     MonitorExitPair
     Rethrow
     TaskFailure
@@ -250,6 +252,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.WeakRetain -> "dovy_rt_weak_retain"
     RuntimeFn.WeakRelease -> "dovy_rt_weak_release"
     RuntimeFn.WeakLoad -> "dovy_rt_weak_load"
+    RuntimeFn.WeakPeek -> "dovy_rt_weak_peek"
     RuntimeFn.Identity -> "dovy_rt_identity"
     RuntimeFn.FiberStart -> "dovy_rt_fiber_start"
     RuntimeFn.TaskWait -> "dovy_rt_task_wait"
@@ -264,6 +267,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.MonitorWait -> "dovy_rt_monitor_wait"
     RuntimeFn.MonitorRewait -> "dovy_rt_monitor_rewait"
     RuntimeFn.MonitorEnterPair -> "dovy_rt_monitor_enter_pair"
+    RuntimeFn.MonitorEnterOrder -> "dovy_rt_monitor_enter_order"
     RuntimeFn.MonitorExitPair -> "dovy_rt_monitor_exit_pair"
     RuntimeFn.Rethrow -> "dovy_rt_rethrow"
     RuntimeFn.TaskFailure -> "dovy_rt_task_failure"
@@ -409,6 +413,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_weak_retain"] = RuntimeFn.WeakRetain
     out["dovy_rt_weak_release"] = RuntimeFn.WeakRelease
     out["dovy_rt_weak_load"] = RuntimeFn.WeakLoad
+    out["dovy_rt_weak_peek"] = RuntimeFn.WeakPeek
     out["dovy_rt_identity"] = RuntimeFn.Identity
     out["dovy_rt_fiber_start"] = RuntimeFn.FiberStart
     out["dovy_rt_task_wait"] = RuntimeFn.TaskWait
@@ -423,6 +428,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_monitor_wait"] = RuntimeFn.MonitorWait
     out["dovy_rt_monitor_rewait"] = RuntimeFn.MonitorRewait
     out["dovy_rt_monitor_enter_pair"] = RuntimeFn.MonitorEnterPair
+    out["dovy_rt_monitor_enter_order"] = RuntimeFn.MonitorEnterOrder
     out["dovy_rt_monitor_exit_pair"] = RuntimeFn.MonitorExitPair
     out["dovy_rt_rethrow"] = RuntimeFn.Rethrow
     out["dovy_rt_task_failure"] = RuntimeFn.TaskFailure
@@ -577,6 +583,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_weak_retain"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_release"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_load"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_weak_peek"] = signature([MTy.Ptr], MTy.Ptr)
     out["dovy_rt_identity"] = signature([MTy.Ptr], MTy.I64)
     out["dovy_rt_fiber_start"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], MTy.Ptr)
     out["dovy_rt_task_wait"] = signature([MTy.Ptr, MTy.Ptr], null)
@@ -591,6 +598,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_monitor_wait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_rewait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_enter_pair"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_monitor_enter_order"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_monitor_exit_pair"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_rethrow"] = signature([MTy.Ptr], null)
     out["dovy_rt_task_failure"] = signature([MTy.Ptr], MTy.Ptr)

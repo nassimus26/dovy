@@ -1,0 +1,763 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lint `known-condition` (chapter 18.4): a test whose answer is known
+// before it runs, from the facts of chapter 32. Whatever gives a fact there
+// gives it here. The tests are noted while the facts of a body are followed
+// (`flow.dovy`), then those worth a word are chosen. Both compilers report
+// the same (crates/dovy_hir/src/tested.rs and check/flow/tested.rs).
+//
+// A test is left alone when the answer rests on a constant of the program,
+// which another build may change, or when the code around it is made for
+// several types. One whose answer rests on a `let` with its value written
+// there, `let debug = false`, is only shown in the editor.
+//
+// The facts only a test needs are here too: whether a local is null, and
+// what a `Bool` local holds. Such a local is a place that is 0 or 1. Its
+// facts live and die as those of numbers do, and never join them: a
+// condition of a type is proved as without them.
+
+import hir.{Asks, Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, isYesOrNoAsked, placeSum, isOpaque}
+import syntax.{Kind, Tree}
+import types.{TypeKind, BOOL, NEVER}
+
+const KNOWN: String = "known-condition"
+
+// What a test is: a condition, that of a `require`, the pattern of an arm.
+const T_TEST = 0
+const T_REQUIRE = 1
+const T_ARM = 2
+
+// What the facts say of it.
+const ALWAYS = 0
+const NEVER_SO = 1
+const OPEN = 2
+
+// A test of a body. `facts` decide it, each with where it was learned;
+// `written` when one of them is the value written for a `let`.
+pub value KnownTest(
+    internal start: Int,
+    internal end: Int,
+    internal kind: Int,
+    internal verdict: Int,
+    internal facts: List<(String, Int)>,
+    internal written: Bool,
+) {
+    internal fun moved(delta: Int): KnownTest =
+        KnownTest(
+            start + delta,
+            end + delta,
+            kind,
+            verdict,
+            facts.map { f -> (f.0, f.1 + delta) },
+            written,
+        )
+}
+
+// The tests of a body, as they are read.
+internal class TestsSeen {
+    // Whether they are noted.
+    internal var wanted = false
+    internal var found: List<KnownTest> = []
+    // What each condition, and each pattern of an arm, was found to give
+    // wherever it was read.
+    internal var answers: Map<Int, Int> = [:]
+    internal var arms: Map<Int, Int> = [:]
+    // The text of the test being read: its parts that stand for all of it,
+    // as the two comparisons of `x in 1..9`, are not tests.
+    internal var wholeStart = -1
+    internal var wholeEnd = -1
+    // A part of it says nothing here, or not all it asks.
+    internal var vague = false
+    internal var kind = T_TEST
+    // It says that a name is not null, which is known, but the code after
+    // it reads that name as a `T` thanks to it.
+    internal var needed = false
+    // What was known once the values of a comparison were computed, when a
+    // function called there says something of its result.
+    internal var told: Point? = null
+    // The locals a test could be settled by, or null for all of them.
+    internal var near: Near? = null
+    // Nothing but the tests is asked for.
+    internal var alone = false
+    // The locals that something is said of together, where a loop is read
+    // to try what holds of them.
+    internal var groups: Near? = null
+    // With `near`, the expressions that name one of them or end the code
+    // around them: the others change nothing.
+    internal var matters: List<Bool> = []
+    // With `near`, the loops that have no other inside.
+    internal var flat: Set<Int> = Set()
+    internal var loopsMet = 0
+    // How many loops are inside one another at most.
+    internal var deepest = 0
+    internal var inside = 0
+    // Where a `let` was given a value written in the source.
+    internal var written: Set<Int> = []
+}
+
+extend BodyCk {
+    // Only the code of the project checked is read for its tests, as it was
+    // written: not what an annotation or a type made of it.
+    internal fun wantsTests(): Bool {
+        let cx = ck.cx
+        if not cx.inProject(file) or cx.isPrelude(file) or isStdPkg(cx, cx.pkgOf(file)) {
+            return false
+        }
+        if cx.inGenerated or cx.inGeneratedCode or ck.expansions[func] != null {
+            return false
+        }
+        for e in body.exprs {
+            let k = e.kind
+            if k == E_IF or k == E_WHILE or k == E_MATCH or k == E_LOGIC or (k == E_UNARY and e.b == U_NOT) or (k == E_BUILTIN and e.a == BI_REQUIRE) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+extend FactFlow {
+    // Whether the test read here is noted.
+    fun notes(): Bool = tests.wanted and trying == 0 and st.live and not st.idle
+
+    // Evaluates the condition `e`, and notes what was known of it.
+    internal fun test(e: Int): TestSplit {
+        let x = body.exprs[e]
+        let part = tests.wholeStart == x.start and tests.wholeEnd == x.end
+        var joins = x.kind == E_LIT
+        if x.kind == E_LOGIC or (x.kind == E_UNARY and x.b == U_NOT) {
+            let first = body.exprs[x.a]
+            joins = first.start != x.start or first.end != x.end
+        }
+        if not notes() or part or joins or body.comptimeConds.contains(e) {
+            let t = split(e)
+            if part and (t.holds == null or t.fails == null) {
+                tests.vague = true
+            }
+            return t
+        }
+        var before = st
+        let outerStart = tests.wholeStart
+        let outerEnd = tests.wholeEnd
+        let outerVague = tests.vague
+        tests.wholeStart = x.start
+        tests.wholeEnd = x.end
+        tests.vague = false
+        let outerNeeded = tests.needed
+        tests.needed = false
+        let t = split(e)
+        // Of a float that may be NaN, only what holds is concluded.
+        let isFloatTest = x.kind == E_BINARY and body.exprs[x.a].ty.kind == TypeKind.Float
+        let exact = not tests.vague and (t.fails != null or isFloatTest)
+        tests.wholeStart = outerStart
+        tests.wholeEnd = outerEnd
+        tests.vague = outerVague
+        let needed = tests.needed
+        tests.needed = outerNeeded
+        if needed {
+            tests.needed = outerStart >= 0
+            tests.found.add(KnownTest(x.start, x.end, T_TEST, OPEN, [], false))
+            tests.answers[e] = OPEN
+            return t
+        }
+        let told = tests.told
+        tests.told = null
+        if told != null and (x.kind == E_BINARY or x.kind == E_CALL) {
+            before = told
+        }
+        // What the test says is read where its values were computed.
+        let asked = t.holds
+        let holds = if asked != null and t.yes.agrees(before, asked) then asked else null
+        let verdict = note(x.start, x.end, tests.kind, before, holds, exact)
+        // Code read twice must give it both times.
+        tests.answers[e] = if (tests.answers[e] ?? verdict) == verdict then verdict else OPEN
+        return match verdict {
+            ALWAYS   -> TestSplit(t.yes, t.no.never(), t.holds, t.fails)
+            NEVER_SO -> TestSplit(t.yes.never(), t.no, t.holds, t.fails)
+            else     -> t
+        }
+    }
+
+    // The condition of a `require`, or of an `assert`: that one states a
+    // step on purpose, so nothing is said of it.
+    internal fun testRequired(e: Int, isRequire: Bool): TestSplit {
+        let kind = tests.kind
+        let wanted = tests.wanted
+        tests.kind = T_REQUIRE
+        tests.wanted = wanted and isRequire
+        let t = test(e)
+        tests.wanted = wanted
+        tests.kind = kind
+        return t
+    }
+
+    // The arm `a` of a `match`, whose pattern says `says`, before `later`.
+    // One that nothing reaches can go only where another takes the rest.
+    internal fun noteArm(a: Arm, says: Form?, later: List<Arm>) {
+        if a.pat < 0 or not notes() {
+            return
+        }
+        let takesAll = later.any({ b -> b.guard < 0 and (b.pat < 0 or body.pats[b.pat].kind == P_WILD or body.pats[b.pat].kind == P_BIND) })
+        if takesAll {
+            let p = body.pats[a.pat]
+            let verdict = note(p.start, p.end, T_ARM, st, says, false)
+            tests.arms[a.pat] = if (tests.arms[a.pat] ?? verdict) == verdict then verdict else OPEN
+        }
+    }
+
+    // Keeps the conditions with one answer, and the patterns that never
+    // match, for the program made.
+    internal fun keepAnswers() {
+        for (e, v) in tests.answers {
+            if v != OPEN {
+                body.settled[e] = if v == ALWAYS then 1 else 0
+            }
+        }
+        for (p, v) in tests.arms {
+            if v == NEVER_SO {
+                body.neverTaken.add(p)
+            }
+        }
+    }
+
+    // Notes what the facts of `at` say of a test that asks `holds`, and
+    // with `exact`, no more than that. Gives that answer.
+    fun note(start: Int, end: Int, kind: Int, at: Point, holds: Form?, exact: Bool): Int {
+        let here = leave()
+        goTo(at)
+        var verdict = OPEN
+        var facts: List<(String, Int)> = []
+        var written = false
+        // A comparison of constants is a switch: `if LEVEL > 2`.
+        if holds != null and not placesIn(holds).isEmpty {
+            let other = contraryOf(holds)
+            if isOpaque(holds) {
+                let (said, why) = saidBefore(holds, other, exact)
+                st = here
+                tests.found.add(KnownTest(start, end, kind, said, why.map { f -> named(f) }, false))
+                return said
+            }
+            let yes = st.facts.prove(holds)
+            let no = st.facts.prove(other)
+            if yes.proved and no.proved {
+                // What is known contradicts itself: nothing comes here.
+                st = here
+                return OPEN
+            }
+            if yes.proved and exact {
+                verdict = ALWAYS
+            } else if no.proved {
+                verdict = NEVER_SO
+            }
+            if verdict != OPEN {
+                for k in (if verdict == ALWAYS then yes else no).used {
+                    written = written or tests.written.contains(st.facts.lines[k])
+                }
+                // The text of a value without a name is not kept.
+                facts = reasons(if verdict == ALWAYS then holds else other).1.map { f -> named(f) }
+            }
+        }
+        st = here
+        tests.found.add(KnownTest(start, end, kind, verdict, facts, written))
+        return verdict
+    }
+
+    // The same of a test `f` that calls a predicate (32.7), whose contrary
+    // is `other`: known where the predicate said it of the same values.
+    fun saidBefore(f: Form, other: Form, exact: Bool): (Int, List<(String, Int)>) {
+        let yes = st.knows(f)
+        let no = st.knows(other)
+        if yes and not no and exact {
+            return (ALWAYS, self.saidOfCalls(f))
+        }
+        return if no and not yes then (NEVER_SO, self.saidOfCalls(other)) else (OPEN, [])
+    }
+
+    // --------------------------------------------------- null and Bool
+
+    internal fun matters(e: Int): Bool = tests.matters.isEmpty or tests.matters[e]
+
+    // Whether `e` can be a number that names no local, such as `-1`, or the
+    // count of a list written there.
+    internal fun mayBeNumber(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and (x.a == BI_CONVERT or x.a == BI_BYTE_COUNT)) or (
+            k == E_BLOCK and x.stmts.isEmpty
+        ) or (k == E_CALL and ck.isTelling(x.a))
+    }
+
+    // Finds the expressions that matter, when only the tests are asked for.
+    internal fun findMatters(root: Int) {
+        let near = tests.near ?? return
+        tests.matters = self.naming([root]) { l -> near.has(l) }
+    }
+
+    // What a reading that only tries the candidates of `standing` looks
+    // into, of the `parts` of a loop: what names a local of the group of a
+    // place they name. Nothing else is ever said of them. Null when all of
+    // it is read.
+    internal fun mattersTo(standing: List<Standing>, parts: List<Int>): List<Bool>? {
+        let near = tests.groups ?? return null
+        var groups: List<Int> = []
+        for s in standing {
+            if s.candidate {
+                for p in placesIn(s.form) {
+                    let key = places[p].key
+                    if not (isOfLocal(key) or key.kind == K_NULL or key.kind == K_FLAG) {
+                        return null
+                    }
+                    let g = near.group(key.local)
+                    if not groups.contains(g) {
+                        groups.add(g)
+                    }
+                }
+            }
+        }
+        return self.naming(parts) { l -> groups.contains(near.group(l)) }
+    }
+
+    // The expressions of `roots` that name a local `follows` accepts, or
+    // end the code around them.
+    fun naming(roots: List<Int>, follows: (Int) -> Bool): List<Bool> {
+        var found = List<Bool>()
+        for _ in 0..<body.exprs.count {
+            found.add(false)
+        }
+        for r in roots {
+            let _ = markMatters(r, follows, &found)
+        }
+        return found
+    }
+
+    fun markMatters(e: Int, follows: (Int) -> Bool, found: inout List<Bool>): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        let loopsBefore = tests.loopsMet
+        let isLoop = k == E_WHILE or k == E_FOR_EACH or k == E_FOR_RANGE
+        if isLoop {
+            tests.inside += 1
+            tests.deepest = max(tests.deepest, tests.inside)
+        }
+        var yes = x.ty == NEVER or ck.gives.contains(e) or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and follows(x.a)) or (
+            k == E_FOR_RANGE and follows(x.c)
+        )
+        if k == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_LET and follows(s.a) {
+                    yes = true
+                }
+            }
+        }
+        for c in self.under(e) {
+            if markMatters(c, follows, &found) {
+                yes = true
+            }
+        }
+        if isLoop {
+            tests.inside -= 1
+            if tests.loopsMet == loopsBefore {
+                tests.flat.add(e)
+            }
+            tests.loopsMet += 1
+        }
+        found[e] = yes
+        return yes
+    }
+
+    // Whether what `l` holds is of use to a test here.
+    internal fun isNear(l: Int): Bool {
+        let near = tests.near ?? return true
+        return near.has(l)
+    }
+
+    // The place that says whether the local `l` is null, or true.
+    fun yesOrNoOf(l: Int, kind: Int): Linear? {
+        if not self.isNear(l) or isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
+            return null
+        }
+        return sumOf(place(PlaceKey(kind, l), exact(0), exact(1)))
+    }
+
+    // What the condition `e` says when it is a null test of a local, or a
+    // `Bool` local.
+    internal fun yesOrNo(e: Int): Form? {
+        let x = body.exprs[e]
+        let about = body.exprs[if x.kind == E_IS_NULL then x.a else e]
+        if flags and (about.kind != E_LOCAL or isTemp(about.a)) {
+            let q = ck.question(e) ?? return null
+            let at = self.askedPart(q.of, q.asks) ?? return null
+            return if q.negated then at.atMost(constantSum(exact(0)), 0) else constantSum(exact(1)).atMost(at, 0)
+        }
+        if x.kind == E_IS_NULL and body.exprs[x.a].kind == E_LOCAL {
+            let l = body.exprs[x.a].a
+            let at = yesOrNoOf(l, K_NULL) ?? return null
+            let filled = at.atMost(constantSum(exact(0)), 0)
+            if tests.wanted and filled != null and not ck.testedAgain.contains(x.a) and st.facts.prove(filled).proved and narrows(l, x.start) {
+                tests.needed = true
+            }
+            return if x.flag then at.atMost(constantSum(exact(0)), 0) else constantSum(exact(1)).atMost(at, 0)
+        }
+        if x.kind == E_LOCAL and x.ty == BOOL {
+            let at = yesOrNoOf(x.a, K_FLAG) ?? return null
+            return constantSum(exact(1)).atMost(at, 0)
+        }
+        return null
+    }
+
+    // Whether `e` is made of comparisons.
+    internal fun decides(e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_LOGIC or (x.kind == E_UNARY and x.b == U_NOT) or (x.kind == E_BINARY and isComparison(x.c))
+    }
+
+    // Evaluates `e`, made of comparisons, for its value: it is true where
+    // they hold.
+    internal fun decided(e: Int) {
+        let t = test(e)
+        goTo(t.yes)
+        let at = self.newFlag(e)
+        let yes = leave()
+        goTo(t.no)
+        let no = leave()
+        let itIs = constantSum(exact(1)).atMost(at, 0)
+        let itIsNot = at.atMost(constantSum(exact(0)), 0)
+        let both = either(
+            Said(yes.knowing(itIs), bothSaid(itIs, t.holds)),
+            Said(no.knowing(itIsNot), bothSaid(itIsNot, t.fails)),
+        )
+        st = both.at
+        self.learnPart(e, [], Asks.Flag, at)
+    }
+
+    fun bothSaid(a: Form?, b: Form?): Form? {
+        let one = a ?? return b
+        let two = b ?? return a
+        return Form.All([one, two])
+    }
+
+    // Whether the code from `start` on reads `l`, a `T?`, as a `T`.
+    fun narrows(l: Int, start: Int): Bool =
+        body.exprs.any({ e -> e.kind == E_NON_NULL and e.start >= start and body.exprs[e.a].kind == E_LOCAL and body.exprs[e.a].a == l })
+
+    // `l` is declared with `init`, or -1.
+    internal fun begins(l: Int, init: Int) {
+        if init < 0 {
+            return
+        }
+        if tests.wanted and not body.locals[l].mutable and isWritten(init) {
+            tests.written.add(body.exprs[init].start)
+        }
+        takes(l, init)
+    }
+
+    // `target` was given `given`.
+    internal fun assigned(target: Int, given: Int) {
+        if body.exprs[target].kind == E_LOCAL {
+            // With `flags`, what was known went when it was stored, and what
+            // the value has was kept then.
+            if not flags {
+                forget(body.exprs[target].a)
+            }
+            takes(body.exprs[target].a, given)
+        }
+    }
+
+    // Whether `e` is a value written in the source: `20`, `[1, 2]`.
+    fun isWritten(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LIFT or x.kind == E_UNARY {
+            return isWritten(x.a)
+        }
+        if x.kind == E_BINARY {
+            return isWritten(x.a) and isWritten(x.b)
+        }
+        return x.kind == E_LIT or x.kind == E_LIST_LIT
+    }
+
+    // `l` holds what `e` gave: null, not null, `true` or `false`, or what
+    // another local holds.
+    fun takes(l: Int, e: Int) {
+        let ty = body.locals[l].ty
+        let nullable = ty.kind == TypeKind.Nullable
+        if (not tests.wanted and not flags) or (not nullable and ty != BOOL) {
+            return
+        }
+        let kind = if nullable then K_NULL else K_FLAG
+        let x = body.exprs[e]
+        var v: Linear? = null
+        if x.kind == E_LIT and x.lit.kind == L_NULL {
+            v = constantSum(exact(1))
+        } else if x.kind == E_LIFT {
+            v = constantSum(exact(0))
+        } else if x.kind == E_LIT and x.lit.kind == L_BOOL {
+            v = constantSum(exact(if x.lit.int != 0 then 1 else 0))
+        } else if x.kind == E_LOCAL and x.a != l and x.ty == ty and not flags {
+            // Otherwise `keepParts` said it.
+            v = yesOrNoOf(x.a, kind)
+        }
+        let holds = v ?? return
+        let at = yesOrNoOf(l, kind) ?? return
+        let f = at.equals(holds) ?? return
+        st.facts.add(f)
+    }
+
+    // `l` holds another value: what a test said of it is gone.
+    internal fun forget(l: Int) {
+        for p in 0..<places.count {
+            let k = places[p].key
+            if self.isKindKey(k) and k.local == l {
+                change(p, null)
+            }
+        }
+    }
+
+    // The call of a predicate is a place that is not one of these.
+    fun saysYesOrNo(p: Int): Bool =
+        p < places.count and isYesOrNoAsked(places[p].asks)
+
+    // Whether `f` is about null or a `Bool`, not about numbers.
+    internal fun isYesOrNo(f: Form): Bool = placesIn(f).any({ p -> saysYesOrNo(p) })
+
+    // Two conditions one of which decided, to be joined by `or`: both about
+    // numbers, with what else they say left out, or neither.
+    internal fun ofOneKind(a: Form?, b: Form?): (Form?, Form?) {
+        if a == null or b == null {
+            return (null, null)
+        }
+        if flags {
+            return (a, b)
+        }
+        let one = placesIn(a)
+        let two = placesIn(b)
+        if not one.isEmpty and not two.isEmpty and one.all({ p -> saysYesOrNo(p) }) and two.all({ p -> saysYesOrNo(p) }) {
+            return (a, b)
+        }
+        return (ofNumbers(a), ofNumbers(b))
+    }
+
+    fun ofNumbers(f: Form): Form? {
+        if not isYesOrNo(f) {
+            return f
+        }
+        match f {
+            Form.All(parts) -> {
+                var kept: List<Form> = []
+                for p in parts {
+                    kept.add(ofNumbers(p) ?? continue)
+                }
+                if kept.isEmpty {
+                    return null
+                }
+                return if kept.count == 1 then kept[0] else Form.All(kept)
+            }
+            else            -> { return null }
+        }
+    }
+
+    // `a` and `b`, two answers, where `i` says that `b` is yes when `a` is.
+    internal fun follows(i: Ineq): (Int, Int)? {
+        if i.places.count != 2 or i.k != exact(0) or not i.places.all({ p -> saysYesOrNo(p) }) {
+            return null
+        }
+        if i.coeffs == [1, -1] {
+            return (i.places[0], i.places[1])
+        }
+        return if i.coeffs == [-1, 1] then (i.places[1], i.places[0]) else null
+    }
+
+    // Whether `f` is what `decided` said: a comparison is true where it
+    // holds, which no listing needs to say.
+    internal fun isDecided(f: Form): Bool {
+        match f {
+            Form.Any(parts) -> {
+                for part in parts {
+                    match part {
+                        Form.All(_) -> {}
+                        else        -> { return false }
+                    }
+                }
+                return placesIn(f).any { p ->
+                    p < places.count and places[p].key.kind == K_VALUE and places[p].key.local >= 0 and places[p].asks == Asks.Flag and decides(places[p].key.local) and parts.all({ part -> placesIn(part).contains(p) })
+                }
+            }
+            else            -> { return false }
+        }
+    }
+
+    // A fact about null or a `Bool`, as the program would say it.
+    internal fun shownYesOrNo(i: Ineq): String {
+        let both = follows(i)
+        if both != null {
+            let (a, b) = both
+            return "${shownYesOrNo(Ineq([a], [1], exact(0)))} or ${shownYesOrNo(Ineq([b], [-1], exact(-1)))}"
+        }
+        if i.places.count != 1 {
+            return ""
+        }
+        let name = shownPlace(i.places[0])
+        if places[i.places[0]].asks == Asks.Null {
+            return if i.coeffs[0] < 0 then "$name == null" else "$name != null"
+        }
+        match places[i.places[0]].asks {
+            Asks.Is(t) -> { return "$name is ${if i.coeffs[0] < 0 then "" else "not "}${ck.show(t)}" }
+            else       -> {}
+        }
+        return if i.coeffs[0] < 0 then name else "not $name"
+    }
+
+    // Whether every value the fact `text` is about has a name.
+    fun named(f: (String, Int)): (String, Int) = (if hasName(f.0) then f.0 else "", f.1)
+
+    fun hasName(text: String): Bool = not text.contains("\u{1}") and not text.contains("the start") and not text.contains("the end") and not text.contains("old(")
+}
+
+// Adds the warnings and the hints of the lint to those of the program.
+internal fun knownConditions(ck: Checker) {
+    let cx = ck.cx
+    let pass = LintPass(ck)
+    // Code read more than once, for several types, has one answer only
+    // where each reading gives it.
+    var known: Map<(Int, Int, Int), KnownTest> = [:]
+    // How often each code was read, and each test in it.
+    var reads: Map<(Int, Int, Int), Int> = [:]
+    var seen: Map<(Int, Int, Int), Int> = [:]
+    var within: Map<(Int, Int, Int), (Int, Int, Int)> = [:]
+    for f in 0..<ck.program.funcs.count {
+        let body = ck.bodies[f] ?? continue
+        let file = cx.source(f).file
+        if body.root < 0 or not cx.inProject(file) or pass.standard(file) {
+            continue
+        }
+        let whole = (file, body.exprs[body.root].start, body.exprs[body.root].end)
+        reads[whole] = (reads[whole] ?? 0) + 1
+        if body.tested.isEmpty or pass.quiet(f, KNOWN) {
+            continue
+        }
+        var here: Set<(Int, Int, Int)> = []
+        for t in body.tested {
+            let at = (file, t.start, t.end)
+            let had = known[at]
+            if had == null {
+                known[at] = t
+                within[at] = whole
+            } else if had.verdict != t.verdict {
+                known[at] = KnownTest(t.start, t.end, t.kind, OPEN, [], false)
+            }
+            if here.add(at) {
+                seen[at] = (seen[at] ?? 0) + 1
+            }
+        }
+    }
+    var told: Set<(Int, Int, Int)> = []
+    for w in cx.program.warnings {
+        told.add((w.file, w.start, w.end))
+    }
+    var warned: List<Problem> = []
+    var hinted: List<Problem> = []
+    for (at, t) in known {
+        let whole = within[at] ?? continue
+        if t.verdict == OPEN or seen[at] != reads[whole] or told.contains(at) or not isTestAt(cx.files[at.0], t) {
+            continue
+        }
+        let p = saidOfTest(pass, at.0, t)
+        if t.written {
+            hinted.add(p)
+        } else {
+            warned.add(p)
+        }
+    }
+    for p in warned.sortedWith({ a, b -> order(a, b) }) {
+        cx.program.warnings.add(p)
+    }
+    for p in hinted.sortedWith({ a, b -> order(a, b) }) {
+        cx.program.hints.add(p)
+    }
+}
+
+// Whether the program has a test there, and not something the compiler
+// writes one for, such as an argument whose field is validated.
+fun isTestAt(tree: Tree, t: KnownTest): Bool {
+    if t.end > tree.text.byteCount {
+        return false
+    }
+    // The smallest node that holds it.
+    var n = 0
+    var deeper = true
+    while deeper {
+        deeper = false
+        for c in tree.nodes(n) {
+            if tree.starts[c] <= t.start and t.end <= tree.ends[c] {
+                n = c
+                deeper = true
+                break
+            }
+        }
+    }
+    if tree.starts[n] != t.start or tree.ends[n] != t.end {
+        return false
+    }
+    let k = tree.kinds[n]
+    if k == Kind.BIN_EXPR {
+        var c = tree.first(n)
+        while c >= 0 {
+            if tree.kinds[c] == Kind.QUESTION2 or tree.kinds[c] == Kind.QUESTION2_EQ {
+                return false
+            }
+            c = tree.next(c)
+        }
+        return true
+    }
+    return t.kind == T_ARM or k == Kind.IS_EXPR or k == Kind.FIELD_EXPR or k == Kind.CALL_EXPR or k == Kind.NAME_REF or k == Kind.PATH_EXPR or k == Kind.PAREN_EXPR or k == Kind.PREFIX_EXPR
+}
+
+fun saidOfTest(pass: LintPass, file: Int, t: KnownTest): Problem {
+    let what = match {
+        t.kind == T_ARM                               -> "this arm is never taken"
+        t.kind == T_REQUIRE and t.verdict == NEVER_SO -> "this `require` always fails"
+        t.kind == T_REQUIRE                           -> "this `require` always holds"
+        t.verdict == NEVER_SO                         -> "this test is always false"
+        else                                          -> "this test is always true"
+    }
+    let help = match {
+        t.kind == T_ARM       -> "remove the arm"
+        t.verdict == NEVER_SO -> "remove the code it guards, or change the test"
+        else                  -> "remove the test"
+    }
+    return Problem(
+        file,
+        t.start,
+        t.end,
+        "$KNOWN: $what: ${reasonOf(pass, file, t)}",
+        "$help; `@Suppress(\"$KNOWN\")` on the function keeps it as it is",
+    )
+}
+
+// What decides the test, with the lines that say it.
+fun reasonOf(pass: LintPass, file: Int, t: KnownTest): String {
+    let at = t.facts.map { f -> pass.lineOf(file, f.1) }
+    var lines: List<Int> = []
+    for l in at.sorted() {
+        if not lines.contains(l) {
+            lines.add(l)
+        }
+    }
+    if lines.isEmpty {
+        return "its type leaves no other answer"
+    }
+    let named = t.facts.all({ f -> f.0 != "" })
+    if named and t.facts.count == 1 {
+        return "`${t.facts[0].0}` is known from line ${at[0]}"
+    }
+    if named and t.facts.count == 2 {
+        let first = t.facts[0].0
+        let second = t.facts[1].0
+        return if at[0] == at[1] then "`$first` and `$second` are known from line ${at[0]}" else "`$first` is known from line ${at[0]} and `$second` from line ${at[1]}"
+    }
+    if lines.count == 1 {
+        return "it follows from line ${lines[0]}"
+    }
+    let last = lines.removeLast() ?? 0
+    return "it follows from lines ${lines.map({ l -> "$l" }).join(", ")} and $last"
+}

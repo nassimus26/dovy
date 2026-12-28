@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: what the proofs of locks, `@NoSuspend` and `@NoAlloc` accept
+// around `show()`, a `lazy let` and `close()`.
+shared class Line(pub let n: Int) : Closeable, Show {
+    override fun show(): String = "line $n"
+
+    pub fun close() {
+        sleep(1ms)
+        print("closed $n")
+    }
+}
+
+lazy let LIMIT: Int = 3
+
+shared class Pool() {
+    var idle: List<Line> = []
+    var last: Line? = null
+
+    // Reading a reference and giving it back ends no object.
+    pub fun first(): Line? = if idle.isEmpty { null } else { idle[0] }
+
+    pub fun count(): Int = idle.count + LIMIT
+
+    pub fun text(): String = "${idle.count} idle, last ${last?.n ?? 0}"
+
+    // `show()` of a `Line` does not park.
+    pub fun shown(): String = "$last"
+
+    pub fun give(s: Line) {
+        idle.add(s)
+    }
+
+    // The caller closes what it is given, outside the lock.
+    pub fun drain(): List<Line> {
+        let all = idle
+        idle = []
+        return all
+    }
+
+    pub fun takeLast(): Line? {
+        let s = last
+        last = null
+        return s
+    }
+
+    // Nothing is let go of: there was none.
+    pub fun offer(s: Line) {
+        if last == null {
+            last = s
+        }
+    }
+
+    // Waiting under the lock is intended.
+    @ParksLocked
+    pub fun keep(s: Line) {
+        last = s
+    }
+}
+
+shared class Names() {
+    var byName = Map<String, (Line, Tag)>()
+
+    // What the map holds is read, and still held by the map.
+    pub fun tag(name: String): Tag? {
+        let (line, tag) = byName[name] ?? return null
+        return if line.n == 0 { null } else { tag }
+    }
+
+    @ParksLocked
+    pub fun put(name: String, line: Line, tag: Tag) {
+        byName[name] = (line, tag)
+    }
+}
+
+shared class Tag(pub let text: String) {}
+
+@NoSuspend
+fun number(s: Line): Int {
+    let same = s
+    return same.n
+}
+
+@NoSuspend
+fun made(n: Int): Line = Line(n)
+
+@NoAlloc
+fun largest(all: List<Line>): Int {
+    var most = 0
+    for s in all {
+        if s.n > most {
+            most = s.n
+        }
+    }
+    return most
+}
+
+fun main() {
+    let pool = Pool()
+    pool.give(made(1))
+    pool.give(Line(2))
+    pool.keep(Line(3))
+    print("${pool.first()?.n ?? 0} ${pool.count()} ${pool.text()} ${pool.shown()}")
+    pool.keep(Line(4))
+    print("${pool.takeLast()?.n ?? 0}")
+    pool.offer(Line(5))
+    let all = pool.drain()
+    print("${number(all[1])} ${largest(all)}")
+    let names = Names()
+    names.put("a", Line(6), Tag("first"))
+    print("${names.tag("a")?.text ?? "-"} ${names.tag("b")?.text ?? "-"}")
+}

@@ -283,19 +283,20 @@ fn editing_a_body_checks_that_body_alone() {
 
 #[test]
 fn a_changed_signature_checks_only_the_bodies_that_name_it() {
-    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Int = scale(2)\n\nfun main() {\n    print(user() + other(1))\n}\n";
+    let before = "fun scale(x: Int): Int = x * 3\n\nfun other(x: Int): Int = x + 1\n\nfun user(): Bool = scale(2) == [6].count\n\nfun main() {\n    print(user())\n    print(other(1))\n}\n";
     let mut s = Session::new();
     let (_, diags) = s.check(&[before]);
     assert!(diags.is_empty(), "{diags:?}");
     // `scale` takes and gives a `Float` now: `scale` and `user`, which
-    // names it, are checked again; `other` and `main` are reused.
+    // names it, are checked again; `other` and `main` are reused, as
+    // nothing is known of the `Bool` that `user` gives.
     let changed = before.replace("fun scale(x: Int): Int = x * 3", "fun scale(x: Float): Float = x * 3.0");
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
     assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
     assert_eq!(st.checked, 2 + afresh(), "{st:?}");
     assert!(st.reused >= 2, "{st:?}");
-    assert!(!diags.is_empty(), "`scale(2)` gives a Float to an Int");
+    assert!(!diags.is_empty(), "`scale(2)` is a Float, compared with an Int");
     let (_, scratch) = s.check_from_scratch(&[&changed]);
     assert_eq!(diags.len(), scratch.len());
     // A nullable type changes the shape of the free function's header:
@@ -410,13 +411,13 @@ fn a_changed_inferred_result_type_checks_its_readers_again() {
     let before = "fun size() = 3\n\nfun twice(): Int = size() * 2\n\nfun main() {\n    print(twice())\n}\n";
     let mut s = Session::new();
     s.check(&[before]);
-    // Still an `Int`: early cut-off, `twice` is reused.
-    let same = before.replace("= 3", "= 4");
+    // Still an `Int`, and still 3: early cut-off, `twice` is reused.
+    let same = before.replace("= 3", "= 2 + 1");
     let (_, diags) = s.check(&[&same]);
     assert!(diags.is_empty());
     assert_eq!(s.stats().checked, 1 + afresh(), "{:?}", s.stats());
     // Now a `String`: `twice` reads it and is checked again, and fails.
-    let changed = same.replace("= 4", "= \"4\"");
+    let changed = same.replace("= 2 + 1", "= \"4\"");
     let (_, diags) = s.check(&[&changed]);
     assert_eq!(s.stats().checked, 2 + afresh(), "{:?}", s.stats());
     assert!(!diags.is_empty());
@@ -450,9 +451,10 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     let first = s.stats();
     assert!(first.lock_order_solved && first.effects > 3 && first.walked > 3, "{first:?}");
 
-    // A new body for `report`, moved down a line: the same facts, so the
-    // solution is reused, and only `report` is collected and walked.
-    let same = LOCKS.replace("n * 2", "n * 2 + 1").replace("fun report", "\nfun report");
+    // A new body for `report`, moved down a line, whose result is the same
+    // number: the same facts, so the solution is reused, and only `report`
+    // is collected and walked.
+    let same = LOCKS.replace("n * 2", "2 * n").replace("fun report", "\nfun report");
     let (_, diags) = s.check(&[&same]);
     assert!(diags.is_empty(), "{diags:?}");
     let st = s.stats();
@@ -463,7 +465,7 @@ fn editing_a_body_that_keeps_its_effects_solves_nothing_again() {
     // `report` now sleeps, and `post` calls it holding the lock of
     // `Ledger`: the facts change, so the program is solved again, and the
     // error is found where `post` calls it.
-    let parks = same.replace("return n * 2 + 1", "sleep(1ms)\n    return n");
+    let parks = same.replace("return 2 * n", "sleep(1ms)\n    return n");
     let parks = parks.replace("a.deposit(n)", "a.deposit(report(n))");
     let (_, diags) = s.check(&[&parks]);
     assert!(s.stats().lock_order_solved, "{:?}", s.stats());
@@ -494,6 +496,38 @@ fn a_lazy_field_without_a_type_infers_the_same_after_an_edit_of_its_class() {
     let incremental = summary(&hir, &diags);
     let (hir, diags) = s.check_from_scratch(&[&after]);
     assert_eq!(incremental, summary(&hir, &diags));
+}
+
+/// Checks `before`, then `after`, which must give what a check from
+/// scratch gives.
+fn same_after_an_edit(before: &str, after: &str) -> Vec<Diagnostic> {
+    assert_ne!(before, after);
+    let mut s = Session::new();
+    s.check(&[before]);
+    let (hir, diags) = s.check(&[after]);
+    let incremental = summary(&hir, &diags);
+    let (hir, scratch) = s.check_from_scratch(&[after]);
+    assert_eq!(incremental, summary(&hir, &scratch));
+    diags
+}
+
+#[test]
+fn a_lazy_field_that_calls_an_edited_method_infers_its_type() {
+    // `compute` is checked while the type of `square` is inferred, and
+    // reads the fields of its class, which the constructor completes with
+    // that type: the constructor is not made to check then.
+    let before = "class Cache(pub seed: Int) {\n    lazy let square = compute()\n\n    fun compute(): Int {\n        let c = Cache(7)\n        return seed * seed + c.seed\n    }\n\n    pub fun total(): Int = square\n}\n\nfun main() {\n    print(Cache(7).total())\n}\n";
+    let diags = same_after_an_edit(before, &before.replace("return seed", "return 1 + seed"));
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn an_error_in_a_lazy_field_is_said_once_after_an_edit() {
+    // The constructor makes the getter of `cached` check, inside its own
+    // class: the getter's error is kept with the getter alone.
+    let before = "// A counter.\nclass Counter(pub var n: Int) {\n    lazy let cached = missing\n}\n\nfun main() {\n    print(Counter(2).n)\n}\n";
+    let diags = same_after_an_edit(before, &before.replace("A counter", "The counter"));
+    assert_eq!(diags.iter().filter(|d| d.message.contains("missing")).count(), 1, "{diags:?}");
 }
 
 #[test]
@@ -536,4 +570,120 @@ fn a_changed_condition_checks_the_bodies_that_name_it_again() {
         let (hir, diags) = s.check_from_scratch(&[text]);
         assert_eq!(got, summary(&hir, &diags), "step {n}");
     }
+}
+
+/// What a private function's body says of its result is read by its callers
+/// (32.6): one whose body says something else has them checked again, and
+/// one whose body says the same does not.
+#[test]
+fn what_a_body_says_of_its_result_checks_its_callers_again() {
+    let before = "type Port = Int where 1 <= it and it <= 65535\n\nfun first(n: Int): Int {\n    if n < 80 {\n        return 80\n    }\n    return if n > 90 then 90 else n\n}\n\nfun second(n: Int): Int = first(n)\n\nfun low(n: Int): Port = second(n)\n\nfun main() {\n    print(low(3))\n}\n";
+    let mut s = Session::new();
+    s.check(&[before]);
+    let (_, diags) = s.check(&[&before.replace("return 80", "return 81 - 1")]);
+    assert!(diags.is_empty(), "{diags:?}");
+    assert_eq!(s.stats().checked, 1 + afresh(), "{:?}", s.stats());
+    let steps = [
+        before.to_string(),
+        before.replace("return 80", "return 0"),
+        before.replace("return 80", "return low(n)"),
+        before.replace("= first(n)", "= first(n) - 80"),
+        before.replace("fun first", "pub fun first"),
+        before.replace("n > 90 then 90", "n > 90000 then 90000"),
+        before.replace("return 80", "return 0").replace("then 90 else n", "then 0 else 0"),
+        before.to_string(),
+    ];
+    for (n, text) in steps.iter().enumerate() {
+        let (hir, diags) = s.check(&[text]);
+        let got = summary(&hir, &diags);
+        let (hir, diags) = s.check_from_scratch(&[text]);
+        assert_eq!(got, summary(&hir, &diags), "step {n}");
+    }
+}
+
+/// Whether every check of `add`'s body is left out, once `files` was
+/// checked from the check before, which gives what one from scratch does.
+fn proved_in_add(s: &mut Session, text: &str) -> bool {
+    let (hir, diags) = s.check(&[text]);
+    assert!(diags.is_empty(), "{diags:?}");
+    let (scratch, _) = s.check_from_scratch(&[text]);
+    assert_eq!(format!("{:?}", hir.funcs), format!("{:?}", scratch.funcs));
+    let add = hir.funcs.iter().find(|f| f.name == "add").unwrap();
+    !add.body.as_ref().unwrap().proved.is_empty()
+}
+
+#[test]
+fn a_changed_call_decides_again_what_every_call_proves() {
+    let text = "fun add(a: Int, b: Int): Int {\n    return a + b\n}\n\nfun one(): Int {\n    return add(1, 2)\n}\n\n\
+                pub fun two(n: Int): Int {\n    return add(3, 4)\n}\n\nfun main() {\n    print(one() + two(5))\n}\n";
+    let mut s = Session::new();
+    assert!(proved_in_add(&mut s, text));
+    // `add` is taken from the check before each time: only a call changed.
+    let open = text.replace("add(3, 4)", "add(n, 4)");
+    assert!(!proved_in_add(&mut s, &open), "a proof of a call that is gone was kept");
+    assert!(s.stats().reused > 0 && !s.stats().items_changed);
+    assert!(proved_in_add(&mut s, text));
+    // Moved, and with other ids.
+    let moved = format!("// First.\nfun before(): Int = 1\n\n{text}");
+    assert!(proved_in_add(&mut s, &moved));
+    assert!(!proved_in_add(&mut s, &moved.replace("add(3, 4)", "add(3, n)")));
+    // One call more, and the last ones gone.
+    let more = moved.replace("print(one()", "print(add(args(), 1) + one()") + "\npub fun args(): Int = 7\n";
+    assert!(!proved_in_add(&mut s, &more));
+    assert!(!proved_in_add(&mut s, &text.replace("add(1, 2)", "1").replace("add(3, 4)", "2")));
+}
+
+/// Bodies that use a member without naming it, or the type it is of, are
+/// checked again when it changes: each pair is checked both ways.
+#[test]
+fn a_member_used_without_its_name_checks_its_users_again() {
+    let pairs: &[(&str, &str, &str, &str)] = &[
+        (
+            "a lambda given as a trait",
+            "trait Sink {\n    fun put(x: Int)\n}\n\nfun feed(s: any Sink) {\n    s.put(1)\n}\n\nfun main() {\n    feed { print(1) }\n}\n",
+            "put(x: Int)",
+            "put(x: Ixnt)",
+        ),
+        (
+            "the type of the parameter of such a lambda",
+            "trait Sink {\n    fun put(x: Int)\n}\n\nfun feed(s: any Sink) {\n    s.put(1)\n}\n\nfun main() {\n    feed { print(it + 1) }\n}\n",
+            "put(x: Int)",
+            "put(x: String)",
+        ),
+        (
+            "`==` of values",
+            "class Thing(n: Int)\n\nvalue P(x: Int)\n\nfun make(): P = P(1)\n\nfun same(): Bool = make() == make()\n\nfun main() {\n    print(same())\n}\n",
+            "value P(x: Int)",
+            "value P(x: Thing)",
+        ),
+        (
+            "`==` of values inside others",
+            "class Thing(n: Int)\n\nvalue P(x: Int)\n\nvalue Q(p: P)\n\nfun make(): Q = Q(P(1))\n\nfun same(): Bool = make() == make()\n\nfun main() {\n    print(same())\n}\n",
+            "value P(x: Int)",
+            "value P(x: Thing)",
+        ),
+        (
+            "the key of a map",
+            "class Thing(n: Int)\n\nvalue P(x: Int)\n\nfun make(): P = P(1)\n\nfun main() {\n    let m = [make(): 1]\n    print(m.count)\n}\n",
+            "value P(x: Int)",
+            "value P(x: Thing)",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, text, from, to) in pairs {
+        let other = text.replace(from, to);
+        assert_ne!(*text, other, "{what}");
+        for (a, b) in [(*text, other.as_str()), (other.as_str(), *text)] {
+            let mut s = Session::new();
+            s.check(&[a]);
+            let (hir, diags) = s.check(&[b]);
+            let incremental = summary(&hir, &diags);
+            let (hir, diags) = s.check_from_scratch(&[b]);
+            eprintln!("{what}: {} errors, {:?}", diags.len(), s.stats());
+            if incremental != summary(&hir, &diags) {
+                wrong.push(format!("{what}, to {}", if b == *text { from } else { to }));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the incremental check differs:\n{}", wrong.join("\n"));
 }

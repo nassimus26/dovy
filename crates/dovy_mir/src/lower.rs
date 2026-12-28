@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use dovy_hir as hir;
-use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
+use dovy_hir::{AdtKind, ExprId, ExprKind, FnMarks, FuncKind, Hir, Ty};
 
 use crate::effects::What;
 
@@ -31,6 +31,7 @@ mod marks;
 mod range;
 mod rc;
 mod reduce;
+mod settled;
 mod simd;
 mod small;
 mod string;
@@ -86,6 +87,9 @@ pub fn lower_for(
         hir,
         no_alloc: hir::marked(hir, "NoAlloc"),
         no_fail: hir::marked(hir, "NoFail"),
+        no_suspend: hir::marked(hir, "NoSuspend"),
+        let_go: Vec::new(),
+        let_go_ids: HashMap::new(),
         recognised: &recognised,
         session,
         tys: hir.tys.clone(),
@@ -95,6 +99,7 @@ pub fn lower_for(
         funcs: HashMap::new(),
         boxed_funcs: HashMap::new(),
         self_returning: HashMap::new(),
+        unchecked: None,
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
@@ -127,6 +132,7 @@ pub fn lower_for(
         retains: HashMap::new(),
         traces: HashMap::new(),
         tasks_held: HashMap::new(),
+        fns_kept: HashMap::new(),
         infos: HashMap::new(),
         cyclic: HashMap::new(),
         symbols: HashMap::new(),
@@ -241,6 +247,11 @@ pub fn lower_for(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    if !raw {
+        crate::lent::uncounted(&mut l.program);
+    }
+    l.find_let_go();
+    l.program.locks = l.hir.locks.clone();
     if crate::recorded_build() {
         l.mark_seen();
     }
@@ -369,6 +380,11 @@ struct Lower<'a> {
     /// one it is written on (chapter 34).
     no_alloc: BTreeMap<hir::FuncId, hir::FuncId>,
     no_fail: BTreeMap<hir::FuncId, hir::FuncId>,
+    no_suspend: BTreeMap<hir::FuncId, hir::FuncId>,
+    /// The kinds of values released, by the numbers the functions' marks
+    /// have for them ([`crate::Program::let_go`]).
+    let_go: Vec<marks::LetGo>,
+    let_go_ids: HashMap<marks::LetGo, u32>,
     /// Functions lowered from another body than their own
     /// (`idiom::recognise`).
     recognised: &'a HashMap<hir::FuncId, hir::Body>,
@@ -389,6 +405,9 @@ struct Lower<'a> {
     boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>, Shim), FuncId>,
     /// What [`Lower::returns_self`] found, by method.
     self_returning: HashMap<hir::FuncId, bool>,
+    /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
+    /// has asked for them.
+    unchecked: Option<[hir::FuncId; 2]>,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -423,6 +442,8 @@ struct Lower<'a> {
     traces: HashMap<Ty, Option<FuncId>>,
     /// Whether a value of the type may hold a task (`Lower::holds_task`).
     tasks_held: HashMap<Ty, bool>,
+    /// Whether a value of the type keeps a function (`Lower::keeps_fn`).
+    fns_kept: HashMap<Ty, bool>,
     /// The type information of each type stored in a heap block.
     infos: HashMap<Ty, Option<crate::TypeInfoId>>,
     /// Whether each class can be part of a cycle.
@@ -524,18 +545,19 @@ impl<'a> Lower<'a> {
     }
 
     /// Which parameters of `f` take the reference of their argument
-    /// (chapter 10.15): in a constructor, and where a `Map` or a `Set`
-    /// stores an entry, those that hold references, whatever their value
+    /// (chapter 10.15): in a constructor, and where a list stores an
+    /// element, or a `Map` or a `Set` an entry, those that hold references, whatever their value
     /// is. Empty when none does.
     fn given(&mut self, f: hir::FuncId, targs: &[Ty]) -> Vec<bool> {
         let hir = self.hir;
         let def = hir.func(f);
+        let method = def.span.file == hir.prelude_file && matches!(def.kind, FuncKind::Method { .. });
+        let list = method && matches!(def.name.as_str(), "List.set" | "List.__setSecond");
         let keeps = matches!(def.kind, FuncKind::Ctor { .. })
-            || (def.span.file == hir.prelude_file
-                && matches!(def.kind, FuncKind::Method { .. })
-                && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add" | "List.__setSecond"));
+            || list
+            || (method && matches!(def.name.as_str(), "Map.set" | "Map.put" | "Set.add"));
         let written = |b: &hir::Body| b.root.is_some_and(|r| !is_intrinsic(b, r));
-        let Some(body) = def.body.as_ref().filter(|b| keeps && (written(b) || def.name == "List.__setSecond")) else {
+        let Some(body) = def.body.as_ref().filter(|b| keeps && (list || written(b))) else {
             return Vec::new();
         };
         if hir.late.contains_key(&(f, targs.to_vec())) {
@@ -655,6 +677,40 @@ impl<'a> Lower<'a> {
         self.closed_in(f, targs.to_vec(), 0)
     }
 
+    /// Whether `member`, with the type arguments `targs`, is a member of a
+    /// trait called on an `any` of that trait.
+    pub(super) fn through_table(&self, member: hir::FuncId, targs: &[Ty]) -> bool {
+        matches!(self.hir.func(member).kind, FuncKind::Trait { trait_, .. }
+            if matches!(targs.get(self.hir.trait_def(trait_).generics.len()), Some(Ty::Dyn(_))))
+    }
+
+    /// Whether letting go of an object of the class `adt` runs its
+    /// `close()`.
+    fn closes(&self, adt: hir::AdtId) -> bool {
+        self.hir.closeable.is_some_and(|c| self.hir.adt(adt).impls.iter().any(|i| i.trait_ref.trait_ == c))
+    }
+
+    /// The functions that make the text of a `ty`, added to `calls`; false
+    /// when they are not known here.
+    pub(super) fn shows(&mut self, ty: Ty, calls: &mut Vec<(hir::FuncId, Vec<Ty>)>) -> bool {
+        if let Some(inner) = self.tys.inner(ty) {
+            return self.shows(inner, calls);
+        }
+        if let Some(tr) = self.tys.dyn_of(ty) {
+            return self.hir.text_slot(tr).is_none();
+        }
+        let Some((adt, args)) = self.tys.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return true };
+        let Some(&f) = self.hir.show_methods.get(&adt) else { return true };
+        calls.push((f, args));
+        !self.hir.dispatch.contains_key(&(adt, f))
+    }
+
+    /// Whether making the text of a `ty` runs only closed functions.
+    fn shows_quietly(&mut self, ty: Ty, depth: u32) -> bool {
+        let mut calls = Vec::new();
+        self.shows(ty, &mut calls) && calls.into_iter().all(|(f, args)| self.closed_in(f, args, depth))
+    }
+
     fn closed_in(&mut self, f: hir::FuncId, targs: Vec<Ty>, depth: u32) -> bool {
         let (member, targs) = self.resolve(f, targs);
         let (f, targs) = self.expanded(member, targs);
@@ -670,6 +726,10 @@ impl<'a> Lower<'a> {
         }
         let hir: &'a hir::Hir = self.hir;
         let def = hir.func(f);
+        // Reached through `any Trait`: whatever implements it.
+        if self.through_table(member, &targs) {
+            return false;
+        }
         let Some(body) = def.body.as_ref() else {
             // A trait member on a primitive `Self` with no body of its own
             // is a built-in operator.
@@ -683,7 +743,8 @@ impl<'a> Lower<'a> {
         }
         let takes_fn = def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_)));
         let closed = if body.root.is_some_and(|r| is_intrinsic(body, r)) {
-            !takes_fn
+            // The `show()` of a collection runs that of its elements.
+            !takes_fn && (!def.name.ends_with(".show") || targs.iter().all(|t| self.shows_quietly(*t, depth + 1)))
         } else {
             let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
             let local = |e: ExprId| matches!(body.expr(e).kind, ExprKind::Local(_));
@@ -693,8 +754,11 @@ impl<'a> Lower<'a> {
             let mut ok = body.exprs.iter().all(|e| match &e.kind {
                 ExprKind::Block { stmts, .. } => stmts.iter().all(|st| match st {
                     hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } => local(*target),
+                    // It runs a `close()`.
+                    hir::Stmt::Use { .. } => false,
                     _ => true,
                 }),
+                ExprKind::New { adt, .. } => !self.closes(*adt),
                 ExprKind::Call { func, receiver: Some(r), .. } => {
                     let mutates = match hir.func(*func).kind {
                         FuncKind::Method { mutates, .. } => mutates,
@@ -712,15 +776,20 @@ impl<'a> Lower<'a> {
                     break;
                 }
                 match &e.kind {
-                    ExprKind::CallValue { .. } => ok = false,
-                    ExprKind::Call { func, targs: ct, receiver, .. } => {
-                        if let Some(r) = receiver
-                            && matches!(body.expr(*r).ty, Ty::Dyn(_))
-                        {
-                            ok = false;
-                        } else {
-                            let ct: Vec<Ty> = ct.iter().map(|t| self.tys.subst(*t, &subst)).collect();
-                            ok = self.closed_in(*func, ct, depth + 1);
+                    ExprKind::CallValue { .. } | ExprKind::CallC { .. } => ok = false,
+                    ExprKind::Call { func, targs: ct, defaults, .. } => {
+                        let ct: Vec<Ty> = ct.iter().map(|t| self.tys.subst(*t, &subst)).collect();
+                        let params = &hir.func(*func).params;
+                        ok = self.closed_in(*func, ct, depth + 1)
+                            && defaults
+                                .iter()
+                                .filter_map(|i| params.get(*i)?.default)
+                                .all(|f| self.closed_in(f, Vec::new(), depth + 1));
+                    }
+                    ExprKind::Interp(_) | ExprKind::Builtin(hir::Builtin::Print, _) => {
+                        for x in shown_by(&e.kind) {
+                            let ty = self.tys.subst(body.expr(x).ty, &subst);
+                            ok = ok && self.shows_quietly(ty, depth + 1);
                         }
                     }
                     _ => {}
@@ -1635,6 +1704,10 @@ struct FnLower<'l, 'a> {
     /// list's element is then read in the list's block, without copying
     /// the element.
     reading: bool,
+    /// The place being found is used after more code has run, or by code that
+    /// may let go of the object it is in: that object is held until the end
+    /// of the statement. `Some(true)` when variables may change too.
+    holding: Option<bool>,
     /// The locals holding cells this function owns.
     cell_locals: HashSet<LocalId>,
     /// The failure handlers made so far, by the ownership state they
@@ -1792,7 +1865,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
-            marks: l.marks_of(id),
+            marks: crate::effects::Marks { both: l.both_of(id, &subst), ..l.marks_of(id) },
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
@@ -1828,6 +1901,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             origins: Vec::new(),
             lent: Vec::new(),
             reading: false,
+            holding: None,
             cell_locals: HashSet::new(),
             handlers: HashMap::new(),
             in_handler: false,
@@ -1895,7 +1969,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "runCaught" => f.run_caught_intrinsic(),
                 FuncKind::Free if def.name == "raise" => f.raise_intrinsic(),
                 FuncKind::Free if def.name == "readLine" => f.read_line_intrinsic(),
-                FuncKind::Free if def.name == "__fs" => f.fs_intrinsic(),
+                FuncKind::Free if matches!(def.name.as_str(), "__fs" | "__fsNow") => f.fs_intrinsic(),
                 FuncKind::Free if def.name == "__errorTrace" => f.err_trace_intrinsic(),
                 FuncKind::Free if matches!(def.name.as_str(), "__argAt" | "__printError") => {
                     f.string_intrinsic(&def.name)
@@ -2022,7 +2096,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let Base::Local(t) = table.base else { unreachable!() };
         self.func.vcalls.insert(t, key);
         let callee = Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + slot as u32), ty: MTy::Ptr };
-        self.know(callee, false, false, What::Trait(key));
+        self.know(callee, FnMarks::default(), What::Trait(key));
         let mut args = vec![Operand::Copy(fat.field(0, MTy::Ptr))];
         for &q in &params[1..] {
             let m = self.func.locals[q.0 as usize];
@@ -2262,7 +2336,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Variant { fields, .. } => fields.iter().any(|(_, e)| self.may_write(*e)),
             ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => self.may_write(*a) || self.may_write(*b),
             ExprKind::Interp(parts) => {
-                parts.iter().any(|p| matches!(p, hir::InterpPart::Expr(e) if self.may_write(*e)))
+                parts.iter().any(|p| matches!(p, hir::InterpPart::Expr(e) if self.may_write_shown(*e)))
             }
             ExprKind::Builtin(hir::Builtin::Convert | hir::Builtin::ByteCount | hir::Builtin::CharCount, a) => {
                 a.iter().any(|e| self.may_write(*e))
@@ -2287,6 +2361,84 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
     }
 
+    /// Whether evaluating `e` and making its text can.
+    fn may_write_shown(&mut self, e: ExprId) -> bool {
+        let ty = self.ty(e);
+        self.may_write(e) || !self.l.shows_quietly(ty, 0)
+    }
+
+    /// Whether what `access` calls with can, the call itself left out.
+    fn args_write(&mut self, access: ExprId) -> bool {
+        let body = self.body;
+        match &body.expr(access).kind {
+            ExprKind::Call { receiver, args, defaults, .. } => {
+                !defaults.is_empty()
+                    || receiver.is_some_and(|r| self.may_write(r))
+                    || args.iter().any(|(_, a)| self.may_write(*a))
+            }
+            _ => self.may_write(access),
+        }
+    }
+
+    /// Whether `v`, read from `e`, may be let go of by code that runs
+    /// before `v` is used: nothing this function has keeps it. `locals`
+    /// when that code may change variables of this function too.
+    fn loose(&mut self, v: Val, e: ExprId, locals: bool) -> bool {
+        let of_param = self.unchanging_local(e)
+            && matches!(self.body.expr(e).kind, ExprKind::Local(l) if self.params.contains(&l) || self.lent.contains(&l));
+        (in_heap(v) || (locals && !self.unchanging_local(e)))
+            && !of_param
+            && !self.lent_path(e)
+            && self.fixed_element(e).is_none()
+    }
+
+    /// `v`, read from `e`, with a reference of its own until the end of the
+    /// statement: one that [`crate::lent`] takes out again where nothing
+    /// can let go of the object meanwhile.
+    fn hold(&mut self, v: Val, e: ExprId) -> Val {
+        let ty = self.ty(e);
+        if !self.l.managed(ty) {
+            return self.snapshot(v);
+        }
+        let Some(p) = rc::place_of(v) else { return v };
+        if self.literal(v) || self.owned.iter().any(|(q, _)| *q == p) {
+            return v;
+        }
+        let object = self.l.is_class(ty) || self.l.niche(ty);
+        if p.ty != MTy::Ptr || !object || self.l.hir.shareable_with(&mut self.l.tys, ty) {
+            return self.pin(v, ty);
+        }
+        let v = self.snapshot(v);
+        if let Val::Op(Operand::Copy(Place { base: Base::Local(l), .. })) = v {
+            self.func.marks.peeked.push(l);
+        }
+        self.note_origin(v, e);
+        self.retain(v, ty);
+        self.own(v, ty)
+    }
+
+    /// A local that holds the pointer `obj`: the one that [`Self::hold`]
+    /// counted, which a copy would not name as the one that is counted.
+    fn object_local(&mut self, obj: Operand) -> LocalId {
+        if let Operand::Copy(Place { base: Base::Local(l), offset: 0, .. }) = obj
+            && self.func.marks.peeked.contains(&l)
+        {
+            return l;
+        }
+        let t = self.temp(MTy::Ptr);
+        self.assign(t, Rvalue::Use(obj));
+        let Base::Local(l) = t.base else { unreachable!() };
+        l
+    }
+
+    /// [`Self::place`] for a use that comes after other code, or in it.
+    fn held_place(&mut self, e: ExprId, holding: Option<bool>) -> Option<Place> {
+        let outer = std::mem::replace(&mut self.holding, holding);
+        let p = self.place(e);
+        self.holding = outer;
+        p
+    }
+
     /// Evaluate in order. A value read from a variable is copied when a
     /// later expression could change the variable before it is used.
     fn eval_list(&mut self, exprs: &[ExprId]) -> Vec<Val> {
@@ -2309,7 +2461,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         for (i, &e) in exprs.iter().enumerate() {
             let kept = if call == Some(false) { self.kept_element(e, exprs) } else { None };
             let v = match kept {
-                Some((r, index)) => self.lend_element(r, index).expect("elements take space"),
+                Some((r, index)) => self.lend_element(r, index, self.proved(e)).expect("elements take space"),
                 None => self.expr(e),
             };
             // A `let` or a parameter nothing can reassign keeps its value
@@ -2317,7 +2469,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let later_writes = !self.unchanging_local(e) && exprs[i + 1..].iter().any(|&x| self.may_write(x));
             let ty = self.ty(e);
             let v = if self.l.managed(ty) {
-                let in_heap = matches!(v, Val::Mem(p) | Val::Op(Operand::Copy(p)) if matches!(p.base, Base::Deref(_)));
+                let in_heap = in_heap(v);
                 // A parameter that nothing reassigns is the caller's to
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
@@ -2491,7 +2643,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 };
                 let index = self.expr(idx);
                 let index = self.op(index, MTy::I64);
-                self.check_index_against(n, index);
+                if !self.proved(e) {
+                    self.check_index_against(n, index);
+                }
                 let elem = self.l.list_elem(self.ty(r)).expect("a list");
                 match self.elem_place(list, index, elem) {
                     Some(place) => self.take(at(place), elem),
@@ -2511,7 +2665,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let targs: Vec<Ty> = targs.iter().map(|t| self.l.tys.subst(*t, &self.subst)).collect();
                 // `super.m()` runs exactly the member it names.
                 let direct = self.body.direct.contains(&e);
-                self.call_with(*func, targs, *receiver, args, defaults, ty, direct)
+                let func = if self.proved(e) { self.without_check(*func) } else { *func };
+                self.call_with(func, targs, *receiver, args, defaults, ty, direct)
             }
             ExprKind::New { adt, fields } => self.new_instance(*adt, ty, fields),
             ExprKind::Variant { adt, variant, fields } => self.variant(e, *adt, ty, *variant, fields),
@@ -2547,7 +2702,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::IsNull { value, negated } => {
                 let vt = self.ty(*value);
-                let v = self.expr(*value);
+                let v = match self.peek(*value) {
+                    Some(v) => v,
+                    None => self.expr(*value),
+                };
                 if vt == Ty::Null {
                     return Val::Op(self.int(i64::from(!*negated), MTy::I8));
                 }
@@ -2572,7 +2730,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Binary(op, a, b) => {
                 let vals = self.eval_list(&[*a, *b]);
                 let operand_ty = self.ty(*a);
-                let site = self.site(e);
+                let site = self.site_of(e, e);
                 self.grow = self.growing == Some(e);
                 let r = self.binary(site, *op, operand_ty, vals[0], vals[1]);
                 self.grow = false;
@@ -2602,7 +2760,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
             ExprKind::While { cond, body } => {
-                if let Some(plan) = self.small_loop(*cond, *body) {
+                if self.always(*cond, false) {
+                    // No turn is ever made.
+                } else if let Some(plan) = self.small_loop(*cond, *body) {
                     self.small_while(&plan, *cond, *body);
                 } else if let Some((j, end, plan)) = self.counted_while(*cond, *body) {
                     self.counted_loop(j, end, &plan, *cond, *body);
@@ -2679,11 +2839,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// The text of each part of the interpolation `e`.
     fn texts_of(&mut self, e: ExprId, parts: &[hir::InterpPart]) -> Vec<Place> {
         let mut texts: Vec<Place> = Vec::new();
-        for part in parts {
+        for (i, part) in parts.iter().enumerate() {
             texts.push(match part {
                 hir::InterpPart::Text(t) => self.str_lit(t),
                 hir::InterpPart::Expr(x) => {
                     let v = self.expr(*x);
+                    let v = if self.ty(*x) == Ty::Str {
+                        // It is joined after the parts that follow.
+                        let write =
+                            |p: &hir::InterpPart| matches!(p, hir::InterpPart::Expr(y) if self.may_write_shown(*y));
+                        let later = parts[i + 1..].iter().any(write);
+                        if !later || self.unchanging_local(*x) {
+                            v
+                        } else if self.loose(v, *x, true) {
+                            self.hold(v, *x)
+                        } else {
+                            self.snapshot(v)
+                        }
+                    } else {
+                        self.held_for_text(v, *x)
+                    };
                     match self.ty(*x) {
                         // Joined by the caller and not kept: its text
                         // needs no block of its own.
@@ -2694,6 +2869,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
             });
         }
         texts
+    }
+
+    /// `v`, read from `e`, for its `show()`, which may let go of it.
+    fn held_for_text(&mut self, v: Val, e: ExprId) -> Val {
+        let ty = self.ty(e);
+        if in_heap(v) && !self.l.shows_quietly(ty, 0) && self.loose(v, e, false) { self.hold(v, e) } else { v }
     }
 
     /// A preemption poll (chapter 11.1): at the entry of every function
@@ -2874,7 +3055,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let slot =
                     Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + index as u32), ty: MTy::Ptr };
                 if let Ty::Dyn(id) = ty {
-                    self.know(slot, false, false, What::Trait(id.0));
+                    self.know(slot, FnMarks::default(), What::Trait(id.0));
                 }
                 let out = self.temp(MTy::Agg(STRING));
                 self.push(Stmt::Call {
@@ -2901,9 +3082,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // through the instance's method table (5.6).
                 if let Some(slot) = self.l.hir.dispatch.get(&(adt, f)).copied() {
                     let obj = self.op(v, MTy::Ptr);
-                    let objp = self.temp(MTy::Ptr);
-                    self.assign(objp, Rvalue::Use(obj));
-                    let Base::Local(o) = objp.base else { unreachable!() };
+                    let o = self.object_local(obj);
+                    let objp = Place::local(o, MTy::Ptr);
                     let info = self.temp(MTy::Ptr);
                     let header = Place { base: Base::Deref(o), offset: 8, ty: MTy::Ptr };
                     self.assign(info, Rvalue::Use(Operand::Copy(header)));
@@ -2966,7 +3146,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let i = self.expr(index);
         let p = self.op(list, MTy::Ptr);
         let i = self.op(i, MTy::I64);
-        self.check_index(p, i);
+        if !self.proved(e) {
+            self.check_index(p, i);
+        }
         self.elem_place(p, i, elem)
     }
 
@@ -2974,6 +3156,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn place(&mut self, e: ExprId) -> Option<Place> {
         // Only this place is read: what is evaluated to find it is not.
         let reading = std::mem::replace(&mut self.reading, false);
+        let holding = std::mem::take(&mut self.holding);
         let ty = self.ty(e);
         match self.body.expr(e).kind {
             ExprKind::Local(l) => self.var_place(l),
@@ -2993,20 +3176,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         let bp = match element {
                             Some(p) => p,
                             None if reading => self.read_place(base)?,
-                            None => self.place(base)?,
+                            None => self.held_place(base, holding)?,
                         };
                         Some(bp.field(off, mty))
                     }
                     AdtKind::Class => {
                         let v = self.expr(base);
+                        let v = match holding {
+                            Some(locals) if self.loose(v, base, locals) => self.hold(v, base),
+                            _ => v,
+                        };
                         let ptr = self.op(v, MTy::Ptr);
-                        let t = self.temp(MTy::Ptr);
-                        self.assign(t, Rvalue::Use(ptr));
-                        let Base::Local(tl) = t.base else { unreachable!() };
+                        let tl = self.object_local(ptr);
                         if let Some(f) = self.l.hir.adt(adt).fields.get(index) {
                             self.func.fields.insert(tl, !f.mutable);
                             self.func.field_at.insert(tl, OBJECT_HEADER + off);
                         }
+                        self.l.know_field(&mut self.func, tl, OBJECT_HEADER + off, bt, index);
                         Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + off, ty: mty })
                     }
                 }
@@ -3111,6 +3297,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let def = self.l.hir.func(func);
         let callee_subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let by_ref = self.l.self_by_ref(func, &targs);
+        // What the place it changes is in must live as long as the call,
+        // and through what the arguments run.
+        let changes = by_ref || args.iter().any(|(i, _)| def.params.get(*i).is_some_and(|p| p.inout));
+        let holding = if !changes {
+            None
+        } else if args.iter().any(|(_, a)| self.may_write(*a)) {
+            Some(true)
+        } else {
+            (!defaults.is_empty() || !self.l.closed(func, &targs)).then_some(false)
+        };
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
         // A `@NoCopy` function is given collections held once (33.1).
@@ -3129,7 +3325,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 element = Some((operands.len(), path, indices));
                 operands.push(self.int(0, MTy::Ptr));
             } else if by_ref {
-                let p = self.place(r).expect("values take space");
+                let p = self.held_place(r, holding).expect("values take space");
                 operands.push(Operand::Addr(p));
             } else {
                 exprs.push(r);
@@ -3153,7 +3349,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let vals: Vec<Val> =
             if element.is_some() { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
         if let Some((at, path, indices)) = element {
-            operands[at] = self.path_slot(&path, &indices).expect("lists take space");
+            operands[at] = self.path_slot(&path, &indices, holding).expect("lists take space");
         }
         let mut vals = vals.into_iter();
         if let Some(r) = receiver
@@ -3179,9 +3375,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 None if class_slot.is_some() => {
                     let obj = self.op(v, MTy::Ptr);
-                    let objp = self.temp(MTy::Ptr);
-                    self.assign(objp, Rvalue::Use(obj));
-                    let Base::Local(o) = objp.base else { unreachable!() };
+                    let o = self.object_local(obj);
+                    let objp = Place::local(o, MTy::Ptr);
                     let info = self.temp(MTy::Ptr);
                     let header = Place { base: Base::Deref(o), offset: 8, ty: MTy::Ptr };
                     self.assign(info, Rvalue::Use(Operand::Copy(header)));
@@ -3200,7 +3395,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let mut by_param: Vec<Option<Val>> = vec![None; def.params.len()];
         let mut places: Vec<Option<Operand>> = vec![None; def.params.len()];
         for (index, e) in args.iter().filter(|(i, _)| inout(*i)) {
-            let addr = match self.place(*e) {
+            let addr = match self.held_place(*e, holding) {
                 Some(p) => Operand::Addr(p),
                 // Storage that takes no space: any address will do.
                 None => self.int(OBJECT_HEADER as i64, MTy::Ptr),
@@ -3547,6 +3742,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     let fty = self.l.field_ty(ty, i);
                     let v = self.take(v, fty);
                     if let Some((off, mty)) = self.l.field(ty, i) {
+                        self.l.know_field(&mut self.func, pl, OBJECT_HEADER + off, ty, i);
                         self.store(obj.field(OBJECT_HEADER + off, mty), v);
                     }
                 }
@@ -3718,10 +3914,134 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.own(v, ty)
     }
 
+    /// The object that `m[key]` reads from a map, or null, not counted: for
+    /// a read that comes next. Only for a key whose `hash` and `==` run no
+    /// code of the program, which could change the map.
+    fn entry(&mut self, e: ExprId) -> Option<Val> {
+        let ExprKind::Call { func, receiver: Some(map), args, targs, .. } = &self.body.expr(e).kind else {
+            return None;
+        };
+        let (map, targs) = (*map, targs.clone());
+        let [(_, key)] = args[..] else { return None };
+        let hir = self.l.hir;
+        let def = hir.func(*func);
+        let plain = |f: &Self, e: ExprId| matches!(f.body.expr(e).kind, ExprKind::Local(_) | ExprKind::Field { .. });
+        if def.name != "Map.get" || def.span.file != hir.prelude_file || !plain(self, map) || self.may_write(key) {
+            return None;
+        }
+        let (kt, mt) = (self.ty(key), self.ty(map));
+        let object = self.l.tys.inner(self.ty(e))?;
+        if !self.l.is_class(object) || (kt != Ty::Str && (self.l.managed(kt) || self.l.tys.adt_of(kt).is_some())) {
+            return None;
+        }
+        let find = hir.funcs.iter().position(|f| f.name == "Map.find" && f.span.file == hir.prelude_file)?;
+        let subst = self.subst.clone();
+        let targs = targs.into_iter().map(|t| self.l.tys.subst(t, &subst)).collect();
+        let (map_mty, key_mty) = (self.l.mty(mt)?, self.l.mty(kt)?);
+        let pairs_ty = self.l.field_ty(mt, 0);
+        let pair = self.l.list_elem(pairs_ty)?;
+        let (pairs, _) = self.l.field(mt, 0)?;
+        let (value, value_mty) = self.l.field(pair, 1)?;
+        let map = self.expr(map);
+        let map = self.mem(map, map_mty);
+        let key = self.expr(key);
+        let key = self.arg(key, key_mty);
+        let at = self.temp(MTy::I64);
+        let callee = Callee::Func(self.l.func_id(hir::FuncId(find as u32), targs));
+        self.push(Stmt::Call { dest: Some(at), callee, args: vec![Operand::Addr(map), key] });
+        let out = self.temp(MTy::Ptr);
+        let null = self.int(0, MTy::Ptr);
+        self.assign(out, Rvalue::Use(null));
+        let num = Num::Int { bits: 64, signed: true };
+        let site = self.l.program.add_data(Vec::new());
+        let zero = self.int(0, MTy::I64);
+        let found = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, Operand::Copy(at), zero, site));
+        let (yes, join) = (self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: found, then: yes, els: join }, yes);
+        let list = Operand::Copy(map.field(pairs, MTy::Ptr));
+        let place = self.elem_place(list, Operand::Copy(at), pair)?;
+        self.assign(out, Rvalue::Use(Operand::Copy(place.field(value, value_mty))));
+        self.term_to(Terminator::Goto(join), join);
+        Some(Val::Op(Operand::Copy(out)))
+    }
+
+    /// The object that `e` reads from a weak field or from an entry of a
+    /// map, or null, not counted: for a read that comes next, before any
+    /// code that could let go of it. The target of a weak field only when
+    /// no other fiber can reach it (chapter 10.12).
+    fn peek(&mut self, e: ExprId) -> Option<Val> {
+        if let Some(v) = self.entry(e) {
+            return Some(v);
+        }
+        let ExprKind::Field { base, index } = self.body.expr(e).kind else { return None };
+        let of = self.ty(base);
+        let ty = self.ty(e);
+        if !self.l.is_weak(of, index) || self.l.hir.shareable_with(&mut self.l.tys, ty) {
+            return None;
+        }
+        let p = self.place(e)?;
+        let out = self.temp(MTy::Ptr);
+        let callee = Callee::Runtime(RuntimeFn::WeakPeek);
+        self.push(Stmt::Call { dest: Some(out), callee, args: vec![Operand::Copy(p)] });
+        Some(Val::Op(Operand::Copy(out)))
+    }
+
+    /// The object that `base` reads from a weak field or from an entry of a
+    /// map, counted for the one method that `access` calls on it: a count
+    /// that [`crate::lent`] takes out again where nothing can let go of the
+    /// object meanwhile. What was made to reach the object is let go of
+    /// before a method that may change it (chapter 25.5).
+    fn peek_held(&mut self, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Option<Val> {
+        let body = self.body;
+        let ExprKind::Call { func, receiver: Some(on), .. } = &body.expr(access).kind else { return None };
+        let on = match body.expr(*on).kind {
+            ExprKind::Upcast(x) => x,
+            _ => *on,
+        };
+        let ty = self.ty(base);
+        if !matches!(self.l.hir.func(*func).kind, FuncKind::Method { .. } | FuncKind::Extension { .. })
+            || !matches!(body.expr(on).kind, ExprKind::Local(l) if l == tmp)
+            || self.l.hir.shareable_with(&mut self.l.tys, ty)
+        {
+            return None;
+        }
+        self.open_temps();
+        let Some(v) = self.peek(base) else {
+            self.close_temps();
+            return None;
+        };
+        if let Val::Op(Operand::Copy(Place { base: Base::Local(l), .. })) = v {
+            self.func.marks.peeked.push(l);
+        }
+        self.note_origin(v, base);
+        self.retain(v, ty);
+        let v = self.own(v, ty);
+        if self.may_write(access) {
+            return Some(self.settle(v, ty));
+        }
+        // They stay, for the statement to let go of.
+        self.temp_scopes.pop();
+        Some(v)
+    }
+
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
         let bt = self.ty(base);
         let result = self.l.mty(ty).map(|t| self.temp(t));
-        let v = self.subject(base, access);
+        // One field read through a weak reference or an entry of a map, and
+        // nothing else.
+        let one = matches!(self.body.expr(access).kind, ExprKind::Field { base: b, index }
+            if matches!(self.body.expr(b).kind, ExprKind::Local(l) if l == tmp)
+                && (self.l.is_weak(self.ty(b), index) || !self.l.managed(self.ty(access))));
+        let v = match if one { self.peek(base) } else { self.peek_held(base, tmp, access) } {
+            Some(v) => v,
+            None => {
+                // What the access runs may empty the place `base` was read
+                // from: the value stays held, as the receiver of a call is.
+                let v = self.subject(base, access);
+                let writes = if in_heap(v) { self.may_write(access) } else { self.args_write(access) };
+                if writes && self.loose(v, base, true) { self.hold(v, base) } else { v }
+            }
+        };
         let some = self.some_flag(v, bt);
         let (yes, no, join) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: some, then: yes, els: no }, yes);
@@ -3844,7 +4164,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         });
         let result = self.l.mty(ty).map(|t| self.temp(t));
         let join = self.new_block();
-        for arm in arms {
+        for arm in arms.iter().filter(|a| !self.never_taken(a.pat)).collect::<Vec<_>>() {
             let next = self.new_block();
             if let (Some(p), Some((place, sty))) = (arm.pat, subject) {
                 self.match_pat(p, place, sty, next);
@@ -3934,6 +4254,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         offset: OBJECT_HEADER + off,
                         ty: mty,
                     });
+                    if let Some(p) = fp {
+                        self.l.know_field(&mut self.func, tl, p.offset, ty, *i);
+                    }
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }
@@ -4018,6 +4341,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         match b {
             hir::Builtin::Print => {
                 let v = self.expr(args[0]);
+                let v = self.held_for_text(v, args[0]);
                 let s = self.show(v, self.ty(args[0]));
                 self.push(Stmt::Call {
                     dest: None,
@@ -4083,6 +4407,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.term(Terminator::Fail { message: Operand::Addr(s), site });
                 Val::None
             }
+            // A check of the compiler's own that every call proves.
+            hir::Builtin::Require if self.proved(e) => Val::None,
+            hir::Builtin::Require if self.always(args[0], true) => Val::None,
             hir::Builtin::Require | hir::Builtin::Assert => {
                 let c = self.expr(args[0]);
                 let c = self.op(c, MTy::I8);
@@ -4113,7 +4440,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     return v;
                 }
                 let value = self.op(v, from.mty());
-                let site = self.site(e);
+                let site = self.site_of(e, e);
                 let out = self.compute(to.mty(), Rvalue::Cast { from, to, value, site });
                 if self.ty(e) == Ty::Char {
                     // A Unicode scalar value: at most 0x10FFFF, and not a
@@ -4311,7 +4638,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let num = self.l.num(ty);
         let v = self.expr(a);
         let o = self.op(v, num.mty());
-        let site = self.site(e);
+        let site = self.site_of(e, e);
         let rv = match op {
             hir::UnOp::Not => Rvalue::Bin(BinOp::Xor, num, o, self.int(1, MTy::I8), site),
             hir::UnOp::Neg => Rvalue::Un(UnOp::Neg, num, o, site),
@@ -4471,7 +4798,20 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn logic(&mut self, op: hir::Logic, a: ExprId, b: ExprId) -> Val {
+        // A side whose answer is known, and that does nothing else.
+        let neutral = matches!(op, hir::Logic::And);
+        if self.known_bool(b) == Some(neutral) {
+            return self.expr(a);
+        }
+        let first = self.decided(a);
+        if first == Some(!neutral) {
+            return Val::Op(self.int(!neutral as i64, MTy::I8));
+        }
         let result = self.temp(MTy::I8);
+        if first.is_some() {
+            self.branch_into(Some(result), Ty::Bool, |f| f.expr(b));
+            return Val::Op(Operand::Copy(result));
+        }
         let ca = self.condition(a);
         let (rhs, short, join) = (self.new_block(), self.new_block(), self.new_block());
         let (then, els) = match op {
@@ -4489,9 +4829,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     /// Whether `e` holds, when that is known as this instance is lowered:
     /// a literal, a comparison of size parameters and numbers, the
-    /// prelude's `__sameType`, and those joined by `and`, `or` and `not`.
+    /// prelude's `__sameType`, a test the facts settle, and those joined
+    /// by `and`, `or` and `not`.
     /// None of them does anything but give its value.
     fn known_bool(&mut self, e: ExprId) -> Option<bool> {
+        if let Some(answer) = self.quiet_answer(e) {
+            return Some(answer);
+        }
         match &self.body.expr(e).kind {
             ExprKind::Lit(hir::Lit::Bool(b)) => Some(*b),
             ExprKind::Unary(hir::UnOp::Not, a) => {
@@ -4562,7 +4906,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // lowered, so that what the other one calls is not made an
         // instance of (a kernel for each size of a vector register, of
         // which a type uses one).
-        if let Some(known) = self.known_bool(cond) {
+        if let Some(known) = self.decided(cond) {
             let result = self.l.mty(ty).map(|t| self.temp(t));
             if known {
                 self.branch_into(result, ty, |f| f.expr(then));
@@ -4723,6 +5067,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     _ => None,
                 };
                 match root {
+                    _ if self.proved(*e) => {}
                     Some(n) => self.check_index_against(n, index),
                     None => self.check_index(list, index),
                 }
@@ -4798,7 +5143,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.dropped = None;
             }
             hir::Stmt::Assign { target, value } => {
-                let p = self.place(*target);
+                let holding = self.may_write(*value).then_some(true);
+                let p = self.held_place(*target, holding);
                 if let ExprKind::Binary(hir::BinOp::Add, a, _) = self.body.expr(*value).kind
                     && self.grows(*target)
                     && matches!((&self.body.expr(a).kind, &self.body.expr(*target).kind), (ExprKind::Local(x), ExprKind::Local(y)) if x == y)
@@ -4818,9 +5164,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
             }
             hir::Stmt::CompoundAssign { target, op, value } => {
-                let Some(p) = self.place(*target) else { return };
+                let writes = self.may_write(*value);
+                let Some(p) = self.held_place(*target, writes.then_some(true)) else { return };
                 let current = if p.ty.is_agg() { Val::Mem(p) } else { Val::Op(Operand::Copy(p)) };
-                let current = if self.may_write(*value) { self.snapshot(current) } else { current };
+                let current = if writes && self.l.managed(self.ty(*target)) && !self.apart(*target, &[*value]) {
+                    self.pin(current, self.ty(*target))
+                } else if writes {
+                    self.snapshot(current)
+                } else {
+                    current
+                };
                 // `s += "$x,$y"`: each part goes into the room of `s`, with
                 // no string made of them first.
                 if *op == hir::BinOp::Add
@@ -4842,7 +5195,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     return;
                 }
                 let v = self.expr(*value);
-                let site = self.site(*value);
+                let site = self.site_of(*target, *value);
                 self.grow = *op == hir::BinOp::Add && self.grows(*target);
                 let counted = matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.counters.contains(&l));
                 let wrap = self.wrap;
@@ -4982,6 +5335,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
 }
 
 /// Whether a body is `intrinsic()`, made by the compiler.
+/// Whether `v` is read from an object, or from what a caller lent.
+fn in_heap(v: Val) -> bool {
+    matches!(v, Val::Mem(p) | Val::Op(Operand::Copy(p)) if matches!(p.base, Base::Deref(_)))
+}
+
+/// The values that `kind`, an interpolation or a `print`, makes the text of.
+fn shown_by(kind: &ExprKind) -> Vec<ExprId> {
+    match kind {
+        ExprKind::Interp(parts) => {
+            let of = |p: &hir::InterpPart| if let hir::InterpPart::Expr(e) = p { Some(*e) } else { None };
+            parts.iter().filter_map(of).collect()
+        }
+        ExprKind::Builtin(hir::Builtin::Print, args) => args.clone(),
+        _ => Vec::new(),
+    }
+}
+
 fn is_intrinsic(body: &hir::Body, e: ExprId) -> bool {
     match &body.expr(e).kind {
         ExprKind::Builtin(hir::Builtin::Intrinsic, _) => true,

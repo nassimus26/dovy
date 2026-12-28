@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `x is NonEmpty<Int>` tests the condition of an alias with a type
+// parameter (32.2), as `x is Port` does.
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun main() {
+    let xs: List<Int> = []
+    print(xs as? NonEmpty<Int>)
+    let some = xs is NonEmpty<Int>
+    print(some)
+}

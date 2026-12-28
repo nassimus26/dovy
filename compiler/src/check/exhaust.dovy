@@ -50,7 +50,8 @@ fun xwild(): XP = XP(XW)
 // greatest. Its own inverse.
 internal fun flipU64(v: Int): Int = if v < 0 then v - INT_MIN else v + INT_MIN
 
-internal fun isU64(ty: Type): Bool = ty.kind == TypeKind.Int and not intSigned(ty.id) and intBits(ty.id) == 64
+internal fun isU64(ty: Type): Bool =
+    ty.kind == TypeKind.Int and not intSigned(ty.id) and intBits(ty.id) == 64
 
 // A `u64` kept as its 64 bits, as text.
 fun showU64(v: Int): String {
@@ -500,7 +501,8 @@ extend BodyCk {
                 let w = search(covering(rows, piece), restTys)
                 if w != null {
                     // The number nearest zero reads best.
-                    let n = if piece[0] <= 0 and 0 <= piece[1] then 0 else if piece[1] < 0 then piece[1] else piece[0]
+                    let n =
+                        if piece[0] <= 0 and 0 <= piece[1] then 0 else if piece[1] < 0 then piece[1] else piece[0]
                     let num = XW_(WN)
                     num.n = n
                     return prepend(num, w)

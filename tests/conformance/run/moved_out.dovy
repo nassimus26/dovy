@@ -1,0 +1,207 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a `match`, a `?` or a `??` takes out of a result or of an optional
+// value moves out of it when the rest is only let go of (10.15), and an
+// object made for `xs[i] = v` moves into the list. What is read again, or
+// kept twice, is counted.
+
+class T(pub let v: Int) : Closeable {
+    fun close() {
+        print("close $v")
+    }
+}
+
+class Box(pub let t: T)
+
+@NoCount
+fun mk(a: Int): Result<T, String> = if a > 0 then Ok(T(a)) else Err("no$a")
+
+@NoCount
+fun text(a: Int): String? = if a > 0 then "a$a" else null
+
+@NoCount
+fun matched(a: Int): T? {
+    let r = mk(a)
+    return match r {
+        Ok(t)  -> t
+        Err(_) -> null
+    }
+}
+
+@NoCount
+fun boxed(a: Int): Result<Box, String> {
+    let t = mk(a)?
+    return Ok(Box(t))
+}
+
+@NoCount
+fun direct(a: Int): Result<Box, String> = Ok(Box(mk(a)?))
+
+@NoCount
+fun orNone(a: Int): String = text(a) ?? "none"
+
+@NoCount
+fun orEmpty(a: Int): String {
+    let t = text(a)
+    if t != null {
+        return t
+    }
+    return ""
+}
+
+@NoCount
+fun good(a: Int): T? = mk(a).ok()
+
+class Node(pub let v: Int) {
+    pub weak var up: Node? = null
+}
+
+// A `weak` field that starts with `null` counts nothing.
+@NoCount
+fun node(v: Int): Node = Node(v)
+
+@NoCopy
+@NoCount
+fun put(xs: inout List<T>, i: Int) {
+    xs[i] = T(100 + i)
+}
+
+// `t` is kept after `r` has another value.
+fun swapped(a: Int): Box {
+    var r = mk(a)
+    return match r {
+        Ok(t)  -> {
+            r = mk(a + 1)
+            Box(t)
+        }
+        Err(_) -> Box(T(0))
+    }
+}
+
+fun keptTwice(a: Int): List<Box> {
+    let r = mk(a)
+    return match r {
+        Ok(t)  -> [Box(t), Box(t)]
+        Err(_) -> []
+    }
+}
+
+fun again(a: Int): Int {
+    let r = mk(a)
+    let b = match r {
+        Ok(t)  -> Box(t)
+        Err(_) -> Box(T(0))
+    }
+    let c = match r {
+        Ok(t)  -> t.v
+        Err(e) -> 0
+    }
+    return b.t.v + c
+}
+
+fun looped(a: Int): List<Box> {
+    let r = mk(a)
+    var out: List<Box> = []
+    for i in 0..<3 {
+        match r {
+            Ok(t)  -> out.add(Box(t))
+            Err(_) -> {}
+        }
+    }
+    return out
+}
+
+fun renewed(a: Int): List<Box> {
+    var out: List<Box> = []
+    var r = mk(a)
+    for i in 0..<3 {
+        match r {
+            Ok(t)  -> out.add(Box(t))
+            Err(_) -> {}
+        }
+        r = mk(a + i + 1)
+    }
+    return out
+}
+
+// An error taken out of a result whose `Ok` holds an object at the same
+// place as the error's: both words of the trait value go with it.
+fun askTwice(n: Int): Result<Node, any Error> {
+    let first = ask(n)?
+    return Ok(ask(first.v + 1)?)
+}
+
+fun ask(n: Int): Result<Node, any Error> = if n > 2 then Err(TooBig(n)) else Ok(Node(n))
+
+value TooBig(n: Int) : Error {
+    pub get message: String = "$n is too big"
+}
+
+trait Shape {
+    fun area(): Int
+}
+
+class Square(pub var side: Int) : Shape {
+    fun area(): Int = side * side
+}
+
+fun shape(n: Int): (any Shape)? = if n > 1 then Square(n) else null
+
+// `made` is counted once more for the list, and may be a `Square`, or not
+// be one, on the way there.
+fun joined(sides: List<Int>): Int {
+    var out: List<any Shape> = []
+    for n in sides {
+        let made = shape(n) ?? continue
+        let square = made as? Square
+        let last = if out.isEmpty { null } else { out[out.count - 1] as? Square }
+        if square != null and last != null and last.side > 5 {
+            last.side = square.side
+        } else {
+            out.add(made)
+        }
+    }
+    return out.count
+}
+
+fun main() {
+    print("joined ${joined([1, 2, 7, 3, 4])}")
+    for n in [1, 2, 3] {
+        match askTwice(n) {
+            Ok(node) -> print("twice ${node.v}")
+            Err(e)   -> print("twice: ${e.message}")
+        }
+    }
+    print(matched(1)?.v)
+    print(matched(-1)?.v)
+    print(boxed(2).map { it.t.v })
+    print(boxed(-2).map { it.t.v })
+    print(direct(3).map { it.t.v })
+    print("${orNone(4)} ${orNone(-4)} ${orEmpty(5)} [${orEmpty(-5)}]")
+    print(good(6)?.v)
+    print(node(7).up == null)
+    print(swapped(10).t.v)
+    print(swapped(-10).t.v)
+    print(keptTwice(20).count)
+    print(again(30))
+    print(looped(40).count)
+    print(renewed(50).map { it.t.v })
+    var xs = [T(60), T(61)]
+    put(&xs, 0)
+    let k = T(62)
+    xs[1] = k
+    xs[0] = xs[1]
+    print(xs.map { it.v })
+    // The object that a failing store was given is let go of.
+    let r = catchFailure({
+        var ys = [T(70)]
+        put(&ys, 7)
+        ys.count
+    })
+    print(match r {
+        Ok(_)  -> "stored"
+        Err(_) -> "failed"
+    })
+    print(k.v)
+}

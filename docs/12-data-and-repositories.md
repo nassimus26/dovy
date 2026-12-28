@@ -228,16 +228,16 @@ fun main(): Result<Unit> {
     // customers with an order over the limit, and those whose orders all
     // stay under it (no orders at all included).
     let small = 15
-    let big = customers.query().filter { it.orders.value.any { o -> o.total > small } }
+    let big = customers.query().filter { it.orders.any { o -> o.total > small } }
     print(big.text())
     print((big.list()?).map { it.name })
-    let modest = customers.query().filter { it.orders.value.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
+    let modest = customers.query().filter { it.orders.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
     print((modest.list()?).map { it.name })
 
     // Relations named by `load` are read for every row at once.
     let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?
     for c in withOrders {
-        print("${c.name}: ${c.orders.value.map { it.total }}")
+        print("${c.name}: ${c.orders.map { it.total }}")
     }
     return Ok(())
 }
@@ -434,7 +434,7 @@ fun main(): Result<Unit> {
     let plain = customers.get(bob.id)?
     print(plain.orders.isLoaded)
     let loaded = customers.load(plain, "orders.lines")?
-    print((loaded.orders)[0].lines.value.map { it.item })
+    print(loaded.orders[0].lines.map { it.item })
     print(customers.load(plain, "friends"))
     let o1 = orders.get(1)?
     orders.update(o1)?
@@ -762,6 +762,10 @@ A mapper is a component: `wire` provides its generated class wherever the trait 
 ## Transactions
 
 `@Transactional` on a method commits when it returns `Ok` and rolls back on `Err`. A transactional method called inside another joins it; `Propagation.Nested` makes a savepoint, `readOnly = true` refuses writes, and `Propagation.Mandatory` requires a transaction around it.
+
+When a method that joined fails, the whole transaction is rolled back, even if its caller handles the error and returns `Ok`: the caller then gets an error that says why, and half of the failed method's work is never kept. When the caller should go on without that part, give the method `Propagation.Nested`: only what it did is undone.
+
+`Propagation.RequiresNew` and `Propagation.NotSupported` go the other way: the method runs outside its caller's transaction, `RequiresNew` in a transaction of its own and `NotSupported` in none, so an audit line stays though the caller is rolled back. The method runs on a second connection and does not see what its caller has not committed. Give the pool a `size` larger than the callers that may run together, since each uses two connections. When no second connection comes within 5 seconds (the pool's `patience`), or when the method needs a row its caller has changed, the call is an error, never a wait without end. SQLite has one writer at a time, so there call such a method before the caller writes, or use `Nested`.
 
 `isolation` asks for a level: `@Transactional(isolation = Isolation.Serializable)`. The method runs at that level or a stronger one, or the call is an error: a database that lacks the level refuses it, and so does a transaction already open at a weaker one, since a level is chosen when a transaction begins. Put it on the method that starts the transaction, and add `@Retry`, because a serializable transaction may be asked to run again.
 

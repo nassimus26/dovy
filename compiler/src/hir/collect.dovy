@@ -29,6 +29,8 @@ internal const CONST: Int = 4
 internal const ANNOTATION: Int = 5
 // A type alias; `id` is its place among `aliases`.
 internal const ALIAS: Int = 6
+// A `fact` (13.6), by its place in `Program.namedFacts`.
+internal const FACT: Int = 7
 
 // `type Name<T> = Type` (chapter 2.12): another name for a type, resolved
 // when first named.
@@ -38,6 +40,11 @@ internal class AliasDecl(internal name: String, internal file: Int, internal tre
     internal var busy = false
     // Its condition (32.2), among the program's, or -1.
     internal var cond = -1
+    // The conditions of the parts of the type named.
+    internal var parts: List<Within> = []
+
+    // Whether it has any.
+    internal fun asks(): Bool = cond >= 0 or parts.count > 0
 }
 
 internal value Item(kind: Int, id: Int)
@@ -108,9 +115,23 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var condNode = -1
     // The condition of the alias that type named, or -1.
     internal var condFound = -1
+    // The aliases met in a written type whose parts may have conditions,
+    // or null where none may, and the conditions of the type read last.
+    internal var notedAliases: List<NotedAlias>? = null
+    internal var wholeFound = Within()
+    // The written type that may name facts (13.6), the facts to be read once
+    // every type has a name, and where one is named.
+    internal var factsFile = -1
+    internal var factsStart = 0
+    internal var factsEnd = 0
+    internal var factDecls: List<Spot> = []
+    internal var factUses: List<FactUse> = []
+    internal var factGives: List<FactGives> = []
     internal var pendingDefaults: Map<Int, PendingDefault> = [:]
     internal var pendingBounds: List<PendingBound> = []
     internal var pendingDyn: List<PendingDyn> = []
+    // Whether those of the declarations were looked at.
+    internal var dynChecked: Bool = false
     internal var extensionsAt: List<ExtensionAt> = []
     // Where the argument of an annotation, or an annotation's default, is
     // written, by the function that computes it; where each constant's
@@ -153,6 +174,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Where each function the program writes is declared; the ones the
     // compiler wrote have none.
     internal var funcSpots: Map<Int, Spot> = [:]
+    // Where each `get` is written.
+    internal var propertySpots: Map<Int, Spot> = [:]
     // The levels of wrapped functions.
     internal var wrapMade: Map<Int, WrapMade> = [:]
     // The methods written for `by`, which forward to a field (5.5).
@@ -254,7 +277,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var traitStates: Map<Int, Int> = [:]
     internal var traitStateRefs: Map<Int, TraitRef> = [:]
     // The visibility written on each field of a trait, by "trait.name".
-    var traitFieldVis: Map<String, Vis> = [:]
+    internal var traitFieldVis: Map<String, Vis> = [:]
     // Per trait with fields: the function computing them from its header
     // arguments, and the value type holding them.
     internal var traitInits: Map<Int, Int> = [:]
@@ -303,6 +326,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var backings: Map<Int, Backing> = [:]
     // Each builder with the type it builds.
     internal var builders: List<BuilderOf> = []
+    // Whether the members of a generated type are being declared: it
+    // repeats the types of the fields of the type that asked for it, and a
+    // condition where none is kept says nothing there (32.2).
+    internal var repeatsTypes = false
     // The columns declared for each `@Soa` type, as `builders`.
     internal var soas: List<BuilderOf> = []
     // The handle type each `@View` function `F` declares, also named `F`
@@ -319,6 +346,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The members of each type that are not public, with how far they
     // are seen; and the names a class declared again over its superclass's.
     internal var memberVis: Map<Int, Map<String, Vis>> = [:]
+    // The clauses to read once every type has its fields, and whether each
+    // has.
+    internal var unreadClauses: List<UnreadClauses> = []
+    internal var unreadConds: List<UnreadCond> = []
+    var fieldsKnown: Bool = false
     var replaced: List<String> = []
     // The members of the type being read that are marked `override`, with
     // where `override` is written.
@@ -417,7 +449,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     }
 
     // The files in the order every phase reads them: the prelude first.
-    fun order(): List<Int> {
+    internal fun order(): List<Int> {
         var out: List<Int> = []
         if files.count == 0 {
             return out
@@ -433,7 +465,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // The declarations of a file: the nodes under its root, but those the
     // parser could make nothing of.
-    fun decls(file: Int): List<Int> {
+    internal fun decls(file: Int): List<Int> {
         let tree = files[file]
         var out: List<Int> = []
         for node in tree.nodes(0) {
@@ -681,8 +713,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 boundSelf = paramType(b.param)
+                // The type parameter's list or `where`, and what it is of.
+                let of = b.tree.parents[b.tree.parents[b.tree.parents[b.node]]]
+                let ofFunction = of >= 0 and b.tree.kinds[of] == Kind.FUN_DECL
+                self.factsIn(b.file, b.tree, if ofFunction then t else -1)
                 let tr = self.traitRef(b.file, b.tree, t, -1)
+                self.factsIn(b.file, b.tree, -1)
                 boundSelf = null
+                if ofFunction {
+                    self.boundFacts(b.file, b.tree, t, b.param)
+                }
                 if tr == null {
                     continue
                 }
@@ -1324,6 +1364,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             self.aliasType(i)
             i += 1
         }
+        self.readFacts()
     }
 
     // The functions, constants, extensions and lazy values declared at
@@ -1340,7 +1381,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 } else if (kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL) and layout.tests {
                     self.testDecl(file, tree, decl, nextTest)
                     nextTest += 1
-                } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
+                } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.FACT_DECL or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
                     // Read before, or (tests) only by `dovy test`.
                 } else if kind == Kind.FUN_DECL {
                     topFunction(file, tree, decl)
@@ -1351,8 +1392,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     let written = writtenType(tree, decl)
                     let def = FuncDef(tree.textOf(at), FuncKind.Free, [], ERROR, [])
+                    var cond = Within()
                     if written >= 0 {
-                        def.ret = self.resolveType(file, tree, written, -1)
+                        def.ret = self.resolveWhole(file, tree, written, -1)
+                        cond = wholeFound
                     } else {
                         let v = visOf(tree, decl)
                         if v == Vis.Pub or v == Vis.PubRead {
@@ -1361,6 +1404,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         def.known = false
                     }
                     let id = addFunc(def)
+                    self.keepCond(id, cond, false)
                     let value = initializer(tree, decl)
                     if value >= 0 {
                         constExprs[id] = Spot(file, tree, value)
@@ -1378,9 +1422,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     if at < 0 or written < 0 {
                         continue
                     }
-                    let recv = self.resolveType(file, tree, written, -1)
+                    let isPlain = tree.child(decl, Kind.ANNOTATION) < 0
+                    let recv = if isPlain then self.resolveWhole(file, tree, written, -1) else self.resolveType(file, tree, written, -1)
+                    let whole = if isPlain then wholeFound else Within()
                     let owner = program.types.show(recv, program.names())
                     let id = propertySignature(file, tree, decl, owner, FuncKind.Getter, -1)
+                    self.keepParam(id, RECEIVER_AT, whole)
                     program.funcs[id].recv = recv
                     self.note(file, tree, decl, ON_FUNC, id, 0, "Property")
                     extensionsAt.add(ExtensionAt(tree.textOf(at), id, file, tree, at))
@@ -1593,6 +1640,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             scope.add(p)
         }
         whereBounds(file, tree, decl)
+        // The facts its parameters name (13.6), and where.
+        var factPlaces: List<Int> = []
+        var factTags: List<Tags> = []
+        // The conditions of the parameters that have any (32.2).
+        var paramConds: List<AskedParam> = []
         // `fun List<T>.second<T>()`: the receiver may name the function's
         // own type parameters.
         var kind = how
@@ -1600,21 +1652,29 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var recv = ERROR
         let receiverType = if receiver >= 0 then typeNode(tree, receiver) else -1
         if receiverType >= 0 {
-            recv = self.resolveType(file, tree, receiverType, -1)
+            self.factsIn(file, tree, receiverType)
+            if tree.child(decl, Kind.FUN_BODY) >= 0 and self.allPlain(file, tree, decl) {
+                recv = self.resolveWhole(file, tree, receiverType, -1)
+                if not wholeFound.isNone {
+                    paramConds.add(AskedParam(RECEIVER_AT, wholeFound))
+                }
+            } else {
+                recv = self.resolveType(file, tree, receiverType, -1)
+            }
+            self.factsIn(file, tree, -1)
+            factPlaces.add(RECEIVER_FACTS)
+            factTags.add(self.factsOf(file, tree, receiverType, recv, []))
             kind = FuncKind.Extension
             name = "${program.types.show(recv, program.names())}.$written"
         }
         var generics = scope
         var params: List<Param> = []
-        // Positions and conditions, in pairs (32.2).
-        var paramConds: List<Int> = []
-        // A condition is checked at the calls of a function the caller
-        // names: a top-level function with a body. A method, an operator,
-        // a member of a trait or a `@Foreign` function is reached in other
-        // ways, and so is `main` and a function with an annotation, which
-        // the compiler may call itself: a route, a test, an export to C
+        // A condition is checked at the calls: of a function with a body,
+        // or of a member of a trait, whatever stands for it. `main`, a
+        // `@Foreign` function and one with an annotation that acts are
+        // called by the compiler or from outside: a wrap, an export to C
         // (32.16).
-        let conditioned = kind == FuncKind.Free and tree.child(decl, Kind.FUN_BODY) >= 0 and name != "main" and tree.child(decl, Kind.ANNOTATION) < 0
+        let conditioned = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and name != "main" and self.allPlain(file, tree, decl)
         let outerSome = someParams
         let outerOpen = someOpen
         someParams = []
@@ -1628,6 +1688,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
             }
         }
+        let allNames = listed.map { p -> tree.child(p, Kind.NAME) }.filter { n -> n >= 0 }.map { n -> tree.textOf(n) }
         var k = 0
         while k < listed.count {
             let p = listed[k]
@@ -1676,17 +1737,32 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     break
                 }
             }
+            let facts = if typeAt >= 0 and (isInout or isLazy) then self.factListIn(tree, typeAt) else -1
+            if facts >= 0 {
+                let what = if isInout then "an `inout`" else "a `lazy`"
+                problem(file, tree, facts, "$what parameter does not name facts", if isInout then "what it holds changes; take the value, and give the new one back" else "drop `lazy`")
+            }
+            self.factsIn(file, tree, typeAt)
             var ty = ERROR
-            if typeAt >= 0 and (isInout or isLazy or variadic or not conditioned) {
+            if typeAt >= 0 and not conditioned {
                 ty = self.resolveType(file, tree, typeAt, selfAdt)
             } else if typeAt >= 0 {
-                ty = self.resolveWithCond(file, tree, typeAt, selfAdt)
-                if condFound >= 0 {
-                    paramConds.add(params.count)
-                    paramConds.add(condFound)
+                ty = self.resolveWhole(file, tree, typeAt, selfAdt)
+                if not wholeFound.isNone {
+                    // `ports: Port...` is a list of them, and what a `lazy`
+                    // one computes meets it.
+                    paramConds.add(AskedParam(params.count, if variadic or isLazy then Within(-1, [wholeFound]) else wholeFound))
+                    program.parts = program.parts or variadic or isLazy
                 }
             } else {
                 problem(file, tree, nameAt, "the parameter `$pname` needs a type: `$pname: Type`")
+            }
+            self.factsIn(file, tree, -1)
+            if not isInout and not isLazy and typeAt >= 0 {
+                let tags = self.factsOf(file, tree, typeAt, ty, allNames).also(self.loadedParam(tree, p, ty))
+                factPlaces.add(params.count)
+                // `orders: Order[Paid]...` is a list of them.
+                factTags.add(if variadic then Tags(false, KNOWN_NO, [], [tags]) else tags)
             }
             if ty.kind != TypeKind.Error {
                 if isLazy and preludeAdt("Lazy") >= 0 {
@@ -1727,8 +1803,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 // The default of a parameter whose type has a condition
                 // gives a value that meets it (32.2): proved, refused or
                 // checked where the default is computed.
-                if paramConds.count >= 2 and paramConds[paramConds.count - 2] == params.count {
-                    program.retConds[fallback] = paramConds[paramConds.count - 1]
+                let asks = paramConds.last
+                if asks != null and asks.place == params.count {
+                    self.keepCond(fallback, asks.what, false)
+                }
+                let stated = if factTags.isEmpty then Tags() else factTags[factTags.count - 1]
+                if not stated.isPlain() {
+                    program.retFacts[fallback] = stated
                 }
             }
             params.add(Param(pname, ty, fallback, isInout, isLazy, variadic))
@@ -1742,12 +1823,15 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var known = true
         let retAt = tree.child(decl, Kind.RET_TYPE)
         let retType = if retAt >= 0 then typeNode(tree, retAt) else -1
-        var retCond = -1
-        if retType >= 0 and not conditioned {
+        var retCond = Within()
+        self.factsIn(file, tree, retType)
+        // What a client is answered is read by the code generated for it.
+        let answered = how == FuncKind.Member and tree.nodes(decl).any { n -> tree.kinds[n] == Kind.ANNOTATION and self.isRouteVerb(tree, n) }
+        if retType >= 0 and (not conditioned or answered) {
             ret = self.resolveType(file, tree, retType, selfAdt)
         } else if retType >= 0 {
-            ret = self.resolveWithCond(file, tree, retType, selfAdt)
-            retCond = condFound
+            ret = self.resolveWhole(file, tree, retType, selfAdt)
+            retCond = wholeFound
         } else {
             let body = tree.child(decl, Kind.FUN_BODY)
             if body >= 0 and tree.token(body, Kind.EQ) >= 0 and tree.nodes(body).count > 0 {
@@ -1762,6 +1846,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 known = false
             }
         }
+        self.factsIn(file, tree, -1)
+        let retFacts = self.factsOf(file, tree, retType, ret, allNames)
         // A C function is declared without a body.
         if tree.child(decl, Kind.FUN_BODY) < 0 and how != FuncKind.Member and not isForeignDecl(tree, decl) {
             problem(file, tree, at, "the function `$name` has no body")
@@ -1771,23 +1857,24 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.recv = recv
         def.owner = selfAdt
         def.known = known
-        // The compiler calls `main`, the functions of an annotation and
-        // those with an annotation itself.
-        let stated = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and not (kind == FuncKind.Free and name == "main") and not name.startsWith("@") and tree.child(decl, Kind.ANNOTATION) < 0
-        let contract = self.contractOf(file, tree, decl, stated, params, if known then ret else null)
+        // The compiler calls `main`, the functions of an annotation and most
+        // of those with an annotation itself. A C function has no body.
+        let stated = isForeignDecl(tree, decl) or ((tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and not (kind == FuncKind.Free and name == "main") and not name.startsWith("@") and changesCalls(tree, decl) < 0)
         let id = addFunc(def)
         funcSpots[id] = Spot(file, tree, decl)
-        if not contract.isEmpty {
-            program.contracts[id] = contract
+        if not program.namedFacts.isEmpty {
+            self.noteFacts(id, file, tree, decl, factPlaces, factTags, retFacts)
         }
-        var pc = 0
-        while pc + 1 < paramConds.count {
-            program.paramConds[id * 4096 + paramConds[pc]] = paramConds[pc + 1]
-            pc += 2
+        if tree.child(decl, Kind.CONTRACT) >= 0 {
+            unreadClauses.add(UnreadClauses(id, file, tree, decl, stated, if known then ret else null, selfAdt))
+            if fieldsKnown {
+                self.readClauses()
+            }
         }
-        if retCond >= 0 {
-            program.retConds[id] = retCond
+        for asks in paramConds {
+            self.keepParam(id, asks.place, asks.what)
         }
+        self.keepCond(id, retCond, false)
         return id
     }
 
@@ -1797,8 +1884,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let written = writtenType(tree, decl)
         let def = FuncDef("$owner.$name", kind, [], ERROR, scope)
         let body = tree.child(decl, Kind.FUN_BODY)
+        var cond = Within()
         if written >= 0 {
-            def.ret = self.resolveType(file, tree, written, selfAdt)
+            let isPlain = tree.child(decl, Kind.ANNOTATION) >= 0
+            def.ret = if isPlain then self.resolveType(file, tree, written, selfAdt) else self.resolveWhole(file, tree, written, selfAdt)
+            cond = if isPlain then Within() else wholeFound
         } else {
             def.known = not (body >= 0 and tree.token(body, Kind.EQ) >= 0)
             let v = visOf(tree, decl)
@@ -1813,7 +1903,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             problem(file, tree, tree.child(decl, Kind.NAME), "the property `$name` has no body")
         }
         def.owner = selfAdt
-        return addFunc(def)
+        let id = addFunc(def)
+        propertySpots[id] = Spot(file, tree, decl)
+        self.keepCond(id, cond, false)
+        return id
     }
 
     // `lazy let name = value`: the function that computes the value and
@@ -1841,17 +1934,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if written < 0 and (vis == Vis.Pub or vis == Vis.PubRead) {
             problem(file, tree, at, "`$name` is `pub`, so it spells out its type", "write it: `pub lazy let $name: Type = ...`")
         }
-        let ret = if written >= 0 then self.resolveType(file, tree, written, -1) else ERROR
+        let ret = if written >= 0 then self.resolveWhole(file, tree, written, -1) else ERROR
+        let cond = if written >= 0 then wholeFound else Within()
         if initializer(tree, decl) < 0 {
             problem(file, tree, at, "`lazy let $name` needs its value: `lazy let $name = ...`")
             return
         }
         let init = FuncDef("$name.init", FuncKind.Free, [], ret, [])
         init.known = written >= 0
-        addFunc(init)
+        self.keepCond(addFunc(init), cond, false)
         let getter = FuncDef(name, FuncKind.Free, [], ret, [])
         getter.known = written >= 0
-        namesOf(file).items[name] = Item(CONST, addFunc(getter))
+        let g = addFunc(getter)
+        self.keepCond(g, cond, false)
+        namesOf(file).items[name] = Item(CONST, g)
     }
 
     // `extend Type { ... }`: each method and property is an extension of
@@ -1867,9 +1963,28 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let outer = scope
         scope = own
         whereBounds(file, tree, decl)
-        let recv = self.resolveType(file, tree, written, -1)
-        if tree.child(decl, Kind.PARENTS) >= 0 {
+        // What the block is on meets the conditions of its type: each call
+        // of a member checks it (32.2), unless an annotation acts on one of
+        // them.
+        let ofTraits = tree.child(decl, Kind.PARENTS) >= 0
+        var whole = Within()
+        var recv = ERROR
+        if not ofTraits and self.actsInside(file, tree, decl) {
+            recv = self.resolveType(file, tree, written, -1)
+        } else {
+            recv = self.resolveWhole(file, tree, written, -1)
+            whole = wholeFound
+        }
+        if ofTraits {
             scope = outer
+            // A value seen as the trait does not say which condition it
+            // meets.
+            if not whole.isNone {
+                let all = program.types.show(recv, program.names())
+                let one = self.shownWithin(recv, whole)
+                problem(file, tree, written, "a trait is implemented for every `$all`, not only for what is ${article(one)} `$one`", "write `extend $all`, or hold the `$one` in a `value` type that implements the trait")
+                return
+            }
             let adt = program.types.adtOf(recv)
             if adt >= 0 {
                 // `extend<T> Box<T> : Show`: the type's own parameters,
@@ -1919,12 +2034,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     let id = funSignature(file, tree, m, "$shown.${tree.textOf(at)}", FuncKind.Extension, -1)
                     if id >= 0 {
+                        self.keepParam(id, RECEIVER_AT, whole)
                         self.note(file, tree, m, ON_FUNC, id, 0, "Function")
                         program.funcs[id].recv = recv
                         extensionsAt.add(ExtensionAt(tree.textOf(at), id, file, tree, at))
                     }
                 } else {
                     let id = propertySignature(file, tree, m, shown, FuncKind.Getter, -1)
+                    self.keepParam(id, RECEIVER_AT, whole)
                     program.funcs[id].recv = recv
                     self.note(file, tree, m, ON_FUNC, id, 0, "Property")
                     extensionsAt.add(ExtensionAt(tree.textOf(at), id, file, tree, at))
@@ -1933,6 +2050,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
         }
         scope = outer
+    }
+
+    // Whether an annotation acts on a member of the block `decl`.
+    fun actsInside(file: Int, tree: Tree, decl: Int): Bool {
+        let body = tree.child(decl, Kind.BODY)
+        if body < 0 {
+            return false
+        }
+        for m in tree.nodes(body) {
+            if if tree.kinds[m] == Kind.FUN_DECL then not self.allPlain(file, tree, m) else tree.child(m, Kind.ANNOTATION) >= 0 {
+                return true
+            }
+        }
+        return false
     }
 
     // `extend Type : Trait { ... }` on a declared type: its methods
@@ -1997,7 +2128,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             if tree.kinds[parent] != Kind.PARENT or named < 0 {
                 continue
             }
-            let tr = self.traitRef(file, tree, named, id) ?? continue
+            let tr = self.traitWhole(file, tree, named, id) ?? continue
+            let conds = wholeFound.parts
             var already = false
             for i in def.impls {
                 already = already or i.traitRef.id == tr.id
@@ -2042,7 +2174,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let s = if missing.count == 1 then "" else "s"
                 problem(file, tree, named, "`${def.name}` does not implement the member$s ${missing.join(", ")} that `${program.traits[tr.id].name}` requires")
             }
-            impls.add(Impl(tr, funcs))
+            impls.add(Impl(tr, funcs, conds))
         }
         var all = members[id]
         for name in names.keys {
@@ -2084,14 +2216,19 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             if tree.kinds[parent] != Kind.PARENT or named < 0 {
                 continue
             }
-            let tr = self.traitRef(file, tree, named, -1) ?? continue
+            let tr = self.traitWhole(file, tree, named, -1) ?? continue
+            let conds = wholeFound.parts
             let t = program.traits[tr.id]
             let found = prelude.items[t.name]
             let isOperator = t.members.count == 1 and OPERATOR_METHODS.contains(t.members[0].name) and found != null and found.kind == TRAIT and found.id == tr.id
             if not isOperator {
-                self.builtinTrait(written, named, tr, methods, shown)
+                self.builtinTrait(written, named, tr, conds, methods, shown)
                 traits = true
                 continue
+            }
+            // An operator does not look at what it is given or gives.
+            if not conds.isEmpty {
+                self.traitRef(file, tree, named, -1)
             }
             let wanted = t.members[0].name
             var m = -1
@@ -2139,7 +2276,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // any kind for a built-in type (4.7). Each member the block writes is
     // a function of the type, reached through the trait, and the trait's
     // defaults fill the rest.
-    fun builtinTrait(written: BuiltinExtend, named: Int, tr: TraitRef, methods: List<Int>, shown: String) {
+    fun builtinTrait(written: BuiltinExtend, named: Int, tr: TraitRef, conds: List<Within>, methods: List<Int>, shown: String) {
         let file = written.file
         let tree = written.tree
         let recv = written.recv
@@ -2210,7 +2347,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let s = if missing.count == 1 then "" else "s"
             problem(file, tree, named, "`$shown` does not implement the member$s ${missing.join(", ")} that `${t.name}` requires")
         }
-        program.builtinImpls.add(BuiltinImpl(recv, Impl(tr, funcs)))
+        program.builtinImpls.add(BuiltinImpl(recv, Impl(tr, funcs, conds)))
     }
 
     // The `main` of a script: its statements, with the command line as
@@ -2518,6 +2655,36 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         inTrait = -1
     }
 
+    // Whether `adt` is what a `@Builder` declared: its methods take what
+    // meets the conditions of the fields.
+    internal fun builds(adt: Int): Bool = adt >= 0 and builders.any { b -> b.builder == adt }
+
+    // The getter of a field of a type with the condition `cond` gives what
+    // meets it, and its setter asks for it (32.2).
+    fun keepCond(f: Int, cond: Within, asks: Bool) {
+        if asks {
+            self.keepParam(f, 0, cond)
+            return
+        }
+        if cond.own >= 0 {
+            program.retConds[f] = cond.own
+        }
+        if cond.parts.count > 0 {
+            program.retParts[f] = cond.withoutOwn()
+        }
+    }
+
+    // The parameter `i` of `f` meets the conditions of its written type,
+    // and so do its parts.
+    internal fun keepParam(f: Int, i: Int, cond: Within) {
+        if cond.own >= 0 {
+            program.paramConds[f * 4096 + i] = cond.own
+        }
+        if cond.parts.count > 0 {
+            program.paramParts[f * 4096 + i] = cond.withoutOwn()
+        }
+    }
+
     // The fields of `trait Entity(id: Int, var version: Int = 0)` (5.3): a
     // required property for each, and a hidden required setter
     // `name$set` for each `var`, which the trait's own members read and
@@ -2544,8 +2711,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let name = tree.textOf(at)
             let w = writtenType(tree, f)
             var ty = ERROR
+            var cond = Within()
             if w >= 0 {
-                ty = self.resolveType(file, tree, w, -1)
+                ty = self.resolveWhole(file, tree, w, -1)
+                cond = wholeFound
+                program.fieldConds = program.fieldConds or not cond.isNone
             } else {
                 problem(file, tree, at, "the field `$name` needs a type: `$name: Type`")
             }
@@ -2561,9 +2731,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             if initializer(tree, f) >= 0 {
                 fallback = addFunc(FuncDef("${def.name}.$name\$default", FuncKind.Free, [], ty, scope))
                 argExprs[fallback] = Spot(file, tree, initializer(tree, f))
+                self.keepCond(fallback, cond, false)
             }
             traitFieldVis["$id.$name"] = visOf(tree, f)
-            fields.add(FieldDef(name, ty, tree.token(f, Kind.VAR_KW) >= 0, false))
+            fields.add(FieldDef(name, ty, tree.token(f, Kind.VAR_KW) >= 0, false, cond.own, cond.parts))
             params.add(Param(name, ty, fallback, false, false, false))
             nodes.add(f)
         }
@@ -2579,6 +2750,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             getter.index = out.count
             getter.known = true
             let g = addFunc(getter)
+            self.keepCond(g, f.whole(), false)
             funcSpots[g] = Spot(file, tree, nodes[k])
             out.add(TraitMember(f.name, g, true, true, false, false))
             if f.mutable {
@@ -2587,6 +2759,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 setter.index = out.count
                 setter.known = true
                 let st = addFunc(setter)
+                self.keepCond(st, f.whole(), true)
                 funcSpots[st] = Spot(file, tree, nodes[k])
                 out.add(TraitMember("${f.name}\$set", st, true, false, true, false))
             }
@@ -2604,6 +2777,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let init = FuncDef(def.name, FuncKind.Free, params, selfOf(state), def.generics)
         traitInits[id] = addFunc(init)
         traitInitSpots[traitInits[id] ?? -1] = Spot(file, tree, written.node)
+        for i in 0..<fields.count {
+            self.keepParam(traitInits[id] ?? -1, i, fields[i].whole())
+        }
         traitParts[id] = state
         def.fields = fields
         scope = outer
@@ -2694,7 +2870,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var fields: List<FieldDef> = []
         for f in t.fields {
             let fty = if f.ty.kind == TypeKind.Error then f.ty else program.types.subst(f.ty, binds)
-            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak))
+            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak, f.cond, f.parts))
         }
         traitStates[id] = foundAt
         traitStateRefs[id] = tr
@@ -2848,7 +3024,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var fields: List<FieldDef> = []
         for f in pdef.fields {
             let fty = if f.ty.kind == TypeKind.Error then f.ty else program.types.subst(f.ty, binds)
-            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak))
+            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak, f.cond, f.parts))
         }
         def.fields = fields
         def.parent = ty
@@ -2924,7 +3100,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 stateFields.add(f.name)
                 names[f.name] = Member(FIELD, fields.count)
-                fields.add(FieldDef(f.name, f.ty, f.mutable or kind == AdtKind.Value, f.isWeak))
+                fields.add(FieldDef(f.name, f.ty, f.mutable or kind == AdtKind.Value, f.isWeak, f.cond, f.parts))
             }
         }
         // The constructor takes the header's fields.
@@ -2936,6 +3112,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // The members marked `open`.
         var opened: List<String> = []
         var openedAt: List<Int> = []
+        let columns = inColumns(tree, node)
+        var fieldParams: List<AskedParam> = []
         let header = tree.child(node, Kind.HEADER)
         if header >= 0 {
             for f in tree.nodes(header) {
@@ -2953,10 +3131,21 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 let written = writtenType(tree, f)
                 var ty = ERROR
+                var cond = Within()
                 if written >= 0 {
-                    ty = self.resolveType(file, tree, written, id)
+                    ty = self.resolveWhole(file, tree, written, id)
+                    cond = wholeFound
                 } else {
                     problem(file, tree, at, "the field `$name` needs a type: `$name: Type`")
+                }
+                if cond.anyCond() >= 0 and columns {
+                    problem(
+                        file,
+                        tree,
+                        at,
+                        "`$name` is a column of `${def.name}Soa`, a list whose elements may be any, and `${program.conds[cond.anyCond()].name}` has a condition",
+                        "write the field's type without the condition, or keep a `List<${def.name}>`, without `@Soa`",
+                    )
                 }
                 if names.containsKey(name) and not stateFields.contains(name) {
                     problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
@@ -2966,6 +3155,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if initializer(tree, f) >= 0 {
                     fallback = addFunc(FuncDef("${def.name}.$name\$default", FuncKind.Free, [], ty, scope))
                     argExprs[fallback] = Spot(file, tree, initializer(tree, f))
+                }
+                if not cond.isNone {
+                    fieldParams.add(AskedParam(params.count, cond))
+                    // A default gives a value that meets the condition.
+                    if fallback >= 0 {
+                        self.keepCond(fallback, cond, false)
+                    }
                 }
                 params.add(Param(name, ty, fallback, false, false, false))
                 // Named like an inherited field: passed on to the
@@ -2989,7 +3185,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 self.note(file, tree, f, ON_FIELD, id, fields.count, "Field")
                 names[name] = Member(FIELD, fields.count)
-                fields.add(FieldDef(name, ty, kind == AdtKind.Value or tree.token(f, Kind.VAR_KW) >= 0, false))
+                fields.add(FieldDef(name, ty, kind == AdtKind.Value or tree.token(f, Kind.VAR_KW) >= 0, false, cond.own, cond.parts))
+                program.fieldConds = program.fieldConds or not cond.isNone
             }
         }
         var variants: List<VariantDef> = []
@@ -3028,8 +3225,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                                 fname = tree.textOf(fieldName)
                             }
                             let written = typeNode(tree, f)
-                            let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
-                            inside.add(FieldDef(fname, ty, true, false))
+                            let ty = if written >= 0 then self.resolveWhole(file, tree, written, id) else ERROR
+                            let cond = if written >= 0 then wholeFound else Within()
+                            program.fieldConds = program.fieldConds or not cond.isNone
+                            inside.add(FieldDef(fname, ty, true, false, cond.own, cond.parts))
                             index += 1
                         }
                         self.note(file, tree, v, ON_VARIANT, id, variants.count, "Variant")
@@ -3221,8 +3420,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let written = writtenType(tree, m)
                     // Without a written type, it is found when the
                     // constructor is checked.
-                    let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
                     let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
+                    var ty = ERROR
+                    var cond = Within()
+                    if written >= 0 {
+                        ty = self.resolveWhole(file, tree, written, id)
+                        cond = wholeFound
+                        program.fieldConds = program.fieldConds or not cond.isNone
+                    }
                     let mutable = tree.token(m, Kind.VAR_KW) >= 0
                     if isWeak and not weakFieldOk(ty, mutable) {
                         problem(file, tree, at, "a `weak` field is a `var` holding a class reference that may be null", "declare it `weak var $name: Type?`, with a class for `Type`")
@@ -3230,7 +3435,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     restrict(&vis, name, tree, m)
                     self.note(file, tree, m, ON_FIELD, id, fields.count, "Field")
                     names[name] = Member(FIELD, fields.count)
-                    fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
+                    fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak, cond.own, cond.parts))
                 }
             }
         }
@@ -3301,6 +3506,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let ctor = FuncDef(def.name, FuncKind.Ctor, params, selfOf(id), scope)
             ctor.owner = id
             def.ctor = addFunc(ctor)
+            for asks in fieldParams {
+                self.keepParam(def.ctor, asks.place, asks.what)
+            }
         }
         scope = []
     }
@@ -3332,8 +3540,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         let written = writtenType(tree, m)
         var ret = ERROR
+        var cond = Within()
         if written >= 0 {
-            ret = self.resolveType(file, tree, written, id)
+            ret = self.resolveWhole(file, tree, written, id)
+            cond = wholeFound
         } else {
             let v = visOf(tree, m)
             if v == Vis.Pub or v == Vis.PubRead {
@@ -3348,6 +3558,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.owner = id
         def.known = written >= 0
         let getter = addFunc(def)
+        program.fieldConds = program.fieldConds or not cond.isNone
+        self.keepCond(getter, cond, false)
         lazyFieldSpots[getter] = Spot(file, tree, m)
         lazyFieldSlots[getter] = field
         return getter
@@ -3440,8 +3652,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let written = writtenType(tree, m)
         var ret = ERROR
         var known = true
+        var cond = Within()
         if written >= 0 {
-            ret = self.resolveType(file, tree, written, adt)
+            ret = self.resolveWhole(file, tree, written, adt)
+            cond = wholeFound
         } else {
             let v = visOf(tree, m)
             if v == Vis.Pub or v == Vis.PubRead {
@@ -3456,6 +3670,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             def.owner = adt
             def.known = known
             let id = addFunc(def)
+            self.keepCond(id, cond, false)
             let value = initializer(tree, m)
             if value >= 0 {
                 constExprs[id] = Spot(file, tree, value)
@@ -3466,11 +3681,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let init = FuncDef("$full.init", FuncKind.Static, [], ret, [])
         init.owner = adt
         init.known = known
-        addFunc(init)
+        self.keepCond(addFunc(init), cond, false)
         let getter = FuncDef(full, FuncKind.Static, [], ret, [])
         getter.owner = adt
         getter.known = known
         let g = addFunc(getter)
+        self.keepCond(g, cond, false)
         staticLazySpots[g] = Spot(file, tree, m)
         return g
     }
@@ -3484,10 +3700,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let written = writtenType(tree, m)
         var ret = ERROR
         var known = true
+        var cond = Within()
         let held = scope
         scope = []
         if written >= 0 {
-            ret = self.resolveType(file, tree, written, -1)
+            ret = self.resolveWhole(file, tree, written, -1)
+            cond = wholeFound
         } else {
             let v = visOf(tree, m)
             if v == Vis.Pub or v == Vis.PubRead {
@@ -3502,6 +3720,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let def = FuncDef(full, FuncKind.Free, [], ret, [])
             def.known = known
             let id = addFunc(def)
+            self.keepCond(id, cond, false)
             let value = initializer(tree, m)
             if value >= 0 {
                 constExprs[id] = Spot(file, tree, value)
@@ -3511,10 +3730,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         let init = FuncDef("$full.init", FuncKind.Free, [], ret, [])
         init.known = known
-        addFunc(init)
+        self.keepCond(addFunc(init), cond, false)
         let getter = FuncDef(full, FuncKind.Free, [], ret, [])
         getter.known = known
         let g = addFunc(getter)
+        self.keepCond(g, cond, false)
         staticLazySpots[g] = Spot(file, tree, m)
         return g
     }
@@ -3765,7 +3985,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 funcs.add(func)
                 k += 1
             }
-            out.add(Impl(TraitRef(imp.traitRef.id, args), funcs))
+            out.add(Impl(TraitRef(imp.traitRef.id, args), funcs, imp.conds))
         }
         return out
     }
@@ -3866,6 +4086,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // The entries listed, then the traits they extend.
         var listed: List<Int> = []
         var implied: List<TraitRef> = []
+        var impliedConds: List<List<Within>> = []
         for p in tree.nodes(parents) {
             if tree.kinds[p] == Kind.PARENT {
                 listed.add(p)
@@ -3879,12 +4100,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var impliedPart: List<String> = []
         while next < listed.count + implied.count {
             var tr = TraitRef(-1, [])
+            var conds: List<Within> = []
             var at = -1
             var partField = -1
             var partName = ""
             if next >= listed.count {
                 at = impliedAt[next - listed.count]
                 tr = implied[next - listed.count]
+                conds = impliedConds[next - listed.count]
                 partField = impliedField[next - listed.count]
                 partName = impliedPart[next - listed.count]
                 next += 1
@@ -3952,7 +4175,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         problem(file, tree, fieldArgs, "`$shown` has no fields, so it takes no arguments", "remove the arguments: `$shown`")
                         continue
                     }
-                    tr = self.traitRef(file, tree, named, id) ?? continue
+                    // What is delegated gives what the part gives.
+                    if partField >= 0 {
+                        tr = self.traitRef(file, tree, named, id) ?? continue
+                    } else {
+                        tr = self.traitWhole(file, tree, named, id) ?? continue
+                        conds = wholeFound.parts
+                    }
                 }
                 at = named
             }
@@ -4069,7 +4298,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         let field = def.fields[held.id]
                         let setter = FuncDef("${def.name}.${field.name}\$set", if def.kind == AdtKind.Value then FuncKind.MutMethod else FuncKind.Method, [Param("value", field.ty, -1, false, false, false)], UNIT, scope)
                         setter.owner = id
-                        funcs.add(addFunc(setter))
+                        let made = addFunc(setter)
+                        self.keepCond(made, field.whole(), true)
+                        funcs.add(made)
                     } else {
                         funcs.add(member.func)
                     }
@@ -4093,6 +4324,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         getter.owner = id
                         getter.known = field.ty.kind != TypeKind.Error
                         imp = addFunc(getter)
+                        self.keepCond(imp, field.whole(), false)
                     } else {
                         problem(file, tree, at, "`${t.name}` needs `${member.name}` to be a $what, and in `${def.name}` it is not")
                         funcs.add(member.func)
@@ -4150,13 +4382,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             for s in withSupers(tr, me) {
                 if not first {
                     implied.add(s)
+                    impliedConds.add(program.condsAbove(tr.id, conds, s.id))
                     impliedAt.add(at)
                     impliedField.add(partField)
                     impliedPart.add(partName)
                 }
                 first = false
             }
-            impls.add(Impl(tr, funcs))
+            impls.add(Impl(tr, funcs, conds))
         }
         nothingToOverride(id, replacedDefaults, impls)
         var all = inherited
@@ -4241,7 +4474,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             // subclass and gives its fields.
             let init = FuncDef(def.name, FuncKind.Ctor, program.funcs[def.ctor].params, selfOf(state), def.generics)
             init.owner = p
-            addFunc(init)
+            let made = addFunc(init)
+            // It asks of its arguments what the constructor does (32.2).
+            for i in 0..<init.params.count {
+                self.keepParam(made, i, program.paramWhole(def.ctor, i))
+            }
         }
     }
 
@@ -4252,8 +4489,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
-    // The prelude's types that the compiler itself knows.
-    fun wellKnown() {
+    // The prelude's types that are written with signs, `(Int, Int)`: known
+    // before any code is made, which writes types as they are shown.
+    fun shownBySigns() {
         var n = 2
         while n <= MAX_TUPLE {
             let tuple = preludeAdt("Tuple$n")
@@ -4263,6 +4501,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             n += 1
         }
         program.cfunction = preludeAdt("CFunction")
+    }
+
+    // The prelude's types that the compiler itself knows.
+    fun wellKnown() {
+        program.collections = ["List", "Map", "Set", "Array"].map { n -> preludeAdt(n) }
+        program.task = preludeAdt("Task")
         let dynamic = preludeAdt("Dynamic")
         if dynamic >= 0 {
             program.dynamic = dynamic
@@ -4282,6 +4526,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         builtinResult()
         readVisibility()
         self.readImports()
+        self.declareFacts()
         declareTraits()
         declareAdts()
         self.declareGeneratedNested()
@@ -4303,7 +4548,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         parentsFirst()
         for adt in syntax {
             let before = program.problems.count
+            repeatsTypes = builds(adt.id) or soas.any({ b -> b.builder == adt.id })
             adtMembers(adt)
+            repeatsTypes = false
             // A trait's hidden class (5.3) whose types do not resolve, such
             // as a type nested in the trait, is not used, and says nothing.
             if program.lambdaClasses.contains(adt.id) and program.problems.count > before {
@@ -4328,21 +4575,32 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             extendBuiltin(e)
         }
         parentParts()
-        self.inheritContracts()
+        fieldsKnown = true
+        // A clause reads the fields a type parameter has by its bounds.
         resolveBounds()
+        self.readClauses()
+        self.resolvePredicates()
+        self.inheritContracts()
+        self.inheritConds()
         resolveDefaults()
         showTrait = preludeTrait("Show")
         eqTrait = preludeTrait("Eq")
         hashTrait = preludeTrait("Hash")
         ordTrait = preludeTrait("Ord")
+        shownBySigns()
         self.annotations()
+        self.vouch()
+        self.checkFacts()
         self.checkFormats()
         self.checkImports()
         self.checkExtensions()
         self.checkShared()
         self.checkDyn()
+        dynChecked = true
         self.checkValueCycles()
         self.checkCloseable()
+        // Before the members made from text: types are written in it.
+        wellKnown()
         self.reflectable()
         self.generatedMembers()
         // Only a program that writes `dyn` somewhere, or reflects while it
@@ -4362,7 +4620,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.generateWraps()
         self.finishAnnotations()
         self.detectReflection()
-        wellKnown()
     }
 }
 
@@ -4547,6 +4804,7 @@ internal fun describeKind(kind: Kind): String = match kind {
     Kind.EXTEND_DECL -> "an `extend` block"
     Kind.TYPE_ALIAS -> "a type alias"
     Kind.ANNOTATION_DECL -> "an annotation declaration"
+    Kind.FACT_DECL -> "a `fact`"
     Kind.LET_DECL -> "a top-level `let`"
     Kind.TEST_DECL -> "a test"
     Kind.BENCH_DECL -> "a benchmark"
@@ -4728,7 +4986,7 @@ internal fun Collector.inlineAdt(ty: Type): Int {
 // `f`, with the error type when its type is a declared type or nullable.
 fun brokenField(f: FieldDef): FieldDef {
     if f.ty.kind == TypeKind.Adt or f.ty.kind == TypeKind.Nullable {
-        return FieldDef(f.name, ERROR, f.mutable, f.isWeak)
+        return FieldDef(f.name, ERROR, f.mutable, f.isWeak, f.cond, f.parts)
     }
     return f
 }

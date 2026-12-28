@@ -209,11 +209,14 @@
 <h3 id="weak-and-cycles"><code>Weak</code> and cycles</h3>
 <p>Counting alone leaks cycles, as with <code>Rc</code> in Rust. Dovy gives three answers (<a href="../spec/10-memory.html#105-cycles">10.5</a>):</p>
 <ul>
-<li><code>weak var</code> for a known back-pointer, like Rust's <code>Weak</code>: it does not count and reads as null once the object is gone.</li>
+<li><code>weak var</code> for a known back-pointer, like Rust's <code>Weak</code>: it does not count and reads as null once the object is gone. A variable may let go of its object at its last use, before the end of the block; <code>use</code> keeps it to the end.</li>
 <li>The compiler proves most classes <strong>acyclic by type</strong> and gives them no cycle handling at all.</li>
 <li>For the rest, a <strong>cycle collector</strong> runs per fiber, over that fiber's own objects only, with no locks and no pause for other fibers. Rust has no equivalent: there, a cycle without <code>Weak</code> is a leak.</li>
 </ul>
-<p><em>Today:</em> <code>weak var</code> and the cycle collector (trial deletion over candidate roots) are implemented. Types are marked acyclic from their fields, and the collector never considers their objects. The collector's state is per worker thread rather than per fiber for now; it runs when a fiber ends and when 10,000 candidate roots build up, and it skips atomically counted objects, so cycles through <code>shared class</code> instances are not collected yet.</p>
+<details class="deep"><summary>Read more</summary>
+<p><em>Today:</em> <code>weak var</code> and the cycle collector (trial deletion over candidate roots) are implemented. Types are marked acyclic from their fields, and the collector never considers their objects.</p>
+<p>The collector's state is per worker thread rather than per fiber for now; it runs when a fiber ends and when 10,000 candidate roots build up, and it skips atomically counted objects, so cycles through <code>shared class</code> instances are not collected yet.</p>
+</details>
 <h3 id="send-sync-and-data-races"><code>Send</code>, <code>Sync</code> and data races</h3>
 <p>Rust prevents data races with the <code>Send</code> and <code>Sync</code> traits. Dovy derives the same property, <strong>shareability</strong>, from the types, with nothing to write (<a href="../spec/11-concurrency.html#115-what-may-cross-fibers">11.5</a>): values are copied between fibers, a plain class instance stays in the fiber that made it, and a <code>shared class</code> synchronizes itself. <code>async</code>, <code>spawn</code>, channels and top-level bindings accept only shareable data, so a data race is a compile error, as in Rust.</p>
 <p><em>Today:</em> fibers, channels, <code>select</code>, cancellation and <code>shared class</code> are implemented, with the sharing checks.</p>
@@ -237,6 +240,14 @@
 <p>Rust's <code>#[must_use]</code> warns when a value is dropped as a statement, and a linear type in Austral or a <code>~Copyable</code> type in Swift goes further: the value must be used up. Dovy has <code>@MustUse</code> for the first and <code>@MustConsume</code> for the second. Mark a class <code>@MustConsume</code> and the methods that finish it <code>@Consumes</code>, and the compiler checks that every instance reaches one of them on every normal path out of the local that holds it, or is handed on:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed</code></pre></div>
 <p>Failure paths are exempt; cleanup on them is <code>use</code> and <code>close</code>. The rules are in <a href="../spec/10-memory.html#1014-types-that-must-be-consumed">10.14</a>.</p>
+<h3 id="objects-used-after-they-were-closed">Objects used after they were closed</h3>
+<p>In Rust, a method that takes <code>self</code> by value ends the variable, so a file cannot be read after it was given away. In Dovy an object can have several names, and reading its fields or closing it again after <code>close()</code> is fine.</p>
+<details class="more"><summary>Read more</summary>
+<p>What cannot work is refused: the author of a type marks with <code>@Live</code> the methods that need an open object, and calling one after this function closed the object does not compile. The standard library's files, sockets and HTTP streams are marked.</p>
+</details>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">error: `readLine` needs a live `File`, and `input` was closed on line 13
+help: call `readLine` before that, or give `input` a new object</code></pre></div>
+<p>When the object is closed on some paths only, it is the warning <code>maybe-finished</code>. An object closed elsewhere, by a function it was passed to or under another name, is not seen by the compiler, and the call fails when it runs. The rules are in <a href="../spec/33-costs-states-compatibility.html#332-a-method-that-needs-a-live-object">33.2</a>.</p>
 <h3 id="unsafe"><code>unsafe</code></h3>
 <p>As in Rust, <code>unsafe</code> blocks allow raw pointers, foreign calls and reinterpreting memory, for bindings and the lowest layer of the standard library, and <a href="../spec/25-semantics.html#257-what-unsafe-code-must-not-do">25.7</a> lists exactly what they must not do.</p>
 <h2 id="what-the-trade-buys">What the trade buys</h2>

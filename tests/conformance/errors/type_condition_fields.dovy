@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a field of a type with a condition refuses (32.2), and types with a
+// condition inside the type of a field.
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+
+value Address(port: Port, names: NonEmpty)
+
+class Server(pub var port: Port, pub var names: NonEmpty = []) {
+    var other: Port = 0
+}
+
+fun zero(p: inout Int) { p = 0 }
+fun next(p: inout Port) { p += 1 }
+
+class Plain(pub var port: Int)
+
+value Maybe(port: Port?)
+enum Where { At(ports: List<Port>), Nowhere }
+trait Has(port: Port?) {}
+
+fun main() {
+    var a = Address(0, [])
+    a.port = 0
+    zero(&a.port)
+    a.names.removeLast()
+    a.names.clear()
+    a.names.sort()
+    let s = Server(70000)
+    zero(&s.port)
+    s.names.removeLast()
+    s.names.add(3)
+    s.names.removeLast()
+    s.port = 0
+    let p = Plain(1)
+    next(&p.port)
+    let b = a.copy(port = 0)
+    print(b)
+}

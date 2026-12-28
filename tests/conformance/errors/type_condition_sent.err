@@ -1,0 +1,57 @@
+error: this is never a `Port`: it is 0
+  --> type_condition_sent.dovy:10:38
+   |
+10 | fun ports(): Seq<Port> = seq { yield(0) }
+   |                                      ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Few`: its count is 0
+  --> type_condition_sent.dovy:12:35
+   |
+12 | fun few(): Seq<Few> = seq { yield([]) }
+   |                                   ^^
+   |
+help: a `Few` meets `it.count >= 1`
+error: this is never a `Port`: it is 70000
+  --> type_condition_sent.dovy:14:53
+   |
+14 | fun made(): Seq<Port> = Seq.produce { to -> to.emit(70000) }
+   |                                                     ^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_sent.dovy:18:15
+   |
+18 |     sent.send(0)
+   |               ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Few`: its count is 0
+  --> type_condition_sent.dovy:19:33
+   |
+19 |     let some: List<Few> = [[1], []]
+   |                                 ^^
+   |
+help: a `Few` meets `it.count >= 1`
+error: this is never a `Few`: its count is 0
+  --> type_condition_sent.dovy:20:21
+   |
+20 |     let one: Few? = []
+   |                     ^^
+   |
+help: a `Few` meets `it.count >= 1`
+error: this is never a `Few`: its count is 0
+  --> type_condition_sent.dovy:21:29
+   |
+21 |     let pair: (Few, Int) = ([], 1)
+   |                             ^^
+   |
+help: a `Few` meets `it.count >= 1`
+error: this is never a `Few`: its count is 0
+  --> type_condition_sent.dovy:22:38
+   |
+22 |     let by: Map<String, Few> = ["a": []]
+   |                                      ^^
+   |
+help: a `Few` meets `it.count >= 1`
+error: could not compile `type_condition_sent`: 8 errors

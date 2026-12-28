@@ -1,0 +1,2 @@
+failure: this is not a `Sorted`, which meets `isOrdered(it)`
+  at main  opaque_fields.dovy:62

@@ -85,7 +85,7 @@ Incremental compilation is correct only if every query lists everything it reads
 - **Status.** Incremental checking is in the front end (`dovy_hir::incremental` and `dovy_hir::effects`).
   - `parse(file)` is cached by the file's text. `check(fn)` and `effects(fn)` are reused while what they read holds.
   - `object(instance)`: in dev builds each function's machine code is kept on disk, keyed by the hash of its IR. Moving code to other lines reuses it, and stack traces still give the right lines. The cache stays under 512 MB. `DOVY_CACHE=0` turns it off.
-  - `signature(item)`, `resolve(item)` and `layout(item)`: changing a function's header, adding or renaming a function, or changing a type's fields re-checks only the bodies whose text names what changed.
+  - `signature(item)`, `resolve(item)` and `layout(item)`: changing a function's header, adding or renaming a function, or changing a type's fields re-checks only the bodies whose text names what changed, those that handle a type that holds it (`make() == make()` reads every field, and a lambda given as an `any Sink` is held to the method of `Sink`), and those with errors.
   - A random-edit test compares every incremental result with a check from scratch.
   - `build(program)`: a fingerprint of everything an executable is made from (sources, options, the compiler, C headers and libraries, embedded files). When nothing changed, `dovy build` and `dovy run` skip straight to running: 0.07 s instead of 1.2 s. `DOVY_FINGERPRINT=0` turns it off.
   - `dovy build --timings` prints how long each phase took.

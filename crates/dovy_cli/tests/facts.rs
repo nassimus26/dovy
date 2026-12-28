@@ -2,31 +2,192 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! `dovy check --facts` (chapter 32.12): what it says of the functions of
-//! facts/listing.dovy, in facts/listing.txt (`DOVY_BLESS=1` writes it).
+//! facts/listing.dovy and of facts/callers.dovy, in the file of the same
+//! name in `.txt` (`DOVY_BLESS=1` writes it).
 
 use std::path::Path;
 use std::process::Command;
 
 #[test]
 fn facts_are_listed_with_their_lines() {
+    listed("listing", &[&[], &["sort"], &["nope"]]);
+}
+
+/// The checks of private functions that every call proves (32.6).
+#[test]
+fn a_check_that_every_call_proves_is_listed_as_proved() {
+    listed("callers", &[&[]]);
+}
+
+/// What is known of the fields of a value is known of its copies.
+#[test]
+fn a_copy_keeps_what_is_known_of_the_fields() {
+    listed("copied", &[&[]]);
+}
+
+/// The named facts that the calls ask for, with the package that gives each
+/// (13.6).
+#[test]
+fn a_named_fact_is_listed_with_who_gives_it() {
+    listed("given", &[&[], &["again"]]);
+}
+
+/// `dovy audit` lists the facts trusted, and who gives each (13.6).
+#[test]
+fn an_audit_lists_the_facts_trusted() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(["audit", "given.dovy"]).current_dir(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Paid, given.dovy:11\n  given by the root package:\n    pay, `@Gives`, given.dovy:15\n    \
+         large, `@Gives`, given.dovy:18\n\
+         Above, given.dovy:12\n  given by the root package:\n    large, `@Gives`, given.dovy:18\n\
+         2 named facts trusted, given by 2 functions\n\
+         not looked at: known vulnerabilities, `unsafe` and foreign code\n"
+    );
+}
+
+/// What `--facts` says of `name`.dovy, with each of `all` after it.
+fn listed(name: &str, all: &[&[&str]]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
     let mut actual = String::new();
-    for args in [&[][..], &["sort"], &["nope"]] {
+    let source = format!("{name}.dovy");
+    for args in all {
         let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-            .args(["check", "listing.dovy", "--facts"])
-            .args(args)
+            .args(["check", &source, "--facts"])
+            .args(*args)
             .current_dir(&dir)
             .env("NO_COLOR", "1")
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        actual += &format!("$ {}\n", [&["dovy check listing.dovy --facts"], args].concat().join(" "));
+        actual += &format!("$ {}\n", [&[format!("dovy check {source} --facts").as_str()], *args].concat().join(" "));
         actual += &String::from_utf8_lossy(&out.stdout);
     }
-    let file = dir.join("listing.txt");
+    let file = dir.join(format!("{name}.txt"));
     if std::env::var_os("DOVY_BLESS").is_some() {
         std::fs::write(&file, &actual).unwrap();
     }
     let expected = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
     assert!(actual == expected, "it says:\n{actual}\nnot:\n{expected}");
+}
+
+/// An index that is proved is read and written without a check, in a dev
+/// build too (32.10): the program holds no `List.get` or `List.set`.
+#[test]
+fn a_proved_index_has_no_check() {
+    let dir = std::env::temp_dir().join(format!("dovy-proved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let symbols = |body: &str| -> [bool; 4] {
+        let main = "fun main() { print(turned([1, 2, 3])) }";
+        std::fs::write(
+            dir.join("turned.dovy"),
+            format!("fun turned(p: List<Int>): Int {{\n    var xs = p\n{body}\n    return xs.count\n}}\n\n{main}\n"),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "turned.dovy", "-o", "turned.bin"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let binary = std::fs::read(dir.join("turned.bin")).unwrap();
+        ["4List8get$$Int", "4List8set$$Int", "4List17getUnchecked$$Int", "4List19__setUnchecked$$Int"]
+            .map(|name| binary.windows(name.len()).any(|w| w == name.as_bytes()))
+    };
+    let ends = "    let first = xs[0]\n    xs[0] = xs[xs.count - 1]\n    xs[xs.count - 1] = first";
+    assert_eq!(symbols(&format!("    if xs.count < 2 {{ return 0 }}\n{ends}")), [false, false, true, true]);
+    assert_eq!(symbols("    let first = xs[0]\n    xs[2] = first"), [true, true, false, false]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The check of a private function is left out of the program where every
+/// call proves it (32.6): so is the text of its failure.
+#[test]
+fn a_check_that_every_call_proves_is_left_out() {
+    let dir = std::env::temp_dir().join(format!("dovy-callers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let checks = |calls: &str| {
+        let text = format!(
+            "type Digit = Int where it >= 0 and it <= 9\n\nfun digit(n: Int): Digit = n\n\nfun main() {{\n{calls}\n}}\n"
+        );
+        std::fs::write(dir.join("digits.dovy"), text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["build", "digits.dovy", "-o", "digits.bin"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let failure = b"this is not a `Digit`";
+        std::fs::read(dir.join("digits.bin")).unwrap().windows(failure.len()).any(|w| w == failure)
+    };
+    assert!(!checks("    print(digit(3))\n    print(digit([1, 2].count % 10))"));
+    assert!(checks("    print(digit(3))\n    print(digit(12))"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A test whose answer is known leaves nothing in the program (32.10), in a
+/// dev build too: neither the test nor the code that never runs.
+#[test]
+fn the_code_behind_a_settled_test_is_left_out() {
+    let out = std::env::temp_dir().join(format!("dovy-settled-{}", std::process::id()));
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/conformance/run/settled_tests.dovy");
+    let built = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", program, "-o"]).arg(&out).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let binary = std::fs::read(&out).unwrap();
+    // The space tells the texts of the program from the runtime's `DEADLOCKED`.
+    let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(holds("live noisy or") && !holds("DEAD "));
+    std::fs::remove_file(&out).unwrap();
+}
+
+/// `--facts --json` on facts/data.dovy gives facts/data.json, laid out here
+/// for reading.
+#[test]
+fn the_conditions_are_given_as_data() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["check", "data.dovy", "--facts", "--json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let actual = format!("{data:#}\n");
+    let file = dir.join("data.json");
+    if std::env::var_os("DOVY_BLESS").is_some() {
+        std::fs::write(&file, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+    assert!(actual == expected, "it gives:\n{actual}\nnot:\n{expected}");
+}
+
+/// Each limit of a proof (32.9) from both sides, and the shapes of code the
+/// facts pass through: what is proved in facts/limits.dovy, and the limit
+/// that stopped a proof, in facts/limits.txt.
+#[test]
+fn a_proof_stops_at_its_limits() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/facts");
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["check", "limits.dovy", "--facts", "--json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut actual = String::new();
+    // The arithmetic of the values is another matter.
+    for c in data["conditions"].as_array().unwrap().iter().filter(|c| c["kind"] != "overflow") {
+        let word = |key: &str| c[key].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        let limit = c["limit"].as_str().map(|l| format!(" (limit: {l})")).unwrap_or_default();
+        actual += &format!("{} {}: {}{limit}\n", word("function"), word("value"), word("outcome"));
+    }
+    let file = dir.join("limits.txt");
+    if std::env::var_os("DOVY_BLESS").is_some() {
+        std::fs::write(&file, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+    assert!(actual == expected, "it gives:\n{actual}\nnot:\n{expected}");
 }

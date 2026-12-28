@@ -63,6 +63,12 @@ impl Places {
         out
     }
 
+    /// The places of the function's own parameters that are functions.
+    pub(crate) fn functions<'a>(&'a self, hir: &'a Hir, body: &'a Body) -> impl Iterator<Item = usize> + 'a {
+        let is_function = |t: Ty| matches!(hir.inner(t).unwrap_or(t), Ty::Fn(_));
+        self.params.iter().filter(move |(l, _)| is_function(body.local(**l).ty)).map(|(_, k)| *k)
+    }
+
     /// The place of the parameter `e` is, if it is one.
     pub(crate) fn param(&self, body: &Body, e: ExprId) -> Option<usize> {
         match body.expr(e).kind {

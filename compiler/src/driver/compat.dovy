@@ -13,7 +13,7 @@
 // the old one in a temporary directory. As crates/dovy_cli/src/compat.rs.
 
 import fs
-import hir.{Answer, NumSet, Question, Whole, allNumbers, between, implied, writtenCond}
+import hir.{Answer, NumSet, OF_BYTES, OF_COUNT, OF_FLOAT, Question, FieldShape, Whole, allNumbers, allRanks, between, implied, predicatesOf, writtenCond}
 import os
 
 // The verdicts, the worst first.
@@ -318,7 +318,10 @@ fun heldBy(of: Surface, path: String, signature: String, depth: Int): NumSet? {
     if base == "Int" or base == "i64" {
         return allNumbers()
     }
-    if base == "u64" or base.startsWith("List <") {
+    if base == "f64" or base == "f32" {
+        return allRanks()
+    }
+    if base == "u64" or base == "String" or base.startsWith("List <") or base.startsWith("Map <") or base.startsWith("Set <") {
         return between(0, most)
     }
     for bits in [8, 16, 32] {
@@ -332,27 +335,37 @@ fun heldBy(of: Surface, path: String, signature: String, depth: Int): NumSet? {
     // Another type of the package, with a condition of its own or not.
     let cut = rsplitOnce(path, "/")
     let name = "${if cut != null then "${cut.0}/" else ""}${base.split(" <")[0]}"
-    let first = of.of(name) ?? return null
-    if first.count != 1 or depth > 20 or not hasWord(first[0].signature, "type") {
+    let first = (of.parts[name] ?? return null).alias ?? return null
+    if depth > 20 {
         return null
     }
-    let all = heldBy(of, name, first[0].signature, depth + 1) ?? return null
-    if first[0].cond == "" {
+    let all = heldBy(of, name, first.signature, depth + 1) ?? return null
+    if first.cond == "" {
         return all
     }
-    let own = writtenCond(first[0].cond) ?? return null
+    let own = writtenCond(first.cond, writtenBase(first.signature)) ?? return null
     return all.intersect(own.1)
 }
 
 // The least value that `a` holds and `b` does not, or null.
-fun onlyIn(a: NumSet, b: NumSet, count: Bool): String? {
+fun onlyIn(a: NumSet, b: NumSet, subject: Int): String? {
     let left = a.intersect(b.complement())
     if left.isEmpty() {
         return null
     }
     let least = left.spans[0].lo
     let n = if least == allNumbers().spans[0].lo then "-9223372036854775808" else "$least"
-    return if count then "a list whose `count` is $n" else n
+    return match subject {
+        OF_COUNT -> "a list whose `count` is $n"
+        OF_BYTES -> "a string whose `byteCount` is $n"
+        else     -> n
+    }
+}
+
+// What the alias declared by `signature` names, as it is written.
+fun writtenBase(signature: String): String {
+    let parts = unconditioned(signature).split(" = ")
+    return if parts.count < 2 then "" else parts[1].trim()
 }
 
 // A type whose condition changed and nothing else, or null. Callers build
@@ -387,8 +400,33 @@ fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: De
     }
     let what = "the condition changed from `${was.cond}` to `${now.cond}`"
     let unknown = Change(NOT_DECIDED, path, what, "whether the two mean the same is not decided")
-    let first = writtenCond(was.cond) ?? return unknown
-    let second = writtenCond(now.cond) ?? return unknown
+    if not predicatesOf(was.cond).isEmpty or not predicatesOf(now.cond).isEmpty {
+        let it = wholeOf(old, path, "it", writtenBase(was.signature))
+        let q = Question([was.cond], [now.cond], [], [it])
+        return match (implied(q, false), implied(q, true)) {
+            (Answer.Implied, Answer.Implied) -> Change(
+                COMPATIBLE,
+                path,
+                what,
+                "the two hold the same values",
+            )
+            (Answer.Witness(v), _)           -> Change(
+                BREAKING,
+                path,
+                what,
+                "a caller that passes one with ${placesAt(v)} is now refused",
+            )
+            (_, Answer.Witness(v))           -> Change(
+                BREAKING,
+                path,
+                what,
+                "a caller can now be given one with ${placesAt(v)}",
+            )
+            else                             -> unknown
+        }
+    }
+    let first = writtenCond(was.cond, writtenBase(was.signature)) ?? return unknown
+    let second = writtenCond(now.cond, writtenBase(now.signature)) ?? return unknown
     let p = heldBy(old, path, was.signature, 0) ?? return unknown
     let q = heldBy(new, path, now.signature, 0) ?? return unknown
     if first.0 != second.0 {
@@ -396,7 +434,10 @@ fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: De
     }
     let before = first.1.intersect(p)
     let after = second.1.intersect(q)
-    let lost = onlyIn(before, after, first.0)
+    if first.0 == OF_FLOAT and before != after {
+        return unknown
+    }
+    let lost = if first.0 == OF_FLOAT then null else onlyIn(before, after, first.0)
     if lost != null {
         return Change(
             BREAKING,
@@ -405,7 +446,7 @@ fun conditionChange(old: Surface, new: Surface, path: String, was: Decl, now: De
             "a caller that passes $lost compiled and is now refused",
         )
     }
-    let gained = onlyIn(after, before, first.0)
+    let gained = if first.0 == OF_FLOAT then null else onlyIn(after, before, first.0)
     if gained != null {
         return Change(
             BREAKING,
@@ -428,24 +469,61 @@ fun bareOf(d: Decl): (List<String>, String) {
 // The type written `ty` as a clause compares it: what it is made of, and
 // the conditions on the way there.
 fun wholeOf(of: Surface, path: String, name: String, ty: String): Whole {
-    let cut = rsplitOnce(path, "/")
-    let prefix = if cut != null then "${cut.0}/" else ""
+    let prefix = packageOf(path)
     let isInout = ty.startsWith("inout ")
     var base = if isInout then ty.replace("inout ", "") else ty
     var conds: List<String> = []
     for _ in 0..<20 {
+        // `() -> Int ?` gives an `Int?`, and is not null itself.
+        if base.endsWith(" ?") and not (base.startsWith("(") and base.contains("->")) {
+            return Whole(name, "?", conds, isInout)
+        }
         let head = base.split(" <")[0]
-        let alias = of.of("$prefix$head") ?? []
-        if alias.count != 1 or not hasWord(alias[0].signature, "type") {
-            return Whole(name, head, conds, isInout)
+        let part = of.parts["$prefix$head"] ?? Part()
+        let alias = part.alias ?? return Whole(name, head, conds, isInout)
+        if alias.cond != "" {
+            conds.add(alias.cond)
         }
-        if alias[0].cond != "" {
-            conds.add(alias[0].cond)
-        }
-        let parts = unconditioned(alias[0].signature).split(" = ")
+        let parts = unconditioned(alias.signature).split(" = ")
         base = if parts.count > 1 then parts[1] else ""
     }
     return Whole(name, base, conds, isInout)
+}
+
+// The package of a declaration, `json/` for `json/Point.x`.
+fun packageOf(path: String): String {
+    let cut = rsplitOnce(path, "/")
+    return if cut != null then "${cut.0}/" else ""
+}
+
+// The types of the package with fields that a clause reaches from these.
+fun shapesOf(of: Surface, path: String, from: List<Whole>): List<FieldShape> {
+    var left = from.map { it.base }
+    var out: List<FieldShape> = []
+    while true {
+        let name = left.removeLast() ?? break
+        let part = of.parts["${packageOf(path)}$name"] ?? continue
+        if part.fields.isEmpty or out.any({ it.name == name }) {
+            continue
+        }
+        let fields = part.fields.map { wholeOf(of, path, it.0, it.1) }
+        for w in fields {
+            left.add(w.base)
+        }
+        out.add(FieldShape(name, fields))
+    }
+    return out
+}
+
+// The object of a method or an extension, which a clause names as `self`.
+fun objectOf(of: Surface, path: String, d: Decl): Whole? {
+    let own = (rsplitOnce(path, "/") ?? ("", path)).1
+    let cut = rsplitOnce(own, ".") ?? return null
+    if isInside(of, path, "trait") {
+        return null
+    }
+    let whole = wholeOf(of, path, "self", cut.0.replace("<", " <"))
+    return whole.copy(isInout = hasWord(bareOf(d).1, "mut"))
 }
 
 fun clausesShown(all: List<String>): String = all.map({ "`$it`" }).join(", ")
@@ -470,13 +548,24 @@ fun contractChanges(old: Surface, new: Surface, path: String, was: Decl, now: De
             after.isEmpty  -> "no longer $verb ${clausesShown(before)}"
             else           -> "what it $verb changed from ${clausesShown(before)} to ${clausesShown(after)}"
         }
+        var params = was.contract.params.map { wholeOf(old, path, it.0, it.1) }
+        let object = objectOf(old, path, was)
+        if object != null {
+            params.add(object)
+        }
+        var reached = params
+        let result = if ensures then wholeOf(new, path, "result", now.contract.ret) else null
+        if result != null {
+            reached.add(result)
+        }
         let question = Question(
             before,
             after,
             if ensures then was.contract.requires else [],
-            was.contract.params.map { wholeOf(old, path, it.0, it.1) },
-            if ensures then wholeOf(new, path, "result", now.contract.ret) else null,
+            params,
+            result,
             ensures,
+            shapesOf(old, path, reached),
         )
         // Callers rely on the old `requires` and `ensures`.
         let callers = implied(question, ensures)
@@ -513,9 +602,101 @@ fun contractChanges(old: Surface, new: Surface, path: String, was: Decl, now: De
     return out
 }
 
+// What `reachedBy` finds.
+value Reached(aliases: Set<String>, called: Set<String>)
+
+// The aliases that are not public and that a public declaration names, or
+// another of them does: a caller passes and is given their values. And the
+// predicates (32.7) of the conditions and of the contracts a caller meets.
+fun reachedBy(of: Surface): Reached {
+    var aliases: Set<String> = []
+    var called: Set<String> = []
+    var left: List<(String, Decl)> = []
+    for i in 0..<of.paths.count {
+        for d in of.decls[i] {
+            left.add((packageOf(of.paths[i]), d))
+        }
+    }
+    while true {
+        let (prefix, d) = left.removeLast() ?? break
+        let words = d.signature.split(" ")
+        for i in 1..<words.count {
+            let path = "$prefix${words[i]}"
+            let alias = (of.parts[path] ?? continue).alias ?? continue
+            if words[i - 1] != "." and of.of(path) == null and not aliases.contains(path) {
+                aliases.add(path)
+                left.add((prefix, alias))
+            }
+        }
+        var clauses = d.contract.requires
+        clauses.addAll(d.contract.ensures)
+        clauses.add(d.cond)
+        for clause in clauses {
+            for name in if clause == "" then [] else predicatesOf(clause) {
+                let path =
+                    if name.contains(".") then name.replace(".", "/") else "$prefix$name"
+                if of.parts.containsKey(path) {
+                    called.add(path)
+                }
+            }
+        }
+    }
+    return Reached(aliases, called)
+}
+
+// The words of the function `path` and of those of its package it names.
+fun writtenWith(of: Surface, path: String): Map<String, List<String>> {
+    var out: Map<String, List<String>> = [:]
+    var left = [path]
+    while true {
+        let at = left.removeLast() ?? break
+        let words = (of.parts[at] ?? continue).words
+        if words.isEmpty or out.containsKey(at) {
+            continue
+        }
+        out[at] = words
+        for w in words {
+            left.add("${packageOf(at)}$w")
+        }
+    }
+    return out
+}
+
+// What changed in what the public declarations are made from.
+fun changesBehind(old: Surface, new: Surface): List<Change> {
+    var out: List<Change> = []
+    let before = reachedBy(old)
+    let after = reachedBy(new)
+    for path in before.aliases.toList().sorted() {
+        // One that was made public is as reached as before.
+        if not after.aliases.contains(path) and new.of(path) == null {
+            continue
+        }
+        let was = (old.parts[path] ?? continue).alias ?? continue
+        let now = (new.parts[path] ?? continue).alias ?? continue
+        if was.signature != now.signature {
+            let what = "`${was.signature}` is now `${now.signature}`"
+            out.add(conditionChange(old, new, path, was, now) ?? Change(BREAKING, path, what))
+        }
+    }
+    for path in before.called.toList().sorted() {
+        if after.called.contains(path) and writtenWith(old, path) != writtenWith(new, path) {
+            out.add(
+                Change(
+                    NOT_DECIDED,
+                    path,
+                    "a condition calls it, and what it does may have changed",
+                    "whether the condition still means the same is not decided",
+                ),
+            )
+        }
+    }
+    return out
+}
+
 // The differences of the signatures.
 internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
-    var out: List<Change> = []
+    var out = changesBehind(old, new)
     for i in 0..<old.paths.count {
         let path = old.paths[i]
         let now = new.of(path)
@@ -578,6 +759,9 @@ internal fun signatureChanges(old: Surface, new: Surface): List<Change> {
                 }
             }
             out.addAll(if known then found else [changed])
+            if now[to[k]].required and not old.decls[i][k].required {
+                out.add(Change(BREAKING, path, "no longer has a body", "what implements the trait must now have it"))
+            }
             out.addAll(contractChanges(old, new, path, old.decls[i][k], now[to[k]]))
         }
     }

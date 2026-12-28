@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `var` keeps no named fact, a `let` given its value in branches keeps
+// what all of them give (13.6), and what is read of a relation that may not
+// be loaded says how to load it (24.6).
+
+import sql
+import sql.{Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, total: Int)
+
+fact Paid on Order depends id, total
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+fun ship(o: Order[Paid]): String = "order ${o.id} is on its way"
+
+fun read(c: Customer): Int = c.orders.count
+
+fun filtered(c: Customer): Int = c.orders.filter { it.total > 1 }.count
+
+fun main() {
+    var o = pay(Order(1, 1, 5))
+    print(ship(o))
+    let p: Order
+    if o.id == 1 {
+        p = pay(o)
+    } else {
+        p = o
+    }
+    print(ship(p))
+    let c = Customer(1, "Ada")
+    print(c.orders.count)
+    var d = c.copy(orders = sql.loaded([]))
+    print(d.orders.count)
+    print(d.orders.value.count)
+    print(d.orders.nothing)
+}

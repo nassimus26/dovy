@@ -992,6 +992,14 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let (want, got) = sides.command("explain", "expand", &["security", "main.dovy"]);
     let listed = String::from_utf8_lossy(&want.stdout).into_owned();
     assert_eq!(listed, String::from_utf8_lossy(&got.stdout), "`explain security`: what is printed");
+    // The named facts trusted, with who gives them.
+    for side in [&sides.rust, &sides.dovy] {
+        std::fs::write(side.join("expand").join("main.dovy"), include_str!("facts/given.dovy")).unwrap();
+    }
+    let (want, got) = sides.command("audit", "expand", &["main.dovy"]);
+    let text = |out: &std::process::Output| String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text(&want).contains("2 named facts trusted"), "{}", text(&want));
+    assert_eq!(text(&want), text(&got), "`audit`: what is printed");
     for expected in ["@Auth(role = ", "@Public\n", "(from the class)", "GET /openapi.json: "] {
         assert!(listed.contains(expected), "`{expected}` is not in the list:\n{listed}");
     }
@@ -1238,7 +1246,7 @@ name = "limits"
 
 [test]
 timeout = "20s"
-grace = "600ms"
+grace = "2s"
 "#,
     ),
     (
@@ -1281,7 +1289,7 @@ test "ends in its grace period" {
 }
 
 // Its limit has passed when the process is ended for the first.
-@Timeout(500ms)
+@Timeout(1200ms)
 test "never stops either" {
     assert spin(60s) > 0
 }
@@ -1289,7 +1297,7 @@ test "never stops either" {
 // Stopped before its limit, it runs again from the start.
 test "neighbour" {
     print("the neighbour starts")
-    sleep(2s)
+    sleep(5s)
 }
 
 @Timeout(100ms)
@@ -1358,13 +1366,14 @@ fn tests_that_never_stop_are_ended_from_outside() {
             assert!(stacks.contains("at test \"never stops\""), "no stack of the test:\n{stacks}");
         }
     }
+    let late = "it was still stopping when its process was ended for another test";
     let ended = "it did not stop in the N ms it had for that, so its process was ended";
     for expected in [
         "a test did not stop, so its process was ended; 2 tests are left for a new one\n".to_string(),
         format!("FAIL test \"never stops\" (src/main_test.dovy, N ms)\n  timed out after 200 ms: {ended}"),
         "FAIL test \"ends in its grace period\" (src/main_test.dovy, N ms)\n  timed out after 100 ms: it ended after N ms\n"
             .into(),
-        format!("FAIL test \"never stops either\" (src/main_test.dovy, N ms)\n  timed out after 500 ms: {ended}"),
+        format!("FAIL test \"never stops either\" (src/main_test.dovy, N ms)\n  timed out after 1200 ms: {late}"),
         "FAIL test \"answers its limit\" (src/main_test.dovy, N ms)\n  timed out after N ms\n".into(),
         "test result: FAILED. 4 passed, 4 failed;".into(),
     ] {

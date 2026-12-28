@@ -55,6 +55,9 @@ pub struct Manifest {
     /// with its sub-packages, and the packages of the project it may
     /// import.
     pub modules: Vec<(String, Vec<String>)>,
+    /// `[lints] unproved-condition` (chapter 32.8): what is made of a
+    /// condition that is checked at run time, `allow` when it is not given.
+    pub unproved: Lint,
     /// `[test.recursive-comparison]` (chapter 19.3): what every
     /// `usingRecursiveComparison()` of the project's tests starts with, as
     /// the arguments of the prelude's `__comparedAs`; empty without one.
@@ -100,6 +103,18 @@ pub struct Manifest {
     /// `[tasks]` (chapter 18.1): `dovy` commands by name, each the words
     /// after `dovy`.
     pub tasks: Vec<(String, Vec<String>)>,
+}
+
+/// What the compiler makes of what a lint finds (`[lints]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lint {
+    /// Nothing.
+    #[default]
+    Allow,
+    /// A warning.
+    Warn,
+    /// An error.
+    Deny,
 }
 
 /// `[python]`: which interpreter, and whether packages may be built from
@@ -964,6 +979,21 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         }
         modules.sort();
     }
+    let mut unproved = Lint::default();
+    if let Some(t) = table.get("lints") {
+        let t = t.as_table().ok_or("[lints] must be a table of lints, like `unproved-condition = \"deny\"`")?;
+        if let Some(k) = t.keys().find(|k| *k != "unproved-condition") {
+            return Err(format!("[lints]: unknown lint `{k}`; [lints] takes `unproved-condition`"));
+        }
+        unproved = match t.get("unproved-condition").map(|v| (v, v.as_str())) {
+            None | Some((_, Some("allow"))) => Lint::Allow,
+            Some((_, Some("warn"))) => Lint::Warn,
+            Some((_, Some("deny"))) => Lint::Deny,
+            Some((v, _)) => {
+                return Err(format!("[lints] unproved-condition = {v}: write \"allow\", \"warn\" or \"deny\""));
+            }
+        };
+    }
     let deps = |section: &str| -> Result<Vec<Dep>, String> {
         let Some(t) = table.get(section) else { return Ok(Vec::new()) };
         let t = t.as_table().ok_or_else(|| format!("[{section}] must be a table"))?;
@@ -1321,6 +1351,7 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         features,
         experimental,
         modules,
+        unproved,
         compared: match table.get("test") {
             Some(t) => compared(t)?,
             None => String::new(),
@@ -1944,6 +1975,17 @@ mod tests {
         assert!(m("[lib]\ntype = \"c\"\n[lib.java]\ngroup = \"g\"").unwrap_err().contains("goes with type = \"java\""));
         assert!(m("[lib]\ntype = \"java\"\n[lib.java]\nrelease = 11").unwrap_err().contains("below 22"));
         assert!(m("[lib]\ntype = \"java\"\n[lib.java]\nname = \"x\"").unwrap_err().contains("unknown key"));
+    }
+
+    #[test]
+    fn the_lint_of_unproved_conditions_parses() {
+        let m = |s: &str| parse(&format!("[package]\nname = \"a\"\n{s}\n"), Path::new("/p"));
+        assert_eq!(m("").unwrap().unproved, Lint::Allow);
+        for (text, level) in [("allow", Lint::Allow), ("warn", Lint::Warn), ("deny", Lint::Deny)] {
+            assert_eq!(m(&format!("[lints]\nunproved-condition = \"{text}\"")).unwrap().unproved, level);
+        }
+        assert!(m("[lints]\nunproved-condition = true").unwrap_err().contains("write \"allow\", \"warn\" or \"deny\""));
+        assert!(m("[lints]\nother = \"warn\"").unwrap_err().contains("unknown lint `other`"));
     }
 
     #[test]

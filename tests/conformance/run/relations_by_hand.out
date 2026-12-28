@@ -1,0 +1,16 @@
+Kept.insert: Ok(1)
+Kept.insert, lines: Ok(1)
+Kept.insert, nothing loaded: Ok(3)
+Kept.save: Ok(1)
+Kept.load: Ok(1)
+Kept.findByName: Ok(2)
+Kept.findByName, Bob stopped: `Kept.findByName` gives a row whose `orders` is not loaded, and the method it replaces loads it: call `load`, or give the rows with `sql.loaded`
+Forgets.insert stopped: `Forgets.insert` gives a row without a relation that is loaded in the one it was given: give that one, or a copy of it
+Forgets.insert, lines stopped: `Forgets.insert` gives a row without a relation that is loaded in the one it was given: give that one, or a copy of it
+Forgets.insert, nothing loaded: Ok(9)
+Forgets.save stopped: `Forgets.save` gives a row without a relation that is loaded in the one it was given: give that one, or a copy of it
+Forgets.load stopped: `Forgets.load` gives a row whose `orders` is not loaded
+Forgets.findByName stopped: `Forgets.findByName` gives a row whose `orders` is not loaded, and the method it replaces loads it: call `load`, or give the rows with `sql.loaded`
+Forgets.findByName, Bob stopped: `Forgets.findByName` gives a row whose `orders` is not loaded, and the method it replaces loads it: call `load`, or give the rows with `sql.loaded`
+Reads.insert, orders.lines: Ok(1)
+Reads.insert, orders stopped: `Reads.insert` gives a row without a relation that is loaded in the one it was given: give that one, or a copy of it

@@ -142,6 +142,9 @@
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy fix [file]</code></td><td>Applies the fixes that keep what the program does, and lists the others</td></tr>
+<tr><td><code>dovy check --facts [NAME]</code></td><td>Lists the <a href="08-language-guide.html#conditions-the-compiler-checks">conditions</a> that are proved, and those checked when the program runs</td></tr>
+<tr><td><code>dovy check --costs NAME</code></td><td>Lists the copies, allocations, locks and checks of a function that its text does not show (<a href="18-performance.html#what-a-function-costs">Performance</a>)</td></tr>
+<tr><td><code>dovy run --record</code>, <code>dovy replay FILE</code></td><td>Records a run, then runs it again the same way (<a href="14-testing.html#a-failure-that-shows-once-record-it">Testing</a>)</td></tr>
 <tr><td><code>dovy targets</code></td><td>Lists the targets and whether this <code>dovy</code> can build for each</td></tr>
 <tr><td><code>dovy toolchain list</code></td><td>Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit <code>[package] dovy</code>; <code>--all</code> adds pre-releases and nightly builds</td></tr>
 <tr><td><code>dovy toolchain install [VERSION]</code></td><td>Downloads a release into <code>~/.dovy/toolchains/VERSION</code>, checked against its SHA-256: a version, <code>latest</code> or a requirement such as <code>0.3</code>; none means the newest that fits <code>dovy.toml</code></td></tr>
@@ -218,6 +221,48 @@ hello, Dana</code></pre></div>
 </details></li>
 <li><code>dovy fmt</code>, <code>dovy check</code> and <code>dovy build</code> take a script like any file, and a task runs one: <code>seed = "run tools/seed.dovy"</code>.</li>
 </ul>
+<h3 id="what-the-compiler-knows">What the compiler knows</h3>
+<p><code>dovy check --facts</code> lists each index, division, conversion and condition of your program, with the reason it is safe:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>marks/src/main.dovy</em></div><pre><code class="dovy">fun average(marks: List&lt;Int&gt;): Int
+    requires marks.count &gt; 0
+{
+    return marks.sum() / marks.count
+}
+
+fun report(marks: List&lt;Int&gt;, i: Int) {
+    if marks.isEmpty { return }
+    print("average ${average(marks)}")
+    print("mark ${marks[i]}")
+}
+
+fun main() {
+    let marks = [12, 15, 18]
+    report(marks, 0)
+    report(marks, 2)
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">marks $ dovy check --facts</span>
+src/main.dovy
+  average
+     5  proved   marks.sum() / marks.count  1 &lt;= marks.count (line 3)
+  report
+    10  proved   average(marks)             marks.count != 0 (line 9)
+    11  proved   marks[i]                   the call (line 16), the call (line 17)
+1 file: 3 conditions, 3 proved, 0 checked</div></div>
+<p>A line that says <code>checked</code> is tested when the program runs, and tells you what is missing to prove it.</p>
+<p>The same knowledge finds tests that are of no use:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>lamp/src/main.dovy</em></div><pre><code class="dovy">type Percent = Int where it in 0..100
+
+fun describe(light: Percent): String {
+    if light &lt; 0 {
+        return "broken"
+    }
+    return if light == 0 then "off" else "on at $light%"
+}
+
+fun main() {
+    print(describe(40))
+}</code></pre></div>
+<p>A <code>Percent</code> is never below 0, so the build warns: <code>this test is always false</code>. <code>dovy fix</code> removes the test for you, and the editors offer the same. To keep one, write <code>@Suppress("known-condition")</code> on the function.</p>
 <h2 id="test-format-and-document">Test, format and document</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
@@ -268,6 +313,7 @@ hello, Dana</code></pre></div>
 <tr><td><code>dovy explain wrappers &lt;file&gt;</code></td><td>Lists every wrapped function of the file with the annotations around it, those switched off included</td></tr>
 <tr><td><code>dovy explain annotations</code></td><td>Lists the annotations that stand for a standard one, the switches of the configuration by profile, and the methods left out of an annotation of their type</td></tr>
 <tr><td><code>dovy explain security &lt;file&gt;</code></td><td>Lists every route of the program and who may call it</td></tr>
+<tr><td><code>dovy audit</code></td><td>Lists the named facts the program trusts, the package that answers for each and the functions that give it</td></tr>
 <tr><td><code>dovy security key new</code></td><td>Makes an API key and the record to store</td></tr>
 <tr><td><code>dovy sign</code> / <code>dovy verify</code></td><td>Signs a build with ML-DSA-65 and Ed25519, and checks the signature</td></tr>
 <tr><td><code>dovy db</code></td><td>Database migrations, and the SQL of repositories</td></tr>

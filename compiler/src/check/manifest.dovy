@@ -9,8 +9,8 @@
 // manifest into `buildManifest`, and an arm of `runTask` for each remote
 // task of the build.
 
-import types.{Type, TypeKind, Bind, STR}
 import hir.{AdtKind, ITEM_FUNC}
+import types.{Type, TypeKind, Bind, STR}
 
 const HEADER: String = "dovy-cluster-manifest 1"
 

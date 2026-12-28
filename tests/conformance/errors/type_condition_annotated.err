@@ -1,0 +1,22 @@
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_annotated.dovy:12:13
+   |
+12 | fun open(p: Port): Result<Int, String> = Ok(p)
+   |             ^^^^
+   |
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_annotated.dovy:15:12
+   |
+15 | fun old(p: Port): Result<Int, String> = Ok(p)
+   |            ^^^^
+   |
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+error: this is never a `Port`: it is 0
+  --> type_condition_annotated.dovy:22:16
+   |
+22 |     print(fine(0))
+   |                ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: could not compile `type_condition_annotated`: 3 errors

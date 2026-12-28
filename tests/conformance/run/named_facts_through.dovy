@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A named fact (13.6) goes through what a lambda gives, also one kept in a
+// `let`, and through what a task gives.
+
+value Order(id: Int, note: String)
+
+fact Paid on Order
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+@Gives
+fun tryPay(o: Order): Result<Order[Paid], String> = Ok(o)
+
+fun ship(o: Order[Paid]): String = "shipped ${o.id}"
+
+fun twice<T>(f: () -> T): (T, T) = (f(), f())
+
+fun main() {
+    let f = { x: Order -> pay(x) }
+    print(ship(f(Order(1, ""))))
+    let g = f
+    print(ship(g(Order(2, ""))))
+    print(ship(await async { pay(Order(3, "")) }))
+    let task = async {
+        let o = Order(4, "")
+        pay(o)
+    }
+    print(ship(await task))
+    let made: () -> Order = { pay(Order(5, "")) }
+    let (a, b) = twice(made)
+    print("${ship(a)} ${ship(b)}")
+    let t = async { tryPay(Order(6, "")) }
+    match await t {
+        Ok(o) -> print(ship(o))
+        Err(e) -> print(e)
+    }
+    let all = [Order(7, ""), Order(8, "")].map(f)
+    for o in all { print(ship(o)) }
+    let tasks = [1, 2].map { i -> async { pay(Order(i, "")) } }
+    for t in tasks { print(ship(await t)) }
+}

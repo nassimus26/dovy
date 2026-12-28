@@ -84,7 +84,7 @@ fun main(): Result<Unit> {
     // Relations named by `load` are read for every row at once.
     let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?
     for c in withOrders {
-        print("${c.name}: ${c.orders.value.map { it.total }}")
+        print("${c.name}: ${c.orders.map { it.total }}")
     }
     return Ok(())
 }

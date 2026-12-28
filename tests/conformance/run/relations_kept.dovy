@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the compiler knows of the relations of a row is what the row has
+// (24.6): the row that `insert` and `save` give back has the relations of
+// the one given, also when the database gives its key or a hook changes it,
+// and `load` of one relation leaves the others as they are.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("customers")
+value Customer(
+    @Id(generated = true) id: Int,
+    name: String,
+    @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel(),
+    @HasOne(by = "customerId") profile: Rel<Profile?> = Rel(),
+)
+
+@Table("profiles")
+value Profile(@Id id: Int, customerId: Int, bio: String)
+
+@Table("orders")
+value Order(
+    @Id id: Int,
+    customerId: Int,
+    total: Int,
+    @BelongsTo(by = "customerId") customer: Rel<Customer> = Rel(),
+    @HasMany(by = "orderId") lines: Rel<List<OrderLine>> = Rel(),
+) {
+    // A row made anew, without its relations.
+    @BeforeWrite
+    pub fun rounded(): Order = Order(id, customerId, total / 10 * 10)
+}
+
+@Table("lines")
+value OrderLine(@Id id: Int, orderId: Int, item: String)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    @Load("orders.lines", "profile")
+    fun getFullById(id: Int): Result<Customer>
+}
+
+@Repository
+trait OrderRepo : Crud<Order, Int> {
+    @Load("lines")
+    fun getFullById(id: Int): Result<Order>
+}
+
+fun items(@Loaded("orders.lines") c: Customer): String = "${c.orders.map { o -> o.lines.map { it.item } }}"
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, name text not null); create table profiles (id integer primary key, customerId integer, bio text); create table orders (id integer primary key, customerId integer, total integer); create table lines (id integer primary key, orderId integer, item text)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    let orders: any OrderRepo = OrderRepoImpl(db)
+    let ada = customers.insert(Customer(0, "Ada"))?
+    print(ada.orders.isLoaded)
+    orders.insertAll([Order(1, ada.id, 31), Order(2, ada.id, 12)])?
+    db.execute("insert into lines (id, orderId, item) values (1, 1, 'pen'), (2, 1, 'ink'), (3, 2, 'cup')")?
+    db.execute("insert into profiles (id, customerId, bio) values (1, 1, 'mathematician')")?
+    let full = customers.getFullById(ada.id)?
+
+    // The key is new, and the relations are those given.
+    let copied = customers.insert(full.copy(id = 0, name = "Ada B."))?
+    print("${copied.id} ${copied.name} ${items(copied)} ${copied.profile?.bio}")
+    for c in customers.insertAll([full.copy(id = 0), full.copy(id = 0)])? {
+        print("${c.id} ${items(c)}")
+    }
+    let saved = customers.save(full.copy(id = 0, name = "new"))?
+    print("${saved.id} ${saved.name} ${items(saved)}")
+    let again = customers.save(full.copy(name = "Ada C."))?
+    print("${again.id} ${again.name} ${items(again)}")
+
+    // A hook made the row anew.
+    let one = orders.getFullById(1)?
+    let kept = orders.insert(one.copy(id = 7, total = 58))?
+    print("${kept.id} ${kept.total} ${kept.lines.count}")
+    let changed = orders.save(one.copy(total = 99))?
+    print("${changed.id} ${changed.total} ${changed.lines.count}")
+
+    // The orders are read again without their lines; the profile stays.
+    let read = customers.load(full, "orders")?
+    print("${read.orders.count} ${read.orders[0].lines.isLoaded} ${read.profile?.bio}")
+    let other = customers.load(full, "orders.customer")?
+    print("${other.orders[0].customer.name} ${other.orders[0].lines.isLoaded}")
+    let both = customers.load(read, "orders.lines")?
+    print(items(both))
+    return Ok(())
+}

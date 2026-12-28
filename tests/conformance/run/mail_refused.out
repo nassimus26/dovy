@@ -1,0 +1,24 @@
+mail: `ann@example.com> RCPT TO:<eve@example.com` is not an address
+mail: `shop@example.com> SIZE=1` is not an address
+mail: `` is not an address
+mail: no answer from the server within PT0.2S
+mail: a reply of more than 65536 bytes
+From: "Shop Bcc: eve@example.com" <shop@example.com>
+To: <ann@example.com>
+Subject: Your order not the body
+X-Id: 1 X-C: 2
+X-Folded: a b
+MIME-Version: 1.0
+
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+one=0Dtwo
+
+Content-Type: text/plain X-B: 1; name="a X-A: 1.txt"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="a X-A: 1.txt"
+
+eA==
+
+

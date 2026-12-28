@@ -21,7 +21,10 @@
 
 import syntax.{Kind}
 import types.{Type, TypeKind, TypeTable, NO_SUSPEND}
-import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN, SOURCE_GENERATED, ITEM_ANNOTATION}
+import hir.{Program, LocksFound, FuncKind, AdtKind, Collected, SOURCE_FUN, SOURCE_GENERATED, ITEM_ANNOTATION}
+
+// The functions of the prelude that park by themselves.
+pub lazy let PARKS: List<String> = ["sleep", "__sleepFor", "__clockSettle", "readLine", "__fs"]
 
 // A node is a function body, numbered as the function, or a lambda in
 // one: these sort after every function, by function then expression, as
@@ -48,7 +51,12 @@ internal fun hereWhy(what: String): Why = Why(what, -1)
 
 internal fun viaWhy(n: Int): Why = Why("", n)
 
-value CallFact(internal callees: List<Int>, internal recv: Int)
+// `bound` is the trait's method called on a type parameter, or -1: see
+// `LockPass.bound`.
+value CallFact(internal callees: List<Int>, internal recv: Int, internal bound: Int = -1) {
+    // The callees whose parking counts here.
+    internal fun parking(): List<Int> = if bound >= 0 then [bound] else callees
+}
 
 class Facts {
     // Parking primitives other than `waitUntil` on its own object.
@@ -260,6 +268,7 @@ internal class LockPass(internal ck: Checker) {
     // `any`: may park at all.
     internal var strict: Map<Int, Why> = [:]
     internal var anyPark: Map<Int, Why> = [:]
+    internal var widePark: Set<Int>? = null
     // The classes whose lock a node may take, with why.
     internal var takes: Map<Int, Map<Int, Why>> = [:]
     internal var lockedFn = -1
@@ -273,6 +282,8 @@ internal class LockPass(internal ck: Checker) {
     internal var shapes: Map<Int, List<Type>> = [:]
     internal var anything: Map<Int, Bool> = [:]
     internal var edges: List<Edge> = []
+    // The classes an object of each may be of too, with the one lock it has.
+    var kin: Map<Int, List<Int>> = [:]
     internal var errors: List<BodyError> = []
     // The function being walked, its body and file, and the method whose
     // lambda is walked under its lock.
@@ -366,8 +377,16 @@ internal class LockPass(internal ck: Checker) {
         return unique
     }
 
+    // Whether a call of `f` is of a trait's method on a type parameter
+    // (`T : Ord`). Which method runs depends on the type `T` stands for in
+    // each use of the function, which the lowered program knows: whether
+    // that one parks is proved there, not from every type of the program.
+    internal fun bound(f: Int, b: Body, receiver: Int, direct: Bool): Bool =
+        not direct and receiver >= 0 and b.exprs[receiver].ty.kind == TypeKind.Param and program.funcs[f].kind == FuncKind.Member
+
     // The receiver `e` of a call in `f`. One that holds no lock calls its
-    // own object as anything else does.
+    // own object as anything else does. For an inherited method it is the
+    // same object, as one of the superclass.
     fun recv(f: Int, b: Body, e: Int): Int {
         if e < 0 {
             return R_NONE
@@ -376,7 +395,7 @@ internal class LockPass(internal ck: Checker) {
         if x.kind == E_LOCAL {
             return if not b.locals[x.a].isSelf then x.a else if program.unlocked.contains(f) then R_OTHER else R_SELF
         }
-        return R_OTHER
+        return if x.kind == E_UPCAST then self.recv(f, b, x.a) else R_OTHER
     }
 
     fun inst(p: Int, t: Type) {
@@ -444,7 +463,7 @@ internal class LockPass(internal ck: Checker) {
 
     internal fun preludeCall(f: Int): Bool {
         let name = program.funcs[f].name
-        return inPrelude(f) and (name == "sleep" or name == "__sleepFor" or name == "__clockSettle" or name == "readLine" or name == "__fs")
+        return inPrelude(f) and PARKS.contains(name)
     }
 
     // The facts of `e` and everything under it, into `into`; lambdas get
@@ -487,6 +506,10 @@ internal class LockPass(internal ck: Checker) {
             if x.a == BI_WAIT_UNTIL {
                 into.selfWait = true
             }
+            // What the compiler writes itself may call what it is given.
+            if x.a == BI_INTRINSIC {
+                into.paramCalls.addAll(places.functions())
+            }
             for a in x.items {
                 for v in places.valuesOf(a) {
                     if v.param >= 0 {
@@ -521,7 +544,7 @@ internal class LockPass(internal ck: Checker) {
             for h in places.given(x, to) {
                 into.hands.add(h)
             }
-            into.calls.add(CallFact(to, recv(f, b, x.b)))
+            into.calls.add(CallFact(to, recv(f, b, x.b), if bound(g, b, x.b, b.direct.contains(e)) then g else -1))
             for d in x.more {
                 let params = program.funcs[g].params
                 if d < params.count and params[d].fallback >= 0 {
@@ -534,6 +557,14 @@ internal class LockPass(internal ck: Checker) {
             let own = places.param(x.a)
             if own >= 0 {
                 into.paramCalls.add(own)
+            }
+            // What a function value is given it may call.
+            for a in x.items {
+                for v in places.valuesOf(a) {
+                    if v.param >= 0 {
+                        into.paramCalls.add(v.param)
+                    }
+                }
             }
             // A value of a type marked `@NoSuspend` never parks (34.1).
             if not param and (types.marksOf(callee.ty) & NO_SUSPEND) == 0 {
@@ -589,7 +620,22 @@ internal class LockPass(internal ck: Checker) {
         }
         let a = called.kind
         let b = lambda.kind
-        if a == TypeKind.Error or a == TypeKind.Never or a == TypeKind.Dyn or b == TypeKind.Error or b == TypeKind.Never or b == TypeKind.Dyn {
+        if a == TypeKind.Error or a == TypeKind.Never or b == TypeKind.Error or b == TypeKind.Never {
+            return true
+        }
+        // A function that takes an `any Event` is never one that takes a
+        // `Paid`: a function value keeps its own types where it goes.
+        if a == TypeKind.Dyn and b == TypeKind.Dyn {
+            let x = types.dynOf(called) ?? return true
+            let y = types.dynOf(lambda) ?? return true
+            if x.id != y.id or x.args.count != y.args.count {
+                return false
+            }
+            for i in 0..<x.args.count {
+                if not mayBe(x.args[i], y.args[i], depth) {
+                    return false
+                }
+            }
             return true
         }
         if a == TypeKind.Nullable and b == TypeKind.Nullable {
@@ -678,7 +724,7 @@ internal class LockPass(internal ck: Checker) {
                 if strict[n] == null {
                     var why = f.parks
                     for c in f.calls {
-                        for g in c.callees {
+                        for g in c.parking() {
                             let known = if c.recv == R_SELF then strict[g] != null else anyPark[g] != null
                             if why == null and known {
                                 why = viaWhy(g)
@@ -981,6 +1027,24 @@ internal class LockPass(internal ck: Checker) {
         return joined(out)
     }
 
+    // Whether `n` comes to take the lock of `adt` through a function that
+    // is not the prelude's.
+    fun takesOutside(n: Int, adt: Int): Bool {
+        var cur = n
+        for _ in 0..<64 {
+            if not inPrelude(nodeFunc(cur)) {
+                return true
+            }
+            let t = takes[cur] ?? break
+            let w = t[adt] ?? break
+            if w.via < 0 {
+                break
+            }
+            cur = w.via
+        }
+        return false
+    }
+
     // ------------------------------------------------------------ the walk
 
     fun className(adt: Int): String = program.adts[adt].name
@@ -994,7 +1058,7 @@ internal class LockPass(internal ck: Checker) {
         return "`${program.funcs[func].name}` holds $which ${names.join(" and ")}"
     }
 
-    fun park(held: List<Held>, start: Int, what: String, path: String?) {
+    fun park(held: List<Held>, start: Int, end: Int, what: String, path: String?) {
         if held.count == 0 or parked != null {
             return
         }
@@ -1004,15 +1068,15 @@ internal class LockPass(internal ck: Checker) {
         if lockOf(func) >= 0 {
             help = help + "; or mark the method `@ParksLocked` if waiting under the lock is intended"
         }
-        parked = BodyError(file, start, "$who and $what may park$shownPath", help = help)
+        parked = BodyError(file, start, "$who and $what may park$shownPath", end, help)
     }
 
     // A function value of the type `called` runs here.
-    fun valueRuns(held: List<Held>, start: Int, called: Type, what: String) {
+    fun valueRuns(held: List<Held>, start: Int, end: Int, called: Type, what: String) {
         var i = 0
         while i < lambdaNodes.count {
             if mayBe(called, lambdaTypes[i], 0) and anyPark[lambdaNodes[i]] != null {
-                park(held, start, what, parkPath(lambdaNodes[i], false))
+                park(held, start, end, what, parkPath(lambdaNodes[i], false))
                 break
             }
             i += 1
@@ -1044,7 +1108,7 @@ internal class LockPass(internal ck: Checker) {
             return
         }
         if k == E_ASYNC {
-            park(held, start, "waiting for the task it starts", null)
+            park(held, start, x.end, "waiting for the task it starts", null)
             let l = body.exprs[x.a]
             if l.kind == E_LAMBDA {
                 walk(l.a, [])
@@ -1052,7 +1116,7 @@ internal class LockPass(internal ck: Checker) {
             return
         }
         if k == E_AWAIT {
-            park(held, start, "`await`", null)
+            park(held, start, x.end, "`await`", null)
         } else if k == E_BUILTIN {
             if x.a == BI_WAIT_UNTIL {
                 // Gives back the lock of its own object only.
@@ -1062,12 +1126,12 @@ internal class LockPass(internal ck: Checker) {
                         others.add(h)
                     }
                 }
-                park(others, start, "`waitUntil`", null)
+                park(others, start, x.end, "`waitUntil`", null)
             }
             for a in x.items {
                 for v in places.valuesOf(a) {
                     if v.param < 0 {
-                        valueRuns(held, start, v.ty, "a function value")
+                        valueRuns(held, start, x.end, v.ty, "a function value")
                     }
                 }
             }
@@ -1081,6 +1145,10 @@ internal class LockPass(internal ck: Checker) {
                 return
             }
             let to = targets(f, body, x.b, body.direct.contains(e))
+            let bound = bound(f, body, x.b, body.direct.contains(e))
+            // The prelude's own objects never run a program's code under
+            // their lock: a `hash` it reaches here is that of another map.
+            let prelude = inPrelude(func)
             for g in to {
                 let gname = program.funcs[g].name
                 let adt = lockOf(g)
@@ -1088,6 +1156,9 @@ internal class LockPass(internal ck: Checker) {
                     edge(held, adt, start, "calls $gname")
                 }
                 for a in takenBy(g) {
+                    if prelude and takesOutside(g, a) {
+                        continue
+                    }
                     edge(held, a, start, "calls ${takePath(g, a)}")
                 }
                 // A re-entered lock is given back by a `waitUntil` the
@@ -1096,29 +1167,47 @@ internal class LockPass(internal ck: Checker) {
                 let parks = if onlyReentered then strict[g] != null else anyPark[g] != null
                 // `sleep` is reported as itself below.
                 let leaf = gname == "sleep" and inPrelude(g)
-                if parks and not leaf {
-                    park(held, start, "`$gname`", parkPath(g, onlyReentered))
+                if parks and not leaf and (not bound or g == f) {
+                    park(held, start, x.end, "`$gname`", parkPath(g, onlyReentered))
                 }
             }
             if preludeCall(f) {
-                park(held, start, "`$name`", null)
+                park(held, start, x.end, "`$name`", null)
             }
             // A function value given to what calls it.
             if held.count > 0 {
                 for h in places.given(x, to) {
                     if h.given.param < 0 and self.mayCall(h) {
-                        valueRuns(held, start, h.given.ty, "a function value given to `$name`")
+                        valueRuns(held, start, x.end, h.given.ty, "a function value given to `$name`")
                     }
                 }
             }
-            // A lambda given to a method that holds a lock runs under it.
+            // One given to a method that calls it while it holds a lock.
+            let locking = to.find { g -> lockOf(g) >= 0 and not self.parksLocked(g) } ?? -1
+            if held.isEmpty and locking >= 0 {
+                for h in places.given(x, to) {
+                    if h.given.param < 0 and self.mayCallAt([locking], h.at) {
+                        let outerFunc = underFunc
+                        let outerAdt = underAdt
+                        underFunc = locking
+                        underAdt = lockOf(locking)
+                        valueRuns([Held(lockOf(locking), R_OTHER)], start, x.end, h.given.ty, "a function value given to `$name`")
+                        underFunc = outerFunc
+                        underAdt = outerAdt
+                    }
+                }
+            }
+            // A lambda given to a method that holds a lock and calls it runs
+            // under it. One that is only kept runs where a value of its type
+            // is called.
             let adt = lockOf(f)
             if adt >= 0 {
                 var inner = held
                 inner.add(Held(adt, R_OTHER))
-                for a in x.items {
+                for (i, a) in x.items.indexed() {
                     let ax = body.exprs[a]
-                    if ax.kind == E_LAMBDA {
+                    let at = if i < x.places.count then x.places[i] else i
+                    if ax.kind == E_LAMBDA and ((types.marksOf(ax.ty) & NO_SUSPEND) != 0 or self.mayCallAt(to, at)) {
                         let outerFunc = underFunc
                         let outerAdt = underAdt
                         underFunc = f
@@ -1139,7 +1228,7 @@ internal class LockPass(internal ck: Checker) {
             let callee = body.exprs[x.a]
             let param = callee.kind == E_LOCAL and walkParams[callee.a] != null
             if not param and (types.marksOf(callee.ty) & NO_SUSPEND) == 0 {
-                valueRuns(held, start, callee.ty, "a function value")
+                valueRuns(held, start, x.end, callee.ty, "a function value")
             }
         } else if k == E_FIELD {
             let adt = lockedClass(body.exprs[x.a].ty)
@@ -1244,6 +1333,75 @@ internal class LockPass(internal ck: Checker) {
             n = src.tree.parents[n]
         }
         return src.tree.starts[src.node]
+    }
+
+    // What was found of the order of locks, for the lowered program.
+    internal fun locksFound(): LocksFound {
+        let out = LocksFound()
+        out.kin = kin
+        for i in 0..<program.adts.count {
+            if locks(i) and not cx.isPrelude(cx.adtFile(i)) {
+                out.names[i] = className(i)
+            }
+        }
+        for (n, t) in takes {
+            if isLambdaNode(n) {
+                continue
+            }
+            var mine: List<(Int, String)> = []
+            for a in t.keys.sorted() {
+                if out.names[a] != null {
+                    mine.add((a, takePath(n, a)))
+                }
+            }
+            if not mine.isEmpty {
+                out.takes[n] = mine
+            }
+        }
+        for e in edges {
+            if out.names[e.from] != null and out.names[e.to] != null and out.edges[(e.from, e.to)] == null {
+                out.edges[(e.from, e.to)] = e.text
+            }
+        }
+        return out
+    }
+
+    fun noteKin(a: Int, b: Int) {
+        var all = kin[a] ?? []
+        all.add(b)
+        kin[a] = all
+    }
+
+    // The classes with a lock above or below each: an object of one may be
+    // of the other. Two subclasses of one class have no object in common.
+    fun findKin() {
+        for i in 0..<program.adts.count {
+            var at = i
+            while true {
+                let above = program.adts[at].parent ?? break
+                at = types.adtOf(above)
+                if at < 0 or not locks(at) {
+                    break
+                }
+                self.noteKin(i, at)
+                self.noteKin(at, i)
+            }
+        }
+    }
+
+    // A lock taken as that of a `Base` may be that of a `Derived`: what is
+    // taken after the one is taken after the other.
+    fun addKin() {
+        findKin()
+        if kin.isEmpty {
+            return
+        }
+        for k in 0..<edges.count {
+            let e = edges[k]
+            for a in kin[e.to] ?? [] {
+                edges.add(Edge(e.from, a, e.file, e.start, e.text))
+            }
+        }
     }
 
     // Report each cycle of the lock-order graph once, with every edge.
@@ -1536,10 +1694,15 @@ internal class LockPass(internal ck: Checker) {
             }
             f += 1
         }
+        addKin()
         cycles()
         f = 0
         while f < program.funcs.count {
-            if parksLocked(f) and lockOf(f) < 0 {
+            let marked = parksLocked(f)
+            if marked {
+                program.parksLocked.add(f)
+            }
+            if marked and lockOf(f) < 0 {
                 errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` holds no lock, so `@ParksLocked` says nothing", help = "only a method of a `shared class` with a `var` field holds its object's lock"))
             }
             f += 1
@@ -1587,11 +1750,35 @@ extend LockPass {
         return self.reaches(f, allowed)
     }
 
+    // What may park where a call on a type parameter may reach every type's
+    // method.
+    internal fun wide(): Set<Int> {
+        let known = self.widePark
+        if known != null {
+            return known
+        }
+        var out: Set<Int> = Set()
+        for n in anyPark.keys {
+            _ = out.add(n)
+        }
+        var before = -1
+        while out.count != before {
+            before = out.count
+            for (n, f) in facts {
+                if not out.contains(n) and (f.calls.any({ c -> c.callees.any({ g -> out.contains(g) }) }) or f.inline.any({ l -> out.contains(l) })) {
+                    _ = out.add(n)
+                }
+            }
+        }
+        self.widePark = out
+        return out
+    }
+
     internal fun reaches(n: Int, allowed: Map<Int, Bool>): Bool {
         if n < LAMBDA_BASE and allowed[n] != null {
             return false
         }
-        if anyPark[n] == null or reachSeen[n] != null {
+        if not self.wide().contains(n) or reachSeen[n] != null {
             return false
         }
         reachSeen[n] = true
@@ -1676,6 +1863,9 @@ extend LockPass {
             }
             for c in x.calls {
                 out.append(" c${c.recv}:${c.callees.join(",")}")
+                if c.bound >= 0 {
+                    out.append("b${c.bound}")
+                }
             }
             for i in x.inline {
                 out.append(" i$i")

@@ -63,12 +63,41 @@ pub fun parse(text: String): Result<XmlElement, DecodeError> {
 
 pub fun decode<T>(text: String): Result<T, DecodeError> {
     let root = parse(text)?
-    let (out, found) = validation.decoded<T, DecodeError> { fromElement(root, "/${root.name}") }?
-    if found.count > 0 {
-        let (path, reason) = validation.located(found, "/${root.name}")
-        return Err(DecodeError(path, reason))
+    return validation.decode<T, DecodeError>({ found ->
+        let (path, reason) = validation.located(found.map { placedIn(root, it) }, "")
+        DecodeError(path, reason)
+    }) { fromElement(root, "/${root.name}") }
+}
+
+// `v`, at the place in the document of the value it is about: `/M/l/L[1]/p`
+// for the `l[1].p` of an `M` read from `root`.
+fun placedIn(root: XmlElement, v: validation.Violation): validation.Violation {
+    var e: XmlElement? = root
+    var path = "/${root.name}"
+    for step in v.path.replace("[", ".[").split(".") {
+        if step == "" {
+            continue
+        }
+        let at = e
+        let k = if step.startsWith("[") then step.drop(1).dropLast(1).toInt() else null
+        if at == null {
+            path = if k != null then "$path$step" else "$path/$step"
+        } else if k != null {
+            e = if k < at.children.count then at.children[k] else null
+            path = "$path/${e?.name ?? ""}$step"
+        } else if at.child(step) != null {
+            e = at.child(step)
+            path = "$path/$step"
+        } else if at.attribute(step) != null {
+            e = null
+            path = "$path/@$step"
+        } else if not (at.children.isEmpty and at.attributes.isEmpty) {
+            // A field under another name; else its value is all of `at`.
+            e = null
+            path = "$path/$step"
+        }
     }
-    return Ok(out)
+    return validation.Violation(path, v.message, v.code, v.args, v.rejected, v.key)
 }
 
 pub fun encode<T>(x: T, root: String = "", pretty: Bool = false): String {
@@ -555,6 +584,19 @@ fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
 }
 
 // A `T` from the element `e`.
+// What `read` gives; what the values it makes break is told of the field
+// or the element `name`.
+fun under<T>(name: lazy String, read: () -> Result<T, DecodeError>): Result<T, DecodeError> {
+    comptime if T.hasConditions {
+        validation.__enter(name, "*", "")
+        let made = read()
+        validation.__leave()
+        return made
+    } else {
+        return read()
+    }
+}
+
 fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
     comptime if T.kind == Nullable {
         let inner: T.inner = fromElement(e, path)?
@@ -567,7 +609,7 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
         var out: T = []
         var k = 0
         for c in e.children {
-            out.add(fromElement(c, "$path/${c.name}[$k]")?)
+            out.add(under("[$k]") { fromElement(c, "$path/${c.name}[$k]") }?)
             k += 1
         }
         return Ok(out)
@@ -577,8 +619,10 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
         return Ok(out)
     } else if T.name == "Set" {
         var out: T = Set()
+        var k = 0
         for c in e.children {
-            out.add(fromElement(c, "$path/${c.name}")?)
+            out.add(under("[$k]") { fromElement(c, "$path/${c.name}") }?)
+            k += 1
         }
         return Ok(out)
     } else if T.kind == Value and T.fields.count == 1 {
@@ -586,7 +630,7 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
             comptime if f.hasCodec(Format.Xml) {
                 coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(e, f.codecShape(Format.Xml)))), path)?
             } else {
-                fromElement(e, path)?
+                under(f.name) { fromElement(e, path) }?
             }
         })
     } else if T.kind == Value or T.kind == Class {
@@ -601,7 +645,7 @@ fun fromElement<T>(e: XmlElement, path: String): Result<T, DecodeError> {
                     comptime if f.hasCodec(Format.Xml) {
                         coded(f.readWith(Format.Xml, codec.Reader(Format.Xml, codedDatum(c, f.codecShape(Format.Xml)))), "$path/$key")?
                     } else {
-                        fromElement(c, "$path/$key")?
+                        under(f.name) { fromElement(c, "$path/$key") }?
                     }
                 } else if attr != null {
                     comptime if f.hasCodec(Format.Xml) {

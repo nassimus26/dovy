@@ -12,7 +12,10 @@
 //! again, so whatever path releases it later releases nothing. A variable
 //! that holds several references, such as a `Map`, moves them together,
 //! and so does one whose value says which it holds, such as a `Result`:
-//! the tests that count them go with them.
+//! the tests that count them go with them. What a `match`, a `?` or a `??`
+//! takes out of such a variable moves alone, when the rest is only let go
+//! of, and so does a field of an object made here, when nothing else of
+//! the object is read again.
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,24 +25,99 @@ use crate::{
 };
 
 pub fn last_uses(program: &Program, func: &mut Function) {
+    nulls(func);
     let retains = |b: &Block| b.stmts.iter().any(|s| retained(&s.kind).is_some());
     if !func.blocks.iter().any(retains) {
         return;
     }
+    settle(func);
     let seen = Seen::of(func);
     for b in 0..func.blocks.len() {
         let mut i = 0;
         while i <= func.blocks[b].stmts.len() {
-            if !moved(program, func, &seen, (b, i)) {
+            if !moved(program, func, &seen, (b, i)) && !taken(program, func, &seen, (b, i)) {
                 i += 1;
             }
         }
     }
 }
 
+/// Count nothing where the block itself wrote `null`, as in a `weak` field
+/// that starts with none.
+fn nulls(func: &mut Function) {
+    let null = |o: &Operand| matches!(o, Operand::Const(Const::Int(0, _)));
+    for block in &mut func.blocks {
+        let mut i = 0;
+        while i < block.stmts.len() {
+            let empty = match &block.stmts[i].kind {
+                Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr | RuntimeFn::WeakRetain),
+                    args,
+                } => match &args[..] {
+                    [Operand::Copy(p)] if matches!(p.base, Base::Local(_)) => {
+                        let last = block.stmts[..i].iter().rev().find(|s| mentions(&s.kind, base(p)));
+                        matches!(last.map(|s| &s.kind), Some(Stmt::Assign(d, Rvalue::Use(o))) if d == p && null(o))
+                    }
+                    [o] => null(o),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if empty {
+                block.stmts.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Settle each test of a flag that its own block wrote, as in a `T?` made
+/// from `null`, which holds nothing to count.
+fn settle(func: &mut Function) {
+    let mut settled = false;
+    for block in &mut func.blocks {
+        let Terminator::Branch { cond: Operand::Copy(cond), then, els } = &block.term else { continue };
+        let Base::Local(l) = cond.base else { continue };
+        let last = block.stmts.iter().rev().find(|s| mentions(&s.kind, l));
+        if let Some(Stmt::Assign(d, Rvalue::Use(Operand::Const(Const::Int(v, _))))) = last.map(|s| &s.kind)
+            && d == cond
+        {
+            block.term = Terminator::Goto(if *v == 0 { *els } else { *then });
+            settled = true;
+        }
+    }
+    if !settled {
+        return;
+    }
+    // What only the other answer led to counts nothing.
+    let mut reached = vec![false; func.blocks.len()];
+    let mut queue = vec![BlockId(0)];
+    while let Some(b) = queue.pop() {
+        if std::mem::replace(&mut reached[b.0 as usize], true) {
+            continue;
+        }
+        let block = &func.blocks[b.0 as usize];
+        queue.extend(block.unwind);
+        queue.extend(block.stmts.iter().filter_map(|s| s.unwind));
+        match block.term {
+            Terminator::Goto(t) => queue.push(t),
+            Terminator::Branch { then, els, .. } => queue.extend([then, els]),
+            _ => {}
+        }
+    }
+    for (block, _) in func.blocks.iter_mut().zip(reached).filter(|(_, r)| !r) {
+        block.stmts.clear();
+        block.term = Terminator::Unreachable;
+    }
+}
+
 /// Whether what is counted from `at` on, if anything is, became a move.
 fn moved(program: &Program, func: &mut Function, seen: &Seen, at: (usize, usize)) -> bool {
-    let Some(l) = first(&func.blocks[at.0], at.1) else { return false };
+    let Some(named) = first(&func.blocks[at.0], at.1) else { return false };
+    let from = seen.owner(func, named, at);
+    let l = base(&from);
     if seen.addressed.contains(&l)
         || (func.params.contains(&l) && !func.given.contains(&l))
         || func.ret_local == Some(l)
@@ -51,17 +129,21 @@ fn moved(program: &Program, func: &mut Function, seen: &Seen, at: (usize, usize)
     if held.is_empty() || !held.iter().all(|h| seen.owns.contains(&h.at)) {
         return false;
     }
-    let Some(group) = group(func, &held, at, false) else { return false };
+    let whole = if named == l { group(func, &held, at, false) } else { None };
+    let whole = whole.and_then(|g| {
+        let k = copied(&func.blocks[g.end.0], g.end.1, l, &held)?;
+        Some((g, k, held.iter().collect()))
+    });
+    let Some((group, k, gone)) = whole.or_else(|| part(program, func, &held, named, from, at)) else { return false };
     let (to, from) = group.end;
-    let Some(k) = copied(&func.blocks[to], from, l, &held) else { return false };
-    if again(func, seen, (to, k + 1), l, &held)
+    if again(func, seen, (to, k + 1), (named, l), &held)
         || aliases(func, l, (to, k)).into_iter().any(|a| read_after(func, seen, (to, k + 1), a, &[]).is_some())
     {
         return false;
     }
     let loc = func.blocks[to].stmts[k].loc;
     let mut emptied: Vec<Place> = Vec::new();
-    for h in &held {
+    for h in gone {
         // A trait value with no table holds nothing.
         for p in [Some(h.at), h.table].into_iter().flatten() {
             if !emptied.contains(&p) {
@@ -86,6 +168,222 @@ fn moved(program: &Program, func: &mut Function, seen: &Seen, at: (usize, usize)
         func.blocks[b].term = Terminator::Unreachable;
     }
     true
+}
+
+/// Where the header of an object has the address of its type.
+const TYPE_INFO: u32 = 8;
+
+/// Whether what is counted at `at` became a move out of an object: a field
+/// of one that was made here, that nothing but locals ever held, and of
+/// which nothing is read any more, as in `return Box(t).t`. The field is
+/// emptied, and the object lets go of nothing there when it ends.
+fn taken(program: &Program, func: &mut Function, seen: &Seen, (b, i): (usize, usize)) -> bool {
+    let stmts = &func.blocks[b].stmts;
+    let Some(s) = stmts.get(i) else { return false };
+    // A trait value has a second word, which says how to let go of it.
+    let dynamic = matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::RetainDyn), .. });
+    let Some(at @ Place { base: Base::Deref(object), .. }) = retained(&s.kind).filter(|_| !dynamic) else {
+        return false;
+    };
+    if !seen.made.contains(&object) {
+        return false;
+    }
+    let (dst, src) = match stmts.get(i + 1) {
+        Some(Statement { kind: Stmt::Assign(d, Rvalue::Use(Operand::Copy(s))), unwind: None, .. })
+        | Some(Statement { kind: Stmt::Copy { dst: d, src: s }, unwind: None, .. }) => (*d, *s),
+        _ => return false,
+    };
+    let one = match src.ty {
+        MTy::Agg(l) => program.layout(l).refs.len() == 1,
+        _ => src.offset == at.offset,
+    };
+    let inside = at.offset >= src.offset && at.offset + program.ptr_bytes <= src.offset + program.size_of(src.ty);
+    if src.base != at.base || !one || !inside {
+        return false;
+    }
+    let Some(names) = own_object(program, func, object) else { return false };
+    if names.contains(&base(&dst)) {
+        return false;
+    }
+    let after = (b, i + 2);
+    for &n in &names {
+        let own = [Held { at: Place::local(n, MTy::Ptr), table: None }];
+        if read_after(func, seen, after, n, &own).is_some()
+            || aliases(func, n, (b, i + 1))
+                .into_iter()
+                .any(|a| !names.contains(&a) && read_after(func, seen, after, a, &[]).is_some())
+        {
+            return false;
+        }
+    }
+    let loc = func.blocks[b].stmts[i + 1].loc;
+    let empty = Stmt::Assign(Place { ty: MTy::Ptr, ..at }, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
+    func.blocks[b].stmts.insert(i + 2, Statement { kind: empty, loc, unwind: None });
+    func.blocks[b].stmts.remove(i);
+    true
+}
+
+/// The locals given a new object, and those these are copied to.
+fn made(func: &Function) -> HashSet<LocalId> {
+    let mut out = HashSet::new();
+    loop {
+        let before = out.len();
+        for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+            match &s.kind {
+                Stmt::Call { dest: Some(d), callee: Callee::Runtime(RuntimeFn::Alloc), .. } => {
+                    out.insert(base(d));
+                }
+                Stmt::Assign(d, Rvalue::Use(Operand::Copy(Place { base: Base::Local(s), .. }))) if out.contains(s) => {
+                    out.insert(base(d));
+                }
+                _ => {}
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+/// The locals that name the object in `x`, when it was made in this
+/// function, runs no `close()`, and nothing but these locals ever held it:
+/// its end is where they let go of it.
+fn own_object(program: &Program, func: &Function, x: LocalId) -> Option<HashSet<LocalId>> {
+    let word = |p: &Place| matches!(p, Place { base: Base::Local(_), offset: 0, ty: MTy::Ptr });
+    let all = || func.blocks.iter().flat_map(|b| &b.stmts);
+    let mut names = HashSet::from([x]);
+    loop {
+        let before = names.len();
+        for s in all() {
+            if let Stmt::Assign(d, Rvalue::Use(Operand::Copy(s))) = &s.kind
+                && word(d)
+                && word(s)
+                && (names.contains(&base(d)) || names.contains(&base(s)))
+            {
+                names.extend([base(d), base(s)]);
+            }
+        }
+        if names.len() == before {
+            break;
+        }
+    }
+    if func.params.iter().chain(&func.ret_local).chain(&func.exn).any(|l| names.contains(l)) {
+        return None;
+    }
+    let named = |p: &Place| matches!(p.base, Base::Local(l) if names.contains(&l));
+    let reached = |p: &Place| matches!(p.base, Base::Deref(l) if names.contains(&l));
+    let mut made = 0;
+    let mut typed = false;
+    for s in all() {
+        match &s.kind {
+            Stmt::Assign(d, rv) => {
+                let null = matches!(rv, Rvalue::Use(Operand::Const(Const::Int(0, _))));
+                let copied = matches!(rv, Rvalue::Use(Operand::Copy(p)) if named(p));
+                // Given something else, or kept somewhere else.
+                if named(d) && !null && !copied || copied && !named(d) {
+                    return None;
+                }
+                let tested = matches!(rv, Rvalue::Bin(BinOp::Eq | BinOp::Ne, ..));
+                for o in operands(rv) {
+                    match o {
+                        Operand::Copy(p) if named(p) && !copied && !tested => return None,
+                        Operand::Addr(p) if named(p) || reached(p) => return None,
+                        _ => {}
+                    }
+                }
+                if reached(d)
+                    && d.offset == TYPE_INFO
+                    && let Rvalue::Use(Operand::Const(Const::TypeInfo(t))) = rv
+                {
+                    let mut at = Some(*t);
+                    while let Some(t) = at {
+                        let info = &program.type_infos[t.0 as usize];
+                        if info.close.is_some() {
+                            return None;
+                        }
+                        at = info.parent;
+                    }
+                    typed = true;
+                }
+            }
+            Stmt::Copy { dst, src } => {
+                if named(dst) || named(src) {
+                    return None;
+                }
+            }
+            Stmt::Call { dest, callee, args } => {
+                if dest.is_some_and(|d| named(&d)) {
+                    if !matches!(callee, Callee::Runtime(RuntimeFn::Alloc)) {
+                        return None;
+                    }
+                    made += 1;
+                }
+                let ends = matches!(callee, Callee::Runtime(RuntimeFn::Release));
+                let given = |o: &Operand| match o {
+                    Operand::Copy(p) => named(p) && !ends,
+                    Operand::Addr(p) => named(p),
+                    Operand::Const(_) => false,
+                };
+                if args.iter().any(given) || callee.place().is_some_and(|p| named(p) || reached(p)) {
+                    return None;
+                }
+            }
+        }
+    }
+    let tests = |t: &Terminator| matches!(t, Terminator::Branch { cond: Operand::Copy(p), .. } if named(p));
+    (made == 1 && typed && !func.blocks.iter().any(|b| tests(&b.term))).then_some(names)
+}
+
+/// Some of what an owner holds, retained from `at` on and then copied to a
+/// new owner: the statements that retain it, the one that copies it and
+/// the references that go. `named` is the owner, or a local that was given
+/// what is at `from` in it.
+fn part<'a>(
+    program: &Program,
+    func: &Function,
+    held: &'a [Held],
+    named: LocalId,
+    from: Place,
+    at: (usize, usize),
+) -> Option<(Group, usize, Vec<&'a Held>)> {
+    let stmts = &func.blocks[at.0].stmts;
+    let mut end = at.1;
+    let mut gone = Vec::new();
+    let mut offsets = Vec::new();
+    while let Some(p) = stmts.get(end).and_then(|s| retained(&s.kind))
+        && p.base == Base::Local(named)
+    {
+        let owner = Place { offset: p.offset + from.offset, ..from };
+        // Another variant may hold something else at the same place.
+        let dynamic = matches!(&stmts[end].kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::RetainDyn), .. });
+        gone.push(held.iter().find(|h| h.at.offset == owner.offset && h.table.is_some() == dynamic)?);
+        offsets.push(p.offset);
+        end += 1;
+    }
+    if gone.is_empty() {
+        return None;
+    }
+    let covers = |src: &Place| {
+        let size = program.size_of(src.ty);
+        src.base == Base::Local(named)
+            && offsets.iter().all(|o| *o >= src.offset && o + program.ptr_bytes <= src.offset + size)
+    };
+    for (k, s) in stmts.iter().enumerate().skip(end) {
+        if s.unwind.is_some() {
+            return None;
+        }
+        if let Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) | Stmt::Copy { dst, src } = &s.kind
+            && covers(src)
+            && base(dst) != named
+            && base(dst) != base(&from)
+        {
+            return Some((Group { end: (at.0, end), inside: Vec::new() }, k, gone));
+        }
+        if mentions(&s.kind, named) || mentions(&s.kind, base(&from)) {
+            return None;
+        }
+    }
+    None
 }
 
 /// The local whose references may be counted from statement `i` on: the
@@ -172,10 +470,10 @@ fn group(func: &Function, held: &[Held], at: (usize, usize), release: bool) -> O
 }
 
 /// Whether `l` is read again after `at`, noting where for the error of
-/// `@NoCount`.
-fn again(func: &mut Function, seen: &Seen, at: (usize, usize), l: LocalId, held: &[Held]) -> bool {
+/// `@NoCount`, which is about `named`.
+fn again(func: &mut Function, seen: &Seen, at: (usize, usize), (named, l): (LocalId, LocalId), held: &[Held]) -> bool {
     let read = read_after(func, seen, at, l, held);
-    if let Some(kept) = func.marks.kept.get_mut(&l) {
+    if let Some(kept) = func.marks.kept.get_mut(&named) {
         kept.again = read;
     }
     read.is_some()
@@ -225,11 +523,26 @@ struct Seen {
     addressed: HashSet<LocalId>,
     /// The locals that are only ever set and released.
     dying: HashSet<LocalId>,
+    /// The locals given a part of another local, in one place only, and the
+    /// block where they are.
+    bound: HashMap<LocalId, (Place, usize)>,
+    /// The locals that may name an object made here.
+    made: HashSet<LocalId>,
+    /// The blocks that go to each block.
+    before: Vec<Vec<usize>>,
 }
 
 impl Seen {
     fn of(func: &Function) -> Seen {
-        let mut seen = Seen { owns: Vec::new(), addressed: HashSet::new(), dying: HashSet::new() };
+        let mut seen = Seen {
+            owns: Vec::new(),
+            addressed: HashSet::new(),
+            dying: HashSet::new(),
+            bound: HashMap::new(),
+            made: made(func),
+            before: vec![Vec::new(); func.blocks.len()],
+        };
+        seen.bind(func);
         let mut read: HashSet<LocalId> = func.params.iter().copied().chain(func.ret_local).chain(func.exn).collect();
         let mut let_go = HashSet::new();
         for b in &func.blocks {
@@ -260,9 +573,80 @@ impl Seen {
         seen.dying = let_go.difference(&read).copied().collect();
         seen
     }
+
+    /// Find the names a part of a local has, and what precedes each block.
+    fn bind(&mut self, func: &Function) {
+        let mut set: HashMap<LocalId, usize> = HashMap::new();
+        for (b, block) in func.blocks.iter().enumerate() {
+            for s in &block.stmts {
+                let (dst, src) = match &s.kind {
+                    // Emptied, as before it is first given a value.
+                    Stmt::Assign(_, Rvalue::Use(Operand::Const(_))) => continue,
+                    Stmt::Assign(d, Rvalue::Use(Operand::Copy(s))) | Stmt::Copy { dst: d, src: s } => {
+                        (Some(*d), Some(*s))
+                    }
+                    Stmt::Assign(d, _) => (Some(*d), None),
+                    Stmt::Call { dest, .. } => (*dest, None),
+                };
+                let Some(Place { base: Base::Local(x), offset, ty }) = dst else { continue };
+                *set.entry(x).or_default() += 1;
+                if let Some(src) = src
+                    && offset == 0
+                    && ty == func.locals[x.0 as usize]
+                    && matches!(src.base, Base::Local(l) if l != x)
+                {
+                    self.bound.insert(x, (src, b));
+                }
+            }
+            match block.term {
+                Terminator::Goto(t) => self.before[t.0 as usize].push(b),
+                Terminator::Branch { then, els, .. } => {
+                    self.before[then.0 as usize].push(b);
+                    self.before[els.0 as usize].push(b);
+                }
+                _ => {}
+            }
+        }
+        self.bound.retain(|x, _| set.get(x) == Some(&1) && !func.params.contains(x));
+    }
+
+    /// Where the references that `x` names are owned: in the local it was
+    /// given a part of on every path to `at`, when it owns none itself.
+    fn owner(&self, func: &Function, x: LocalId, at: (usize, usize)) -> Place {
+        let own = Place::local(x, func.locals[x.0 as usize]);
+        if self.owns.iter().any(|p| p.base == Base::Local(x)) {
+            return own;
+        }
+        let Some(&(from, block)) = self.bound.get(&x) else { return own };
+        let sets = |s: &Statement, l: LocalId| {
+            let dst = match &s.kind {
+                Stmt::Assign(d, _) | Stmt::Copy { dst: d, .. } => Some(d),
+                Stmt::Call { dest, .. } => dest.as_ref(),
+            };
+            dst.is_some_and(|d| d.base == Base::Local(l))
+        };
+        let (mut b, mut end) = at;
+        // A loop is entered from two blocks at least.
+        loop {
+            for s in func.blocks[b].stmts[..end].iter().rev() {
+                if sets(s, x) {
+                    return if b == block { from } else { own };
+                }
+                // The owner has another value since.
+                if sets(s, base(&from)) {
+                    return own;
+                }
+            }
+            let [only] = self.before[b][..] else { return own };
+            if only == at.0 {
+                return own;
+            }
+            (b, end) = (only, func.blocks[only].stmts.len());
+        }
+    }
 }
 
-fn operands(rv: &Rvalue) -> Vec<&Operand> {
+pub(crate) fn operands(rv: &Rvalue) -> Vec<&Operand> {
     match rv {
         Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => vec![o],
         Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => vec![a, b],

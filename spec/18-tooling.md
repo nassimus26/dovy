@@ -13,7 +13,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy task <name>` | Run a task declared under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"` or `seed = "run tools/seed.dovy"`; `dovy task` lists them (below) |
 | `dovy db new` / `migrate` / `status` | Manage database migrations; [chapter 24](24-conveniences.md#246-databases) |
 | `dovy upgrade` | Update the `dovy` tool itself |
-| `dovy run` | Build and run. `dovy run script.dovy` runs a single file |
+| `dovy run` | Build and run. `dovy run script.dovy` runs a single file. The exit status is the program's; when a signal stopped it, `dovy run` says which (`the program was stopped by SIGSEGV (segmentation fault)`) and exits with 128 plus its number, as a shell does |
 | `dovy build` | Build. `--release` for an optimized binary, `--target` to cross-compile |
 | `dovy targets` | List the targets and what each still needs on this machine ([23.4](23-targets-and-execution.md#234-cross-compilation)) |
 | `dovy check` | Type-check without generating code; the fastest feedback. `--watch` checks again on every change, incrementally; `--effects NAME` prints what the functions called `NAME` may do and through which call: park, allocate, fail, hold a lock, take other classes' locks ([11.6](11-concurrency.md#116-shared-class)); without a name, one line for each function of the project that has a mark or takes a function ([34.6](34-effects.md#346-the-listing)); `--costs NAME` prints what each of their lines costs, the copies of buffers, allocations, boxes, dynamic calls, locks and parks, and `--deep` adds the functions they call ([33.1](33-costs-states-compatibility.md#331-costs-made-visible)); `--compatibility TAG` compares the public API with an earlier version of the package and says what breaks its users ([33.5](33-costs-states-compatibility.md#335-compatibility-checked-by-the-compiler)); `--python-types` lists the names of Python modules used through `dyn`, and where their types would come from ([15.3](15-interop.md#153-python)) |
@@ -28,7 +28,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy tree` / `why` | Show the dependency graph; `dovy tree --json` lists the packages with their versions, their source directories and whether the build with the features asked uses them ([12.7](12-modules-and-packages.md#127-features-and-conditional-compilation)), for editors; `dovy tree --native` lists each Python package, the library of Dovy's own that replaces it, and the names the program takes from each ([15.10](15-interop.md#1510-native-dovy-libraries-first)) |
 | `dovy fetch` / `vendor` | Download locked dependencies; copy them into `vendor/` for offline builds |
 | `dovy cache clean` | Empty the machine's package cache |
-| `dovy audit` | Check dependencies against known vulnerabilities |
+| `dovy audit` | List what the program trusts, and check dependencies against known vulnerabilities |
 | `dovy licences` | Print the licence notices a distributed build must include (Dovy's and every linked dependency's); `--check` against the project's allowed licences ([26.7](26-evolution.md#267-licence)) |
 | `dovy release` | Check the public API and create the version tag |
 | `dovy publish`, `dovy search` | Propose a released version to the registry, and search it ([12.4](12-modules-and-packages.md#the-registry)) |
@@ -87,7 +87,7 @@ help: handle the missing case
 - A misspelled name gets a "did you mean" suggestion, from the names in scope and from importable packages, with the import to add.
 - Suggestions are machine-applicable: `dovy fix` and the editor apply them.
 - Every fix has a class. A `proven` fix keeps what the program does: removing an unused import, renaming an unused binding to `_name`, dropping a `@MustUse` result with `let _ =`. `dovy fix` applies those alone, again until none is left. A `compiles` fix makes the problem go away but changes what the program does or exposes (another name for a misspelled one, arms added to a `match`, `pub`, `weak`, a class made a `value`), so someone has to choose it: `dovy fix` lists them, and `dovy fix --compiles` applies one when it is the only fix of its problem. `--dry-run` changes no file.
-- Output is available as JSON for other tools: `dovy check --json` prints every problem, the checker's and the lints, with its place, message, help and fixes (title, class, edits), and `cause`, the index of the first problem with the same message and help, which the same change fixes (a name missing at each of its uses). Agents repair a program in one round from it: apply the `proven` fixes, choose among the others, once per cause.
+- Output is available as JSON for other tools: `dovy check --json` prints every problem, the checker's and the lints, with its place, message, help and fixes (title, class, edits), and `cause`, the index of the first problem with the same message and help, which the same change fixes (a name missing at each of its uses). Agents repair a program in one round from it: apply the `proven` fixes, choose among the others, once per cause. `dovy check --facts --json` prints the conditions of the program instead, each with its place, its kind, whether it is proved or checked, and the facts that decide it ([32.12](32-facts.md#3212-the-listing)).
 - Status: implemented for the fixes the editor offers, in both compilers (`crates/dovy_cli/src/fix.rs`, `compiler/src/fix.dovy`; tests `fix.rs` and `selfhost_lsp.rs`, which checks that both give the same JSON, fixes and files).
 
 ## 18.3 Formatter
@@ -107,10 +107,10 @@ help: handle the missing case
 | Level | Meaning | Examples |
 |---|---|---|
 | Error | Rejected by the compiler | Unused `Result`, a `match` arm that can never match ([8.2](08-control-flow.md#82-match)) |
-| Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (`check-then-act`, [33.3](33-costs-states-compatibility.md#333-a-test-and-an-action-in-two-steps)), a loop that nothing can cancel (`unresponsive-cancellation`, [11.4](11-concurrency.md#114-cancellation-and-timeouts)) |
+| Warning | Reported by every build | Unused binding or import, `dyn` in a non-migrated package, deprecated API, a test and an action on a shared object in two steps (`check-then-act`, [33.3](33-costs-states-compatibility.md#333-a-test-and-an-action-in-two-steps)), a loop that nothing can cancel (`unresponsive-cancellation`, [11.4](11-concurrency.md#114-cancellation-and-timeouts)), a call that needs a live object on one that may be closed (`maybe-finished`, [33.2](33-costs-states-compatibility.md#332-a-method-that-needs-a-live-object)), a test whose answer is already known (`known-condition`, [32.13](32-facts.md#3213-messages)) |
 | Suggestion | Reported by `dovy lint` | `class` that could be a `value`, `open class` that could be a trait, large value copied in a loop, possible reference cycle, tuple with more than three elements |
 
-A lint is silenced with `@Suppress("name")` on a declaration, or configured for the project in `dovy.toml`. `dovy lint --deny warnings` is the usual setting for continuous integration.
+A lint is silenced with `@Suppress("name")` on a declaration, or configured for the project under `[lints]` in `dovy.toml`: `unproved-condition = "warn"` or `"deny"` reports each condition that is checked at run time instead of proved ([32.8](32-facts.md#328-when-a-condition-is-not-proved)). `dovy lint --deny warnings` is the usual setting for continuous integration.
 
 ## 18.5 Editor support
 
@@ -122,7 +122,7 @@ A lint is silenced with `@Suppress("name")` on a declaration, or configured for 
 | Navigation | Definition, implementations of a trait, references, call hierarchy, type hierarchy |
 | Information | Types on hover, inferred types and parameter names inline, documentation; for an annotation, the declaration its name means in that file |
 | Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value` |
-| Diagnostics | Errors and lints as you type, with quick fixes |
+| Diagnostics | Errors and lints as you type, with quick fixes; the tests of a file whose answer is known, removed together ([32.13](32-facts.md#3213-messages)) |
 | Generated code | Show what `@Derive` and other annotations produced: on an annotation, what that one wrote, the types and declarations beside the type included; on the type, all of it |
 | Migration | Show the original Java, Python, PHP or Rust for a migrated declaration |
 
@@ -260,7 +260,8 @@ Reports are coloured when standard error is a terminal, never when `NO_COLOR` is
 
 - `dovy.lock` records the commit and a content checksum for every dependency; a mismatch, or a version tag moved to another commit, fails the build.
 - Compile-time code cannot reach the network or the file system outside the project ([chapter 13](13-annotations-and-comptime.md)), so building a dependency cannot run arbitrary actions.
-- `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree.
+- `dovy audit` reports dependencies with known vulnerabilities, and uses of `unsafe` and foreign code in the dependency tree. It lists the named facts the program trusts too ([13.6](13-annotations-and-comptime.md#136-annotations-that-act)): where each is declared, the package that answers for it, and the functions that give it, with the annotation that says so.
+- Status: `dovy audit [PATH]` lists the named facts, in both compilers, and says what it does not look at. Not yet: known vulnerabilities, `unsafe` and foreign code.
 
 ## 18.12 Bill of materials and provenance
 
