@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lambda given to a method that holds a lock runs under it when the
+// method calls it (11.6), when it gives it to a function value, and when a
+// function of the prelude calls it. A kept one runs where it is called.
+
+shared class Box {
+    var n = 0
+    var kept: (shared () -> Unit)? = null
+
+    pub fun pass(f: () -> Unit, h: (() -> Unit) -> Unit) {
+        n += 1
+        h(f)
+    }
+
+    pub fun caught(f: () -> Unit) {
+        n += 1
+        let _ = catchFailure { f() }
+    }
+
+    pub fun on(f: shared () -> Unit) {
+        kept = f
+    }
+
+    pub fun fire() {
+        let f = kept ?? return
+        f()
+    }
+}
+
+fun passed(b: Box) {
+    b.pass({ sleep(1ms) }, { g -> g() })
+}
+
+fun caught(b: Box) {
+    b.caught { sleep(1ms) }
+}
+
+fun main() {
+    let b = Box()
+    b.on { sleep(1ms) }
+    b.fire()
+    passed(b)
+    caught(b)
+}

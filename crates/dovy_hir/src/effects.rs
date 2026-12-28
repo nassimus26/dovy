@@ -971,6 +971,10 @@ impl Pass<'_> {
             }
             ExprKind::Builtin(b, args) => {
                 facts.self_wait |= *b == Builtin::WaitUntil;
+                // What the compiler writes itself may call what it is given.
+                if *b == Builtin::Intrinsic {
+                    facts.param_calls.extend(self.places.functions(self.hir, body));
+                }
                 for a in args {
                     let mut values = Vec::new();
                     self.places.values(self.hir, body, *a, 0, &mut values);
@@ -1015,9 +1019,18 @@ impl Pass<'_> {
                     }
                 }
             }
-            ExprKind::CallValue { callee, .. } => {
+            ExprKind::CallValue { callee, args } => {
                 let param = matches!(body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
                 facts.param_calls.extend(self.places.param(body, *callee));
+                // What a function value is given it may call.
+                for a in args {
+                    let mut values = Vec::new();
+                    self.places.values(self.hir, body, *a, 0, &mut values);
+                    facts.param_calls.extend(values.iter().filter_map(|v| match v {
+                        Handed::Param(k) => Some(*k),
+                        Handed::Held(_) => None,
+                    }));
+                }
                 // A value of a type marked `@NoSuspend` never parks (34.1).
                 if !param && !self.hir.fn_marks(body.expr(*callee).ty).no_suspend {
                     facts.value_calls.push(body.expr(*callee).ty);
@@ -1396,12 +1409,17 @@ impl Walk<'_, '_> {
                         }
                     }
                 }
-                // A lambda given to a method that holds a lock runs under it.
+                // A lambda given to a method that holds a lock and calls it
+                // runs under it. One that is only kept runs where a value of
+                // its type is called.
                 if let Some(adt) = lock_of(self.hir(), f) {
                     let mut inner = held.to_vec();
                     inner.push((adt, Recv::Other));
-                    for (_, a) in args {
-                        if let ExprKind::Lambda { body, .. } = &self.body.expr(*a).kind {
+                    for (k, a) in args {
+                        if let ExprKind::Lambda { body, .. } = &self.body.expr(*a).kind
+                            && (self.hir().fn_marks(self.body.expr(*a).ty).no_suspend
+                                || to.iter().any(|g| self.pass.called.contains(&(*g, *k))))
+                        {
                             let body = *body;
                             let outer = self.under.replace((f, adt));
                             self.expr(body, &inner);
@@ -1686,7 +1704,17 @@ impl Shapes {
                     None => false,
                 }
             }
-            (Ty::Error | Ty::Never | Ty::Dyn(_), _) | (_, Ty::Error | Ty::Never | Ty::Dyn(_)) => true,
+            (Ty::Error | Ty::Never, _) | (_, Ty::Error | Ty::Never) => true,
+            // A function that takes an `any Event` is never one that takes a
+            // `Paid`: a function value keeps its own types where it goes.
+            (Ty::Dyn(_), Ty::Dyn(_)) => match (hir.dyn_of(called), hir.dyn_of(lambda)) {
+                (Some(a), Some(b)) => {
+                    a.trait_ == b.trait_
+                        && a.args.len() == b.args.len()
+                        && a.args.iter().zip(&b.args).all(|(x, y)| self.may_be(hir, *x, *y, depth))
+                }
+                _ => true,
+            },
             (Ty::Nullable(_), Ty::Nullable(_)) => match (hir.inner(called), hir.inner(lambda)) {
                 (Some(a), Some(b)) => self.may_be(hir, a, b, depth),
                 _ => true,

@@ -503,6 +503,10 @@ internal class LockPass(internal ck: Checker) {
             if x.a == BI_WAIT_UNTIL {
                 into.selfWait = true
             }
+            // What the compiler writes itself may call what it is given.
+            if x.a == BI_INTRINSIC {
+                into.paramCalls.addAll(places.functions())
+            }
             for a in x.items {
                 for v in places.valuesOf(a) {
                     if v.param >= 0 {
@@ -550,6 +554,14 @@ internal class LockPass(internal ck: Checker) {
             let own = places.param(x.a)
             if own >= 0 {
                 into.paramCalls.add(own)
+            }
+            // What a function value is given it may call.
+            for a in x.items {
+                for v in places.valuesOf(a) {
+                    if v.param >= 0 {
+                        into.paramCalls.add(v.param)
+                    }
+                }
             }
             // A value of a type marked `@NoSuspend` never parks (34.1).
             if not param and (types.marksOf(callee.ty) & NO_SUSPEND) == 0 {
@@ -605,7 +617,22 @@ internal class LockPass(internal ck: Checker) {
         }
         let a = called.kind
         let b = lambda.kind
-        if a == TypeKind.Error or a == TypeKind.Never or a == TypeKind.Dyn or b == TypeKind.Error or b == TypeKind.Never or b == TypeKind.Dyn {
+        if a == TypeKind.Error or a == TypeKind.Never or b == TypeKind.Error or b == TypeKind.Never {
+            return true
+        }
+        // A function that takes an `any Event` is never one that takes a
+        // `Paid`: a function value keeps its own types where it goes.
+        if a == TypeKind.Dyn and b == TypeKind.Dyn {
+            let x = types.dynOf(called) ?? return true
+            let y = types.dynOf(lambda) ?? return true
+            if x.id != y.id or x.args.count != y.args.count {
+                return false
+            }
+            for i in 0..<x.args.count {
+                if not mayBe(x.args[i], y.args[i], depth) {
+                    return false
+                }
+            }
             return true
         }
         if a == TypeKind.Nullable and b == TypeKind.Nullable {
@@ -1152,14 +1179,17 @@ internal class LockPass(internal ck: Checker) {
                     }
                 }
             }
-            // A lambda given to a method that holds a lock runs under it.
+            // A lambda given to a method that holds a lock and calls it runs
+            // under it. One that is only kept runs where a value of its type
+            // is called.
             let adt = lockOf(f)
             if adt >= 0 {
                 var inner = held
                 inner.add(Held(adt, R_OTHER))
-                for a in x.items {
+                for (i, a) in x.items.indexed() {
                     let ax = body.exprs[a]
-                    if ax.kind == E_LAMBDA {
+                    let at = if i < x.places.count then x.places[i] else i
+                    if ax.kind == E_LAMBDA and ((types.marksOf(ax.ty) & NO_SUSPEND) != 0 or self.mayCallAt(to, at)) {
                         let outerFunc = underFunc
                         let outerAdt = underAdt
                         underFunc = f
