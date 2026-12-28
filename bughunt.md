@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest at 21:38), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest at 22:35), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -2135,6 +2135,12 @@ fun main() {
   - `bughunt/tools/constants.py`: functions with contracts, as constants and at run time: about 1,900 values, all the same.
 - 38 ways for a function to call a function it is given, under each of the three marks of chapter 34: each is refused, but for a failure inside a `close()`, which does not leave it.
 - 30 programs on `i8` in three builds: the same output. Conditions inside enums, maps, generic values and nullable values that `json` decodes: 11 cases.
+- At 22:35, on `63beba8c1` again:
+  - `bughunt/tools/floats.py`: conditions, contracts and tests on `f64` and `f32`, with NaN, the infinities, -0.0 and numbers that round. 74 programs of 12 functions, about 790 proofs, none false; on 70 of them both compilers gave the same listing.
+  - The hidden settings of a recorded run by eleven ways (a chain of placeholders, an imported file, another setting, a list given element by element, another name): only the options of the command line were in clear, above.
+  - 199 damaged recordings given to `dovy replay` (bytes changed, added, taken out, the end cut): each refused or stopped with a message, or replayed the same. No crash.
+  - `check-then-act`: 27 functions, each warned of, or not, as the five rules of 33.3 say.
+  - New seeds: 30 programs of `fuzz.py` in the four builds, 30 of `copies.py` (351 marks), 30 of `replays.py` (120 recordings).
 
 ## Next
 
