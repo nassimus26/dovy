@@ -26,7 +26,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.11 `Unit` and `Never` | run/never_calls.dovy |
 | 2.12 Type aliases | run/alias_static.dovy, run/type_aliases.dovy, errors/type_aliases.dovy |
 | 2.13 Generics | run/method_type_arguments.dovy, run/type_param_defaults.dovy, errors/call_mistakes.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
-| 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, run/trait_extends_show.dovy, errors/primitive_operators.dovy, errors/some_types.dovy, errors/trait_value_not_shown.dovy |
+| 2.14 Traits | run/arrays.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, run/trait_extends_show.dovy, errors/ord_without_compare.dovy, errors/primitive_operators.dovy, errors/some_types.dovy, errors/trait_value_not_shown.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, run/dyn_shared_class.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/ml_activations.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | errors/report_ranges.dovy |
