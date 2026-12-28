@@ -17,7 +17,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, run/integer_wrapping.dovy, errors/integer_literals_too_large.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
-| 2.5 Classes *(Locked)* | none |
+| 2.5 Classes *(Locked)* | run/map_key_by_identity.dovy |
 | 2.6 Enums | run/enum_backing.dovy, run/enum_payload_word_or_reference.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
 | 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
@@ -106,7 +106,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/context_plain_values.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
-| 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/method_looked_at.dovy, run/moved_out.dovy, run/moved_together.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
+| 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/field_moved_out.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/method_looked_at.dovy, run/moved_out.dovy, run/moved_together.dovy, run/moved_twice.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
 | 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/sleep_beside_work.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/failing_holder_cancels.dovy, run/http_failing_owner.dovy, run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-193 of 379 sections named; 187 programs name no section.
+194 of 379 sections named; 187 programs name no section.

@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A variable copied to another, which is then copied on or returned, is
+// let go of once, after the last read of what it held (10.15). The locals
+// of the functions here whose value says what they hold, a `Result` or
+// what `catchFailure` returns, are let go of on a path of their own.
+
+class Leaf(pub let n: Int) : Closeable {
+    pub fun close() { print("close $n") }
+}
+
+fun made(n: Int): Result<Leaf, String> = if n > 0 { Ok(Leaf(n)) } else { Err("none") }
+
+fun returned(): Leaf {
+    let l = Leaf(1)
+    let r = made(2)
+    let m = l
+    return m
+}
+
+fun threeTimes(): Leaf {
+    let l = Leaf(3)
+    let r = made(0)
+    let m = l
+    let k = m
+    let j = k
+    return j
+}
+
+fun caught(p: Leaf): Leaf {
+    let r = catchFailure { made(4) }
+    let m = p
+    return m
+}
+
+fun maybe(p: Leaf?): Leaf? {
+    let r = made(5)
+    var m: Leaf? = p
+    let k = m
+    return k
+}
+
+fun text(n: Int): String {
+    let l = "text ${n}"
+    let r = made(n)
+    let m = l
+    return m
+}
+
+fun listed(): List<Leaf> {
+    let l = [Leaf(6)]
+    let r = made(7)
+    let m = l
+    return m
+}
+
+fun inBranch(b: Bool): Leaf {
+    let l = Leaf(8)
+    let r = made(9)
+    if b {
+        let m = l
+        return m
+    }
+    let k = l
+    print("not taken")
+    return k
+}
+
+fun swapped(): Int {
+    var a = Leaf(10)
+    var b = Leaf(11)
+    let r = made(0)
+    let t = a
+    a = b
+    b = t
+    return a.n * 100 + b.n
+}
+
+fun givenAnother(): Int {
+    var l = Leaf(12)
+    let r = made(0)
+    let m = l
+    let k = l
+    l = Leaf(13)
+    return m.n + k.n + l.n
+}
+
+fun main() {
+    print("end ${returned().n}")
+    print("end ${threeTimes().n}")
+    let p = Leaf(20)
+    print("end ${caught(p).n}")
+    print("end ${maybe(p)?.n ?? 0}")
+    print("end ${text(30)}")
+    print("end ${listed()[0].n}")
+    print("end ${inBranch(true).n}")
+    print("end ${inBranch(false).n}")
+    print("end ${swapped()}")
+    print("end ${givenAnother()}")
+}
