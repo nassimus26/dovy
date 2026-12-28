@@ -519,6 +519,10 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
         fileNames.add((names.byteCount, display.byteCount))
         names.append(display)
     }
+    for h in program.hidden {
+        fileNames.add((names.byteCount, h.byteCount + 8))
+        names.append("<hidden>$h")
+    }
     var bySymbol: Map<String, Int> = [:]
     var i = 0
     for f in program.functions {

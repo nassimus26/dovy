@@ -13,7 +13,7 @@ use super::BodyCk;
 use crate::collect::Cx;
 use crate::effects::children;
 use crate::within::Within;
-use crate::{AdtId, Annotated, ExprId, ExprKind, FuncId, FuncKind, Hir, LocalId, PatId, PatKind, Stmt, Ty};
+use crate::{AdtId, Annotated, ExprId, ExprKind, FuncId, FuncKind, Hir, Lit, LocalId, PatId, PatKind, Stmt, Ty};
 
 /// What `@Hidden` is written on in the program.
 #[derive(Default)]
@@ -73,6 +73,80 @@ impl Hidden {
 fn asks(w: &Within, out: &mut HashSet<u32>) {
     out.extend(w.own);
     w.parts.iter().for_each(|p| asks(p, out));
+}
+
+/// The names under which the command line of a recorded run may give a
+/// secret (33.4), for the runtime, which leaves those values out: after `=`,
+/// a key that is one or holds only them, wherever it is in the option's
+/// path; after `~`, one whose value may hold a secret, given whole. `*` is
+/// any option, for a key that no literal gives.
+pub fn hidden_options(hir: &Hir) -> Vec<String> {
+    let fields = || {
+        hir.adts.iter().enumerate().flat_map(|(a, def)| {
+            let own = def.fields.iter().enumerate().map(move |(i, f)| (a, Some(i), f));
+            own.chain(def.variants.iter().flat_map(|v| &v.fields).map(move |f| (a, None, f)))
+        })
+    };
+    // A field's keys besides its name, and whether it is a secret: one
+    // that is only read (`@Skip` in one direction) is one too.
+    let mut keys: HashMap<(usize, usize), Vec<String>> = HashMap::new();
+    let mut secret: HashSet<(usize, usize)> = HashSet::new();
+    for u in &hir.annotations {
+        let Annotated::Field(adt, i) = u.owner else { continue };
+        let at = (adt.0 as usize, i);
+        match hir.builtin_name(u.ann) {
+            Some("Hidden" | "Skip") => drop(secret.insert(at)),
+            Some("Name" | "Renamed") => {
+                let body = u.args.first().and_then(|f| hir.funcs[f.0 as usize].body.as_ref());
+                let key = body.and_then(|b| match &b.exprs[b.root?.0 as usize].kind {
+                    ExprKind::Lit(Lit::Str(s)) => s.rsplit('.').next().map(str::to_string),
+                    _ => None,
+                });
+                keys.entry(at).or_default().push(key.unwrap_or_else(|| "*".to_string()));
+            }
+            _ => {}
+        }
+    }
+    // The types that hold a secret at any depth.
+    let mut holds: HashSet<usize> = secret.iter().map(|at| at.0).collect();
+    loop {
+        let before = holds.len();
+        for (a, _, f) in fields() {
+            if !holds.contains(&a) && reaches(hir, f.ty, &holds) {
+                holds.insert(a);
+            }
+        }
+        if holds.len() == before {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for (a, i, f) in fields() {
+        let at = i.map(|i| (a, i));
+        let mark = if at.is_some_and(|at| secret.contains(&at)) {
+            '='
+        } else if reaches(hir, f.ty, &holds) {
+            '~'
+        } else {
+            continue;
+        };
+        let others = at.and_then(|at| keys.get(&at)).into_iter().flatten();
+        for key in std::iter::once(&f.name).chain(others) {
+            out.push(if key == "*" { key.clone() } else { format!("{mark}{key}") });
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether a value of type `ty` may hold one of the types `holds`.
+fn reaches(hir: &Hir, ty: Ty, holds: &HashSet<usize>) -> bool {
+    if let Some(inner) = hir.inner(ty) {
+        return reaches(hir, inner, holds);
+    }
+    hir.adt_of(ty)
+        .is_some_and(|(adt, args)| holds.contains(&(adt.0 as usize)) || args.iter().any(|t| reaches(hir, *t, holds)))
 }
 
 /// The variables and the values of a body that are secrets, each with the

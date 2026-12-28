@@ -440,7 +440,7 @@ $ dovy replay app.dovytrace      # runs the same build again, the same way</code
 <ul>
 <li><code>dovy replay --until N</code> stops at operation N, so you can look at the program just before the failure.</li>
 <li><code>--record-limit SIZE</code> stops the recording at that size.</li>
-<li>Settings marked <code>@Hidden</code> are not in the recording. <code>dovy replay --secrets FILE</code> gives them back, one <code>NAME=value</code> on each line.</li>
+<li>Settings marked <code>@Hidden</code> are not in the recording, options of the command line included. <code>dovy replay --secrets FILE</code> gives them back, one <code>NAME=value</code> on each line.</li>
 <li><strong>Keep a recording private.</strong> It can still hold passwords or other data the program read. <code>--record-key my.key</code> encrypts it, and makes the key the first time; give <code>dovy replay</code> the same option.</li>
 </ul>
 <details class="deep"><summary>Read more</summary>
@@ -529,14 +529,16 @@ unsafe fun cAbs(n: c.Int): c.Int</code></pre></div>
 </details></li>
 <li><strong>Secrets.</strong> The settings of a configuration type marked <code>@Hidden</code> (<a href="24-conveniences.html#243-configuration">24.3</a>) are not in the recording, which holds a keyed digest of each.<details class="more"><summary>Read more</summary>
 <p>That covers each place the configuration reads them from: an environment variable, a file of the secrets directory, a <code>${env:...}</code> or <code>${file:...}</code> in a hidden setting, and the <code>.env</code> file, as a whole.</p>
-<p>A replay never performs a real operation, not even to read a secret again, so it takes them from a file:</p>
+<p>It also covers an option of the command line, <code>--login.password=VALUE</code> or <code>--login.password VALUE</code>: the recording keeps the option and leaves its value out when a key of it is the name of a field marked <code>@Hidden</code> or <code>@Skip</code>, in the program or a package it imports, or when it gives whole a setting that holds one, whichever type reads it.</p>
+<p>In a replay the program has its arguments whole, with the values of the file below. A replay never performs a real operation, not even to read a secret again, so it takes them from a file:</p>
 </details></li>
 </ul>
 <p><code></code><code>bash dovy replay prog.dovytrace --secrets mine.txt </code><code></code></p>
-<p><code></code><code>text APP_DATABASE_PASSWORD=hunter2 /run/secrets/tls-key=@tls-key.pem </code><code></code></p>
-<p>Each line gives a variable or a file by the name the program read it under, then its value, or <code>@</code> and a file that holds it, beside this one. The replay checks each value against its digest.</p>
+<p><code></code><code>text APP_DATABASE_PASSWORD=hunter2 /run/secrets/tls-key=@tls-key.pem --login.password=hunter3 </code><code></code></p>
+<p>Each line gives a variable, a file or an option by the name the program read it under, then its value, or <code>@</code> and a file that holds it, beside this one. The replay checks each value against its digest.</p>
 <p>Without <code>--secrets</code> it runs up to the first secret, stops there and names it, so that is how to learn which ones a recording needs.</p>
-<p>That is the whole of what is left out. A secret that enters as ordinary input, an environment variable read by hand, a hidden setting written in a configuration file or on the command line, or a password in the bytes of a request, is recorded as those bytes.</p>
+<p>That is the whole of what is left out.</p>
+<p>A secret that enters as ordinary input, an environment variable read by hand, a hidden setting written in a configuration file or under a misspelled option, or a password in the bytes of a request, is recorded as those bytes.</p>
 <p>So a recording is written readable by its owner only, is treated like a core file, and <code>--record-key FILE</code> encrypts it (below).</p>
 <p>The three files are apart and none stands for another: <code>FILE.key</code> checks digests, <code>--secrets FILE</code> gives the hidden settings, <code>--record-key FILE</code> reads an encrypted recording.</p>
 <ul>
