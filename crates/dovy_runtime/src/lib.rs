@@ -87,9 +87,12 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // uses the deadline's context key). What a release computes or
         // leaves in a cycle again is released on the next round.
         loop {
-            epoch::flush();
+            // A task that a `close()` of these starts ends with the root
+            // scope, in `release_onces`; what it retired is released on
+            // the next round.
+            let retired = epoch::flush();
             cycles::collect_if_linked();
-            if !fiber::release_onces() {
+            if !fiber::release_onces() && !retired {
                 break;
             }
         }
