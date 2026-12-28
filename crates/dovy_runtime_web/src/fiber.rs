@@ -90,6 +90,11 @@ pub struct Fiber {
     cancel: u64,
     queued: u64,
     held: u64,
+    /// How many locks it holds, each counted once, with the `lazy let`s
+    /// it computes.
+    locks: u32,
+    /// What a lock-free collection let go of while it held one.
+    later: Vec<W>,
     shield: u32,
     shield_from: u64,
     /// As in the native runtime: `shield` plus 1 while a handler lets go
@@ -129,6 +134,8 @@ impl Fiber {
             cancel: 0,
             queued: 0,
             held: 0,
+            locks: 0,
+            later: Vec::new(),
             shield: 0,
             shield_from: 0,
             failing: 0,
@@ -298,6 +305,45 @@ fn others_wait() {
 pub fn hold(on: bool) {
     // SAFETY: one thread.
     unsafe { HELD = if on { HELD + 1 } else { HELD - 1 } };
+    if !on {
+        release_retired();
+    }
+}
+
+/// The blocks a lock-free collection let go of, not released yet.
+static mut RETIRED: Vec<W> = Vec::new();
+
+/// Let go of `block`, once the fiber holds no lock and is inside no
+/// operation of a lock-free collection: what it holds may take any lock in
+/// its `close()`.
+pub fn retire(block: W) {
+    if current().locks > 0 {
+        current().later.push(block);
+        return;
+    }
+    // SAFETY: one thread.
+    unsafe { (*(&raw mut RETIRED)).push(block) };
+    release_retired();
+}
+
+fn release_retired() {
+    // SAFETY: one thread; a release may retire more.
+    unsafe {
+        while HELD == 0 && (CURRENT.is_null() || (*CURRENT).locks == 0) {
+            let Some(block) = (*(&raw mut RETIRED)).pop() else { return };
+            crate::rc::dovy_rt_release(block);
+        }
+    }
+}
+
+/// The running fiber has given back a lock.
+fn unlocked() {
+    current().locks -= 1;
+    if current().locks == 0 && !current().later.is_empty() {
+        // SAFETY: one thread.
+        unsafe { (*(&raw mut RETIRED)).append(&mut current().later) };
+        release_retired();
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1160,6 +1206,7 @@ pub extern "C" fn dovy_rt_monitor_enter(obj: W) {
             (*m).depth += 1;
         } else {
             acquire(m, 1);
+            current().locks += 1;
         }
     }
 }
@@ -1172,6 +1219,7 @@ pub extern "C" fn dovy_rt_monitor_exit(obj: W) {
         (*m).depth -= 1;
         if (*m).depth == 0 {
             give_back(m, true);
+            unlocked();
         }
     }
 }
@@ -1260,6 +1308,7 @@ pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
                 0 => {
                     (*o).state = 1;
                     (*o).owner = me() as usize as u64;
+                    current().locks += 1;
                     return 1;
                 }
                 1 if (*o).owner == me() as usize as u64 => {
@@ -1290,6 +1339,7 @@ fn once_finish(o: W, value: W, state: u64) {
         (*(&raw mut ONCES)).push(o);
         take_all(&raw mut (*o).queue).into_iter().for_each(wake);
     }
+    unlocked();
 }
 
 #[unsafe(no_mangle)]

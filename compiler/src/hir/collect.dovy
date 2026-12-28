@@ -5089,7 +5089,8 @@ internal fun Collector.checkShared() {
                 }
             }
             let vis = visOf(a.tree, node)
-            if f.mutable and (vis == Vis.Pub or vis == Vis.Internal or vis == Vis.Protected) {
+            // A `lazy let` is changed by its getter only, a method.
+            if f.mutable and not isLazy and (vis == Vis.Pub or vis == Vis.Internal or vis == Vis.Protected) {
                 problem(a.file, a.tree, at, "the `var` field `${f.name}` of a `shared class` is changed only by its methods, which hold its lock", "make it private and add a method or a property")
             }
         }

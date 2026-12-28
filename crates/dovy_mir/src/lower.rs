@@ -2036,6 +2036,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free if def.name == "__hex" => f.hex_intrinsic(),
                 FuncKind::Free if def.name == "__sameType" => f.same_type_intrinsic(),
                 FuncKind::Free if def.name == "__shareable" => f.shareable_intrinsic(),
+                FuncKind::Free if def.name == "__mayClose" => f.may_close_intrinsic(),
                 FuncKind::Free if def.name == "__as" => f.as_intrinsic(),
                 FuncKind::Free if def.name == "__typeKey" => f.type_key_intrinsic(),
                 FuncKind::Free | FuncKind::Extension { .. }
@@ -4556,6 +4557,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let safe = self.l.hir.shareable_with(&mut self.l.tys, self.targs[0]);
         if let Some(ret) = self.func.ret_local {
             let v = self.int(i64::from(safe), MTy::I8);
+            self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The prelude's `__mayClose<T>()`: whether letting go of a value of the
+    /// type argument of this instance may run code of the program, a constant
+    /// of the instance.
+    fn may_close_intrinsic(&mut self) {
+        let may = self.l.hir.may_close(&mut self.l.tys, self.targs[0]);
+        if let Some(ret) = self.func.ret_local {
+            let v = self.int(i64::from(may), MTy::I8);
             self.assign(Place::local(ret, MTy::I8), Rvalue::Use(v));
         }
         self.term(Terminator::Return);

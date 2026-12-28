@@ -40,7 +40,7 @@ class Cache(capacity: Int) {
 - A value type declares all its fields in the header, so that its layout and its generated `copy` and equality are visible in one place.
 - `lazy let` runs its initializer on first access and stores the result.
 - `weak var` holds a reference that does not count. It reads as null once the object is gone. Its type must be a nullable class type.
-- Status: `lazy let` fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a `pub` one writes its type, and one with a setter is an error (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). The value is computed by the fiber that reads it first, as any method of the class runs; a `shared class` serializes it like its other members.
+- Status: `lazy let` fields are implemented in classes: each keeps its value in a hidden field, empty until the first read, and is read through a getter that computes it then; a `pub` one writes its type, and one with a setter is an error (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). The value is computed by the fiber that reads it first, as any method of the class runs; a `shared class` serializes it like its other members, so its `lazy let` may be `pub` where a `var` may not (`run/shared_lazy_field.dovy`).
 
 ## 4.2 Construction
 

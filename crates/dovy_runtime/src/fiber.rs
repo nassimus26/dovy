@@ -501,6 +501,11 @@ pub struct Fiber {
     /// waits for its turn inside one), and how many releases of retired
     /// blocks it is inside ([`depth`]).
     depths: [u32; 2],
+    /// How many locks it holds, each counted once, with the `lazy let`s it
+    /// computes; changed only by the fiber itself.
+    held: u32,
+    /// The words it retired under a lock ([`retire_later`]).
+    later: crate::cycles::Blocks,
 }
 
 /// How many sites an error return trace keeps.
@@ -1053,6 +1058,8 @@ const fn thread_fiber() -> Fiber {
         settles: false,
         number: 0,
         depths: [0; 2],
+        held: 0,
+        later: crate::cycles::Blocks::new(),
     }
 }
 
@@ -1293,6 +1300,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
             stack_give((*f).stack);
         }
         core::ptr::drop_in_place(&raw mut (*f).dying);
+        core::ptr::drop_in_place(&raw mut (*f).later);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
         crate::raw_free(f.cast());
     }
@@ -2335,6 +2343,58 @@ pub(crate) fn depth(which: usize, by: i32) -> u32 {
         };
         *at = (*at).wrapping_add_signed(by);
         *at
+    }
+}
+
+/// Whether the running fiber holds a lock or computes a `lazy let`.
+pub(crate) fn holds_lock() -> bool {
+    let w = worker();
+    // SAFETY: the worker of this thread and its current fiber; a thread
+    // without one is the main thread, at the start or the end.
+    unsafe { !w.is_null() && !(*w).current.is_null() && (*(*w).current).held != 0 }
+}
+
+/// Whether the running fiber holds a lock; then it retires the word `w`
+/// once it holds none.
+pub(crate) fn retire_later(w: i64) -> bool {
+    let on = worker();
+    // SAFETY: as in `holds_lock`; the running fiber changes its own field.
+    unsafe {
+        if on.is_null() || (*on).current.is_null() || (*(*on).current).held == 0 {
+            return false;
+        }
+        (*(&raw mut (*(*on).current).later)).push(w as usize as *mut u8);
+    }
+    true
+}
+
+/// Retire what the fiber `me`, the running one, kept while it held a lock.
+///
+/// # Safety
+/// `me` is the running fiber.
+#[inline(never)]
+unsafe fn retire_kept(me: *mut Fiber) {
+    // SAFETY: guaranteed by the caller. A release may run code that retires
+    // more under a lock, onto the same list, and empties it.
+    unsafe {
+        while let Some(w) = (*(&raw mut (*me).later)).pop() {
+            crate::epoch::retire(w as usize as i64);
+        }
+    }
+}
+
+/// The fiber `me`, the running one, has given back a lock.
+///
+/// # Safety
+/// `me` is the running fiber, and it held the lock.
+#[inline]
+unsafe fn let_go(me: *mut Fiber) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        (*me).held -= 1;
+        if (*me).held == 0 && !(*(&raw const (*me).later)).is_empty() {
+            retire_kept(me);
+        }
     }
 }
 
@@ -4280,6 +4340,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
             stack_give((*f).stack);
         }
         core::ptr::drop_in_place(&raw mut (*f).dying);
+        core::ptr::drop_in_place(&raw mut (*f).later);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
         crate::raw_free(f.cast());
     }
@@ -5671,7 +5732,10 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
         // owner, and it costs no failing compare-and-swap.
         if owner(m).load(Ordering::Relaxed) == me {
             (*m).depth += 1;
-        } else if crate::record::on() {
+            return;
+        }
+        (*me).held += 1;
+        if crate::record::on() {
             enter_recorded(obj, m, me);
         } else if try_take(m, me) {
             (*m).depth = 1;
@@ -5747,6 +5811,7 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
         if (*m).depth != 0 {
             return;
         }
+        let me = owner(m).load(Ordering::Relaxed);
         if crate::record::on() {
             // An ordered operation of a recorded run, before the lock is
             // free for another fiber (chapter 33.4).
@@ -5779,6 +5844,7 @@ pub unsafe extern "C" fn dovy_rt_monitor_exit(obj: *mut u8) {
                 unlock();
             }
         }
+        let_go(me);
     }
 }
 
@@ -7230,6 +7296,7 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                     lock();
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
+                    (*me).held += 1;
                     unlock();
                     return 1;
                 }
@@ -7243,6 +7310,7 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                 0 => {
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
+                    (*me).held += 1;
                     if recorded {
                         crate::record::result_on(crate::record::ONCE_BEGIN, named, 0, 0);
                     }
@@ -7289,7 +7357,8 @@ unsafe fn once_finish(o: *mut Once, value: *mut u8, state: u64) {
         crate::record::result_on(crate::record::ONCE_DONE, named, state, want);
     }
     // SAFETY: guaranteed by the caller; `LOCK` is held.
-    unsafe {
+    let me = unsafe {
+        let me = (*o).owner;
         (*o).value = value;
         (*o).owner = null_mut();
         (*o).next = ONCES;
@@ -7300,12 +7369,15 @@ unsafe fn once_finish(o: *mut Once, value: *mut u8, state: u64) {
             (*o).queue = (*f).next;
             make_ready(f);
         }
-    }
+        me
+    };
     unlock();
     if crate::record::replaying() {
         // The fibers of a replay that wait for this value look again.
         crate::record::wake_all();
     }
+    // SAFETY: the running fiber computed the value.
+    unsafe { let_go(me) };
 }
 
 /// # Safety
