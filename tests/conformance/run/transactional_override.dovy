@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An `override` has the transaction it is marked with (24.6): not marked, it
+// has none, and that is a warning when the method it replaces has one.
+import sql
+
+open class Orders(internal let db: sql.Database) {
+    @Transactional
+    pub open fun place(n: Int): Result<Int> = Ok(n)
+
+    @Transactional(propagation = Propagation.Supports)
+    pub open fun count(n: Int): Result<Int> = Ok(n)
+
+    pub open fun plain(n: Int): Result<Int> = Ok(n)
+}
+
+// A warning on `place` alone: `count` and `plain` start no transaction in
+// `Orders` either.
+open class Unmarked(d: sql.Database) : Orders(d) {
+    pub override fun place(n: Int): Result<Int> = Ok(n + 1)
+    pub override fun count(n: Int): Result<Int> = Ok(n + 1)
+    pub override fun plain(n: Int): Result<Int> = Ok(n + 1)
+}
+
+// None: what it replaces has no transaction.
+class Below(d: sql.Database) : Unmarked(d) {
+    pub override fun place(n: Int): Result<Int> = Ok(n + 2)
+}
+
+// None: each says what it does.
+class Marked(d: sql.Database) : Orders(d) {
+    @Transactional
+    pub override fun place(n: Int): Result<Int> = Ok(n + 3)
+}
+
+class Without(d: sql.Database) : Orders(d) {
+    @Transactional(propagation = Propagation.Supports)
+    pub override fun place(n: Int): Result<Int> = Ok(n + 4)
+}
+
+fun main() {
+    print("compiled")
+}

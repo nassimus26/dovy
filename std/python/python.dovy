@@ -330,22 +330,21 @@ fun holding(work: () -> Unit) {
     inPython(work)
 }
 
-// The exception Python has raised, taken and cleared. Interpreter held.
+// The exception Python has raised, taken and cleared. Interpreter held, so
+// it counts the references itself: a `PyObject` takes the interpreter again
+// to let go of its own.
 fun raised(): PyError = unsafe {
     let e = PyErr_GetRaisedException()
     if e == null {
         return PyError("SystemError", "a Python call failed without raising an exception", "")
     }
-    let exc = PyObject(e)
-    let type = attrText(exc, "__class__", "__name__")
+    let type = attrText(e, "__class__", "__name__")
     let detail = text(e) ?? ""
     var trace = ""
     let tb = PyImport_ImportModule("traceback".toC())
     if tb != null {
-        let mod = PyObject(tb)
         let format = PyObject_GetAttrString(tb, "format_exception".toC())
         if format != null {
-            let f = PyObject(format)
             let args = PyTuple_New(1)
             if args != null {
                 Py_IncRef(e)
@@ -353,7 +352,6 @@ fun raised(): PyError = unsafe {
                 let lines = PyObject_Call(format, args, null)
                 Py_DecRef(args)
                 if lines != null {
-                    let l = PyObject(lines)
                     let joined = PyObject_Str(lines)
                     // `format_exception` gives a list of strings; join them.
                     if joined != null {
@@ -371,11 +369,15 @@ fun raised(): PyError = unsafe {
                         }
                         Py_DecRef(it)
                     }
+                    Py_DecRef(lines)
                 }
             }
+            Py_DecRef(format)
         }
+        Py_DecRef(tb)
     }
     PyErr_Clear()
+    Py_DecRef(e)
     PyError(type, detail, trace)
 }
 
@@ -393,8 +395,8 @@ fun text(o: Ptr<Unit>): String? = unsafe {
 }
 
 // `str(o.first.second)`, or "?". Interpreter held.
-fun attrText(o: PyObject, first: String, second: String): String = unsafe {
-    let a = PyObject_GetAttrString(o.ptr, first.toC())
+fun attrText(o: Ptr<Unit>, first: String, second: String): String = unsafe {
+    let a = PyObject_GetAttrString(o, first.toC())
     if a == null {
         PyErr_Clear()
         return "?"
@@ -453,8 +455,8 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
     // The name of the object's type: `int`, `list`, `ndarray`.
     pub get typeName: String {
         var out = "?"
-        let me = self
-        locked { out = attrText(me, "__class__", "__name__") }
+        let p = ptr
+        locked { out = attrText(p, "__class__", "__name__") }
         return out
     }
 
@@ -667,7 +669,7 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
 
     // The elements of any iterable.
     pub fun toList(): Result<List<PyObject>, PyError> {
-        var out: List<PyObject> = []
+        var items: List<Ptr<Unit>> = []
         var failed: PyError? = null
         let p = ptr
         locked {
@@ -681,7 +683,7 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
                         if item == null {
                             break
                         }
-                        out.add(PyObject(item))
+                        items.add(item)
                     }
                     Py_DecRef(it)
                     if PyErr_Occurred() != null {
@@ -690,6 +692,9 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
                 }
             }
         }
+        // Handles, once the interpreter is given back: each lets go of its
+        // reference by taking it again.
+        let out = items.map({ PyObject(it) })
         let f = failed
         if f != null {
             return Err(f)
@@ -704,20 +709,20 @@ pub class PyObject(internal ptr: Ptr<Unit>) : Closeable {
 }
 
 // Make a handle from a new reference, or the raised exception from null.
+// The handle is made once the interpreter is given back: letting go of one
+// takes the interpreter again.
 fun wrap(make: () -> Ptr<Unit>?): Result<PyObject, PyError> {
-    var out: PyObject? = null
+    var made: Ptr<Unit>? = null
     var failed: PyError? = null
     locked {
-        let p = make()
-        if p == null {
+        made = make()
+        if made == null {
             failed = raised()
-        } else {
-            out = PyObject(p)
         }
     }
-    let o = out
-    if o != null {
-        return Ok(o)
+    let p = made
+    if p != null {
+        return Ok(PyObject(p))
     }
     return Err(failed ?? PyError("SystemError", "no result", ""))
 }
@@ -767,17 +772,18 @@ fun noneBorrowed(): Ptr<Unit>? {
 
 // `None`.
 pub fun none(): PyObject {
-    var out: PyObject? = null
+    var made: Ptr<Unit>? = null
     locked {
         unsafe {
             let n = noneBorrowed()
             if n != null {
                 Py_IncRef(n)
-                out = PyObject(n)
+                made = n
             }
         }
     }
-    return out ?? fail("Python has no `None`")
+    let p = made ?? fail("Python has no `None`")
+    return PyObject(p)
 }
 
 // --- Conversions ---

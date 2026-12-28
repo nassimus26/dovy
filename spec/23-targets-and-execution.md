@@ -155,7 +155,7 @@ This lets a team write validation, models and business rules once and run them o
 - `dovy build --target wasm32-web app.dovy` writes `app.wasm`, `app.js` (an ES module), `app.d.ts` and `app.html`, a page that shows it. Serve the folder over HTTP; `--release` optimizes for size.
 - `import { start } from "./app.js"` loads the program and runs `main`, which leaves it in the page: `await program.call("add", 1n, 2n)` calls an `@Export` function, on a fiber of its own, so a call may wait while others run. An `Int` is a `bigint`. A failure prints its message, ends the program with status 70 and rejects the call.
 - `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
-- Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137 and later, Node 26). A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
+- Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137, Safari 27, Node 26, and later). A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
 - `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
@@ -236,7 +236,7 @@ The footprint targets above are checked by the benchmark suite on every merge fr
 - For each runtime component it says which Dovy function first calls into it.
 - A release build over `size-budget` fails and names the report.
 - The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.
-- Hello world is 166 KB on disk on Linux x86-64, with 5.3 KB of code, under the 500 KB target.
+- Hello world is 464 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer `dovy monitor` and `dovy profile`, which every program can.
 
 ## 23.8 Embedded and freestanding programs
 

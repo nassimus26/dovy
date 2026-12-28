@@ -205,7 +205,7 @@ fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
 // ----------------------------------------------------------------- parking
 
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
-const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or later)";
+const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or Safari 27, or later)";
 #[cfg(target_os = "wasi")]
 const NO_PARK: &[u8] = b"tasks that take turns waiting for each other cannot run on WebAssembly without a browser: a task here runs until it is done, on top of the one that waits";
 #[cfg(not(target_arch = "wasm32"))]
@@ -594,7 +594,8 @@ pub extern "C" fn dovy_web_current() -> usize {
     unsafe { CURRENT as usize }
 }
 
-/// The call of `f` is over.
+/// The call of `f` is over. `f` is null where fibers cannot park: the
+/// calls of the page share one fiber there, which stays for the next.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_leave(f: *mut Fiber) {
     // SAFETY: made by `dovy_web_fiber`, and no code of it runs any more.
@@ -604,7 +605,9 @@ pub extern "C" fn dovy_web_leave(f: *mut Fiber) {
     // SAFETY: as above.
     unsafe {
         CURRENT = if back == f { null_mut() } else { back };
-        free(f);
+        if !f.is_null() {
+            free(f);
+        }
     }
 }
 

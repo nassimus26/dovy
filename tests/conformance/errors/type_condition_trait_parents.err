@@ -1,0 +1,22 @@
+error: `Source.next` gives a `Port`, and `Wrong.next` does not say that it does
+  --> type_condition_trait_parents.dovy:23:9
+   |
+23 |     fun next(): Int = 0
+   |         ^^^^
+   |
+help: write `Port` as the type it gives
+error: expected `any Source<Port>`, found `any Source<Int>`
+  --> type_condition_trait_parents.dovy:36:16
+   |
+36 |     print(take(n))
+   |                ^
+   |
+help: a condition inside a type is not checked for you: write `any Source<Port>` where the value is made, from what is a `Port`
+error: expected `any Source<Port>`, found `any Source<Int>`
+  --> type_condition_trait_parents.dovy:37:16
+   |
+37 |     print(take(Any()))
+   |                ^^^^^
+   |
+help: a condition inside a type is not checked for you: write `any Source<Port>` where the value is made, from what is a `Port`
+error: could not compile `type_condition_trait_parents`: 3 errors

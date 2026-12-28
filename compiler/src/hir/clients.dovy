@@ -80,8 +80,69 @@ internal fun resultOk(text: String): String? {
     return inner.trim()
 }
 
-// The class implementing each `@HttpClient` trait of a file, as text.
-fun clientClasses(tree: Tree): String {
+// The names in the text of a type.
+fun typeNames(text: String): List<String> {
+    var out: List<String> = []
+    var word = StringBuilder()
+    for c in text.chars() {
+        if c.isAlphanumeric or c == '_' {
+            word.append("$c")
+        } else {
+            out.add(word.build())
+            word = StringBuilder()
+        }
+    }
+    out.add(word.build())
+    return out.filter { w -> w != "" }
+}
+
+// The names of `files` that stand for a type with a condition (32.2): an
+// alias with a `where`, one of a type that names such an alias, and what an
+// import calls it.
+fun conditionalNames(files: List<Tree>): Set<String> {
+    var found: Set<String> = Set()
+    // What each other name is made from.
+    var others: List<(String, List<String>)> = []
+    for tree in files {
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] == Kind.TYPE_ALIAS {
+                let at = tree.child(decl, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                if tree.child(decl, Kind.WHERE_CLAUSE) >= 0 {
+                    found.add(tree.textOf(at))
+                } else {
+                    others.add((tree.textOf(at), typeNames(tree.textOf(decl))))
+                }
+            } else if tree.kinds[decl] == Kind.IMPORT {
+                let words = typeNames(tree.textOf(decl))
+                for (i, w) in words.indexed() {
+                    if w == "as" and i > 0 and i + 1 < words.count {
+                        others.add((words[i + 1], [words[i - 1]]))
+                    }
+                }
+            }
+        }
+    }
+    while true {
+        let before = found.count
+        for (name, from) in others {
+            if from.any({ w -> w != name and found.contains(w) }) {
+                found.add(name)
+            }
+        }
+        if found.count == before {
+            break
+        }
+    }
+    return found
+}
+
+// The class implementing each `@HttpClient` trait of a file, as text. An
+// answer whose type is one of `conditional`, or names one, is read as the
+// field of a value, since the decoder of a value tests its fields.
+fun clientClasses(tree: Tree, conditional: Set<String>): String {
     var out = StringBuilder()
     for decl in tree.nodes(0) {
         if tree.kinds[decl] != Kind.TRAIT_DECL or annotationNamed(tree, decl, "HttpClient") < 0 {
@@ -165,7 +226,14 @@ fun clientClasses(tree: Tree): String {
             for q in query {
                 queries.append("        $q\n")
             }
-            methods.add("    pub fun $fname(${params.join(", ")}): $ret {\n        var query: List<String> = []\n${queries.build()}        return Ok(web.call<$ok>(\"$method\", $url, query, $bodyArg, headers)?)\n    }\n")
+            let sent = "(\"$method\", $url, query, $bodyArg, headers)?"
+            var given = "web.call<$ok>$sent"
+            if typeNames(ok).any({ w -> conditional.contains(w) }) {
+                let answer = "__Answer_${name}_$fname"
+                out.append("\nvalue $answer(pub __answer: $ok)\n")
+                given = "(web.answered<$answer>$sent).__answer"
+            }
+            methods.add("    pub fun $fname(${params.join(", ")}): $ret {\n        var query: List<String> = []\n${queries.build()}        return Ok($given)\n    }\n")
         }
         out.append("\n// Generated for `@HttpClient` on `$name` (chapter 24.5).\npub class ${name}Client(pub base: String, pub headers: web.Headers = web.Headers()) : $name {\n${methods.join("\n")}}\n")
     }
@@ -292,6 +360,8 @@ internal fun withGeneratedFor(written: List<Tree>, schema: Schema): GeneratedFil
     }
     var anyRepo = false
     var anyGen = false
+    let clients = files.any { t -> t.text.contains("@HttpClient") }
+    let conditional = if clients then conditionalNames(files) else Set()
     for tree in files {
         anyRepo = anyRepo or tree.text.contains("@Repository")
         anyGen = anyGen or tree.text.contains("@HttpClient") or tree.text.contains("@Repository") or tree.text.contains("@GraphQLClient")
@@ -333,7 +403,7 @@ internal fun withGeneratedFor(written: List<Tree>, schema: Schema): GeneratedFil
             out.errors.add(e)
             out.errorFiles.add(file - 1)
         }
-        let extra = clientClasses(tree) + graphqlClientClasses(tree) + repos.classes + replicated.text + mappers.text + scriptGenerated(tree)
+        let extra = clientClasses(tree, conditional) + graphqlClientClasses(tree) + repos.classes + replicated.text + mappers.text + scriptGenerated(tree)
         if extra == "" {
             out.files.add(tree)
             continue

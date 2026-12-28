@@ -1,0 +1,50 @@
+error: `Card` does not implement the member `compare` that `Ord` requires
+ --> ord_without_compare.dovy:6:33
+  |
+6 | class Card(pub let rank: Int) : Ord
+  |                                 ^^^
+  |
+help: write `override fun compare(other: Card): Int`; where the fields give the order, `@Derive(Ord)` replaces `: Ord`
+error: `Pair` does not implement the member `compare` that `Ord` requires
+ --> ord_without_compare.dovy:8:34
+  |
+8 | value Pair<T>(low: T, high: T) : Ord
+  |                                  ^^^
+  |
+help: write `override fun compare(other: Pair<T>): Int`; where the fields give the order, `@Derive(Ord)` replaces `: Ord`
+error: `Level` does not implement the member `compare` that `Ord` requires
+  --> ord_without_compare.dovy:10:14
+   |
+10 | enum Level : Ord {
+   |              ^^^
+   |
+help: write `override fun compare(other: Level): Int`; where the fields give the order, `@Derive(Ord)` replaces `: Ord`
+error: `Size` does not implement the member `compare` that `Ord` requires
+  --> ord_without_compare.dovy:17:15
+   |
+17 | extend Size : Ord {
+   |               ^^^
+   |
+help: write `fun compare(other: Size): Int`; where the fields give the order, `@Derive(Ord)` replaces `: Ord`
+error: `Twice` does not implement the member `compare` that `Ord` requires
+  --> ord_without_compare.dovy:21:23
+   |
+21 | value Twice(n: Int) : Ord
+   |                       ^^^
+   |
+help: write `override fun compare(other: Twice): Int`; where the fields give the order, `@Derive(Ord)` replaces `: Ord`
+error: `Box` does not implement the member `compare` that `Ord` requires
+  --> ord_without_compare.dovy:28:29
+   |
+28 | class Box(pub let n: Int) : Sized {
+   |                             ^^^^^
+   |
+help: write `override fun compare(other: Box): Int`; where the fields give the order, `@Derive(Ord)` replaces `: Ord`
+error: `<` is not defined for `Card`
+  --> ord_without_compare.dovy:41:11
+   |
+41 |     print(Card(1) < Card(2))
+   |           ^^^^^^^^^^^^^^^^^
+   |
+help: implement `Ord` on `Card`, with `fun compare(other: Card): Int`
+error: could not compile `ord_without_compare`: 7 errors

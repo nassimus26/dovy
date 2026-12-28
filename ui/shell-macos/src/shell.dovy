@@ -4,16 +4,15 @@
 // An AppKit window: NSApplication, one NSWindow whose content view is the
 // Dovy view (native.dovy makes its class; view.dovy, textinput.dovy,
 // menus.dovy, drag.dovy and accessibility.dovy hold its methods), over a
-// plain view hosting the layer the frames go to. With
-// `DOVY_UI_RENDERER=metal` the layer is a CAMetalLayer and the frames are
-// drawn by the GPU (ui/metal) and never read back; any Metal failure, or no
-// Metal at all, puts the reference rasterizer's frames on a plain layer
-// instead, with one note and no crash.
+// plain view hosting the layer the frames go to: a CAMetalLayer, whose frames
+// are drawn by the GPU (ui/metal) and never read back. Any Metal failure
+// puts the reference rasterizer's frames on a plain layer instead, with one
+// note and no crash; `DOVY_UI_RENDERER=cpu` does so for a run.
 
-import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, Image, Op, Rect, displayList}
-import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc}
 import os
 import time.{Instant}
+import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList}
+import uimetal.{Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc}
 
 pub value ShellError(pub message: String) : Error {}
 
@@ -315,6 +314,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
                 let _ = unsafe { rt.f(cpuLayer, rt.sel("setContentsScale:"), f64(s)) }
             }
         }
+        // The GPU keeps up with the screen; the CPU, at 60 frames a second.
+        pacer.interval = refreshInterval(refreshRate(if metal != null then displayHz(rt, win) else 60))
         if w != ui.width or h != ui.height {
             ui.send(InputEvent.Resize(w, h))
         }
@@ -483,14 +484,14 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         if r != null and s != null {
             let ops: List<Op> = ui.displayList()
             match r.present(s, ops, scale, ui) {
-                Ok(true) -> {
+                Ok(true)  -> {
                     presented += 1
                 }
                 // No drawable (hidden or minimised): try again next time.
                 Ok(false) -> {
                     drawnFrame = -1
                 }
-                Err(e) -> {
+                Err(e)    -> {
                     printError("dovy-ui: a Metal frame failed (${e.show()}), drawing on the CPU")
                     self.toCpu()
                     self.presentCpu()
@@ -573,7 +574,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
         let h = Int((ui.height * scale).ceil())
         if g != null and r != null {
             match Target.open(g, w, h) {
-                Ok(t) -> {
+                Ok(t)  -> {
                     let ops: List<Op> = ui.displayList()
                     let drawn = r.draw(t, ops, scale)
                     let img = t.read()
@@ -591,34 +592,34 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
 
 // The key a Mac key code names, for the keys that are not text.
 internal fun keyOf(code: u64): Key? = match Int(code) {
-    48  -> Key.Tab
-    36  -> Key.Enter
-    76  -> Key.Enter
-    49  -> Key.Space
-    53  -> Key.Escape
-    123 -> Key.Left
-    126 -> Key.Up
-    124 -> Key.Right
-    125 -> Key.Down
-    115 -> Key.Home
-    119 -> Key.End
-    116 -> Key.PageUp
-    121 -> Key.PageDown
-    117 -> Key.Delete
-    51  -> Key.Backspace
-    110 -> Key.ContextMenu
-    122 -> Key.F1
-    120 -> Key.F2
-    99  -> Key.F3
-    118 -> Key.F4
-    96  -> Key.F5
-    97  -> Key.F6
-    98  -> Key.F7
-    100 -> Key.F8
-    101 -> Key.F9
-    109 -> Key.F10
-    103 -> Key.F11
-    111 -> Key.F12
+    48   -> Key.Tab
+    36   -> Key.Enter
+    76   -> Key.Enter
+    49   -> Key.Space
+    53   -> Key.Escape
+    123  -> Key.Left
+    126  -> Key.Up
+    124  -> Key.Right
+    125  -> Key.Down
+    115  -> Key.Home
+    119  -> Key.End
+    116  -> Key.PageUp
+    121  -> Key.PageDown
+    117  -> Key.Delete
+    51   -> Key.Backspace
+    110  -> Key.ContextMenu
+    122  -> Key.F1
+    120  -> Key.F2
+    99   -> Key.F3
+    118  -> Key.F4
+    96   -> Key.F5
+    97   -> Key.F6
+    98   -> Key.F7
+    100  -> Key.F8
+    101  -> Key.F9
+    109  -> Key.F10
+    103  -> Key.F11
+    111  -> Key.F12
     else -> null
 }
 
@@ -654,8 +655,14 @@ internal fun textScaleOf(): f32 {
     return if v != null and v >= 0.5 and v <= 3 then f32(v) else 1
 }
 
-// Whether this run asks for the GPU renderer.
-internal fun metalAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "metal"
+// Whether this run draws with Metal: unless `DOVY_UI_RENDERER=cpu`.
+internal fun metalAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "metal") != "cpu"
+
+// The refresh rate of the screen `window` is on, 0 when it is on none.
+internal fun displayHz(rt: Objc, window: Id): f64 {
+    let screen = rt.send(window, "screen")
+    return if screen == null then 0 else f64(rt.getU(screen, "maximumFramesPerSecond"))
+}
 
 // Whether windows take the keyboard's focus as they open: not with
 // `DOVY_UI_ACTIVATE=0`, for tests that run beside a person's work (no Dock
@@ -684,7 +691,7 @@ pub fun openWindow(
         return Err(ShellError("the macOS shell opens windows on the main thread only (call it from main)"))
     }
     let rt = match loadObjc() {
-        Ok(r) -> r
+        Ok(r)  -> r
         Err(e) -> return Err(ShellError(e.show()))
     }
     let _ = unsafe { dlopen("/System/Library/Frameworks/AppKit.framework/AppKit".toC(), 1) }
@@ -783,7 +790,8 @@ extend AppWindow {
             let _ = rt.send1(nswindow, "makeKeyAndOrderFront:", null)
             let _ = rt.sendB(app, "activateIgnoringOtherApps:", true)
         } else {
-            let _ = rt.send(nswindow, "orderFrontRegardless")
+            // Under the windows of the person at work.
+            let _ = rt.send1(nswindow, "orderBack:", null)
         }
     }
 
@@ -796,12 +804,12 @@ extend AppWindow {
         let pw = Int((ui.width * scale).ceil())
         let ph = Int((ui.height * scale).ceil())
         match Gpu.open() {
-            Ok(g) -> {
+            Ok(g)  -> {
                 gpu = g
                 match Renderer.open(g) {
-                    Ok(r) -> {
+                    Ok(r)  -> {
                         match Surface.attach(g, canvas, pw, ph, scale) {
-                            Ok(s) -> {
+                            Ok(s)  -> {
                                 metal = r
                                 surface = s
                                 return

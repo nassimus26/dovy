@@ -244,7 +244,7 @@ class Square(pub length: Int) : Shape(4) {
 }
 ```
 
-A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
+A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's, `inc(&x.name)` and a change of a part such as `x.name.add(1)` included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
 
 ```kotlin dovy
 class Person(pub name: String, pub var age: Int) {
@@ -456,6 +456,7 @@ Ada
 | `let p: Port = 0` | An error when you build |
 | `let p: Port = n` | Proved, or checked when the program runs |
 | `n is Port` | A test: `n` is a `Port` where it is true |
+| `Port -> open(n)` in a `match` | The same test: `n` is a `Port` in that arm |
 | `n as? Port` | `null` when the condition is false |
 
 `team[0]` needs no check, because a `Team` is never empty. A class cannot have a condition, but its fields can.
@@ -596,6 +597,31 @@ fun main() {
 ```text
 450
 Hello, ADA
+```
+
+It can ask for the condition of a type, by its name:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+
+fun open(n: Int): String
+    requires n is Port
+{
+    return "open $n"
+}
+
+fun main() {
+    let n = "8080".toInt() ?? 0
+    let door = match n {
+        Port -> open(n)
+        else -> "not a port"
+    }
+    print(door)
+}
+```
+
+```text
+open 8080
 ```
 
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.

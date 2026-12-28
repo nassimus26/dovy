@@ -220,6 +220,27 @@ with zipfile.ZipFile(os.path.join(root, "greet", "greet-1.0-py3-none-any.whl"), 
 /// imported untyped with `import py`, as `dyn` (chapter 15.3).
 const PROGRAM: &str = "import py \"greet\"\nimport python\n\nfun main(): Result<Unit> {\n    let module = python.module(\"greet\")?\n    let hello = module.attr(\"hello\")?\n    print(python.fromPython(hello.call(\"dovy\")?))\n    print(greet.hello(\"again\"))\n    return Ok(())\n}\n";
 
+/// The compiler written in Dovy accepts a program that uses what
+/// `std.python` gives, as `dovy` does (`python.rs`), with no Python installed.
+#[test]
+fn a_program_that_uses_python_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let exe = dovyc(&base);
+    write(&base.join("calls.dovy"), include_str!("python/calls.dovy"));
+    let out = Command::new(exe)
+        .args(["check", "calls.dovy"])
+        .current_dir(&base)
+        .env("PWD", &base)
+        .env("NO_COLOR", "1")
+        .env("DOVY_HOME", base.join("home"))
+        .env("DOVY_STD", root().join("std"))
+        .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+        .output()
+        .expect("dovyc runs");
+    assert!(out.status.success(), "{}", text(&out));
+}
+
 #[test]
 fn python_dependencies_make_the_same_environment() {
     if !python() {

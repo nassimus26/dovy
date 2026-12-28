@@ -1150,7 +1150,8 @@ let github = HttpClient.create&lt;GitHub&gt;(baseUrl = "https://api.github.com",
 let ada = github.user("ada")?</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: a trait marked <code>@HttpClient</code> gets a generated class <code>&lt;Trait&gt;Client(base, headers)</code> that implements it, so <code>let github: any GitHub = GitHubClient("https://api.github.com", headers)</code> stands for <code>HttpClient.create</code>. Each method must return a <code>Result</code>.</p>
-<p>A status of 400 or more is an <code>Err</code> with the status and body, and a 404 is <code>null</code> for a nullable result. Not yet: <code>HttpClient.create&lt;T&gt;</code>, <code>auth</code>, retries and timeouts.</p>
+<p>A status of 400 or more is an <code>Err</code> with the status and body, and a 404 is <code>null</code> for a nullable result. An answer that breaks the condition of its type (32.2), as 0 for a <code>Result&lt;Port&gt;</code>, is an <code>Err</code> too, which says where: <code>$[1]: must be between 1 and 65535</code>.</p>
+<p>Not yet: <code>HttpClient.create&lt;T&gt;</code>, <code>auth</code>, retries and timeouts.</p>
 <p>The implementation is generated at compile time. Clients honour <code>@Timeout</code>, <code>@Retry</code> and <code>@CircuitBreaker</code> (24.7), and propagate trace context.</p>
 </details>
 <h3 id="an-api-gateway">An API gateway</h3>
@@ -1978,6 +1979,11 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p>In a method that joined a transaction, the time running out dooms the whole transaction, as any failure does; <code>Nested</code> rolls back its savepoint alone.</p>
 <p>With <code>@Retry</code>, each attempt has the whole <code>timeout</code>, and running out of it is retried only when asked (<code>on = ["TimedOut"]</code>).</p>
 </details></li>
+<li><strong>However it is called.</strong> A call through a trait, from a default method of the trait, in a subclass or through <code>super</code> runs in the transaction too, with its options.<details class="more"><summary>Read more</summary>
+<p>An <code>override</code> takes its superclass's place, and has the transaction it is marked with: one that is not marked has none, and is a warning when the method it replaces starts or needs one.</p>
+<p>The annotation goes on the method of the class, which has the database: on a method of a trait it is a compile error.</p>
+</details></li>
+<li><strong>The signature stays.</strong> The method is called as it is written: with values left out, with <code>T...</code>, with its type parameters. A parameter cannot be <code>inout</code>, since a rollback does not undo a change of the caller's variable: give the new value back in the result.</li>
 <li><strong>Retries are whole.</strong> <code>@Retry</code> on a <code>@Transactional</code> function retries the whole transaction, a new one each time, when the error <code>isTransient</code> (a serialization failure, a deadlock, a lost connection before commit).<details class="more"><summary>Read more</summary>
 <p><code>@Retry</code> inside a transaction, on a function it calls, is a compile error, since retrying part of a transaction repeats work the transaction already holds.</p>
 </details></li>

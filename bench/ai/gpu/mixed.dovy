@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Products of matrices in mixed precision against `f32` on an Apple GPU
+// with matrix hardware: the time of one, queued many at a time, in
+// microseconds. The two take turns, so that other work on the machine
+// meets both, and the ratio is the median of the rounds' own ratios, with
+// the quarter below and above it.
+//
+//     DOVY_METAL_MIXED=always     bf16 for every size, not only where it pays
+//     BENCH_SHAPES   m x k x n, as `512x512x512,768x512x2048`; `8*256x64x256`
+//                    for 8 at once, `512x2304x512 left` or `right` for that
+//                    matrix stored transposed, as gradients have them
+//     BENCH_ROUNDS   15
+//     BENCH_MS       milliseconds of each side in a round, 20
+
+import gpu.tensor.{DeviceTensor, mixedRefusal, to}
+import gpu.{Device}
+import os
+import tensor.{Tensor, randn}
+import time.{Instant}
+
+const SHAPES: String = "128x128x128,256x256x256,512x512x512,1024x1024x1024,2048x2048x2048"
+
+fun number(name: String, otherwise: Int): Int = (os.env(name) ?? "").toInt() ?? otherwise
+
+fun seconds(dev: Device, times: Int, step: () -> DeviceTensor): f64 {
+    let from = Instant.now()
+    for _ in 0..<times {
+        _ = step()
+    }
+    dev.synchronize().orFail("the device")
+    return from.elapsed().toSeconds() / f64(times)
+}
+
+fun short(x: f64, by: f64): f64 = (x * by).round() / by
+
+fun main(): Result<Unit> {
+    let metal = Device.openMetal()?
+    let dev = metal.queued()
+    dev.useMixedPrecision()
+    let why = mixedRefusal(dev)
+    if why != "" {
+        print("no mixed precision here: $why")
+        return Ok(Unit)
+    }
+    let rounds = number("BENCH_ROUNDS", 15)
+    let each = f64(number("BENCH_MS", 20)) / 1000.0
+    print("m x k x n\tf32 us\tmixed us\tmixed / f32\tquarters")
+    for shape in (os.env("BENCH_SHAPES") ?? SHAPES).split(",") {
+        let words = shape.split(" ")
+        let how = if words.count > 1 then words[1] else ""
+        let parts = words[0].split("*")
+        let batch = if parts.count > 1 { parts[0].toInt() ?? fail("no shape `$shape`") } else { 0 }
+        let shaped =
+            { rows: Int, cols: Int -> if batch == 0 { [rows, cols] } else { [batch, rows, cols] } }
+        let sizes = parts[parts.count - 1].split("x").map { s -> s.trim().toInt() ?? fail(
+            "no shape `$shape`",
+        ) }
+        let (m, k, n) = (sizes[0], sizes[1], sizes[2])
+        let left: Tensor<f32> =
+            randn(if how == "left" then shaped(k, m) else shaped(m, k), seed = 1)
+        let right: Tensor<f32> =
+            randn(if how == "right" then shaped(n, k) else shaped(k, n), seed = 2)
+        let (a, b) = (left.to(dev), right.to(dev))
+        let step = { ->
+            match how {
+                "left"  -> a.transposedMatmul(b)
+                "right" -> a.matmulTransposed(b)
+                else    -> a @ b
+            }
+        }
+        // The first of each compiles its kernels.
+        var guess = 0.0
+        for mixed in [true, false, false] {
+            dev.useMixedPrecision(mixed)
+            guess = seconds(dev, 4, step)
+        }
+        let times = max(1, min(400, Int((each / guess).ceil())))
+        var full: List<f64> = []
+        var low: List<f64> = []
+        var ratios: List<f64> = []
+        for round in 0..<rounds {
+            // Each goes first every other round.
+            for turn in 0..<2 {
+                let mixed = (round + turn) % 2 == 1
+                dev.useMixedPrecision(mixed)
+                let took = seconds(dev, times, step)
+                if mixed { low.add(took) } else { full.add(took) }
+            }
+            ratios.add(low[round] / full[round])
+        }
+        let (f, l, r) = (full.sorted(), low.sorted(), ratios.sorted())
+        let mid = rounds / 2
+        print(
+            "$shape\t${short(f[mid] * 1e6, 10.0)}\t${short(l[mid] * 1e6, 10.0)}\t${short(r[mid], 100.0)}\t${short(r[rounds / 4], 100.0)} to ${short(r[rounds - 1 - rounds / 4], 100.0)}",
+        )
+    }
+    return Ok(Unit)
+}

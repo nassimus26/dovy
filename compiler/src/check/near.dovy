@@ -9,7 +9,7 @@
 // far more than this look, and most bodies have no such group. The Rust
 // compiler does the same (crates/dovy_hir/src/check/flow/near.rs).
 
-import hir.{AdtKind, FuncKind, OF_FLOAT}
+import hir.{AdtKind, FuncKind}
 import types.{Type, TypeKind, BOOL, STR, intBits, intSigned}
 
 // The members of a list that give a list with as many elements.
@@ -219,12 +219,7 @@ extend BodyCk {
 
     // Whether facts are kept of floats: without a condition on one, what is
     // known of floats serves nothing else.
-    internal fun keepsFloats(): Bool =
-        program.conds.any(
-            { t -> t.subject == OF_FLOAT or t.sums.any { c -> c.named.any { n -> n.float >= 0 } } },
-        ) or program.contracts.values.any({ all ->
-            all.any { c -> c.named.any { n -> n.float >= 0 } }
-        })
+    internal fun keepsFloats(): Bool = followsFloats(program)
 
     // `l`, or a field of it, takes the value of `e`: what is known of the
     // parts of a value made there, or of one copied, is known of it.

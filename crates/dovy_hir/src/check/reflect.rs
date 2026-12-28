@@ -1672,8 +1672,33 @@ impl BodyCk<'_> {
         if !ok {
             return self.error_expr(range);
         }
+        let value = if self.at_run_time() {
+            let whole = self.cx.hir.adts[adt.0 as usize].fields[index].whole();
+            self.parts_tested(value, &whole)
+        } else {
+            value
+        };
+        // A guard runs on every write (4.4).
+        if let Some(f) = self.setter_of(target) {
+            return self.setter_call(f, recv, value, range);
+        }
         self.hold_assigned(target, value);
         self.alloc(ExprKind::Block { stmts: vec![Stmt::Assign { target, value }], tail: None }, Ty::Unit, range)
+    }
+
+    /// Whether the function being checked is the `__dynCall` of a type,
+    /// which calls its methods by a name found while the program runs.
+    pub(super) fn calls_by_name(&self) -> bool {
+        self.self_adt.is_some() && self.cx.hir.funcs[self.func.0 as usize].name.ends_with(".__dynCall")
+    }
+
+    /// The arguments of `func`, called by a name found while the program
+    /// runs, once what is inside them was tested (32.2).
+    pub(super) fn test_parts_of(&mut self, func: FuncId, args: &mut [(usize, ExprId)]) {
+        for (i, e) in args {
+            let whole = self.cx.hir.param_whole(func, *i);
+            *e = self.parts_tested(*e, &whole);
+        }
     }
 
     /// `x.call(method, args...)`: the method called on `x`, checked as
@@ -1717,8 +1742,32 @@ impl BodyCk<'_> {
             Given::Args(args) => return self.finish_call(func, receiver, args, range, Expect::Infer),
             Given::Block(lambda, var) => (lambda, var),
         };
+        self.with_copies(func, receiver, range, |ck| ck.block_call(owner, func, receiver, lambda, var, range))
+    }
+
+    /// The call of `x.call(method) { param -> value }`, whose arguments are
+    /// held to what the method asks as written ones are.
+    fn block_call(
+        &mut self,
+        owner: Ty,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        lambda: &SyntaxNode,
+        var: &str,
+        range: TextRange,
+    ) -> ExprId {
+        let kind = self.cx.hir.funcs[func.0 as usize].kind;
         let receiver = receiver.map(|r| self.receiver_for(func, r));
-        let args = self.block_args(owner, func, lambda, var);
+        let mut args = self.block_args(owner, func, lambda, var);
+        if self.at_run_time() {
+            self.test_parts_of(func, &mut args);
+        }
+        self.hold_arguments(func, receiver, &args);
+        let after = self.ensured_by_caller(func);
+        let mut held = Vec::new();
+        if after || self.has_clause(func, false) {
+            held = self.pledge(func, receiver, &mut args, &super::Infer::new(&[]), range);
+        }
         let ret = self.cx.hir.funcs[func.0 as usize].ret;
         let ret = self.in_method(owner, func, ret);
         let targs = match kind {
@@ -1726,7 +1775,8 @@ impl BodyCk<'_> {
             _ => Some(owner),
         };
         let targs = targs.and_then(|t| self.cx.hir.adt_of(t)).map(|(_, a)| a.to_vec()).unwrap_or_default();
-        self.alloc(ExprKind::Call { func, receiver, args, defaults: Vec::new(), targs }, ret, range)
+        let call = self.alloc(ExprKind::Call { func, receiver, args, defaults: Vec::new(), targs }, ret, range);
+        if after { self.checked_after(func, held, call) } else { call }
     }
 
     /// The receiver of a reflective call on an enum value, checked to be
@@ -1991,6 +2041,10 @@ impl BodyCk<'_> {
                 self.trusted.insert(*e);
             }
             stmts.extend(self.settle_parts(def.ctor, t, &held, range));
+        } else if self.at_run_time() {
+            // No decoder is in the program, and what is inside the values
+            // is tested all the same.
+            self.test_parts_of(def.ctor, &mut call_args);
         }
         let call = ExprKind::Call { func: def.ctor, receiver: None, args: call_args, defaults: Vec::new(), targs };
         let call = self.alloc(call, t, range);

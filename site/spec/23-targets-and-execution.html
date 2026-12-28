@@ -340,7 +340,7 @@ fun showUser(id: Int) {
 <p>An <code>Int</code> is a <code>bigint</code>. A failure prints its message, ends the program with status 70 and rejects the call.</p>
 </details></li>
 <li><code>@Foreign</code> functions are given by the page: <code>start({ imports: { name: (x) =&gt; … } })</code>. One that is missing says so when it is called.</li>
-<li>Tasks, channels, locks, <code>sleep</code>, timeouts and cancellation work where the engine has JavaScript Promise Integration (<code>WebAssembly.Suspending</code>: Chrome 137 and later, Node 26).<details class="more"><summary>Read more</summary>
+<li>Tasks, channels, locks, <code>sleep</code>, timeouts and cancellation work where the engine has JavaScript Promise Integration (<code>WebAssembly.Suspending</code>: Chrome 137, Safari 27, Node 26, and later).<details class="more"><summary>Read more</summary>
 <p>A long computation gives way every 2 ms while something else waits. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.</p>
 </details></li>
 <li><code>fs</code>, <code>os.env</code>, sockets, processes and <code>crypto</code> answer that they are not supported.</li>
@@ -442,7 +442,7 @@ fun showUser(id: Int) {
 <li>For each runtime component it says which Dovy function first calls into it.</li>
 <li>A release build over <code>size-budget</code> fails and names the report.</li>
 <li>The compiler leaves out the runtime components the program cannot reach: preemption polls when no fiber starts, and the cycle collector when no reached type can form a cycle.</li>
-<li>Hello world is 166 KB on disk on Linux x86-64, with 5.3 KB of code, under the 500 KB target.</li>
+<li>Hello world is 464 KB on disk on Linux x86-64 in a release build, under the 500 KB target. About 155 KB of it answer <code>dovy monitor</code> and <code>dovy profile</code>, which every program can.</li>
 </ul>
 </details>
 <h2 id="238-embedded-and-freestanding-programs">23.8 Embedded and freestanding programs</h2>

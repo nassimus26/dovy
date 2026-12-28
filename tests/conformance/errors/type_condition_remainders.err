@@ -68,11 +68,4 @@ error: `add` could leave in `ps` what is not a `Pairs`
    |     ^^^^^^^^^
    |
 help: a `Pairs` meets `it.count % 2 == 0`: test first that it still will, or change a copy and assign it back
-error: `Even` has a condition, which is not checked here yet
-  --> type_condition_remainders.dovy:37:9
-   |
-37 |         Even -> 1
-   |         ^^^^
-   |
-help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
-error: could not compile `type_condition_remainders`: 11 errors
+error: could not compile `type_condition_remainders`: 10 errors

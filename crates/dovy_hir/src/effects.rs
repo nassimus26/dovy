@@ -1546,10 +1546,13 @@ impl Walk<'_, '_> {
     }
 }
 
+/// The expressions under one: few enough to need no allocation, nearly always.
+pub type Children = smallvec::SmallVec<[ExprId; 8]>;
+
 /// The expressions directly under `e`.
-pub fn children(body: &Body, e: ExprId) -> Vec<ExprId> {
-    let mut out = Vec::new();
-    let stmt = |s: &Stmt, out: &mut Vec<ExprId>| match s {
+pub fn children(body: &Body, e: ExprId) -> Children {
+    let mut out = Children::new();
+    let stmt = |s: &Stmt, out: &mut Children| match s {
         Stmt::Let { init, .. } => out.extend(init.iter().copied()),
         Stmt::Expr(e) => out.push(*e),
         Stmt::Use { init, close, .. } => out.extend([*init, *close]),

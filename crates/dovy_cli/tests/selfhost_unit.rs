@@ -4084,6 +4084,8 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         "checks",
         "early",
         "below",
+        "guarded",
+        "counted",
         "List.map",
         "nope",
     ];

@@ -4,7 +4,8 @@
 //! Builds for the page (`wasm32-web`, chapter 23.5): programs of the
 //! conformance suite run in Node and compared with their recorded output,
 //! exported functions called from JavaScript, and a Dovy-UI application
-//! (30.7) used in a headless Chrome, in the page and from a server. `tests/web/` holds the scripts.
+//! (30.7) used in a headless Chrome, in the page and from a server, and
+//! on a Mac in a window of WebKit, the engine of Safari. `tests/web/` holds the scripts.
 //!
 //! The target is tested when this `dovy` carries its runtime
 //! (`DOVY_RUNTIME_TARGETS=wasm32-unknown-unknown`) and `wasm-ld`, Node 22
@@ -92,7 +93,7 @@ const WAIT: [&str; 16] = [
     "context_plain_values",
     "fiber_stacks",
 ];
-const PLAIN: [&str; 22] = [
+const PLAIN: [&str; 23] = [
     "float_text",
     "append_parts",
     "string_append",
@@ -115,6 +116,7 @@ const PLAIN: [&str; 22] = [
     "tensor_half",
     "c_enums",
     "sort_radix",
+    "inject_fiber_main",
 ];
 
 #[test]
@@ -218,6 +220,19 @@ fn chrome() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The window of WebKit that `page.mjs` drives, built in `dir`: the engine
+/// of Safari, on a Mac with Xcode or its command line tools.
+fn webkit(dir: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = dir.join("webkit");
+    let source = root().join("tests/web/webkit.swift");
+    let o = Command::new("swiftc").arg("-o").arg(&out).arg(source).output().ok()?;
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    Some(out)
+}
+
 /// The application is built as a release, which fails when it is over its
 /// budget of 1.5 MB compressed, and used in the page.
 #[test]
@@ -287,5 +302,18 @@ fn an_application_runs_in_the_page() {
             assert!(got.contains("renderer webgl"), "{got}");
         }
         assert_eq!(got.contains("waited yes"), !query.contains("nopark"), "{got}");
+    }
+    let Some(webkit) = webkit(&dir) else {
+        eprintln!("skipped: WebKit is tested on a Mac with Xcode");
+        return;
+    };
+    for (query, renderer) in [("?renderer=cpu", "cpu"), ("?renderer=webgl", "webgl"), ("", "webgpu")] {
+        let o = node("page.mjs", &[webkit.to_str().unwrap(), dir.to_str().unwrap(), query], true);
+        let got = text(&o.stdout);
+        eprintln!("WebKit {query}\n{got}");
+        assert!(o.status.success(), "WebKit {query}: {got}{}", text(&o.stderr));
+        for want in [&*format!("renderer {renderer}\n"), "title Hello", "used yes", "errors 0"] {
+            assert!(got.contains(want), "WebKit {query}: no {want:?} in\n{got}");
+        }
     }
 }

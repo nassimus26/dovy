@@ -172,6 +172,8 @@ pub struct Program {
     /// by the numbers in [`effects::Marks::releases`].
     #[serde(skip)]
     pub let_go: Vec<Vec<FuncId>>,
+    /// Those of [`Program::let_go`] that run for one of several types.
+    pub let_go_several: Vec<FuncId>,
     /// The order of the locks taken in calls that are written (chapter 11.6).
     #[serde(skip)]
     pub locks: dovy_hir::effects::Locks,
@@ -298,6 +300,7 @@ impl Program {
             layouts: vec![s],
             vtables: Vec::new(),
             let_go: Vec::new(),
+            let_go_several: Vec::new(),
             locks: dovy_hir::effects::Locks::default(),
             type_infos: Vec::new(),
             tags: Vec::new(),

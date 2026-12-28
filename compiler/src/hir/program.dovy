@@ -33,6 +33,9 @@ pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int
     pub var members: List<TraitMember> = []
     // The traits it extends.
     pub var supers: List<TraitRef> = []
+    // What the type arguments of each of `supers` meet, as written: `Port`
+    // in `trait Ports : Source<Port>` (32.2).
+    pub var superConds: List<List<Within>> = []
     // The fields in its header (5.3): each implementing type holds them
     // first, in this order.
     pub var fields: List<FieldDef> = []
@@ -395,6 +398,11 @@ pub class Program {
     pub var wrappedExtensions: List<WrappedExtension> = []
     // The wrapped functions with type parameters, and their levels.
     pub var wrappedGenerics: List<Int> = []
+    // The methods made for a transaction, each with the one it runs: one is
+    // expanded for each type when the other is (tx.dovy).
+    pub var carried: List<(Int, Int)> = []
+    // The bodies written around the functions that annotations wrap.
+    pub var wrapBodies: Set<Int> = Set()
     // Every route of the controllers, for `dovy explain security`.
     pub var ruledRoutes: List<RuledRoute> = []
 

@@ -41,6 +41,9 @@ pub class Breach(
     internal var through: List<Int> = []
     // It is a cycle of locks (lockorder.dovy).
     internal var order: Bool = false
+    // Only what may be, as it goes through a function value or a method that
+    // may be another: a warning.
+    pub var possible: Bool = false
 }
 
 fun annotationOf(effect: Effect): String = match effect {
@@ -366,7 +369,7 @@ internal const FROM_PARAM: Int = 1
 internal const FROM_LOCAL: Int = 5
 const FROM_CAPTURE: Int = 2
 internal const FROM_FREE: Int = 3 * FROM_KIND
-const FROM_ANY: Int = 4 * FROM_KIND
+internal const FROM_ANY: Int = 4 * FROM_KIND
 
 internal fun fromOf(kind: Int, func: Int, at: Int): Int = kind * FROM_KIND + func * FROM_AT + at
 
@@ -449,8 +452,10 @@ fun whyOpen(f: Int): EffectWhy = EffectWhy("", f, true)
 // One thing a function does that may have the effect: calls the function
 // `to`, giving it what each argument holds, or, with `to` -1, calls the
 // function value that comes from `froms`, of the type with the number `ty`.
-// With `letGo`, it lets go of a reference, which may run `to`.
-internal value EffectStep(internal to: Int, internal froms: List<Int>, internal args: List<List<Int>>, internal text: String, internal ty: Int, internal letGo: Bool, internal at: Loc)
+// With `letGo`, it lets go of a reference, which may run `to`. Not `sure`
+// when `to` is one of several: the method called may be another, or what the
+// reference is to may be of another type.
+internal value EffectStep(internal to: Int, internal froms: List<Int>, internal args: List<List<Int>>, internal text: String, internal ty: Int, internal letGo: Bool, internal at: Loc, internal sure: Bool = true)
 
 // What was found for one effect. With `copies`, making a list's block
 // unshared may copy it, except in what `once` answers for: the `@NoCopy`
@@ -620,7 +625,7 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
             }
             me += 1
         }
-        steps = read.map { mine -> if mine.any(capturesIn) then mine.map { s -> EffectStep(s.to, uncaptured(captured, s.froms), s.args.map { uncaptured(captured, it) }, s.text, s.ty, s.letGo, s.at) } else mine }
+        steps = read.map { mine -> if mine.any(capturesIn) then mine.map { s -> EffectStep(s.to, uncaptured(captured, s.froms), s.args.map { uncaptured(captured, it) }, s.text, s.ty, s.letGo, s.at, s.sure) } else mine }
         for mine in steps {
             for s in mine {
                 for from in s.froms {
@@ -885,6 +890,8 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
     // `why`.
     fun stepsOf(f: Function, me: Int, held: Map<Int, List<Int>>): List<EffectStep> {
         var mine: List<EffectStep> = []
+        // What letting go of a value runs when it may be of several types.
+        let several: List<Int> = if effect == Effect.Lock then program.letGoSeveral else []
         var here = ""
         // What parks by itself is known by its name, not by what it does.
         if effect == Effect.Park and f.parks != "" {
@@ -907,12 +914,12 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
                     let key = statementKey(b, k)
                     let all = ends.lambdas[me][key] ?? []
                     for g in all {
-                        mine.add(EffectStep(g, [], [], "", -1, true, s.loc))
+                        mine.add(EffectStep(g, [], [], "", -1, true, s.loc, not several.contains(g)))
                     }
                     if promised != null {
                         for g in promised[key] ?? [] {
                             if not all.contains(g) {
-                                mine.add(EffectStep(g, [], [], "", -1, true, s.loc))
+                                mine.add(EffectStep(g, [], [], "", -1, true, s.loc, not several.contains(g)))
                             }
                         }
                     }
@@ -931,7 +938,7 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
                             // code that let go of the object goes on.
                             if effect != Effect.Fail and RELEASING.contains(symbol) {
                                 for g in released(f, me, b, k, symbol, args) {
-                                    mine.add(EffectStep(g, [], [], "", -1, true, s.loc))
+                                    mine.add(EffectStep(g, [], [], "", -1, true, s.loc, not several.contains(g)))
                                 }
                             }
                             if here == "" and not passesOn(f, symbol, args) {
@@ -952,8 +959,9 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
                             if not markedAt(f, p, effect) or (effect == Effect.Park and method) {
                                 let given = givenFroms(held, f, me, args, effect)
                                 if what != null and what.kind != KNOWN_VALUE {
-                                    for g in methodsAt(program, what, p.offset) {
-                                        mine.add(EffectStep(g, [], given, "", -1, false, s.loc))
+                                    let to = methodsAt(program, what, p.offset)
+                                    for g in to {
+                                        mine.add(EffectStep(g, [], given, "", -1, false, s.loc, to.count == 1))
                                     }
                                 } else {
                                     let name = if what != null and what.name != "" then "`${what.name}`" else "a function value"

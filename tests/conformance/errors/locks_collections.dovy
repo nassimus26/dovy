@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A function given to a collection that changes itself in one step runs under
 // a lock of the collection (chapter 11.6): what it takes besides is in the
 // order of the locks.

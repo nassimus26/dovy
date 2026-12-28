@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type that names `Ord` writes `compare` (2.14).
+
+class Card(pub let rank: Int) : Ord
+
+value Pair<T>(low: T, high: T) : Ord
+
+enum Level : Ord {
+    Low
+    High
+}
+
+value Size(n: Int)
+
+extend Size : Ord {
+}
+
+@Derive(Ord)
+value Twice(n: Int) : Ord
+
+// Through a trait that extends it.
+trait Sized : Ord {
+    fun size(): Int
+}
+
+class Box(pub let n: Int) : Sized {
+    pub fun size(): Int = n
+}
+
+// These have their order.
+@Derive(Ord)
+value Version(major: Int, minor: Int)
+
+value Job(priority: Int) : Ord {
+    pub override fun compare(other: Job): Int = other.priority - priority
+}
+
+fun main() {
+    print(Card(1) < Card(2))
+    print(Version(1, 2) < Version(1, 3))
+    print(Job(1) < Job(2))
+}

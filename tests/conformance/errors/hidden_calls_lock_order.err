@@ -1,3 +1,13 @@
+error: lock-order cycle: `ROOM` → `Store` → `Cache` → `ROOM`
+  --> hidden_calls_lock_order.dovy:72:10
+   |
+72 | lazy let ROOM: Int = STORE.count()
+   |          ^
+   |
+help: `ROOM` is computed once, and calls Store.count
+Store.put holds Store and calls Cache.clear
+Cache.fill holds Cache and calls ROOM
+a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken
 error: lock-order cycle: `Log` → `Account` → `Log`
   --> hidden_calls_lock_order.dovy:14:13
    |
@@ -22,7 +32,7 @@ error: lock-order cycle: `Cache` → `Store` → `Cache`
 54 |         room = ROOM
    |                ^
    |
-help: Cache.fill holds Cache and calls ROOM → ROOM.init → Store.count
+help: Cache.fill holds Cache and calls ROOM → Store.count
 Store.put holds Store and calls Cache.clear
 take the locks in one order everywhere, or together with `locked(a, b) { ... }`
-error: could not compile `hidden_calls_lock_order`: 3 errors
+error: could not compile `hidden_calls_lock_order`: 4 errors

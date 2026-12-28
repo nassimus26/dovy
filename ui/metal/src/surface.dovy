@@ -11,10 +11,18 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
     /// The drawable size, in pixels.
     pub var width: Int = 0
     pub var height: Int = 0
+    // Pixels per point, as the layer was last told.
+    internal var scale: f32 = 0
 
     /// A layer for `view` (an `NSView`), `width` by `height` pixels at
     /// `scale` pixels per point.
-    pub static fun attach(gpu: Gpu, view: Id, width: Int, height: Int, scale: f32): Result<Surface, MetalError> {
+    pub static fun attach(
+        gpu: Gpu,
+        view: Id,
+        width: Int,
+        height: Int,
+        scale: f32,
+    ): Result<Surface, MetalError> {
         let rt = gpu.rt
         let cls = rt.cls("CAMetalLayer")
         if cls == null {
@@ -31,14 +39,26 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
     /// The surface of a CAMetalLayer someone else made: the layer of a
     /// UIView whose `layerClass` is CAMetalLayer (iOS, iPadOS), which
     /// cannot be replaced. Retained here.
-    pub static fun fromLayer(gpu: Gpu, layer: Id, width: Int, height: Int, scale: f32): Result<Surface, MetalError> {
+    pub static fun fromLayer(
+        gpu: Gpu,
+        layer: Id,
+        width: Int,
+        height: Int,
+        scale: f32,
+    ): Result<Surface, MetalError> {
         if layer == null or gpu.rt.cls("CAMetalLayer") == null {
             return Err(MetalError("no CAMetalLayer"))
         }
         return Ok(Surface.configure(gpu, gpu.rt.send(layer, "retain"), width, height, scale))
     }
 
-    internal static fun configure(gpu: Gpu, layer: Id, width: Int, height: Int, scale: f32): Surface {
+    internal static fun configure(
+        gpu: Gpu,
+        layer: Id,
+        width: Int,
+        height: Int,
+        scale: f32,
+    ): Surface {
         let rt = gpu.rt
         let _ = rt.send1(layer, "setDevice:", gpu.device)
         let _ = rt.sendU(layer, "setPixelFormat:", PIXEL_BGRA8)
@@ -57,15 +77,17 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
 
     /// Follows the view's new size in pixels.
     pub fun resize(width: Int, height: Int, scale: f32) {
-        if width == self.width and height == self.height {
+        if width == self.width and height == self.height and scale == self.scale {
             return
         }
+        self.scale = scale
         // No bigger than the GPU's largest texture.
         self.width = clamp(width, 1, gpu.maxTextureSide)
         self.height = clamp(height, 1, gpu.maxTextureSide)
         let rt = gpu.rt
         let _ = unsafe { rt.f(layer, rt.sel("setContentsScale:"), f64(scale)) }
-        let _ = unsafe { rt.ff(layer, rt.sel("setDrawableSize:"), f64(self.width), f64(self.height)) }
+        let _ =
+            unsafe { rt.ff(layer, rt.sel("setDrawableSize:"), f64(self.width), f64(self.height)) }
     }
 
     /// Lets go of the layer.

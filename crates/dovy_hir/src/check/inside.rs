@@ -53,6 +53,15 @@ struct Walk<'c, 'a> {
     copies: HashMap<LocalId, u32>,
 }
 
+/// Whether the body is the one around a wrapped function, or makes what the
+/// annotation keeps for it. It names the types of the function for what
+/// wraps it, which gives and takes values whole: those are tested where the
+/// function is called and where the body ends (`conds::wrappable`).
+pub(super) fn around_wrapped(ck: &BodyCk) -> bool {
+    let template = ck.cx.reflect.expansions.get(&ck.func).map_or(ck.func, |x| x.template);
+    ck.cx.wrap_bodies.contains(&template) || ck.cx.hir.funcs[template.0 as usize].name.contains("__dovy_wstate")
+}
+
 /// Follows the conditions inside the types of the body, where the program
 /// writes some.
 pub(super) fn follow(ck: &mut BodyCk) {
@@ -63,6 +72,10 @@ pub(super) fn follow(ck: &mut BodyCk) {
     let source = ck.cx.sources[ck.func.0 as usize].clone();
     // The value of a `lazy let` was checked where it was computed.
     if matches!(source, Source::LazyGetter { .. }) || ck.cx.hir.std_files.contains(&ck.file) {
+        return;
+    }
+    // What is inside its arguments is tested there (`test_parts_of`).
+    if around_wrapped(ck) || ck.calls_by_name() {
         return;
     }
     let Some(root) = ck.body.root else { return };
@@ -136,8 +149,15 @@ impl Walk<'_, '_> {
                 if let Some(l) = made.filter(|_| !want.open) {
                     self.locals.insert(l, want.without_own());
                 }
-                for s in stmts {
-                    self.statement(s, made);
+                for (k, s) in stmts.iter().enumerate() {
+                    let mut s = s.clone();
+                    while let Some(whole) = self.of_whole(&s) {
+                        s = whole;
+                        if let ExprKind::Block { stmts, .. } = &mut self.ck.body.exprs[e.0 as usize].kind {
+                            stmts[k] = s.clone();
+                        }
+                    }
+                    self.statement(&s, made);
                 }
                 return match tail {
                     Some(t) => self.visit(*t, want),
@@ -213,6 +233,13 @@ impl Walk<'_, '_> {
         self.ck.moved(e, moved);
         self.ask(held, c);
         tested
+    }
+
+    /// The trait of `x`, an `any Trait` that is seen as the `any` type `to`.
+    fn trait_seen(&self, x: ExprId, to: Ty) -> Option<crate::TraitId> {
+        let hir = &self.ck.cx.hir;
+        hir.dyn_of(to)?;
+        hir.dyn_of(self.ty(x)).map(|t| t.trait_)
     }
 
     fn implied(&self, a: u32, b: u32) -> bool {
@@ -351,26 +378,72 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// `place` is changed: an element, `spans[0].lo`, whose type has a
-    /// condition on its fields is not checked.
+    /// `box.v.lo = 9` on a `Box<Ordered>`, as `box.v = Span(9, box.v.hi)`,
+    /// which is proved or checked before the write (32.2).
+    fn of_whole(&mut self, s: &Stmt) -> Option<Stmt> {
+        let (Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. }) = *s else { return None };
+        let (base, _) = self.whole_part(target)?;
+        let mut stmts = Vec::new();
+        if !self.ck.settle_instance(target, &mut stmts) {
+            return None;
+        }
+        let range = self.ck.range(target).cover(self.ck.range(value));
+        let value = match *s {
+            Stmt::CompoundAssign { op, .. } => {
+                let read = self.ck.reread(target)?;
+                self.ck.alloc(ExprKind::Binary(op, read, value), self.ty(target), range)
+            }
+            _ => value,
+        };
+        let whole = self.ck.with_part(target, value, base);
+        // Their variables are of the lambda they are in.
+        if let Some((lambda, _)) = self.around.last() {
+            let made = match self.ck.kind(whole) {
+                ExprKind::Block { stmts, .. } => stmts.first(),
+                _ => None,
+            };
+            let made: Vec<LocalId> = made
+                .into_iter()
+                .chain(&stmts)
+                .filter_map(|s| match s {
+                    Stmt::Let { local, .. } => Some(*local),
+                    _ => None,
+                })
+                .collect();
+            self.ck.body.late_locals.extend(made.into_iter().map(|l| (l, *lambda)));
+        }
+        Some(self.ck.after(stmts, Stmt::Assign { target: base, value: whole }, range))
+    }
+
+    /// `place` is about to be changed: not where it is a part of a value
+    /// that a call gives, whose type has a condition on its fields.
     fn changes_part(&mut self, place: ExprId) {
+        if let Some((_, c)) = self.whole_part(place) {
+            self.ck.not_checked(place, c);
+        }
+    }
+
+    /// The value that `place` is a part of and its condition on its fields,
+    /// which a type argument gives it.
+    fn whole_part(&mut self, place: ExprId) -> Option<(ExprId, u32)> {
         if !self.ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Fields) {
-            return;
+            return None;
         }
         let mut at = place;
         while let ExprKind::Field { base, .. } = *self.ck.kind(at) {
-            let adt = self.ck.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
-            if adt.is_none_or(|a| self.ck.cx.hir.adt(a).kind != AdtKind::Value) {
-                return;
+            let (adt, _) = self.ck.cx.hir.adt_of(self.ty(base))?;
+            if self.ck.cx.hir.adt(adt).kind != AdtKind::Value {
+                return None;
             }
             if self.ck.assigned_cond(base).is_none()
                 && let Some(c) = self.infer(base).closed().own
                 && self.ck.cx.hir.conds[c as usize].subject == Subject::Fields
             {
-                return self.ck.not_checked(place, c);
+                return Some((base, c));
             }
             at = base;
         }
+        None
     }
 
     /// `local` meets `c` for as long as it is in scope.
@@ -557,6 +630,23 @@ impl Walk<'_, '_> {
                         self.infer(*x);
                     }
                 }
+                Within::default()
+            }
+            // An `any Def<Port>` seen as its parent, an `any Source<Port>`.
+            ExprKind::ToDyn(x) | ExprKind::Upcast(x) if let Some(from) = self.trait_seen(*x, ty) => {
+                let got = self.infer(*x);
+                let hir = &self.ck.cx.hir;
+                let Some(to) = hir.dyn_of(ty).map(|t| t.trait_) else { return Within::default() };
+                let args = parts_of(hir, self.ty(*x)).len();
+                let conds: Vec<Within> = (0..args).map(|i| got.part(i)).collect();
+                Within::of(None, within::above(hir, from, &conds, to))
+            }
+            // Found to be a class with no type of its own to say, whose
+            // members ask and give what the class does: `if s is Ports`.
+            ExprKind::Downcast(x)
+                if self.ck.cx.hir.dyn_of(self.ty(*x)).is_some() && parts_of(&self.ck.cx.hir, ty).is_empty() =>
+            {
+                self.infer(*x);
                 Within::default()
             }
             // `Ports : Source<Port>` seen as the trait gives ports.

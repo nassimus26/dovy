@@ -1,10 +1,10 @@
 error: lock-order cycle: `MapStripe` → `Counter` → `MapStripe`
-  --> locks_map_remove_if.dovy:21:9
+  --> locks_map_remove_if.dovy:24:9
    |
-21 |     _ = m.removeIf { k, _ -> n.up() > k }
+24 |     _ = m.removeIf { k, _ -> n.up() > k }
    |         ^
    |
 help: main holds MapStripe and calls Counter.up
-Counter.save holds Counter and calls ConcurrentMap.set → MapStripe.put
+Counter.save holds Counter and calls ConcurrentMap.set<Int, Int> → MapStripe.put<Int, Int>
 a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there
 error: could not compile `locks_map_remove_if`: 1 error

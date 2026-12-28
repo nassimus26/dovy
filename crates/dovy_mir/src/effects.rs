@@ -96,6 +96,9 @@ pub struct Breach {
     pub help: String,
     /// Where, when that is not the function's name.
     pub at: Option<Loc>,
+    /// Only what may be, as it goes through a function value or a method
+    /// that may be another: a warning.
+    pub possible: bool,
 }
 
 /// What a function is held to, and what lowering knows of the function
@@ -105,6 +108,8 @@ pub struct Marks {
     pub no_alloc: Option<Held>,
     pub no_fail: Option<Held>,
     pub no_suspend: Option<Held>,
+    /// The class whose lock the function takes, by its type arguments.
+    pub locked: Option<u32>,
     /// The name of a function of the prelude that parks by itself.
     pub parks: Option<String>,
     /// The lock held for the whole call.
@@ -373,6 +378,7 @@ fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option
                 help: "wait with `board.rest()`, or write `runtime = \"embedded\"` under `[profile]` to have tasks"
                     .to_string(),
                 at: None,
+                possible: false,
             });
         }
         return Some(Breach {
@@ -382,6 +388,7 @@ fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option
             help: "move what allocates out of it, or write `runtime = \"embedded\"` under `[profile]` to have a heap"
                 .to_string(),
             at: None,
+            possible: false,
         });
     };
     // What is counted in the function itself says it all.
@@ -405,7 +412,7 @@ fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option
         (Held::As(owner), _) => format!("{fix}, or remove `@{mark}` from `{owner}`"),
         _ => format!("{fix}, or remove `@{mark}`"),
     };
-    Some(Breach { func: f, effect, message, help, at: None })
+    Some(Breach { func: f, effect, message, help, at: None, possible: false })
 }
 
 /// The name of the parameter at `k`.
@@ -591,12 +598,14 @@ fn source(f: &crate::Function, me: FuncId, p: &Place, effect: Effect) -> Result<
 
 /// One thing a function does that may have the effect.
 pub(crate) enum Step {
-    /// Calls this function, giving it what each argument holds.
-    Call(FuncId, Vec<Froms>),
+    /// Calls this function, giving it what each argument holds. Not `sure`
+    /// when it is one of several that the method called may be.
+    Call(FuncId, Vec<Froms>, bool),
     /// Calls a function value, of the type with this number.
     Value(Froms, Vec<Froms>, String, Option<u32>),
-    /// Lets go of a reference, which may run this.
-    LetGo(FuncId),
+    /// Lets go of a reference, which may run this. Not `sure` when what the
+    /// reference is to may be of several types.
+    LetGo(FuncId, bool),
 }
 
 /// Every function that may have the effect, with why, to a fixed point
@@ -629,6 +638,11 @@ fn read(
     own_waits: bool,
 ) -> (Steps, Found) {
     let count = program.functions.len();
+    // What letting go of a value runs when it may be of several types.
+    let several: HashSet<FuncId> = match effect {
+        Effect::Lock => program.let_go_several.iter().copied().collect(),
+        _ => HashSet::new(),
+    };
     let mut why: HashMap<FuncId, Why> = HashMap::new();
     let mut open: Open = HashMap::new();
     let mut steps: Steps = Vec::with_capacity(count);
@@ -720,7 +734,7 @@ fn read(
                             }
                         }
                     }
-                    mine.extend(all.into_iter().map(|g| (Step::LetGo(g), s.loc)));
+                    mine.extend(all.into_iter().map(|g| (Step::LetGo(g, !several.contains(&g)), s.loc)));
                 }
                 match &s.kind {
                     Stmt::Call { callee, args, .. } => match callee {
@@ -729,7 +743,7 @@ fn read(
                         Callee::Func(g)
                             if effect != Effect::Park
                                 && program.functions[g.0 as usize].marks.held(effect).is_some() => {}
-                        Callee::Func(g) => mine.push((Step::Call(*g, given(args)), s.loc)),
+                        Callee::Func(g) => mine.push((Step::Call(*g, given(args), true), s.loc)),
                         // A cleanup on the way of a failure raises it again:
                         // what failed is counted already.
                         Callee::Runtime(RuntimeFn::Rethrow) if matches!(args[..], [Operand::Copy(Place { base: Base::Local(l), .. })] if Some(l) == f.exn) =>
@@ -738,13 +752,17 @@ fn read(
                             // A `close()` that fails is reported, and the
                             // code that let go of the object goes on.
                             if matches!(rt, RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseDyn) {
-                                mine.extend(released((b, k), args).into_iter().map(|g| (Step::LetGo(g), s.loc)));
+                                mine.extend(
+                                    released((b, k), args)
+                                        .into_iter()
+                                        .map(|g| (Step::LetGo(g, !several.contains(&g)), s.loc)),
+                                );
                             }
                             if *rt == RuntimeFn::ReleaseExact
                                 && effect != Effect::Fail
                                 && let Some(Operand::Const(Const::FuncAddr(g))) = args.get(3)
                             {
-                                mine.push((Step::LetGo(*g), s.loc));
+                                mine.push((Step::LetGo(*g, true), s.loc));
                             }
                             if here.is_none()
                                 && let Some(what) = match effect {
@@ -775,7 +793,8 @@ fn read(
                                 let what = f.marks.at(p).next().map(|k| &k.what);
                                 let to = methods(program, what, p.offset);
                                 let args = given(args);
-                                mine.extend(to.into_iter().map(|g| (Step::Call(g, args.clone()), s.loc)));
+                                let sure = to.len() == 1;
+                                mine.extend(to.into_iter().map(|g| (Step::Call(g, args.clone(), sure), s.loc)));
                             }
                             what => {
                                 let name = match what {
@@ -825,7 +844,7 @@ fn read(
     }
     let mut types: HashMap<(FuncId, usize), u32> = HashMap::new();
     for (s, _) in steps.iter_mut().flatten() {
-        let (Step::Call(_, args) | Step::Value(_, args, ..)) = s else { continue };
+        let (Step::Call(_, args, _) | Step::Value(_, args, ..)) = s else { continue };
         args.iter_mut().for_each(|a| uncapture(&captured, a));
         if let Step::Value(what, ..) = s {
             uncapture(&captured, what);
@@ -923,8 +942,8 @@ impl<'a> Run<'a> {
 
     fn step(&mut self, s: &Step) {
         match s {
-            Step::LetGo(g) => self.call(*g, None),
-            Step::Call(g, args) => self.call(*g, Some(args)),
+            Step::LetGo(g, _) => self.call(*g, None),
+            Step::Call(g, args, _) => self.call(*g, Some(args)),
             Step::Value(what, args, text, ty) => {
                 // What a function not known here is given it may call; for
                 // the other effects, it may do anything already.
@@ -1374,11 +1393,11 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate:
                 if let Some(Why::Via(g)) = run.why {
                     let path = path(program, run.table(g), g)?;
                     let who = format!("`{}` holds the lock of `{}`", f.name, lock.class);
-                    return Some((who, path, matches!(s, Step::LetGo(_)), *at));
+                    return Some((who, path, matches!(s, Step::LetGo(..)), *at));
                 }
             }
             // A lambda given to what holds a lock runs under it.
-            let Step::Call(g, args) = s else { return None };
+            let Step::Call(g, args, _) = s else { return None };
             let to = &program.functions[g.0 as usize];
             if to.marks.no_suspend.is_some() {
                 return None;
@@ -1408,7 +1427,7 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate:
         if own.is_some() {
             help += "; or mark the method `@ParksLocked` if waiting under the lock is intended";
         }
-        out.push(Breach { func: me, effect: Effect::Park, message: what, help, at: Some(at) });
+        out.push(Breach { func: me, effect: Effect::Park, message: what, help, at: Some(at), possible: false });
     }
     if !program.locks.names.is_empty() {
         let (steps, found) = read(program, ends, Effect::Lock, true, None, false);

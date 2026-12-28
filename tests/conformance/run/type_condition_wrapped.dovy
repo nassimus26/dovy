@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type with a condition on a function that an annotation wraps (32.2,
+// 13.6): the caller is held to the condition as at any call, what the
+// annotation passes on is tested before the function runs, and so is what
+// the function and the annotation give back.
+
+import metrics.Timed
+
+type Port = Int where 1 <= it and it <= 65535
+type Share = f64 where 0.0 <= it and it <= 1.0
+
+annotation Shift(by: Int) on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call -> call.proceedWith(call.args + by) }
+}
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("${target.name} ${call.args}")
+        call.proceed()
+    }
+}
+
+annotation Kept on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let last: Map<target.argsType, target.returnType> = [:]
+        last[call.args] ?? call.proceed()
+    }
+}
+
+@Timed
+fun open(p: Port): Result<Int, String> = Ok(p)
+
+@Shift(1)
+fun after(n: Port): Int = n
+
+@Logged @Shift(70000)
+fun far(n: Port): Int = n
+
+@Logged @Timed
+fun both(p: Port, by: Int): Port = if by > 5 { by } else { p + by }
+
+@Logged
+fun name(s: Share): String = "$s"
+
+class Box(let v: Port) {
+    @Logged
+    pub fun moved(by: Port): Port = Port(v + by)
+
+    @Logged
+    pub static fun of(p: Port): Port = p
+}
+
+@Logged
+fun first<T>(x: T, p: Port): T = x
+
+@Logged
+class Gate(let least: Port) {
+    pub fun over(p: Port): Bool = p > least
+}
+
+@Logged
+fun move(p: Port, n: inout Int): Port {
+    n = n + 1
+    return p + n
+}
+
+// A `Port` inside another type, elsewhere in the program.
+fun low(ports: List<Port>): Int = ports.filter({ it < 1024 }).count
+
+@Kept
+fun next(p: Port): Port = p + 1
+
+fun attempt(f: () -> String) {
+    match catchFailure(f) {
+        Ok(s) -> print(s)
+        Err(e) -> print("stopped: ${e.message}")
+    }
+}
+
+fun main() {
+    print(open(80))
+    attempt { "${after(80)}" }
+    attempt { "${after(65535)}" }
+    attempt { "${far(80)}" }
+    attempt { "${both(80, 1)}" }
+    attempt { "${both(80, -90)}" }
+    attempt { name(0.5) }
+    attempt { "${Box(80).moved(2)}" }
+    attempt { "${Box(80).moved(65535)}" }
+    attempt { "${Box.of(7)}" }
+    attempt { first("a", 9) }
+    attempt { "${Gate(80).over(90)}" }
+    print(low([80, 8080]))
+    attempt { "${next(80)}" }
+    attempt { "${next(65535)}" }
+    var n = 1
+    let moved: Port = move(8, &n)
+    print("$moved $n")
+    let p: Port = both(1, 2)
+    print(p)
+}

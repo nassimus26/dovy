@@ -189,6 +189,37 @@ trims (report.dovy:97)
    97  fun trims() {      lets go of 2 references as it ends
    99  let backup = data  counts `data`
   102  print(backup)      lets go of 1 reference
+$ dovy check report.dovy --costs guarded
+guarded (report.dovy:202)
+  203  team.names.add(name)    copy of the buffer always: the field takes its new value whole, so the change is made in a copy, grows with team.names.count
+                               allocation always: the copy
+                               see Team.names$set
+  204  team.ages[name] = 1     copy of the buffer always: the field takes its new value whole, so the change is made in a copy, grows with team.ages.count
+                               allocation always: the copy
+                               see Team.ages$set
+  205  team.ages.remove(name)  copy of the buffer if it writes: the field takes its new value whole, so the change is made in a copy, grows with team.ages.count
+                               allocation if it is copied
+                               see Team.ages$set
+  208  team.names.add(name)    copy of the buffer always: the field takes its new value whole, so the change is made in a copy, grows with team.names.count
+                               allocation always: the copy
+                               see Team.names$set
+  209  names.add(name)         copy of the buffer if shared: where it came from may hold it, grows with names.count
+                               allocation if it is copied or the buffer is full
+  211  team.names = names      see Team.names$set
+  total: 2 allocations always, 1 allocation if, 2 buffer copies always, 1 buffer copy if; in the loop of line 207: 1 allocation always, 1 allocation if, 1 buffer copy always, 1 buffer copy if
+$ dovy check report.dovy --costs counted
+counted (report.dovy:229)
+  230  crew.names.add(name)  copy of the buffer if shared: a field of an object is never known to be held once, grows with crew.names.count
+                             allocation if it is copied or the buffer is full
+  231  crew.names[0] = name  check always: that the index is in the list
+                             copy of the buffer if shared: a field of an object is never known to be held once, grows with crew.names.count
+                             allocation if it is copied
+  232  crew.ages[name] = 1   no copy: the buffer is now shared
+                             copy of the buffer if shared: a field of an object is never known to be held once, grows with crew.ages.count
+                             allocation if it is copied or the buffer is full
+  233  crew.marks.add(1)     copy of the buffer if shared: a field of an object is never known to be held once, grows with crew.marks.count
+                             allocation if it is copied or the buffer is full
+  total: 4 allocations if, 4 buffer copies if, 1 check always; nothing in a loop
 $ dovy check report.dovy --costs List.map --counts
 List.map (<prelude>:424)
   426  out.reserve(count)     allocation if the buffer is full, grows with out.count

@@ -1,3 +1,12 @@
+error: lock-order cycle: `TOTAL` → `Hub` → `TOTAL`
+  --> hidden_calls_lock_pairs.dovy:49:10
+   |
+49 | lazy let TOTAL: Int = MAIN.count()
+   |          ^
+   |
+help: `TOTAL` is computed once, and calls Hub.count
+Hub.fill holds Hub and calls TOTAL
+a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken
 error: lock-order cycle: `Box` → `Box`
   --> hidden_calls_lock_pairs.dovy:82:11
    |
@@ -36,7 +45,7 @@ error: lock-order cycle: `Hub` → `Hub`
 42 |         size = TOTAL
    |                ^
    |
-help: Hub.fill holds Hub and calls TOTAL → TOTAL.init → Hub.count
+help: Hub.fill holds Hub and calls TOTAL → Hub.count
 two instances of one class: take both with `locked(a, b) { ... }`, which orders them
 error: lock-order cycle: `Part` → `Part`
   --> hidden_calls_lock_pairs.dovy:56:9
@@ -46,4 +55,4 @@ error: lock-order cycle: `Part` → `Part`
    |
 help: Part.keep holds Part and lets go of an object, which calls Part.close → Part.show
 two instances of one class: take both with `locked(a, b) { ... }`, which orders them
-error: could not compile `hidden_calls_lock_pairs`: 6 errors
+error: could not compile `hidden_calls_lock_pairs`: 7 errors
