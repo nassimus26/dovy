@@ -1163,6 +1163,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var trusted: Set<Int> = Set()
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
+    // While the pattern of an arm is read, and no `|` in it, the tests it
+    // leaves to a guard.
+    internal var armTests: List<ArmTest> = []
+    internal var readsArm = false
     // The element indices down to the target of a destructuring assignment.
     internal var pathIndex: List<Int> = []
     internal var metaTypes: List<MetaType> = []
@@ -2981,6 +2985,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let setter = self.setterOf(target)
         if setter >= 0 {
             return self.setThrough(target, setter, op, rhs)
+        }
+        let guarded = self.guardedAround(target)
+        if guarded != null {
+            return self.assignPart(target, guarded, op, rhs)
         }
         let targetTy = ty(target)
         let ok = checkAssignable(target)
@@ -6663,7 +6671,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         extraArg = outerExtra
         if explicitTargs != null {
             error(explicitAt, "type arguments are given only to a generic function or type")
-        } else if wholes.any({ w -> not w.isNone }) and ty(e).kind != TypeKind.Error {
+        } else if wholes.any({ w -> not w.isNone }) and not self.aroundWrapped() and ty(e).kind != TypeKind.Error {
             let x = body.exprs[e]
             let made = if x.kind == E_CALL then ck.expansions[x.a] else null
             if x.kind == E_CALL and (x.tys == written or (made != null and made.bindings.map({ b -> b.ty }) == written)) {
@@ -8961,6 +8969,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let fty = ty(field)
         let fs = body.exprs[field].start
         let fe = body.exprs[field].end
+        let setter = self.setterOf(field)
         let held = temp(oty)
         let readObj = localExpr(held, fs, fe)
         let read = alloc(E_FIELD, fty, fs, fe)
@@ -8982,13 +8991,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         target.b = index
         let targetId = body.exprs.count - 1
         let value = localExpr(local, fs, fe)
-        inoutPost.add(Stmt(S_ASSIGN, targetId, value, -1))
-        let copy = localExpr(local, fs, fe)
-        if outer < 0 {
-            return copy
+        var store = Stmt(S_ASSIGN, targetId, value, -1)
+        if setter >= 0 {
+            let recv = localExpr(held, fs, fe)
+            store = exprStmt(self.setterCall(setter, recv, value, fs, fe))
         }
-        body.exprs[outer].a = copy
-        return e
+        let copy = localExpr(local, fs, fe)
+        if outer >= 0 {
+            body.exprs[outer].a = copy
+            // A field of the value in the copy has rules of its own.
+            self.copyConstrained(e)
+        }
+        inoutPost.add(store)
+        return if outer < 0 then copy else e
     }
 
     // Defaults that read earlier parameters (3.4): the arguments written

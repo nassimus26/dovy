@@ -53,6 +53,15 @@ struct Walk<'c, 'a> {
     copies: HashMap<LocalId, u32>,
 }
 
+/// Whether the body is the one around a wrapped function, or makes what the
+/// annotation keeps for it. It names the types of the function for what
+/// wraps it, which gives and takes values whole: those are tested where the
+/// function is called and where the body ends (`conds::wrappable`).
+pub(super) fn around_wrapped(ck: &BodyCk) -> bool {
+    let template = ck.cx.reflect.expansions.get(&ck.func).map_or(ck.func, |x| x.template);
+    ck.cx.wrap_bodies.contains(&template) || ck.cx.hir.funcs[template.0 as usize].name.contains("__dovy_wstate")
+}
+
 /// Follows the conditions inside the types of the body, where the program
 /// writes some.
 pub(super) fn follow(ck: &mut BodyCk) {
@@ -63,6 +72,9 @@ pub(super) fn follow(ck: &mut BodyCk) {
     let source = ck.cx.sources[ck.func.0 as usize].clone();
     // The value of a `lazy let` was checked where it was computed.
     if matches!(source, Source::LazyGetter { .. }) || ck.cx.hir.std_files.contains(&ck.file) {
+        return;
+    }
+    if around_wrapped(ck) {
         return;
     }
     let Some(root) = ck.body.root else { return };
@@ -220,6 +232,13 @@ impl Walk<'_, '_> {
         self.ck.moved(e, moved);
         self.ask(held, c);
         tested
+    }
+
+    /// The trait of `x`, an `any Trait` that is seen as the `any` type `to`.
+    fn trait_seen(&self, x: ExprId, to: Ty) -> Option<crate::TraitId> {
+        let hir = &self.ck.cx.hir;
+        hir.dyn_of(to)?;
+        hir.dyn_of(self.ty(x)).map(|t| t.trait_)
     }
 
     fn implied(&self, a: u32, b: u32) -> bool {
@@ -610,6 +629,23 @@ impl Walk<'_, '_> {
                         self.infer(*x);
                     }
                 }
+                Within::default()
+            }
+            // An `any Def<Port>` seen as its parent, an `any Source<Port>`.
+            ExprKind::ToDyn(x) | ExprKind::Upcast(x) if let Some(from) = self.trait_seen(*x, ty) => {
+                let got = self.infer(*x);
+                let hir = &self.ck.cx.hir;
+                let Some(to) = hir.dyn_of(ty).map(|t| t.trait_) else { return Within::default() };
+                let args = parts_of(hir, self.ty(*x)).len();
+                let conds: Vec<Within> = (0..args).map(|i| got.part(i)).collect();
+                Within::of(None, within::above(hir, from, &conds, to))
+            }
+            // Found to be a class with no type of its own to say, whose
+            // members ask and give what the class does: `if s is Ports`.
+            ExprKind::Downcast(x)
+                if self.ck.cx.hir.dyn_of(self.ty(*x)).is_some() && parts_of(&self.ck.cx.hir, ty).is_empty() =>
+            {
+                self.infer(*x);
                 Within::default()
             }
             // `Ports : Source<Port>` seen as the trait gives ports.

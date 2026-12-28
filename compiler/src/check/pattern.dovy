@@ -109,6 +109,8 @@ extend BodyCk {
         if scrutinee >= 0 and kindOf(scrutinee) == E_LOCAL and not body.locals[body.exprs[scrutinee].a].mutable {
             subjectLocal = body.exprs[scrutinee].a
         }
+        // The variable matched, while no guard could have changed it.
+        var subjectVar = if scrutinee >= 0 and kindOf(scrutinee) == E_LOCAL then body.exprs[scrutinee].a else -1
         for arm in armNodes {
             scopes.push()
             let narrowed = narrow.count
@@ -116,6 +118,7 @@ extend BodyCk {
             var next = 0
             var pat = -1
             var guard = -1
+            var tests: List<ArmTest> = []
             if tree.token(arm, Kind.ELSE_KW) >= 0 {
                 hasElse = true
                 if sty != null {
@@ -126,7 +129,12 @@ extend BodyCk {
                     // A pattern naming an unknown type is reported
                     // while its type is resolved.
                     let errors = ck.errors.count + ck.cx.problemCount()
+                    armTests = []
+                    readsArm = true
                     pat = topPattern(kids[0], sty, nullSeen)
+                    readsArm = false
+                    tests = armTests
+                    armTests = []
                     if scrutinee >= 0 {
                         self.tagPattern(pat, self.tagsOf(scrutinee))
                     }
@@ -165,6 +173,13 @@ extend BodyCk {
                         blk.stmts = stmts
                         blk.a = guard
                         guard = body.exprs.count - 1
+                    }
+                }
+                if pat >= 0 {
+                    let written = guard
+                    guard = self.armGuard(tests, pat, subjectVar, written)
+                    if written >= 0 and subjectLocal < 0 {
+                        subjectVar = -1
                     }
                 }
                 if guard < 0 and pat >= 0 and matchesNull(pat) {
@@ -465,6 +480,9 @@ extend BodyCk {
             // A name meets a condition when each alternative says so.
             let before = met.count
             var common: List<Met> = []
+            // No guard tests one alternative alone.
+            let reads = readsArm
+            readsArm = false
             var i = 0
             while i < alts.count {
                 let alt = alts[i]
@@ -494,6 +512,7 @@ extend BodyCk {
                 }
                 i += 1
             }
+            readsArm = reads
             met.addAll(common)
             let p = allocPat(P_OR, t, start, end)
             p.items = out
@@ -530,7 +549,11 @@ extend BodyCk {
         }
         if k == Kind.TYPE_PAT {
             let target = typeChild(node)
-            let to = if target >= 0 then resolve(target) else ERROR
+            let to = if target >= 0 then resolve(target, readsArm) else ERROR
+            let cond = if target >= 0 and readsArm then ck.cx.condFound() else -1
+            if cond >= 0 {
+                return self.conditionArm(node, t, to, cond, binds)
+            }
             if to.kind != TypeKind.Error and testable(t, to, start, end) {
                 let p = allocPat(P_TYPE, t, start, end)
                 p.target = to
@@ -549,7 +572,11 @@ extend BodyCk {
             if target < 0 {
                 return simplePat(P_WILD, ERROR, node)
             }
-            let to = resolve(target)
+            let to = resolve(target, readsArm)
+            let cond = if readsArm then ck.cx.condFound() else -1
+            if cond >= 0 {
+                return self.conditionArm(node, t, to, cond, binds)
+            }
             if not testable(t, to, start, end) {
                 return simplePat(P_WILD, ERROR, node)
             }
@@ -582,7 +609,7 @@ extend BodyCk {
             return patId()
         }
         let adt = enumOf(t)
-        if adt >= 0 {
+        if adt >= 0 and (not readsArm or ck.cx.member(adt, name) != null or self.conditionOf(name) < 0) {
             let m = ck.cx.member(adt, name)
             if m != null and m.kind == MEMBER_VARIANT {
                 let p = allocPat(P_VARIANT, t, start, end)
@@ -616,7 +643,16 @@ extend BodyCk {
                 return patId()
             }
         } else if found != null and found.kind == ITEM_ALIAS and ck.cx.aliasCond(found.id) >= 0 {
-            let p = conditionPattern(found.id, t, node, nameAt, nameEnd)
+            if ck.cx.aliasIsGeneric(found.id) {
+                error(nameAt, "`$name` takes type arguments, so the test names them", nameEnd, "in a `match` arm: `is $name<...>`")
+                return simplePat(P_WILD, t, node)
+            }
+            let c = ck.cx.aliasCond(found.id)
+            let to = ck.cx.aliasType(found.id)
+            var p = conditionPattern(c, to, t, node, nameAt, nameEnd)
+            if p < 0 {
+                p = self.armCondition(node, t, to, c, -1, nameAt, nameEnd)
+            }
             if p >= 0 {
                 return p
             }
@@ -630,11 +666,9 @@ extend BodyCk {
         return simplePat(P_WILD, t, node)
     }
 
-    // `Port ->` in a `match` of an integer: the ranges of its condition; -1
-    // for a condition on a count.
-    fun conditionPattern(alias: Int, t: Type, node: Int, at: Int, atEnd: Int): Int {
-        let c = ck.cx.aliasCond(alias)
-        let to = ck.cx.aliasType(alias)
+    // `Port ->` in a `match` of an integer: the ranges of the condition `c`
+    // of the type `to`; -1 for another condition.
+    internal fun conditionPattern(c: Int, to: Type, t: Type, node: Int, at: Int, atEnd: Int): Int {
         if to.kind != TypeKind.Int or not program.conds[c].opaque.isEmpty or not program.conds[c].sums.isEmpty {
             return -1
         }

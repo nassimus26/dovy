@@ -1150,7 +1150,8 @@ let github = HttpClient.create&lt;GitHub&gt;(baseUrl = "https://api.github.com",
 let ada = github.user("ada")?</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: a trait marked <code>@HttpClient</code> gets a generated class <code>&lt;Trait&gt;Client(base, headers)</code> that implements it, so <code>let github: any GitHub = GitHubClient("https://api.github.com", headers)</code> stands for <code>HttpClient.create</code>. Each method must return a <code>Result</code>.</p>
-<p>A status of 400 or more is an <code>Err</code> with the status and body, and a 404 is <code>null</code> for a nullable result. Not yet: <code>HttpClient.create&lt;T&gt;</code>, <code>auth</code>, retries and timeouts.</p>
+<p>A status of 400 or more is an <code>Err</code> with the status and body, and a 404 is <code>null</code> for a nullable result. An answer that breaks the condition of its type (32.2), as 0 for a <code>Result&lt;Port&gt;</code>, is an <code>Err</code> too, which says where: <code>$[1]: must be between 1 and 65535</code>.</p>
+<p>Not yet: <code>HttpClient.create&lt;T&gt;</code>, <code>auth</code>, retries and timeouts.</p>
 <p>The implementation is generated at compile time. Clients honour <code>@Timeout</code>, <code>@Retry</code> and <code>@CircuitBreaker</code> (24.7), and propagate trace context.</p>
 </details>
 <h3 id="an-api-gateway">An API gateway</h3>

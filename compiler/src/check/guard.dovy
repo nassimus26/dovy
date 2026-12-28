@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The guard of a stored field, `set age(v) { ... }`, runs on every write
+// (chapter 4.4): a change of a part of the field, `c.t.0 = 9` or
+// `c.list.add(1)`, is made in a copy of its value, which the setter is then
+// given whole. A guard that fails leaves the field as it was. It follows
+// crates/dovy_hir/src/check/guard.rs of the compiler written in Rust.
+
+import hir.AdtKind
+import types.UNIT
+
+// A guarded field and its setter.
+internal value GuardedField(internal field: Int, internal setter: Int)
+
+// What goes before a change of a guarded field, and the setter's call.
+value GuardedCopy(pre: List<Stmt>, after: Stmt)
+
+extend BodyCk {
+    // The guarded field of a class that `place` is or is a part of, and its
+    // setter.
+    internal fun guardedAround(place: Int): GuardedField? {
+        var at = place
+        while true {
+            let e = body.exprs[at]
+            if e.kind == E_FIELD {
+                let adt = types.adtOf(ty(e.a))
+                if adt < 0 {
+                    return null
+                }
+                if program.adts[adt].kind == AdtKind.Class {
+                    let f = self.setterOf(at)
+                    return if f >= 0 then GuardedField(at, f) else null
+                }
+                at = e.a
+            } else if e.kind == E_NON_NULL {
+                at = e.a
+            } else if e.kind == E_CALL and e.b >= 0 and self.rowOfRows(at) {
+                at = e.b
+            } else {
+                return null
+            }
+        }
+    }
+
+    // Makes the guarded field a variable with a copy of its value: what goes
+    // before a change of it, and the call of its setter after.
+    internal fun copyGuarded(g: GuardedField): GuardedCopy {
+        let field = body.exprs[g.field]
+        let (fieldTy, start, end) = (field.ty, field.start, field.end)
+        let bt = ty(field.a)
+        var pre: List<Stmt> = []
+        var held = body.exprs[field.a].a
+        if body.exprs[field.a].kind != E_LOCAL {
+            held = temp(bt)
+            pre.add(Stmt(S_LET, held, field.a, -1))
+        }
+        let from = localExpr(held, start, end)
+        let read = alloc(E_FIELD, fieldTy, start, end)
+        read.a = from
+        read.b = field.b
+        let readId = body.exprs.count - 1
+        let copy = temp(fieldTy)
+        body.locals[copy].mutable = true
+        let kept = self.assignedCond(g.field)
+        if kept >= 0 {
+            self.meets(copy, kept)
+        }
+        pre.add(Stmt(S_LET, copy, readId, -1))
+        body.exprs[g.field] = Expr(E_LOCAL, fieldTy, start, end)
+        body.exprs[g.field].a = copy
+        let recv = localExpr(held, start, end)
+        let value = localExpr(copy, start, end)
+        return GuardedCopy(pre, exprStmt(self.setterCall(g.setter, recv, value, start, end)))
+    }
+
+    // `target op rhs`, where `target` is a part of a guarded field.
+    internal fun assignPart(target: Int, g: GuardedField, op: Int, rhs: Int): Stmt? {
+        if not checkAssignable(target) {
+            if rhs >= 0 {
+                expr(rhs, INFER)
+            }
+            return null
+        }
+        let (start, end) = (body.exprs[target].start, body.exprs[target].end)
+        let made = self.copyGuarded(g)
+        var stmts = made.pre
+        var write = self.assignTo(target, op, rhs) ?? return null
+        if write.kind == S_ASSIGN and tree.textOf(op) == "=" {
+            // The value first: computing it may change the field. It is in
+            // what `assignHeld` made around it.
+            var written = write.b
+            var around = -1
+            var part = target
+            while true {
+                let whole = self.wholeHeld(part) ?? break
+                around = written
+                written = body.exprs[around].stmts[0].b
+                part = whole.local
+            }
+            let local = temp(ty(written))
+            stmts.insert(stmts.count - 1, Stmt(S_LET, local, written, -1))
+            let read = localExpr(local, start, end)
+            if around < 0 {
+                write = Stmt(S_ASSIGN, write.a, read, -1)
+            } else {
+                let made = body.exprs[around].stmts[0]
+                body.exprs[around].stmts[0] = Stmt(S_LET, made.a, read, made.c)
+            }
+        }
+        stmts.add(write)
+        stmts.add(made.after)
+        let block = alloc(E_BLOCK, UNIT, start, end)
+        block.stmts = stmts
+        block.a = -1
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // `target = value` of an assignment that takes a tuple apart.
+    internal fun assignTaken(target: Int, value: Int) {
+        let g = self.guardedAround(target)
+        if g == null {
+            self.pending.add(Stmt(S_ASSIGN, target, value, -1))
+            return
+        }
+        let t = body.exprs[target]
+        if g.field == target {
+            self.pending.add(exprStmt(self.setterCall(g.setter, t.a, value, t.start, t.end)))
+            return
+        }
+        let made = self.copyGuarded(g)
+        for s in made.pre {
+            self.pending.add(s)
+        }
+        self.pending.add(Stmt(S_ASSIGN, target, value, -1))
+        self.pending.add(made.after)
+    }
+}

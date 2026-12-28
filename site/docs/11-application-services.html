@@ -1340,6 +1340,8 @@ mail to bob from shop@example.org</div></div>
 <p><code>@Transactional</code>, <code>@Cached</code>, <code>@Retry</code>, <code>@Timed</code> and <code>@Traced</code> are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.</p>
 <p>The block also reads <code>call.args</code>, calls the original with others (<code>call.proceedWith(args)</code>), and knows the object it is called on (<code>call.receiver</code>) and its type (<code>target.declaringType</code>). It wraps methods, static functions, extensions and generic functions alike.</p>
 <details class="deep"><summary>Read more</summary>
+<p>The types of the function still hold.</p>
+<p>When <code>fun open(p: Port)</code> asks for a <code>Port</code> (<code>type Port = Int where 1 &lt;= it and it &lt;= 65535</code>), the arguments given to <code>proceedWith</code> and the value the block gives back are tested against the types written on the function, so an annotation cannot pass a 0 where a <code>Port</code> is asked.</p>
 <p>An annotation marked <code>@Switchable</code> can be turned off by the program's configuration, by profile. <code>@Cached</code> is one, so a developer sees fresh results while production keeps its cache:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>config/app.dev.toml</em></div><pre><code class="conf"># config/app.dev.toml
 [annotations]

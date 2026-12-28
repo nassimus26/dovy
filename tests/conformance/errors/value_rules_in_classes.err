@@ -1,0 +1,22 @@
+error: `lo` cannot change on its own: a rule of `V`'s `init` reads it
+  --> value_rules_in_classes.dovy:36:10
+   |
+36 |     inc(&c.v.lo)
+   |          ^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(lo = ...)`
+error: `xs` cannot change on its own: a rule of `V`'s `init` reads it
+  --> value_rules_in_classes.dovy:37:11
+   |
+37 |     grow(&c.v.xs)
+   |           ^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(xs = ...)`
+error: `k` cannot change on its own: a rule of `I`'s `init` reads it
+  --> value_rules_in_classes.dovy:38:10
+   |
+38 |     inc(&c.v.i.k)
+   |          ^^^^^^^
+   |
+help: make a new one, which checks the rule: `x.copy(k = ...)`
+error: could not compile `value_rules_in_classes`: 3 errors

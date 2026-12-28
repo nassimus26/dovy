@@ -415,8 +415,6 @@ impl BodyCk<'_> {
         );
     }
 
-    /// The variable `a` is passed to an `inout` parameter with the
-    /// condition `c`, which it does not have.
     /// The call `e` of `def` makes a value of the type `ty`, written
     /// with the conditions `w`, in a body that knows the type without
     /// them: `json.decode<Port>(text)`.
@@ -437,6 +435,8 @@ impl BodyCk<'_> {
         self.error_help(at, what, crate::conds::UNCHECKED);
     }
 
+    /// The variable `a` is passed to an `inout` parameter with the
+    /// condition `c`, which it does not have.
     pub(super) fn not_declared(&mut self, a: ExprId, c: u32) {
         let name = self.cx.hir.conds[c as usize].name.clone();
         let art = article(&name);

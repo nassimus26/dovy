@@ -570,6 +570,17 @@ impl BodyCk<'_> {
         if self.refuse_ruled(e, None) {
             return;
         }
+        let guarded = self.guarded_around(e).map(|(field, f)| self.copy_guarded(field, f));
+        if let Some((pre, after)) = guarded {
+            self.inout_copies.0.extend(pre);
+            self.copy_field(e);
+            self.inout_copies.1.push(after);
+        } else {
+            self.copy_field(e);
+        }
+    }
+
+    fn copy_field(&mut self, e: ExprId) {
         let mut at = e;
         let (field, base, index) = loop {
             match *self.kind(at) {
