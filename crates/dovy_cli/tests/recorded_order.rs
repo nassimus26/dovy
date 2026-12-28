@@ -790,7 +790,14 @@ fn a_replay_with_another_key_names_the_key() {
 #[test]
 fn the_end_of_a_program_replays() {
     let run = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run");
-    for name in ["root_scope_ends", "root_scope_ends_events", "root_scope_ends_atomic", "root_scope_ends_close"] {
+    for name in [
+        "root_scope_ends",
+        "root_scope_ends_events",
+        "root_scope_ends_atomic",
+        "root_scope_ends_close",
+        "root_scope_ends_again",
+        "root_scope_held",
+    ] {
         let program = std::fs::read_to_string(run.join(name).with_extension("dovy")).unwrap();
         let dir = project(name, &program);
         for _ in 0..4 {
