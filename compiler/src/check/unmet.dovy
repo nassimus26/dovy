@@ -7,7 +7,7 @@
 // `std/validation` gives what was noted. It follows
 // crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
 
-import types.{Type, TypeKind, UNIT, BOOL, STR}
+import types.{Type, TypeKind, UNIT, BOOL, STR, NEVER}
 import hir.{AdtKind, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT}
 
 // An argument of a constructor held in a temporary: its position, the
@@ -15,8 +15,8 @@ import hir.{AdtKind, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT}
 internal value HeldArg(internal place: Int, internal local: Int, internal ty: Type)
 
 // The field a value is for: its name, and whether it is `@Hidden`, whose
-// value is told to nobody.
-internal value FieldPart(internal name: String, internal hidden: Bool)
+// value is told to nobody; `owner` is the type it is a field of.
+internal value FieldPart(internal owner: String, internal name: String, internal hidden: Bool)
 
 // What a decoder says of a value that does not meet `cond`, in the words
 // of the constraints of 24.1.
@@ -83,8 +83,12 @@ extend BodyCk {
     // The field `name` of the type `adt`.
     internal fun fieldPart(adt: Int, name: String): FieldPart {
         let i = self.fieldAt(adt, name)
-        return FieldPart(name, i >= 0 and ck.cx.isHidden(adt, i))
+        return FieldPart(program.adts[adt].name, name, i >= 0 and ck.cx.isHidden(adt, i))
     }
+
+    // The field `name` of a variant of `adt`.
+    internal fun variantPart(adt: Int, name: String): FieldPart =
+        FieldPart(program.adts[adt].name, name, false)
 
     // The argument `i` of a call of `f`, when it makes fields, is for one of
     // them.
@@ -124,12 +128,12 @@ extend BodyCk {
         } else if x.kind == E_VARIANT {
             let of = program.adts[x.a].variants[x.b].fields
             for k in 0..<x.items.count {
-                self.namePart(x.items[k], FieldPart(of[x.places[k]].name, false))
+                self.namePart(x.items[k], self.variantPart(x.a, of[x.places[k]].name))
             }
         }
     }
 
-    // `if test {} else { __unmet(field, "must be ...", "Port", "$v", true) }`,
+    // `if test {} else { __unmet(field, "must be ...", "Port", "$v", true, "Server") }`,
     // `v` being the local `v`, the value refused, which is told when it is a
     // number or a string of a field that is not `@Hidden`.
     internal fun noteUnmet(
@@ -162,6 +166,7 @@ extend BodyCk {
             args.add(self.strExpr("", start, end))
         }
         args.add(self.formatBool(tells, start, end))
+        args.add(self.strExpr(field.owner, start, end))
         let told = self.plainCall(f, args, UNIT, start, end)
         let nothing = alloc(E_BLOCK, UNIT, start, end)
         nothing.a = -1
@@ -222,7 +227,7 @@ extend BodyCk {
             return null
         }
         let name = self.strExpr(show(owner), start, end)
-        return exprStmt(self.plainCall(f, [name], UNIT, start, end))
+        return exprStmt(self.plainCall(f, [name], NEVER, start, end))
     }
 
     // Whether someone is told and one of `held` breaks the condition of its
@@ -388,7 +393,9 @@ extend BodyCk {
             let last = if x.stmts.isEmpty then null else x.stmts[x.stmts.count - 1]
             let isHeld =
                 last != null and t.kind == E_LOCAL and last.kind == S_LET and last.a == t.a and last.b >= 0
-            tellAll(if isHeld and last != null then last.b else x.a)
+            let made = if isHeld and last != null then last.b else x.a
+            self.placeLets(e, made)
+            tellAll(made)
             return
         }
         if self.asksOrMakes(e) and ck.validationFunc("__unmet") >= 0 {
@@ -396,10 +403,54 @@ extend BodyCk {
         }
     }
 
+    // What the variables of the block `e`, before the constructor's call
+    // `made`, are given breaks is told under the field each is for, or under
+    // the name of its type.
+    fun placeLets(e: Int, made: Int) {
+        let call = body.exprs[made]
+        if call.kind != E_CALL or not self.asksOrMakes(made) or ck.validationFunc("__enter") < 0 {
+            return
+        }
+        var placed: List<Stmt> = []
+        for s in body.exprs[e].stmts {
+            if s.kind != S_LET or s.b < 0 or s.b == made or not self.holdsMade(s.b) {
+                placed.add(s)
+                continue
+            }
+            let x = body.exprs[s.b]
+            var name = show(x.ty)
+            for k in 0..<call.items.count {
+                let given = body.exprs[self.unlifted(call.items[k])]
+                if given.kind == E_LOCAL and given.a == s.a {
+                    name = program.funcs[call.a].params[call.places[k]].name
+                    break
+                }
+            }
+            self.enter(&placed, name, x.start, x.end)
+            placed.add(s)
+            self.leave(&placed, x.start, x.end)
+        }
+        body.exprs[e].stmts = placed
+    }
+
+    // `x`, given where an `X?` is expected, without the change of type.
+    fun unlifted(e: Int): Int = if body.exprs[e].kind == E_LIFT { body.exprs[e].a } else { e }
+
+    // Whether a value with fields may be made while `e` is computed, to be a
+    // part of what it gives.
+    fun holdsMade(e: Int): Bool {
+        let isScalar = match body.exprs[e].ty.kind {
+            TypeKind.Int | TypeKind.Float | TypeKind.Bool | TypeKind.Char | TypeKind.Str | TypeKind.Unit -> true
+            else                                                                                         -> false
+        }
+        let kind = body.exprs[self.unlifted(e)].kind
+        return not isScalar and kind != E_LIT and kind != E_LOCAL and kind != E_FIELD
+    }
+
     // Whether `e` is a constructor's call that asks the condition of a
     // field, of its own or of a value made in its arguments.
     fun asksOrMakes(e: Int): Bool {
-        let x = body.exprs[e]
+        let x = body.exprs[self.unlifted(e)]
         if x.kind != E_CALL or x.b >= 0 or program.funcs[x.a].kind != FuncKind.Ctor {
             return false
         }
@@ -410,7 +461,7 @@ extend BodyCk {
     // condition on a field: what it breaks is told from the field `e` is
     // for.
     fun returnsParts(e: Int): Bool {
-        let x = body.exprs[e]
+        let x = body.exprs[self.unlifted(e)]
         let adt = if x.kind == E_CALL then types.adtOf(x.ty) else -1
         if adt < 0 {
             return false
@@ -445,25 +496,32 @@ extend BodyCk {
                 continue
             }
             if self.asksOrMakes(a) {
-                let some = types.nullable(arg.ty)
-                body.exprs.add(self.toldCall(a, true))
+                let inside = self.unlifted(a)
+                let asked = body.exprs[inside].ty
+                let some = types.nullable(asked)
+                body.exprs.add(self.toldCall(inside, true))
                 let made = body.exprs.count - 1
                 let tried = temp(some)
                 self.enter(&stmts, name, arg.start, arg.end)
                 stmts.add(Stmt(S_LET, tried, made, -1))
                 self.leave(&stmts, arg.start, arg.end)
-                let there = Expr(E_NON_NULL, arg.ty, arg.start, arg.end)
+                let there = Expr(E_NON_NULL, asked, arg.start, arg.end)
                 there.a = self.localExpr(tried, arg.start, arg.end)
-                body.exprs[a] = there
+                body.exprs[inside] = there
                 inner.add(TriedArg(x.places[k], local, tried, a))
             } else {
-                let isCtor = arg.kind == E_CALL and program.funcs[arg.a].kind == FuncKind.Ctor
-                if isCtor or self.returnsParts(a) {
+                let call = body.exprs[self.unlifted(a)]
+                let isMade =
+                    (call.kind == E_CALL and program.funcs[call.a].kind == FuncKind.Ctor) or self.returnsParts(a)
+                let holds = isMade or self.holdsMade(a)
+                if holds {
                     self.enter(&stmts, name, arg.start, arg.end)
-                    stmts.add(Stmt(S_LET, local, a, -1))
+                }
+                stmts.add(Stmt(S_LET, local, a, -1))
+                if holds {
                     self.leave(&stmts, arg.start, arg.end)
-                } else {
-                    stmts.add(Stmt(S_LET, local, a, -1))
+                }
+                if not isMade {
                     self.mark(&stmts, name, local, arg.ty, arg.start, arg.end)
                 }
             }
@@ -481,13 +539,13 @@ extend BodyCk {
 
         let result = if maybe then types.nullable(x.ty) else x.ty
         var last = moved
+        var late = inner.map { t -> Stmt(S_LET, t.local, t.arg, -1) }
+        let settled = self.settling(x.a, x.ty, held, start, end)
         if maybe {
             let some = alloc(E_LIFT, result, start, end)
             some.a = moved
             last = body.exprs.count - 1
         }
-        var late = inner.map { t -> Stmt(S_LET, t.local, t.arg, -1) }
-        let settled = self.settling(x.a, x.ty, held, start, end)
         if settled != null {
             last = self.givenUp(settled.cond, settled.notes, x.ty, maybe, &late, last, start, end)
         }

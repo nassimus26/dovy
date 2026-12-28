@@ -1469,7 +1469,7 @@ impl BodyCk<'_> {
                 }
                 (Meta::VariantField { adt, variant, index, .. }, "__told") => {
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].clone();
-                    let part = super::unmet::Part { name: field.name, hidden: false };
+                    let part = self.variant_part(adt, field.name);
                     self.reflect_told(part, field.cond, args, range)
                 }
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
@@ -1840,7 +1840,7 @@ impl BodyCk<'_> {
                 stmts.push(Stmt::Let { local, init: Some(*e) });
                 if let Some(cond) = asks[*index] {
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[*index].name.clone();
-                    let part = super::unmet::Part { name: field, hidden: false };
+                    let part = self.variant_part(adt, field);
                     parts.push(super::unmet::HeldPart { part, cond, local, ty });
                 }
                 *e = self.alloc(ExprKind::Local(local), ty, range);
