@@ -20,15 +20,26 @@ value Seen(n: Int)
 
 shared class Log() {
     var said: List<String> = []
+    var keeps = 0
 
     pub fun add(s: String) {
         said.add(s)
+        if s.endsWith(" kept") {
+            keeps += 1
+        }
     }
 
     pub fun take(): List<String> {
         let out = said
         said = []
         return out
+    }
+
+    // How many rows were kept since the last `forget`.
+    pub fun kept(): Int = keeps
+
+    pub fun forget() {
+        keeps = 0
     }
 }
 
@@ -39,6 +50,17 @@ lazy let seen: CopyOnWriteList<Int> = CopyOnWriteList<Int>()
 @On
 fun added(e: Seen) {
     seen.add(e.n)
+}
+
+// The events received. Each kept row has one, which its handler may receive
+// a moment after the commit, so this waits for as many.
+fun received(): List<Int> {
+    var waits = 0
+    while seen.snapshot().count < log.kept() and waits < 5000 {
+        sleep(1ms)
+        waits += 1
+    }
+    return seen.snapshot().sorted()
 }
 
 // A driver that has only the connection it is.
@@ -81,7 +103,7 @@ class Shop(db: sql.Database) {
         let scope = TaskScope()
         scope.within { _ = add(what) }
         scope.join()
-        print("  so far ${log.take()}, events ${seen.snapshot().sorted()}")
+        print("  so far ${log.take()}, events ${received()}")
         return if fails { Err(DbError(sql.DbErrorKind.Constraint, "refused")) } else { Ok(()) }
     }
 
@@ -186,8 +208,9 @@ fun shows(db: sql.Database, what: String, r: () -> Result<Unit>): Result<Unit> {
     scope.join()
     let rows = (db.query("select id, what from t order by id")?).rows.map { "${it[0].show()} ${it[1].show()}" }
     print("  $out, rows $rows, open: ${db.inTransaction}")
-    print("  ${log.take()}, events ${seen.snapshot().sorted()}")
+    print("  ${log.take()}, events ${received()}")
     seen.clear()
+    log.forget()
     db.execute("delete from t")?
     return Ok(())
 }

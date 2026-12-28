@@ -2433,6 +2433,7 @@ events/beforeCommit	pub fun beforeCommit ( held : Held ) : Failure ?
 events/deliverHeld	pub fun deliverHeld ( held : Held )
 events/dropHeld	pub fun dropHeld ( held : Held )
 events/holding	pub fun holding < R > ( held : Held , body : ( ) -> R ) : R
+events/notHolding	pub fun notHolding < R > ( body : ( ) -> R ) : R
 events/publish	pub fun publish < T > ( event : T )
 events/publishAndWait	pub fun publishAndWait < T > ( event : T ) : Result < Unit , Failure >
 events/publishNow	pub fun publishNow < T > ( event : T )
@@ -4289,7 +4290,7 @@ sql/sealed	pub fun sealed ( v : SqlValue , deterministic : Bool ) : SqlValue
 sql/sealedIf	pub fun sealedIf ( v : SqlValue , deterministic : Bool ? ) : SqlValue
 sql/slice	pub fun slice < T > ( db : Database , text : String , params : List < SqlValue > , page : Page ) : Result < Slice < T > , DbError >
 sql/sorted	pub fun sorted < T > ( text : String , sort : Sort ) : Result < String , DbError >
-sql/statements	pub fun statements ( text : String ) : List < String >
+sql/statements	pub fun statements ( text : String , dialect : String = " " ) : List < String >
 sql/stream	pub fun stream < T > ( db : Database , text : String , params : List < SqlValue > ) : RowStream < T >
 sql/toValue	pub fun toValue < T > ( x : T ) : SqlValue
 sql/upSection	pub fun upSection ( text : String ) : String

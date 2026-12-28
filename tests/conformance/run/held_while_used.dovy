@@ -1,0 +1,339 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An object reached to call a method, to make a text or to store into is
+// held until that is done, though the place it was read from is given
+// another meanwhile (25.5).
+
+trait Talks {
+    fun talk(t: Top): String
+}
+
+value Pair(pub a: Int, pub b: String) {
+    pub fun says(t: Top): String {
+        t.lose()
+        return "$a $b"
+    }
+
+    pub mut fun bump(t: Top): String {
+        t.lose()
+        a += 1
+        return "$a $b"
+    }
+}
+
+value Flat(pub a: Int, pub b: Int) {
+    pub fun sum(t: Top): Int {
+        t.lose()
+        return a * 10 + b
+    }
+}
+
+class Leaf {
+    pub var v: Int = 3
+}
+
+class Lambda(pub let f: () -> String) {
+    pub fun call(): String = f()
+}
+
+open class Open(pub let v: Int) {
+    pub var n: Int = 0
+    pub open fun leave(t: Top): String = "open $v"
+}
+
+class Sub(v: Int) : Open(v) {
+    let text: String = "the text of sub $v"
+
+    pub override fun leave(t: Top): String {
+        t.lose()
+        return "$text ${self.v} $n"
+    }
+}
+
+class Node(pub var v: Int) : Talks {
+    pub weak var top: Top? = null
+    pub var text: String = "the text of node $v"
+    pub var xs: List<Int> = [v, 2, 3]
+    pub var m: Map<Int, String> = [5: "five"]
+    pub var set: Set<Int> = [v]
+    pub var pair: Pair = Pair(v, "pair $v")
+    pub var flat: Flat = Flat(v, 2)
+    pub var leaf: Leaf = Leaf()
+    pub var q: String? = null
+
+    pub fun says(k: Int): String = "$v $text $k"
+
+    pub fun leave(t: Top): String {
+        t.lose()
+        return "$v $text"
+    }
+
+    pub fun talk(t: Top): String = leave(t)
+
+    // It empties the place that its caller reads it from.
+    pub fun show(): String {
+        top?.lose()
+        return "node $v"
+    }
+
+    pub fun all(): String = "$v $text $xs ${m[5]} ${m[9]} ${set.count} ${pair.b} ${leaf.v} $q"
+}
+
+fun Node.ext(t: Top): String {
+    t.lose()
+    return "$v $text"
+}
+
+shared class Count(let id: Int) {
+    var n: Int = 0
+    pub fun put(k: Int): Int {
+        n = k
+        return n * 100 + id
+    }
+}
+
+value Owner(pub a: Node, pub b: Int)
+
+class Top {
+    pub var k: Node? = null
+    pub var n: Node = Node(1)
+    pub var who: any Talks = Node(3)
+    pub var maybe: (any Talks)? = null
+    pub var p: Pair? = null
+    pub var xs: List<Int>? = null
+    pub var m: Map<Int, String>? = null
+    pub var set: Set<Int>? = null
+    pub var ns: List<Node> = []
+    pub var f: Lambda? = null
+    pub var count: Count? = null
+    pub var s: String = ""
+    pub var open: Open = Sub(6)
+
+    pub fun fill() {
+        k = Node(2)
+        n = Node(1)
+        who = Node(3)
+        maybe = Node(4)
+        p = Pair(5, "five ${1 + 1}")
+        xs = [4, 5, 6]
+        m = [1: "one", 2: "two"]
+        set = [1, 2, 3]
+        ns = [Node(8), Node(9)]
+        count = Count(7)
+        s = "the first ${1 + 1}"
+        open = Sub(6)
+    }
+
+    pub fun lose(): Int {
+        k = null
+        n = Node(50)
+        who = Node(51)
+        maybe = null
+        p = null
+        xs = null
+        m = null
+        set = null
+        ns = []
+        f = null
+        count = null
+        s = "the second ${2 + 2}"
+        open = Open(52)
+        // Others take the memory that was given back.
+        let other = [Node(60), Node(61), Node(62)]
+        let more = [Pair(1, "other ${other.count}"), Pair(2, "other")]
+        return other.count - more.count
+    }
+
+    fun made(): String = "made ${lose()}"
+
+    fun shown(v: Int): Node {
+        let n = Node(v)
+        n.top = self
+        return n
+    }
+
+    pub fun nullable() {
+        fill()
+        print(k?.leave(self))
+        fill()
+        print(k?.ext(self))
+        fill()
+        print(k?.says(lose()))
+        fill()
+        print(k?.says(lose())?.byteCount)
+        fill()
+        print(p?.says(self))
+        fill()
+        print(maybe?.talk(self))
+        fill()
+        print(xs?.take(lose() + 1))
+        fill()
+        print(xs?.sortedBy { it * lose() })
+        fill()
+        print(xs?.fold(0) { a, b -> a + b * lose() })
+        fill()
+        print(m?.get(lose()))
+        fill()
+        print(set?.contains(lose()))
+        fill()
+        print(count?.put(lose()))
+        f = Lambda({ "called ${lose()}" })
+        print(f?.call())
+        fill()
+        while k?.says(lose()) != null {
+            print("one turn")
+        }
+    }
+
+    pub fun plain() {
+        fill()
+        print(who.talk(self))
+        fill()
+        print(n.leave(self))
+        fill()
+        print(open.leave(self))
+        fill()
+        print(n.pair.says(self))
+        fill()
+        print(n.flat.sum(self))
+        fill()
+        print(n.pair.bump(self))
+    }
+
+    pub fun texts() {
+        fill()
+        k = shown(12)
+        print(k)
+        k = shown(13)
+        print("a $k b")
+        ns = [shown(14), shown(15)]
+        print(ns)
+        ns = [shown(16)]
+        print("$s $ns")
+        fill()
+        print("${n.text} ${lose()}")
+        fill()
+        print("$s ${lose()} $s")
+        fill()
+        print("${n.pair.b} ${lose()} ${n.pair.b}")
+    }
+
+    fun stored(store: () -> Unit) {
+        fill()
+        let old = n
+        store()
+        print("${old.all()} | ${n.all()}")
+    }
+
+    pub fun stores() {
+        stored { n.v = lose() }
+        stored { n.v += lose() }
+        stored { n.text = made() }
+        stored { n.text += made() }
+        stored { n.xs = [lose()] }
+        stored { n.xs[0] = lose() }
+        stored { n.xs[lose()] = 7 }
+        stored { n.xs[0] += lose() }
+        stored { n.xs.add(lose()) }
+        stored { n.xs.sortBy { it * lose() } }
+        stored { n.m[5] = made() }
+        stored { n.m[9] ??= made() }
+        stored { n.set.add(lose() + 8) }
+        stored { n.pair.b = made() }
+        stored { n.leaf.v = lose() }
+        stored { n.q ??= made() }
+        // The same with nothing else that holds the object.
+        fill()
+        n.text = made()
+        print(n.all())
+        fill()
+        n.xs[lose()] = lose()
+        print(n.all())
+        fill()
+        n.xs.add(lose())
+        print(n.all())
+        fill()
+        open.n = lose()
+        print(open.n)
+        fill()
+        s += "${lose()} and ${n.v}"
+        print(s)
+    }
+}
+
+fun next(n: inout Node): Int {
+    n = Node(70)
+    let other = [Node(71), Node(72)]
+    return other.count - 1
+}
+
+fun nextOwner(o: inout Owner): Int {
+    o = Owner(Node(73), 0)
+    let other = [Node(74), Node(75)]
+    return other.count - 1
+}
+
+fun nextMaybe(n: inout Node?): Int {
+    n = null
+    let other = [Node(76), Node(77)]
+    return other.count - 1
+}
+
+fun locals() {
+    var z = Node(1)
+    z.v = next(&z)
+    print(z.all())
+    z = Node(1)
+    z.text += "${next(&z)}"
+    print(z.all())
+    z = Node(1)
+    z.xs[next(&z)] = next(&z)
+    print(z.all())
+    z = Node(1)
+    z.xs.add(next(&z))
+    print(z.all())
+    z = Node(1)
+    print("${z.text} ${next(&z)}")
+    var o = Owner(Node(1), 2)
+    o.a.v = nextOwner(&o)
+    print(o.a.all())
+    var q: Node? = Node(1)
+    print(q?.says(nextMaybe(&q)))
+    // A variable that a lambda empties.
+    var c: Node? = Node(2)
+    let empty: () -> Unit = { c = null }
+    print(c?.after(empty))
+    var w = Node(2)
+    let change: () -> String = {
+        w = Node(3)
+        let other = Node(4)
+        "by ${other.v}"
+    }
+    w.text = change()
+    print(w.text)
+}
+
+fun Node.after(f: () -> Unit): String {
+    f()
+    let other = [Node(80), Node(81)]
+    return "$v $text ${other.count}"
+}
+
+class Quiet(pub var kid: Node?) {
+    // The method lets go of nothing: the object needs no count meanwhile.
+    @NoCount
+    pub fun twice(): Int = (kid?.v ?? 0) * 2 + (kid?.double() ?? 0)
+}
+
+fun Node.double(): Int = v * 2
+
+fun main() {
+    let top = Top()
+    top.nullable()
+    top.plain()
+    top.texts()
+    top.stores()
+    locals()
+    print(Quiet(Node(5)).twice())
+}

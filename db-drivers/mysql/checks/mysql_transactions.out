@@ -102,6 +102,13 @@ drops: Ok(())
 drops: Ok(())
   server 1: begin
   server 1: set work
+  dropped: Err(`/*!99999 x */ commit` inside a transaction: it commits when its method returns `Ok`)
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
   dropped: Err(`/* a /* b */ commit` inside a transaction: it commits when its method returns `Ok`)
   server 1: set work
   then: Ok(())
@@ -249,6 +256,13 @@ drops: Ok(())
   server 7: begin
   server 7: set work
   dropped: Err(`/*M!100100 begin */` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`)
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  dropped: Err(`/*!99999 x */ commit` inside a transaction: it commits when its method returns `Ok`)
   server 7: set work
   then: Ok(())
   server 7: commit

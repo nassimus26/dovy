@@ -132,10 +132,10 @@ pub class Tables() {
 // renaming the table.
 pub value Expected(pub tables: Map<String, List<String>>)
 
-pub fun expectedOf(steps: List<Step>): Expected {
+pub fun expectedOf(steps: List<Step>, dialect: String = ""): Expected {
     var tables: Map<String, List<String>> = Map()
     for s in steps {
-        for st in statements(s.up) {
+        for st in statements(s.up, dialect) {
             apply(&tables, words(st))
         }
     }
