@@ -1,0 +1,36 @@
+error: this is never a `Port`: it is 0
+  --> type_condition_constants.dovy:10:19
+   |
+10 | const WEB: Port = 0
+   |                   ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 70000
+  --> type_condition_constants.dovy:11:24
+   |
+11 | lazy let START: Port = 70000
+   |                        ^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is -1
+  --> type_condition_constants.dovy:14:31
+   |
+14 |     static const HOME: Port = -1
+   |                               ^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Low`: it is 5000
+  --> type_condition_constants.dovy:15:33
+   |
+15 |     static lazy let LAST: Low = 5000
+   |                                 ^^^^
+   |
+help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
+error: this is never a `Low`: it is 1024
+  --> type_condition_constants.dovy:19:31
+   |
+19 |     static const FIRST: Low = 1024
+   |                               ^^^^
+   |
+help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
+error: could not compile `type_condition_constants`: 5 errors
