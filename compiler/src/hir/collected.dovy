@@ -1522,6 +1522,14 @@ pub class Collected(c: Collector) {
         return all[name]
     }
 
+    // Whether `f` is the method made to run a `@Transactional` body of
+    // `adt`: it reads the class's database also when a superclass keeps it
+    // private.
+    pub fun runsTransaction(adt: Int, f: Int): Bool {
+        let name = c.program.funcs[f].name.split(".").last ?? return false
+        return inGenerated and member(adt, "__tx_$name") != null
+    }
+
     // Whether the member `name` of `adt` comes from its superclass.
     pub fun inheritedMember(adt: Int, name: String): Bool {
         let found = member(adt, name) ?? return false

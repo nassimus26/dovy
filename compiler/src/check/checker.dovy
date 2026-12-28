@@ -4381,7 +4381,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         let v = ck.cx.memberVis(adt, name) ?? return
-        if v == Vis.Protected and selfAdt >= 0 and ancestor(selfTy(selfAdt), owner) != null {
+        let below = v == Vis.Protected or v == Vis.Private and selfAdt >= 0 and ck.cx.runsTransaction(selfAdt, func)
+        if below and selfAdt >= 0 and ancestor(selfTy(selfAdt), owner) != null {
             return
         }
         var adtName = program.adts[owner].name

@@ -8979,8 +8979,8 @@ impl<'a> BodyCk<'a> {
         }
         let Some(v) = self.cx.member_vis[adt.0 as usize].get(name).copied() else { return };
         let adt = owner;
-        if v == Vis::Protected
-            && let Some(me) = self.self_adt
+        if let Some(me) = self.self_adt
+            && (v == Vis::Protected || v == Vis::Private && crate::tx::runs_transaction(self.cx, me, self.func))
         {
             let me = self.cx.hir.self_ty(me);
             if self.cx.hir.ancestor(me, owner).is_some() {
