@@ -78,6 +78,9 @@ internal class TestsSeen {
     internal var told: Point? = null
     // The locals a test could be settled by, or null for all of them.
     internal var near: Near? = null
+    // The locals that something is said of together, where a loop is read
+    // to try what holds of them.
+    internal var groups: Near? = null
     // With `near`, the expressions that name one of them or end the code
     // around them: the others change nothing.
     internal var matters: List<Bool> = []
@@ -280,29 +283,61 @@ extend FactFlow {
     // Finds the expressions that matter, when only the tests are asked for.
     internal fun findMatters(root: Int) {
         let near = tests.near ?? return
+        tests.matters = self.naming([root]) { l -> near.has(l) }
+    }
+
+    // What a reading that only tries the candidates of `standing` looks
+    // into, of the `parts` of a loop: what names a local of the group of a
+    // place they name. Nothing else is ever said of them. Null when all of
+    // it is read.
+    internal fun mattersTo(standing: List<Standing>, parts: List<Int>): List<Bool>? {
+        let near = tests.groups ?? return null
+        var groups: List<Int> = []
+        for s in standing {
+            if s.candidate {
+                for p in placesIn(s.form) {
+                    let key = places[p].key
+                    if not (isOfLocal(key) or key.kind == K_NULL or key.kind == K_FLAG) {
+                        return null
+                    }
+                    let g = near.group(key.local)
+                    if not groups.contains(g) {
+                        groups.add(g)
+                    }
+                }
+            }
+        }
+        return self.naming(parts) { l -> groups.contains(near.group(l)) }
+    }
+
+    // The expressions of `roots` that name a local `follows` accepts, or
+    // end the code around them.
+    fun naming(roots: List<Int>, follows: (Int) -> Bool): List<Bool> {
         var found = List<Bool>()
         for _ in 0..<body.exprs.count {
             found.add(false)
         }
-        let _ = markMatters(root, near, &found)
-        tests.matters = found
+        for r in roots {
+            let _ = markMatters(r, follows, &found)
+        }
+        return found
     }
 
-    fun markMatters(e: Int, near: Near, found: inout List<Bool>): Bool {
+    fun markMatters(e: Int, follows: (Int) -> Bool, found: inout List<Bool>): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        var yes = x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and near.has(x.a)) or (
-            k == E_FOR_RANGE and near.has(x.c)
+        var yes = x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and follows(x.a)) or (
+            k == E_FOR_RANGE and follows(x.c)
         )
         if k == E_BLOCK {
             for s in x.stmts {
-                if s.kind == S_LET and near.has(s.a) {
+                if s.kind == S_LET and follows(s.a) {
                     yes = true
                 }
             }
         }
         for c in children(body, e) {
-            if markMatters(c, near, &found) {
+            if markMatters(c, follows, &found) {
                 yes = true
             }
         }

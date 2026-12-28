@@ -39,7 +39,7 @@ error: `Port` has a condition, which is not checked here yet
 20 | fun ports(): List<Port> = []
    |                   ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: this is never a `Port`: it is 0
   --> type_conditions.dovy:22:20
    |
@@ -88,5 +88,5 @@ error: `Port` has a condition, which is not checked here yet
 36 |     let r: Port? = null
    |            ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: could not compile `type_conditions`: 13 errors

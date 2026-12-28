@@ -39,7 +39,7 @@ error: `Odd` has a condition, which is not checked here yet
 44 |     Odd -> 1
    |     ^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
   --> opaque_types.dovy:50:15
    |
@@ -68,11 +68,11 @@ error: this is not known to be an `Odd`, which meets `isOdd(it)`
    |                ^
    |
 help: test it: `Odd(...)` runs the test, and fails where it is not one
-error: `has` takes a `Sorted`, `xs`, whose condition a call through a function value does not check yet
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
   --> opaque_types.dovy:55:13
    |
 55 |     let f = has
    |             ^^^
    |
-help: call it in a lambda: `{ ... -> has(...) }`
+help: test it: `if xs is Sorted { ... }`, or `Sorted(xs)`, which fails where it is not one
 error: could not compile `opaque_types`: 11 errors

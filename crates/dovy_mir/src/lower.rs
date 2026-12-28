@@ -246,6 +246,9 @@ pub fn lower_for(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
+    if !raw {
+        crate::lent::uncounted(&mut l.program);
+    }
     l.find_let_go();
     l.program.locks = l.hir.locks.clone();
     if crate::recorded_build() {
@@ -3818,6 +3821,35 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Some(Val::Op(Operand::Copy(out)))
     }
 
+    /// The object that `base` reads from a weak field or from an entry of a
+    /// map, counted for the one method that `access` calls on it: a count
+    /// that [`crate::lent`] takes out again where nothing can let go of the
+    /// object meanwhile.
+    fn peek_held(&mut self, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Option<Val> {
+        let body = self.body;
+        let ExprKind::Call { func, receiver: Some(on), args, .. } = &body.expr(access).kind else { return None };
+        let on = match body.expr(*on).kind {
+            ExprKind::Upcast(x) => x,
+            _ => *on,
+        };
+        let method = matches!(self.l.hir.func(*func).kind, FuncKind::Method { .. });
+        let ty = self.ty(base);
+        if !method
+            || !matches!(body.expr(on).kind, ExprKind::Local(l) if l == tmp)
+            || args.iter().any(|(_, a)| self.may_write(*a))
+            || self.l.hir.shareable_with(&mut self.l.tys, ty)
+        {
+            return None;
+        }
+        let v = self.peek(base)?;
+        if let Val::Op(Operand::Copy(Place { base: Base::Local(l), .. })) = v {
+            self.func.marks.peeked.push(l);
+        }
+        self.note_origin(v, base);
+        self.retain(v, ty);
+        Some(self.own(v, ty))
+    }
+
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {
         let bt = self.ty(base);
         let result = self.l.mty(ty).map(|t| self.temp(t));
@@ -3826,7 +3858,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let one = matches!(self.body.expr(access).kind, ExprKind::Field { base: b, index }
             if matches!(self.body.expr(b).kind, ExprKind::Local(l) if l == tmp)
                 && (self.l.is_weak(self.ty(b), index) || !self.l.managed(self.ty(access))));
-        let v = match if one { self.peek(base) } else { None } {
+        let v = match if one { self.peek(base) } else { self.peek_held(base, tmp, access) } {
             Some(v) => v,
             None => self.subject(base, access),
         };

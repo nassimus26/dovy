@@ -175,9 +175,14 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 `run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
-`@NoFail`. Not built: the messages of 32.13, conditions on the parameters and
-results of methods (only a `@Builder`'s take them) and on a part of a type, and changes in
-place of maps and sets with a condition, which are refused. A broken condition of a field in a decoder or in `T.checked` is noted
+`@NoFail`. Not built: the messages of 32.13, conditions on the
+parameters of a lambda, in a function type and on a part of a type (`Port?`,
+`List<Port>`). A change in place is proved from what the operation says of the count
+(`stated.rs`, `check/stated.dovy`). Parameters and results of methods,
+properties, extensions and members of traits are built: `conds::inherit` (`conds.rs`,
+`inheritConds` in `hir/conds.dovy`) holds an implementation or an override to what it
+stands for, and gives what the compiler writes for `by` the same conditions; a function
+wrapped by an annotation is refused there. A broken condition of a field in a decoder or in `T.checked` is noted
 by `__unmet` (`check/unmet.rs`, `check/unmet.dovy`) and the constructor ends by
 `__unmade`; `made` in `std/validation` catches it, and `std/json/broken.dovy` reads the
 document again for the other violations. A field of

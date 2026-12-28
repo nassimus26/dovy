@@ -599,7 +599,7 @@ impl BodyCk<'_> {
 }
 
 /// `a` or `an`, before the name of a type.
-pub(super) fn article(name: &str) -> &'static str {
+pub(crate) fn article(name: &str) -> &'static str {
     if name.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" }
 }
 

@@ -528,8 +528,13 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 </details></li>
 <li><strong>A <code>weak</code> field</strong> is read as a counted reference, which keeps the object while it is used.<details class="more"><summary>Read more</summary>
 <p>Two reads need none, when the object is of a class that is not <code>shared</code>, so that no other fiber can let go of it: a comparison with null (<code>n.up == null</code>), and one field read through it (<code>n.up?.v</code>) whose value holds no reference.</p>
+<p>So does a method called on it, by the rule below.</p>
 </details></li>
-<li><strong>An entry of a map</strong> is read as a counted reference too. The same two reads need none, <code>m[k] == null</code> and <code>m[k]?.v</code>, when the values are objects, the map is a local or a field, and the key is a number or text.</li>
+<li><strong>An entry of a map</strong> is read as a counted reference too. The same two reads need none, <code>m[k] == null</code> and <code>m[k]?.v</code>, when the values are objects, the map is a local or a field, and the key is a number or text. So does a method called on it, by the rule below.</li>
+<li><strong>A method called on either</strong>, <code>n.up?.hit()</code> or <code>m[k]?.hit()</code>, needs no count when nothing it runs lets go of an object: it assigns no field that holds a reference, changes no collection, gives up no object of its own, and calls only functions that are known and do the same.<details class="more"><summary>Read more</summary>
+<p>Whatever held the object before the call then holds it after. The object is of a class no other fiber can reach, and the arguments change nothing.</p>
+<p>Any other method could let go of the very object it is called on, so the object is counted for the length of the call.</p>
+</details></li>
 <li><strong>A copy of a buffer counts its elements</strong>, when they are references. <code>@NoCopy</code> (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>) refuses that copy where it is not written, and <code>xs.copy()</code> counts them.</li>
 <li><strong>Changing a list may copy its buffer</strong>, when something else holds it, and that copy counts its elements. A list the function made itself is changed freely. For an <code>inout</code> list of references, and for a map or a set, made here or not, write <code>@NoCopy</code> as well: nothing else may then hold the buffer.</li>
 <li><strong>Letting go is not refused.</strong> An owned reference that ends is given up where it ends, which frees the object when nothing else holds it. That is how memory is reclaimed, and the point is the same with or without the annotation.</li>
@@ -539,7 +544,7 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <p>The annotation changes no code. It only asks for the proof.</p>
 <p><strong>What is counted today although nothing requires it.</strong> These are refused in a <code>@NoCount</code> function, and the error names them:</p>
 <ul>
-<li>calling a method on what a <code>weak</code> field refers to, or reading more than one field of it;</li>
+<li>reading more than one field of what a <code>weak</code> field refers to;</li>
 <li>keeping a field of an object that is then let go of, as in <code>return Box(t).t</code>;</li>
 <li>other reads through an entry of a <code>Map</code>, such as <code>m[k]?.name</code> when <code>name</code> is text.</li>
 </ul>

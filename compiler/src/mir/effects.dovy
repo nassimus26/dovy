@@ -90,9 +90,11 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
     if program.functions.any({ it.noCount }) {
         return closeLook(program, bare)
     }
+    uncounted(program)
     let every = LetGo(program)
     every.bare = bare
-    followLambdas(program, every)
+    let flow = lambdaFlow(program, every)
+    followLambdas(flow, every)
     var looks: Map<Int, EffectsFound> = [:]
     var found = breachesWith(program, every, &looks, [])
     var close = List.generate(program.functions.count) { _ -> false }
@@ -103,12 +105,18 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
     while not found.isEmpty and not last {
         var again = List.generate(program.functions.count) { _ -> false }
         last = true
-        for b in found {
-            for f in b.through {
-                if not close[f] {
-                    last = false
-                    close[f] = true
-                    again[f] = true
+        // A very long function waits: the others may settle it.
+        for long in [false, true] {
+            if not last {
+                break
+            }
+            for b in found {
+                for f in b.through {
+                    if not close[f] and (long or not isLong(program.functions[f])) {
+                        last = false
+                        close[f] = true
+                        again[f] = true
+                    }
                 }
             }
         }
@@ -125,19 +133,22 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
         ends.addTakers(&again)
         ends.solve(again)
         if not every.lambdas.isEmpty {
-            followLambdas(program, ends)
+            followLambdas(flow, ends)
         }
         found = breachesWith(program, ends, &looks, again)
     }
     return found
 }
 
+// Whether reading `f` closely takes as long as reading hundreds of others.
+fun isLong(f: Function): Bool = f.blocks.count > 1000
+
 // Reads every function closely, whatever was found.
 fun closeLook(program: Program, bare: Bool): List<Breach> {
     moveReferences(program)
     var none: Map<Int, EffectsFound> = [:]
     let ends = letGoOf(program, bare)
-    followLambdas(program, ends)
+    followLambdas(lambdaFlow(program, ends), ends)
     return breachesWith(program, ends, &none, [])
 }
 
@@ -264,7 +275,7 @@ pub fun effectsSaid(program: Program, asked: List<Int>, paths: Bool): List<List<
         return out
     }
     let ends = letGoOf(program, false)
-    followLambdas(program, ends)
+    followLambdas(lambdaFlow(program, ends), ends)
     for effect in [Effect.Park, Effect.Alloc, Effect.Fail] {
         let found = EffectsFound(program, ends, effect, true, null, null)
         found.solve()
@@ -1577,7 +1588,7 @@ fun factLocal(key: String): Int {
 }
 
 // The local a statement writes, or -1.
-fun writtenLocal(s: Stmt): Int {
+internal fun writtenLocal(s: Stmt): Int {
     match s {
         Stmt.Assign(dst, _)   -> return if dst.deref then -1 else dst.local
         Stmt.Copy(dst, _)     -> return if dst.deref then -1 else dst.local

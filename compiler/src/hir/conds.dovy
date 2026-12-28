@@ -244,7 +244,7 @@ pub const NOT_BOUNDS: String =
     "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
 
 // What a type with a condition is told where this stage does not check it.
-pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)"
+pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)"
 
 // Whether the fields of the type are kept in the columns of a `@Soa`,
 // public lists where any code can write an element (32.2).
@@ -647,4 +647,107 @@ pub fun writtenCond(text: String, base: String): (Int, NumSet)? {
         }
     }
     return null
+}
+
+extend Collector {
+    // Whether a type of the signature of `f` has a condition.
+    internal fun asksConds(f: Int): Bool {
+        for i in 0..<program.funcs[f].params.count {
+            if program.paramConds[f * 4096 + i] != null {
+                return true
+            }
+        }
+        return program.retConds[f] != null
+    }
+
+    // Whether what meets `a` meets `b`, by what both say.
+    fun impliesCond(a: Int, b: Int): Bool {
+        let x = program.conds[a]
+        let y = program.conds[b]
+        let has = { c: Clause -> x.opaque.any { o -> o.text == c.text and o.calls[0].func == c.calls[0].func } }
+        return a == b or (x.subject == y.subject and x.set.within(y.set) and y.opaque.all(has))
+    }
+
+    // Holds what implements a member of a trait, or replaces a method of a
+    // superclass, to the types written there (32.2): a call through the
+    // trait checks what the trait says, so no parameter asks for more, and
+    // the result gives no less.
+    internal fun inheritConds() {
+        if program.paramConds.isEmpty and program.retConds.isEmpty {
+            return
+        }
+        let stated = self.statedBy()
+        for f in stated.of.keys.sorted() {
+            takeConds(stated, f)
+        }
+    }
+
+    fun takeConds(stated: StatedContracts, f: Int) {
+        if stated.done.contains(f) {
+            return
+        }
+        stated.done.add(f)
+        let def = program.funcs[f]
+        for g in stated.of[f] ?? [] {
+            takeConds(stated, g)
+            let up = program.funcs[g].name
+            // What the compiler writes, as for `by`, has the types it is
+            // given.
+            if forwarders.contains(f) {
+                for i in 0..<def.params.count {
+                    let c = program.paramConds[g * 4096 + i]
+                    if c != null and program.paramConds[f * 4096 + i] == null {
+                        program.paramConds[f * 4096 + i] = c
+                    }
+                }
+                let c = program.retConds[g]
+                if c != null and program.retConds[f] == null {
+                    program.retConds[f] = c
+                }
+            }
+            for (i, p) in def.params.indexed() {
+                self.fitsCond(f, g, i, p)
+            }
+            let b = program.retConds[g] ?? continue
+            let a = program.retConds[f]
+            if a != null and impliesCond(a, b) {
+                continue
+            }
+            if a == null and infersResult(f) {
+                // A result that is not written is that of what is
+                // implemented.
+                program.retConds[f] = b
+                continue
+            }
+            let shown = program.conds[b].name
+            self.contractProblem(f, "`$up` gives ${article(shown)} `$shown`, and `${def.name}` does not say that it does", "write `$shown` as the type it gives")
+        }
+    }
+
+    // The parameter `p` of `f`, its `i`th, asks no more than that of `g`.
+    fun fitsCond(f: Int, g: Int, i: Int, p: Param) {
+        let own = program.paramConds[f * 4096 + i]
+        let said = program.paramConds[g * 4096 + i]
+        let me = program.funcs[f].name
+        let up = program.funcs[g].name
+        if own != null {
+            if said != null and (own == said or (not p.isInout and impliesCond(said, own))) {
+                return
+            }
+            let a = program.conds[own].name
+            let help = if said != null then "write `${program.conds[said].name}`, as `$up` does" else "take the type without the condition, or write `$a` in `$up` too"
+            self.contractProblem(f, "`$me` takes ${article(a)} `$a` as `${p.name}`, and `$up` does not", help)
+        } else if said != null and p.isInout {
+            let b = program.conds[said].name
+            self.contractProblem(f, "`$me` could leave in `${p.name}` what is not ${article(b)} `$b`", "write `$b`, as `$up` does")
+        }
+    }
+
+    // Whether `f` is a function with a body that does not write what it
+    // gives.
+    fun infersResult(f: Int): Bool {
+        let spot = funcSpots[f] ?? propertySpots[f] ?? return false
+        let k = spot.tree.kinds[spot.node]
+        return spot.tree.child(spot.node, Kind.RET_TYPE) < 0 and (k == Kind.FUN_DECL or (k == Kind.PROPERTY and writtenType(spot.tree, spot.node) < 0))
+    }
 }
