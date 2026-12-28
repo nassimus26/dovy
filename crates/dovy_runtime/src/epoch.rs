@@ -338,8 +338,9 @@ fn advance() {
 /// array, so the ready ones are moved out first, a few at a time.
 ///
 /// # Safety
-/// `l` is this thread's own `Local`, or every thread is done (at exit).
-unsafe fn reclaim(l: *mut Local, now: u64) {
+/// `l` is this thread's own `Local`, or every thread is done and `now` is
+/// `u64::MAX` (at exit).
+unsafe fn reclaim(mut l: *mut Local, now: u64) {
     // Recording: each release says how deep in releases it is, and
     // whether it is the first of this round.
     let recorded = record::on();
@@ -373,6 +374,11 @@ unsafe fn reclaim(l: *mut Local, now: u64) {
             }
             // SAFETY: no operation can still hold the block.
             unsafe { crate::dovy_rt_release(b as usize as *mut u8) };
+        }
+        // A `close()` that waited may have gone on on another thread: what
+        // is left on the first one's array is for that thread.
+        if now != u64::MAX {
+            l = local(slot());
         }
     }
     if recorded {
