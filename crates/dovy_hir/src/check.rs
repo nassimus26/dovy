@@ -4248,18 +4248,14 @@ impl<'a> BodyCk<'a> {
                 ExprKind::Call { func, receiver: Some(read), args: vec![(0, value)], defaults: Vec::new(), targs };
             let call = self.alloc(call, out, op.text_range());
             self.coerce(call, target_ty);
-            self.hold_assigned(target, call);
-            return Some(Stmt::Assign { target, value: call });
+            return Some(self.assign_held(target, call));
         }
         let value = self.expr(&rhs, Expect::Ty(target_ty));
         if !ok {
             return None;
         }
         match bin {
-            None => {
-                self.hold_assigned(target, value);
-                Some(Stmt::Assign { target, value })
-            }
+            None => Some(self.assign_held(target, value)),
             Some(op_kind) => {
                 let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
                 if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
@@ -4275,13 +4271,12 @@ impl<'a> BodyCk<'a> {
                     return Some(kept);
                 }
                 // `p += 1` is `p = p + 1`, whose value is checked first.
-                if self.assigned_cond(target).is_some()
+                if (self.assigned_cond(target).is_some() || self.whole_held(target).is_some())
                     && let Some(read) = self.reread(target)
                 {
                     let range = self.range(target).cover(self.range(value));
                     let sum = self.alloc(ExprKind::Binary(op_kind, read, value), target_ty, range);
-                    self.hold_assigned(target, sum);
-                    return Some(Stmt::Assign { target, value: sum });
+                    return Some(self.assign_held(target, sum));
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }

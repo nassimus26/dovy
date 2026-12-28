@@ -14,14 +14,14 @@ use crate::within::Within;
 /// What a decoder says of a value that does not meet `cond`, in the words
 /// of the constraints of 24.1.
 fn must(cond: &Cond) -> String {
-    if !cond.opaque.is_empty() {
+    if !cond.opaque.is_empty() || !cond.sums.is_empty() {
         return format!("must meet `{}`", cond.text);
     }
     let what = match cond.subject {
         Subject::It => "",
         Subject::Count => "count ",
         Subject::Bytes => "byteCount ",
-        Subject::Float => return format!("must meet `{}`", cond.text),
+        Subject::Float | Subject::Fields => return format!("must meet `{}`", cond.text),
     };
     match cond.set.0[..] {
         [(1, hi)] if !what.is_empty() && hi >= MOST => "must not be empty".to_string(),

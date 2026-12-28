@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Products, sums, quotients and remainders in a type's condition (32.1):
+// what is refused in it, and values that never meet it.
+
+fun isGood(n: Int): Bool = n > 3
+
+type Even = Int where it % 2 == 0
+type Big = Int where it * 2 > 6
+type Pairs = List<Int> where it.count % 2 == 0
+type By = Int where 7 % it == 0
+type Mod = Int where it % 0 == 0
+type Part = Int where it > 0 and (it + 1) % 2 == 0
+type Real = f64 where it * 2.0 < 1.0
+type None = Int where it % 2 == 0 and it > 1 and it < 1
+type Fit = Int where isGood(it) and it % 2 == 0
+
+fun half(n: Even): Int = n / 2
+
+fun zero(n: Fit): Int = 10 / n
+
+fun main() {
+    print(half(7))
+    let big: Big = 3
+    let odd: Pairs = [1, 2, 3]
+    var e: Even = 4
+    e += 1
+    let n = "5".toInt() ?? 0
+    if n % 2 == 1 {
+        print(half(n))
+    }
+    var ps: Pairs = [1, 2]
+    ps.add(3)
+    print("$big $odd $ps ${zero(Fit(8))}")
+    print(match n {
+        Even -> 1
+        else -> 2
+    })
+}

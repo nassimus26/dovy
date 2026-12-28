@@ -85,6 +85,10 @@ impl Near {
             sums: Vec::new(),
             gives: Vec::new(),
         };
+        // What a type says of sums is followed wherever it goes.
+        if ck.cx.hir.conds.iter().any(|c| !c.sums.is_empty()) {
+            return None;
+        }
         for m in &ck.met {
             near.say(&[m.0], false, 1);
         }

@@ -104,6 +104,15 @@ impl Parts {
                 }
             }
         }
+        // The fields that the condition of a type names.
+        let conds = &ck.cx.hir.conds;
+        for (l, c) in &ck.met {
+            conds[*c as usize].sums.iter().flat_map(|c| &c.named).for_each(|n| ask(*l, below(&[], n)));
+        }
+        for a in &ck.asks {
+            let Some((l, path)) = path_of(ck, a.value) else { continue };
+            conds[a.cond as usize].sums.iter().flat_map(|c| &c.named).for_each(|n| ask(l, below(&path, n)));
+        }
         let own = ck.clauses(ck.func, true);
         for n in own.iter().flat_map(|c| &c.named) {
             if let Some(i) = n.param {

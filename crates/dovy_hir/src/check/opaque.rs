@@ -275,6 +275,7 @@ impl Flow<'_, '_> {
         let mut out = Vec::new();
         for c in &clauses {
             let each = c.named.iter().map(|_| what.cloned()).collect::<Option<Vec<_>>>();
+            let each = each.and_then(|each| self.parted(c, each));
             let calls = self.calls_of(c, |_, _| v);
             out.push(each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls)));
         }

@@ -17,9 +17,11 @@ use std::collections::HashMap;
 use super::BodyCk;
 use super::known::{Ask, article};
 use crate::collect::Source;
+use crate::conds::Subject;
 use crate::within::{self, Bindings, Within, fits, fits_whole, only_read, parts_of, with};
 use crate::{
-    Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind, Stmt, Ty,
+    AdtKind, Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind,
+    Stmt, Ty,
 };
 
 struct Walk<'c, 'a> {
@@ -266,18 +268,42 @@ impl Walk<'_, '_> {
                 self.infer(close);
             }
             Stmt::Assign { target, value } => {
+                self.changes_part(target);
                 let to = self.infer(target).closed();
                 // That of a variable or a field was asked already.
                 let declared = self.ck.assigned_cond(target).is_some();
                 self.visit(value, &if declared { to.without_own() } else { to });
             }
             Stmt::CompoundAssign { target, value, .. } => {
+                self.changes_part(target);
                 let to = self.infer(target);
                 if let Some(c) = to.own.filter(|_| self.ck.assigned_cond(target).is_none()) {
                     self.ck.not_checked(target, c);
                 }
                 self.infer(value);
             }
+        }
+    }
+
+    /// `place` is changed: an element, `spans[0].lo`, whose type has a
+    /// condition on its fields is not checked.
+    fn changes_part(&mut self, place: ExprId) {
+        if !self.ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Fields) {
+            return;
+        }
+        let mut at = place;
+        while let ExprKind::Field { base, .. } = *self.ck.kind(at) {
+            let adt = self.ck.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
+            if adt.is_none_or(|a| self.ck.cx.hir.adt(a).kind != AdtKind::Value) {
+                return;
+            }
+            if self.ck.assigned_cond(base).is_none()
+                && let Some(c) = self.infer(base).closed().own
+                && self.ck.cx.hir.conds[c as usize].subject == Subject::Fields
+            {
+                return self.ck.not_checked(place, c);
+            }
+            at = base;
         }
     }
 
@@ -519,6 +545,9 @@ impl Walk<'_, '_> {
         let def = self.ck.cx.hir.funcs[func.0 as usize].clone();
         let mut bound: Bindings = Vec::new();
         if let Some(r) = receiver {
+            if self.ck.changes_receiver(func) {
+                self.changes_part(r);
+            }
             let (got, t) = (self.infer(r).closed(), self.ty(r));
             if let Some(c) = got.own
                 && self.ck.changes_receiver(func)
@@ -556,6 +585,9 @@ impl Walk<'_, '_> {
             *t = (p.ty, Within::open());
         }
         let inout: Vec<usize> = (0..def.params.len()).filter(|i| def.params[*i].inout).collect();
+        for (_, a) in args.iter().filter(|a| inout.contains(&a.0)) {
+            self.changes_part(*a);
+        }
         let bound = self.arguments(&to, args, bound, &free, &inout);
         let hir = &self.ck.cx.hir;
         let whole = hir.ret_parts.get(&func).cloned().unwrap_or_default();

@@ -88,6 +88,10 @@ extend BodyCk {
     // result, which is then followed whole.
     internal fun nearTests(): Near? {
         let near = Near(body.locals.count)
+        // What a type says of sums is followed wherever it goes.
+        if program.conds.any({ c -> c.sums.isNotEmpty }) {
+            return null
+        }
         for m in met {
             near.say([m.local], false)
         }

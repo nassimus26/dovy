@@ -122,6 +122,8 @@ pub enum Subject {
     Bytes,
     /// `it`, a float: the numbers are ranks.
     Float,
+    /// The fields of `it`, a value: `it.lo <= it.hi`.
+    Fields,
 }
 
 /// The type a condition is about, as far as reading it depends on it.
@@ -172,6 +174,9 @@ pub struct Cond {
     pub(crate) bounds: Option<Bounds>,
     /// The type it is a condition on.
     pub(crate) ty: Ty,
+    /// The parts no set of intervals says, `it % 2 == 0`, `it * 2 > 6`, each
+    /// over `it` as its one parameter: proved, or checked, like the rest.
+    pub(crate) sums: Vec<Clause>,
     /// The conditions that call a predicate, `isOrdered(it)`, each over
     /// `it` as its one parameter: the type is then entered only by a test
     /// the program writes (32.7).
@@ -181,7 +186,12 @@ pub struct Cond {
 impl Cond {
     /// Whether it says something of numbers on its own.
     pub(crate) fn numeric(&self) -> bool {
-        self.opaque.is_empty() || !matches!(&self.form, Form::All(parts) if parts.is_empty())
+        self.opaque.is_empty() || !self.sums.is_empty() || self.has_set()
+    }
+
+    /// Whether some of it is a set of numbers.
+    pub(crate) fn has_set(&self) -> bool {
+        !matches!(&self.form, Form::All(parts) if parts.is_empty())
     }
 }
 
@@ -215,7 +225,8 @@ fn implies(cx: &Cx, a: u32, b: u32) -> bool {
 pub(crate) fn implied(hir: &crate::Hir, a: u32, b: u32) -> bool {
     let (x, y) = (&hir.conds[a as usize], &hir.conds[b as usize]);
     let has = |c: &Clause| x.opaque.iter().any(|o| o.text == c.text && o.calls[0].func == c.calls[0].func);
-    a == b || (x.subject == y.subject && x.set.within(&y.set) && y.opaque.iter().all(has))
+    let says = |c: &Clause| x.sums.iter().any(|o| o.text == c.text);
+    a == b || (x.subject == y.subject && x.set.within(&y.set) && y.sums.iter().all(says) && y.opaque.iter().all(has))
 }
 
 /// Holds what implements a member of a trait, or replaces a method of a
@@ -386,6 +397,15 @@ pub(crate) fn read(node: &SyntaxNode, base: Base) -> Result<Read, TextRange> {
     let mut subject = None;
     let (set, form) = set_of(node, base, &mut subject)?;
     Ok(Read { subject: subject.ok_or(node.text_range())?, set, form, bounds: None })
+}
+
+/// The parts of a condition that must all hold, in the order written.
+pub(crate) fn each_part(node: &SyntaxNode) -> Vec<SyntaxNode> {
+    match (node.kind(), parts(node)) {
+        (PAREN_EXPR, _) if let Some(inner) = node.children().next() => each_part(&inner),
+        (BIN_EXPR, Some((l, AND_KW, r, _))) => each_part(&l).into_iter().chain(each_part(&r)).collect(),
+        _ => vec![node.clone()],
+    }
 }
 
 /// `c * place <= n`.

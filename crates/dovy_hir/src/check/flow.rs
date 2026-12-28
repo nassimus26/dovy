@@ -488,9 +488,16 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                     let held = ck.assigned_cond(a);
                     if asked != held {
                         broken.push((e, func, a, held, asked));
+                    } else if let Some((_, c)) = ck.whole_held(a) {
+                        broken.push((e, func, a, Some(c), None));
                     }
                 }
                 if let &Some(r) = receiver
+                    && let Some((_, c)) = ck.whole_held(r)
+                    && changes_receiver(ck, func)
+                {
+                    broken.push((e, func, r, Some(c), None));
+                } else if let &Some(r) = receiver
                     && let Some(c) = ck.assigned_cond(r)
                     && changes_receiver(ck, func)
                 {
@@ -511,6 +518,10 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                     // What a constraint of the field gives back is its
                     // argument (24.1).
                     let value = value.map(|v| ck.constrained(v).unwrap_or(v));
+                    // A change of a part is one of the whole (`assign_held`).
+                    if let Some((_, c)) = ck.whole_held(target) {
+                        unasked.push((target, c));
+                    }
                     if let Some(c) = ck.assigned_cond(target) {
                         let held = |a: &super::known::Ask| Some(a.value) == value && a.cond == c;
                         let never = value.is_some_and(|v| matches!(ck.ty(v), Ty::Error | Ty::Never));
@@ -687,7 +698,8 @@ fn keeps_floats(ck: &BodyCk) -> bool {
 /// Whether a clause of the program asks whether a `Bool` is true, or a name
 /// null, or of what kind a value is.
 fn keeps_flags(ck: &BodyCk) -> bool {
-    ck.cx.hir.contracts.values().flatten().any(|c| c.named.iter().any(|n| n.asks.of_kind()))
+    let of_types = ck.cx.hir.conds.iter().flat_map(|c| &c.sums);
+    ck.cx.hir.contracts.values().flatten().chain(of_types).any(|c| c.named.iter().any(|n| n.asks.of_kind()))
 }
 
 /// Whether `l` is a temporary of the compiler.
@@ -834,7 +846,7 @@ impl Flow<'_, '_> {
         };
         if let Some((c, subjects, at)) = held
             && subjects.contains(&self.ck.cx.hir.conds[c as usize].subject)
-            && let Some(f) = self.asked(c, &at)
+            && let Some(f) = self.asked_set(c, &at)
         {
             let parts = match f.normal(true) {
                 Form::All(parts) => parts,
@@ -999,7 +1011,10 @@ impl Flow<'_, '_> {
             self.assign(l, v);
         }
         for (_, c) in self.ck.met.clone().into_iter().filter(|m| m.0 == l) {
-            if let Some(at) = self.read(l, ty)
+            if self.ck.cx.hir.conds[c as usize].subject == Subject::Fields {
+                let said = self.fields_asked(c, |f, n| f.part(l, &[], n));
+                said.iter().for_each(|f| self.st.facts.add(f));
+            } else if let Some(at) = self.read(l, ty)
                 && let Some(f) = self.asked(c, &at)
             {
                 self.st.facts.add(&f);
@@ -1272,6 +1287,15 @@ impl Flow<'_, '_> {
             let given = self.opaque.given.get(&e).copied();
             self.meets_opaque(c, given, v.as_ref());
         }
+        // A remainder is one of what the variable holds now.
+        let kept = if let ExprKind::Local(l) = *self.ck.kind(e) { self.ck.kept_cond(l) } else { held };
+        if let Some(v) = &v
+            && let Some(c) = kept
+            && let Some(sums) = self.sums_asked(c, v)
+        {
+            sums.iter().for_each(|f| self.st.facts.add(f));
+        }
+        self.whole_says(e);
         self.here(self.ck.body.expr(e).span);
         // While a loop is read for its candidates nothing is settled.
         let asks = if self.trying == 0 { self.asks.remove(&e) } else { self.asks.get(&e).cloned() };
@@ -2039,9 +2063,55 @@ impl Flow<'_, '_> {
     // ---------------------------------------------------------- conditions
 
     /// The condition `c` said of `what`.
-    fn asked(&self, c: u32, what: &Linear) -> Option<Form> {
+    fn asked(&mut self, c: u32, what: &Linear) -> Option<Form> {
+        let form = self.asked_set(c, what)?;
+        let sums = self.sums_asked(c, what)?;
+        if sums.is_empty() {
+            return Some(form);
+        }
+        let set = self.ck.cx.hir.conds[c as usize].has_set().then_some(form);
+        Some(Form::All(set.into_iter().chain(sums).collect()))
+    }
+
+    /// The condition `c`, on the fields of a value, said of the parts that
+    /// `part` gives.
+    fn fields_asked(&mut self, c: u32, part: impl Fn(&mut Self, &Named) -> Option<Linear>) -> Option<Form> {
+        let sums = self.ck.cx.hir.conds[c as usize].sums.clone();
+        let mut all = Vec::new();
+        for c in &sums {
+            let each = c.named.iter().map(|n| part(self, n)).collect::<Option<Vec<_>>>()?;
+            let each = self.parted(c, each)?;
+            all.push(self.said_of_all(c, &each, &[])?);
+        }
+        Some(Form::All(all))
+    }
+
+    /// The field `e` was read: what the type of the values it is a part of
+    /// says of them.
+    fn whole_says(&mut self, e: ExprId) {
+        if !matches!(self.ck.kind(e), ExprKind::Field { .. }) {
+            return;
+        }
+        let Some((base, c)) = self.ck.whole_held(e) else { return };
+        if let Some(f) = self.fields_asked(c, |f, n| Some(f.part_or_new(base, n))) {
+            self.st.facts.add(&f);
+        }
+    }
+
+    /// What of it is a set of numbers.
+    fn asked_set(&self, c: u32, what: &Linear) -> Option<Form> {
         let cond = &self.ck.cx.hir.conds[c as usize];
         self.said(&cond.form, cond.subject, what)
+    }
+
+    /// The other parts of it: `it % 2 == 0`.
+    fn sums_asked(&mut self, c: u32, what: &Linear) -> Option<Vec<Form>> {
+        let sums = self.ck.cx.hir.conds[c as usize].sums.clone();
+        let mut said = |c: &Clause| {
+            let each = self.parted(c, vec![what.clone(); c.named.len()])?;
+            self.said_of_all(c, &each, &[])
+        };
+        sums.iter().map(&mut said).collect()
     }
 
     /// The value of `ask` was just computed; `v` is its number or count,
@@ -2056,7 +2126,11 @@ impl Flow<'_, '_> {
         // call's result type says.
         let number = self.measured(whole);
         let what = v.or_else(|| number.then(|| self.unnamed(ask.value, ty)));
-        let goal = what.as_ref().and_then(|w| self.asked(ask.cond, w));
+        let goal = match &what {
+            _ if subject == Subject::Fields => self.fields_asked(ask.cond, |f, n| Some(f.part_or_new(ask.value, n))),
+            Some(w) => self.asked(ask.cond, w),
+            None => None,
+        };
         // Code that no path reaches breaks nothing.
         let decided = !numeric || !self.st.live || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         let given = self.opaque.given.get(&ask.value).copied();
@@ -2068,8 +2142,9 @@ impl Flow<'_, '_> {
         }
         let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
         if self.trying == 0 {
-            if let Some(what) = what.as_ref().filter(|_| never) {
-                let why = self.known_of(ty, what, ask.cond);
+            if never {
+                let rules = || "what is known here about its fields rules it out".to_string();
+                let why = what.as_ref().map_or_else(rules, |what| self.known_of(ty, what, ask.cond));
                 self.ck.never_meets(ask.value, ask.cond, &why);
             } else if !proved && opaque && !ask.written {
                 self.ck.not_met(ask.value, ask.cond);
@@ -2303,7 +2378,7 @@ impl Flow<'_, '_> {
 
     /// What the clause `c` of `func` names, given what each name holds
     /// before it is divided.
-    fn parted(&mut self, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
+    pub(super) fn parted(&mut self, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
         if each.len() != c.named.len() {
             return None;
         }
@@ -2837,11 +2912,12 @@ impl Flow<'_, '_> {
         };
         let known = self.known_set(all, what);
         let name = match cond.subject {
-            Subject::It | Subject::Float => "it",
+            Subject::It | Subject::Float | Subject::Fields => "it",
             Subject::Count => "its count",
             Subject::Bytes => "its byteCount",
         };
-        if !known.intersect(&cond.set).is_empty() {
+        let is_one = matches!(known.0.as_slice(), [(a, b)] if a == b);
+        if !known.intersect(&cond.set).is_empty() && !is_one {
             return format!("what is known here about {name} rules it out");
         }
         // Each interval the value can lie in: `0`, `from 1 to 9`, `at least 3`.

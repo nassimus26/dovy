@@ -13,7 +13,7 @@ use super::BodyCk;
 use super::opaque::CALLED;
 use super::prove::{Exact, Form, Ineq, Terms};
 use crate::conds::{Bounds, Cond, LEAST, MOST, Set, Subject};
-use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
+use crate::{AdtKind, BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
 
 /// A sum of places, each with its coefficient, and a constant: the places
 /// in order, no coefficient zero.
@@ -264,6 +264,67 @@ impl BodyCk<'_> {
         self.met.iter().find(|m| mutable && m.0 == l).map(|m| m.1)
     }
 
+    /// The value that `target` is a part of whose type has a condition on
+    /// its fields, the nearest one.
+    pub(super) fn whole_held(&self, target: ExprId) -> Option<(ExprId, u32)> {
+        let mut at = target;
+        while let ExprKind::Field { base, .. } = *self.kind(at) {
+            let (adt, _) = self.cx.hir.adt_of(self.ty(base))?;
+            if self.cx.hir.adt(adt).kind != AdtKind::Value {
+                return None;
+            }
+            let has = |c: &u32| self.cx.hir.conds[*c as usize].subject == Subject::Fields;
+            if let Some(c) = self.assigned_cond(base).filter(has) {
+                return Some((base, c));
+            }
+            at = base;
+        }
+        None
+    }
+
+    /// `target = value`. In a value whose type has a condition on its
+    /// fields, `s.lo = 9` is `s = Span(9, s.hi)`, which is proved or checked
+    /// before the write (32.2).
+    pub(super) fn assign_held(&mut self, target: ExprId, value: ExprId) -> Stmt {
+        let constrained = match *self.kind(target) {
+            ExprKind::Field { base, index } => self.constrained_field(self.ty(base), index).is_some(),
+            _ => false,
+        };
+        let whole = self.whole_held(target).filter(|_| !constrained);
+        let Some((base, c)) = whole.filter(|w| self.reread(w.0).is_some()) else {
+            self.hold_assigned(target, value);
+            return Stmt::Assign { target, value };
+        };
+        self.hold_assigned(target, value);
+        let (ty, range) = (self.ty(value), self.range(value));
+        // It is computed before what stays as it is.
+        let local = self.temp(ty);
+        let mut made = self.alloc(ExprKind::Local(local), ty, range);
+        let mut at = target;
+        while at != base {
+            let ExprKind::Field { base: of, index } = *self.kind(at) else { break };
+            let ty = self.ty(of);
+            let Some((adt, _)) = self.cx.hir.adt_of(ty) else { break };
+            let mut fields = Vec::new();
+            for i in 0..self.cx.hir.adt(adt).fields.len() {
+                let kept = if i == index { None } else { self.reread(of) };
+                fields.push(match kept {
+                    Some(read) => {
+                        let t = self.part_ty(ty, &[i]);
+                        self.alloc(ExprKind::Field { base: read, index: i }, t, range)
+                    }
+                    None => made,
+                });
+            }
+            made = self.alloc(ExprKind::New { adt, fields }, ty, range);
+            at = of;
+        }
+        let stmts = vec![Stmt::Let { local, init: Some(value) }];
+        let whole = self.alloc(ExprKind::Block { stmts, tail: Some(made) }, self.ty(base), range);
+        self.hold(whole, c);
+        self.assign_held(base, whole)
+    }
+
     /// `value` is about to be assigned to `target`.
     pub(super) fn hold_assigned(&mut self, target: ExprId, value: ExprId) {
         if let Some(c) = self.assigned_cond(target) {
@@ -443,12 +504,14 @@ impl BodyCk<'_> {
         });
         let test = self.test_of(tmp, ty, &cond, range);
         let what = match cond.subject {
-            Subject::It | Subject::Float => "it",
+            Subject::It | Subject::Float | Subject::Fields => "it",
             Subject::Count => "its count",
             Subject::Bytes => "its byteCount",
         };
         let text = format!("this is not {} `{}`, which meets `{}`", article(&cond.name), cond.name, cond.text);
-        let parts = if cond.numeric() {
+        let parts = if cond.subject == Subject::Fields {
+            self.shown_parts(text, tmp, &cond.sums, range)
+        } else if cond.numeric() {
             let read = self.read_subject(tmp, ty, cond.subject, range);
             vec![InterpPart::Text(format!("{text}: {what} is ")), InterpPart::Expr(read)]
         } else {
@@ -471,7 +534,7 @@ impl BodyCk<'_> {
     fn read_subject(&mut self, tmp: LocalId, ty: Ty, subject: Subject, range: TextRange) -> ExprId {
         let read = self.alloc(ExprKind::Local(tmp), ty, range);
         match subject {
-            Subject::It | Subject::Float => read,
+            Subject::It | Subject::Float | Subject::Fields => read,
             Subject::Count => self.member_of(read, "count", range, range),
             Subject::Bytes => self.member_of(read, "byteCount", range, range),
         }
@@ -479,8 +542,9 @@ impl BodyCk<'_> {
 
     /// Whether `tmp` meets `cond`: its numbers first, then its predicates.
     pub(super) fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
-        let mut test = cond.numeric().then(|| self.numbers_test(tmp, ty, cond, range));
-        for c in &cond.opaque {
+        let is_set = cond.has_set() || cond.sums.is_empty() && cond.opaque.is_empty();
+        let mut test = is_set.then(|| self.numbers_test(tmp, ty, cond, range));
+        for c in cond.sums.iter().chain(&cond.opaque) {
             let reads: Vec<_> = c.named.iter().map(|_| (tmp, false)).collect();
             let Some(one) = self.clause_test(c, &reads, &|_| Some(tmp), range) else { continue };
             test = Some(match test {

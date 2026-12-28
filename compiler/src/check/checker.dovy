@@ -3013,16 +3013,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let call = self.operatorCall(o, readId, value, tree.starts[op], tree.ends[op])
             coerce(call, targetTy)
-            self.holdAssigned(target, call)
-            return Stmt(S_ASSIGN, target, call, -1)
+            return self.assignHeld(target, call)
         }
         let value = expr(rhs, want(targetTy))
         if not ok {
             return null
         }
         if bin < 0 {
-            self.holdAssigned(target, value)
-            return Stmt(S_ASSIGN, target, value, -1)
+            return self.assignHeld(target, value)
         }
         let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op], tree.ends[op])
         if bin == B_POW and rt.kind == TypeKind.Float {
@@ -3039,7 +3037,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return kept
         }
         // `p += 1` is `p = p + 1`, whose value is checked first.
-        if self.assignedCond(target) >= 0 {
+        if self.assignedCond(target) >= 0 or self.wholeHeld(target) != null {
             let readId = self.reread(target)
             if readId >= 0 {
                 let sum = alloc(E_BINARY, targetTy, body.exprs[target].start, body.exprs[value].end)
@@ -3047,8 +3045,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 sum.a = readId
                 sum.b = value
                 let sumId = body.exprs.count - 1
-                self.holdAssigned(target, sumId)
-                return Stmt(S_ASSIGN, target, sumId, -1)
+                return self.assignHeld(target, sumId)
             }
         }
         return Stmt(S_COMPOUND, target, value, bin)

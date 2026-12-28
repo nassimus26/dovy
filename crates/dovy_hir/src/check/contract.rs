@@ -525,21 +525,49 @@ impl BodyCk<'_> {
         let test = self.clause_test(c, reads, whole, range)?;
         let divided = divided(reads, c);
         let word = if c.ensures { "ensures" } else { "requires" };
-        let mut parts = Vec::new();
-        let mut before = format!("`{}` {word} `{}`", self.short_name(func), c.text);
+        let text = format!("`{}` {word} `{}`", self.short_name(func), c.text);
+        let named: Vec<_> = c.named.iter().zip(&divided).collect();
+        let parts = self.shown_names(text, &named, range);
+        let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
+        Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))
+    }
+
+    /// `text`, then what each name holds: `: a is 3, b is 1`.
+    fn shown_names(&mut self, text: String, named: &[(&Named, &Read)], range: TextRange) -> Vec<InterpPart> {
+        let (mut parts, mut before) = (Vec::new(), text);
         // What is divided is shown, and not what the division gives.
-        for (k, n) in c.named.iter().enumerate().filter(|(_, n)| n.part.is_none()) {
+        for (k, (n, read)) in named.iter().enumerate().filter(|(_, (n, _))| n.part.is_none()) {
             before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
             parts.push(InterpPart::Text(std::mem::take(&mut before)));
-            let mut read = self.read_named(&divided[k], range);
-            read = self.kind_text(read, n.asks, range);
+            let read = self.read_named(read, range);
+            let read = self.kind_text(read, n.asks, range);
             parts.push(InterpPart::Expr(read));
         }
         if !before.is_empty() {
             parts.push(InterpPart::Text(before));
         }
-        let message = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
-        Some(Stmt::Expr(self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range)))
+        parts
+    }
+
+    /// The same for what the conditions `sums` name of the fields of `tmp`,
+    /// each once.
+    pub(super) fn shown_parts(
+        &mut self,
+        text: String,
+        tmp: LocalId,
+        sums: &[Clause],
+        range: TextRange,
+    ) -> Vec<InterpPart> {
+        let mut names: Vec<&Named> = Vec::new();
+        for n in sums.iter().flat_map(|c| &c.named).filter(|n| n.part.is_none()) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        let read = |n: &&'_ Named| Read { local: tmp, path: &[], asks: n.asks, ty: n.ty, part: None };
+        let reads: Vec<Read> = names.iter().map(|n| Read { path: &n.path, ..read(n) }).collect();
+        let named: Vec<_> = names.iter().copied().zip(&reads).collect();
+        self.shown_names(text, &named, range)
     }
 
     /// The value `read` of what `asks` says, as a message shows it: `null`,
@@ -602,7 +630,7 @@ impl BodyCk<'_> {
     }
 
     /// The type of the field of a `ty` that `path` leads to.
-    fn part_ty(&mut self, ty: Ty, path: &[usize]) -> Ty {
+    pub(super) fn part_ty(&mut self, ty: Ty, path: &[usize]) -> Ty {
         let mut ty = ty;
         for &index in path {
             let Some((adt, args)) = self.cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return ty };

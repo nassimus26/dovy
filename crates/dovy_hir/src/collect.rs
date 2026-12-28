@@ -10,7 +10,7 @@ use dovy_syntax::ast::{AstNode, FunDecl};
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange};
 
 use crate::annotations;
-use crate::contracts::fields::Unread;
+use crate::contracts::fields::{Unread, UnreadCond};
 use crate::within::Within;
 use crate::{
     AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, GenericParam, Hir, Impl, Param, ParamId,
@@ -309,6 +309,7 @@ pub(crate) struct Cx {
     /// The clauses to read once every type has its fields, and whether
     /// each has.
     pub(crate) unread_clauses: Vec<Unread>,
+    pub(crate) unread_conds: Vec<UnreadCond>,
     pub(crate) fields_known: bool,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
@@ -970,14 +971,18 @@ impl Cx {
             return self.opaque_cond(name, file, &expr, t, inherited);
         }
         let is_counted = self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a)));
+        if !is_counted && self.hir.adt_of(t).is_some_and(|(a, _)| self.hir.adt(a).kind == AdtKind::Value) {
+            return Some(self.fields_cond(name, file, &expr, t, inherited));
+        }
         let base = base_of(t, is_counted);
-        let Read { subject, set, form, bounds } = match read(&expr, base) {
+        let found = match (read(&expr, base), base) {
+            (Ok(found), _) => Ok((found, Vec::new())),
+            (Err(range), Base::Float(_)) => Err((range, "is not a bound on a float", NOT_BOUNDS)),
+            _ => self.summed_cond(&expr, t, base).map_err(|range| (range, "is not read yet", UNREAD)),
+        };
+        let (Read { subject, set, form, bounds }, sums) = match found {
             Ok(found) => found,
-            Err(range) => {
-                let (what, help) = match base {
-                    Base::Float(_) => ("is not a bound on a float", NOT_BOUNDS),
-                    _ => ("is not read yet", UNREAD),
-                };
+            Err((range, what, help)) => {
                 let what = format!("this part of the condition of `{name}` {what}");
                 self.error(file, range, what, Some(help.into()));
                 return inherited;
@@ -987,6 +992,7 @@ impl Cx {
             Subject::It | Subject::Float => (matches!(t, Ty::Int(_) | Ty::Float(_)), "`it`", "a number"),
             Subject::Count => (is_counted, "`it.count`", "a `List`, a `Map` or a `Set`"),
             Subject::Bytes => (t == Ty::Str, "`it.byteCount`", "a `String`"),
+            Subject::Fields => (true, "its fields", "a value"),
         };
         if !fits {
             let shown = self.show(t);
@@ -999,10 +1005,11 @@ impl Cx {
             return inherited;
         }
         let text = one_line(&expr.text().to_string());
-        let mut cond = Cond { name, text, subject, set, form, bounds, ty: t, opaque: Vec::new() };
+        let mut cond = Cond { name, text, subject, set, form, bounds, ty: t, sums, opaque: Vec::new() };
         if let Some(i) = inherited {
             let first = self.hir.conds[i as usize].clone();
             cond.opaque = first.opaque;
+            cond.sums.splice(0..0, first.sums);
             if first.subject == subject {
                 cond.set = cond.set.intersect(&first.set);
                 cond.form = crate::check::prove::Form::All(vec![first.form, cond.form]);
@@ -1031,6 +1038,64 @@ impl Cx {
         Some(self.hir.conds.len() as u32 - 1)
     }
 
+    /// The condition of an alias on a value, read once its type has its
+    /// fields.
+    fn fields_cond(&mut self, name: String, file: usize, expr: &SyntaxNode, t: Ty, first: Option<u32>) -> u32 {
+        use crate::check::prove::Form;
+        use crate::conds::{Cond, Set, Subject, one_line};
+        let own = one_line(&expr.text().to_string());
+        let outer = first.map(|i| &self.hir.conds[i as usize]);
+        let cond = Cond {
+            name,
+            text: outer.map_or(own.clone(), |c| format!("{} and {own}", c.text)),
+            subject: Subject::Fields,
+            set: Set::all(),
+            form: Form::All(Vec::new()),
+            bounds: None,
+            ty: t,
+            sums: Vec::new(),
+            opaque: outer.map(|c| c.opaque.clone()).unwrap_or_default(),
+        };
+        self.hir.conds.push(cond);
+        let at = self.hir.conds.len() as u32 - 1;
+        self.unread_conds.push(UnreadCond { at, first, file, expr: expr.clone() });
+        at
+    }
+
+    /// The condition of an alias on a `t` with a part that no set of
+    /// intervals says: the set of the other parts, and those as clauses.
+    fn summed_cond(
+        &mut self,
+        expr: &SyntaxNode,
+        t: Ty,
+        base: crate::conds::Base,
+    ) -> Result<(crate::conds::Read, Vec<crate::contracts::Clause>), TextRange> {
+        use crate::check::prove::Form;
+        use crate::conds::{Read, Set, Subject, each_part, read};
+        let subject = match t {
+            Ty::Int(_) => Subject::It,
+            Ty::Str => Subject::Bytes,
+            _ => Subject::Count,
+        };
+        let it = [Param { name: "it".into(), ty: t, default: None, inout: false, lazy: false, variadic: false }];
+        let (mut set, mut forms, mut sums) = (Set::all(), Vec::new(), Vec::new());
+        for part in each_part(expr) {
+            match read(&part, base) {
+                Ok(found) if found.subject == subject => {
+                    set = set.intersect(&found.set);
+                    forms.push(found.form);
+                }
+                _ => {
+                    let none = crate::contracts::nothing_inside();
+                    let clause =
+                        crate::contracts::read_condition(&self.hir, none, &self.counted(), &part, &it, None, false);
+                    sums.push(clause.map_err(|e| e.0)?);
+                }
+            }
+        }
+        Ok((Read { subject, set, form: Form::All(forms), bounds: None }, sums))
+    }
+
     /// The condition of an alias that calls a predicate (32.7).
     fn opaque_cond(
         &mut self,
@@ -1042,26 +1107,27 @@ impl Cx {
     ) -> Option<u32> {
         use crate::check::prove::Form;
         use crate::conds::{Cond, NOT_BOUNDS, Set, Subject, UNREAD};
-        use crate::contracts::no_field;
         let it = [Param { name: "it".into(), ty: t, default: None, inout: false, lazy: false, variadic: false }];
-        let mut clause =
-            match crate::contracts::read_condition(&self.hir, &no_field, &self.counted(), expr, &it, None, false) {
-                Ok(clause) => clause,
-                Err((range, _, help)) => {
-                    let (what, help) = if help == crate::contracts::NOT_BOUNDS {
-                        ("is not a bound on a float", NOT_BOUNDS)
-                    } else {
-                        ("is not read yet", UNREAD)
-                    };
-                    self.error(
-                        file,
-                        range,
-                        format!("this part of the condition of `{name}` {what}"),
-                        Some(help.into()),
-                    );
-                    return inherited;
-                }
-            };
+        let mut clause = match crate::contracts::read_condition(
+            &self.hir,
+            crate::contracts::nothing_inside(),
+            &self.counted(),
+            expr,
+            &it,
+            None,
+            false,
+        ) {
+            Ok(clause) => clause,
+            Err((range, _, help)) => {
+                let (what, help) = if help == crate::contracts::NOT_BOUNDS {
+                    ("is not a bound on a float", NOT_BOUNDS)
+                } else {
+                    ("is not read yet", UNREAD)
+                };
+                self.error(file, range, format!("this part of the condition of `{name}` {what}"), Some(help.into()));
+                return inherited;
+            }
+        };
         clause.calls.iter_mut().for_each(|c| c.file = file);
         let subject = match t {
             Ty::Int(_) => Subject::It,
@@ -1071,11 +1137,12 @@ impl Cx {
         };
         let text = clause.text.clone();
         let (set, form, opaque) = (Set::all(), Form::All(Vec::new()), Vec::new());
-        let mut cond = Cond { name, text, subject, set, form, bounds: None, ty: t, opaque };
+        let mut cond = Cond { name, text, subject, set, form, bounds: None, ty: t, sums: Vec::new(), opaque };
         if let Some(i) = inherited {
             let first = self.hir.conds[i as usize].clone();
             cond.text = format!("{} and {}", first.text, cond.text);
             (cond.set, cond.form, cond.bounds, cond.opaque) = (first.set, first.form, first.bounds, first.opaque);
+            cond.sums = first.sums;
         }
         cond.opaque.push(clause);
         self.hir.conds.push(cond);
@@ -2104,6 +2171,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         unproved: Vec::new(),
         callers: Default::default(),
         unread_clauses: Vec::new(),
+        unread_conds: Vec::new(),
         fields_known: false,
         diags: Vec::new(),
         pkgs: crate::packages::Packages::with_scopes(layout),

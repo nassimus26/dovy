@@ -1036,12 +1036,49 @@ internal value UnreadClauses(
     internal within: Int,
 )
 
+// The condition of an alias on a value, which names its fields (32.2): where
+// it is in the conditions of the program, and that of the alias it is
+// written on, or -1.
+internal value UnreadCond(
+    internal at: Int,
+    internal first: Int,
+    internal file: Int,
+    internal tree: Tree,
+    internal expr: Int,
+)
+
+// What a condition on a value that this stage does not read is told.
+const FIELDS_UNREAD: String =
+    "for now a condition on a value compares sums of its integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a field is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)"
+
 extend Collector {
+    // Reads the conditions that wait for the fields of the types.
+    fun readConds() {
+        let all = unreadConds
+        unreadConds = []
+        for u in all {
+            let cond = program.conds[u.at]
+            let it = Param("it", cond.ty, -1, false, false, false)
+            let within = UnreadClauses(-1, u.file, u.tree, u.expr, true, null, -1)
+            let reader = readerOf(within, [it])
+            let clause = reader.readCondition(u.expr)
+            if u.first >= 0 {
+                cond.sums = program.conds[u.first].sums
+            }
+            if clause != null {
+                cond.sums.add(clause)
+            } else {
+                problem(u.file, u.tree, reader.at, reader.why, if reader.help == CLAUSE_HELP then FIELDS_UNREAD else reader.help)
+            }
+        }
+    }
+
     // The types whose count a condition can name.
     internal fun countedTypes(): List<Int> = COUNTED.map { name -> preludeAdt(name) }
 
     // Reads the clauses that wait for the fields of the types.
     internal fun readClauses() {
+        self.readConds()
         let all = unreadClauses
         unreadClauses = []
         for u in all {
@@ -1143,6 +1180,25 @@ extend Collector {
         return false
     }
 
+    // What reads the clauses of `u`, which name `params`.
+    fun readerOf(u: UnreadClauses, params: List<Param>): ClauseReader {
+        let types = program.types
+        return ClauseReader(
+            u.tree,
+            params,
+            countedTypes(),
+            { t: Type -> types.adtOf(t) },
+            { t: Type, name: String -> self.clauseField(u, t, name) },
+            { t: Type, at: Int -> self.kindAt(u, t, at) },
+            { t: Type -> self.enumOf(types.inner(t) ?? t) },
+            { adt: Int -> self.ownEq(adt) },
+            { adt: Int, n: Int ->
+                let v = program.adts[adt].variants[n]
+                (v.name, v.fields.isEmpty)
+            },
+        )
+    }
+
     // The `requires` and `ensures` written after the signature of `u`.
     fun contractOf(u: UnreadClauses, params: List<Param>): List<Clause> {
         let file = u.file
@@ -1166,21 +1222,7 @@ extend Collector {
                     }
                 }
             }
-            let types = program.types
-            let reader = ClauseReader(
-                tree,
-                params,
-                countedTypes(),
-                { t: Type -> types.adtOf(t) },
-                { t: Type, name: String -> self.clauseField(u, t, name) },
-                { t: Type, at: Int -> self.kindAt(u, t, at) },
-                { t: Type -> self.enumOf(types.inner(t) ?? t) },
-                { adt: Int -> self.ownEq(adt) },
-                { adt: Int, n: Int ->
-                    let v = program.adts[adt].variants[n]
-                    (v.name, v.fields.isEmpty)
-                },
-            )
+            let reader = readerOf(u, params)
             let clause = reader.read(node, ensures, u.ret)
             if clause != null {
                 for c in clause.calls {

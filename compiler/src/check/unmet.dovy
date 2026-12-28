@@ -8,7 +8,7 @@
 // crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, UNIT, BOOL, STR, NEVER}
-import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, Within, paramWhole}
+import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, Within, paramWhole}
 
 // An argument of a constructor held in a temporary: its position, the
 // local, and its type.
@@ -22,7 +22,7 @@ internal value FieldPart(internal owner: String, internal name: String, internal
 // of the constraints of 24.1.
 fun must(cond: TypeCond): String {
     let other = "must meet `${cond.text}`"
-    if cond.bounds != null or not cond.opaque.isEmpty or cond.set.spans.count != 1 {
+    if cond.bounds != null or cond.subject == OF_FIELDS or not cond.opaque.isEmpty or not cond.sums.isEmpty or cond.set.spans.count != 1 {
         return other
     }
     let what = match cond.subject {

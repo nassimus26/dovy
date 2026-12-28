@@ -144,6 +144,22 @@ extend BodyCk {
                 }
             }
         }
+        // The fields that the condition of a type names.
+        for m in met {
+            for c in program.conds[m.cond].sums {
+                for n in c.named {
+                    out.ask(m.local, partBelow([], n))
+                }
+            }
+        }
+        for a in asks {
+            let of = placePath(a.target) ?? continue
+            for c in program.conds[a.cond].sums {
+                for n in c.named {
+                    out.ask(of.local, partBelow(of.path, n))
+                }
+            }
+        }
         let own = clausesOf(func, true)
         for c in own {
             for n in c.named {

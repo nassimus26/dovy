@@ -267,8 +267,8 @@ extend FactFlow {
             if what != null {
                 each = one.named.map { _ -> what }
             }
-            let isWhole = each.count == one.named.count
-            out.add(if calls == null or not isWhole then null else self.saidOfAll(one, each, calls))
+            let whole = self.parted(one, each)
+            out.add(if calls == null or whole == null then null else self.saidOfAll(one, whole, calls))
         }
         return out
     }

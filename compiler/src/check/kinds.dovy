@@ -7,7 +7,7 @@
 // crates/dovy_hir/src/check/flow/kinds.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, BOOL, STR}
-import hir.{AdtKind, Asks, ClauseName, FuncKind, Exact, Form, Ineq, Linear, Program, constantSum, exact, small}
+import hir.{AdtKind, Asks, Clause, ClauseName, FuncKind, Exact, Form, Ineq, Linear, Program, constantSum, exact, small}
 
 // What the patterns of a `match` ask of its subject: the integer it is, or
 // the variant, or whether it is true; whether it is null; and of which
@@ -21,18 +21,23 @@ internal value MatchSubject(
 // The types that the clauses of the program test for, in the order of the
 // functions.
 internal fun testedFor(program: Program): List<Type> {
-    var out: List<Type> = []
+    var all: List<Clause> = []
     for f in program.contracts.keys.sorted() {
-        for c in program.contracts[f] ?? [] {
-            for n in c.named {
-                match n.asks {
-                    Asks.Is(t) -> {
-                        if not out.contains(t) {
-                            out.add(t)
-                        }
+        all.addAll(program.contracts[f] ?? [])
+    }
+    for c in program.conds {
+        all.addAll(c.sums)
+    }
+    var out: List<Type> = []
+    for c in all {
+        for n in c.named {
+            match n.asks {
+                Asks.Is(t) -> {
+                    if not out.contains(t) {
+                        out.add(t)
                     }
-                    else       -> {}
                 }
+                else       -> {}
             }
         }
     }
