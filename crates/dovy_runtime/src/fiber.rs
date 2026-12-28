@@ -7226,24 +7226,23 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                 // A replay computes the value in the fiber the recording
                 // names, when it says so; a fiber that found the value
                 // computed, or waited for it, waits here until it is.
-                if (*o).state.load(Ordering::Acquire) == 0 && crate::record::once_turn(named) {
+                if (*o).state.load(Ordering::Acquire) == 0 && crate::record::once_turn(named, &(*o).state) {
                     lock();
+                    note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
                     unlock();
                     return 1;
                 }
                 if (*o).state.load(Ordering::Acquire) == 1 {
-                    crate::record::once_wait();
+                    crate::record::once_wait(&(*o).state);
                 }
                 continue;
             }
             lock();
             match (*o).state.load(Ordering::Acquire) {
                 0 => {
-                    if core::ffi::CStr::from_ptr(name.cast()).to_bytes() == ROOT_SCOPE_NAME {
-                        ROOT_SCOPE.store(o, Ordering::Relaxed);
-                    }
+                    note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
                     if recorded {
@@ -7364,6 +7363,17 @@ static ROOT_SCOPE: AtomicPtr<Once> = AtomicPtr::new(null_mut());
 
 /// The name of the `lazy let` that holds the root scope, in the prelude.
 const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
+
+/// Keeps the cell `o` when it is the root scope's.
+///
+/// # Safety
+/// `name` is a C string.
+unsafe fn note_root_scope(o: *mut Once, name: *const u8) {
+    // SAFETY: guaranteed by the caller.
+    if unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == ROOT_SCOPE_NAME {
+        ROOT_SCOPE.store(o, Ordering::Relaxed);
+    }
+}
 
 /// At the end of the program: close the root scope, whose tasks may still
 /// run, and wait for them. They read `lazy let`s, those computed after the
