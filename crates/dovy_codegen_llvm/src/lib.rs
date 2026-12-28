@@ -1055,7 +1055,7 @@ impl<'p> Module<'p> {
         // blocks are then counted without atomic steps (chapter 10.4).
         // Foreign code could start threads the runtime never sees.
         let closed = self.program.foreigns.is_empty() && self.program.exports.is_empty();
-        let start = if closed { "dovy_rt_main_closed" } else { "dovy_rt_main" };
+        let start = dovy_codegen::runtime_main(closed);
         self.runtime(start, &["i32", "ptr", "ptr"], Some("i32"), false);
         let _ = write!(
             self.code,

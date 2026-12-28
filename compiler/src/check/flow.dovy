@@ -2348,6 +2348,13 @@ internal class FactFlow(internal ck: BodyCk) {
             st = leave().knowing(form)
             if arm.pat >= 0 {
                 bind(arm.pat, v)
+                // A name for the whole subject holds the subject's value:
+                // what the predicates of its type say is said of both.
+                let named = body.pats[arm.pat]
+                if x.a >= 0 and (named.kind == P_BIND or (named.kind == P_TYPE and named.a >= 0)) {
+                    self.holdsValue(named.a, [], x.a)
+                    self.begun(named.a)
+                }
             }
             if arm.guard >= 0 {
                 let t = self.test(arm.guard)

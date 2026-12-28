@@ -406,7 +406,7 @@ fun entryPoints(program: Program, out: NativeOutput): List<(Int, Int)> {
         winEntryUnwind(out, start, asm.size - start)
     }
     asm.leaSymbol(if win then R8 else RDX, ENTRY_SYMBOL, 0)
-    asm.call(if closed then "dovy_rt_main_closed" else "dovy_rt_main")
+    asm.call(runtimeMain(program, closed))
     asm.leave()
     asm.ret()
     out.functions.add(DefinedFunction("main", start, asm.size - start, true, false))

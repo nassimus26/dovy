@@ -1975,6 +1975,14 @@ impl Flow<'_, '_> {
             self.st = here.with(&says);
             if let Some(p) = a.pat {
                 self.bind(p, v);
+                // A name for the whole subject holds the subject's value:
+                // what the predicates of its type say is said of both.
+                if let (Some(s), PatKind::Bind(l) | PatKind::Type { bind: Some(l), .. }) =
+                    (scrutinee, self.ck.body.pats[p.0 as usize].kind.clone())
+                {
+                    self.holds_value((l, Vec::new()), Some(s));
+                    self.begun(l);
+                }
             }
             if let Some(g) = a.guard {
                 let t = self.test(g);

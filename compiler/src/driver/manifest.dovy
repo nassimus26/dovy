@@ -108,7 +108,8 @@ internal class Manifest(pub name: String) {
     // `[profile] flight-recorder` (chapter 20.9), as every object of the
     // program carries it: bit 0 when it is off, then in 7 bits the looks a
     // second, then in 3 bits the size, 1 for 1 MB, 2 for 2 MB, 3 for 4 MB
-    // up to 7 for 64 MB; 0 for what is not given.
+    // up to 7 for 64 MB; 0 for what is not given. Then `MONITOR_OFF`, for
+    // `[profile] monitor = false`.
     pub var recorder: Int = 0
     pub var runtimes: List<String>? = null
     // `[target.NAME] runner` (19.12): the program that runs the tests
@@ -604,6 +605,11 @@ pub fun blankSeparated(text: String): List<String> {
     }
     return words
 }
+
+// In `Manifest.recorder`, `[profile] monitor = false` (chapter 20.6): the
+// program is built without what answers `dovy monitor` and `dovy profile`,
+// and without the flight recorder.
+pub const MONITOR_OFF: Int = 2048
 
 // `[profile] flight-recorder`: `false`, or a table with `rate` and `size`;
 // packed as `Manifest.recorder` says.
@@ -1234,8 +1240,15 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         if recorder != null {
             m.recorder = recorderOf(recorder)?
         }
+        let monitor = memberOf(t, "monitor")
+        if monitor != null {
+            let on = boolOf(monitor) ?? return Err("[profile] monitor = ${shown(monitor)}: write true or false")
+            if not on {
+                m.recorder += MONITOR_OFF
+            }
+        }
         for p in sortedMembers(t) {
-            if not ["dev", "release", "runtime", "flight-recorder"].contains(p.key) {
+            if not ["dev", "release", "runtime", "flight-recorder", "monitor"].contains(p.key) {
                 return Err("[profile.${p.key}]: unknown profile; the profiles are `dev` and `release`")
             }
         }

@@ -56,8 +56,20 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// `fun main`. A C library has no `main`, and sets up its runtime at the
 /// first call from C (chapter 15.2). `entry` is passed rather than linked
 /// by name so that the same runtime archive serves both.
+///
+/// A program built this way answers `dovy monitor` and `dovy profile` and
+/// keeps a flight recording (chapter 20.6); one built with
+/// `[profile] monitor = false` enters through [`dovy_rt_main_bare`], and
+/// the code of those is left out of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    diag::use_monitor();
+    dovy_rt_main_bare(argc, argv, entry)
+}
+
+/// [`dovy_rt_main`] for a program built with `[profile] monitor = false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_bare(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
     sys::tune_allocator();
     start_counting();
     stats::init();
@@ -498,6 +510,14 @@ fn atomic(c: u64) -> bool {
 pub extern "C" fn dovy_rt_main_closed(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
     SOLO.store(true, Ordering::Relaxed);
     dovy_rt_main(argc, argv, entry)
+}
+
+/// [`dovy_rt_main_closed`] for a program built with
+/// `[profile] monitor = false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_closed_bare(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    SOLO.store(true, Ordering::Relaxed);
+    dovy_rt_main_bare(argc, argv, entry)
 }
 
 /// The count word, read once.

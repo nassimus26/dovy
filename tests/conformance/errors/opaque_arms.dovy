@@ -1,0 +1,49 @@
+// The name an arm gives its subject says nothing of another value (32.7):
+// the subject once it is changed, another list, or the subject in an arm
+// that did not test it.
+
+type Sorted = List<Int> where ord(it)
+fun ord(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+fun need(x: List<Int>): Int
+    requires x is Sorted
+{
+    return x.count
+}
+fun a(l: List<Int>): Int {
+    var k = l
+    return match k {
+        m is Sorted -> {
+            k = [3, 1]
+            need(k) + need(m)
+        }
+        else -> -1
+    }
+}
+fun b(l: List<Int>, o: List<Int>): Int = match l {
+    m is Sorted -> need(o)
+    else -> -1
+}
+fun c(l: List<Int>): Int {
+    var k = l
+    return match k {
+        m is Sorted -> {
+            k.add(0)
+            need(k)
+        }
+        else -> need(l)
+    }
+}
+fun d(l: List<Int>): Int = match l {
+    m is Sorted -> 1
+    n -> need(n) + need(l)
+}
+fun main() {
+    print(a([1]) + b([1], [2]) + c([1]) + d([1]))
+}

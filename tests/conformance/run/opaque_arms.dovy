@@ -1,0 +1,55 @@
+// The name an arm of a `match` gives its subject holds the subject's value:
+// what the predicate of the arm's type (32.7) says is known of both, until
+// the subject is changed.
+
+type Sorted = List<Int> where ord(it)
+
+fun ord(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun need(x: List<Int>): Int
+    requires x is Sorted
+{
+    return x.count
+}
+
+fun both(l: List<Int>): Int = match l {
+    m is Sorted -> need(l) * 10 + need(m)
+    else -> -1
+}
+
+fun kept(l: List<Int>): Int {
+    let k = l
+    return match k {
+        m is Sorted if need(k) > 1 -> need(m) + 100
+        m is Sorted -> need(k)
+        else -> -1
+    }
+}
+
+fun later(l: List<Int>): Int {
+    var k = l
+    return match k {
+        m is Sorted -> {
+            let before = need(k)
+            k = [9, 1]
+            before + need(m) + k.count
+        }
+        else -> -1
+    }
+}
+
+fun main() {
+    print(both([1, 2, 3]))
+    print(both([3, 1]))
+    print(kept([1, 2]))
+    print(kept([5]))
+    print(kept([2, 1]))
+    print(later([4, 6]))
+}
