@@ -1435,12 +1435,22 @@ extend Collector {
         if all.isEmpty {
             return
         }
-        // Code the compiler writes without a source has no place for a
-        // check.
-        if spot == null and not forwarders.contains(f) {
+        // A field that is a member of the trait checks an `ensures` where it
+        // is read as one. The rest has no place for a check.
+        if spot == null and propertySpots[f] == null and not forwarders.contains(f) and not self.readsField(f) {
             contractProblem(f, "the contract of `$up` is not checked yet in what stands for it here", "write the member as a function (32.16)")
         }
         program.contracts[f] = all
+    }
+
+    // Whether `f` is the property made from a field of its type.
+    fun readsField(f: Int): Bool {
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Method or def.owner < 0 or def.params.count > 0 {
+            return false
+        }
+        let adt = program.adts[def.owner]
+        return adt.fields.any { x -> def.name == "${adt.name}.${x.name}" }
     }
 
     // Reported where the name of `f` is written, or its type's.

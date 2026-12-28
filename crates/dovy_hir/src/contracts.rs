@@ -1098,8 +1098,13 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
         cx.hir.contracts.remove(&f);
         return;
     }
-    // Code the compiler writes without a source has no place for a check.
-    if !matches!(cx.sources[f.0 as usize], Source::Fun { .. } | Source::Generated { .. }) {
+    // A field that is a member of the trait checks an `ensures` where it is
+    // read as one. The rest has no place for a check.
+    let checked = matches!(
+        cx.sources[f.0 as usize],
+        Source::Fun { .. } | Source::Generated { .. } | Source::FieldGetter { .. } | Source::LazyField { .. }
+    );
+    if !checked {
         let what = format!("the contract of `{}` is not checked yet in what stands for it here", name(cx, of[0]));
         cx.error(span.file, span.range, what, Some("write the member as a function (32.16)".into()));
     }

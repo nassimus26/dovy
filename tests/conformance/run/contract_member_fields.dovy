@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A member of a trait with a contract that is a field of the type, or a
+// `lazy let`, checks the `ensures` where it is read as the member (32.6).
+
+trait Sized {
+    get size: Int
+        ensures result >= 0
+    get title: String
+        ensures result != ""
+}
+
+class Box(pub size: Int, pub var title: String) : Sized
+
+class Made(n: Int) : Sized {
+    pub lazy let size: Int = n * 2
+    pub get title: String = "made"
+}
+
+value Crate(pub size: Int, pub title: String) : Sized
+
+fun half(s: any Sized): Int = s.size / 2
+
+fun doubled<S: Sized>(s: S): Int = s.size + s.size
+
+fun shown(run: () -> Int) {
+    let got = catchFailure { run() }
+    print(match got {
+        Ok(n)  -> "$n"
+        Err(e) -> e.message
+    })
+}
+
+fun main() {
+    shown { half(Box(8, "a")) }
+    shown { half(Box(-8, "a")) }
+    shown { doubled(Crate(3, "c")) }
+    shown { doubled(Crate(-3, "c")) }
+    shown { half(Made(2)) }
+    shown { half(Made(-2)) }
+    // Read as a field, it is what it holds.
+    print(Box(-8, "a").size)
+    let b = Box(1, "a")
+    let s: any Sized = b
+    print(s.title)
+    b.title = ""
+    shown { s.title.byteCount }
+}
