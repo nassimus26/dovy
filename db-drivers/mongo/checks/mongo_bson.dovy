@@ -8,7 +8,7 @@
 // crates/dovy_cli/tests/mongo.rs.
 
 import mongo
-import mongo.{Bson, Document, Field, ObjectId}
+import mongo.{Bson, Document, ObjectId}
 
 value Address(city: String, zip: String)
 
@@ -20,6 +20,73 @@ value Person(
     tags: List<String>,
     address: Address,
 )
+
+value Tag(name: String, extra: Document)
+
+enum Note {
+    Plain
+    Rich(body: Document, at: Bson)
+}
+
+// The program's own type, with the name of one of the driver's.
+value Field(key: String, n: Int)
+
+@Naming(NamingStyle.Snake)
+value Team(
+    members: List<Document>,
+    byName: Map<String, Bson>,
+    lead: ObjectId?,
+    other: ObjectId?,
+    @Name("t") tag: Tag,
+    notes: List<Note>,
+    pair: (Int, Bson),
+    own: List<Field>,
+    @Skip hidden: Int = 7,
+    @SkipNull empty: String? = null,
+)
+
+// BSON inside a list, a map, a field, a variant or a tuple is kept as it is,
+// both ways (24.6).
+fun nested(id: ObjectId): Result<Unit, mongo.MongoError> {
+    let b = Document().with("b", Bson.Int32(1))
+    print(
+        Document().with("members", [b]).with(
+            "in",
+            Document().with("\$in", [id, id]),
+        ).with("map", ["x": [b]]),
+    )
+    print(
+        Document().with(
+            "many",
+            [Bson.Int32(1), Bson.MinKey, Bson.ObjectId(id.bytes)],
+        ).get("many")?.asList?.map { mongo.encode(Document().with("v", it)).hex() },
+    )
+    let some: Document? = b
+    let none: Document? = null
+    print("${Document().with("some", some).with("none", none).with("pair", (b, 2))}")
+    let team = Team(
+        [b, Document()],
+        ["regex": Bson.Regex("^a", "i"), "when": Bson.DateTime(5), "half": Bson.Double(0.5)],
+        id,
+        null,
+        Tag("red", b),
+        [Note.Plain, Note.Rich(b, Bson.Timestamp(9))],
+        (1, Bson.Binary(4, "xy".bytes())),
+        [Field("k", 3)],
+    )
+    let d = mongo.toDocument(team)
+    print(d)
+    let bytes = mongo.encode(d)
+    let back: Team = mongo.fromDocument(mongo.decode(bytes)?)?
+    print(
+        "read back the same: ${mongo.encode(mongo.toDocument(back)).hex() == bytes.hex()}, ${back.lead}, ${back.other}, ${back.members}, ${back.tag.extra}",
+    )
+    let lists: List<Document> = mongo.fromBson(Bson.Array([Bson.Doc(b)]))?
+    print(lists)
+    let wrong: Result<List<Document>, mongo.MongoError> = mongo.fromBson(Bson.Array([Bson.Int32(1)]))
+    print(wrong)
+    return Ok(())
+}
 
 fun main(): Result<Unit, mongo.MongoError> {
     let hello = mongo.encode(Document().with("hello", "world"))
@@ -65,24 +132,24 @@ fun main(): Result<Unit, mongo.MongoError> {
     let id =
         ObjectId.fromHex("507f1f77bcf86cd799439011") ?? return Err(mongo.MongoError(0, "", "no id"))
     let all = Document([
-        Field("double", Bson.Double(-1.25)),
-        Field("string", Bson.Str("héllo")),
-        Field("doc", Bson.Doc(Document().with("a", Bson.Int32(1)))),
-        Field("array", Bson.Array([Bson.Bool(true), Bson.Null])),
-        Field(
+        mongo.Field("double", Bson.Double(-1.25)),
+        mongo.Field("string", Bson.Str("héllo")),
+        mongo.Field("doc", Bson.Doc(Document().with("a", Bson.Int32(1)))),
+        mongo.Field("array", Bson.Array([Bson.Bool(true), Bson.Null])),
+        mongo.Field(
             "binary",
             Bson.Binary(4, Bytes.fromHex("00112233445566778899aabbccddeeff") ?? Bytes.empty()),
         ),
-        Field("oid", Bson.ObjectId(id.bytes)),
-        Field("bool", Bson.Bool(false)),
-        Field("date", Bson.DateTime(1700000000123)),
-        Field("null", Bson.Null),
-        Field("regex", Bson.Regex("^a.*", "i")),
-        Field("int32", Bson.Int32(-7)),
-        Field("timestamp", Bson.Timestamp((1700000000 << 32) | 3)),
-        Field("int64", Bson.Int64(-9007199254740993)),
-        Field("min", Bson.MinKey),
-        Field("max", Bson.MaxKey),
+        mongo.Field("oid", Bson.ObjectId(id.bytes)),
+        mongo.Field("bool", Bson.Bool(false)),
+        mongo.Field("date", Bson.DateTime(1700000000123)),
+        mongo.Field("null", Bson.Null),
+        mongo.Field("regex", Bson.Regex("^a.*", "i")),
+        mongo.Field("int32", Bson.Int32(-7)),
+        mongo.Field("timestamp", Bson.Timestamp((1700000000 << 32) | 3)),
+        mongo.Field("int64", Bson.Int64(-9007199254740993)),
+        mongo.Field("min", Bson.MinKey),
+        mongo.Field("max", Bson.MaxKey),
     ])
     let bytes = mongo.encode(all)
     let read = mongo.decode(bytes)?
@@ -111,5 +178,6 @@ fun main(): Result<Unit, mongo.MongoError> {
         Err(e) -> print(e)
     }
     print(Document.parse("[1]"))
+    nested(id)?
     return Ok(())
 }
