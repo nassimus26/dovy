@@ -84,6 +84,7 @@ pub(crate) struct Fiber {
     stack: Vec<Frame>,
     dying: Vec<u64>,
     dying_busy: bool,
+    cycles: crate::Cycles,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Its context values (chapter 11.9): a counted frame, or 0.
     pub context: u64,
@@ -436,6 +437,7 @@ impl Machine<'_> {
         f.stack = std::mem::take(&mut self.stack);
         f.dying = std::mem::take(&mut self.dying);
         f.dying_busy = self.dying_busy;
+        f.cycles = std::mem::take(&mut self.cycles);
     }
 
     fn restore(&mut self, me: usize) {
@@ -444,6 +446,7 @@ impl Machine<'_> {
         self.stack = std::mem::take(&mut f.stack);
         self.dying = std::mem::take(&mut f.dying);
         self.dying_busy = f.dying_busy;
+        self.cycles = std::mem::take(&mut f.cycles);
     }
 
     fn switch_to(&mut self, n: usize) -> Result<(), Raise> {
@@ -527,10 +530,35 @@ impl Machine<'_> {
             self.sched.fibers[me].parked = Some(if cancellable { Park::Wait(f) } else { Park::None });
             self.park()?;
         }
+        self.adopt(f)?;
         if cancellable {
             self.fail_if_cancelled()?;
         }
         Ok(())
+    }
+
+    /// Take over the candidates of the cycle collector of `f`, when it has
+    /// finished: its objects belong to the current fiber now, which waits
+    /// for a task here, where any code may run.
+    fn adopt(&mut self, f: usize) -> Result<(), Raise> {
+        if f == self.sched.cur || !self.sched.fibers[f].done {
+            return Ok(());
+        }
+        let from = std::mem::take(&mut self.sched.fibers[f].cycles);
+        self.cycles.roots.extend(from.roots);
+        self.cycles.waiting |= from.waiting;
+        if self.cycles.waiting || self.cycles.roots.len() >= self.cycles.limit {
+            self.collect(true)?;
+        }
+        Ok(())
+    }
+
+    /// At the end of the program: the candidates that finished fibers
+    /// left and no fiber took over.
+    pub(crate) fn adopt_ended(&mut self) {
+        for f in self.sched.fibers.iter_mut().filter(|f| f.done) {
+            self.cycles.roots.append(&mut f.cycles.roots);
+        }
     }
 
     /// The wait for a task at the end of the block holding it: as in the
@@ -546,6 +574,7 @@ impl Machine<'_> {
                 self.sched.fibers[me].parked = Some(Park::Join(f));
                 self.park()?;
             }
+            self.adopt(f)?;
         }
         let now = self.sched.fibers[me].cancel;
         if now == TASK_FAILED || (now != 0 && before == 0) {

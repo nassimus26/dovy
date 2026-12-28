@@ -322,7 +322,7 @@ Then, at "thirty percent less memory", the bars change to peak memory during the
 (25% less), 3.00 against 3.09 (3%), 2.78 against 3.45 (19%), 4.23 against 5.10 (17%), 4.57 against 6.55 (30%). Small
 print: "Apple M5 Pro, same model, batch, seed, data and tokenizer". The vocabulary bar stays on screen: the voice says
 "four tasks out of five". These are the figures of `site/genta.html#benchmark`, from the GENTA rewrite's
-`benchmarks/2026-12-24-gpu-learning.md` (branch `claude/genta-gpu-tape-b48fd8` of dovy-genta on 24 December: check it
+`benchmarks/2026-12-24-gpu-learning.md` (on a branch of dovy-genta on 24 December: check it
 is merged before the video quotes it).
 
 ### What rendering needs that the repository does not hold
@@ -429,7 +429,7 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
   all of them are stopped by the compiler." (the owner found the list of three badly spoken). The scene keeps its
   780 frames and its voice at 0.5; `memsafe.swift` is retimed to the new voice. Cut in with
   `cutin.py outD15c.mp4 outD15d.mp4 53.633333-79.633333 clipSB.mp4`, then the opening into `outD15d.mp4`.
-- While `/private/tmp/claude-501/dovy-gpu-busy` exists, run encodes with `nice -n 15` and `-threads 4`, one at a time.
+- While a benchmark runs on the machine, run encodes with `nice -n 15` and `-threads 4`, one at a time.
 - The pages reference the videos as `videos/presentation.mp4?v=DATE`: the host lets browsers cache a video for an hour,
   and a file replaced under the same address stalled for the owner at 1:08 (cached pieces of the old file mixed with
   the new one). Change the `?v=` in `site/index.html`, `site/dovy-vs-php.html` and `site/why-dovy.html` whenever a
@@ -441,3 +441,130 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
   clipE.mp4` (191 frames, voices at 0.79, 3.02, 4.95); mobile: `cutin.py outM11.mp4 outM11e.mp4 285.1-291.5
   clipEM.mp4` (192 frames, voices at 0.58, 2.83, 4.81). The openings are then cut into `outD15e.mp4` and
   `outM11e.mp4`. Check a change of sound with `showspectrumpic`, as was done here.
+
+## The smart compiler in the desktop video (28 December 2026)
+
+The owner asked for the latest strong features in two or three screens, and for an intro that tells of the smart
+compiler and keeps every earlier idea. Desktop first; the phone's version follows, below.
+
+- "Meet Dovy" keeps its lines, code card, bars and chips, and gains "And its compiler does more than check types:
+  it proves what your code already says." (the owner's choice; "its compiler is smart" was refused),
+  then "Then it removes the useless checks, so your program runs faster." (the owner: the slide must show how smart
+  the compiler is and that it avoids useless checks), with a card under "All three." (there a second test that is always true is crossed out and marked "useless check":
+  `dovy check` warns with `known-condition` on that line and `dovy fix` removes it) (22.2 s, 667 frames, in place of 13.400-27.100). The three
+  opening slides are not touched.
+- Three scenes after the safety scene (91.567 of the new file, 50.4 s), in place of the savings slide and its two
+  questions (83.033-88.767 of the old file), which the owner had removed: "A simple test is a
+  proof." (405 frames), "The rule is in the code." (574; the owner missed something after "no
+  proof to write by hand": it now ends on "the compiler finds the proof by itself, in every build"), "Proved once. Check gone." (533), which ends on
+  "Fewer tests at run time means faster execution." at the owner's request.
+- "Modern ideas. One language." keeps its picture, and at "and adds new ideas of its own" a card on the left lists seven
+  of them and "… more" (the owner's request). The card comes 0.4 s before those words,
+  and the slide stays 1.4 s longer (2.4 s felt like a wait) so that it can be read (162 frames, in place
+  of 92.200-96.200; the voice there is the published one). "Hidden costs shown" is `dovy check --costs`, "Deadlocks
+  caught early" the lock-order cycle that `dovy check` refuses,
+  "Debuggable annotations" the breakpoint on an annotation, shown a little later (the owner found that almost no other
+  language offers it). "Tests see private fields" and "Compile-checked SQL" are
+  the owner's. The owner refused "Databases kept in sync": the list is for language features.
+- "Beyond type checks." is a new scene (437 frames in place of 146.200-152.600; the owner found the circle with three dots
+  empty, then a cycle of two classes too easy and its code needless): a map of 11 classes and 20 calls hides one cycle of
+  five, which turns red when the voice says that Dovy can spot it. `scenes/locks_map.dovy` is the same map as a program:
+  `dovy check` prints the error on screen (the lines of help that name the calls are left out), and passes without
+  `Bank.toOrders`.
+- "Why Dovy for math and data?" ends on "Jupyter, and many others." with one more chip, "… others" (the owner: the list
+  must not feel limited). The whole last sentence is voiced again: 190 frames in place of 175.300-181.167.
+- The closing slide gains "Smart compiler." (the owner's request) and is drawn again: 223 frames in place of
+  594.333-599.767. The published file showed two frames of an older slide at 594.333; they are gone.
+- Checked on main 3de50711: every program on screen compiles, and every message is what `dovy check`,
+  `dovy check --facts` and `dovy fix` print (long ones broken over two lines). "None is left in the program" was
+  read in the machine code: a `pub fun` that reads `team[0]` of a `Team` has no call to the bounds failure, and the
+  same function on a `List<String>` has one. Compare `pub` functions: a private one also takes facts from its callers.
+- These scenes are drawn by a page, so they can be made on Linux too, without the Mac: `scenes/smart.html` filmed by
+  `scenes/film_smart.mjs` (Playwright), voices by `scenes/make_smart.py`, background by `scenes/plate_smart.py`,
+  sound by `scenes/clip_smart.py`. In a work folder that holds `smart.html` and `fonts/` (both Red Hat fonts):
+
+  ```bash
+  python make_smart.py MODELS WORK 1.0837
+  python plate_smart.py Dovy-Presentation.mp4 WORK/plate_smart.png
+  node film_smart.mjs WORK meet          # then proof, needs, gone, ideas, locks, tools, close
+  python clip_smart.py WORK/meet clip-meet.mov Dovy-Presentation.mp4 GAPS WORK/smart-meet.wav 0.5
+  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333-96.2=clip-smart.mov \
+    146.2-152.6=clip-locks.mov 175.3-181.166667=clip-tools.mov 594.333333-599.766667=clip-close.mov
+  (cd WORK && python SCENES/subs_smart.py)      # writes preview.srt
+  ```
+
+  `GAPS` are the music-only stretches of the published file: `[[447.1,448.4],[193.15,194.2],[448.4,449.8],
+  [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is proof, needs, gone and ideas joined with ffmpeg's concat.
+  `ideas_smart.py VIDEO WORK plate` before filming `ideas` writes its background, and `ideas_smart.py VIDEO WORK` after
+  it makes `WORK/ideas-all`, the frames of `clip-ideas.mov`: the title of the published slide is 10 px higher from the
+  slide's first frame. `plate_tools.png` and `plate_tools_end.png` are the published frames at 175.3 and 180.7 s (`tools` has its voice at 0.2 and `locks` at 0.25, not 0.5); the sound of `clip-ideas.mov` has no VOICE and
+  `[88.766667,96.15,1]` as its first gap.
+- The scenes are cut into the published file, already at its final speed, so the voice is played 1.0837 times faster
+  and the pictures are drawn at that pace. The video is 11 min 5 s.
+- The model picks its tone by the length of the text: "Meet Dovy." voiced alone was brighter, higher and 2 dB louder
+  than the narration, and the owner heard "not the same voice". `make_smart.py` voices such short lines inside a longer
+  text and cuts them out (`greeting`, `pair`). Compared with a speaker-recognition model (sherpa-onnx, wespeaker
+  ResNet34), the new take is as close to the narrator as the narrator's own clips of that length (0.71 against 0.70;
+  0.64 before). Voice every short line this way.
+- Cut a take only at a silence of 0.1 s or more (`pair` refuses a shorter one): a cut at 0.06 s fell inside
+  "developers" and the owner heard "AI devlo ... pers". A transcript does not show such a cut.
+- `film_smart.mjs` waits for the background before the first frame: without it the page is white, and three white frames
+  once reached a preview. Look at the first frames of every clip.
+
+### The same in the phone's video
+
+The scenes are `scenes/smart_mobile.html` (1080 x 1920; it shares `smart_common.js` with the desktop's), with shorter
+lines: `make_smart.py MODELS WORK 1.0 mobile` (its lines are voiced and cut at normal speed). WORK is a folder of its own, with
+`smart_mobile.html`, `smart_common.js` and `fonts/`; `film_smart.mjs` sees it and films for the phone.
+
+| Scene | Where in the published file | Frames |
+|---|---|---|
+| `more`: the compiler, at the end of "Meet Dovy" | added at 24.200 | 287 |
+| `proof`, `needs`, `gone` (joined as `clip-smart.mov`) | added at 39.700 | 337, 390, 364 |
+| `ideas`: the hint takes the place of the three ideas | 43.300-47.500 | 168 |
+| `locks` | 64.667-67.800 | 392 |
+| `tools`: "Jupyter, and many others" | 95.600-98.667 | 123 |
+| `close` | 296.633-302.600 (with two frames of an older slide) | 240 |
+
+```bash
+python plates_mobile.py presentation-mobile.mp4 WORK
+python clip_smart.py WORK/more clip-more.mov presentation-mobile.mp4 GAPS WORK/smart-more.wav 0.4   # locks 0.25, tools 0.35, others 0.5
+python cutmulti.py presentation-mobile.mp4 OUT.mp4 24.2=clip-more.mov 39.7=clip-smart.mov 43.3-47.5=clip-ideas.mov \
+  64.666667-67.8=clip-locks.mov 95.6-98.666667=clip-tools.mov 296.633333-302.6=clip-close.mov
+(cd WORK && python SCENES/subs_mobile.py)    # mobile.srt, and mobile.vtt for site/videos/fast-readable.vtt
+```
+
+`GAPS` are `[[7.3,8.6],[86,87.3],[142.6,143.9],[157.4,158.7],[179.8,181],[70.9,72.2],[232.95,234.25]]`; `ideas` has no
+VOICE and `[43.3,47.45,1]` first. The video is 6 min 3 s.
+
+The site's copies are made from the full ones: `-c:v libx264 -preset slow -crf 26 -aq-mode 3`,
+`-c:a aac -b:a 80k -movflags +faststart`. Do not go above crf 26 or back to `-tune stillimage`: at crf 36 the highlighted
+lines of code had visible dark patches while they faded in and out.
+
+Last of all, the whole phone video plays 1.5% faster (the owner, 28 December 2026) and lasts 5 min 57.6 s. The picture is
+not encoded again: the same frames play at 30.45 a second, and only the sound is made anew.
+
+```bash
+ffmpeg -i ENCODED.mp4 -map 0:v -c copy -video_track_timescale 30000 tb.mp4
+ffmpeg -i tb.mp4 -i NORMAL.mp4 -map 0:v -map 1:a -c:v copy \
+  -bsf:v "setts=pts=PTS:dts=DTS:duration=DURATION:time_base=1/30450" -video_track_timescale 30450 \
+  -af atempo=1.015 -c:a aac -b:a 80k -movflags +faststart OUT.mp4
+```
+
+`speed.py IN OUT 1.015` does the `.srt` and the `.vtt`. Without `pts=PTS` in `setts`, the frames play out of order.
+The times in the table are those of normal speed.
+
+## The desktop video under ten minutes (28 December 2026)
+
+The owner asked for at most 9 min 59.9 s and gave up the slide "Well documented." and the sentence on the White House,
+CISA and the NSA. The rest came from the pauses of the voice, shortened to 0.57 s, and a speed about 3% higher; no
+other sentence is left out:
+
+`shorten.py LONG.mp4 LONG.srt SHORT.mp4 SHORT.srt 599.4 0.57 60.9333-67.2 636.8333-648.7`
+
+A complete version, 10 min 15.6 s, leaves out only that sentence and plays 2.2% faster: `615.6333 0.6 60.9333-67.2`.
+The complete one is the video of the site and of `videos/Dovy-Presentation.mp4`; the one under ten minutes is for use
+outside the site.
+
+Each stretch to skip starts and ends on a change of picture. `shorten.py` cuts sound, picture and subtitles together. Change
+the long video (11 min 5 s) first, then run it again; with `-` for both outputs it only prints the figures.

@@ -51,7 +51,9 @@ extend BodyCk {
         let bt = ty(field.a)
         var pre: List<Stmt> = []
         var held = body.exprs[field.a].a
-        if body.exprs[field.a].kind != E_LOCAL {
+        // A `var` too: what is computed before the change may give it another
+        // object.
+        if body.exprs[field.a].kind != E_LOCAL or body.locals[held].mutable {
             held = temp(bt)
             pre.add(Stmt(S_LET, held, field.a, -1))
         }
@@ -185,6 +187,16 @@ extend BodyCk {
         }
     }
 
+    // Whether `e` gives the same value wherever it is computed.
+    internal fun fixed(e: Int): Bool {
+        let x = body.exprs[e]
+        return match x.kind {
+            E_LIT | E_LAMBDA | E_ERROR -> true
+            E_LOCAL                    -> not body.locals[x.a].mutable
+            else                       -> x.ty.kind == TypeKind.Never
+        }
+    }
+
     // `call` changes copies of fields that `receiver` is in, taken by the
     // first `copies` statements before it. Where an index or an argument may
     // change a field, all are computed first, in order, and the copies taken
@@ -243,12 +255,7 @@ extend BodyCk {
                 inoutPre.addAll(rest.take(asks))
             }
             let x = body.exprs[e]
-            let fixed = match x.kind {
-                E_LIT | E_LAMBDA | E_ERROR -> true
-                E_LOCAL                    -> not body.locals[x.a].mutable
-                else                       -> x.ty.kind == TypeKind.Never
-            }
-            if n >= count or fixed {
+            if n >= count or self.fixed(e) {
                 continue
             }
             let local = temp(x.ty)

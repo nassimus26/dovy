@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The new value that a setter takes meets the conditions of the parts of
+// its type (32.2): the `x` of a `List<Port>` holds ports.
+
+type Port = Int where 1 <= it and it <= 65535
+
+class Server(pub var ports: List<Port> = [], pub var names: Map<String, Port> = [:]) {
+    set ports(x) {
+        require(x.isEmpty or x[0] != 22, "22 is taken")
+        field = x
+    }
+    set names(x) {
+        field = x
+    }
+
+    pub get all: List<Port> = ports
+    set all(x) {
+        ports = x
+    }
+}
+
+fun main() {
+    let s = Server()
+    s.ports.add(80)
+    s.ports = [443, 8080]
+    s.names["web"] = 80
+    s.all = [1, 2]
+    let e = catchFailure { s.ports[0] = 22 }.err()
+    print("${s.ports} ${s.names} ${s.all} ${e?.message ?? "no failure"}")
+}

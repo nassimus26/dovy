@@ -121,19 +121,25 @@ pub(crate) struct Incr {
 pub(crate) struct Collected {
     funcs: Vec<String>,
     types: Vec<String>,
+    /// What the clauses and the conditions of the program make the reading
+    /// of every body follow (`flow::follows`).
+    follows: Vec<String>,
 }
 
-/// Drop what the previous check left when this one's declarations did not
-/// keep its ids: a kept body names types and functions by id, and what
+/// Drop what the previous check left when its bodies were read for other
+/// facts, or when this one's declarations did not keep its ids: a kept body names types and functions by id, and what
 /// goes through the bodies would look one up that is another now, or none.
 pub(crate) fn keep_or_drop(cx: &mut crate::collect::Cx) {
     if !cx.incr.enabled {
         return;
     }
-    let now = Collected { funcs: declared(&cx.hir), types: types(&cx.hir) };
+    let now =
+        Collected { funcs: declared(&cx.hir), types: types(&cx.hir), follows: crate::check::flow::follows(&cx.hir) };
     let before = std::mem::take(&mut cx.incr.collected);
     // With `prior_ids`, bodies are moved to the new ids of functions.
-    let held = now.types == before.types && (!cx.incr.prior_ids.is_empty() || now.funcs == before.funcs);
+    let held = now.types == before.types
+        && now.follows == before.follows
+        && (!cx.incr.prior_ids.is_empty() || now.funcs == before.funcs);
     if !held && !cx.incr.prior.is_empty() {
         cx.incr = Incr { enabled: true, moved: true, ..Incr::default() };
     }

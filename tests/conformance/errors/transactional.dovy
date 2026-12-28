@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What @Transactional refuses (chapter 24.6): a class with no database,
-// a method not returning a Result, and a function that is not a method.
+// a method not returning a Result, one with an `inout` parameter, and
+// what is not a method of a class: a trait's, a static one, a free function.
 
 import sql
 
@@ -14,6 +15,20 @@ class NoDb(n: Int) {
 class Plain(db: sql.Database) {
     @Transactional
     pub fun go(): Int = 1
+
+    @Transactional
+    pub fun next(n: inout Int): Result<Int> = Ok(n)
+
+    @Transactional
+    pub static fun open(): Result<Int> = Ok(1)
+}
+
+trait Placed {
+    @Transactional
+    fun place(n: Int): Result<Int>
+
+    @Transactional
+    fun twice(n: Int): Result<Int> = place(n * 2)
 }
 
 @Transactional

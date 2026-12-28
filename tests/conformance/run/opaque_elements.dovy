@@ -1,0 +1,52 @@
+// A value read from a list of a type whose condition calls a predicate (32.7) is
+// one of that type: in a loop, in a lambda, and once it is found not null.
+
+type Prime = Int where prime(it)
+
+fun prime(n: Int): Bool = n == 2 or n == 3 or n == 5 or n == 7
+
+fun take(x: Prime): Int = x
+
+fun primes(): List<Prime> = [Prime(3), Prime(7)]
+
+fun twice(p: Prime?): Int {
+    if p != null {
+        return take(p) * 2
+    }
+    return 0
+}
+
+fun main() {
+    for v in primes() {
+        print(take(v))
+    }
+    let xs = primes()
+    var sum = 0
+    for v in xs {
+        sum += take(v)
+    }
+    print(sum)
+    for (i, v) in xs.indexed() {
+        print("$i ${take(v)}")
+    }
+    print(xs.map { take(it) })
+    print(xs.filter { take(it) > 3 })
+    let pick = { p: Prime -> take(p) + 1 }
+    print(pick(xs[0]))
+    let first = xs.first
+    if first != null {
+        print(take(first))
+    }
+    let last: Prime? = xs.last
+    if last != null {
+        print(take(last))
+    }
+    print(twice(xs[1]))
+    print(twice(null))
+    // A variable that takes each element holds one, until it is changed.
+    var held = 0
+    for v in xs {
+        held = v
+        print(take(held))
+    }
+}

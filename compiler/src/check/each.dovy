@@ -80,6 +80,48 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
+    // `e`, an argument or a field given by a name found while the program
+    // runs, once each value inside it was tested: `{ let v = e; test; v }`.
+    // What cannot be tested fails there, as no one else reads the name.
+    internal fun partsTested(e: Int, whole: Within): Int {
+        let t = ty(e)
+        let w = whole.withoutOwn()
+        let c = w.anyCond()
+        if c < 0 or t.kind == TypeKind.Error or t.kind == TypeKind.Never {
+            return e
+        }
+        let start = body.exprs[e].start
+        let end = body.exprs[e].end
+        let v = temp(t)
+        var stmts = [Stmt(S_LET, v, e, -1)]
+        var fine = -1
+        var said = ""
+        let refused = self.untested(t, w, [])
+        if refused != null {
+            fine = self.boolExpr(false, start, end)
+            said = "what is inside a `${refused.shown}` cannot be tested, so it is not given by name while the program runs"
+        } else {
+            let met = temp(BOOL)
+            body.locals[met].mutable = true
+            stmts.add(Stmt(S_LET, met, self.boolExpr(true, start, end), -1))
+            for s in self.each(v, t, w, EachAct(met, [], null), start, end) {
+                stmts.add(s)
+            }
+            said = "this is not a `${ck.cx.shownWithin(t, w)}`: a value in it does not meet `${program.conds[c].text}`"
+            fine = self.localExpr(met, start, end)
+        }
+        let text = self.strExpr(said, start, end)
+        let fails = alloc(E_BUILTIN, UNIT, start, end)
+        fails.a = BI_REQUIRE
+        fails.items = [fine, text]
+        stmts.add(exprStmt(body.exprs.count - 1))
+        let tail = self.localExpr(v, start, end)
+        let made = alloc(E_BLOCK, t, start, end)
+        made.stmts = stmts
+        made.a = tail
+        return body.exprs.count - 1
+    }
+
     // Tells a decoder of each value inside `v`, the field `part`, that
     // breaks its condition.
     internal fun eachNoted(
@@ -177,10 +219,11 @@ extend BodyCk {
         }
         let inner = types.inner(t)
         if inner != null {
+            let read = self.localExpr(v, start, end)
             let some = alloc(E_IS_NULL, BOOL, start, end)
             some.flag = true
+            some.a = read
             let someId = body.exprs.count - 1
-            some.a = self.localExpr(v, start, end)
             let of = self.localExpr(v, start, end)
             let held = alloc(E_NON_NULL, inner, start, end)
             held.a = of
@@ -196,7 +239,10 @@ extend BodyCk {
         let adt = types.adtOf(t)
         let of = program.partsOf(t)
         if adt >= 0 and adt == program.collections[0] {
-            return self.eachElement(HeldList(v, t, of[0]), w.part(0), null, act, start, end)
+            for s in self.eachElement(HeldList(v, t, of[0]), w.part(0), null, act, start, end) {
+                out.add(s)
+            }
+            return out
         }
         if adt >= 0 and adt == program.collections[1] {
             let keys = self.memberOf(self.localExpr(v, start, end), "keys", start, start, end)

@@ -116,6 +116,8 @@ pub class Session {
     var rest = ""
     var declared: List<String> = []
     var identities: List<String> = []
+    // What every body was read with: see `followsOf`.
+    var follows: List<String> = []
     var cache: Map<Int, Cached> = [:]
     var effects: Map<Int, EffCollected> = [:]
     var solved: Solved? = null
@@ -223,6 +225,18 @@ pub class Session {
         }
         var cx = collectedWith(files, layout, types)
         types = cx.program.types
+        let following = followsOf(cx.program)
+        if following != follows {
+            // Its bodies were read for other facts.
+            incr.prior = [:]
+            incr.priorEffects = [:]
+            incr.priorSolved = null
+            incr.priorIds = []
+            incr.stats = IncrStats()
+            incr.stats.itemsChanged = true
+            signatures = false
+        }
+        follows = following
         var out = dumpChecked(cx, packages, project, incr)
         var stats = incr.stats
         var produced = incr.produced

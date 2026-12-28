@@ -282,14 +282,7 @@ value Broken(call: Int, func: Int, place: Int, held: Int, asked: Int)
 extend BodyCk {
     // Whether a clause of the program asks whether a `Bool` is true, or a
     // name null, or of what kind a value is.
-    fun keepsFlags(): Bool {
-        for (_, all) in program.contracts {
-            if all.any({ c -> c.named.any { n -> isKindAsked(n.asks) } }) {
-                return true
-            }
-        }
-        return program.conds.any({ t -> t.sums.any { c -> c.named.any { n -> isKindAsked(n.asks) } } })
-    }
+    fun keepsFlags(): Bool = followsFlags(program)
 
     // Whether what is known of each variable and field read is kept, for an
     // editor.
@@ -1500,7 +1493,9 @@ internal class FactFlow(internal ck: BodyCk) {
         if flags {
             self.noteAsked(e)
         }
-        if x.kind == E_CALL or x.kind == E_FIELD {
+        // So is what is known to be of a type by how it is written, as a
+        // variable that was found not to be null.
+        if x.kind == E_CALL or x.kind == E_FIELD or (not ck.knownOf.isEmpty and ck.knownOf.containsKey(e)) {
             v = resultMeets(e, v)
         }
         if v != null {
@@ -1785,7 +1780,7 @@ internal class FactFlow(internal ck: BodyCk) {
             let taken = leave()
             st = meet(without, taken)
         } else if k == E_LAMBDA {
-            lambdaBody(x.a, x.b)
+            lambdaBody(x.items, x.a, x.b)
         } else if k == E_WHILE {
             goTo(turns(e, x, [x.a, x.b], []))
         } else if k == E_FOR_EACH {
@@ -2302,7 +2297,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // A lambda's body runs later, or never: it knows what names nothing
     // that changes, and what it learns ends with it (32.5).
-    fun lambdaBody(root: Int, first: Int) {
+    fun lambdaBody(params: List<Int>, root: Int, first: Int) {
         let outside = st
         st.facts = lastingOf(st.facts)
         st.says(
@@ -2316,6 +2311,10 @@ internal class FactFlow(internal ck: BodyCk) {
         let outerLambda = lambda
         loops = []
         lambda = first
+        // A parameter of a type with a predicate is one of that type.
+        for p in params {
+            self.begun(p)
+        }
         valueOf(root)
         lambda = outerLambda
         loops = outerLoops
@@ -2427,6 +2426,8 @@ internal class FactFlow(internal ck: BodyCk) {
         let none = st
         declare(x.c, null)
         if x.kind == E_FOR_EACH {
+            // An element of a list of a type is one of that type.
+            self.begun(x.c)
             valueOf(x.b)
             return none
         }

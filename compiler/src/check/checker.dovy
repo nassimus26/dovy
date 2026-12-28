@@ -437,6 +437,11 @@ pub class Checker(pub cx: Collected) {
                     reflective[c] = true
                 }
             }
+            for (made, body) in program.carried {
+                if reflective[body] != null {
+                    reflective[made] = true
+                }
+            }
             if reflective.count == before {
                 break
             }
@@ -6270,7 +6275,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             places.add(i)
             i += 1
         }
-        self.holdArguments(f, args, places)
+        self.holdArguments(f, -1, args, places)
         let c = alloc(E_CALL, r, start, end)
         c.a = f
         c.items = args
@@ -8621,14 +8626,27 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let outerPost = inoutPost
         inoutPre = []
         inoutPost = []
-        if receiver >= 0 and self.changesReceiver(f) {
+        let changed = receiver >= 0 and self.changesReceiver(f)
+        let kept = if changed then self.inPlace(f, receiver) else null
+        if kept != null {
+            self.beforeInPlace(kept)
+        } else if changed {
             self.copyConstrained(receiver)
         }
         let copies = inoutPre.count
         let call = self.finishCallArgs(f, receiver, args, start, end, expect)
-        if copies > 0 {
+        if kept != null {
+            self.afterInPlace(kept, call)
+        } else if copies > 0 {
             self.copyLast(receiver, f, call, copies)
         }
+        return self.withCopies(call, outerPre, outerPost, start, end)
+    }
+
+    // `call`, between what copies and holds its arguments first and what
+    // stores them back; `outerPre` and `outerPost` are those of the call
+    // it is written in.
+    internal fun withCopies(call: Int, outerPre: List<Stmt>, outerPost: List<Stmt>, start: Int, end: Int): Int {
         var stmts = inoutPre
         let post = inoutPost
         inoutPre = outerPre
@@ -8850,7 +8868,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 callTargs = []
             }
         }
-        self.holdArguments(f, written.items, written.places)
+        if self.callsByName() {
+            written = self.testPartsOf(f, written)
+        }
+        self.holdArguments(f, receiver, written.items, written.places)
         let isAfter = callee == f and self.ensuredByCaller(f)
         var held: Pledge? = null
         if isAfter or (callee == f and self.hasClause(f, false)) {
