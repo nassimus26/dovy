@@ -4367,6 +4367,12 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     lock();
     // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
     unsafe {
+        // Cancelled since the look above, when it slept nowhere yet: no
+        // one would wake it, so it does not sleep.
+        if (*me).cancel != 0 {
+            unlock();
+            return cancelled();
+        }
         let w = (*me).worker;
         (*me).wake_at = clock(w).saturating_add(nanos as u64);
         (*me).wake_turn = NEXT_TURN;
