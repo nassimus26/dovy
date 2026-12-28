@@ -1979,6 +1979,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p>In a method that joined a transaction, the time running out dooms the whole transaction, as any failure does; <code>Nested</code> rolls back its savepoint alone.</p>
 <p>With <code>@Retry</code>, each attempt has the whole <code>timeout</code>, and running out of it is retried only when asked (<code>on = ["TimedOut"]</code>).</p>
 </details></li>
+<li><strong>The signature stays.</strong> The method is called as it is written: with values left out, with <code>T...</code>, with its type parameters. A parameter cannot be <code>inout</code>, since a rollback does not undo a change of the caller's variable: give the new value back in the result.</li>
 <li><strong>Retries are whole.</strong> <code>@Retry</code> on a <code>@Transactional</code> function retries the whole transaction, a new one each time, when the error <code>isTransient</code> (a serialization failure, a deadlock, a lost connection before commit).<details class="more"><summary>Read more</summary>
 <p><code>@Retry</code> inside a transaction, on a function it calls, is a compile error, since retrying part of a transaction repeats work the transaction already holds.</p>
 </details></li>

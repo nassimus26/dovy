@@ -6,7 +6,82 @@
 // that body through `Database.run`, on the class's `sql.Database` field.
 // It follows crates/dovy_hir/src/tx.rs of the compiler written in Rust.
 
-import syntax.Kind
+import syntax.{Kind, Tree}
+
+// A method's signature as its file writes it, for the method made beside it
+// under the same name: the package of a type, the values given when an
+// argument is left out, `...` and the type parameters stay. `given`
+// and `args` are the type arguments and the arguments that give them on.
+value WrittenSignature(
+    generics: String,
+    params: String,
+    ret: String,
+    bounds: String,
+    given: String,
+    args: String,
+)
+
+fun writtenSignature(tree: Tree, node: Int, inferred: String): WrittenSignature {
+    var params: List<String> = []
+    var args: List<String> = []
+    var opaque = false
+    let list = tree.child(node, Kind.PARAM_LIST)
+    if list >= 0 {
+        for p in tree.nodes(list) {
+            if tree.kinds[p] != Kind.PARAM {
+                continue
+            }
+            // The annotations stay on the function that has the body.
+            var from = tree.starts[p]
+            for n in tree.nodes(p) {
+                if tree.kinds[n] == Kind.ANNOTATION {
+                    from = tree.ends[n]
+                }
+            }
+            params.add(tree.text.__slice(from, tree.ends[p]).trim())
+            var inside = p + 1
+            while inside < tree.afters[p] {
+                opaque = opaque or tree.kinds[inside] == Kind.SOME_TYPE
+                inside += 1
+            }
+            let nameAt = tree.child(p, Kind.NAME)
+            if nameAt < 0 {
+                continue
+            }
+            let name = tree.textOf(nameAt)
+            args.add(if tree.token(p, Kind.DOT3) >= 0 then "...$name" else name)
+        }
+    }
+    var names: List<String> = []
+    let types = tree.child(node, Kind.TYPE_PARAMS)
+    if types >= 0 {
+        for t in tree.nodes(types) {
+            let nameAt = tree.child(t, Kind.NAME)
+            if tree.kinds[t] == Kind.TYPE_PARAM and nameAt >= 0 {
+                names.add(tree.textOf(nameAt))
+            }
+        }
+    }
+    var ret = inferred
+    let retAt = tree.child(node, Kind.RET_TYPE)
+    if retAt >= 0 {
+        for t in tree.nodes(retAt) {
+            if isTypeNode(tree.kinds[t]) {
+                ret = tree.textOf(t)
+                break
+            }
+        }
+    }
+    let bounds = tree.child(node, Kind.WHERE_CLAUSE)
+    return WrittenSignature(
+        if types >= 0 then tree.textOf(types) else "",
+        params.join(", "),
+        ret,
+        if bounds >= 0 then " ${tree.textOf(bounds)}" else "",
+        if names.isEmpty or opaque then "" else "<${names.join(", ")}>",
+        args.join(", "),
+    )
+}
 
 extend Collector {
     // A problem at the name of the function `f`.
@@ -154,13 +229,13 @@ extend Collector {
             }
             k += 1
         }
-        let ret = program.types.show(func.ret, program.names())
-        var params: List<String> = []
-        var args: List<String> = []
+        let spot = funcSpots[f] ?? return "not a method"
         for q in func.params {
-            params.add("${q.name}: ${program.types.show(q.ty, program.names())}")
-            args.add(q.name)
+            if q.isInout {
+                return "`${q.name}` is `inout`, and a rollback does not undo a change of the caller's variable; give the new value back in the result"
+            }
         }
+        let written = writtenSignature(spot.tree, spot.node, program.types.show(func.ret, program.names()))
         // The body keeps its function under a name of its own.
         let inner = "__tx_$name"
         let m = members[id][name] ?? return "not a member"
@@ -171,10 +246,10 @@ extend Collector {
         var vis = memberVis[id] ?? [:]
         vis[inner] = Vis.Private
         memberVis[id] = vis
-        let spot = funcSpots[f]
-        let file = if spot != null then spot.file else 0
-        let made = self.addMember(id, file, name, "fun $name(${params.join(", ")}): $ret {\n    return $db.$runner { $inner(${args.join(", ")}) }\n}\n", false)
-        if made >= 0 and spot != null {
+        let text = "fun $name${written.generics}(${written.params}): ${written.ret}${written.bounds} {\n" +
+            "    return self.$db.$runner { $inner${written.given}(${written.args}) }\n}\n"
+        let made = self.addMember(id, spot.file, name, text, false)
+        if made >= 0 {
             // The method made is at the name of the one it runs.
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
