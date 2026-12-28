@@ -55,6 +55,9 @@ pub(super) fn lambda_of_locals(body: &hir::Body) -> Vec<Option<ExprId>> {
             *o = Some(id);
         }
     }
+    for &(l, id) in &body.late_locals {
+        out[l.0 as usize] = Some(id);
+    }
     out
 }
 

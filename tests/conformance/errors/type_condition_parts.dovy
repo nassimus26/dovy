@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions inside types (chapter 32.2): what may not go where they are
+// asked, and what could change through another type.
+
+type Port = Int where it >= 1 and it <= 65535
+fun number(p: Port): Int = p
+class Server(pub var ports: List<Port>, pub let extra: Map<String, Port> = [:])
+class Box<T>(pub var value: T)
+const DEFAULTS: List<Port> = [80, 0]
+lazy let LATER: List<Port> = [1, 0]
+fun opt(xs: List<Port> = [0]): Int = xs.count
+trait Source { fun ports(): List<Port>
+    fun put(xs: List<Port>) }
+class A() : Source {
+    fun ports(): List<Int> = [0]
+    fun put(xs: List<Port>) {}
+}
+class B() : Source {
+    fun ports(): List<Port> = [0]
+    fun put(xs: List<Int>) {}
+}
+fun change(xs: inout List<Int>) { xs.add(0) }
+fun changePorts(xs: inout List<Port>) { xs.add(0) }
+fun same<T>(a: T, b: T): T = b
+fun push<T>(xs: inout List<T>, x: T) { xs.add(x) }
+fun wide(p: Port, q: Int): List<Port> = [same(p, q)]
+fun all(ports: Port...): Int = ports.count
+
+fun main() {
+    let s = Server([80])
+    s.ports.add(0)
+    s.ports = [0]
+    s.ports[0] = 0
+    var ints = [1, 0]
+    s.ports = ints
+    var ports: List<Port> = [80]
+    change(&ports)
+    changePorts(&ints)
+    push(&ports, 0)
+    let m: Map<String, Port> = ["a": 0]
+    var n: Map<String, Port> = [:]
+    n["x"] = 0
+    let b = Box(number(3))
+    let c: Box<Port> = b
+    let p: Port = 3
+    let d: Box<Port> = Box(p)
+    let t: Task<Port> = async { 0 }
+    let f: (Int) -> Port = { x ->
+        if x > 3 { return 0 }
+        5
+    }
+    let r: Result<Port, String> = Ok(0)
+    let mapped: List<Port> = ports.map { it - 1 }
+    all(1, 0)
+    let nested: List<List<Port>> = [[1], [0]]
+    let g: (List<Port>) -> Int = { xs -> xs.count }
+    g([0])
+    let anyone: any Source = B()
+    anyone.put([0])
+    for (i, q) in ports.indexed() { let z: Port = q }
+    let k: Port? = if ports.count > 1 { ports[0] } else { null }
+    let w: Port = k ?? 0
+    var loose = ports
+    loose.add(0)
+    ports = loose
+    let y = ports.fold(0) { a, e -> a + number(e) }
+}

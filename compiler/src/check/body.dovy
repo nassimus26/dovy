@@ -82,7 +82,28 @@ pub const B_GE: Int = 17
 pub const B_IDENTICAL: Int = 18
 pub const B_NOT_IDENTICAL: Int = 19
 
-const BIN_NAMES: List<String> = ["Add", "Sub", "Mul", "Div", "Rem", "Pow", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "MatMul", "Eq", "Ne", "Lt", "Le", "Gt", "Ge", "Identical", "NotIdentical"]
+const BIN_NAMES: List<String> = [
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "Pow",
+    "BitAnd",
+    "BitOr",
+    "BitXor",
+    "Shl",
+    "Shr",
+    "MatMul",
+    "Eq",
+    "Ne",
+    "Lt",
+    "Le",
+    "Gt",
+    "Ge",
+    "Identical",
+    "NotIdentical",
+]
 
 pub fun isComparison(op: Int): Bool = op >= B_EQ
 
@@ -102,7 +123,22 @@ pub const BI_TAG: Int = 11
 pub const BI_TO_C: Int = 12
 pub const BI_FROM_C: Int = 13
 
-const BUILTIN_NAMES: List<String> = ["print", "fail", "require", "assert", "convert", "byteCount", "charCount", "intrinsic", "waitUntil", "identity", "address", "tag", "toC", "fromC"]
+const BUILTIN_NAMES: List<String> = [
+    "print",
+    "fail",
+    "require",
+    "assert",
+    "convert",
+    "byteCount",
+    "charCount",
+    "intrinsic",
+    "waitUntil",
+    "identity",
+    "address",
+    "tag",
+    "toC",
+    "fromC",
+]
 
 // Literals.
 pub const L_INT: Int = 0
@@ -222,6 +258,9 @@ pub class Body {
     // The named facts (13.6) of the variables that have any, for the
     // language server.
     pub var facts: Map<Int, Tags> = [:]
+    // The temporaries made once a lambda was checked, for a value inside
+    // it, with that lambda: they are its own, outside the range it has.
+    pub var lateLocals: Map<Int, Int> = [:]
 }
 
 // A lanes loop `live` over the variable `list`, and the loop as written.
@@ -269,19 +308,21 @@ pub fun isExpansionName(name: String): Bool {
     while end > 0 and name.__byte(end - 1) >= 48 and name.__byte(end - 1) <= 57 {
         end -= 1
     }
-    if end < name.byteCount and end >= 2 and name.__byte(end - 1) == 36 and name.__byte(end - 2) == 62 {
+    if end < name.byteCount and end >= 2 and name.__byte(
+        end - 1,
+    ) == 36 and name.__byte(end - 2) == 62 {
         return true
     }
     return name.byteCount > 0 and name.__byte(name.byteCount - 1) == 62
 }
 
 fun showLit(l: Lit): String = match l.kind {
-    0 -> if l.text != "" then l.text else "${l.int}"
-    1 -> "float"
-    2 -> if l.int != 0 then "true" else "false"
-    3 -> "char ${l.int}"
-    4 -> quoted(l.text)
-    5 -> "unit"
+    0    -> if l.text != "" then l.text else "${l.int}"
+    1    -> "float"
+    2    -> if l.int != 0 then "true" else "false"
+    3    -> "char ${l.int}"
+    4    -> quoted(l.text)
+    5    -> "unit"
     else -> "null"
 }
 
@@ -320,10 +361,10 @@ pub class Dumper(pub program: Program, pub names: TypeNames) {
     }
 
     fun stmt(s: Stmt): String = match s.kind {
-        0 -> if s.b >= 0 then "let l${s.a} = ${s.b}" else "let l${s.a}"
-        1 -> "${s.a}"
-        2 -> "use l${s.a} = ${s.b} close ${s.c}"
-        3 -> "${s.a} = ${s.b}"
+        0    -> if s.b >= 0 then "let l${s.a} = ${s.b}" else "let l${s.a}"
+        1    -> "${s.a}"
+        2    -> "use l${s.a} = ${s.b} close ${s.c}"
+        3    -> "${s.a} = ${s.b}"
         else -> "${s.a} ${BIN_NAMES[s.c]}= ${s.b}"
     }
 
@@ -592,7 +633,10 @@ pub class Dumper(pub program: Program, pub names: TypeNames) {
         var l = 0
         while l < body.locals.count {
             let local = body.locals[l]
-            let flags = (if local.mutable then "var " else "") + (if local.boxed then "boxed " else "") + (if local.isInout then "inout " else "")
+            let flags =
+                (if local.mutable then "var " else "") + (if local.boxed then "boxed " else "") + (
+                    if local.isInout then "inout " else ""
+                )
             out.append("  l$l $flags${local.name}: ${show(local.ty)}\n")
             l += 1
         }

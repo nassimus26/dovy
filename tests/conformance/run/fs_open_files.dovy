@@ -25,6 +25,9 @@ fun writeAll(path: String, lines: List<String>, fail: Bool): Result<Unit, IoErro
 
 fun main(): Result<Unit, IoError> {
     let root = fs.join(os.tempDir(), "dovy-files-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(root)
     fs.createDir(root)?
     let path = fs.join(root, "data.txt")
 

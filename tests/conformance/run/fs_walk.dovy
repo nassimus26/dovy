@@ -15,6 +15,9 @@ fun shown(e: WalkEntry, root: String): String = match e {
 
 fun main() {
     let root = fs.join("/tmp", "dovy-walk-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(root)
     let _ = fs.createDir("$root/b/inner", parents = true)
     let _ = fs.createDir("$root/a", parents = true)
     let _ = fs.writeText("$root/a/one.txt", "1")

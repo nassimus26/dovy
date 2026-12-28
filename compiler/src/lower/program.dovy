@@ -824,7 +824,7 @@ fun settle(hir: Hir, id: Int) {
         let old = hir.adts[id].fields[j]
         if old.ty == ERROR {
             let t = hir.types.subst(hir.adts[padt].fields[j].ty, subst)
-            hir.adts[id].fields[j] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond)
+            hir.adts[id].fields[j] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond, old.parts)
         }
         j += 1
     }

@@ -9,9 +9,9 @@
 // written in Dovy, in `std/validation`. It follows
 // crates/dovy_hir/src/check/enforce.rs of the compiler written in Rust.
 
+import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace, WHOLE}
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR, NEVER}
-import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace, WHOLE}
 
 const PACKAGE: String = "std.validation"
 
@@ -781,6 +781,7 @@ extend BodyCk {
             }
             for e in args {
                 self.settled.add(e)
+                self.trusted.add(e)
             }
             let whole = self.alloc(E_BLOCK, made.ty, start, end)
             whole.stmts = [settling]
@@ -788,6 +789,7 @@ extend BodyCk {
             body = self.body.exprs.count - 1
         }
         self.body.mayBreak.add(inner)
+        let last = self.body.locals.count
         self.lambdaStarts.removeLast()
         let captures = self.lambdaCaptures.removeLast() ?? []
         let l = self.alloc(E_LAMBDA, self.types.function([], made.ty, false), start, end)
@@ -795,7 +797,7 @@ extend BodyCk {
         l.a = body
         l.places = captures
         l.b = first
-        l.c = first
+        l.c = last
         let make = self.body.exprs.count - 1
         let f = self.ck.validationFunc("__checked")
         if f < 0 {

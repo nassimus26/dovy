@@ -67,7 +67,12 @@ internal fun autoShardRewrite(ck: Checker, f: Int) {
     let end = tree.ends[node]
     let def = ck.program.funcs[f]
     if def.kind != FuncKind.Free or def.generics.count > 0 {
-        ck.error(file, at, "`@AutoShard` on a method or a generic function is not compiled yet", end)
+        ck.error(
+            file,
+            at,
+            "`@AutoShard` on a method or a generic function is not compiled yet",
+            end,
+        )
         return
     }
     let body = tree.child(node, Kind.FUN_BODY)
@@ -103,7 +108,12 @@ internal fun autoShardRewrite(ck: Checker, f: Int) {
         any = any or s
     }
     if not any {
-        ck.error(file, at, "`@AutoShard` on a function without `ShardedTensor` parameters is not compiled yet", end)
+        ck.error(
+            file,
+            at,
+            "`@AutoShard` on a function without `ShardedTensor` parameters is not compiled yet",
+            end,
+        )
         return
     }
     let pieces = def.name.split(".")
@@ -137,7 +147,8 @@ internal fun autoShardRewrite(ck: Checker, f: Int) {
         }
         i += 1
     }
-    let own = "$head= cluster.plannedRun([${inputs.join(", ")}]) { ps -> $twin(${picks.join(", ")}) }\n"
+    let own =
+        "$head= cluster.plannedRun([${inputs.join(", ")}]) { ps -> $twin(${picks.join(", ")}) }\n"
     if not ck.cx.rewriteSource(f, file, own, at, end) {
         return
     }

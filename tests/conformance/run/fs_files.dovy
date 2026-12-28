@@ -9,6 +9,9 @@ import fs.{IoError, IoErrorKind}
 
 fun main(): Result<Unit, IoError> {
     let root = fs.join("/tmp", "dovy-fs-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(root)
     fs.createDir(fs.join(root, "a/b"), parents = true)?
     print("${fs.isDirectory(root)} ${fs.isDirectory(fs.join(root, "a/b"))}")
 

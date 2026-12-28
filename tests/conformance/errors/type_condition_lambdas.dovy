@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions on what lambdas and local functions take and give (chapter
+// 32.2), and a change of an element that is not checked.
+
+type Port = Int where it >= 1 and it <= 65535
+fun number(p: Port): Int = p
+fun apply(f: (Port) -> Int, p: Port): Int = f(p)
+fun make(f: () -> Port): Port = f()
+class Box<T>(pub var value: T)
+fun read(b: Box<Int>) { b.value = 0 }
+fun total(ports: List<Port>): Int = ports.count
+
+type Few = List<Int> where it.count <= 3
+fun grow(xs: inout List<Few>) { xs[0].add(2) }
+
+fun main() {
+    print(make({ 0 }))
+    let ports: List<Port> = [80, 0]
+    let ints = [80, 81]
+    print(total(ints))
+    let f = { q: Port -> q + 1 }
+    print(f(0))
+    let g: (Int) -> Int = f
+    let b: Box<Port> = Box(22)
+    b.value = 0
+    read(b)
+    let p: Port? = 0
+    let pair: (Port, Int) = (0, 0)
+    fun next(q: Port): Port = 0
+    print(next(0))
+    var xs: List<Port> = []
+    xs.add(0)
+    xs[0] = 0
+}
