@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the clauses and the conditions of a program make the reading of
+// every body follow (chapter 32), as crates/dovy_hir/src/check/flow.rs
+// finds it.
+
+import hir.{ClauseName, Program, OF_FLOAT, isKindAsked}
+
+fun namesAny(program: Program, test: (ClauseName) -> Bool): Bool =
+    program.conds.any({ t -> t.sums.any { c -> c.named.any(test) } }) or program.contracts.values.any({ all -> all.any { c -> c.named.any(test) } })
+
+// Whether facts are kept of floats: without a condition on one, what is
+// known of floats serves nothing else.
+internal fun followsFloats(program: Program): Bool =
+    program.conds.any({ t -> t.subject == OF_FLOAT }) or namesAny(program, { n -> n.float >= 0 })
+
+// Whether a clause of the program asks whether a `Bool` is true, or a name
+// null, or of what kind a value is.
+internal fun followsFlags(program: Program): Bool = namesAny(program, { n -> isKindAsked(n.asks) })
+
+// What every body is read with, those that name none of it too: a body
+// kept from a check where this was the same was read as it would be now.
+internal fun followsOf(program: Program): List<String> {
+    // The conditions are read by number.
+    var out = program.conds.map { c -> "${c.name} ${c.text}" }
+    out.addAll(program.predicates.toList().map({ f -> program.funcs[f].name }).sorted())
+    out.add("${followsFloats(program)} ${followsFlags(program)} ${program.paramConds.isEmpty} ${testedFor(program)}")
+    return out
+}
