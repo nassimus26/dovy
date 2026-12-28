@@ -5,6 +5,8 @@
 // it cannot meet it, and an extension with an annotation that acts has no
 // such type.
 
+import metrics.Timed
+
 type Port = Int where it >= 1 and it <= 65535
 type NonEmpty = List<Int> where it.count >= 1
 
@@ -18,7 +20,7 @@ extend Port {
 }
 
 extend Port : Shown {
-    fun shown(): String = "port $self"
+    fun shown(): String = "port ${self}"
 }
 
 fun NonEmpty.head(): Int = self[0]
@@ -33,7 +35,7 @@ class Watcher {
 
 fun orElse(given: Port?, other: lazy Port): Port = given ?? other
 
-@Cached
+@Timed
 fun Port.slow(): Int = self * 2
 
 fun main() {

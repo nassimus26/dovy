@@ -29,11 +29,11 @@ extend List<Port> {
     fun lowest(): Port? = self.min()
 }
 
-fun Port.shown(): String = "port $self"
+fun Port.shown(): String = "port ${self}"
 
 fun Full<T>.first1<T>(): T = self[0]
 
-fun Short.padded(): String = "[$self]"
+fun Short.padded(): String = "[${self}]"
 
 get Port.double: Int = self * 2
 
@@ -43,7 +43,7 @@ class Kept<T>(pub var value: T)
 class Watcher {
     pub weak var seen: Kept<Port>? = null
 
-    fun next(): Port {
+    pub fun next(): Port {
         let k = seen ?? return 1
         return k.value.next()
     }
@@ -65,7 +65,7 @@ fun main() {
 
     let n = read("443")
     print(n.shown())
-    if n >= 1 and n <= 1000 {
+    if n <= 1000 {
         print(n.next().next())
     }
 
