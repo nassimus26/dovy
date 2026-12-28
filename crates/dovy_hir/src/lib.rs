@@ -940,6 +940,9 @@ pub struct Impl {
     /// type: its own method, a property made from a field, or the trait's
     /// default.
     pub funcs: Vec<FuncId>,
+    /// The conditions of the type arguments, `Port` in `Source<Port>`, or
+    /// nothing where none has one (32.2).
+    pub conds: Vec<within::Within>,
 }
 
 /// An entry of a class's method table (chapter 5.6).
