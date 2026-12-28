@@ -28,7 +28,6 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
 .tick { left: 105px; font: 500 34px/44px Disp } .tick::before, .chip::before { content: ""; display: inline-block; width: 24px; height: 13px; border: solid #30D0E4; border-width: 0 0 4px 4px; transform: rotate(-45deg); margin: 0 20px 9px 4px }
 .chip { background: #0A1625; border: 2px solid #2C7C93; border-radius: 12px; font: 600 30px/66px Disp; padding-left: 26px; height: 70px; top: 770px; width: 411.75px }
 .chip::before { width: 18px; height: 9px; margin: 0 16px 7px 0 }
-.lock { width: 240px; height: 74px; top: 526px; border: 3px solid; border-radius: 37px; background: #0A1625; text-align: center; font: 700 30px/68px Disp; color: #F3FBFF }
 .cut { background: url(plate_tools_end.png) }
 .idea { font: 600 29px/44px Disp; color: #F3FBFF } .idea::before { content: "+"; color: #30E4E4; font: 700 30px/44px Mono; margin-right: 12px }
 .bar { position: absolute; left: 170px; width: 630px; height: 13px; border-radius: 7px; background: #1A2C44 } .bar i { display: block; height: 13px; border-radius: 7px }
@@ -88,16 +87,10 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
 <div class="scene" id="locks">
   <div class="h" id="l0" style="top:334px">Beyond
 <span class="teal">type checks.</span></div>
-  <div class="tick" id="l1" style="top:570px">Every lock is traced</div><div class="tick" id="l2" style="top:626px">The cycle is found</div><div class="tick" id="l3" style="top:682px">The fix is suggested</div>
-  <div class="card" id="l4" style="left:860px;top:213px;width:468px;height:248px"><i class="dots"></i><div class="file">shared class Orders</div><div class="code" id="la" style="font-size:23px"></div></div>
-  <div class="card" id="l5" style="left:1352px;top:213px;width:468px;height:248px"><i class="dots"></i><div class="file">shared class Stock</div><div class="code" id="lb" style="font-size:23px"></div></div>
-  <svg id="ls" width="960" height="190" style="position:absolute;left:860px;top:468px;overflow:visible">
-    <path class="arc" id="arc1" d="M348 66 C 420 20, 540 20, 606 60" fill="none" stroke-width="5"/><path class="tip" id="tip1" d="M618 68 l-24 0 l12 -20 z"/>
-    <path class="arc" id="arc2" d="M612 124 C 540 170, 420 170, 354 130" fill="none" stroke-width="5"/><path class="tip" id="tip2" d="M342 122 l24 0 l-12 20 z"/>
-  </svg>
-  <div class="lock" id="l6" style="left:968px">Orders</div><div class="lock" id="l7" style="left:1472px">Stock</div>
-  <div id="l8" style="left:1240px;top:537px;width:200px;text-align:center;font:600 26px/52px Mono;color:#FF7A7A">deadlock</div>
-  <div class="row no" id="l9" style="left:860px;top:668px;width:960px;height:158px;font-size:24px;line-height:38px"><div><b>error:</b> lock-order cycle: `Orders` → `Stock` → `Orders`</div><div id="lh"><b style="color:#7FE0A8">help:</b> take the locks in one order everywhere,
+  <div class="tick" id="l1" style="top:570px">11 classes, 20 calls traced</div><div class="tick" id="l2" style="top:626px">The cycle is found</div><div class="tick" id="l3" style="top:682px">The fix is suggested</div>
+  <svg id="ls" width="960" height="450" style="position:absolute;left:860px;top:206px;overflow:visible"></svg>
+  <div class="row no" id="l9" style="left:860px;top:668px;width:960px;height:168px;font-size:22px;line-height:35px"><div><b>error:</b> lock-order cycle: `Orders` → `Stock` → `Shipping` →
+       `Invoices` → `Bank` → `Orders`</div><div id="lh"><b style="color:#7FE0A8">help:</b> take the locks in one order everywhere,
       or together with `locked(a, b) { ... }`</div></div>
 </div>
 <div class="scene" id="ideas">
@@ -256,24 +249,32 @@ DRAW.tools = (t, A) => {
   TOOLS.forEach((at, i) => show("t" + i, t, at))
   caption(t, [[-9, ""], [A.keep[0] - 0.1, "And because you keep your tools: NumPy, pandas,\nSciPy, matplotlib, Jupyter, and many others."]]) }
 document.querySelectorAll(".cut").forEach(e => e.style.backgroundPosition = `-${e.style.left} -${e.style.top}`)
-const lockCode = (m, p, v, c) => `<div><span class="k">pub fun</span> <span class="f">${m}</span>(${p[0]}: <span class="t">${p[1]}</span>) {</div><div>    ${v} <span class="n">1</span></div><div>    ${c}</div><div>}</div>`
-$("la").innerHTML = lockCode("ship", ["stock", "Stock"], "open -=", "stock.take()"); $("lb").innerHTML = lockCode("undo", ["orders", "Orders"], "left +=", "orders.reopen()")
+// The classes and the calls made under a lock: exactly one cycle, the first five calls.
+const NODES = { Users: [95, 40], Cart: [385, 40], Prices: [675, 40], Audit: [870, 135], Orders: [235, 165], Stock: [530, 165], Reports: [95, 300], Bank: [330, 285], Shipping: [790, 270], Invoices: [535, 400], Mail: [840, 410] }
+const CALLS = ["Orders Stock", "Stock Shipping", "Shipping Invoices", "Invoices Bank", "Bank Orders", "Users Cart", "Users Reports", "Cart Orders", "Cart Prices", "Cart Stock", "Orders Prices",
+  "Stock Prices", "Reports Orders", "Reports Bank", "Reports Invoices", "Shipping Mail", "Shipping Audit", "Invoices Mail", "Bank Audit", "Prices Audit"].map(c => c.split(" "))
+$("ls").innerHTML = CALLS.map(([a, b], i) => {
+  const [x, y] = NODES[a], [u, v] = NODES[b], dx = u - x, dy = v - y, out = k => Math.min(k / Math.abs(dx || 1e-6), (k - 51) / Math.abs(dy || 1e-6))
+  const p = out(82), q = 1 - out(90), L = Math.hypot(dx, dy) * (q - p), deg = Math.atan2(dy, dx) * 180 / Math.PI
+  return `<g id="call${i}" transform="translate(${x + dx * p} ${y + dy * p}) rotate(${deg})"><path d="M0 0H${L - 10}" stroke-width="3" stroke-dasharray="${L}"/><path d="M${L} 0l-15 -8v16z" stroke="none"/></g>` }).join("") +
+  Object.entries(NODES).map(([n, [x, y]]) => `<g id="node${n}"><rect x="${x - 76}" y="${y - 27}" width="152" height="54" rx="27" fill="#0A1625" stroke-width="3"/><text x="${x}" y="${y + 9}" text-anchor="middle" fill="#F3FBFF" style="font:600 25px Disp">${n}</text></g>`).join("")
 DRAW.locks = (t, A) => {
   document.body.style.backgroundImage = "url(plate_smart.png)"
   $("label").textContent = "COMPILE TIME"; $("bar").style.width = 278 + 27 * t / (TIMING.locks.frames / 30) + "px"
-  const T = A.trace[0], C = A.cycle[0], S = A.stop[0]
-  show("l0", t, 0.05); show("l1", t, T + 1); show("l2", t, C + 2.6); show("l3", t, S + 2.6)
-  show("l4", t, 0.15); show("l5", t, 0.35); show("l6", t, T + 1.0); show("l7", t, T + 1.3)
-  light("la", 2, on(t, T + 1.6), "48,208,228"); light("lb", 2, on(t, T + 2.2), "48,208,228")
-  const red = ease((t - C - 2.4) / 0.4), mix = (a, b) => Math.round(a + (b - a) * red), col = `rgb(${mix(48, 255)},${mix(208, 122)},${mix(228, 122)})`
-  ;[["arc1", "tip1", T + 1.7], ["arc2", "tip2", C + 0.9]].forEach(([p, q, at]) => {
-    const n = $(p).getTotalLength(), k = ease((t - at) / 0.7)
-    $(p).style.stroke = col; $(p).style.strokeDasharray = n; $(p).style.strokeDashoffset = n * (1 - k); $(p).style.opacity = k > 0 ? 1 : 0
-    $(q).style.fill = col; $(q).style.opacity = ease((t - at - 0.55) / 0.2) })
-  $("l6").style.borderColor = $("l7").style.borderColor = col
-  show("l8", t, C + 2.5); show("l9", t, S); $("lh").style.opacity = ease((t - S - 2.4) / 0.4)
-  caption(t, [[-9, "The compiler even traces how your code takes its locks."], [C, "Two methods that take the same locks in opposite\norders can freeze your program."],
-    [S, "Dovy refuses to compile that, shows the cycle,\nand tells you how to fix it."]]) }
+  const S = A.stop[0], mix = (a, b, k) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * k))})`, TEAL = [48, 208, 228], RED = [255, 122, 122], DIM = [72, 132, 158]
+  const found = i => ease((t - S - 0.75 - i * 0.22) / 0.25), lost = 1 - 0.72 * ease((t - S - 0.75) / 0.6)       // the cycle lights up, the rest steps back
+  show("l0", t, 0.05); show("l1", t, A.trace[1] - 0.6); show("l2", t, S + 1.7); show("l3", t, A.stop[1] - 1.1)
+  Object.keys(NODES).forEach((n, i) => {
+    const c = CALLS.slice(0, 5).findIndex(e => e[0] == n), e = $("node" + n), k = c < 0 ? 0 : found(c)
+    e.style.opacity = ease((t - 0.3 - i * 0.07) / 0.3) * (c < 0 ? lost : 1); e.firstChild.style.stroke = mix(TEAL, RED, k); e.firstChild.style.fill = mix([10, 22, 37], [58, 24, 34], k) })
+  CALLS.forEach((_, i) => {
+    const e = $("call" + i), [line, tip] = e.children, L = +line.getAttribute("stroke-dasharray"), order = (i * 7) % 20, k = ease((t - 0.9 - order * 0.11) / 0.4), c = i < 5 ? found(i + 0.5) : 0
+    line.style.strokeDashoffset = L * (1 - k); tip.style.opacity = ease((k - 0.8) / 0.2)
+    line.style.stroke = tip.style.fill = mix(mix(TEAL, DIM, ease((t - 1.6 - order * 0.11) / 0.6)).match(/\d+/g).map(Number), RED, c); line.style.strokeWidth = 3 + 3 * c
+    e.style.opacity = (k > 0 ? 1 : 0) * (i < 5 ? 1 : lost) })
+  show("l9", t, S + 1.9); $("lh").style.opacity = ease((t - A.stop[1] + 1.5) / 0.4)
+  caption(t, [[-9, "The compiler even traces how your code takes its locks."], [A.cycle[0], "Five of these classes can wait for each other in a circle,\nand freeze your program. Can you spot them?"],
+    [S, "Dovy can. It refuses to compile, shows the cycle,\nand tells you how to fix it."]]) }
 DRAW.close = (t, A) => {
   document.body.style.backgroundImage = "url(plate_smart-open.png)"
   $("label").textContent = "GET STARTED"; $("bar").style.width = "1718px"

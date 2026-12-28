@@ -89,11 +89,12 @@ scenes = {
  # The last sentence of "Why Dovy for math and data?", so that the list of tools does not sound closed (the owner).
  "tools": (0.2, 0.75, [
   ("keep", "And because you keep your tools: NumPy, pandas, SciPy, matplotlib, Jupyter, and many others.", 0, 1.0)]),
- # "Beyond type checks.", in place of a slide the owner found empty: a real deadlock, refused.
+ # "Beyond type checks.", in place of a slide the owner found empty: eleven classes, twenty calls,
+ # one cycle of five, refused by the compiler.
  "locks": (0.25, 0.8, [
   ("trace", "The compiler even traces how your code takes its locks.", 0.35, 1.0),
-  ("cycle", "Two methods that take the same locks in opposite orders can freeze your program.", 0.35, 1.0),
-  ("stop", "Dovy refuses to compile that, shows the cycle, and tells you how to fix it.", 0, 1.0)]),
+  ("cycle", "Five of these classes can wait for each other in a circle, and freeze your program. Can you spot them?", 0.5, 1.0),
+  ("stop", "Dovy can. It refuses to compile, shows the cycle, and tells you how to fix it.", 0, 1.0)]),
  # The closing slide, with the compiler added at the owner's request.
  "close": (0.5, 1.3, [
   ("read", "Readable code.", 0.05, 1.0),
