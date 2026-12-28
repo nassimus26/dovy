@@ -26,7 +26,7 @@ internal value Decl(
 
 // What a function's contract (32.6) speaks of, as it is written.
 internal value Contract(
-    // Its parameters with their types, `inout` and `lazy` ones left out.
+    // Its parameters with their types, `lazy` ones left out.
     internal params: List<(String, String)> = [],
     internal ret: String = "",
     internal requires: List<String> = [],
@@ -34,6 +34,45 @@ internal value Contract(
     // The end of the signature that is its contract.
     internal written: String = "",
 )
+
+// A type or a function written in a file, public or not.
+internal value Part(
+    // An alias, without the `pub` of its signature.
+    internal alias: Decl? = null,
+    // The fields of a value or a class, with their types.
+    internal fields: List<(String, String)> = [],
+    // The words of the functions of this name.
+    internal words: List<String> = [],
+)
+
+// The type or the function `n` declares, of the name `at` has already.
+fun partOf(tree: Tree, n: Int, file: String, at: Part): Part {
+    if tree.kinds[n] == Kind.TYPE_ALIAS {
+        let written = signatureOf(tree, n)
+        let signature = if written.startsWith("pub ") then written.drop(4) else written
+        return at.copy(alias = Decl(signature, false, file, 0, conditionOf(tree, n)))
+    }
+    if tree.kinds[n] == Kind.FUN_DECL {
+        var words = at.words
+        words.addAll(nodeWords(tree, n))
+        return at.copy(words = words)
+    }
+    var fields: List<(String, String)> = []
+    for list in tree.nodes(n) {
+        if tree.kinds[list] != Kind.HEADER and tree.kinds[list] != Kind.BODY {
+            continue
+        }
+        for f in tree.nodes(list) {
+            let ty = tree.nodes(f).filter({ tree.kinds[it].name.endsWith("_TYPE") }).first
+            let name = apiName(tree, f)
+            let isField = tree.kinds[f] == Kind.FIELD or tree.kinds[f] == Kind.BODY_FIELD
+            if isField and name >= 0 and ty != null {
+                fields.add((tree.textOf(name), nodeWords(tree, ty).join(" ")))
+            }
+        }
+    }
+    return at.copy(fields = fields)
+}
 
 fun oneLineOf(text: String): String =
     text.replace("\n", " ").split(" ").filter({ it != "" }).join(" ")
@@ -75,10 +114,12 @@ fun contractOf(tree: Tree, n: Int): Contract {
 }
 
 // Each public declaration, by its path (`json/Parser.parse`): several for
-// overloads, in the order of the paths.
+// overloads, in the order of the paths. Beside them, what they are made from:
+// every type and function of a file, public or not.
 internal class Surface {
     pub var paths: List<String> = []
     pub var decls: List<List<Decl>> = []
+    pub var parts: Map<String, Part> = [:]
     var places: Map<String, Int> = [:]
 
     pub fun add(path: String, decl: Decl) {
@@ -133,6 +174,10 @@ internal fun apiSurface(files: List<(String, String)>): Surface {
         let tree = parse(f.1)
         surfaceWalk(tree, 0, f.0, prefix, null, out)
         for c in tree.nodes(0) {
+            if isDeclaration(tree.kinds[c]) and apiName(tree, c) >= 0 {
+                let path = "$prefix${tree.textOf(apiName(tree, c))}"
+                out.parts[path] = partOf(tree, c, f.0, out.parts[path] ?? Part())
+            }
             if tree.kinds[c] == Kind.EXTEND_DECL {
                 implemented.addAll(implementations(tree, c, f.0, prefix))
             } else if isDeclaration(tree.kinds[c]) and not isPublic(tree, c) {

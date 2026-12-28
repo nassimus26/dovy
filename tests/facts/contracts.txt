@@ -304,3 +304,255 @@
 + pub fun f(s: Set<Int>): Int requires s.count > 0 = 1
 = compatible json/f: what it requires changed from `s.count > 1` to `s.count > 0`
 =     every call it accepted is still accepted
+
+# a Bool that a requires says is true
+- pub fun f(ready: Bool, n: Int): Int = n
++ pub fun f(ready: Bool, n: Int): Int requires ready = n
+= breaking json/f: now requires `ready`
+=     a call with `ready` = false was accepted and is now refused
+
+# a stronger one, over a Bool
+- pub fun f(ready: Bool, n: Int): Int requires ready or n > 0 = n
++ pub fun f(ready: Bool, n: Int): Int requires ready and n > 0 = n
+= breaking json/f: what it requires changed from `ready or n > 0` to `ready and n > 0`
+=     a call with `ready` = false and `n` = 1 was accepted and is now refused
+
+# a weaker one, over a Bool
+- pub fun f(ready: Bool, n: Int): Int requires ready and n > 0 = n
++ pub fun f(ready: Bool, n: Int): Int requires ready = n
+= compatible json/f: what it requires changed from `ready and n > 0` to `ready`
+=     every call it accepted is still accepted
+
+# the same Bool written otherwise
+- pub fun f(ready: Bool): Int requires not (not ready) = 1
++ pub fun f(ready: Bool): Int requires ready = 1
+= compatible json/f: what it requires changed from `not (not ready)` to `ready`
+=     every call it accepted is still accepted
+
+# a name that must not be null
+- pub fun f(s: String?): Int = 1
++ pub fun f(s: String?): Int requires s != null = 1
+= breaking json/f: now requires `s != null`
+=     a call with `s` = null was accepted and is now refused
+
+# one that may be null again
+- pub fun f(s: String?): Int requires s != null = 1
++ pub fun f(s: String?): Int = 1
+= compatible json/f: no longer requires `s != null`
+=     every call it accepted is still accepted
+
+# null or a number
+- pub fun f(s: String?, n: Int): Int requires s != null or n > 0 = 1
++ pub fun f(s: String?, n: Int): Int requires s != null = 1
+= breaking json/f: what it requires changed from `s != null or n > 0` to `s != null`
+=     a call with `s` = null and `n` = 1 was accepted and is now refused
+
+# a Bool result
+- pub fun f(n: Int): Bool ensures result = true
++ pub fun f(n: Int): Bool = true
+= breaking json/f: no longer ensures `result`
+=     a caller can now see `result` = false, which it ruled out
+
+# a result that is not null
+- pub fun f(n: Int): Int? ensures result != null = n
++ pub fun f(n: Int): Int? = n
+= breaking json/f: no longer ensures `result != null`
+=     a caller can now see `result` = null, which it ruled out
+
+# a trait's member asks more
+- pub trait T { fun f(n: Int): Int requires n > 0 }
++ pub trait T { fun f(n: Int): Int requires n > 1 }
+= breaking json/T.f: what it requires changed from `n > 0` to `n > 1`
+=     a call with `n` = 1 was accepted and is now refused
+
+# a trait's member asks less
+- pub trait T { fun f(n: Int): Int requires n > 1 }
++ pub trait T { fun f(n: Int): Int requires n > 0 }
+= breaking json/T.f: what it requires changed from `n > 1` to `n > 0`
+=     what implements or replaces it can now be called with `n` = 1
+
+# a trait's member asks for a Bool
+- pub trait T { fun f(b: Bool): Int }
++ pub trait T { fun f(b: Bool): Int requires b }
+= breaking json/T.f: now requires `b`
+=     a call with `b` = false was accepted and is now refused
+
+# a method asks more of its object
+- pub class C(pub let n: Int) { pub fun f(): Int requires n > 0 = 1 }
++ pub class C(pub let n: Int) { pub fun f(): Int requires n > 1 = 1 }
+= breaking json/C.f: what it requires changed from `n > 0` to `n > 1`
+=     a call with `n` = 1 was accepted and is now refused
+
+# a field of a parameter
+- pub value P(pub let n: Int)
+- pub fun f(p: P): Int requires p.n > 0 = 1
++ pub value P(pub let n: Int)
++ pub fun f(p: P): Int requires p.n > 1 = 1
+= breaking json/f: what it requires changed from `p.n > 0` to `p.n > 1`
+=     a call with `p.n` = 1 was accepted and is now refused
+
+# a type inside a list
+- pub type Port = Int where it > 0
+- pub fun f(xs: List<Port>): Int = 1
++ pub type Port = Int where it > 1
++ pub fun f(xs: List<Port>): Int = 1
+= breaking json/Port: the condition changed from `it > 0` to `it > 1`
+=     a caller that passes 1 compiled and is now refused
+
+# a type that is not public, inside a list
+- type Port = Int where it > 0
+- pub fun f(xs: List<Port>): Int = 1
++ type Port = Int where it > 1
++ pub fun f(xs: List<Port>): Int = 1
+= breaking json/Port: the condition changed from `it > 0` to `it > 1`
+=     a caller that passes 1 compiled and is now refused
+
+# in a function type
+- type Port = Int where it > 0
+- pub fun f(g: (Port) -> Int): Int = 1
++ type Port = Int where it > 1
++ pub fun f(g: (Port) -> Int): Int = 1
+= breaking json/Port: the condition changed from `it > 0` to `it > 1`
+=     a caller that passes 1 compiled and is now refused
+
+# of a parameter of a trait's member
+- type Port = Int where it > 0
+- pub trait T { fun f(p: Port): Int }
++ type Port = Int where it > 1
++ pub trait T { fun f(p: Port): Int }
+= breaking json/Port: the condition changed from `it > 0` to `it > 1`
+=     a caller that passes 1 compiled and is now refused
+
+# Int inside a list becomes a type with a condition
+- pub type Port = Int where it > 0
+- pub fun f(xs: List<Int>): Int = 1
++ pub type Port = Int where it > 0
++ pub fun f(xs: List<Port>): Int = 1
+= breaking json/f: `pub fun f ( xs : List < Int > ) : Int` is now `pub fun f ( xs : List < Port > ) : Int`
+
+# a predicate on a parameter
+- pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
++ pub fun f(xs: List<Int>): Int requires isOrdered(xs) and xs.count > 0 = 1
+= not decided json/f: what it requires changed from `isOrdered(xs)` to `isOrdered(xs) and xs.count > 0`
+=     whether every call it accepted is still accepted is not decided
+
+# a predicate that is new
+- pub fun f(xs: List<Int>): Int = 1
++ pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
+= not decided json/f: now requires `isOrdered(xs)`
+=     whether every call it accepted is still accepted is not decided
+
+# a private alias on the way
+- type Low = Int where it > 0
+- pub type Port = Low where it < 10
++ type Low = Int where it > 1
++ pub type Port = Low where it < 10
+= breaking json/Low: the condition changed from `it > 0` to `it > 1`
+=     a caller that passes 1 compiled and is now refused
+
+# a private alias that only a private function names
+- type Port = Int where it > 0
+- fun f(p: Port): Int = 1
++ type Port = Int where it > 1
++ fun f(p: Port): Int = 1
+
+# a private alias that is made public
+- type Port = Int where it > 0
+- pub fun f(p: Port): Int = 1
++ pub type Port = Int where it > 0
++ pub fun f(p: Port): Int = 1
+= compatible json/Port: added
+
+# a private alias of another type
+- type Id = Int
+- pub fun f(id: Id): Int = 1
++ type Id = String
++ pub fun f(id: Id): Int = 1
+= breaking json/Id: `type Id = Int` is now `type Id = String`
+
+# the condition of a field's type
+- pub type Port = Int where it > 0
+- pub value P(pub n: Port)
+- pub fun f(p: P): Int requires p.n > 0 = 1
++ pub type Port = Int where it > 0
++ pub value P(pub n: Port)
++ pub fun f(p: P): Int = 1
+= compatible json/f: no longer requires `p.n > 0`
+=     every call it accepted is still accepted
+
+# a Bool field, and a field of a field
+- pub value In(pub ready: Bool)
+- pub value Out(pub inner: In)
+- pub fun f(o: Out): Int = 1
++ pub value In(pub ready: Bool)
++ pub value Out(pub inner: In)
++ pub fun f(o: Out): Int requires o.inner.ready = 1
+= breaking json/f: now requires `o.inner.ready`
+=     a call with `o.inner.ready` = false was accepted and is now refused
+
+# a field that may be null
+- pub class C { pub let name: String? = null }
+- pub fun f(c: C): Int = 1
++ pub class C { pub let name: String? = null }
++ pub fun f(c: C): Int requires c.name != null = 1
+= breaking json/f: now requires `c.name != null`
+=     a call with `c.name` = null was accepted and is now refused
+
+# what a method changes
+- pub value V(pub n: Int) { pub mut fun up() ensures n > old(n) { n += 1 } }
++ pub value V(pub n: Int) { pub mut fun up() ensures n >= old(n) { n += 1 } }
+= breaking json/V.up: what it ensures changed from `n > old(n)` to `n >= old(n)`
+=     a caller can now see `n` = -9223372036854775808 and `old(n)` = -9223372036854775808, which it ruled out
+
+# an extension
+- extend List<Int> { pub fun top(): Int requires count > 0 = 1 }
++ extend List<Int> { pub fun top(): Int requires count > 1 = 1 }
+= breaking json/List<Int>.top: what it requires changed from `count > 0` to `count > 1`
+=     a call with `self.count` = 1 was accepted and is now refused
+
+# a predicate that is gone, and one that stays
+- pub fun f(xs: List<Int>): Int requires isOrdered(xs) and xs.count > 0 = 1
++ pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
+= compatible json/f: what it requires changed from `isOrdered(xs) and xs.count > 0` to `isOrdered(xs)`
+=     every call it accepted is still accepted
+
+# a number asked for beside a new predicate
+- pub fun f(xs: List<Int>): Int = 1
++ pub fun f(xs: List<Int>): Int requires isOrdered(xs) and xs.count > 0 = 1
+= breaking json/f: now requires `isOrdered(xs) and xs.count > 0`
+=     a call with `xs.count` = 0 was accepted and is now refused
+
+# a type with a predicate, written otherwise
+- pub type Sorted = List<Int> where isOrdered(it) and it.count > 0
++ pub type Sorted = List<Int> where it.count >= 1 and isOrdered(it)
+= compatible json/Sorted: the condition changed from `isOrdered(it) and it.count > 0` to `it.count >= 1 and isOrdered(it)`
+=     the two hold the same values
+
+# a type with a predicate, and more of it
+- pub type Sorted = List<Int> where isOrdered(it)
++ pub type Sorted = List<Int> where isOrdered(it) and it.count > 0
+= not decided json/Sorted: the condition changed from `isOrdered(it)` to `isOrdered(it) and it.count > 0`
+=     whether the two mean the same is not decided
+
+# a type whose predicate is gone
+- pub type Sorted = List<Int> where isOrdered(it) and it.count > 0
++ pub type Sorted = List<Int> where it.count > 0
+= not decided json/Sorted: the condition changed from `isOrdered(it) and it.count > 0` to `it.count > 0`
+=     whether the two mean the same is not decided
+
+# a predicate that does something else, through another function
+- fun before(a: Int, b: Int): Bool = a <= b
+- fun isOrdered(xs: List<Int>): Bool = xs.isEmpty or before(xs[0], xs[xs.count - 1])
+- pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
++ fun before(a: Int, b: Int): Bool = a < b
++ fun isOrdered(xs: List<Int>): Bool = xs.isEmpty or before(xs[0], xs[xs.count - 1])
++ pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
+= not decided json/isOrdered: a condition calls it, and what it does may have changed
+=     whether the condition still means the same is not decided
+
+# a comment in a predicate
+- fun isOrdered(xs: List<Int>): Bool = xs.isEmpty
+- pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
++ // Whether it is.
++ fun isOrdered(xs: List<Int>): Bool = xs.isEmpty
++ pub fun f(xs: List<Int>): Int requires isOrdered(xs) = 1
