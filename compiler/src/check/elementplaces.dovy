@@ -85,7 +85,7 @@ extend FactFlow {
     // An element of the list `path` of `l`, or a part of one, was changed:
     // the list has as many. The place `of` is the one it was, whose count
     // moved by `by`, or -1.
-    internal fun changedInside(l: Int, path: List<Int>, of: Int, by: Exact?) {
+    internal fun changedElement(l: Int, path: List<Int>, of: Int, by: Exact?) {
         self.forgetSaid(l, path)
         if self.hasElements {
             for p in 0..<self.places.count {

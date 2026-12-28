@@ -2126,7 +2126,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 if how != null and at != null {
                     recount(part, of.local, of.path, at.places[0], how, if v.isEmpty then null else v[0])
                 } else {
-                    self.changedInside(of.local, of.path, -1, null)
+                    self.changedElement(of.local, of.path, -1, null)
                 }
                 continue
             }
@@ -2163,7 +2163,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     fun moved(l: Int, path: List<Int>, element: Int, by: Exact?) {
         if element >= 0 {
-            self.changedInside(l, path, element, by)
+            self.changedElement(l, path, element, by)
         } else {
             changed(l, path, by)
         }
@@ -2224,7 +2224,7 @@ internal class FactFlow(internal ck: BodyCk) {
         let list = self.listAround(target)
         let of = partOf(if list >= 0 then list else target) ?? return
         if list >= 0 {
-            self.changedInside(of.local, of.path, -1, null)
+            self.changedElement(of.local, of.path, -1, null)
         } else {
             changed(of.local, of.path, null)
         }
