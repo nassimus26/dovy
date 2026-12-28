@@ -32,7 +32,7 @@ fun first<T>(xs: List<T>): T
     return xs[0]
 }
 
-@Export
+@Init
 fun route(n: Int): Int
     requires n > 0
 {

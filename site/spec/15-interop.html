@@ -235,7 +235,7 @@ fun version(): String = unsafe {
 <p>It is the address of code, so it is safe to share between fibers (11.5): a value holding only such pointers and plain data can be used from <code>async</code> blocks. A class field of such a type is called the same way, <code>field(args)</code>.</p>
 </details></li>
 <li><code>@Export("name")</code> exposes a Dovy function to C under that symbol, or under its package path and name joined by <code>_</code> (25.8).<details class="more"><summary>Read more</summary>
-<p>Its parameters and result cross the C boundary like a <code>@Foreign</code> function's.</p>
+<p>Its parameters and result cross the C boundary like a <code>@Foreign</code> function's. Its <code>requires</code> is checked when C calls it (32.6).</p>
 <p>A project with <code>[lib] type = "c"</code> in its manifest is a C library (12.5): it is built from <code>src/lib.dovy</code>, needs no <code>fun main</code>, and <code>dovy build</code> writes <code>lib&lt;name&gt;.a</code>, a shared library (<code>lib&lt;name&gt;.so</code>, <code>lib&lt;name&gt;.dylib</code>) that exports only the <code>@Export</code> functions, and <code>include/&lt;name&gt;.h</code>, which declares them with the <code>&lt;stdint.h&gt;</code> types:</p>
 </details></li>
 </ul>

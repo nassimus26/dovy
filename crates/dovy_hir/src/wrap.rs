@@ -1305,7 +1305,8 @@ fn registry(cx: &mut Cx, r: &RegistryDecl, uses: &[crate::AnnotationUse]) {
         };
         let Act::Register { entry, .. } = &a.act else { continue };
         let Some(s) = shape(cx, f, (u.span.file, u.span.range), false) else { continue };
-        let reference = bind(cx, a.file, format!("__dovy_ref{}", f.0), f);
+        let given = crate::gates::registered(cx, f, s.file, &s.node);
+        let reference = bind(cx, a.file, format!("__dovy_ref{}", f.0), given);
         let text = entry.text().to_string();
         // The function as a value: a lambda calling it.
         let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();
