@@ -109,6 +109,8 @@ pub class Checker(pub cx: Collected) {
     // Those of them that do it by others, and what was read too deep: the
     // next check reads them again.
     internal var unsettled: Set<Int> = Set()
+    // `List`, `Map` and `Set` of the prelude, once they were looked for.
+    internal var collectionAdts: List<Int> = []
     pub var bodies: Map<Int, Body> = [:]
     // The ambient types each function requires of its callers, as the
     // checks of Dovy-UI infer them (30.11): the type's name and the
@@ -5469,6 +5471,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun preludeAdt(name: String): Int {
+        // The collections are asked for at every value: found once.
+        let at = if name == "List" then 0 else if name == "Map" then 1 else if name == "Set" then 2 else -1
+        if at < 0 {
+            return self.preludeAdtFound(name)
+        }
+        if ck.collectionAdts.isEmpty {
+            ck.collectionAdts = ["List", "Map", "Set"].map { n -> self.preludeAdtFound(n) }
+        }
+        return ck.collectionAdts[at]
+    }
+
+    fun preludeAdtFound(name: String): Int {
         let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
     }
@@ -8474,6 +8488,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return of
         }
         let base = if name == "isLoaded" then self.relationOf(of) else of
+        if name == "value" and self.alreadyRows(base, end) {
+            return base
+        }
         if name == "value" and self.unloadedRelation(base) {
             return errorExpr(start, end)
         }

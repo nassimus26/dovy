@@ -312,7 +312,10 @@ fn proved(program: &Program, bare: bool) -> (Vec<Breach>, crate::lockorder::Firs
     if std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1") {
         return (out, firsts);
     }
-    let locks = program.functions.iter().any(|f| f.marks.lock.is_some() || !f.marks.both.is_empty());
+    let takes = |f: &crate::Function| {
+        f.marks.lock.is_some() || !f.marks.both.is_empty() || crate::lockorder::lock_of(program, f).is_some()
+    };
+    let locks = program.functions.iter().any(takes);
     let held = [Effect::Alloc, Effect::Fail, Effect::Count, Effect::Park];
     if !bare && !locks && !program.functions.iter().any(|f| held.iter().any(|e| f.marks.held(*e).is_some())) {
         return (out, firsts);

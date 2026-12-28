@@ -28,7 +28,7 @@ pub value Address(pub email: String, pub name: String = "") {
         if name == "" {
             return "<$email>"
         }
-        if isAscii(name) {
+        if not needsEncoding(name) {
             let plain = name.chars().toList().all { c -> (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == ' ' }
             return if plain { "$name <$email>" } else { "\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\" <$email>" }
         }
@@ -51,7 +51,8 @@ pub value Message(
     pub bcc: List<Address> = [],
     pub replyTo: Address? = null,
     pub attachments: List<Attachment> = [],
-    // More header fields, written as given.
+    // More header fields, written as given: `send` refuses a name that is
+    // not made of visible ASCII characters, or holds a `:`.
     pub headers: List<(String, String)> = [],
 )
 
@@ -89,7 +90,9 @@ pub value MailError(pub code: Int, pub detail: String) : Error {
 /// Sends `message` through the server: to every address of `to`, `cc`
 /// and `bcc`. An address that holds a line break, another control
 /// character, a `<` or a `>` is an error, and nothing is sent: the server
-/// would read what follows it as a command of its own.
+/// would read what follows it as a command of its own. So is a header field
+/// without a proper name, and one with a word of more than 998 characters,
+/// the most a line can have.
 pub fun send(server: Smtp, message: Message): Result<Unit, MailError> {
     var all: List<Address> = []
     all.addAll(message.to)
@@ -102,8 +105,13 @@ pub fun send(server: Smtp, message: Message): Result<Unit, MailError> {
     if why != null {
         return Err(MailError(0, why))
     }
+    let text = mime(message)
+    let lines = text.split("\r\n")
+    if lines.any({ it.byteCount > 998 }) {
+        return Err(MailError(0, "a header field has a word of more than 998 characters"))
+    }
     use c = connect(server)?
-    return session(c, server, message, all)
+    return session(c, server, message, all, lines)
 }
 
 // Why the message cannot be sent as it is, or null.
@@ -123,6 +131,11 @@ fun refused(server: Smtp, message: Message, all: List<Address>): String? {
     }
     if server.helo == "" or server.helo.contains(" ") or hasControl(server.helo) {
         return "`${plainLine(server.helo)}` cannot name this machine"
+    }
+    for (name, _) in message.headers {
+        if name == "" or not name.bytes().toList().all({ b -> Int(b) > 32 and Int(b) < 127 and Int(b) != 58 }) {
+            return "`${plainLine(name)}` cannot name a header field"
+        }
     }
     if server.username.contains("\0") or server.password.contains("\0") {
         return "the user name or the password holds a zero byte"
@@ -156,7 +169,7 @@ fun plainLine(s: String): String {
     return out.build()
 }
 
-fun session(c: Line, server: Smtp, message: Message, all: List<Address>): Result<Unit, MailError> {
+fun session(c: Line, server: Smtp, message: Message, all: List<Address>, lines: List<String>): Result<Unit, MailError> {
     _ = c.reply([220])?
     var offered = ehlo(c, server)?
     if server.security == Security.StartTls {
@@ -192,9 +205,8 @@ fun session(c: Line, server: Smtp, message: Message, all: List<Address>): Result
     }
     c.send("DATA")?
     _ = c.reply([354])?
-    let text = mime(message)
     let out = StringBuilder()
-    for line in text.split("\r\n") {
+    for line in lines {
         if line.startsWith(".") {
             out.append(".")
         }
@@ -345,7 +357,7 @@ pub fun mime(message: Message, date: Instant = Instant.now()): String {
     if reply != null {
         header(out, "Reply-To", reply.show())
     }
-    header(out, "Subject", if isAscii(message.subject) { message.subject } else { encodedWord(message.subject) })
+    header(out, "Subject", if needsEncoding(message.subject) { encodedWord(message.subject) } else { message.subject })
     header(out, "Date", rfc5322Date(date))
     header(out, "Message-ID", "<$id@$domain>")
     for (name, value) in message.headers {
@@ -424,8 +436,11 @@ fun textPart(out: StringBuilder, type: String, text: String) {
 }
 
 fun attachment(out: StringBuilder, a: Attachment) {
-    let name = if isAscii(a.filename) { "filename=\"${a.filename.replace("\"", "").replace("\\", "")}\"" } else { "filename*=UTF-8''${percent(a.filename)}" }
-    header(out, "Content-Type", if isAscii(a.filename) { "${a.contentType}; name=\"${a.filename.replace("\"", "").replace("\\", "")}\"" } else { a.contentType })
+    // Between quotes, programs do not agree on what a quote or a backslash
+    // says.
+    let plain = not needsEncoding(a.filename) and not a.filename.contains("\"") and not a.filename.contains("\\")
+    let name = if plain { "filename=\"${a.filename}\"" } else { "filename*=UTF-8''${percent(a.filename)}" }
+    header(out, "Content-Type", if plain { "${a.contentType}; name=\"${a.filename}\"" } else { a.contentType })
     header(out, "Content-Transfer-Encoding", "base64")
     header(out, "Content-Disposition", "${if a.inline { "inline" } else { "attachment" }}; $name")
     if a.contentId != "" {
@@ -472,6 +487,11 @@ fun header(out: StringBuilder, name: String, value: String) {
 }
 
 fun isAscii(s: String): Bool = s.bytes().toList().all { b -> Int(b) < 128 }
+
+// Whether a text cannot be written as it is in a header: it is not ASCII,
+// it would be read as an encoded word, or it has a word too long for a line.
+fun needsEncoding(s: String): Bool =
+    not isAscii(s) or s.contains("=?") or (s.byteCount > 900 and s.split(" ").any({ w -> w.byteCount > 900 }))
 
 // An RFC 2047 encoded word, in pieces short enough for a header line.
 fun encodedWord(s: String): String {

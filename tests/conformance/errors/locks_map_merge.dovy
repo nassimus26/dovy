@@ -1,0 +1,23 @@
+// `merge` of a `ConcurrentMap` runs its function under a lock of the map
+// (chapter 11.6), which a method of `Counter` takes while it holds its own.
+import sync.ConcurrentMap
+
+shared class Counter {
+    var n: Int = 0
+
+    pub fun up(): Int {
+        n += 1
+        return n
+    }
+
+    pub fun save(m: ConcurrentMap<Int, Int>) {
+        m.set(0, n)
+    }
+}
+
+fun main() {
+    let n = Counter()
+    let m: ConcurrentMap<Int, Int> = ConcurrentMap()
+    _ = m.merge(1, 1) { a, b -> a + b + n.up() }
+    n.save(m)
+}

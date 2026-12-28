@@ -1,0 +1,47 @@
+// What a function given to a `ConcurrentMap` may do under the map's lock
+// (chapter 11.6): read any map, make another, wait, and call an object that
+// never comes back to a map.
+import sync.ConcurrentMap
+
+shared class Stats {
+    var n: Int = 0
+
+    pub fun seen() {
+        n += 1
+    }
+
+    pub fun count(): Int = n
+}
+
+shared class Loader(cache: ConcurrentMap<Int, String>, stats: Stats) {
+    fun load(k: Int): String {
+        stats.seen()
+        sleep(1ms)
+        return "v$k"
+    }
+
+    pub fun of(k: Int): String = cache.getOrPut(k) { load(k) }
+}
+
+fun main() {
+    let stats = Stats()
+    let l = Loader(ConcurrentMap(), stats)
+    let all = [1, 2, 1, 2].map { k -> async { l.of(k) } }
+    print(all.map { await it })
+    print(stats.count())
+
+    // The map made there is filled after.
+    let groups: ConcurrentMap<String, ConcurrentMap<Int, Int>> = ConcurrentMap()
+    groups.getOrPut("a") { ConcurrentMap() }.set(1, 2)
+    print(groups["a"]?.count)
+
+    let rates: ConcurrentMap<Int, Int> = ConcurrentMap()
+    rates.set(1, 3)
+    let prices: ConcurrentMap<Int, Int> = ConcurrentMap()
+    print(prices.getOrPut(1) { (rates[1] ?? 0) * 2 })
+    print(prices.compute(1) { v -> (v ?? 0) + rates.count })
+    for (k, v) in prices {
+        _ = rates.merge(k, v) { a, b -> a + b }
+    }
+    print(rates[1])
+}
