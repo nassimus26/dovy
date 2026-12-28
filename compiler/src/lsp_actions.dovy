@@ -584,8 +584,8 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
             }
             let test = between(help, "`if ", " { ... }`")
             if test != null {
-                let edits = requireBefore(a, file, p.start, p.end, test, help.contains("put it in a `let`"))
-                add(&out, "Test it first with `require`", edits, true, i, "compiles")
+                let edits = requireBefore(a, file, p.start, p.end, test, help.contains(NAMED), [])
+                add(&out, TEST_FIRST, edits, true, i, "compiles")
             }
         }
         if code == "unused-binding" {
@@ -882,10 +882,26 @@ fun missingArms(a: Analysis, file: Int, s: Int, e: Int): List<Edit> {
 const MAY_SKIP: List<Kind> = [Kind.IF_EXPR, Kind.MATCH_EXPR, Kind.LAMBDA, Kind.FOR_STMT, Kind.WHILE_STMT, Kind.SELECT_EXPR, Kind.COMPTIME_EXPR, Kind.BLOCK, Kind.FUN_DECL]
 const SKIP_WORDS: List<Kind> = [Kind.AND_KW, Kind.OR_KW, Kind.QUESTION]
 
+const TEST_FIRST = "Test it first with `require`"
+const NAMED = "put it in a `let`"
+
+// The name that `fix`, of the problem `p`, gives a value, and its edits with
+// a name that is not one of `used`; null when it names no value.
+internal fun namedApart(a: Analysis, p: LspProblem, fix: Action, used: List<String>): (String, List<Edit>)? {
+    let help = p.help ?? return null
+    if fix.title != TEST_FIRST or not help.contains(NAMED) {
+        return null
+    }
+    let test = between(help, "`if ", " { ... }`") ?? return null
+    let edits = requireBefore(a, p.file, p.start, p.end, test, true, used)
+    return if edits.isEmpty then null else (edits[edits.count - 1].text, edits)
+}
+
 // `require(test)` before the statement that `s..e` is in, where all of that
 // statement runs. With `isNamed`, the value has no name yet: it is put in a
-// `let` first, called as `test` calls it.
-fun requireBefore(a: Analysis, file: Int, s: Int, e: Int, test: String, isNamed: Bool): List<Edit> {
+// `let` first, called as `test` calls it, or with a number after it where a
+// local of the function or `used` has that name.
+fun requireBefore(a: Analysis, file: Int, s: Int, e: Int, test: String, isNamed: Bool, used: List<String>): List<Edit> {
     let cut = test.__find(" is ", 0)
     if cut < 0 {
         return []
@@ -925,7 +941,7 @@ fun requireBefore(a: Analysis, file: Int, s: Int, e: Int, test: String, isNamed:
     }
     var own = name
     var i = 2
-    while taken.contains(own) {
+    while taken.contains(own) or used.contains(own) {
         own = "$name$i"
         i += 1
     }

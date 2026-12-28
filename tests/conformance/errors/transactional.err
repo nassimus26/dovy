@@ -1,16 +1,21 @@
 error: `@Transactional` on `go`: `NoDb` has no `sql.Database` field to run the transaction on
-  --> transactional.dovy:11:13
+  --> transactional.dovy:12:13
    |
-11 |     pub fun go(): Result<Unit> = Ok(())
+12 |     pub fun go(): Result<Unit> = Ok(())
    |             ^^
 error: `@Transactional` on `go`: a transaction's method returns a `Result`, which says whether to commit
-  --> transactional.dovy:16:13
+  --> transactional.dovy:17:13
    |
-16 |     pub fun go(): Int = 1
+17 |     pub fun go(): Int = 1
    |             ^^
-error: `@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on
-  --> transactional.dovy:20:5
+error: `@Transactional` on `next`: `n` is `inout`, and a rollback does not undo a change of the caller's variable; give the new value back in the result
+  --> transactional.dovy:20:13
    |
-20 | fun free(): Result<Unit> = Ok(())
+20 |     pub fun next(n: inout Int): Result<Int> = Ok(n)
+   |             ^^^^
+error: `@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on
+  --> transactional.dovy:24:5
+   |
+24 | fun free(): Result<Unit> = Ok(())
    |     ^^^^
-error: could not compile `transactional`: 3 errors
+error: could not compile `transactional`: 4 errors

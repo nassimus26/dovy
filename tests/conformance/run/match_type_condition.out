@@ -11,3 +11,7 @@ port, no port
 even, odd, width 7, backwards
 warm 1, blue
 still sorted: 1, not any more
+sorted [1, 2, 3] from 1, 2 from 2, sorted [] from 0
+4 of [4, 5], then [4, 5, 0]
+not sorted, then [5, 4]
+port 80, no port
