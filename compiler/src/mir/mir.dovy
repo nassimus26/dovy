@@ -314,6 +314,13 @@ pub value Known(
 // `Program.letGo`.
 pub value Release(pub deref: Bool, pub local: Int, pub offset: Int, pub what: Int)
 
+// Where the block of a function value let go of was.
+pub value ValueAt(pub deref: Bool, pub local: Int, pub offset: Int)
+
+// A local that points to an object whose field at this offset holds a
+// function value, and the class the field is written in.
+pub value ObjectAt(pub local: Int, pub offset: Int, pub class_: Int)
+
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
     pub var inline: Inline = Inline.Default
@@ -340,6 +347,8 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var object: Int = -1
     pub var lambda: Int = -1
     pub var releases: List<Release> = []
+    pub var values: List<ValueAt> = []
+    pub var objects: List<ObjectAt> = []
     pub var known: List<Known> = []
     pub var loose: List<Int> = []
     // `@NoCount` (chapter 10.15): proved with them.

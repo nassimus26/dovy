@@ -111,6 +111,11 @@ pub struct Marks {
     /// What each reference let go of was to, by where it is: a number of
     /// [`crate::Program::let_go`].
     pub releases: Vec<(Base, u32, u32)>,
+    /// Where the block of each function value let go of was.
+    pub values: Vec<(Base, u32)>,
+    /// The locals that point to an object whose field at this offset holds
+    /// a function value, and the class the field is written in.
+    pub objects: Vec<(LocalId, u32, u32)>,
     /// `@NoCount` (chapter 10.15), only ever written on it.
     pub no_count: Option<Held>,
     /// `@NoCopy` (chapter 33.1): the checker proved that it copies the
@@ -266,6 +271,7 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     }
     let mut ends = LetGo::new(program);
     ends.bare = bare;
+    ends.lambdas = crate::lambdas::ends(program, &ends);
     for effect in held {
         if raw && effect == Effect::Count {
             continue;
@@ -370,7 +376,8 @@ pub fn says(program: &Program, asked: &[u32], paths: bool) -> Vec<Option<Vec<Str
     if asked.is_empty() {
         return out;
     }
-    let ends = LetGo::new(program);
+    let mut ends = LetGo::new(program);
+    ends.lambdas = crate::lambdas::ends(program, &ends);
     for effect in [Effect::Park, Effect::Alloc, Effect::Fail] {
         let found = solve(program, &ends, effect, true, None, None);
         let does = if effect == Effect::Alloc { "allocates" } else { "fails" };
@@ -634,6 +641,11 @@ fn read(
             let text_only = effect == Effect::Alloc && !ends.bare && matches!(block.term, Terminator::Fail { .. });
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
+                if effect != Effect::Fail
+                    && let Some(all) = ends.lambdas.get(i).and_then(|l| l.get(&(b, k)))
+                {
+                    mine.extend(all.iter().map(|g| (Step::LetGo(*g), s.loc)));
+                }
                 match &s.kind {
                     Stmt::Call { callee, args, .. } => match callee {
                         // What a marked function does is its own affair.
@@ -898,7 +910,7 @@ impl<'a> Run<'a> {
 
 /// The lambdas `f` makes, each with the local that points to the block of
 /// what it captures.
-fn closures(f: &crate::Function) -> Vec<(FuncId, LocalId)> {
+pub(crate) fn closures(f: &crate::Function) -> Vec<(FuncId, LocalId)> {
     let mut code: HashMap<LocalId, FuncId> = HashMap::new();
     let mut out = Vec::new();
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
@@ -939,7 +951,7 @@ fn uncapture(captured: &HashMap<(FuncId, u32), Froms>, froms: &mut Froms) {
 
 /// The functions a call through a method table may run: those the tables
 /// of the program have at `offset`.
-fn methods(program: &Program, what: Option<&What>, offset: u32) -> Vec<FuncId> {
+pub(crate) fn methods(program: &Program, what: Option<&What>, offset: u32) -> Vec<FuncId> {
     let word = offset / program.ptr_bytes;
     let mut out: Vec<FuncId> = match what {
         Some(What::Trait(key)) => {

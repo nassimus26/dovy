@@ -1264,17 +1264,24 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         let text = |d: &tempfile::TempDir| std::fs::read_to_string(d.path().join("main.dovy")).unwrap();
         assert_eq!(text(&dirs[1]), text(&dirs[0]), "{args:?}");
     }
-    // The tests whose answer is known, then those that need a choice.
-    for d in &dirs {
-        std::fs::copy(root().join("crates/dovy_cli/tests/fix/known.dovy"), d.path().join("main.dovy")).unwrap();
-    }
-    for args in [&["fix", "main.dovy"][..], &["fix", "--compiles", "main.dovy"]] {
-        let texts = [true, false].map(|rust| {
-            let dir = &dirs[usize::from(!rust)];
-            assert!(run(rust, dir.path(), args).status.success(), "{args:?}");
-            std::fs::read_to_string(dir.path().join("main.dovy")).unwrap()
-        });
-        assert_eq!(texts[1], texts[0], "{args:?}");
+    // The tests whose answer is known, then those that need a choice: a
+    // test that hides an error, two of which one stays, and a `return`
+    // that leaves nothing to reach after it.
+    for name in ["known", "hides", "both", "leaves", "mixed"] {
+        for d in &dirs {
+            let from = root().join(format!("crates/dovy_cli/tests/fix/{name}.dovy"));
+            std::fs::copy(from, d.path().join("main.dovy")).unwrap();
+        }
+        for args in [&["fix", "main.dovy"][..], &["fix", "--compiles", "main.dovy"]] {
+            let found = [true, false].map(|rust| {
+                let dir = &dirs[usize::from(!rust)];
+                let out = run(rust, dir.path(), args);
+                assert!(out.status.success(), "{name} {args:?}");
+                let text = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+                (text, String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+            });
+            assert_eq!(found[1], found[0], "{name} {args:?}");
+        }
     }
 }
 

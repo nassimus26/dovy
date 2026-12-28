@@ -335,7 +335,7 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                 }
                 let fname = nameOf(tree, f) ?? continue
                 order.add(fname)
-                let ty = typeText(tree, f)
+                let ty = unaliased(files, typeText(tree, f))
                 var relKind = ""
                 var relAt = -1
                 for rk in ["HasMany", "HasOne", "BelongsTo", "ManyToMany"] {
@@ -1357,7 +1357,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             ret = ret.drop(1)
         }
         ret = ret.trim()
-        let ps = paramsOf(tree, member)
+        let ps = paramsOf(tree, member).map { p -> MethodParam(p.name, unaliased(files, p.ty), p.text) }
         var texts: List<String> = []
         for x in ps {
             texts.add(x.text)
@@ -2504,7 +2504,7 @@ fun fieldsOf(files: List<Tree>, name: String, word: String, path: String, depth:
             continue
         }
         let fname = nameOf(tree, f) ?? continue
-        let base = baseType(typeText(tree, f).trim())
+        let base = baseType(unaliased(files, typeText(tree, f)))
         let elem = (stripEnds(base, "List<", ">") ?? "").trim()
         let w = if word == "" then fname else "$word${upperFirst(fname)}"
         var p = fname
@@ -2728,7 +2728,7 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
             ret = ret.drop(1)
         }
         ret = ret.trim()
-        let ps = paramsOf(tree, member)
+        let ps = paramsOf(tree, member).map { p -> MethodParam(p.name, unaliased(files, p.ty), p.text) }
         var texts: List<String> = []
         for x in ps {
             texts.add(x.text)

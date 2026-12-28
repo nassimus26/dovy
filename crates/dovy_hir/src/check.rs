@@ -629,7 +629,7 @@ struct BodyCk<'a> {
     /// do (32.8): `flow.rs` settles them once the body is checked.
     asks: Vec<known::Ask>,
     /// The field that a part of a value being made is for, by the part.
-    parts: std::collections::HashMap<ExprId, String>,
+    parts: std::collections::HashMap<ExprId, unmet::Part>,
     /// The arguments that `T.checked` tests before it makes the value.
     settled: std::collections::HashSet<ExprId>,
     met: Vec<(LocalId, u32)>,
@@ -991,6 +991,10 @@ impl<'a> BodyCk<'a> {
                 let ty = ck.field_ty(adt, index);
                 let v = ck.add_local("value".into(), ty, false, false);
                 ck.body.params.push(v);
+                // Its callers give what meets the condition (32.2).
+                if let Some(&c) = ck.cx.hir.param_conds.get(&(func, 0)) {
+                    ck.meets(v, c);
+                }
                 let self_ty = ck.body.locals[s.0 as usize].ty;
                 let base = ck.alloc(ExprKind::Local(s), self_ty, range);
                 let target = ck.alloc(ExprKind::Field { base, index }, ty, range);
@@ -1439,6 +1443,9 @@ impl<'a> BodyCk<'a> {
             let bt = self.ty(body);
             self.alloc(ExprKind::Block { stmts: parts, tail: Some(body) }, bt, range)
         };
+        if params.is_empty() {
+            self.tell_all(body);
+        }
         let frame = self.lambdas.pop().unwrap();
         self.loops = outer_loops;
         self.ret = outer_ret;
@@ -2754,7 +2761,7 @@ impl<'a> BodyCk<'a> {
                             self.meets(l, c);
                             if let Some(e) = init {
                                 let name = self.cx.hir.adts[adt.0 as usize].fields[next_field].name.clone();
-                                self.part_of(e, name);
+                                self.part_of(e, adt, &name);
                                 self.hold(e, c);
                             }
                         }
@@ -2891,7 +2898,9 @@ impl<'a> BodyCk<'a> {
             targs.push(rt);
             let call =
                 ExprKind::Call { func: f, receiver: Some(recv), args: vec![(0, value)], defaults: Vec::new(), targs };
-            return self.alloc(call, Ty::Unit, range);
+            let call = self.alloc(call, Ty::Unit, range);
+            self.hold_parts(call);
+            return call;
         }
         let FuncKind::Method { adt: owner, .. } = self.cx.hir.funcs[f.0 as usize].kind else { unreachable!() };
         let rt = self.ty(recv);
@@ -3076,6 +3085,10 @@ impl<'a> BodyCk<'a> {
             None => self.expr(&init, Expect::Infer),
         };
         self.finish_inferred(value);
+        // Checked once, where it is computed.
+        if let Some(&c) = self.cx.hir.ret_conds.get(&self.func) {
+            self.hold(value, c);
+        }
         let t = self.cx.hir.funcs[self.func.0 as usize].ret;
         let (Some(adt), Some(s), Some(list)) = (self.self_adt, self.self_local, self.cx.hir.list) else { return };
         if t == Ty::Error {
@@ -3137,6 +3150,9 @@ impl<'a> BodyCk<'a> {
         let mut locals = Vec::new();
         for (p, f) in params.iter().zip(&fields) {
             let l = self.add_local(p.name.clone(), p.ty, f.mutable, false);
+            if let Some(c) = f.cond {
+                self.meets(l, c);
+            }
             self.body.params.push(l);
             locals.push(l);
         }
@@ -3153,6 +3169,7 @@ impl<'a> BodyCk<'a> {
             locals.iter().map(|l| self.alloc(ExprKind::Local(*l), self.body.locals[l.0 as usize].ty, range)).collect();
         let ty = self.cx.hir.self_ty(state);
         let new = self.alloc(ExprKind::New { adt: state, fields: values }, ty, range);
+        self.hold_parts(new);
         let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, ty, range);
         self.body.root = Some(root);
     }
@@ -3182,10 +3199,13 @@ impl<'a> BodyCk<'a> {
             // The type's fields and `init` read the trait's fields by name,
             // unless a header parameter has the name.
             let field = &self.cx.hir.adts[adt.0 as usize].fields[i];
-            let (name, mutable) = (field.name.clone(), field.mutable);
+            let (name, mutable, cond) = (field.name.clone(), field.mutable, field.cond);
             let named = self.lookup_local(&name).is_none();
             let shown = if named { name } else { "<inherited>".into() };
             let l = self.add_local(shown, ty, named && mutable, false);
+            if let Some(c) = cond {
+                self.meets(l, c);
+            }
             stmts.push(Stmt::Let { local: l, init: Some(value) });
             out.push(l);
         }
@@ -6460,7 +6480,11 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         };
         match self.enum_type(adt, v, &inf, range) {
-            Some(ty) => self.alloc(ExprKind::Variant { adt, variant: v, fields }, ty, range),
+            Some(ty) => {
+                let made = self.alloc(ExprKind::Variant { adt, variant: v, fields }, ty, range);
+                self.hold_parts(made);
+                made
+            }
             None => self.error_expr(range),
         }
     }

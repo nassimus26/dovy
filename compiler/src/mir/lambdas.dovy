@@ -1,0 +1,644 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What letting go of a function value runs (chapter 34.9): a lambda holds
+// what it captured, and gives it back when the last reference to it goes.
+// Its type does not say what that is, `() -> Unit` being the type of many
+// lambdas that have nothing in common, so this follows which lambda a
+// value is: through variables, parameters, results, what other lambdas
+// captured, and the fields of classes. A lambda that went through a
+// collection, or through a call of a function value, is not followed. The
+// same as crates/dovy_mir/src/lambdas.rs.
+
+// Where the function value at a place comes from, as one number, in the
+// order of the kinds: a lambda this function makes, one that a function it
+// calls made, a parameter of a function at an offset in it, what a lambda
+// captured at an offset in its block, or the field of a class at an offset.
+const ORIGIN_LAMBDA: Int = 0
+const ORIGIN_GIVEN: Int = 1
+const ORIGIN_PARAM: Int = 2
+const ORIGIN_CAPTURE: Int = 3
+const ORIGIN_FIELD: Int = 4
+
+const ORIGIN_KIND: Int = 288230376151711744
+const ORIGIN_OF: Int = 1099511627776
+const ORIGIN_PLACE: Int = 1073741824
+
+fun originOf(kind: Int, of: Int, place: Int, offset: Int): Int =
+    kind * ORIGIN_KIND + of * ORIGIN_OF + place * ORIGIN_PLACE + offset
+
+fun originKind(o: Int): Int = o / ORIGIN_KIND
+
+fun originFunc(o: Int): Int = o % ORIGIN_KIND / ORIGIN_OF
+
+fun originPlace(o: Int): Int = o % ORIGIN_OF / ORIGIN_PLACE
+
+fun originOffset(o: Int): Int = o % ORIGIN_PLACE
+
+// One write, by the function `maker`: `size` bytes at the offset `at`, of
+// the address of the function `code`, of what is at `from`, or of the
+// result of the function `call`, given `args`.
+value LambdaWrite(
+    internal maker: Int,
+    internal at: Int,
+    internal size: Int,
+    internal code: Int,
+    internal from: Place?,
+    internal call: Int,
+    internal args: List<Operand>,
+) {
+    internal fun covers(offset: Int): Bool = offset >= at and offset < at + size
+}
+
+value LambdaCall(internal caller: Int, internal args: List<Operand>)
+
+// What a lambda's block holds: at an offset, what may run these functions
+// when it ends, and the offsets of the function values.
+class LambdaBlock {
+    internal var objects: List<(Int, List<Int>)> = []
+    internal var values: List<Int> = []
+}
+
+// The place an argument is read from.
+fun givenPlace(args: List<Operand>, k: Int): Place? {
+    if k >= args.count {
+        return null
+    }
+    return match args[k] {
+        Operand.Copy(p) | Operand.Addr(p) -> p
+        else                              -> null
+    }
+}
+
+// The class whose field `offset` of what `l` points to is in, or -1.
+fun classAt(f: Function, l: Int, offset: Int): Int {
+    var at = -1
+    var out = -1
+    for o in f.objects {
+        if o.local == l and o.offset <= offset and o.offset >= at {
+            at = o.offset
+            out = o.class_
+        }
+    }
+    return out
+}
+
+// The functions a call of `f` through `callee` may run, as far as known.
+fun calledBy(program: Program, f: Function, callee: Callee): List<Int> {
+    match callee {
+        Callee.Func(g)     -> return [g]
+        Callee.Indirect(p) -> {
+            let what = knownAt(f, p)
+            if what != null and what.kind != KNOWN_VALUE {
+                return methodsAt(program, what, p.offset)
+            }
+        }
+        else               -> {}
+    }
+    return []
+}
+
+// The number of a statement of a function, `k` of the block `b`.
+internal fun statementKey(b: Int, k: Int): Int = b * 1048576 + k
+
+class LambdaFlow(program: Program, last: LetGo) {
+    // What is written to each local of each function.
+    var locals: List<Map<Int, List<LambdaWrite>>> = []
+    // And to the block of each lambda, and to the fields of each class.
+    var captured: Map<Int, List<LambdaWrite>> = [:]
+    var fields: Map<Int, List<LambdaWrite>> = [:]
+    // The functions that let go of what each lambda captured.
+    var drops: Map<Int, List<Int>> = [:]
+    // The calls of each function.
+    var calls: Map<Int, List<LambdaCall>> = [:]
+    var results: Map<(Int, Int), List<Int>> = [:]
+    // The functions whose results are being looked for.
+    var within: List<Int> = []
+    // Whether what a function lets go of may come to a `close()`.
+    var closes: Set<Int> = Set()
+    var known: Map<Int, Bool> = [:]
+    var blocks: Map<Int, LambdaBlock> = [:]
+    // What each lambda lets go of, with the lambdas it captured.
+    var holds: Map<Int, Set<Int>> = [:]
+    // The parameters each function lets go of, with the offset of the
+    // value, as origins have them.
+    var given: List<Set<Int>> = []
+    var out: List<Map<Int, List<Int>>> = []
+    // The functions that let go of what each function gives them.
+    internal var takers: List<List<Int>> = []
+
+    fun readAll() {
+        var me = 0
+        for f in program.functions {
+            locals.add(readFunction(me, f))
+            me += 1
+        }
+    }
+
+    fun readFunction(me: Int, f: Function): Map<Int, List<LambdaWrite>> {
+        var envs: Map<Int, Int> = [:]
+        for (lambda, env) in closuresOf(f) {
+            envs[env] = lambda
+        }
+        var mine: Map<Int, List<LambdaWrite>> = [:]
+        for block in f.blocks {
+            for s in block.stmts {
+                var to: Place? = null
+                var code = -1
+                var from: Place? = null
+                var call = -1
+                var given: List<Operand> = []
+                match s.kind {
+                    Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.FuncAddr(g)))) -> {
+                        to = p
+                        code = g
+                    }
+                    Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.TypeInfo(i)))) -> {
+                        let lambda = envs[p.local]
+                        let drop = program.typeInfos[i].drop
+                        if p.deref and p.offset == 8 and lambda != null and drop != null {
+                            var all = drops[lambda] ?? []
+                            all.add(drop)
+                            drops[lambda] = all
+                        }
+                    }
+                    Stmt.Assign(p, Rvalue.Use(Operand.Copy(q)))                  -> {
+                        to = p
+                        from = q
+                    }
+                    Stmt.Copy(p, q)                                              -> {
+                        to = p
+                        from = q
+                    }
+                    Stmt.Call(dest, callee, args)                                -> {
+                        for g in calledBy(program, f, callee) {
+                            var all = calls[g] ?? []
+                            all.add(LambdaCall(me, args))
+                            calls[g] = all
+                        }
+                        match callee {
+                            Callee.Func(g) -> {
+                                to = dest
+                                call = g
+                                given = args
+                            }
+                            else           -> {}
+                        }
+                    }
+                    else                                                         -> {}
+                }
+                let at = to ?? continue
+                let write =
+                    LambdaWrite(me, at.offset, program.sizeOf(at.ty), code, from, call, given)
+                if not at.deref {
+                    var all = mine[at.local] ?? []
+                    all.add(write)
+                    mine[at.local] = all
+                    continue
+                }
+                let lambda = envs[at.local]
+                if lambda != null {
+                    var all = captured[lambda] ?? []
+                    all.add(write)
+                    captured[lambda] = all
+                    continue
+                }
+                let class_ = classAt(f, at.local, at.offset)
+                if class_ >= 0 {
+                    var all = fields[class_] ?? []
+                    all.add(write)
+                    fields[class_] = all
+                }
+            }
+        }
+        return mine
+    }
+
+    // Whether what `f` lets go of may come to a `close()`.
+    fun comesTo(f: Int): Bool {
+        let before = known[f]
+        if before != null {
+            return before
+        }
+        var seen: Set<Int> = [f]
+        var todo = [f]
+        while true {
+            let g = todo.removeLast() ?? break
+            if closes.contains(g) {
+                known[f] = true
+                return true
+            }
+            let func = program.functions[g]
+            for r in func.releases {
+                for h in program.letGo[r.what] {
+                    if seen.add(h) {
+                        todo.add(h)
+                    }
+                }
+            }
+            // A class known exactly names what lets go of its fields.
+            for block in func.blocks {
+                for s in block.stmts {
+                    match s.kind {
+                        Stmt.Call(_, Callee.Runtime(symbol), args) -> {
+                            if symbol == RELEASE_EXACT and args.count > 3 {
+                                match args[3] {
+                                    Operand.Const(Const.FuncAddr(h)) -> {
+                                        if seen.add(h) {
+                                            todo.add(h)
+                                        }
+                                    }
+                                    else                             -> {}
+                                }
+                            }
+                        }
+                        else                                       -> {}
+                    }
+                }
+            }
+        }
+        known[f] = false
+        return false
+    }
+
+    fun closingRuns(what: Int): List<Int> {
+        var out: List<Int> = []
+        for g in program.letGo[what] {
+            if comesTo(g) {
+                out.add(g)
+            }
+        }
+        return out
+    }
+
+    // What the block of each lambda holds, for those that hold something
+    // that may come to a `close()`, or a function value.
+    fun findBlocks() {
+        for (lambda, writes) in captured {
+            let block = LambdaBlock()
+            var seen: Set<Int> = Set()
+            for drop in drops[lambda] ?? [] {
+                if not seen.add(drop) {
+                    continue
+                }
+                let func = program.functions[drop]
+                for r in func.releases {
+                    block.objects.add((r.offset, closingRuns(r.what)))
+                }
+                for v in func.values {
+                    block.values.add(v.offset - program.ptrBytes)
+                }
+            }
+            // The cell of a captured `var` is let go of where it is
+            // declared too, and it is known there what it holds.
+            for w in writes {
+                let p = w.from ?? continue
+                if block.objects.any({ o -> o.0 == w.at }) {
+                    continue
+                }
+                for r in program.functions[w.maker].releases {
+                    if r.deref == p.deref and r.local == p.local and r.offset == p.offset {
+                        block.objects.add((w.at, closingRuns(r.what)))
+                    }
+                }
+            }
+            block.objects = block.objects.filter { o -> not o.1.isEmpty }
+            if not block.objects.isEmpty or not block.values.isEmpty {
+                blocks[lambda] = block
+            }
+        }
+    }
+
+    // Where the function value whose code is at `p`, in `f`, comes from.
+    fun origins(f: Int, p: Place): List<Int> {
+        let func = program.functions[f]
+        var out: Set<Int> = Set()
+        var seen: Set<Int> = [slotAt(p)]
+        var todo = [p]
+        while true {
+            let at = todo.removeLast() ?? break
+            if at.deref {
+                let class_ = classAt(func, at.local, at.offset)
+                if class_ >= 0 {
+                    out.add(originOf(ORIGIN_FIELD, class_, 0, at.offset))
+                } else if func.lambda >= 0 and func.params.count > 0 and func.params[
+                    0
+                ] == at.local {
+                    // A lambda's first parameter is the block of what it
+                    // captured.
+                    out.add(originOf(ORIGIN_CAPTURE, f, 0, at.offset))
+                }
+                continue
+            }
+            var k = 0
+            for param in func.params {
+                if param == at.local and not byRefLocal(func, param) {
+                    out.add(originOf(ORIGIN_PARAM, f, k, at.offset))
+                }
+                k += 1
+            }
+            for w in locals[f][at.local] ?? [] {
+                if not w.covers(at.offset) {
+                    continue
+                }
+                if w.code >= 0 {
+                    out.add(originOf(ORIGIN_LAMBDA, w.code, 0, 0))
+                }
+                let from = w.from
+                if from != null {
+                    let next = from.field(at.offset - w.at, at.ty)
+                    if seen.add(slotAt(next)) {
+                        todo.add(next)
+                    }
+                }
+                if w.call < 0 {
+                    continue
+                }
+                for o in resultOf(w.call, at.offset - w.at) {
+                    if originKind(o) == ORIGIN_PARAM and originFunc(o) == w.call {
+                        let q = givenPlace(w.args, originPlace(o)) ?? continue
+                        let next = q.field(originOffset(o), at.ty)
+                        if seen.add(slotAt(next)) {
+                            todo.add(next)
+                        }
+                    } else if originKind(o) == ORIGIN_LAMBDA {
+                        out.add(originOf(ORIGIN_GIVEN, originFunc(o), 0, 0))
+                    } else {
+                        out.add(o)
+                    }
+                }
+            }
+        }
+        return out.toList().sorted()
+    }
+
+    // Where the function value at `offset` of what `g` returns comes from.
+    fun resultOf(g: Int, offset: Int): List<Int> {
+        let before = results[(g, offset)]
+        if before != null {
+            return before
+        }
+        let ret = program.functions[g].retLocal ?? return []
+        if within.contains(g) {
+            return []
+        }
+        within.add(g)
+        let out = origins(g, Place(false, ret, offset, MTy.Ptr))
+        within.removeLast()
+        // Within another, what that one gives is not all here yet.
+        if within.isEmpty {
+            results[(g, offset)] = out
+        }
+        return out
+    }
+
+    // The lambdas what comes from there may be, whoever calls.
+    fun lambdasOf(origin: Int): List<Int> {
+        var out: Set<Int> = Set()
+        var seen: Set<Int> = [origin]
+        var todo = [origin]
+        while true {
+            let o = todo.removeLast() ?? break
+            let kind = originKind(o)
+            let of = originFunc(o)
+            let offset = originOffset(o)
+            var next: List<Int> = []
+            if kind == ORIGIN_LAMBDA or kind == ORIGIN_GIVEN {
+                out.add(of)
+                continue
+            }
+            if kind == ORIGIN_PARAM {
+                for c in calls[of] ?? [] {
+                    let p = givenPlace(c.args, originPlace(o)) ?? continue
+                    next.addAll(origins(c.caller, p.field(offset, MTy.Ptr)))
+                }
+            } else {
+                for w in (if kind == ORIGIN_CAPTURE then captured[of] else fields[of]) ?? [] {
+                    if not w.covers(offset) {
+                        continue
+                    }
+                    if w.code >= 0 {
+                        next.add(originOf(ORIGIN_LAMBDA, w.code, 0, 0))
+                    }
+                    // A result is a local's first.
+                    let p = w.from ?? continue
+                    next.addAll(origins(w.maker, p.field(offset - w.at, MTy.Ptr)))
+                }
+            }
+            for n in next {
+                if seen.add(n) {
+                    todo.add(n)
+                }
+            }
+        }
+        return out.toList().sorted()
+    }
+
+    fun findHolds() {
+        var inner: List<(Int, Int)> = []
+        for (l, block) in blocks {
+            var mine: Set<Int> = Set()
+            for (_, runs) in block.objects {
+                for g in runs {
+                    mine.add(g)
+                }
+            }
+            holds[l] = mine
+            for at in block.values {
+                for m in lambdasOf(originOf(ORIGIN_CAPTURE, l, 0, at)) {
+                    inner.add((l, m))
+                }
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for (l, m) in inner {
+                var mine = holds[l] ?? Set()
+                let before = mine.count
+                for g in holds[m] ?? Set() {
+                    mine.add(g)
+                }
+                if mine.count != before {
+                    holds[l] = mine
+                    changed = true
+                }
+            }
+        }
+    }
+
+    // What ends with the lambda `l` in `f`, which makes it: what it holds
+    // and something else holds too does not.
+    fun endsHere(f: Int, l: Int): List<Int> {
+        var out: Set<Int> = Set()
+        let block = blocks[l] ?? return []
+        let writes = captured[l] ?? []
+        for (at, runs) in block.objects {
+            if endsAt(f, writes, at) {
+                for g in runs {
+                    out.add(g)
+                }
+            }
+        }
+        for at in block.values {
+            if endsAt(f, writes, at + program.ptrBytes) {
+                for m in lambdasOf(originOf(ORIGIN_CAPTURE, l, 0, at)) {
+                    for g in holds[m] ?? Set() {
+                        out.add(g)
+                    }
+                }
+            }
+        }
+        return out.toList().sorted()
+    }
+
+    fun endsAt(f: Int, writes: List<LambdaWrite>, at: Int): Bool {
+        for w in writes {
+            if w.maker != f or not w.covers(at) {
+                continue
+            }
+            let p = w.from ?? return true
+            if not last.heldElsewhere(f, p.field(at - w.at, p.ty)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Statement `key` of `f` lets go of the function value whose code is at
+    // `p`.
+    fun letGoAt(f: Int, key: Int, p: Place) {
+        for o in origins(f, p) {
+            if originKind(o) == ORIGIN_PARAM {
+                var mine = given[f]
+                mine.add(o % ORIGIN_OF)
+                given[f] = mine
+                continue
+            }
+            var runs: Set<Int> = Set()
+            if originKind(o) == ORIGIN_LAMBDA {
+                for g in endsHere(f, originFunc(o)) {
+                    runs.add(g)
+                }
+            } else {
+                for l in lambdasOf(o) {
+                    for g in holds[l] ?? Set() {
+                        runs.add(g)
+                    }
+                }
+            }
+            var mine = out[f]
+            var all = mine[key] ?? []
+            for g in runs.toList().sorted() {
+                if not all.contains(g) {
+                    all.add(g)
+                }
+            }
+            if not all.isEmpty {
+                mine[key] = all
+                out[f] = mine
+            }
+        }
+    }
+
+    internal fun find(): List<Map<Int, List<Int>>> {
+        for t in program.typeInfos {
+            let close = t.close
+            if close != null {
+                closes.add(close)
+            }
+        }
+        if closes.isEmpty {
+            return []
+        }
+        readAll()
+        findBlocks()
+        if blocks.values.all({ b -> b.objects.isEmpty }) {
+            return []
+        }
+        findHolds()
+        out = program.functions.map { _ -> [:] }
+        given = program.functions.map { _ -> Set() }
+        takers = program.functions.map { _ -> [] }
+        let word = program.ptrBytes
+        var me = 0
+        for f in program.functions {
+            if not f.values.isEmpty {
+                var b = 0
+                for block in f.blocks {
+                    var k = 0
+                    for s in block.stmts {
+                        match s.kind {
+                            Stmt.Call(_, Callee.Runtime(symbol), args) -> {
+                                let p =
+                                    if args.isEmpty or not LETS_GO.contains(symbol) then null else copiedPlace(args[0])
+                                if p != null and f.values.any({ v -> v.deref == p.deref and v.local == p.local and v.offset == p.offset }) and last.mayEnd(me, b, k, p) {
+                                    letGoAt(me, statementKey(b, k), Place(p.deref, p.local, p.offset - word, MTy.Ptr))
+                                }
+                            }
+                            else                                       -> {}
+                        }
+                        k += 1
+                    }
+                    b += 1
+                }
+            }
+            me += 1
+        }
+        findGiven(word)
+        return if out.all({ all -> all.isEmpty }) then [] else out
+    }
+
+    // Who gives a function what that one lets go of.
+    fun findGiven(word: Int) {
+        while true {
+            let before = given.map({ g -> g.count }).sum()
+            if before == 0 {
+                return
+            }
+            var me = 0
+            for f in program.functions {
+                var b = 0
+                for block in f.blocks {
+                    var k = 0
+                    for s in block.stmts {
+                        match s.kind {
+                            Stmt.Call(_, callee, args) -> {
+                                for g in calledBy(program, f, callee) {
+                                    if not given[g].isEmpty and not takers[me].contains(g) {
+                                        var all = takers[me]
+                                        all.add(g)
+                                        takers[me] = all
+                                    }
+                                    for o in given[g].toList().sorted() {
+                                        let inside = originOffset(o)
+                                        let p = givenPlace(args, originPlace(o)) ?? continue
+                                        if last.mayEnd(me, b, k, p.field(inside + word, MTy.Ptr)) {
+                                            letGoAt(me, statementKey(b, k), p.field(inside, MTy.Ptr))
+                                        }
+                                    }
+                                }
+                            }
+                            else                       -> {}
+                        }
+                        k += 1
+                    }
+                    b += 1
+                }
+                me += 1
+            }
+            if given.map({ g -> g.count }).sum() == before {
+                return
+            }
+        }
+    }
+}
+
+lazy let LETS_GO: Set<String> = [runtimeSymbol(RuntimeFn.Release), runtimeSymbol(RuntimeFn.ReleaseInto)]
+
+// Finds what each function runs as it lets go of a lambda.
+internal fun followLambdas(program: Program, ends: LetGo) {
+    let flow = LambdaFlow(program, ends)
+    ends.lambdas = flow.find()
+    ends.takers = flow.takers
+}

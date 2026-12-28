@@ -238,6 +238,7 @@ impl Lower<'_> {
                         vec![Operand::Copy(block.field(off, mty)), list, depth, drop, class],
                     );
                 } else {
+                    self.know_field(b.func, LocalId(0), OBJECT_HEADER + off, ty, i);
                     self.rc(&mut b, at(block.field(off, mty)), fty, true);
                 }
             }

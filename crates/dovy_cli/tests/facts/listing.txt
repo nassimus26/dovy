@@ -33,10 +33,10 @@ listing.dovy
     63  checked  items[at]                          needs an index of the list
   moved
     69  proved   s.lo: Port                         1 <= s.lo (line 68), s.hi <= 100 (line 68), s.lo < s.hi (line 68)
-    71  checked  s.hi: Port                         needs 1 <= it and it <= 65535; known: s.hi <= 100 (line 68)
+    71  checked  s.hi: Port                         needs 1 <= it and it <= 65535; known: s.hi <= 100 (line 68), s.hi == a.hi (line 67)
     73  checked  one + two                          needs -9223372036854775808 <= one + two and one + two <= 9223372036854775807; known: one == lowest(s.lo) (line 69), two == lowest(s.hi) (line 71)
     73  checked  one + two + lowest(s.hi)           needs -9223372036854775808 <= one + two + lowest(s.hi) and one + two + lowest(s.hi) <= 9223372036854775807; known: one == lowest(s.lo) (line 69), two == lowest(s.hi) (line 71), lowest(s.hi) == s.hi (line 73)
-    73  checked  s.hi: Port                         needs 1 <= it and it <= 65535
+    73  checked  s.hi: Port                         needs 1 <= it and it <= 65535; known: s.hi == b.hi (line 72)
 1 file: 28 conditions, 20 proved, 8 checked
 $ dovy check listing.dovy --facts sort
 listing.dovy

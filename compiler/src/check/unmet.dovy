@@ -7,12 +7,16 @@
 // `std/validation` gives what was noted. It follows
 // crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
 
-import types.{Type, TypeKind, UNIT, BOOL}
+import types.{Type, TypeKind, UNIT, BOOL, STR}
 import hir.{FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT}
 
 // An argument of a constructor held in a temporary: its position, the
 // local, and its type.
 internal value HeldArg(internal place: Int, internal local: Int, internal ty: Type)
+
+// The field a value is for: its name, and whether it is `@Hidden`, whose
+// value is told to nobody.
+internal value FieldPart(internal name: String, internal hidden: Bool)
 
 // What a decoder says of a value that does not meet `cond`, in the words
 // of the constraints of 24.1.
@@ -43,12 +47,49 @@ fun must(cond: TypeCond): String {
     return if hi < MOST then "${what}must be at most $hi" else other
 }
 
+// A value held in a local, for the field `part`, which asks `cond`.
+internal value HeldPart(internal part: FieldPart, internal cond: Int, internal local: Int, internal ty: Type)
+
 extend BodyCk {
+    // Whether the parameters of `f` are fields of what it makes: a
+    // constructor, or what computes the fields a trait gives.
+    internal fun makesFields(f: Int): Bool =
+        program.funcs[f].kind == FuncKind.Ctor or ck.cx.traitOfInit(f) >= 0
+
+    // Whether this is the default value of a field written again in what a
+    // `@Builder` declared: the field itself says what is wrong with it.
+    internal fun repeatsDefault(): Bool {
+        let name = def.name
+        if def.kind != FuncKind.Free or not name.endsWith("\$default") {
+            return false
+        }
+        let dot = name.indexOf(".") ?? return false
+        return ck.cx.buildsNamed(name.slice(StrIndex(0), dot))
+    }
+
+    // The field `name` of the type `adt`.
+    internal fun fieldPart(adt: Int, name: String): FieldPart {
+        let i = self.fieldAt(adt, name)
+        return FieldPart(name, i >= 0 and ck.cx.isHidden(adt, i))
+    }
+
+    // The argument `i` of a call of `f`, when it makes fields, is for one of
+    // them.
+    internal fun partOfCall(f: Int, i: Int, arg: Int) {
+        if self.makesFields(f) {
+            self.partOf(arg, types.adtOf(program.funcs[f].ret), program.funcs[f].params[i].name)
+        }
+    }
+
     // The field that `target`, an argument of a constructor or a part of a
     // new instance, is for: its check tells a decoder.
-    internal fun partOf(target: Int, field: String) {
+    internal fun partOf(target: Int, adt: Int, field: String) {
+        self.namePart(target, self.fieldPart(adt, field))
+    }
+
+    fun namePart(target: Int, part: FieldPart) {
         if ck.validationFunc("__unmet") >= 0 {
-            parts[target] = field
+            parts[target] = part
         }
     }
 
@@ -56,27 +97,58 @@ extend BodyCk {
     // instance.
     internal fun nameParts(e: Int) {
         let x = body.exprs[e]
-        if x.kind == E_CALL and program.funcs[x.a].kind == FuncKind.Ctor {
+        if x.kind == E_CALL {
             for k in 0..<x.items.count {
-                self.partOf(x.items[k], program.funcs[x.a].params[x.places[k]].name)
+                self.partOfCall(x.a, x.places[k], x.items[k])
             }
         } else if x.kind == E_NEW {
             let of = program.adts[x.a].fields
             for k in 0..<x.items.count {
                 if k < of.count {
-                    self.partOf(x.items[k], of[k].name)
+                    self.partOf(x.items[k], x.a, of[k].name)
                 }
+            }
+        } else if x.kind == E_VARIANT {
+            let of = program.adts[x.a].variants[x.b].fields
+            for k in 0..<x.items.count {
+                self.namePart(x.items[k], FieldPart(of[x.places[k]].name, false))
             }
         }
     }
 
-    // `if test {} else { __unmet(field, "must be ...", "Port") }`.
-    internal fun noteUnmet(field: String, test: Int, cond: TypeCond, start: Int, end: Int): Stmt? {
+    // `if test {} else { __unmet(field, "must be ...", "Port", "$v", true) }`,
+    // `v` being the local `v`, the value refused, which is told when it is a
+    // number or a string of a field that is not `@Hidden`.
+    internal fun noteUnmet(
+        field: FieldPart,
+        v: Int,
+        t: Type,
+        test: Int,
+        cond: TypeCond,
+        start: Int,
+        end: Int,
+    ): Stmt? {
         let f = ck.validationFunc("__unmet")
         if f < 0 {
             return null
         }
-        let args = [self.strExpr(field, start, end), self.strExpr(must(cond), start, end), self.strExpr(cond.name, start, end)]
+        var args = [
+            self.strExpr(field.name, start, end),
+            self.strExpr(must(cond), start, end),
+            self.strExpr(cond.name, start, end),
+        ]
+        let tells =
+            not field.hidden and (t.kind == TypeKind.Int or t.kind == TypeKind.Float or t == STR)
+        if tells {
+            let read = self.localExpr(v, start, end)
+            let shown = alloc(E_INTERP, STR, start, end)
+            shown.items = [read]
+            shown.texts = [""]
+            args.add(body.exprs.count - 1)
+        } else {
+            args.add(self.strExpr("", start, end))
+        }
+        args.add(self.formatBool(tells, start, end))
         let told = self.plainCall(f, args, UNIT, start, end)
         let nothing = alloc(E_BLOCK, UNIT, start, end)
         nothing.a = -1
@@ -96,6 +168,19 @@ extend BodyCk {
     // decoder: when one of them breaks the condition of its field, all they
     // break is noted, and the value is not made.
     internal fun settleParts(ctor: Int, owner: Type, held: List<HeldArg>, start: Int, end: Int): Stmt? {
+        var asking: List<HeldPart> = []
+        for h in held {
+            let c = program.paramConds[ctor * 4096 + h.place] ?? continue
+            let part = self.fieldPart(types.adtOf(owner), program.funcs[ctor].params[h.place].name)
+            asking.add(HeldPart(part, c, h.local, h.ty))
+        }
+        return if asking.isEmpty then null else self.settle(asking, owner, held, start, end)
+    }
+
+    // The same before a variant is made of `asking`, the values of those of
+    // its fields that ask a condition; `held` are the arguments of a
+    // constructor, whose constraints are noted too.
+    internal fun settle(asking: List<HeldPart>, owner: Type, held: List<HeldArg>, start: Int, end: Int): Stmt? {
         let collects = ck.validationFunc("__collects")
         let unmade = ck.validationFunc("__unmade")
         if collects < 0 or unmade < 0 {
@@ -104,15 +189,11 @@ extend BodyCk {
         var whole = -1
         var runs = false
         var notes: List<Stmt> = []
-        for h in held {
-            let c = program.paramConds[ctor * 4096 + h.place] ?? -1
-            if c < 0 {
-                continue
-            }
+        for h in asking {
             if h.ty.kind == TypeKind.Error {
                 return null
             }
-            let cond = program.conds[c]
+            let cond = program.conds[h.cond]
             runs = runs or not cond.opaque.isEmpty
             let test = self.testOf(h.local, h.ty, cond, start, end)
             if whole >= 0 {
@@ -125,7 +206,7 @@ extend BodyCk {
                 whole = test
             }
             let again = self.testOf(h.local, h.ty, cond, start, end)
-            notes.add(self.noteUnmet(program.funcs[ctor].params[h.place].name, again, cond, start, end) ?? return null)
+            notes.add(self.noteUnmet(h.part, h.local, h.ty, again, cond, start, end) ?? return null)
         }
         if whole < 0 {
             return null
@@ -164,7 +245,7 @@ extend BodyCk {
         let none = ck.validationFunc("__none")
         let refuse = ck.validationFunc("__refuse")
         let adt = types.adtOf(owner)
-        if none < 0 or refuse < 0 or adt < 0 {
+        if held.isEmpty or none < 0 or refuse < 0 or adt < 0 {
             return null
         }
         let params = program.funcs[program.adts[adt].ctor].params
@@ -178,7 +259,13 @@ extend BodyCk {
             if at.ty != h.ty {
                 continue
             }
-            let soFar = if found >= 0 then found else self.plainCall(none, [], program.funcs[none].ret, start, end)
+            let soFar = if found >= 0 then found else self.plainCall(
+                none,
+                [],
+                program.funcs[none].ret,
+                start,
+                end,
+            )
             let value = self.localExpr(h.local, start, end)
             found = self.fieldCheck("__ruled", at, index, [value, soFar], start, end)
             if found < 0 {
@@ -220,6 +307,68 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 
+    // `e` is what a lambda without parameters gives, as in `form {
+    // Server(host, port) }`. When that is a constructor's call, whoever runs
+    // the lambda and is told is told everything it breaks, as by
+    // `T.checked`: the arguments are computed first, in temporaries.
+    internal fun tellAll(e: Int) {
+        let x = body.exprs[e]
+        if x.kind == E_BLOCK and x.a >= 0 {
+            // `{ temporaries; let result = T(...); result }`.
+            let t = body.exprs[x.a]
+            let last = if x.stmts.isEmpty then null else x.stmts[x.stmts.count - 1]
+            let isHeld =
+                last != null and t.kind == E_LOCAL and last.kind == S_LET and last.a == t.a and last.b >= 0
+            tellAll(if isHeld and last != null then last.b else x.a)
+            return
+        }
+        if x.kind != E_CALL or x.b >= 0 or program.funcs[x.a].kind != FuncKind.Ctor {
+            return
+        }
+        for a in x.items {
+            tellAll(a)
+        }
+        let isAsked = x.items.any { a -> asks.any { k -> k.target == a } }
+        if not isAsked or ck.validationFunc("__unmet") < 0 {
+            return
+        }
+        var stmts: List<Stmt> = []
+        var held: List<HeldArg> = []
+        var given: List<Int> = []
+        for k in 0..<x.items.count {
+            let a = x.items[k]
+            let arg = body.exprs[a]
+            let local = temp(arg.ty)
+            held.add(HeldArg(x.places[k], local, arg.ty))
+            if arg.kind == E_LIT {
+                // The call keeps the constant, which is checked while compiling.
+                let copy = alloc(E_LIT, arg.ty, arg.start, arg.end)
+                copy.lit = arg.lit
+                stmts.add(Stmt(S_LET, local, body.exprs.count - 1, -1))
+                given.add(a)
+                continue
+            }
+            stmts.add(Stmt(S_LET, local, a, -1))
+            let read = self.localExpr(local, arg.start, arg.end)
+            asks = asks.map { k -> if k.target == a then Ask(read, k.cond, k.tmp, k.isWritten) else k }
+            given.add(read)
+        }
+        for a in x.items {
+            parts.remove(a)
+        }
+        let settling = self.settleParts(x.a, x.ty, held, x.start, x.end)
+        if settling != null {
+            stmts.add(settling)
+        }
+        x.items = given
+        let whole = Expr(E_BLOCK, x.ty, x.start, x.end)
+        whole.stmts = stmts
+        whole.a = body.exprs.count
+        body.exprs[e] = whole
+        body.exprs.add(x)
+        self.moved(e, body.exprs.count - 1)
+    }
+
     // Whether a constructor asks a condition of one of its arguments.
     internal fun asksParts(ctor: Int): Bool {
         if program.paramConds.count == 0 {
@@ -235,7 +384,7 @@ extend BodyCk {
 
     // `f.__told(v)`: tells the decoder whether `v` breaks the condition of
     // the type of the field `f` (32.2).
-    internal fun reflectTold(adt: Int, index: Int, args: List<Int>, start: Int, end: Int): Int {
+    internal fun reflectTold(part: FieldPart, cond: Int, args: List<Int>, start: Int, end: Int): Int {
         let written = if args.count > 0 then argExpr(args[0]) else -1
         if written < 0 {
             return errorExpr(start, end)
@@ -244,11 +393,10 @@ extend BodyCk {
         let t = ty(target)
         let local = temp(t)
         var stmts = [Stmt(S_LET, local, target, -1)]
-        let field = program.adts[adt].fields[index]
-        if field.cond >= 0 and t.kind != TypeKind.Error {
-            let cond = program.conds[field.cond]
-            let test = self.testOf(local, t, cond, start, end)
-            let note = self.noteUnmet(field.name, test, cond, start, end)
+        if cond >= 0 and t.kind != TypeKind.Error {
+            let asked = program.conds[cond]
+            let test = self.testOf(local, t, asked, start, end)
+            let note = self.noteUnmet(part, local, t, test, asked, start, end)
             if note != null {
                 stmts.add(note)
             }

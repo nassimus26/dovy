@@ -365,6 +365,9 @@ pub class Collected(c: Collector) {
     // The value type holding the fields of trait `t`.
     pub fun traitParts(t: Int): Int = c.traitParts[t] ?? -1
 
+    // Whether the field `i` of the type `adt` is `@Hidden`.
+    pub fun isHidden(adt: Int, i: Int): Bool = c.isHidden(adt, i)
+
     // The trait whose field `name` of type `adt` is, if it is one.
     pub fun traitFieldOwner(adt: Int, name: String): String? {
         let tr = c.traitStateRefs[adt] ?? return null
@@ -1315,6 +1318,12 @@ pub class Collected(c: Collector) {
         c.metaHook = outerMeta
         return ty
     }
+
+    // Whether `adt` is what a `@Builder` declared.
+    pub fun builds(adt: Int): Bool = c.builds(adt)
+
+    // Whether `name` is that of a type a `@Builder` declared.
+    pub fun buildsNamed(name: String): Bool = c.builders.any { b -> c.program.adts[b.builder].name == name }
 
     // The condition of the alias the last held type named, or -1.
     pub fun condFound(): Int = c.condFound

@@ -728,7 +728,7 @@ fn part(cx: &Cx, expr: &str, ty: Ty) -> String {
 
 /// Whether field `i` of `adt` is `@Hidden`, where it is declared: in the
 /// type, in its superclass or in its trait with fields.
-fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
+pub(crate) fn is_hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
     if cx.hir.has_builtin(Annotated::Field(adt, i), "Hidden") {
         return true;
     }
@@ -737,7 +737,7 @@ fn hidden(cx: &Cx, adt: AdtId, i: usize) -> bool {
         return false;
     }
     match def.parent.and_then(|p| cx.hir.adt_of(p)) {
-        Some((parent, _)) => hidden(cx, parent, i),
+        Some((parent, _)) => is_hidden(cx, parent, i),
         None => cx
             .trait_states
             .get(&adt)
@@ -813,7 +813,7 @@ pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
                     .hir
                     .header_fields(id)
                     .into_iter()
-                    .filter(|i| !hidden(cx, id, *i))
+                    .filter(|i| !is_hidden(cx, id, *i))
                     .map(|i| &def.fields[i])
                     .map(|f| format!("{}={}", f.name, part(cx, &format!("self.{}", f.name), f.ty)))
                     .collect();

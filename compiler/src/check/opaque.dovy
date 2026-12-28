@@ -64,7 +64,7 @@ internal class OpaqueCalls(internal isOn: Bool) {
 }
 
 // Whether the path `a` begins with `b`.
-fun beginsWith(a: List<Int>, b: List<Int>): Bool = b.count <= a.count and a.take(b.count) == b
+internal fun beginsWith(a: List<Int>, b: List<Int>): Bool = b.count <= a.count and a.take(b.count) == b
 
 // Whether the first of two parts of variables is in order before the other.
 fun isBefore(a: HeldValue, local: Int, path: List<Int>): Bool {
@@ -440,6 +440,9 @@ extend BodyCk {
     // only a test the program writes shows.
     internal fun notMet(target: Int, c: Int) {
         let cond = program.conds[c]
+        if self.repeatsDefault() {
+            return
+        }
         if cond.opaque.any({ o -> o.calls.any { d -> d.func < 0 } }) {
             return
         }

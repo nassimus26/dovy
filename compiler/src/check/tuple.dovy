@@ -194,7 +194,12 @@ extend BodyCk {
     // must always match (chapter 3.1).
     internal fun letPattern(node: Int, t: Type, src: Int, mutable: Bool): List<Stmt> {
         let binds = Binds()
+        let before = met.count
         let p = pattern(node, t, binds)
+        // A `var` is of the base type: it may take any value of it.
+        while mutable and met.count > before {
+            _ = met.removeLast()
+        }
         var i = 0
         while i < binds.names.count {
             let name = binds.names[i]

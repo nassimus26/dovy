@@ -29,7 +29,13 @@ pub enum Effect { Alloc, Fail, Count, Park }
 
 // `at` is where, when that is not the function's name.
 // `through` is the functions on the path.
-pub class Breach(pub func: Int, pub effect: Effect, pub message: String, pub help: String, pub at: Loc? = null) {
+pub class Breach(
+    pub func: Int,
+    pub effect: Effect,
+    pub message: String,
+    pub help: String,
+    pub at: Loc? = null,
+) {
     internal var through: List<Int> = []
     // It is a cycle of locks (lockorder.dovy).
     internal var order: Bool = false
@@ -64,7 +70,8 @@ fun heldTo(f: Function, effect: Effect): Held? = match effect {
 }
 
 // Whether `effectBreaches` has something to prove.
-fun effectsToProve(program: Program, bare: Bool): Bool = bare or program.functions.any { f -> f.lockOf != "" or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
+fun effectsToProve(program: Program, bare: Bool): Bool =
+    bare or program.functions.any { f -> f.lockOf != "" or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
 
 // With `bare`, the program has no heap (`freestanding`, chapter 23.8): its
 // `main` is held to `@NoAlloc` too, and has no task to give way to.
@@ -81,18 +88,18 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
         return []
     }
     if program.functions.any({ it.noCount }) {
-        moveReferences(program)
-        var none: Map<Int, EffectsFound> = [:]
-        return breachesWith(program, letGoOf(program, bare), &none, [])
+        return closeLook(program, bare)
     }
     uncounted(program)
     let every = LetGo(program)
     every.bare = bare
+    followLambdas(program, every)
     var looks: Map<Int, EffectsFound> = [:]
     var found = breachesWith(program, every, &looks, [])
     var close = List.generate(program.functions.count) { _ -> false }
     let ends = LetGo(program)
     ends.bare = bare
+    ends.takers = every.takers
     var last = false
     while not found.isEmpty and not last {
         var again = List.generate(program.functions.count) { _ -> false }
@@ -108,9 +115,7 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
         }
         if last and found.any({ it.order }) {
             // What a lock is taken by first may be anywhere.
-            moveReferences(program)
-            looks = [:]
-            return breachesWith(program, letGoOf(program, bare), &looks, [])
+            return closeLook(program, bare)
         }
         if last {
             for b in found {
@@ -118,10 +123,23 @@ pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
                 look.leadsTo(b.func, &again)
             }
         }
+        ends.addTakers(&again)
         ends.solve(again)
+        if not every.lambdas.isEmpty {
+            followLambdas(program, ends)
+        }
         found = breachesWith(program, ends, &looks, again)
     }
     return found
+}
+
+// Reads every function closely, whatever was found.
+fun closeLook(program: Program, bare: Bool): List<Breach> {
+    moveReferences(program)
+    var none: Map<Int, EffectsFound> = [:]
+    let ends = letGoOf(program, bare)
+    followLambdas(program, ends)
+    return breachesWith(program, ends, &none, [])
 }
 
 // The breaches found, and in `looks` what was found of each effect. With
@@ -247,6 +265,7 @@ pub fun effectsSaid(program: Program, asked: List<Int>, paths: Bool): List<List<
         return out
     }
     let ends = letGoOf(program, false)
+    followLambdas(program, ends)
     for effect in [Effect.Park, Effect.Alloc, Effect.Fail] {
         let found = EffectsFound(program, ends, effect, true, null, null)
         found.solve()
@@ -364,7 +383,7 @@ fun neededBy(mine: List<EffectStep>): List<Int> {
 
 fun capturesIn(s: EffectStep): Bool = s.froms.any { fromKind(it) == FROM_CAPTURE } or s.args.any { froms -> froms.any { fromKind(it) == FROM_CAPTURE } }
 
-fun knownAt(f: Function, p: Place): Known? {
+internal fun knownAt(f: Function, p: Place): Known? {
     for k in f.known {
         if k.deref == p.deref and k.local == p.local and k.offset == p.offset {
             return k
@@ -805,6 +824,11 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
             let textOnly = effect == Effect.Alloc and not ends.bare and failsHere(block.term)
             var k = 0
             for s in block.stmts {
+                if effect != Effect.Fail and me < ends.lambdas.count {
+                    for g in ends.lambdas[me][statementKey(b, k)] ?? [] {
+                        mine.add(EffectStep(g, [], [], "", -1, true, s.loc))
+                    }
+                }
                 match s.kind {
                     Stmt.Call(_, callee, args) -> match callee {
                         Callee.Func(g)         -> {
@@ -907,7 +931,7 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
     }
 }
 
-lazy let RELEASE_EXACT: String = runtimeSymbol(RuntimeFn.ReleaseExact)
+internal lazy let RELEASE_EXACT: String = runtimeSymbol(RuntimeFn.ReleaseExact)
 lazy let RELEASING: Set<String> = [runtimeSymbol(RuntimeFn.Release), runtimeSymbol(RuntimeFn.ReleaseInto), runtimeSymbol(RuntimeFn.ReleaseDyn), RELEASE_EXACT]
 
 // What parks the fiber, as the program knows it, or "". With `ownWaits`, a
@@ -1131,7 +1155,7 @@ fun heldFroms(program: Program, f: Function, me: Int, effect: Effect): Map<Int, 
     return out
 }
 
-fun byRefLocal(f: Function, p: Int): Bool = f.byRef.any { it.local == p }
+internal fun byRefLocal(f: Function, p: Int): Bool = f.byRef.any { it.local == p }
 
 fun givenCopy(g: Function, k: Int): Bool {
     if k >= g.params.count {
@@ -1172,7 +1196,7 @@ fun sourceAt(f: Function, me: Int, p: Place, effect: Effect): Int {
 
 // The lambdas `f` makes, each with the local that points to the block of
 // what it captures.
-fun closuresOf(f: Function): List<(Int, Int)> {
+internal fun closuresOf(f: Function): List<(Int, Int)> {
     var code: Map<Int, Int> = [:]
     var out: List<(Int, Int)> = []
     for block in f.blocks {
@@ -1222,7 +1246,7 @@ fun uncaptured(captured: Map<Int, List<Int>>, froms: List<Int>): List<Int> {
 
 // The functions a call through a method table may run: those the tables
 // of the program have at `offset`.
-fun methodsAt(program: Program, what: Known, offset: Int): List<Int> {
+internal fun methodsAt(program: Program, what: Known, offset: Int): List<Int> {
     let word = offset / program.ptrBytes
     var out: List<Int> = []
     if what.kind == KNOWN_TRAIT {
@@ -1328,17 +1352,17 @@ fun madeHere(f: Function, first: Int): Bool {
                     Stmt.Assign(d, rv)            -> {
                         match rv {
                             Rvalue.Use(Operand.Addr(p)) if not p.deref and p.local == l -> return false
-                            else                                                       -> {}
+                            else                                                        -> {}
                         }
                         if not d.deref and d.local == l {
                             match rv {
-                                Rvalue.Use(Operand.Const(_))                                      -> {}
+                                Rvalue.Use(Operand.Const(_))                                          -> {}
                                 Rvalue.Use(Operand.Copy(from)) if not from.deref and from.offset == 0 -> {
                                     if seen.add(from.local) {
                                         queue.add(from.local)
                                     }
                                 }
-                                else                                                              -> return false
+                                else                                                                  -> return false
                             }
                         }
                     }
