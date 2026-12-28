@@ -737,10 +737,10 @@ impl Seen {
                     read.insert(l);
                 });
             }
-            if let Terminator::Branch { cond: o, .. } | Terminator::Fail { message: o, .. } = &b.term {
-                if let Some(l) = local(o) {
-                    read.insert(l);
-                }
+            if let Terminator::Branch { cond: o, .. } | Terminator::Fail { message: o, .. } = &b.term
+                && let Some(l) = local(o)
+            {
+                read.insert(l);
             }
         }
         for p in seen.owns.iter().map(base).filter(|l| !read.contains(l)) {
