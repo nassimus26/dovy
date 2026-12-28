@@ -47,17 +47,17 @@ error: `call` is `@NoCount`, but may count a reference: call → a call through 
    |     ^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: `parent` is `@NoCount`, but may count a reference: it reads a `weak` reference (no_count.dovy:67)
-  --> no_count.dovy:67:5
+error: `parent` is `@NoCount`, but must count a reference: it keeps `n.up`, which something else still holds (no_count.dovy:71)
+  --> no_count.dovy:71:5
    |
-67 | fun parent(n: Node): Int = n.up?.twice() ?? 0
+71 | fun parent(n: Node): Int = n.up?.cut() ?? 0
    |     ^^^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`
-error: `part` is `@NoCount`, but must count a reference: it gives `b.node`, which something else still holds (no_count.dovy:75)
-  --> no_count.dovy:73:5
+error: `part` is `@NoCount`, but must count a reference: it gives `b.node`, which something else still holds (no_count.dovy:79)
+  --> no_count.dovy:77:5
    |
-73 | fun part(v: Int): Node {
+77 | fun part(v: Int): Node {
    |     ^^^^
    |
 help: make the object where it is kept, or give it away at its last use, or remove `@NoCount`

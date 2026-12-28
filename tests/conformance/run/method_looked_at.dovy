@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method called through a `weak` field or on an entry of a map counts
+// nothing when nothing it runs lets go of an object (10.15). One that may
+// let go of the very object it is called on keeps it to its end.
+
+class Node(pub let name: String) : Closeable {
+    weak var up: Node? = null
+    pub var kids: Map<Int, Node> = [:]
+    pub var n: Int = 0
+
+    pub fun link(p: Node?) { up = p }
+
+    pub fun forget(from: Node) {
+        from.kids = [:]
+        n += 1
+        print("still $name $n")
+    }
+
+    pub fun drop(from: Node): String {
+        _ = from.kids.remove(1)
+        return "dropped $name"
+    }
+
+    pub fun bump(by: Int): Int {
+        n += by
+        return n
+    }
+
+    @NoCount
+    pub fun bumpUp(by: Int): Int = up?.bump(by) ?? -1
+
+    @NoCount
+    pub fun bumpKid(k: Int) { _ = kids[k]?.bump(1) }
+
+    @NoCount
+    pub fun ask(): String? = up?.label()
+    pub fun lose(p: Node) { up?.forget(p) }
+
+    pub fun label(): String = "<$name $n>"
+
+    pub fun join(s: String): String = "$name $s"
+
+    pub fun over(): Int = up?.bump(9223372036854775800) ?? -1
+
+    fun close() { print("close $name") }
+}
+
+@NoCount
+fun bumpAt(m: Map<Int, Node>, k: Int, by: Int): Int = m[k]?.bump(by) ?? 0
+
+// A string made for the argument is let go of; it holds no object.
+fun named(m: Map<Int, Node>, k: Int): String = m[k]?.join("${k}!") ?? "none"
+
+fun main() {
+    let root = Node("root")
+    root.kids[1] = Node("a")
+    root.kids[1]?.forget(root)
+    root.kids[1] = Node("b")
+    print(root.kids[1]?.drop(root) ?? "none")
+    root.kids[1] = Node("c")
+    print(bumpAt(root.kids, 1, 2))
+    print(bumpAt(root.kids, 1, 3))
+    print(bumpAt(root.kids, 2, 3))
+    root.bumpKid(1)
+    print("${named(root.kids, 1)} ${named(root.kids, 2)} ${root.kids[1]?.n ?? 0}")
+    let top = Node("top")
+    top.kids[1] = Node("p")
+    let kid = Node("kid")
+    kid.link(top.kids[1])
+    print(kid.ask() ?? "none")
+    print("${kid.bumpUp(4)} ${top.bumpUp(4)}")
+    let r = catchFailure { kid.over() }
+    print(r.isErr())
+    print(kid.ask() ?? "none")
+    kid.lose(top)
+    print(kid.ask() ?? "none")
+}
