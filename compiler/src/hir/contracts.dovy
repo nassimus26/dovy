@@ -1241,6 +1241,7 @@ fun sameSaid(a: ClauseSaid, b: ClauseSaid): Bool = match (a, b) {
     (ClauseSaid.Any(p, q), ClauseSaid.Any(r, s))               -> sameSaid(p, r) and sameSaid(q, s)
     (ClauseSaid.Not(p), ClauseSaid.Not(r))                     -> sameSaid(p, r)
     (ClauseSaid.Compare(o, p, q), ClauseSaid.Compare(u, r, s)) -> o == u and p == r and q == s
+    (ClauseSaid.Yes(j), ClauseSaid.Yes(k))                     -> j == k
     (ClauseSaid.Call(j), ClauseSaid.Call(k))                   -> j == k
     (ClauseSaid.Bound(o, p, x), ClauseSaid.Bound(u, q, y))     -> o == u and p == q and x == y
     else                                                       -> false

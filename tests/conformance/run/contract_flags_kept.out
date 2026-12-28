@@ -12,3 +12,4 @@ known: 5
 match: 4
 while: `filled` requires `a != null`: a is null
 either: 2
+entry: `open` requires `not isLocked`: isLocked is true

@@ -84,6 +84,21 @@ fun tried(what: String, act: () -> Int) {
     }
 }
 
+// Both traits ask the same, once.
+trait Door {
+    fun open(isLocked: Bool): Int
+        requires not isLocked
+}
+
+trait Gate {
+    fun open(isShut: Bool): Int
+        requires not isShut
+}
+
+class Entry(let n: Int) : Door, Gate {
+    pub fun open(isLocked: Bool): Int = n
+}
+
 fun main() {
     let n = "3".toInt() ?? 0
     tried("loop") {
@@ -170,4 +185,5 @@ fun main() {
         let flag = a != null or n == 3
         on(flag, 1) + on(not flag or n > 2, 1)
     }
+    tried("entry") { Entry(4).open(n > 9) + Entry(5).open(n > 1) }
 }
