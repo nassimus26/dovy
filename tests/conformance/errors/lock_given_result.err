@@ -1,0 +1,8 @@
+error: `Box.run` holds the lock of `Box` while it runs this lambda, and a function value given to `Box.run` may park (a lambda in raceAll → Channel.send → `waitUntil`)
+  --> lock_given_result.dovy:37:5
+   |
+37 |     b.run(same(slow))
+   |     ^^^^^^^^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: could not compile `lock_given_result`: 1 error
