@@ -670,6 +670,9 @@ struct BodyCk<'a> {
     written: Vec<(LocalId, Within)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
+    /// In the lambda of a typed query, the first local of its own: the
+    /// relations of its rows are read as their rows (24.6).
+    query_rows: Option<u32>,
     /// The statements that check what a callee requires, and the values
     /// that must meet what the function ensures (32.6), each with the
     /// temporary of its check.
@@ -816,6 +819,90 @@ struct BodyCk<'a> {
 }
 
 impl<'a> BodyCk<'a> {
+    /// With nothing read yet.
+    fn new(cx: &'a mut Cx, file: usize, func: FuncId) -> BodyCk<'a> {
+        BodyCk {
+            cx,
+            file,
+            func,
+            self_adt: None,
+            self_trait: None,
+            self_local: None,
+            in_extension: false,
+            mutates: false,
+            in_ctor: false,
+            ret: None,
+            body: Body::default(),
+            scopes: Scopes::new(),
+            kept: Vec::new(),
+            narrow: Vec::new(),
+            asks: Vec::new(),
+            parts: Default::default(),
+            settled: Default::default(),
+            trusted: Default::default(),
+            pledges: std::collections::HashMap::new(),
+            ends: std::collections::HashMap::new(),
+            gives: std::collections::HashSet::new(),
+            tries: std::collections::HashSet::new(),
+            olds: Vec::new(),
+            moves: Vec::new(),
+            pledged: std::collections::HashSet::new(),
+            met: Vec::new(),
+            written: Vec::new(),
+            gives_written: Default::default(),
+            known_of: Default::default(),
+            query_rows: None,
+            teaches: None,
+            result_block: false,
+            arm_rests: Vec::new(),
+            explicit_targs: None,
+            operator_rhs: None,
+            type_targs: None,
+            extra_arg: None,
+            placed_scope: None,
+            fusable: std::collections::HashMap::new(),
+            seq_block: false,
+            yields: None,
+            exits: None,
+            ok_tail: false,
+            update_rhs: None,
+            update_subst: None,
+            given: None,
+            given_locals: Vec::new(),
+            inout_copies: (Vec::new(), Vec::new()),
+            pending: Vec::new(),
+            for_pat: None,
+            for_name: None,
+            c_varargs: false,
+            arg_modes: Vec::new(),
+            call_sites: 0,
+            decl: None,
+            site_counts: None,
+            loop_calls: None,
+            view_tail: 0,
+            lazy_locals: Vec::new(),
+            tested_again: Vec::new(),
+            deferred: Vec::new(),
+            loops: Vec::new(),
+            loop_label: None,
+            own_iterator: false,
+            lambdas: Vec::new(),
+            returns: Vec::new(),
+            open_inf: None,
+            metas: Vec::new(),
+            unsafe_blocks: Vec::new(),
+            inout_roots: Vec::new(),
+            tagged: Default::default(),
+            expr_tags: Default::default(),
+            left_early: Default::default(),
+            lambda_facts: Vec::new(),
+            for_facts: None,
+            calling: None,
+            unwrapped: std::collections::HashMap::new(),
+            guard: None,
+        }
+    }
+
     fn run(cx: &'a mut Cx, func: FuncId) -> Body {
         let def = &cx.hir.funcs[func.0 as usize];
         let (self_adt, is_method, mutates) = match def.kind {
@@ -865,85 +952,13 @@ impl<'a> BodyCk<'a> {
         let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
         let outer_code = std::mem::replace(&mut cx.in_generated_code, generated_at.is_some());
         let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
-        let mut ck = BodyCk {
-            cx,
-            file,
-            func,
-            self_adt,
-            self_trait,
-            self_local: None,
-            in_extension: ext_recv.is_some(),
-            mutates,
-            in_ctor,
-            ret,
-            body: Body::default(),
-            scopes: Scopes::new(),
-            kept: Vec::new(),
-            narrow: Vec::new(),
-            asks: Vec::new(),
-            parts: Default::default(),
-            settled: Default::default(),
-            trusted: Default::default(),
-            pledges: std::collections::HashMap::new(),
-            ends: std::collections::HashMap::new(),
-            gives: std::collections::HashSet::new(),
-            tries: std::collections::HashSet::new(),
-            olds: Vec::new(),
-            moves: Vec::new(),
-            pledged: std::collections::HashSet::new(),
-            met: Vec::new(),
-            written: Vec::new(),
-            gives_written: Default::default(),
-            known_of: Default::default(),
-            teaches: None,
-            result_block: false,
-            arm_rests: Vec::new(),
-            explicit_targs: None,
-            operator_rhs: None,
-            type_targs: None,
-            extra_arg: None,
-            placed_scope: None,
-            fusable: std::collections::HashMap::new(),
-            seq_block: false,
-            yields: None,
-            exits: None,
-            ok_tail: false,
-            update_rhs: None,
-            update_subst: None,
-            given: None,
-            given_locals: Vec::new(),
-            inout_copies: (Vec::new(), Vec::new()),
-            pending: Vec::new(),
-            for_pat: None,
-            for_name: None,
-            c_varargs: false,
-            arg_modes: Vec::new(),
-            call_sites: 0,
-            decl: None,
-            site_counts: None,
-            loop_calls: None,
-            view_tail: 0,
-            lazy_locals: Vec::new(),
-            tested_again: Vec::new(),
-            deferred: Vec::new(),
-            loops: Vec::new(),
-            loop_label: None,
-            own_iterator: false,
-            lambdas: Vec::new(),
-            returns: Vec::new(),
-            open_inf: None,
-            metas: Vec::new(),
-            unsafe_blocks: Vec::new(),
-            inout_roots: Vec::new(),
-            tagged: Default::default(),
-            expr_tags: Default::default(),
-            left_early: Default::default(),
-            lambda_facts: Vec::new(),
-            for_facts: None,
-            calling: None,
-            unwrapped: std::collections::HashMap::new(),
-            guard: None,
-        };
+        let mut ck = BodyCk::new(cx, file, func);
+        ck.self_adt = self_adt;
+        ck.self_trait = self_trait;
+        ck.in_extension = ext_recv.is_some();
+        ck.mutates = mutates;
+        ck.in_ctor = in_ctor;
+        ck.ret = ret;
         if is_method {
             let self_ty = match (self_adt, self_trait, ext_recv) {
                 // In an expansion, the type with its parameters filled in.
@@ -10802,6 +10817,10 @@ impl<'a> BodyCk<'a> {
 
     fn member_of(&mut self, base: ExprId, name: &str, name_range: TextRange, range: TextRange) -> ExprId {
         let name = name.to_string();
+        if name == "value" && self.query_rows.is_some() && self.unwrapped.contains_key(&base) {
+            return base;
+        }
+        let base = if name == "isLoaded" { self.relation_of(base) } else { base };
         if name == "value" && self.unloaded_relation(base) {
             return self.error_expr(range);
         }

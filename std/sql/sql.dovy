@@ -444,7 +444,26 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
         going()?
+        refuseControl(text)?
         return watched(text, executed(text, params))
+    }
+
+    // An error when `text` begins or commits a transaction inside the one
+    // open: MySQL commits what came before at a `begin`, and what a method
+    // that then fails wrote would be kept.
+    fun refuseControl(text: String): Result<Unit, DbError> {
+        if depth == 0 {
+            return Ok(())
+        }
+        let words = text.lower().replace(";", " ").replace("\n", " ").replace("\t", " ").split(" ").filter { not it.isEmpty }
+        let first = words.first ?? ""
+        if first == "begin" or first == "start" and words.count > 1 and words[1] == "transaction" {
+            return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`"))
+        }
+        if first == "commit" or first == "end" {
+            return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: it commits when its method returns `Ok`"))
+        }
+        return Ok(())
     }
 
     // An error when the database ended the transaction open by itself.
@@ -663,6 +682,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         let text = unfiltered(onKeptVersions(given)?)
         if depth > 0 {
             going()?
+            refuseControl(text)?
             return watched(text, reader().query(text, params))
         }
         let table = cachedTable(text)
@@ -742,6 +762,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             }
         }
         going()?
+        for s in statements {
+            refuseControl(s.text)?
+        }
         return watched("the pipeline", current().pipeline(statements))
     }
 

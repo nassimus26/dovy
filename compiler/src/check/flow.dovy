@@ -366,7 +366,7 @@ extend BodyCk {
     // and is given back with the condition. Every other one is an error.
     fun changesInPlace(): Map<Int, Int> {
         var turns: Map<Int, Int> = [:]
-        let none = program.paramConds.count == 0 and not program.fieldConds
+        let none = program.paramConds.count == 0 and not program.fieldConds and knownOf.count == 0
         if none and not met.any({ m -> body.locals[m.local].mutable }) {
             return turns
         }
@@ -381,7 +381,9 @@ extend BodyCk {
                         continue
                     }
                     let asked = program.paramConds[x.a * 4096 + p] ?? -1
-                    let held = self.assignedCond(x.items[i])
+                    // `b.v` of a `Box<Port>` has the condition by its type.
+                    let by = self.assignedCond(x.items[i])
+                    let held = if by >= 0 then by else knownOf[x.items[i]] ?? -1
                     if asked != held {
                         broken.add(Broken(e, x.a, x.items[i], held, asked))
                     }

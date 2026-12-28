@@ -120,7 +120,10 @@ extend BodyCk {
         learning = true
         let outerLoops = loops
         loops = []
+        let outerRows = queryRows
+        queryRows = first
         let b = if target.kind == SQL_WHERE then block(node, want(BOOL)) else block(node, INFER)
+        queryRows = outerRows
         loops = outerLoops
         ret = outerRet
         exits = outerExits
