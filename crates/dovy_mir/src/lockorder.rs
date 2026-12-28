@@ -107,6 +107,11 @@ struct Order<'a> {
     lambdas: &'a HashMap<u32, Vec<FuncId>>,
 }
 
+/// From here on a class is a `lazy let`, this and the number of the function
+/// that reads it: the first fiber to read it computes it, and the others wait
+/// for that one.
+pub(crate) const LAZY: u32 = 1 << 31;
+
 /// The class whose lock `f` takes, as a method of it: one of the program or
 /// of the standard library.
 pub(crate) fn lock_of(program: &Program, f: &Function) -> Option<u32> {
@@ -362,7 +367,10 @@ impl<'a> Order<'a> {
                 }
                 Take::Via(g, there) => {
                     let name = self.name(at);
-                    if !name.contains(".<lambda:") && !name.starts_with("close ") && !name.starts_with("drop ") {
+                    let made = name.starts_with("close ") || name.starts_with("drop ");
+                    // A `lazy let` says it all.
+                    let again = name.strip_suffix(".init").is_some_and(|n| parts.last() == Some(&n));
+                    if !name.contains(".<lambda:") && !made && !again {
                         parts.push(name);
                     }
                     (at, whose) = (*g, *there);
@@ -386,6 +394,11 @@ impl<'a> Order<'a> {
             for ((s, at), runs) in steps.iter().zip(&runs[i]) {
                 let mut add = |held: &[Lock], run: Run| {
                     for (class, there) in takes[run.to.0 as usize].keys() {
+                        // One read while it is computed fails at once: no
+                        // fiber waits.
+                        if *class >= LAZY && held.iter().any(|(a, _)| a == class) {
+                            continue;
+                        }
                         let whose = self.seen_from(me, run, *there);
                         let again = |w: &Whose| held.iter().any(|(a, v)| v == w && self.alike(*a, *class));
                         // Whether another object of its class may be locked.
@@ -404,8 +417,13 @@ impl<'a> Order<'a> {
                             }
                             let path = self.path(&takes, run.to, (*class, *there));
                             let how = if run.let_go { "lets go of an object, which calls" } else { "calls" };
-                            let text =
-                                format!("{} holds {} and {how} {path}", self.name(me), self.program.locks.names[from]);
+                            let name = &self.program.locks.names[from];
+                            let text = if *from >= LAZY {
+                                let path = path.strip_prefix(&format!("{name}.init → ")).unwrap_or(&path);
+                                format!("`{name}` is computed once, and {how} {path}")
+                            } else {
+                                format!("{} holds {name} and {how} {path}", self.name(me))
+                            };
                             for to in self.kin(*class) {
                                 if seen.insert((*from, *to)) {
                                     out.push(Edge { from: *from, to: *to, func: me, at: *at, text: text.clone() });
@@ -546,7 +564,12 @@ pub(crate) fn cycles(
                 mine.or_else(|| locks.edges.get(&pair)).map(String::as_str)
             })
             .collect();
-        let both = if cycle.iter().any(|a| order.inner(*a)) {
+        let lazy = cycle.iter().filter(|a| **a >= LAZY).count();
+        let both = if lazy == cycle.len() {
+            "two fibers that each read one first wait for each other: compute one of them from what both need"
+        } else if lazy > 0 {
+            "a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken"
+        } else if cycle.iter().any(|a| order.inner(*a)) {
             "a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there"
         } else if cycle.len() == 1 {
             "two instances of one class: take both with `locked(a, b) { ... }`, which orders them"
@@ -556,7 +579,11 @@ pub(crate) fn cycles(
         out.push(Breach {
             func: e.func,
             effect: Effect::Park,
-            message: format!("lock-order cycle: {}", names.join(" → ")),
+            message: format!(
+                "{} cycle: {}",
+                if lazy == cycle.len() { "`lazy let`" } else { "lock-order" },
+                names.join(" → ")
+            ),
             help: format!("{}\n{both}", lines.join("\n")),
             at: Some(e.at),
         });

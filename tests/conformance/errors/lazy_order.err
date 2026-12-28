@@ -1,0 +1,10 @@
+error: `lazy let` cycle: `rate` → `price` → `rate`
+ --> lazy_order.dovy:3:10
+  |
+3 | lazy let rate: Int = readRate()
+  |          ^
+  |
+help: `rate` is computed once, and calls readRate → price
+`price` is computed once, and calls readPrice → rate
+two fibers that each read one first wait for each other: compute one of them from what both need
+error: could not compile `lazy_order`: 1 error

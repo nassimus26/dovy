@@ -16,7 +16,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PAR
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, effectsSaid, textOf}
+import mir.{LAZY, writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER, effectBreaches, moveReferences, effectsSaid, textOf}
 import os
 
 // A function and the type arguments it is called with.
@@ -1215,6 +1215,11 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         l.program.lockTakes = locks.takes
         l.program.lockEdges = locks.edges
         l.program.lockKin = locks.kin
+        for func in l.program.functions {
+            if func.object >= LAZY and func.of >= 0 {
+                l.program.lockNames[func.object] = textOf(func.name)
+            }
+        }
     }
     if cx.recorded {
         l.program.recorded = true

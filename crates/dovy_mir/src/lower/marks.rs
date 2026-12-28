@@ -12,6 +12,7 @@ use dovy_hir::{ExprId, ExprKind, FnMarks, Ty};
 use super::closure::Slot;
 use super::{FnLower, Lower};
 use crate::effects::{Held, Known, ListOp, Lock, Marks, What};
+use crate::lockorder::LAZY;
 use crate::{FuncId, Function, LocalId, MTy, Operand, Place, TypeInfoId};
 
 /// What a reference let go of was to.
@@ -42,6 +43,11 @@ impl Lower<'_> {
         let lock = hir::effects::lock_of(self.hir, f)
             .filter(own)
             .map(|a| Lock { class: self.hir.adt(a).name.clone(), parks: self.hir.parks_locked.contains(&f) });
+        // A `lazy let` is computed by the first fiber that reads it, while the
+        // others wait: a lock held while that is done. Those of the prelude
+        // are computed from nothing of the program's.
+        let lazy = self.hir.lazy_lets.contains_key(&f) && def.span.file != self.hir.prelude_file;
+        let lock = if lazy { Some(Lock { class: def.name.clone(), parks: true }) } else { lock };
         Marks {
             no_alloc: held(self.no_alloc.get(&f)),
             no_fail: held(self.no_fail.get(&f)),
@@ -51,7 +57,7 @@ impl Lower<'_> {
             of: Some(f.0),
             parks: parks.then(|| def.name.clone()),
             lock,
-            object: self.object_of(f),
+            object: if lazy { Some(LAZY + f.0) } else { self.object_of(f) },
             list: self.list_op(f),
             ..Marks::default()
         }
