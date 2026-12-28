@@ -3184,20 +3184,28 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
                 return null
             }
             rank = r
-            // Kept below 2^62 in magnitude, so nothing overflows.
-            if whole >= 4611686018427387904 / unitNanos {
+            // Below zero, where there is room for one more, and no sum
+            // leaves an `Int`.
+            if whole > 9223372036854775807 / unitNanos or whole * unitNanos - 1 > 9223372036854775807 - fraction {
                 return null
             }
-            total += sign * (whole * unitNanos + fraction)
-            if total >= 4611686018427387904 or total <= -4611686018427387904 {
+            var part = -(whole * unitNanos) - fraction
+            if (sign < 0) == negate {
+                if part == -9223372036854775807 - 1 {
+                    return null
+                }
+                part = -part
+            }
+            if (part > 0 and total > 9223372036854775807 - part) or (part < 0 and total < -9223372036854775807 - 1 - part) {
                 return null
             }
+            total += part
             any = true
         }
         if not any {
             return null
         }
-        return Duration(if negate { -total } else { total })
+        return Duration(total)
     }
 
     /// ISO 8601: `PT1H30M`, `PT0.25S`, `-PT5S`, `PT0S`.
@@ -3384,7 +3392,7 @@ pub value __Scope(
 )
 
 // What is noted from here on is of the field `name` of an `owner`, when it
-// is wrong with an `of`.
+// is wrong with an `of`, or with anything when `of` is `*`.
 pub fun __enterField(name: String, of: String, owner: String) {
     let c = __collecting.get() ?? return
     c.scopes.add(__Scope(name, of, owner, c.constraints.count, c.rules.count, c.marks?.count ?? 0))
@@ -3418,7 +3426,7 @@ fun __underField(s: __Scope, found: List<__Broken>, from: Int): List<__Broken> {
         out.add(
             if i < from or b.isApart {
                 b
-            } else if b.owner != "" and b.owner != s.of {
+            } else if b.owner != "" and s.of != "*" and b.owner != s.of {
                 __apart(b)
             } else {
                 __Broken(__pathUnder(s.name, b.path), b.message, b.code, b.args, b.rejected, b.key, s.owner)
@@ -3733,6 +3741,13 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
         return if __shareable<T>() { ContextRestore(saved) } else { ContextRestore(saved, frame, forget) }
     }
 
+    // Sets this key to nothing until the result closes: the innermost frame
+    // answers, and it holds no value.
+    internal fun enterNone(): ContextRestore {
+        let forget: shared (FrameForgotten) -> Unit = { _ -> }
+        return ContextRestore(__contextSwap(ContextFrame(id, __contextIds.next(), __contextGet(), null, forget)))
+    }
+
     /// The value of the innermost `with` around the caller, or null.
     pub fun get(): T? {
         let arrived = if travel == null { id } else { __ARRIVED_KEY }
@@ -3859,6 +3874,13 @@ pub value ArrivedValue(pub data: Bytes)
 
 // What a travelling key's `current` is asked with, for the same reason.
 value TravelAsk()
+
+// Runs `body` with `key` not bound, whatever `with` stands around it: a
+// method that runs outside the transaction of its caller (24.6).
+pub fun __unbound<T, R>(key: ContextKey<T>, body: () -> R): R {
+    use _restore = key.enterNone()
+    return body()
+}
 
 // A context key whose value goes with remote tasks to the node they run
 // on, under `name`, the same on every node of a build.
@@ -4244,6 +4266,69 @@ pub fun timeout<T>(limit: Duration, body: () -> T): T? {
     let restore = __deadline.enter(d)
     let failure = runCaught { out.add(body()) }
     restore.close()
+    disarmTimeout(timer)
+    let f = failure ?? return out[0]
+    if not isTimeout(f, timer) {
+        raise(f)
+    }
+    return null
+}
+
+// Runs `body` until it would wait: null if it had to. What needs no wait,
+// such as the read of bytes that have arrived, is done, however busy the
+// machine is.
+pub fun __withoutWaiting<T>(body: () -> T): T? {
+    var out = List<T>()
+    let timer = armTimeout(1 << 62)
+    fireTimeout(timer)
+    let failure = runCaught { out.add(body()) }
+    disarmTimeout(timer)
+    let f = failure ?? return out[0]
+    if not isTimeout(f, timer) {
+        raise(f)
+    }
+    return null
+}
+
+// Ends the wait of another fiber: `ring` stops what the fiber does in
+// `__untilRung`, now or as soon as it starts it.
+pub shared class __Bell() {
+    var timer = 0
+    var rung = false
+
+    pub fun ring() {
+        rung = true
+        if timer != 0 {
+            fireTimeout(timer)
+        }
+    }
+
+    pub fun hang(t: Int): Bool {
+        if rung {
+            rung = false
+            return false
+        }
+        timer = t
+        return true
+    }
+
+    pub fun rest() {
+        timer = 0
+        rung = false
+    }
+}
+
+// Runs `body` until `bell` rings or `limit` has passed: null then. What the
+// ring was about is to be looked at after each call.
+pub fun __untilRung<T>(bell: __Bell, limit: Duration, body: () -> T): T? {
+    var out = List<T>()
+    let timer = armTimeout(limit.nanos)
+    if not bell.hang(timer) {
+        disarmTimeout(timer)
+        return null
+    }
+    let failure = runCaught { out.add(body()) }
+    bell.rest()
     disarmTimeout(timer)
     let f = failure ?? return out[0]
     if not isTimeout(f, timer) {
@@ -5588,9 +5673,9 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
 }
 
 /// Runs `body` holding the locks of `a` and `b`, two instances of `shared
-/// class`es (chapter 11.6). They are taken in a fixed order, by identity, so
-/// no two fibers take them in opposite orders; the compiler accepts it where
-/// it would reject taking one lock while holding the other.
+/// class`es (chapter 11.6). They are taken in one order in the whole program,
+/// so no two fibers take them in opposite orders; the compiler accepts it
+/// where it would reject taking one lock while holding the other.
 pub fun locked<A, B, R>(a: A, b: B, body: () -> R): R {
     var out = List<R>()
     lockBoth(a, b)
@@ -5805,6 +5890,23 @@ fun __exactSum(hi: Int, lo: Int): __Exact = __Exact(hi + (lo >> 32), lo & 0xFFFF
 
 // -1, 0 or 1, as the sum is below, at or above zero.
 fun __exactSign(s: __Exact): Int = if s.hi < 0 { -1 } else if s.hi == 0 and s.lo == 0 { 0 } else { 1 }
+
+// The sum without its sign.
+fun __exactSize(s: __Exact): __Exact =
+    if s.hi >= 0 { s } else if s.lo == 0 { __Exact(-s.hi, 0) } else { __Exact(-s.hi - 1, 0x1_0000_0000 - s.lo) }
+
+// `s / by` and `s % by`, as the operators round them, for a `by` below
+// 2^31 and a quotient that fits.
+fun __exactDiv(s: __Exact, by: Int): Int {
+    let n = __exactSize(s)
+    let low = ((n.hi % by) * 0x1_0000_0000 + n.lo) / by
+    return if s.hi < 0 { -(n.hi / by) * 0x1_0000_0000 - low } else { (n.hi / by) * 0x1_0000_0000 + low }
+}
+fun __exactRem(s: __Exact, by: Int): Int {
+    let n = __exactSize(s)
+    let rest = ((n.hi % by) * 0x1_0000_0000 + n.lo) % by
+    return if s.hi < 0 { -rest } else { rest }
+}
 
 // Integer arithmetic that says what happens past the ends of the type
 // (2.2): the operators fail on overflow; these wrap around, give null or

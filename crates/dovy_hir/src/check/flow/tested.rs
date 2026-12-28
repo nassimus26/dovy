@@ -15,11 +15,11 @@ use smallvec::smallvec;
 use super::near::Near;
 use super::parts::question;
 use super::{BodyCk, Flow, Key, Linear, Place, State, Test, Unnamed, inferred, is_temp, stated};
-use crate::check::opaque::is_opaque;
+use crate::check::opaque::{is_opaque, shown_text};
 use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
 use crate::contracts::Asks;
 use crate::tested::{Kind, Tested, Verdict};
-use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
+use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
 /// The tests of a body, as they are read.
 #[derive(Default)]
@@ -52,7 +52,33 @@ pub(super) struct Tests {
     written: HashSet<u32>,
 }
 
+/// What was found of the tests read since some point.
+pub(super) struct Found {
+    found: Vec<Tested>,
+    answers: HashMap<ExprId, Verdict>,
+    arms: HashMap<PatId, Verdict>,
+}
+
 impl Tests {
+    /// Gives what was found so far, and starts again without it.
+    pub fn set_aside(&mut self) -> Found {
+        Found {
+            found: std::mem::take(&mut self.found),
+            answers: std::mem::take(&mut self.answers),
+            arms: std::mem::take(&mut self.arms),
+        }
+    }
+
+    pub fn take_back(&mut self, before: Found) {
+        (self.found, self.answers, self.arms) = (before.found, before.answers, before.arms);
+    }
+
+    pub fn add(&mut self, since: Found) {
+        self.found.extend(since.found);
+        since.answers.into_iter().for_each(|(e, v)| answered(&mut self.answers, e, v));
+        since.arms.into_iter().for_each(|(p, v)| answered(&mut self.arms, p, v));
+    }
+
     /// Only the code of the project checked is read for its tests, as it
     /// was written: not what an annotation or a type made of it.
     pub fn of(ck: &BodyCk) -> Tests {
@@ -97,6 +123,13 @@ impl Tests {
 /// `of` was found to give `v`: code read twice must give it both times.
 fn answered<T: Eq + std::hash::Hash>(all: &mut HashMap<T, Verdict>, of: T, v: Verdict) {
     all.entry(of).and_modify(|was| *was = if *was == v { v } else { Verdict::Open }).or_insert(v);
+}
+
+/// The text of a value without a name is not kept.
+fn leave_nameless(facts: &mut [(String, u32)]) {
+    let nameless =
+        |f: &str| f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(");
+    facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
 }
 
 impl Flow<'_, '_> {
@@ -185,6 +218,9 @@ impl Flow<'_, '_> {
             let not = f.contrary();
             if is_opaque(f) {
                 (verdict, facts) = self.said_before(f, &not, exact);
+                written = facts.iter().any(|f| self.tests.written.contains(&f.1));
+                facts = self.as_written(facts);
+                leave_nameless(&mut facts);
                 self.st = here;
                 self.tests.found.push(Tested { range, kind, verdict, facts, written });
                 return verdict;
@@ -200,17 +236,66 @@ impl Flow<'_, '_> {
                 verdict = v;
                 let used = proof.used.iter().map(|&n| self.st.facts.list[n].at).filter(|&at| at != BY_TYPE);
                 written = used.into_iter().any(|at| self.tests.written.contains(&at));
-                facts = self.reasons(Some(goal)).1;
-                // The text of a value without a name is not kept.
-                let nameless = |f: &str| {
-                    f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(")
-                };
-                facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
+                facts = self.as_written(self.reasons(Some(goal)).1);
+                leave_nameless(&mut facts);
             }
         }
         self.st = here;
         self.tests.found.push(Tested { range, kind, verdict, facts, written });
         verdict
+    }
+
+    /// `facts` without a `byteCount` that the program did not write: a
+    /// comparison of texts, or a text given to a variable, says how long it
+    /// is, and is itself what a reader looks for.
+    fn as_written(&self, facts: Vec<(String, u32)>) -> Vec<(String, u32)> {
+        let mut out = Vec::new();
+        for (text, at) in facts {
+            let one = if text.contains(".byteCount") { (self.text_of(&text, at), at) } else { (text, at) };
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+        out
+    }
+
+    /// `fact`, about how long a text is, as the code at `at` says it; empty
+    /// where that has no short form.
+    fn text_of(&self, fact: &str, at: u32) -> String {
+        let at_least = fact.ends_with(" != 0") || fact.starts_with("1 <= ");
+        let name = |e: ExprId| match self.ck.kind(e) {
+            ExprKind::Local(l) if !is_temp(self.ck, *l) => Some(self.ck.body.locals[l.0 as usize].name.clone()),
+            ExprKind::Lit(Lit::Str(s)) => Some(shown_text(s)),
+            _ => None,
+        };
+        let empty = |e: ExprId| matches!(self.ck.kind(e), ExprKind::Lit(Lit::Str(s)) if s.is_empty());
+        let mut whole: Option<&crate::Expr> = None;
+        for x in self.ck.body.exprs.iter().filter(|x| u32::from(x.span.range.start()) == at) {
+            match x.kind {
+                ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) if self.ck.ty(a) == Ty::Str => {
+                    let sign = if at_least && (empty(a) || empty(b)) { "!=" } else { "==" };
+                    return name(a).zip(name(b)).map_or_else(String::new, |(a, b)| format!("{a} {sign} {b}"));
+                }
+                ExprKind::Call { func, receiver: Some(r), .. } if self.is_empty_text(func, r) => {
+                    let no = if at_least { "not " } else { "" };
+                    return name(r).map_or_else(String::new, |r| format!("{no}{r}.isEmpty"));
+                }
+                _ => {}
+            }
+            if whole.is_none_or(|w| w.span.range.end() < x.span.range.end()) {
+                whole = Some(x);
+            }
+        }
+        let Some(whole) = whole else { return String::new() };
+        if let ExprKind::Lit(Lit::Str(s)) = &whole.kind {
+            let of = fact.split(".byteCount").next().unwrap_or_default();
+            let of = of.rsplit(' ').next().unwrap_or_default();
+            return format!("{of} == {}", shown_text(s));
+        }
+        let counts = |x: &crate::Expr| {
+            matches!(x.kind, ExprKind::Builtin(Builtin::ByteCount, _)) && whole.span.range.contains_range(x.span.range)
+        };
+        if self.ck.body.exprs.iter().any(counts) { fact.into() } else { String::new() }
     }
 
     /// The same of a test `f` that calls a predicate (32.7), whose contrary
@@ -243,7 +328,7 @@ impl Flow<'_, '_> {
     /// The place that says whether `key`'s local is null, or true.
     fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
-        if !self.tests.follows(l)
+        if !self.is_followed(l)
             || is_temp(self.ck, l)
             || self.ck.lazy_locals.contains(&l)
             || self.shared.contains(&l)
@@ -399,6 +484,9 @@ impl Flow<'_, '_> {
 
     /// The local that the place `p` is about.
     pub(super) fn local_of(&self, p: usize) -> Option<LocalId> {
+        if let Key::Element(l, ..) = self.places[p].key {
+            return Some(l);
+        }
         self.places[p].key.path().map(|(l, _)| l)
     }
 

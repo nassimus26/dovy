@@ -154,6 +154,7 @@ impl<'a> Lower<'a> {
             origins: Vec::new(),
             lent: Vec::new(),
             reading: false,
+            holding: None,
             cell_locals: Default::default(),
             handlers: HashMap::new(),
             in_handler: false,

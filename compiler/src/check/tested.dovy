@@ -19,7 +19,7 @@
 
 import hir.{Asks, Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, isYesOrNoAsked, placeSum, isOpaque}
 import syntax.{Kind, Tree}
-import types.{TypeKind, BOOL, NEVER}
+import types.{TypeKind, BOOL, NEVER, STR}
 
 const KNOWN: String = "known-condition"
 
@@ -78,12 +78,20 @@ internal class TestsSeen {
     internal var told: Point? = null
     // The locals a test could be settled by, or null for all of them.
     internal var near: Near? = null
+    // Nothing but the tests is asked for.
+    internal var alone = false
     // The locals that something is said of together, where a loop is read
     // to try what holds of them.
     internal var groups: Near? = null
     // With `near`, the expressions that name one of them or end the code
     // around them: the others change nothing.
     internal var matters: List<Bool> = []
+    // With `near`, the loops that have no other inside.
+    internal var flat: Set<Int> = Set()
+    internal var loopsMet = 0
+    // How many loops are inside one another at most.
+    internal var deepest = 0
+    internal var inside = 0
     // Where a `let` was given a value written in the source.
     internal var written: Set<Int> = []
 }
@@ -227,7 +235,8 @@ extend FactFlow {
             if isOpaque(holds) {
                 let (said, why) = saidBefore(holds, other, exact)
                 st = here
-                tests.found.add(KnownTest(start, end, kind, said, why, false))
+                let given = why.any({ f -> tests.written.contains(f.1) })
+                tests.found.add(KnownTest(start, end, kind, said, asWritten(why).map { f -> named(f) }, given))
                 return said
             }
             let yes = st.facts.prove(holds)
@@ -247,12 +256,70 @@ extend FactFlow {
                     written = written or tests.written.contains(st.facts.lines[k])
                 }
                 // The text of a value without a name is not kept.
-                facts = reasons(if verdict == ALWAYS then holds else other).1.map { f -> (if hasName(f.0) then f.0 else "", f.1) }
+                facts = asWritten(reasons(if verdict == ALWAYS then holds else other).1).map { f -> named(f) }
             }
         }
         st = here
         tests.found.add(KnownTest(start, end, kind, verdict, facts, written))
         return verdict
+    }
+
+    // `facts` without a `byteCount` that the program did not write: a
+    // comparison of texts, or a text given to a variable, says how long it
+    // is, and is itself what a reader looks for.
+    fun asWritten(facts: List<(String, Int)>): List<(String, Int)> {
+        var out: List<(String, Int)> = []
+        for (text, at) in facts {
+            let one = (if text.contains(".byteCount") then textOf(text, at) else text, at)
+            if not out.contains(one) {
+                out.add(one)
+            }
+        }
+        return out
+    }
+
+    // `fact`, about how long a text is, as the code at `at` says it; empty
+    // where that has no short form.
+    fun textOf(fact: String, at: Int): String {
+        let atLeast = fact.endsWith(" != 0") or fact.startsWith("1 <= ")
+        var whole = -1
+        for i in 0..<body.exprs.count {
+            let x = body.exprs[i]
+            if x.start != at {
+                continue
+            }
+            if x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE) and body.exprs[x.a].ty == STR {
+                let a = textName(x.a) ?? return ""
+                let b = textName(x.b) ?? return ""
+                return "$a ${if atLeast and (a == "\"\"" or b == "\"\"") then "!=" else "=="} $b"
+            }
+            if x.kind == E_CALL and x.b >= 0 and body.exprs[x.b].ty == STR and self.isOfPrelude(x.a) and self.memberName(x.a) == "isEmpty" {
+                let of = textName(x.b) ?? return ""
+                return "${if atLeast then "not " else ""}$of.isEmpty"
+            }
+            if whole < 0 or body.exprs[whole].end < x.end {
+                whole = i
+            }
+        }
+        if whole < 0 {
+            return ""
+        }
+        let w = body.exprs[whole]
+        if w.kind == E_LIT and w.lit.kind == L_STR {
+            let before = fact.split(".byteCount")[0].split(" ")
+            return "${before[before.count - 1]} == ${shownText(w.lit.text)}"
+        }
+        let counts = body.exprs.any({ x -> x.kind == E_BUILTIN and x.a == BI_BYTE_COUNT and x.start >= w.start and x.end <= w.end })
+        return if counts then fact else ""
+    }
+
+    // A variable, or a text written in the source, as a message writes it.
+    fun textName(e: Int): String? {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL and not isTemp(x.a) {
+            return body.locals[x.a].name
+        }
+        return if x.kind == E_LIT and x.lit.kind == L_STR then shownText(x.lit.text) else null
     }
 
     // The same of a test `f` that calls a predicate (32.7), whose contrary
@@ -326,7 +393,13 @@ extend FactFlow {
     fun markMatters(e: Int, follows: (Int) -> Bool, found: inout List<Bool>): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        var yes = x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and follows(x.a)) or (
+        let loopsBefore = tests.loopsMet
+        let isLoop = k == E_WHILE or k == E_FOR_EACH or k == E_FOR_RANGE
+        if isLoop {
+            tests.inside += 1
+            tests.deepest = max(tests.deepest, tests.inside)
+        }
+        var yes = x.ty == NEVER or ck.gives.contains(e) or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and follows(x.a)) or (
             k == E_FOR_RANGE and follows(x.c)
         )
         if k == E_BLOCK {
@@ -336,10 +409,17 @@ extend FactFlow {
                 }
             }
         }
-        for c in children(body, e) {
+        for c in self.under(e) {
             if markMatters(c, follows, &found) {
                 yes = true
             }
+        }
+        if isLoop {
+            tests.inside -= 1
+            if tests.loopsMet == loopsBefore {
+                tests.flat.add(e)
+            }
+            tests.loopsMet += 1
         }
         found[e] = yes
         return yes
@@ -356,7 +436,7 @@ extend FactFlow {
         if not self.isNear(l) or isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
             return null
         }
-        return placeSum(place(PlaceKey(kind, l), exact(0), exact(1)))
+        return sumOf(place(PlaceKey(kind, l), exact(0), exact(1)))
     }
 
     // What the condition `e` says when it is a null test of a local, or a
@@ -587,6 +667,8 @@ extend FactFlow {
     }
 
     // Whether every value the fact `text` is about has a name.
+    fun named(f: (String, Int)): (String, Int) = (if hasName(f.0) then f.0 else "", f.1)
+
     fun hasName(text: String): Bool = not text.contains("\u{1}") and not text.contains("the start") and not text.contains("the end") and not text.contains("old(")
 }
 

@@ -1779,6 +1779,9 @@ pub class Collected(c: Collector) {
             if c.program.annotationDefs[u.ann].name != name {
                 continue
             }
+            if name == "Transactional" and not c.hasTransaction(u) {
+                continue
+            }
             if u.on == ON_FUNC {
                 out.add(u.id)
             } else if u.on == ON_ADT {

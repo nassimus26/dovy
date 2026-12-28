@@ -4,12 +4,14 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod arms;
 mod assigned;
 mod autoshard;
 mod compiles;
 mod contract;
 mod dynamic;
 mod each;
+mod guard;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 pub(crate) mod flow;
@@ -653,6 +655,8 @@ struct BodyCk<'a> {
     kept: Vec<LocalId>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
+    /// While the pattern of an arm is read, the tests it leaves to a guard.
+    arm_tests: Option<Vec<arms::ArmTest>>,
     /// The values that must meet a type's condition, and the locals that
     /// do (32.8): `flow.rs` settles them once the body is checked.
     asks: Vec<known::Ask>,
@@ -670,6 +674,12 @@ struct BodyCk<'a> {
     written: Vec<(LocalId, Within)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
+    /// The conditions of the type arguments written at a call,
+    /// `emit<Port>(n)`, by its place and the function called (32.2).
+    targs_written: std::collections::HashMap<(TextRange, FuncId), (Vec<Ty>, Vec<Within>)>,
+    /// In the lambda of a typed query, the first local of its own: the
+    /// relations of its rows are read as their rows (24.6).
+    query_rows: Option<u32>,
     /// The statements that check what a callee requires, and the values
     /// that must meet what the function ensures (32.6), each with the
     /// temporary of its check.
@@ -743,6 +753,10 @@ struct BodyCk<'a> {
     /// copy each into a `var` before the call, and those that store it
     /// back after.
     inout_copies: (Vec<Stmt>, Vec<Stmt>),
+    /// The blocks that `assign_held` made for a field with constraints, and
+    /// the field: `keep_constraints` checks what their first statement
+    /// computes.
+    kept_parts: Vec<(ExprId, ExprId)>,
     /// Statements a statement adds after itself: the bindings of a
     /// destructuring `let` and the assignments of `(a, b) = ...`.
     pending: Vec<Stmt>,
@@ -816,6 +830,93 @@ struct BodyCk<'a> {
 }
 
 impl<'a> BodyCk<'a> {
+    /// With nothing read yet.
+    fn new(cx: &'a mut Cx, file: usize, func: FuncId) -> BodyCk<'a> {
+        BodyCk {
+            cx,
+            file,
+            func,
+            self_adt: None,
+            self_trait: None,
+            self_local: None,
+            in_extension: false,
+            mutates: false,
+            in_ctor: false,
+            ret: None,
+            body: Body::default(),
+            scopes: Scopes::new(),
+            kept: Vec::new(),
+            narrow: Vec::new(),
+            arm_tests: None,
+            asks: Vec::new(),
+            parts: Default::default(),
+            settled: Default::default(),
+            trusted: Default::default(),
+            pledges: std::collections::HashMap::new(),
+            ends: std::collections::HashMap::new(),
+            gives: std::collections::HashSet::new(),
+            tries: std::collections::HashSet::new(),
+            olds: Vec::new(),
+            moves: Vec::new(),
+            pledged: std::collections::HashSet::new(),
+            met: Vec::new(),
+            written: Vec::new(),
+            gives_written: Default::default(),
+            known_of: Default::default(),
+            targs_written: Default::default(),
+            query_rows: None,
+            teaches: None,
+            result_block: false,
+            arm_rests: Vec::new(),
+            explicit_targs: None,
+            operator_rhs: None,
+            type_targs: None,
+            extra_arg: None,
+            placed_scope: None,
+            fusable: std::collections::HashMap::new(),
+            seq_block: false,
+            yields: None,
+            exits: None,
+            ok_tail: false,
+            update_rhs: None,
+            update_subst: None,
+            given: None,
+            given_locals: Vec::new(),
+            inout_copies: (Vec::new(), Vec::new()),
+            kept_parts: Vec::new(),
+            pending: Vec::new(),
+            for_pat: None,
+            for_name: None,
+            c_varargs: false,
+            arg_modes: Vec::new(),
+            call_sites: 0,
+            decl: None,
+            site_counts: None,
+            loop_calls: None,
+            view_tail: 0,
+            lazy_locals: Vec::new(),
+            tested_again: Vec::new(),
+            deferred: Vec::new(),
+            loops: Vec::new(),
+            loop_label: None,
+            own_iterator: false,
+            lambdas: Vec::new(),
+            returns: Vec::new(),
+            open_inf: None,
+            metas: Vec::new(),
+            unsafe_blocks: Vec::new(),
+            inout_roots: Vec::new(),
+            tagged: Default::default(),
+            expr_tags: Default::default(),
+            left_early: Default::default(),
+            lambda_facts: Vec::new(),
+            for_facts: None,
+            calling: None,
+            unwrapped: std::collections::HashMap::new(),
+            guard: None,
+        }
+    }
+
     fn run(cx: &'a mut Cx, func: FuncId) -> Body {
         let def = &cx.hir.funcs[func.0 as usize];
         let (self_adt, is_method, mutates) = match def.kind {
@@ -865,85 +966,13 @@ impl<'a> BodyCk<'a> {
         let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
         let outer_code = std::mem::replace(&mut cx.in_generated_code, generated_at.is_some());
         let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
-        let mut ck = BodyCk {
-            cx,
-            file,
-            func,
-            self_adt,
-            self_trait,
-            self_local: None,
-            in_extension: ext_recv.is_some(),
-            mutates,
-            in_ctor,
-            ret,
-            body: Body::default(),
-            scopes: Scopes::new(),
-            kept: Vec::new(),
-            narrow: Vec::new(),
-            asks: Vec::new(),
-            parts: Default::default(),
-            settled: Default::default(),
-            trusted: Default::default(),
-            pledges: std::collections::HashMap::new(),
-            ends: std::collections::HashMap::new(),
-            gives: std::collections::HashSet::new(),
-            tries: std::collections::HashSet::new(),
-            olds: Vec::new(),
-            moves: Vec::new(),
-            pledged: std::collections::HashSet::new(),
-            met: Vec::new(),
-            written: Vec::new(),
-            gives_written: Default::default(),
-            known_of: Default::default(),
-            teaches: None,
-            result_block: false,
-            arm_rests: Vec::new(),
-            explicit_targs: None,
-            operator_rhs: None,
-            type_targs: None,
-            extra_arg: None,
-            placed_scope: None,
-            fusable: std::collections::HashMap::new(),
-            seq_block: false,
-            yields: None,
-            exits: None,
-            ok_tail: false,
-            update_rhs: None,
-            update_subst: None,
-            given: None,
-            given_locals: Vec::new(),
-            inout_copies: (Vec::new(), Vec::new()),
-            pending: Vec::new(),
-            for_pat: None,
-            for_name: None,
-            c_varargs: false,
-            arg_modes: Vec::new(),
-            call_sites: 0,
-            decl: None,
-            site_counts: None,
-            loop_calls: None,
-            view_tail: 0,
-            lazy_locals: Vec::new(),
-            tested_again: Vec::new(),
-            deferred: Vec::new(),
-            loops: Vec::new(),
-            loop_label: None,
-            own_iterator: false,
-            lambdas: Vec::new(),
-            returns: Vec::new(),
-            open_inf: None,
-            metas: Vec::new(),
-            unsafe_blocks: Vec::new(),
-            inout_roots: Vec::new(),
-            tagged: Default::default(),
-            expr_tags: Default::default(),
-            left_early: Default::default(),
-            lambda_facts: Vec::new(),
-            for_facts: None,
-            calling: None,
-            unwrapped: std::collections::HashMap::new(),
-            guard: None,
-        };
+        let mut ck = BodyCk::new(cx, file, func);
+        ck.self_adt = self_adt;
+        ck.self_trait = self_trait;
+        ck.in_extension = ext_recv.is_some();
+        ck.mutates = mutates;
+        ck.in_ctor = in_ctor;
+        ck.ret = ret;
         if is_method {
             let self_ty = match (self_adt, self_trait, ext_recv) {
                 // In an expansion, the type with its parameters filled in.
@@ -955,6 +984,10 @@ impl<'a> BodyCk<'a> {
             let l = ck.add_local("self".into(), self_ty, mutates, true);
             ck.self_local = Some(l);
             ck.body.params.push(l);
+            // What an extension of `Port` is called on is one (32.3).
+            if let Some(&c) = ck.cx.hir.param_conds.get(&(func, crate::conds::RECEIVER)) {
+                ck.meets(l, c);
+            }
         }
         let diags_before = ck.cx.diags.len();
 
@@ -2803,6 +2836,11 @@ impl<'a> BodyCk<'a> {
                         };
                         self.cx.hir.adts[adt.0 as usize].fields[next_field].ty = ty;
                         let l = self.add_local(name, ty, fields_of[next_field].1, false);
+                        // As the type written on a variable.
+                        let whole = self.cx.hir.adts[adt.0 as usize].fields[next_field].whole();
+                        if typed && !whole.is_none() {
+                            self.written.push((l, whole));
+                        }
                         if let Some(c) = self.cx.hir.adts[adt.0 as usize].fields[next_field].cond {
                             self.meets(l, c);
                             if let Some(e) = init {
@@ -3897,6 +3935,7 @@ impl<'a> BodyCk<'a> {
         let local = self.add_local(name, held, false, false);
         self.body.locals[local.0 as usize].def = Some(nrange);
         self.deferred.push((local, ty));
+        self.tag_later(local);
         let whole = if nullable { whole } else { Within::of(None, vec![whole]) };
         self.keeps(local, whole);
         if !nullable {
@@ -3931,6 +3970,7 @@ impl<'a> BodyCk<'a> {
             return Some(None);
         }
         let value = self.expr(&rhs, Expect::Ty(ty));
+        self.tag_given(l, value);
         let held = self.body.locals[l.0 as usize].ty;
         if held != ty {
             self.coerce(value, held);
@@ -3994,7 +4034,7 @@ impl<'a> BodyCk<'a> {
         }
         // `ps[i].x = v` on an element that is a value: the element is
         // taken out, changed and stored again. Its index is computed once.
-        let element = element_of(&lhs);
+        let element = element_of(&lhs).filter(|e| !self.object_element(e));
         let start = self.cx.diags.len();
         let mark = self.given_locals.len();
         let mut stmts = match &element {
@@ -4054,6 +4094,29 @@ impl<'a> BodyCk<'a> {
             *base = read;
         }
         Some((element.clone(), local, Stmt::Let { local, init: Some(at) }))
+    }
+
+    /// Whether `element` (`xs[f()]`) is an object of a list: it is not
+    /// stored again, so its index is computed once where it stands, after
+    /// the list is read (25.5).
+    fn object_element(&mut self, element: &SyntaxNode) -> bool {
+        let computed = |a: ast::Arg| a.syntax().children().any(|n| n.kind() != LITERAL && !replayable(&n));
+        let mut kids = element.children();
+        let Some(base) = kids.next().filter(quiet) else { return false };
+        if !kids.filter_map(ast::Arg::cast).any(computed) {
+            return false;
+        }
+        let probe = self.cx.diags.len();
+        let held = self.expr(&base, Expect::Infer);
+        let held = self.ty(held);
+        self.cx.diags.truncate(probe);
+        let hir = &self.cx.hir;
+        let Some((list, args)) = hir.adt_of(held) else { return false };
+        Some(list) == hir.list
+            && args
+                .first()
+                .and_then(|t| hir.adt_of(*t))
+                .is_some_and(|(a, _)| matches!(hir.adts[a.0 as usize].kind, AdtKind::Class) && Some(a) != hir.list)
     }
 
     /// The index expressions of `element` (`xs[f()]`) that cannot be
@@ -4204,6 +4267,9 @@ impl<'a> BodyCk<'a> {
         if let Some(f) = self.setter_of(target) {
             return self.set_through(target, f, op, rhs);
         }
+        if let Some(g) = self.guarded_around(target) {
+            return self.assign_part(target, g, op, rhs);
+        }
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
         let rhs = rhs?;
@@ -4237,18 +4303,14 @@ impl<'a> BodyCk<'a> {
                 ExprKind::Call { func, receiver: Some(read), args: vec![(0, value)], defaults: Vec::new(), targs };
             let call = self.alloc(call, out, op.text_range());
             self.coerce(call, target_ty);
-            self.hold_assigned(target, call);
-            return Some(Stmt::Assign { target, value: call });
+            return Some(self.assign_held(target, call));
         }
         let value = self.expr(&rhs, Expect::Ty(target_ty));
         if !ok {
             return None;
         }
         match bin {
-            None => {
-                self.hold_assigned(target, value);
-                Some(Stmt::Assign { target, value })
-            }
+            None => Some(self.assign_held(target, value)),
             Some(op_kind) => {
                 let ty = self.binary_result(op_kind, op.text(), target, value, op.text_range());
                 if op_kind == BinOp::Pow && matches!(ty, Ty::Float(_)) {
@@ -4258,19 +4320,21 @@ impl<'a> BodyCk<'a> {
                         return None;
                     };
                     let call = self.float_pow(read, value, ty, op.text_range());
-                    return Some(Stmt::Assign { target, value: call });
+                    return Some(self.assign_held(target, call));
                 }
                 if let Some(kept) = self.kept_compound(target, op_kind, value, op.text_range()) {
                     return Some(kept);
                 }
                 // `p += 1` is `p = p + 1`, whose value is checked first.
-                if self.assigned_cond(target).is_some()
+                let mut stmts = Vec::new();
+                if (self.assigned_cond(target).is_some() || self.whole_held(target).is_some())
+                    && self.settle_instance(target, &mut stmts)
                     && let Some(read) = self.reread(target)
                 {
                     let range = self.range(target).cover(self.range(value));
                     let sum = self.alloc(ExprKind::Binary(op_kind, read, value), target_ty, range);
-                    self.hold_assigned(target, sum);
-                    return Some(Stmt::Assign { target, value: sum });
+                    let changed = self.assign_held(target, sum);
+                    return Some(self.after(stmts, changed, range));
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
@@ -5171,6 +5235,7 @@ impl<'a> BodyCk<'a> {
             }
         };
         let receiver = Some(self.receiver_for(func, recv));
+        self.hold_object(func, receiver);
         let call = ExprKind::Call { func, receiver, args: vec![(0, from), (1, until)], defaults: Vec::new(), targs };
         self.alloc(call, ret, range)
     }
@@ -6247,10 +6312,13 @@ impl<'a> BodyCk<'a> {
                 (i, self.alloc(ExprKind::Local(*l), t, range))
             })
             .collect();
-        let given = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
+        let given: Vec<_> = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
         self.hold_arguments(f, &args);
         let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
         let mut body = self.alloc(call, ret, range);
+        if self.ensured_by_caller(f) {
+            body = self.checked_after(f, given.clone(), body);
+        }
         if self.has_clause(f, false) {
             body = self.checked_entry(f, given, body);
         }
@@ -7714,14 +7782,24 @@ impl<'a> BodyCk<'a> {
         }
         // A call in the receiver, `(f()).g<T>()`, has its own: the outer
         // call's are put back after it.
+        let mut wholes: Vec<Within> = Vec::new();
         let mine = child(node, TYPE_ARGS).map(|ta| {
+            // As `written_whole`: a body does not say what declarations do.
+            let parts = self.cx.hir.parts;
             let tys: Vec<Ty> = crate::collect::type_args(node)
                 .unwrap_or_default()
                 .iter()
-                .map(|t| self.cx.resolve_targ(self.file, t, self.self_adt))
+                .map(|t| {
+                    let (ty, whole) = self.cx.resolve_targ_whole(self.file, t, self.self_adt);
+                    wholes.push(whole);
+                    ty
+                })
                 .collect();
+            self.cx.hir.parts = parts;
             (tys, ta.text_range())
         });
+        let asks = wholes.iter().any(|w| !w.is_none()) && !inside::around_wrapped(self);
+        let written = mine.as_ref().filter(|_| asks).cloned();
         let outer_targs = std::mem::replace(&mut self.explicit_targs, mine);
         let outer_extra = std::mem::replace(&mut self.extra_arg, trailing);
         let e = self.call_inner(&callee, &args, range, expect);
@@ -7730,6 +7808,23 @@ impl<'a> BodyCk<'a> {
         }
         if let Some((_, trange)) = std::mem::replace(&mut self.explicit_targs, outer_targs) {
             self.error(trange, "type arguments are given only to a generic function or type");
+        } else if let Some((tys, trange)) = written
+            && self.ty(e) != Ty::Error
+        {
+            let called = match self.kind(e) {
+                ExprKind::Call { func, targs, .. } => {
+                    let made = self.cx.reflect.expansions.get(func);
+                    let expanded = made.is_some_and(|x| x.bindings.iter().map(|b| b.1).eq(tys.iter().copied()));
+                    (*targs == tys || expanded).then_some(*func)
+                }
+                _ => None,
+            };
+            match called {
+                Some(func) => {
+                    self.targs_written.insert((self.range(e), func), (tys, wholes));
+                }
+                None => self.targs_not_checked(trange),
+            }
         }
         e
     }
@@ -8439,6 +8534,7 @@ impl<'a> BodyCk<'a> {
                         );
                         self.error_expr(range)
                     }
+                    None if self.unread_rows(recv) => self.error_expr(range),
                     None => {
                         self.unknown_member(adt, &name, name_range);
                         self.error_expr(range)
@@ -8959,7 +9055,11 @@ impl<'a> BodyCk<'a> {
         {
             self.copy_constrained(r);
         }
+        let copies = self.inout_copies.0.len();
         let call = self.finish_call_args(func, receiver, args, range, expect);
+        if let Some(r) = receiver.filter(|_| copies > 0) {
+            self.copy_last(r, func, call, copies);
+        }
         let (mut stmts, post) = std::mem::replace(&mut self.inout_copies, outer);
         if stmts.is_empty() && post.is_empty() {
             return call;
@@ -9138,6 +9238,7 @@ impl<'a> BodyCk<'a> {
             (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect()
         };
         let defaults = given(&written);
+        self.hold_object(func, receiver);
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known.
         if self.found_late(func) {
@@ -9157,11 +9258,14 @@ impl<'a> BodyCk<'a> {
             );
         }
         self.hold_arguments(func, &written);
-        if self.has_clause(func, false) {
-            self.pledge(func, receiver, &mut written, &inf, range);
+        let after = self.ensured_by_caller(func);
+        let mut held = Vec::new();
+        if after || self.has_clause(func, false) {
+            held = self.pledge(func, receiver, &mut written, &inf, range);
         }
         let defaults = given(&written);
-        self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range)
+        let call = self.alloc(ExprKind::Call { func, receiver, args: written, defaults, targs }, ty, range);
+        if after { self.checked_after(func, held, call) } else { call }
     }
 
     /// The storage an `inout` argument names: a `var` local and the value
@@ -9382,6 +9486,7 @@ impl<'a> BodyCk<'a> {
         }
         let (oty, fty) = (self.ty(obj), self.ty(field));
         let range = self.range(field);
+        let guard = self.setter_of(field);
         let held = self.temp(oty);
         let read_obj = self.alloc(ExprKind::Local(held), oty, range);
         let read = self.alloc(ExprKind::Field { base: read_obj, index }, fty, range);
@@ -9395,18 +9500,28 @@ impl<'a> BodyCk<'a> {
         let write_obj = self.alloc(ExprKind::Local(held), oty, range);
         let target = self.alloc(ExprKind::Field { base: write_obj, index }, fty, range);
         let value = self.alloc(ExprKind::Local(local), fty, range);
+        let store = match guard {
+            Some(f) => {
+                let recv = self.alloc(ExprKind::Local(held), oty, range);
+                Stmt::Expr(self.setter_call(f, recv, value, range))
+            }
+            None => Stmt::Assign { target, value },
+        };
         self.inout_copies.0.extend(pre);
-        self.inout_copies.1.push(Stmt::Assign { target, value });
         let copy = self.alloc(ExprKind::Local(local), fty, range);
-        match outer {
-            None => Some(copy),
+        let place = match outer {
+            None => copy,
             Some(o) => {
                 if let ExprKind::Field { base, .. } = &mut self.body.exprs[o.0 as usize].kind {
                     *base = copy;
                 }
-                Some(e)
+                // A field of the value in the copy has rules of its own.
+                self.copy_constrained(e);
+                e
             }
-        }
+        };
+        self.inout_copies.1.push(store);
+        Some(place)
     }
 
     /// The local a place expression (a local and fields) starts from.
@@ -10796,6 +10911,13 @@ impl<'a> BodyCk<'a> {
 
     fn member_of(&mut self, base: ExprId, name: &str, name_range: TextRange, range: TextRange) -> ExprId {
         let name = name.to_string();
+        if name == "value" && self.query_rows.is_some() && self.unwrapped.contains_key(&base) {
+            return base;
+        }
+        let base = if name == "isLoaded" { self.relation_of(base) } else { base };
+        if name == "value" && self.already_rows(base, range) {
+            return base;
+        }
         if name == "value" && self.unloaded_relation(base) {
             return self.error_expr(range);
         }
@@ -10850,6 +10972,7 @@ impl<'a> BodyCk<'a> {
                         self.variant_on_instance(adt, &name, name_range);
                         self.error_expr(range)
                     }
+                    None if self.unread_rows(base) => self.error_expr(range),
                     None => {
                         self.unknown_member(adt, &name, name_range);
                         self.error_expr(range)

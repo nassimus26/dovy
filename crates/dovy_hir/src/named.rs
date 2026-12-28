@@ -757,6 +757,36 @@ const BESIDE: &[&str] = &[
     "Experimental",
 ];
 
+/// Those beside which a function has a `requires` or an `ensures` (32.6):
+/// what checks the code of the function, or says how it is compiled.
+const COMPILED: &[&str] = &[
+    "AsWritten",
+    "Binds",
+    "Consumes",
+    "Hot",
+    "Live",
+    "MustUse",
+    "NoCopy",
+    "NoCount",
+    "Optimize",
+    "ParksLocked",
+    "Suppress",
+];
+
+/// The first annotation of `decl` that may change what it is called with, or
+/// who calls it. One that wraps the function, `@Timed`, does not: the
+/// function around it has the same clauses (`wrap.rs`).
+pub(crate) fn changes_calls(cx: &Cx, file: usize, decl: &SyntaxNode) -> Option<SyntaxNode> {
+    decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| {
+        let name = annotation_name(a);
+        let wraps = || match cx.lookup(file, &format!("@{name}")) {
+            Some(crate::collect::Item::Annotation(id)) => name != "View" && crate::wrap::wraps(cx, id),
+            _ => false,
+        };
+        !BESIDE.contains(&name.as_str()) && !COMPILED.contains(&name.as_str()) && !wraps()
+    })
+}
+
 /// The facts a function's signature names, noted for the function `id`.
 pub(crate) fn note(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, params: Vec<(usize, Tags)>, ret: Tags) {
     let def = cx.hir.funcs[id.0 as usize].clone();
@@ -781,7 +811,7 @@ pub(crate) fn note(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, params: Vec<(usiz
     }
 }
 
-fn annotation_name(a: &SyntaxNode) -> String {
+pub(crate) fn annotation_name(a: &SyntaxNode) -> String {
     child(a, PATH).map(|p| p.text().to_string()).unwrap_or_default()
 }
 

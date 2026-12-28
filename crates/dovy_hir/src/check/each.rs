@@ -43,6 +43,10 @@ impl BodyCk<'_> {
     /// `{ var met = true; for x in v { ... met = false }; met }`, which
     /// fails where no decoder is told.
     pub(super) fn each_meets(&mut self, v: LocalId, ty: Ty, w: &Within, range: TextRange) -> Option<ExprId> {
+        if let Some((shown, help)) = self.untested(ty, w, &mut Vec::new()) {
+            self.error_help(range, format!("a decoder cannot test what is inside a `{shown}`"), help);
+            return None;
+        }
         let met = self.temp(Ty::Bool);
         self.body.locals[met.0 as usize].mutable = true;
         let yes = self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range);
@@ -63,8 +67,74 @@ impl BodyCk<'_> {
     /// Tells a decoder of each value inside `v`, the field `part`, that
     /// breaks its condition.
     pub(super) fn each_noted(&mut self, part: &Part, v: LocalId, ty: Ty, w: &Within, range: TextRange) -> Vec<Stmt> {
+        // Said where the value is made.
+        if self.untested(ty, w, &mut Vec::new()).is_some() {
+            return Vec::new();
+        }
         let act = Act::Notes(vec![Step::Text(part.name.clone())], part.clone());
         self.each(v, ty, w, &act, range)
+    }
+
+    /// What is inside `ty` that no decoder can test, as it is shown, and
+    /// what to write instead; `around` are the types it is inside of.
+    fn untested(&mut self, ty: Ty, w: &Within, around: &mut Vec<Ty>) -> Option<(String, String)> {
+        if w.parts.is_empty() {
+            return None;
+        }
+        let hir = &self.cx.hir;
+        if let Some(inner) = hir.inner(ty) {
+            return self.untested(inner, &w.part(0), around);
+        }
+        let shown = within::show(self.cx, ty, &w.without_own());
+        let other = "it tests what is in a list, a map, a tuple, a value, a class or a nullable type: write the base \
+                     type here";
+        let Some((adt, _)) = hir.adt_of(ty) else { return Some((shown, other.into())) };
+        if Some(adt) == hir.list || Some(adt) == hir.map {
+            let parts = parts_of(hir, ty);
+            return parts.iter().enumerate().find_map(|(i, t)| self.untested(*t, &w.part(i), around));
+        }
+        let def = hir.adts[adt.0 as usize].clone();
+        let class = def.kind == AdtKind::Class;
+        let known = match def.kind {
+            AdtKind::Value => true,
+            AdtKind::Class => !hir.std_files.contains(&hir.funcs[def.ctor.0 as usize].span.file),
+            AdtKind::Enum => false,
+        };
+        if !known {
+            return Some((shown, other.into()));
+        }
+        if class && def.open {
+            let help = format!(
+                "`{}` is an `open class`, and a class that extends it may hold more: write the base type here",
+                def.name
+            );
+            return Some((shown, help));
+        }
+        // One that holds a longer type of itself has no end either.
+        if around.contains(&ty) || around.len() > 32 {
+            return Some((shown, format!("a `{}` holds others like it: write the base type here", def.name)));
+        }
+        around.push(ty);
+        let (bound, subst) = (within::bindings(hir, ty, w), hir.adt_subst(ty));
+        let found = def.fields.iter().find_map(|f| {
+            let asked = with(&self.cx.hir, f.ty, &Within::default(), &bound);
+            if asked.is_none() {
+                return None;
+            }
+            // Another variable may hold the same object as one of the base
+            // type, and change the field after the test.
+            if class && f.mutable {
+                let help = format!(
+                    "its field `{}` can change after the test: make it a `let`, or write the base type here",
+                    f.name
+                );
+                return Some((shown.clone(), help));
+            }
+            let t = self.cx.hir.subst(f.ty, &subst);
+            self.untested(t, &asked, around)
+        });
+        around.pop();
+        found
     }
 
     fn each(&mut self, v: LocalId, ty: Ty, w: &Within, act: &Act, range: TextRange) -> Vec<Stmt> {
@@ -96,7 +166,8 @@ impl BodyCk<'_> {
                 let keys = self.member_of(read, "keys", range, range);
                 let (keys_ty, all) = (self.ty(keys), self.temp(self.ty(keys)));
                 out.push(Stmt::Let { local: all, init: Some(keys) });
-                out.extend(self.each_element(all, keys_ty, (parts[0], &w.part(0)), None, act, range));
+                let (named, of) = (act.then(Step::Text(".keys".into())), Some((all, keys_ty, parts[0])));
+                out.extend(self.each_element(all, keys_ty, (parts[0], &w.part(0)), of, &named, range));
                 if !w.part(1).is_none() {
                     let read = self.alloc(ExprKind::Local(v), ty, range);
                     let values = self.member_of(read, "values", range, range);
@@ -106,7 +177,15 @@ impl BodyCk<'_> {
                     out.extend(self.each_element(held, values_ty, (parts[1], &w.part(1)), keys, act, range));
                 }
             }
-            Some(a) if self.cx.hir.adts[a.0 as usize].kind == AdtKind::Value => {
+            Some(a) if Some(a) == self.cx.hir.set => {
+                let held = self.member_of(read, "map", range, range);
+                let elems = self.member_of(held, "keys", range, range);
+                let (elems_ty, all) = (self.ty(elems), self.temp(self.ty(elems)));
+                out.push(Stmt::Let { local: all, init: Some(elems) });
+                out.extend(self.each_element(all, elems_ty, (parts[0], &w.part(0)), None, act, range));
+            }
+            // What is left is a value or a class: `untested` refused the rest.
+            Some(a) => {
                 let bound = within::bindings(&self.cx.hir, ty, w);
                 let subst = self.cx.hir.adt_subst(ty);
                 for (index, f) in self.cx.hir.adts[a.0 as usize].fields.clone().into_iter().enumerate() {
@@ -122,16 +201,7 @@ impl BodyCk<'_> {
                     out.extend(self.each(local, t, &asked, &at, range));
                 }
             }
-            // Said once, where the value is tested.
-            _ if matches!(act, Act::Notes(..)) => {}
-            _ => {
-                let shown = within::show(self.cx, ty, w);
-                self.error_help(
-                    range,
-                    format!("a decoder cannot test what is inside a `{shown}`"),
-                    "it tests what is in a list, a map, a tuple, a value or a nullable type: write the base type here",
-                );
-            }
+            None => {}
         }
         out
     }

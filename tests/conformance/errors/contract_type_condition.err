@@ -1,0 +1,113 @@
+error: cannot find the function `missing`
+  --> contract_type_condition.dovy:10:28
+   |
+10 | type Bad = List<Int> where missing(it)
+   |                            ^^^^^^^^^^^
+   |
+help: a predicate is a function that returns a `Bool`, and depends on its arguments only (32.7)
+error: the condition of `Loop` asks for `Loop` itself
+  --> contract_type_condition.dovy:15:30
+   |
+15 | type Loop = Pair where it is Loop
+   |                              ^^^^
+   |
+help: a condition is made of others that do not ask for it
+error: `Port` is a condition on `Int`, and this is a `String`
+  --> contract_type_condition.dovy:26:40
+   |
+26 | fun text(s: String): Int requires s is Port = 1
+   |                                        ^^^^
+   |
+help: test a value of the type `Int`
+error: `Port` is a condition on `Int`, and this is an `Int?`
+  --> contract_type_condition.dovy:28:39
+   |
+28 | fun maybe(n: Int?): Int requires n is Port = 1
+   |                                       ^^^^
+   |
+help: test a value of the type `Int`
+error: whether each part of `Ports` meets its condition takes a pass over the value
+  --> contract_type_condition.dovy:31:45
+   |
+31 | fun each(xs: List<Int>): Int requires xs is Ports = 1
+   |                                             ^^^^^
+   |
+help: a clause makes no pass of its own: ask it of a predicate, `allPorts(xs)` (32.8)
+error: whether each part of `List<Port>` meets its condition takes a pass over the value
+  --> contract_type_condition.dovy:33:46
+   |
+33 | fun parts(xs: List<Int>): Int requires xs is List<Port> = 1
+   |                                              ^^^^^^^^^^
+   |
+help: a clause makes no pass of its own: ask it of a predicate, `allPorts(xs)` (32.8)
+error: `Sorted` calls a predicate, and `b.xs` is not a parameter
+  --> contract_type_condition.dovy:36:41
+   |
+36 | fun field(b: Box): Int requires b.xs is Sorted = 1
+   |                                         ^^^^^^
+   |
+help: ask it of a parameter, of the object or of `result`
+error: `Sorted` calls a predicate, which is not asked of a value on entry
+  --> contract_type_condition.dovy:39:24
+   |
+39 |     ensures old(xs) is Sorted
+   |                        ^^^^^^
+   |
+help: ask it of the value the function leaves, without `old`
+error: `not` over a comparison of floats is not a condition: NaN would meet it
+  --> contract_type_condition.dovy:44:31
+   |
+44 | fun nan(x: f64): Int requires x is not Ratio = 1
+   |                               ^^^^^^^^^^^^^^
+   |
+help: a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: `Full` takes type arguments, so the test names them
+  --> contract_type_condition.dovy:49:45
+   |
+49 | fun bare(xs: List<Int>): Int requires xs is Full = 1
+   |                                             ^^^^
+   |
+help: write `x is Full<...>`
+error: `port` requires `n is Port`, which never holds here: `n` is 0
+  --> contract_type_condition.dovy:62:11
+   |
+62 |     print(port(0))
+   |           ^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `search` requires `xs is Sorted`, which is not known here
+  --> contract_type_condition.dovy:63:11
+   |
+63 |     print(search(xs))
+   |           ^^^^^^^^^^
+   |
+help: test it before the call: `if xs is Sorted { ... }`, or `require(xs is Sorted)`
+error: `search` requires `xs is Sorted`, which is not known here
+  --> contract_type_condition.dovy:64:11
+   |
+64 |     print(search([3, 1]))
+   |           ^^^^^^^^^^^^^^
+   |
+help: keep each argument in a variable, and test `xs is Sorted` on them before the call
+error: `search` requires `xs is Sorted`, which only the program tests, so `search` is not used as a value
+  --> contract_type_condition.dovy:65:13
+   |
+65 |     let f = search
+   |             ^^^^^^
+   |
+help: call it in a lambda, where the test is known: `{ ... -> search(...) }`
+error: `width` requires `p is Span`, which never holds here: `p.low` is 4, `p.high` is 2
+  --> contract_type_condition.dovy:66:11
+   |
+66 |     print(width(Pair(4, 2)) + near(Pair(1, 2)))
+   |           ^^^^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `near` requires `p is Near`, which is not known here
+  --> contract_type_condition.dovy:66:31
+   |
+66 |     print(width(Pair(4, 2)) + near(Pair(1, 2)))
+   |                               ^^^^^^^^^^^^^^^^
+   |
+help: keep each argument in a variable, and test `p is Near` on them before the call
+error: could not compile `contract_type_condition`: 16 errors

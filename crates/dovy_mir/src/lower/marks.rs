@@ -11,7 +11,8 @@ use dovy_hir::{ExprId, ExprKind, FnMarks, Ty};
 
 use super::closure::Slot;
 use super::{FnLower, Lower};
-use crate::effects::{Held, Known, Lock, Marks, What};
+use crate::effects::{Held, Known, ListOp, Lock, Marks, What};
+use crate::lockorder::{INSTANCE, LAZY};
 use crate::{FuncId, Function, LocalId, MTy, Operand, Place, TypeInfoId};
 
 /// What a reference let go of was to.
@@ -42,6 +43,11 @@ impl Lower<'_> {
         let lock = hir::effects::lock_of(self.hir, f)
             .filter(own)
             .map(|a| Lock { class: self.hir.adt(a).name.clone(), parks: self.hir.parks_locked.contains(&f) });
+        // A `lazy let` is computed by the first fiber that reads it, while the
+        // others wait: a lock held while that is done. Those of the prelude
+        // are computed from nothing of the program's.
+        let lazy = self.hir.lazy_lets.contains_key(&f) && def.span.file != self.hir.prelude_file;
+        let lock = if lazy { Some(Lock { class: def.name.clone(), parks: true }) } else { lock };
         Marks {
             no_alloc: held(self.no_alloc.get(&f)),
             no_fail: held(self.no_fail.get(&f)),
@@ -51,9 +57,65 @@ impl Lower<'_> {
             of: Some(f.0),
             parks: parks.then(|| def.name.clone()),
             lock,
-            object: self.object_of(f),
+            object: if lazy { Some(LAZY + f.0) } else { self.object_of(f) },
+            list: self.list_op(f),
             ..Marks::default()
         }
+    }
+
+    /// What `f` does with the elements, when it is an operation of `List`.
+    fn list_op(&self, f: hir::FuncId) -> Option<ListOp> {
+        let def = self.hir.func(f);
+        let hir::FuncKind::Method { adt, .. } = def.kind else { return None };
+        if def.span.file != self.hir.prelude_file || self.hir.adt(adt).name != "List" {
+            return None;
+        }
+        Some(match def.name.rsplit('.').next()? {
+            "get" | "getUnchecked" => ListOp::Get,
+            "set" | "__setUnchecked" => ListOp::Set,
+            "add" | "addAll" | "insert" | "reserve" => ListOp::Moves,
+            "swap" | "sort" | "sortBy" | "sortDescending" | "sortWith" => ListOp::Sorts,
+            _ => return None,
+        })
+    }
+
+    /// The classes of the objects whose locks `locked` takes, and what it
+    /// calls for that, in the
+    /// instance `f` with the types `subst`.
+    pub(super) fn both_of(&mut self, f: hir::FuncId, subst: &[(hir::ParamId, Ty)]) -> Vec<Option<u32>> {
+        let def = self.hir.func(f);
+        if !matches!(def.name.as_str(), "locked" | "lockBoth" | "unlockBoth") || def.span.file != self.hir.prelude_file
+        {
+            return Vec::new();
+        }
+        let mut of = |p: &hir::Param| {
+            let ty = self.tys.subst(p.ty, subst);
+            let (a, args) = self.tys.adt_of(ty)?;
+            let args = args.to_vec();
+            Some(self.lock_class(a, args))
+        };
+        def.params.iter().take(2).map(&mut of).collect()
+    }
+
+    /// The number of a class with a lock, for the order of the locks: one
+    /// for each set of type arguments, as a `Store<Int>` is no
+    /// `Store<String>`. One with subclasses or a superclass has one for all.
+    fn lock_class(&mut self, adt: hir::AdtId, args: Vec<Ty>) -> u32 {
+        if args.is_empty() || self.hir.locks.kin.contains_key(&adt.0) {
+            return adt.0;
+        }
+        let ty = self.tys.app(adt, args);
+        let next = INSTANCE + self.lock_classes.len() as u32;
+        *self.lock_classes.entry(ty).or_insert(next)
+    }
+
+    /// The class whose lock the instance `f` with the types `subst` takes,
+    /// as [`Lower::lock_class`] has it.
+    pub(super) fn locked_of(&mut self, f: hir::FuncId, subst: &[(hir::ParamId, Ty)]) -> Option<u32> {
+        let a = hir::effects::lock_of(self.hir, f)?;
+        let given = |p: &hir::ParamId| subst.iter().find(|(q, _)| q == p).map(|(_, t)| *t);
+        let args: Option<Vec<Ty>> = self.hir.adt(a).generics.iter().map(given).collect();
+        Some(args.map_or(a.0, |args| self.lock_class(a, args)))
     }
 
     /// The class with a lock whose method `f` is.
@@ -136,6 +198,7 @@ impl Lower<'_> {
                     }
                 }
             };
+            let several = blocks.len() > 1;
             let mut runs: Vec<FuncId> = Vec::new();
             for i in blocks {
                 let info = &self.program.type_infos[i.0 as usize];
@@ -143,6 +206,9 @@ impl Lower<'_> {
             }
             runs.sort_by_key(|f| f.0);
             runs.dedup();
+            if several {
+                self.program.let_go_several.extend(&runs);
+            }
             self.program.let_go.push(runs);
         }
     }

@@ -139,9 +139,38 @@ fun inline(v: JsonValue, out: StringBuilder) {
     }
 }
 
+// How many keys a table has when they are found through a map.
+const MANY: Int = 16
+
 // Each table being filled is a list of members held by the reader, found
 // by its path from the root; values are put together at the end.
-internal class Node(internal var members: List<NodeMember>, internal let array: Bool, internal let defined: Bool)
+internal class Node(internal var members: List<NodeMember>, internal let array: Bool, internal let defined: Bool) {
+    // Where each key of `members` is, once there are many.
+    var places = Map<String, Int>()
+
+    internal fun add(m: NodeMember) {
+        members.add(m)
+        if members.count > MANY {
+            places[m.key] = members.count - 1
+        } else if members.count == MANY {
+            for (i, x) in members.indexed() {
+                places[x.key] = i
+            }
+        }
+    }
+
+    internal fun child(k: String): NodeMember? {
+        if members.count >= MANY {
+            return members[places[k] ?? return null]
+        }
+        for m in members {
+            if m.key == k {
+                return m
+            }
+        }
+        return null
+    }
+}
 
 internal class NodeMember(internal let key: String, internal var value: JsonValue?, internal var node: Node?, internal var nodes: List<Node>)
 
@@ -268,15 +297,6 @@ internal class Reader(text: String) {
         return Ok(parts)
     }
 
-    fun child(node: Node, k: String): NodeMember? {
-        for m in node.members {
-            if m.key == k {
-                return m
-            }
-        }
-        return null
-    }
-
     // The table a header opens, made on the way.
     fun header(path: List<String>, array: Bool): Result<Node, DecodeError> {
         if path.count > DEEPEST {
@@ -286,10 +306,10 @@ internal class Reader(text: String) {
         var k = 0
         for part in path {
             let last = k == path.count - 1
-            var m = child(node, part)
+            var m = node.child(part)
             if m == null {
                 let made = NodeMember(part, null, null, [])
-                node.members.add(made)
+                node.add(made)
                 m = made
             }
             let member = m ?? return Err(fail("unreachable"))
@@ -331,17 +351,17 @@ internal class Reader(text: String) {
         var node = start
         var k = 0
         for part in path {
-            let m = child(node, part)
+            let m = node.child(part)
             if k == path.count - 1 {
                 if m != null {
                     return Err(fail("the key `${path.join(".")}` is given twice"))
                 }
-                node.members.add(NodeMember(part, v, null, []))
+                node.add(NodeMember(part, v, null, []))
                 return Ok(())
             }
             if m == null {
                 let fresh = Node([], false, false)
-                node.members.add(NodeMember(part, null, fresh, []))
+                node.add(NodeMember(part, null, fresh, []))
                 node = fresh
             } else {
                 let inner = m.node ?? return Err(fail("`$part` is not a table"))
@@ -470,6 +490,9 @@ internal class Reader(text: String) {
         let plain = word.replace("_", "")
         if plain.startsWith("0x") or plain.startsWith("0o") or plain.startsWith("0b") {
             let base = if plain.startsWith("0x") { 16 } else if plain.startsWith("0o") { 8 } else { 2 }
+            if plain.byteCount == 2 {
+                return Err(fail("`$word` is not a number"))
+            }
             var n = 0
             for ch in plain.drop(2).chars() {
                 let d = if ch >= '0' and ch <= '9' {
@@ -483,6 +506,9 @@ internal class Reader(text: String) {
                 }
                 if d >= base {
                     return Err(fail("`$word` is not a number"))
+                }
+                if n > (9223372036854775807 - d) / base {
+                    return Err(fail("`$word` is too large for an integer"))
                 }
                 n = n * base + d
             }

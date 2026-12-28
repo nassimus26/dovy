@@ -463,7 +463,7 @@ score: must be at least 0
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
-Err(/Address.zip: must match `[0-9]{5}`)
+Err(/Address/zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false
 ```
@@ -1374,6 +1374,8 @@ annotation Audited on Function {
 `@Transactional`, `@Cached`, `@Retry`, `@Timed` and `@Traced` are written this way. There are no proxies, so a method that calls another method of the same object still goes through that method's advice.
 
 The block also reads `call.args`, calls the original with others (`call.proceedWith(args)`), and knows the object it is called on (`call.receiver`) and its type (`target.declaringType`). It wraps methods, static functions, extensions and generic functions alike.
+
+The types of the function still hold. When `fun open(p: Port)` asks for a `Port` (`type Port = Int where 1 <= it and it <= 65535`), the arguments given to `proceedWith` and the value the block gives back are tested against the types written on the function, so an annotation cannot pass a 0 where a `Port` is asked.
 
 An annotation marked `@Switchable` can be turned off by the program's configuration, by profile. `@Cached` is one, so a developer sees fresh results while production keeps its cache:
 

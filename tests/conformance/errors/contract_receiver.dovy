@@ -69,14 +69,6 @@ trait Sized {
         requires self.size > 0
 }
 
-fun isOrdered(xs: List<Int>): Bool = xs.count < 2 or xs[0] <= xs[1]
-
-fun List<Int>.least(): Int
-    requires isOrdered(self)
-{
-    return self[0]
-}
-
 // The parameters come first, and a bound on a float reads a field too.
 value Heat(low: f64, kept: List<Int>) {
     fun warm(): Bool

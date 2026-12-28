@@ -1,0 +1,41 @@
+error: this is never a `Port`: it is 0
+  --> type_condition_targs.dovy:20:33
+   |
+20 |     pub let c: List<Port> = [1, 0]
+   |                                 ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `Int` does not implement `Zero`, which `T` requires in `make`
+  --> type_condition_targs.dovy:24:11
+   |
+24 |     print(make<Port>())
+   |           ^^^^^^^^^^^^
+error: `make` makes an `Int`, and does not test that it is a `Port`
+  --> type_condition_targs.dovy:24:11
+   |
+24 |     print(make<Port>())
+   |           ^^^^^^^^^^^^
+   |
+help: write `Int` and test what it gives, or make a type with a field that is a `Port`, which is tested
+error: `decode` makes an `Int`, and does not test that it is a `Port`
+  --> type_condition_targs.dovy:25:11
+   |
+25 |     print(json.decode<Port>("0"))
+   |           ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: write `Int` and test what it gives, or make a type with a field that is a `Port`, which is tested
+error: this is never a `Port`: it is 0
+  --> type_condition_targs.dovy:26:22
+   |
+26 |     print(same<Port>(0))
+   |                      ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_targs.dovy:28:28
+   |
+28 |     print(same<List<Port>>(xs))
+   |                            ^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: could not compile `type_condition_targs`: 6 errors

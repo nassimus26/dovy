@@ -5056,7 +5056,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
                 // `-1`, `f32(-1)`: a constant stays one.
                 return Dual("(-${a.v})", "", a.tensor)
             }
-            let d = if a.d == "" then "" else if a.tensor then "${a.d}.neg()" else "-${a.d}"
+            let d = if a.tensor then "${a.d}.neg()" else "-${a.d}"
             return bind("-${a.v}", d, a.tensor)
         }
         if k == Kind.BIN_EXPR {

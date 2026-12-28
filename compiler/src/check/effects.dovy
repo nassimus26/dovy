@@ -282,6 +282,8 @@ internal class LockPass(internal ck: Checker) {
     internal var shapes: Map<Int, List<Type>> = [:]
     internal var anything: Map<Int, Bool> = [:]
     internal var edges: List<Edge> = []
+    // The classes an object of each may be of too, with the one lock it has.
+    var kin: Map<Int, List<Int>> = [:]
     internal var errors: List<BodyError> = []
     // The function being walked, its body and file, and the method whose
     // lambda is walked under its lock.
@@ -383,7 +385,8 @@ internal class LockPass(internal ck: Checker) {
         not direct and receiver >= 0 and b.exprs[receiver].ty.kind == TypeKind.Param and program.funcs[f].kind == FuncKind.Member
 
     // The receiver `e` of a call in `f`. One that holds no lock calls its
-    // own object as anything else does.
+    // own object as anything else does. For an inherited method it is the
+    // same object, as one of the superclass.
     fun recv(f: Int, b: Body, e: Int): Int {
         if e < 0 {
             return R_NONE
@@ -392,7 +395,7 @@ internal class LockPass(internal ck: Checker) {
         if x.kind == E_LOCAL {
             return if not b.locals[x.a].isSelf then x.a else if program.unlocked.contains(f) then R_OTHER else R_SELF
         }
-        return R_OTHER
+        return if x.kind == E_UPCAST then self.recv(f, b, x.a) else R_OTHER
     }
 
     fun inst(p: Int, t: Type) {
@@ -503,6 +506,10 @@ internal class LockPass(internal ck: Checker) {
             if x.a == BI_WAIT_UNTIL {
                 into.selfWait = true
             }
+            // What the compiler writes itself may call what it is given.
+            if x.a == BI_INTRINSIC {
+                into.paramCalls.addAll(places.functions())
+            }
             for a in x.items {
                 for v in places.valuesOf(a) {
                     if v.param >= 0 {
@@ -550,6 +557,14 @@ internal class LockPass(internal ck: Checker) {
             let own = places.param(x.a)
             if own >= 0 {
                 into.paramCalls.add(own)
+            }
+            // What a function value is given it may call.
+            for a in x.items {
+                for v in places.valuesOf(a) {
+                    if v.param >= 0 {
+                        into.paramCalls.add(v.param)
+                    }
+                }
             }
             // A value of a type marked `@NoSuspend` never parks (34.1).
             if not param and (types.marksOf(callee.ty) & NO_SUSPEND) == 0 {
@@ -605,7 +620,22 @@ internal class LockPass(internal ck: Checker) {
         }
         let a = called.kind
         let b = lambda.kind
-        if a == TypeKind.Error or a == TypeKind.Never or a == TypeKind.Dyn or b == TypeKind.Error or b == TypeKind.Never or b == TypeKind.Dyn {
+        if a == TypeKind.Error or a == TypeKind.Never or b == TypeKind.Error or b == TypeKind.Never {
+            return true
+        }
+        // A function that takes an `any Event` is never one that takes a
+        // `Paid`: a function value keeps its own types where it goes.
+        if a == TypeKind.Dyn and b == TypeKind.Dyn {
+            let x = types.dynOf(called) ?? return true
+            let y = types.dynOf(lambda) ?? return true
+            if x.id != y.id or x.args.count != y.args.count {
+                return false
+            }
+            for i in 0..<x.args.count {
+                if not mayBe(x.args[i], y.args[i], depth) {
+                    return false
+                }
+            }
             return true
         }
         if a == TypeKind.Nullable and b == TypeKind.Nullable {
@@ -1152,14 +1182,32 @@ internal class LockPass(internal ck: Checker) {
                     }
                 }
             }
-            // A lambda given to a method that holds a lock runs under it.
+            // One given to a method that calls it while it holds a lock.
+            let locking = to.find { g -> lockOf(g) >= 0 and not self.parksLocked(g) } ?? -1
+            if held.isEmpty and locking >= 0 {
+                for h in places.given(x, to) {
+                    if h.given.param < 0 and self.mayCallAt([locking], h.at) {
+                        let outerFunc = underFunc
+                        let outerAdt = underAdt
+                        underFunc = locking
+                        underAdt = lockOf(locking)
+                        valueRuns([Held(lockOf(locking), R_OTHER)], start, x.end, h.given.ty, "a function value given to `$name`")
+                        underFunc = outerFunc
+                        underAdt = outerAdt
+                    }
+                }
+            }
+            // A lambda given to a method that holds a lock and calls it runs
+            // under it. One that is only kept runs where a value of its type
+            // is called.
             let adt = lockOf(f)
             if adt >= 0 {
                 var inner = held
                 inner.add(Held(adt, R_OTHER))
-                for a in x.items {
+                for (i, a) in x.items.indexed() {
                     let ax = body.exprs[a]
-                    if ax.kind == E_LAMBDA {
+                    let at = if i < x.places.count then x.places[i] else i
+                    if ax.kind == E_LAMBDA and ((types.marksOf(ax.ty) & NO_SUSPEND) != 0 or self.mayCallAt(to, at)) {
                         let outerFunc = underFunc
                         let outerAdt = underAdt
                         underFunc = f
@@ -1290,14 +1338,11 @@ internal class LockPass(internal ck: Checker) {
     // What was found of the order of locks, for the lowered program.
     internal fun locksFound(): LocksFound {
         let out = LocksFound()
+        out.kin = kin
         for i in 0..<program.adts.count {
             if locks(i) and not cx.isPrelude(cx.adtFile(i)) {
                 out.names[i] = className(i)
             }
-        }
-        // One class alone is in no order.
-        if out.names.count < 2 {
-            return out
         }
         for (n, t) in takes {
             if isLambdaNode(n) {
@@ -1319,6 +1364,44 @@ internal class LockPass(internal ck: Checker) {
             }
         }
         return out
+    }
+
+    fun noteKin(a: Int, b: Int) {
+        var all = kin[a] ?? []
+        all.add(b)
+        kin[a] = all
+    }
+
+    // The classes with a lock above or below each: an object of one may be
+    // of the other. Two subclasses of one class have no object in common.
+    fun findKin() {
+        for i in 0..<program.adts.count {
+            var at = i
+            while true {
+                let above = program.adts[at].parent ?? break
+                at = types.adtOf(above)
+                if at < 0 or not locks(at) {
+                    break
+                }
+                self.noteKin(i, at)
+                self.noteKin(at, i)
+            }
+        }
+    }
+
+    // A lock taken as that of a `Base` may be that of a `Derived`: what is
+    // taken after the one is taken after the other.
+    fun addKin() {
+        findKin()
+        if kin.isEmpty {
+            return
+        }
+        for k in 0..<edges.count {
+            let e = edges[k]
+            for a in kin[e.to] ?? [] {
+                edges.add(Edge(e.from, a, e.file, e.start, e.text))
+            }
+        }
     }
 
     // Report each cycle of the lock-order graph once, with every edge.
@@ -1611,6 +1694,7 @@ internal class LockPass(internal ck: Checker) {
             }
             f += 1
         }
+        addKin()
         cycles()
         f = 0
         while f < program.funcs.count {

@@ -238,7 +238,9 @@ root</div></div>
 <details class="deep"><summary>Read more</summary>
 <p>Reference counting alone leaks cycles.</p>
 <ul>
-<li><strong><code>weak var</code></strong> breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.</li>
+<li><strong><code>weak var</code></strong> breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.<details class="more"><summary>Read more</summary>
+<p>That can be before the end of the block: a variable that is not read again may let go of its object there. <code>use</code> keeps the object to the end of its block.</p>
+</details></li>
 <li><strong>Acyclic by type.</strong> From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more.<details class="more"><summary>Read more</summary>
 <p>An object cannot be passed anywhere until its construction ends (4.2), so a reference stored by a constructor always points to an older object, and a cycle needs at least one reference stored later: in a <code>var</code> field, a list element, or something the compiler cannot see into (a trait value, a closure, an instance of an open class's subclass).</p>
 <p>A class reaches itself in a cycle only along a path through one of those, so a tree node whose children are <code>let</code> fields is acyclic even though its type refers to itself. <em>Status: implemented; open classes count as unknown.</em></p>
@@ -391,7 +393,7 @@ root</div></div>
 <details class="deep"><summary>Read more</summary>
 <p><strong>Invariant C1 (cycles stay in one fiber).</strong> By O1 and O2, a cycle of references is either made only of objects owned by one fiber, or made only of shared objects. A cycle of shared objects is rejected at compile time unless one link is <code>weak</code> (<a href="#105-cycles">10.5</a>).</p>
 <p>Every cycle the native runtime can meet is therefore inside one fiber, and that fiber's own collector can find it.</p>
-<p><strong>Invariant C2 (no hidden references).</strong> The collector of a fiber runs only on that fiber, at a scheduling point: when it parks or yields, or at an allocation past its threshold.</p>
+<p><strong>Invariant C2 (no hidden references).</strong> The collector of a fiber runs only on that fiber, when a release leaves more candidates than its threshold, when the fiber takes the result of a task, or when the program ends.</p>
 <p>At that moment every reference the fiber holds is in a stack slot or in an object, and every reference in a stack slot either holds a count or is borrowed from one that does (<a href="#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11</a>).</p>
 <p>Trial deletion treats the counts that come from stack slots and from shared objects as external, so an object still reachable from the stack, or from anything outside the candidate graph, is never collected.</p>
 <p><strong>Invariant C3 (one collector per object).</strong> Only the owning fiber's collector looks at an object, and no other fiber can reach the object to change its references meanwhile (O1). The collector takes no lock and stops no other fiber.</p>
@@ -413,6 +415,10 @@ root</div></div>
 <p>Every <code>close()</code> still runs through the work list in the same order. A block that holds nothing to close or release, such as a string, is freed at its last release without entering the work list.</p>
 </details></li>
 <li><strong>Garbage cycles close first, then free.</strong> For a cycle the collector found, every member's <code>close()</code> runs before any member's fields are released, so a <code>close()</code> may still read the other members. The order of the <code>close()</code> calls within one cycle is unspecified.</li>
+<li><strong>A cycle to close waits for a safe point.</strong> A release may start the collector in the middle of any function, and a <code>close()</code> run there could replace what the function is reading.<details class="more"><summary>Read more</summary>
+<p>So a collection started by a release frees only the garbage that reaches no object to close. The rest is closed and freed where the program makes its next object to close, takes the result of a task, or ends.</p>
+<p><em>Status: implemented.</em></p>
+</details></li>
 <li><strong>Where it runs.</strong> On the fiber that released the last reference: the owner for an owned object, any fiber for a shared one. A shared object's <code>close()</code> therefore must not depend on which fiber runs it.</li>
 <li><strong>A <code>close()</code> that fails</strong> (it cannot return an error, but a bug can fail) is reported with its stack trace and the destruction goes on: the remaining fields are still released and the remaining objects of the cascade still destroyed.<details class="more"><summary>Read more</summary>
 <p>If the release was itself part of unwinding another failure, the first failure keeps unwinding and the second is attached to it as suppressed (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>).</p>
@@ -516,7 +522,7 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <li><strong>Keeping what is owned moves it</strong>, when the local that has it is not read again on any path from there. Read again, it needs a count, and the error says where it is read.<details class="more"><summary>Read more</summary>
 <p>A local whose value holds several references, such as a <code>Map</code>, or one that depends on the value, such as a <code>Result</code> or a <code>T?</code>, moves them together.</p>
 <p>What a <code>match</code>, a <code>?</code> or a <code>??</code> takes out of such a local, or of the result of a call, moves out of it alone, when the rest is not read again.</p>
-<p>So does a field of an object made in the function, as in <code>return Box(t).t</code>, when only locals ever held the object, it was given to no call, nothing of it is read again and its class has no <code>close()</code>: the object then ends without that field.</p>
+<p>So does a field of an object made in the function, as in <code>return Box(t).t</code>, when only locals ever held the object, the functions it was given to only look at it, nothing of it is read again and its class has no <code>close()</code>: the object then ends without that field.</p>
 </details></li>
 <li><strong>A constructor owns what it is given, and so do a list that stores an element (<code>xs[i] = v</code>) and a <code>Map</code> or a <code>Set</code> that stores an entry.</strong> At a last use the caller's reference moves into the call, and from there into the field, the element or the entry.<details class="more"><summary>Read more</summary>
 <p>Read again after the call, it needs a count, in the caller. When the call fails, what it was given ends there.</p>
@@ -532,8 +538,9 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <p>So does a method called on it, by the rule below.</p>
 </details></li>
 <li><strong>An entry of a map</strong> is read as a counted reference too. The same two reads need none, <code>m[k] == null</code> and <code>m[k]?.v</code>, when the values are objects, the map is a local or a field, and the key is a number or text. So does a method called on it, by the rule below.</li>
-<li><strong>A method called on either</strong>, <code>n.up?.hit()</code> or <code>m[k]?.hit()</code>, needs no count when nothing it runs lets go of an object: it assigns no field that holds a reference, changes no collection, gives up no object of its own, and calls only functions that are known and do the same.<details class="more"><summary>Read more</summary>
-<p>Whatever held the object before the call then holds it after. The object is of a class no other fiber can reach, and the arguments change nothing.</p>
+<li><strong>A method called on either</strong>, <code>n.up?.hit()</code> or <code>m[k]?.hit()</code>, or an extension function, needs no count when nothing it runs lets go of an object…<details class="more"><summary>Read more</summary>
+<p>…it assigns no field that holds a reference, changes no collection, gives up no object of its own, and calls only functions that are known and do the same, itself included. The same holds for what computes the arguments.</p>
+<p>Whatever held the object before the call then holds it after. The object is of a class no other fiber can reach. The order in which functions are declared changes nothing.</p>
 <p>Any other method could let go of the very object it is called on, so the object is counted for the length of the call.</p>
 </details></li>
 <li><strong>A copy of a buffer counts its elements</strong>, when they are references. <code>@NoCopy</code> (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>) refuses that copy where it is not written, and <code>xs.copy()</code> counts them.</li>
@@ -543,12 +550,7 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <p><strong>How it is proved.</strong> As <code>@NoAlloc</code> is (<a href="11-concurrency.html#116-shared-class">11.6</a>): on the lowered program, over every function it may call, with generic functions taken at the types they are called with, so that a <code>List&lt;Int&gt;</code> counts nothing where a <code>List&lt;Tree&gt;</code> would.</p>
 <p>A call through a function value or a method table that is not known is refused. The rules above are what every compiler must accept; the moves and the loans they describe are made in every function, marked or not, in every build mode.</p>
 <p>The annotation changes no code. It only asks for the proof.</p>
-<p><strong>What is counted today although nothing requires it.</strong> These are refused in a <code>@NoCount</code> function, and the error names them:</p>
-<ul>
-<li>reading more than one field of what a <code>weak</code> field refers to;</li>
-<li>keeping a field of an object that is then let go of, once the object was given to a call, as in <code>check(b); return b.t</code>;</li>
-<li>other reads through an entry of a <code>Map</code>, such as <code>m[k]?.name</code> when <code>name</code> is text.</li>
-</ul>
+<p><strong>What is counted today although nothing requires it.</strong> These are refused in a <code>@NoCount</code> function, and the error names them: reading more than one field of what a <code>weak</code> field refers to; other reads through an entry of a <code>Map</code>, such as <code>m[k]?.name</code> when <code>name</code> is text.</p>
 <p>A later version may accept them, and never refuses what this one accepts.</p>
 <p><strong>Why not on a class.</strong> A class whose instances have a single reference would need a move to end the variable it moves from, containers that cannot be read without emptying them, and a second set of rules for generic code.</p>
 <p>That is ownership as other languages have it, which this chapter does without. The annotation on functions gives the guarantee where time is spent, and leaves every type usable everywhere.</p>

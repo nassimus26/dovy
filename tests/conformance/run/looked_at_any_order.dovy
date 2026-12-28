@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method called through a `weak` field counts nothing whatever the order
+// of the declarations, when it calls itself, when its arguments make a
+// value, and when it is an extension (10.15). What was made to reach the
+// object is let go of before a method that may change it (25.5).
+
+class First(pub let n: Node) {
+    @NoCount
+    pub fun two(): Int = n.up?.parent() ?? 0
+}
+
+value Step(pub let by: Int)
+
+class Node(pub let v: Int) : Closeable {
+    pub weak var up: Node? = null
+    pub var kid: Node? = null
+    pub var n: Int = 0
+
+    pub fun hit(): Int {
+        n += 1
+        return n
+    }
+
+    pub fun parent(): Int = up?.hit() ?? 0
+
+    @NoCount
+    pub fun sum(): Int = v + (up?.sum() ?? 0)
+
+    // Each calls the other.
+    @NoCount
+    pub fun odd(): Int = 1 + (up?.even() ?? 0)
+
+    pub fun even(): Int = 10 + (up?.odd() ?? 0)
+
+    pub fun move(s: Step): Int {
+        n += s.by
+        return n
+    }
+
+    @NoCount
+    pub fun moveUp(by: Int): Int = up?.move(Step(by + 1)) ?? 0
+
+    // What the argument runs changes the object, and lets go of nothing.
+    @NoCount
+    pub fun moveHit(): Int = up?.move(Step(up?.hit() ?? 0)) ?? 0
+
+    // Nothing runs after the last `return`.
+    @NoCount
+    pub fun depth(d: Int): Int {
+        if d < 0 {
+            return 1
+        }
+        return up?.depth(d - 1) ?? 1
+    }
+
+    @NoCount
+    pub fun addUp(): Int = up?.add(3) ?? 0
+
+    // Calls itself, and lets go of an object at the end: counted.
+    pub fun clear(): Int {
+        let below = up?.clear() ?? 0
+        kid = null
+        return below + 1
+    }
+
+    // The argument lets go of the only holder of the object: counted.
+    pub fun moveLast(top: Node): Int = up?.move(Step(top.lose())) ?? 0
+
+    pub fun lose(): Int {
+        kid = null
+        return 5
+    }
+
+    pub fun bump(): Int {
+        n += 1
+        print("bump $v")
+        return n
+    }
+
+    pub fun close() { print("close $v") }
+}
+
+fun Node.add(k: Int): Int {
+    n += k
+    return n
+}
+
+fun made(v: Int, top: Node): Node {
+    let n = Node(v)
+    n.up = top
+    n.kid = Node(v + 1)
+    return n
+}
+
+fun main() {
+    let top = Node(1)
+    let a = Node(2)
+    a.up = top
+    let b = Node(3)
+    b.up = a
+    print(First(b).two())
+    print("${b.sum()} ${b.odd()} ${b.moveUp(1)} ${b.moveHit()} ${b.addUp()} ${b.depth(1)}")
+    // The object made to reach the other closes before `bump` runs.
+    print(made(10, top).up?.bump() ?? -1)
+    print(made(20, top).kid?.bump() ?? -1)
+    top.kid = Node(30)
+    a.kid = Node(31)
+    print(b.clear())
+    top.kid = Node(40)
+    b.up = top.kid
+    print(b.moveLast(top))
+    print(b.up == null)
+}

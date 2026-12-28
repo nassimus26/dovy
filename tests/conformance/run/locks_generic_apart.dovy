@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The order of the locks (chapter 11.6) has a generic function or class apart
+// for each set of type arguments: what `seeG` does with a `Low` says nothing
+// of what it does with a `High`, and a map of names is no map of ages.
+import sync.ConcurrentMap
+
+trait Eye {
+    fun see(): Int
+}
+
+shared class High : Eye {
+    pub fun see(): Int = 1
+}
+
+fun seeG<T: Eye>(x: T): Int = x.see()
+
+lazy let TOTAL: Int = seeG(High())
+
+shared class Low : Eye {
+    var n: Int = 0
+
+    pub fun see(): Int {
+        n += 1
+        return n + TOTAL
+    }
+}
+
+shared class Store<K: Hash, V> {
+    var all: Map<K, V> = [:]
+
+    pub fun kept(key: K, make: () -> V): V {
+        let old = all[key]
+        if old != null {
+            return old
+        }
+        let v = make()
+        all[key] = v
+        return v
+    }
+}
+
+fun main() {
+    print(seeG(Low()))
+    let users: ConcurrentMap<Int, String> = ConcurrentMap()
+    let ages: ConcurrentMap<String, Int> = ConcurrentMap()
+    print(users.getOrPut(1, { "ana ${ages.getOrPut("ana", { 41 })}" }))
+    print(ages["ana"])
+    let one: Store<Int, String> = Store()
+    print(one.kept(1, { "one" }))
+}

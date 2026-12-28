@@ -11,6 +11,8 @@
 pub mod compat;
 pub(crate) mod fields;
 pub(crate) mod kinds;
+pub(crate) mod state;
+pub(crate) mod sums;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -23,7 +25,8 @@ use crate::check::opaque::{CALLED, said_true};
 use crate::check::prove::{Form, MOST_PLACES};
 use crate::collect::{Cx, Source};
 use crate::conds::{at_least, at_most, float, number, one_line, rank, turned};
-use crate::contracts::kinds::{Kind, KindOf, enum_of, no_kind, own_eq};
+use crate::contracts::kinds::{Kind, KindOf, Of, Part, enum_of, no_kind, own_eq};
+use crate::contracts::sums::{Divided, placed};
 use crate::{AdtId, BinOp, FloatTy, FuncId, Hir, Param, Ty};
 
 /// The coefficients of a comparison add up to less than this, so that a
@@ -117,7 +120,11 @@ pub(crate) enum Given {
 pub(crate) struct Called {
     /// Its name as written, `isOrdered` or `lists.isOrdered`, and where.
     pub name: String,
-    pub file: usize,
+    /// The file it is written in, when that is not the function's: a type
+    /// is asked for, `xs is Sorted`, whose condition calls it.
+    pub file: Option<usize>,
+    /// That type.
+    pub of: Option<String>,
     pub range: TextRange,
     pub args: Vec<Given>,
     /// The function, once every declaration is known.
@@ -148,11 +155,13 @@ pub(crate) struct Clause {
     pub text: String,
     pub range: TextRange,
     pub named: Vec<Named>,
+    /// The sums it divides, whose places come after those of `named`.
+    pub sums: Vec<Divided>,
     /// Where there is one, the clause is opaque.
     pub calls: Vec<Called>,
     pub said: Said,
     /// Its places are those of `named`; then, in the same order, the rank
-    /// from below of each that is a float (32.9).
+    /// from below of each that is a float (32.9); then those of `sums`.
     pub form: Form,
 }
 
@@ -169,14 +178,20 @@ type Refused = (TextRange, String, String);
 
 /// The number and the type of a field, given the type it is read from and
 /// its name, or why a clause cannot read it, with a help.
-type FieldOf<'a> = &'a dyn Fn(Ty, &str) -> Result<(usize, Ty), (String, String)>;
+type FieldOf<'a> = &'a dyn Fn(Option<&Part>, Ty, &str) -> Result<(usize, Ty), (String, String)>;
 
 /// The types a condition is over, given by name, have no field to read.
-pub(crate) fn no_field(_: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
+fn no_field(_: Option<&Part>, _: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
     Err(Default::default())
 }
 
+/// The same, and no kind to ask for.
+pub(crate) fn nothing_inside() -> (FieldOf<'static>, KindOf<'static>) {
+    (&no_field, &no_kind)
+}
+
 /// A name of a clause, or a field reached from one.
+#[derive(Clone)]
 struct Reached {
     param: Option<usize>,
     path: Vec<usize>,
@@ -198,7 +213,10 @@ struct Reader<'a> {
     /// An `inout` parameter is what it held on entry, with no `old`.
     entry: bool,
     named: Vec<Named>,
+    sums: Vec<Divided>,
     calls: Vec<Called>,
+    /// While the condition of a type is read, what it is asked of.
+    it: Option<Of>,
 }
 
 impl<'a> Reader<'a> {
@@ -210,8 +228,9 @@ impl<'a> Reader<'a> {
         result: Option<Ty>,
         ensures: bool,
     ) -> Self {
-        let (named, calls) = (Vec::new(), Vec::new());
-        Reader { hir, field, kind: &no_kind, counted, params, result, ensures, old: false, entry: false, named, calls }
+        let (named, sums, calls) = (Vec::new(), Vec::new(), Vec::new());
+        let (kind, old, entry): (KindOf, _, _) = (&no_kind, false, false);
+        Reader { hir, field, kind, counted, params, result, ensures, old, entry, named, sums, calls, it: None }
     }
 }
 
@@ -247,28 +266,31 @@ fn read(
 /// The condition `cond` over these parameters, as a clause.
 pub(crate) fn read_condition(
     hir: &Hir,
-    field: FieldOf,
+    (field, kind): (FieldOf, KindOf),
     counted: &[Option<AdtId>],
     cond: &SyntaxNode,
     params: &[Param],
     result: Option<Ty>,
     ensures: bool,
 ) -> Result<Clause, Refused> {
-    condition_of(Reader::new(hir, field, counted, params, result, ensures), cond)
+    condition_of(Reader { kind, ..Reader::new(hir, field, counted, params, result, ensures) }, cond)
 }
 
 fn condition_of(mut r: Reader, cond: &SyntaxNode) -> Result<Clause, Refused> {
     let ensures = r.ensures;
-    let said = r.condition(cond)?;
+    let mut said = r.condition(cond)?;
     // A float counts for two.
     let floats = r.named.iter().filter(|n| n.float().is_some()).count();
-    if r.named.len() + floats > MOST_PLACES {
+    if r.named.len() + floats + r.sums.len() > MOST_PLACES {
         return Err((cond.text_range(), format!("a clause names at most {MOST_PLACES} places"), HELP.into()));
     }
-    let form = form_of(&said, r.named.len())
+    let named = r.named.len();
+    said.each_sum(&mut |sum| placed(sum, named));
+    r.sums.iter_mut().for_each(|s| placed(&mut s.sum, named));
+    let form = form_of(&said, named)
         .ok_or_else(|| (cond.text_range(), "a number of this clause is too large".to_string(), HELP.to_string()))?;
     let text = one_line(&cond.text().to_string());
-    Ok(Clause { ensures, text, range: cond.text_range(), named: r.named, calls: r.calls, said, form })
+    Ok(Clause { ensures, text, range: cond.text_range(), named: r.named, sums: r.sums, calls: r.calls, said, form })
 }
 
 /// What `said`, which names this many places, says of them.
@@ -298,6 +320,18 @@ struct Sum {
 }
 
 impl Said {
+    fn each_sum(&mut self, f: &mut dyn FnMut(&mut Linear)) {
+        match self {
+            Said::All(parts) | Said::Any(parts) => parts.iter_mut().for_each(|p| p.each_sum(f)),
+            Said::Not(a) => a.each_sum(f),
+            Said::Compare(_, a, b) => {
+                f(a);
+                f(b);
+            }
+            _ => {}
+        }
+    }
+
     fn has_bound(&self) -> bool {
         match self {
             Said::All(parts) | Said::Any(parts) => parts.iter().any(Said::has_bound),
@@ -392,7 +426,7 @@ impl Reader<'_> {
                 };
                 let said = self.kind_asked(&it, &pattern, false)?;
                 let not = node.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == NOT_KW);
-                Ok(if not { Said::Not(Box::new(said)) } else { said })
+                if not { contrary(node, said) } else { Ok(said) }
             }
             _ if self.type_of(node) == Some(Ty::Bool) => Ok(Said::Yes(self.yes_or_no(node, Asks::Flag)?)),
             CALL_EXPR => self.call(node),
@@ -425,7 +459,10 @@ impl Reader<'_> {
                 format!("`{}` is not a call of a function by its name", one_line(&node.text().to_string())),
             );
         }
-        if words.len() == 2 && (words[0] == "result" || self.params.iter().any(|p| p.name == words[0])) {
+        if words.len() == 2
+            && self.it.is_none()
+            && (words[0] == "result" || self.params.iter().any(|p| p.name == words[0]))
+        {
             return refuse(node, format!("`{name}` is a member of a value, and a clause calls a function"));
         }
         let mut given = Vec::new();
@@ -438,17 +475,13 @@ impl Reader<'_> {
                 continue;
             }
             let word = e.text().to_string();
+            if let Some(of) = &self.it {
+                given.push(self.given_it(of, &e)?);
+                continue;
+            }
             given.push(match self.params.iter().position(|p| p.name == word) {
-                Some(_) if word == "self" => {
-                    return refuse(&e, "a clause does not call a predicate on the object of a method yet".into());
-                }
                 Some(i) if self.params[i].lazy => {
                     return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
-                }
-                Some(i) if self.params[i].inout => {
-                    let what =
-                        format!("a clause does not call a predicate on an `inout` parameter yet, and `{word}` is one");
-                    return refuse(&e, what);
                 }
                 Some(i) => Given::Param(i),
                 None if word == "result" && self.result.is_some() => Given::Result,
@@ -464,7 +497,8 @@ impl Reader<'_> {
                 }
             });
         }
-        self.calls.push(Called { name, file: 0, range: node.text_range(), args: given, func: None });
+        let (file, of) = self.asked_by();
+        self.calls.push(Called { name, file, of, range: node.text_range(), args: given, func: None });
         Ok(Said::Call(self.calls.len() - 1))
     }
 
@@ -522,10 +556,11 @@ impl Reader<'_> {
             let said = "a clause compares a value of an enum with one of its variants, not with another value";
             return refuse(it, (said.into(), String::new()));
         }
-        match (self.kind)(ty, what) {
+        match (self.kind)(self.part(), ty, what) {
             Err(why) => refuse(what, why),
             Ok(Kind::Type(Ty::Error)) => Ok(Said::Yes(self.yes_or_no(it, Asks::Flag)?)),
             Ok(Kind::Type(t)) => Ok(Said::Yes(self.yes_or_no(it, Asks::Is(t))?)),
+            Ok(Kind::Meets(of)) => self.meets(it, what, &of),
             Ok(Kind::Variant(adt, n)) => {
                 let def = self.hir.adt(adt);
                 let v = &def.variants[n];
@@ -690,13 +725,16 @@ impl Reader<'_> {
             let k = if op == BinOp::Div { of.sum.k / by.k } else { of.sum.k % by.k };
             return Ok(Sum { sum: Linear::constant(k), size: 0 });
         }
-        let (&[(p, 1)], 0) = (of.sum.terms.as_slice(), of.sum.k) else {
-            return refuse("a clause divides one name, and this is a sum");
+        let one = match (of.sum.terms.as_slice(), of.sum.k) {
+            (&[(p, 1)], 0) => self.named.get(p).filter(|n| n.part.is_none()).cloned(),
+            _ => None,
         };
-        let base = self.named[p].clone();
-        if base.part.is_some() {
-            return refuse("a clause divides a name once");
-        }
+        let Some(base) = one else {
+            return match i64::try_from(by.k) {
+                Ok(by) if by < 1 << 31 => self.divided_sum(node, of.sum, by, op),
+                _ => refuse("a number of this clause is too large"),
+            };
+        };
         // The divisor is a number of the type it divides.
         let most = if let Ty::Int(t) = base.ty { t.max() } else { i128::MAX };
         if by.k >= 1 << 31 || by.k > most {
@@ -776,7 +814,7 @@ impl Reader<'_> {
         {
             let of = self.reached(&base, node)?;
             // A field may be named `count` too.
-            if self.count_name(of.ty).is_some() || (self.field)(of.ty, &what).is_err() {
+            if self.count_name(of.ty).is_some() || (self.field)(self.part(), of.ty, &what).is_err() {
                 return self.counted(of, node, &what);
             }
         }
@@ -849,7 +887,7 @@ impl Reader<'_> {
             if self.count_name(of.ty).is_some() {
                 return refuse(format!("`{name}` is not a sum a clause can state"), HELP);
             }
-            return match (self.field)(of.ty, &field) {
+            return match (self.field)(self.part(), of.ty, &field) {
                 Ok((index, ty)) => {
                     let path = of.path.iter().copied().chain([index]).collect();
                     Ok(Reached { param: of.param, path, ty, name })
@@ -858,6 +896,9 @@ impl Reader<'_> {
             };
         }
         let name = node.text().to_string();
+        if let Some(of) = &self.it {
+            return if name == "it" { Ok(of.at.clone()) } else { refuse(format!("`{name}` is not `it`"), HELP) };
+        }
         let (param, ty) = match self.params.iter().position(|p| p.name == name) {
             Some(i) => {
                 let p = &self.params[i];
@@ -883,7 +924,7 @@ impl Reader<'_> {
             None => {
                 // A field of the object of the method, by its name alone.
                 if let Some(i) = self.receiver() {
-                    match (self.field)(self.params[i].ty, &name) {
+                    match (self.field)(self.part(), self.params[i].ty, &name) {
                         Ok(_) if self.old && !self.params[i].inout => {
                             return refuse(format!("`{name}` never changes, so `old` says nothing of it"), OLD_HELP);
                         }
@@ -895,7 +936,7 @@ impl Reader<'_> {
                     }
                 }
                 let what = if name == "self" {
-                    "`self` is named in a clause of a method or an extension, not yet of a member of a trait".into()
+                    "`self` is named in a clause of a method, an extension or a member of a trait".into()
                 } else if self.receiver().is_some() {
                     format!("a clause names the function's parameters and the fields of its object, not `{name}`")
                 } else {
@@ -1030,7 +1071,7 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
     let same = |a: &Clause, b: &Clause| {
         let places = |c: &Clause| {
             let one = |n: &Named| (n.param, n.path.clone(), n.asks, n.old, n.part);
-            c.named.iter().map(one).collect::<Vec<_>>()
+            (c.named.iter().map(one).collect::<Vec<_>>(), c.sums.clone())
         };
         let calls = |c: &Clause| c.calls.iter().map(|c| (c.func, c.args.clone())).collect::<Vec<_>>();
         a.said == b.said && places(a) == places(b) && calls(a) == calls(b)

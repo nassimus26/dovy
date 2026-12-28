@@ -989,6 +989,10 @@ fun retried(store: any Store, isolation: Isolation, body: shared (any Kv) -> Res
 pub trait StoreTxn : Kv {
     fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
     fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
+    // The longest a statement waits for a lock when it names no limit of its
+    // own, as `lock_timeout` says; null for no limit.
+    fun txnLockLimit(limit: Duration?) {
+    }
     fun txnSavepoint(): Mark
     fun txnRollbackTo(mark: Mark)
     fun txnCommit(): Result<Int, DbError>
@@ -1018,6 +1022,17 @@ shared class Commits() {
 
 // How many puts a transaction gathers before sending them to the engine.
 internal const PENDING_PUTS: Int = 256
+
+// How long a transaction's statements wait for a lock, null for no limit.
+shared class LockLimit() {
+    var limit: Duration? = null
+
+    internal fun set(d: Duration?) {
+        limit = d
+    }
+
+    internal fun get(): Duration? = limit
+}
 
 // The puts a transaction has not sent yet.
 // Whether a transaction has ended, whether the engine knows it, and
@@ -1073,6 +1088,12 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     let pending = PendingPuts()
     // Committed or rolled back: the engine holds nothing of it any more.
     let end = TxnEnd(not later)
+    // How long a statement waits for a lock (`txnLockLimit`).
+    let lockLimit = LockLimit()
+
+    override fun txnLockLimit(limit: Duration?) {
+        lockLimit.set(limit)
+    }
 
     // A transaction dropped while open (a caller that returned early on
     // an error) is rolled back: otherwise the engine would keep its
@@ -1216,7 +1237,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // row `key` of `table`: true when locked, false when `SkipLocked`
     // skipped it.
     pub fun lockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
-        return match db.locks.lockRow(id, table, key, mode, wait, limit) {
+        return match db.locks.lockRow(id, table, key, mode, wait, limit ?? lockLimit.get()) {
             Ok(b) -> Ok(b)
             Err(e) -> Err(locked(e))
         }
@@ -1224,7 +1245,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // `lock table ... in <mode> mode`.
     pub fun lockTable(table: String, mode: TableLock, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
-        return match db.locks.lockTable(id, table, mode, wait, limit) {
+        return match db.locks.lockTable(id, table, mode, wait, limit ?? lockLimit.get()) {
             Ok(b) -> Ok(b)
             Err(e) -> Err(locked(e))
         }
@@ -1232,7 +1253,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // `pg_advisory_xact_lock(id)`, shared or not.
     pub fun lockAdvisory(key: Int, shared: Bool = false, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Bool, DbError> {
-        return match db.locks.lockAdvisory(id, key, shared, wait, limit) {
+        return match db.locks.lockAdvisory(id, key, shared, wait, limit ?? lockLimit.get()) {
             Ok(b) -> Ok(b)
             Err(e) -> Err(locked(e))
         }
@@ -1553,15 +1574,16 @@ fun nextJob(store: any Store, queue: String): Result<Int?, DbError> {
 // The counters of a store, made when first asked for: outside the lock,
 // so two first callers may make them, and `keep` says whose stay.
 pub shared class CountersHome() {
-    var made: Counters? = null
+    // None, or the first ones made. They are only ever added, so nothing is
+    // let go of under the lock.
+    var made: List<Counters> = []
 
-    pub fun taken(): Counters? = made
+    pub fun taken(): Counters? = made.first
 
-    // It may wait for the tasks of counters it lets go of.
-    @ParksLocked
     pub fun keep(c: Counters): Counters {
-        let first = made ?? c
-        made = first
-        return first
+        if made.isEmpty {
+            made.add(c)
+        }
+        return made[0]
     }
 }

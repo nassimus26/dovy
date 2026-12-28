@@ -1132,6 +1132,149 @@ fun stored(c: ColumnDef, v: SqlValue): SqlValue {
 
 fun isIntegerKey(c: ColumnDef): Bool = c.primary and (c.type == "integer" or c.type == "int" or c.type == "bigint" or c.type == "serial")
 
+// ------------------------------------------------- two connections
+
+fun named(tables: List<Table>, name: String): Table? {
+    for t in tables {
+        if t.name == name {
+            return t
+        }
+    }
+    return null
+}
+
+fun sameColumns(a: Table, b: Table): Bool {
+    if a.columns.count != b.columns.count {
+        return false
+    }
+    for (i, c) in a.columns.indexed() {
+        let d = b.columns[i]
+        if c.name != d.name or c.type != d.type or c.primary != d.primary or c.notNull != d.notNull or c.keyPart != d.keyPart {
+            return false
+        }
+    }
+    return true
+}
+
+fun sameTable(a: Table?, b: Table?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return sameColumns(a, b) and a.rows == b.rows
+}
+
+fun bothChanged(table: String): DbError =
+    DbError(DbErrorKind.Conflict, "`$table`: the transaction that waits for this one changed the same row, and holds it until it ends")
+
+// `into` with what made `base` into `after`.
+fun merged(into: List<Table>, base: List<Table>, after: List<Table>): Result<List<Table>, DbError> {
+    var out: List<Table> = []
+    for t in into {
+        let was = named(base, t.name)
+        let made = named(after, t.name)
+        if sameTable(was, made) or sameTable(t, made) {
+            out.add(t)
+        } else if sameTable(t, was) {
+            if made != null {
+                out.add(made)
+            }
+        } else if was == null or made == null or not sameColumns(was, made) or not sameColumns(t, was) {
+            return Err(bothChanged(t.name))
+        } else {
+            out.add(mergedRows(t, was, made)?)
+        }
+    }
+    for made in after {
+        if named(into, made.name) == null and named(base, made.name) == null {
+            out.add(made)
+        } else if named(into, made.name) == null and not sameTable(named(base, made.name), made) {
+            return Err(bothChanged(made.name))
+        }
+    }
+    return Ok(out)
+}
+
+// The rows of `from` that are not in `other`, each as often as it is there
+// more. The rows both begin with, most of them, are passed first.
+fun rowsBeyond(from: List<List<SqlValue>>, other: List<List<SqlValue>>): List<List<SqlValue>> {
+    var same = 0
+    while same < from.count and same < other.count and from[same] == other[same] {
+        same += 1
+    }
+    var left = other.slice(same)
+    var out: List<List<SqlValue>> = []
+    for r in from.slice(same) {
+        var at = -1
+        for (i, o) in left.indexed() {
+            if o == r {
+                at = i
+                break
+            }
+        }
+        if at >= 0 {
+            left.removeAt(at)
+        } else {
+            out.add(r)
+        }
+    }
+    return out
+}
+
+// Whether two rows of `t` have the same key; a table with none has no such
+// rows.
+fun sameKey(t: Table, a: List<SqlValue>, b: List<SqlValue>): Bool {
+    var keyed = false
+    for (c, col) in t.columns.indexed() {
+        if col.primary or col.keyPart {
+            keyed = true
+            if a[c] != b[c] {
+                return false
+            }
+        }
+    }
+    return keyed
+}
+
+fun mergedRows(into: Table, base: Table, after: Table): Result<Table, DbError> {
+    var gone = rowsBeyond(base.rows, after.rows)
+    var made = rowsBeyond(after.rows, base.rows)
+    var rows: List<List<SqlValue>> = []
+    for r in into.rows {
+        var at = -1
+        for (i, g) in gone.indexed() {
+            if g == r {
+                at = i
+                break
+            }
+        }
+        if at < 0 {
+            rows.add(r)
+            continue
+        }
+        gone.removeAt(at)
+        // A row that changed keeps its place.
+        for (i, m) in made.indexed() {
+            if sameKey(into, m, r) {
+                rows.add(m)
+                made.removeAt(i)
+                break
+            }
+        }
+    }
+    if gone.count > 0 {
+        return Err(bothChanged(into.name))
+    }
+    for m in made {
+        for r in rows {
+            if sameKey(into, m, r) {
+                return Err(bothChanged(into.name))
+            }
+        }
+        rows.add(m)
+    }
+    return Ok(Table(into.name, into.columns, rows))
+}
+
 // ------------------------------------------------------------- driver
 
 pub class MemoryDriver() : Driver {
@@ -1146,9 +1289,81 @@ pub class MemoryDriver() : Driver {
         return Ok(Isolation.Serializable)
     }
 
+    override fun transactionOpen(): Bool = saved.count > 0
+
     var tables: List<Table> = []
     // The tables as they were at `begin`, to go back to at `rollback`.
     var saved: List<List<Table>> = []
+    // The connection this one was made beside (`another`), whose tables it
+    // shares, and the tables both had when its transaction or its
+    // statement began.
+    var beside: MemoryDriver? = null
+    var base: List<Table> = []
+
+    // A second connection sees what is committed, and what it commits
+    // reaches the first, whose transaction goes on.
+    override fun another(): Result<any Driver, DbError> {
+        let d = MemoryDriver()
+        d.placed(self)
+        return Ok(d)
+    }
+
+    internal fun placed(first: MemoryDriver) {
+        beside = first
+        tables = first.committed()
+        base = tables
+    }
+
+    override fun letGo() {
+        beside = null
+    }
+
+    // The tables without what the transaction open did.
+    internal fun committed(): List<Table> = (saved.first ?? tables).map { it }
+
+    // Give the first connection what changed here since `base`.
+    fun share(): Result<Unit, DbError> {
+        let first = beside ?? return Ok(())
+        first.takeIn(base, tables)?
+        base = tables.map { it }
+        return Ok(())
+    }
+
+    // Take what another connection committed, `base` made into `after`, in
+    // the tables here and in those a rollback goes back to. A row that both
+    // changed is an error, and changes nothing: other databases wait for
+    // such a row, and the transaction here ends only after the other.
+    internal fun takeIn(base: List<Table>, after: List<Table>): Result<Unit, DbError> {
+        var back: List<List<Table>> = []
+        for s in saved {
+            back.add(merged(s, base, after)?)
+        }
+        let now = merged(tables, base, after)?
+        match beside {
+            null -> {}
+            first -> first.takeIn(base, after)?
+        }
+        saved = back
+        tables = now
+        return Ok(())
+    }
+
+    // The key the next row of `table` gets: one that no connection used.
+    internal fun nextKey(table: String, c: Int): Int {
+        var next = beside?.nextKey(table, c) ?? 1
+        for t in tables {
+            if t.name != table {
+                continue
+            }
+            for r in t.rows {
+                match r[c] {
+                    SqlValue.Integer(n) if n >= next -> { next = n + 1 }
+                    else -> {}
+                }
+            }
+        }
+        return next
+    }
 
     fun find(name: String): Result<Int, DbError> {
         var i = 0
@@ -1172,6 +1387,24 @@ pub class MemoryDriver() : Driver {
     }
 
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        if beside == null or saved.count > 0 {
+            return executed(text, params)
+        }
+        // On a second connection, a statement alone is a transaction.
+        let done = executed(text, params)?
+        if saved.count == 0 {
+            match share() {
+                Ok(_) -> {}
+                Err(e) -> {
+                    tables = base.map { it }
+                    return Err(e)
+                }
+            }
+        }
+        return Ok(done)
+    }
+
+    fun executed(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         match parseStatement(text)? {
             Stmt.Create(name, columns, ifNot) -> {
                 match find(name) {
@@ -1313,6 +1546,9 @@ pub class MemoryDriver() : Driver {
                 return Ok(Exec(0))
             }
             Stmt.Begin -> {
+                if saved.count > 0 {
+                    return Err(syntax("`begin` inside a transaction"))
+                }
                 saved.add(tables.map { it })
                 return Ok(Exec(0))
             }
@@ -1320,15 +1556,18 @@ pub class MemoryDriver() : Driver {
                 if saved.count == 0 {
                     return Err(syntax("`commit` with no transaction"))
                 }
-                saved = saved.take(saved.count - 1)
+                // Refused, it leaves the transaction open.
+                share()?
+                saved = []
                 return Ok(Exec(0))
             }
             Stmt.Rollback -> {
                 if saved.count == 0 {
                     return Err(syntax("`rollback` with no transaction"))
                 }
-                tables = saved[saved.count - 1].map { it }
-                saved = saved.take(saved.count - 1)
+                // Whatever savepoints are left.
+                tables = saved[0].map { it }
+                saved = []
                 return Ok(Exec(0))
             }
         }
@@ -1415,15 +1654,14 @@ pub class MemoryDriver() : Driver {
                 }
                 if isNull(v) and isIntegerKey(col) {
                     let c = t.column(col.name) ?? 0
-                    var next = 1
-                    for r in t.rows {
-                        match r[c] {
-                            SqlValue.Integer(n) -> {
-                                if n >= next {
-                                    next = n + 1
-                                }
+                    var next = nextKey(name, c)
+                    // The rows this statement made are not in `tables` yet.
+                    if t.rows.count > tables[at].rows.count {
+                        for r in t.rows.slice(tables[at].rows.count) {
+                            match r[c] {
+                                SqlValue.Integer(n) if n >= next -> { next = n + 1 }
+                                else -> {}
                             }
-                            else -> {}
                         }
                     }
                     v = SqlValue.Integer(next)

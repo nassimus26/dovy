@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The cycle collector may start at any release. A garbage cycle that holds
+// an object to close waits there, since its `close()` could replace what
+// the program is reading: it is closed where the program makes the next
+// object to close, or waits for a task, or ends (10.12).
+
+class Node(pub var v: Int) {
+    pub var text: String = "the text of node $v"
+}
+
+class Top {
+    pub var k: Node = Node(1)
+    pub var closed: Int = 0
+
+    pub fun lose() {
+        closed += 1
+        k = Node(50)
+        // Others take the memory that was given back.
+        let other = [Node(60), Node(61), Node(62)]
+        closed += other.count - 3
+    }
+}
+
+class Ring(let top: Top, pub let id: Int) : Closeable {
+    pub var other: Ring? = null
+    pub var bend: Bend? = null
+
+    pub fun close() {
+        top.lose()
+    }
+}
+
+class Bend {
+    pub var next: Bend? = null
+    pub var ring: Ring? = null
+}
+
+class Pair(pub let n: Node, pub let r: Ring)
+
+class Holds(pub let n: Node, let top: Top) : Closeable {
+    pub fun close() {
+        top.lose()
+    }
+}
+
+fun garbage(t: Top) {
+    let a = Ring(t, 1)
+    let b = Ring(t, 2)
+    a.other = b
+    b.other = a
+    // One cycle that reaches it, and one that it reaches.
+    let c = Bend()
+    let d = Bend()
+    c.next = d
+    d.next = c
+    c.ring = a
+    let e = Bend()
+    let f = Bend()
+    e.next = f
+    f.next = e
+    b.bend = e
+}
+
+// Enough releases for the collector to start several times.
+fun wear(bends: List<Bend>): Int {
+    var total = 0
+    for b in bends {
+        var held = [b]
+        held = []
+        total += held.count
+    }
+    return total
+}
+
+fun loops(n: Int): Int {
+    var made = 0
+    for i in 0..<n {
+        let a = Bend()
+        let b = Bend()
+        a.next = b
+        b.next = a
+        made += 1
+    }
+    return made
+}
+
+fun look(t: Top, bends: List<Bend>) {
+    let n = t.k
+    let x = wear(bends) + loops(20000)
+    print("$x ${n.v} ${n.text}")
+}
+
+fun both(n: Node, r: Ring): String = "${n.text} ${r.id}"
+
+fun inTask(): Int {
+    let t = Top()
+    var bends: List<Bend> = []
+    for i in 0..<12000 {
+        bends.add(Bend())
+    }
+    garbage(t)
+    let n = t.k
+    let x = wear(bends)
+    return if n.text == "the text of node 1" then x + n.v else -1
+}
+
+fun main() {
+    let t = Top()
+    var bends: List<Bend> = []
+    for i in 0..<20000 {
+        bends.add(Bend())
+    }
+    garbage(t)
+    look(t, bends)
+    // Closed as the argument is made: the first one is held.
+    print(both(t.k, Ring(t, 3)))
+    print("${t.closed} ${t.k.text}")
+
+    t.k = Node(4)
+    garbage(t)
+    print(wear(bends))
+    let p = Pair(t.k, Ring(t, 5))
+    print("${p.n.text} ${p.r.id}")
+
+    t.k = Node(6)
+    garbage(t)
+    print(wear(bends))
+    let h = Holds(t.k, t)
+    print("${h.n.text} ${t.closed}")
+
+    var tasks: List<Task<Int>> = []
+    for i in 0..<4 {
+        tasks.add(async { inTask() })
+    }
+    var sum = 0
+    for a in tasks {
+        sum += await a
+    }
+    print(sum)
+
+    // Many that are only cycles with a `close()`: none piles up.
+    let many = Top()
+    for i in 0..<30000 {
+        garbage(many)
+    }
+    print(many.closed > 40000)
+}

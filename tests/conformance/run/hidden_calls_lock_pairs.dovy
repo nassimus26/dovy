@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: a fiber that takes again the lock it holds waits for
+// nothing, in a call that is not written too.
+shared class Account(
+    let name: String,
+    var sum: Int = 0,
+    var last: Account? = null,
+) : Show, Closeable {
+    override fun show(): String = "$name: $sum"
+
+    pub fun mine(): String {
+        sum += 1
+        let me = self
+        return "I am $me"
+    }
+
+    pub fun each(xs: List<Int>): List<String> {
+        sum += 1
+        return xs.map { "$it ${self}" }
+    }
+
+    pub fun update<R>(run: () -> R): R {
+        sum += 1
+        return run()
+    }
+
+    // Nothing else has the one that is let go of, so its lock is free.
+    pub fun keep(a: Account?) {
+        last = a
+    }
+
+    // A lambda kept in an object, and run in the same call.
+    pub fun twice(): Int {
+        let one = self.raise()
+        let two = Later { self.add() }
+        return one.go() + two.go()
+    }
+
+    fun raise(): Later = Later { self.add() }
+
+    fun add(): Int {
+        sum += 1
+        return sum
+    }
+
+    pub fun close() {
+        sum = 0
+    }
+}
+
+class Later(let run: () -> Int) {
+    pub fun go(): Int = run()
+}
+
+fun handed<R>(a: Account, run: () -> R): R = a.update(run)
+
+fun total(a: Account): String = a.update { "in $a" }
+
+// Under no lock.
+fun pay(from: Account, to: Account): String = "$from paid $to"
+
+fun main() {
+    let (a, b) = (Account("a"), Account("b"))
+    print(a.mine())
+    print(a.each([1, 2]))
+    print(total(a))
+    print(handed(b) { "under $b" })
+    a.keep(Account("c"))
+    a.keep(null)
+    print(a.twice())
+    print(pay(a, b))
+    // Both are held.
+    locked(a, b) { print("$a and $b") }
+}

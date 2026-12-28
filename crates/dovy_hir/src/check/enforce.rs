@@ -186,7 +186,7 @@ impl BodyCk<'_> {
     /// The type `base` and the field's own type, for the checks of the field
     /// `index` of a `base`: `None` when it has no constraint, or when its
     /// type is a type parameter's, known only where the program runs.
-    fn constrained_field(&mut self, base: Ty, index: usize) -> Option<(Ty, Ty)> {
+    pub(super) fn constrained_field(&mut self, base: Ty, index: usize) -> Option<(Ty, Ty)> {
         let (adt, args) = self.cx.hir.adt_of(base).map(|(a, x)| (a, x.to_vec()))?;
         if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Enum || !constrained(self.cx, adt, index) {
             return None;
@@ -451,7 +451,7 @@ impl BodyCk<'_> {
                 .filter(|(_, t, _)| matches!(self.kind(*t), ExprKind::Field { .. }))
                 .collect();
             for (k, target, value) in writes {
-                self.refuse_ruled(target);
+                self.refuse_ruled(target, None);
                 let ExprKind::Field { base, index } = *self.kind(target) else { continue };
                 let Some(at) = self.constrained_field(self.ty(base), index) else { continue };
                 if k >= usize::MAX / 2 || self.ty(value) == Ty::Error {
@@ -462,6 +462,20 @@ impl BodyCk<'_> {
                 if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[b].kind {
                     stmts[k] = Stmt::Assign { target, value: kept };
                 }
+            }
+        }
+        for (block, target) in std::mem::take(&mut self.kept_parts) {
+            let ExprKind::Field { base, index } = *self.kind(target) else { continue };
+            let Some(at) = self.constrained_field(self.ty(base), index) else { continue };
+            let ExprKind::Block { stmts, .. } = self.kind(block) else { continue };
+            let Some(&Stmt::Let { local, init: Some(value) }) = stmts.first() else { continue };
+            if self.ty(value) == Ty::Error {
+                continue;
+            }
+            let range = self.range(value);
+            let Some(kept) = self.field_check("__kept", at, index, vec![value], range) else { continue };
+            if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[block.0 as usize].kind {
+                stmts[0] = Stmt::Let { local, init: Some(kept) };
             }
         }
     }
@@ -475,13 +489,14 @@ impl BodyCk<'_> {
     }
 
     /// Report a write to `place` that changes alone a field that a rule of
-    /// `init` reads: the rule would no longer be known to hold.
-    fn refuse_ruled(&mut self, place: ExprId) {
+    /// `init` reads: the rule would no longer be known to hold. Looks no further than the value
+    /// `until`, and gives whether it did.
+    pub(super) fn refuse_ruled(&mut self, place: ExprId, until: Option<ExprId>) -> bool {
         let mut at = place;
-        loop {
+        while Some(at) != until {
             match *self.kind(at) {
                 ExprKind::Field { base, index } => {
-                    let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return };
+                    let Some((adt, _)) = self.cx.hir.adt_of(self.ty(base)) else { return false };
                     if ruled(self.cx, adt).contains(&index) {
                         let def = &self.cx.hir.adts[adt.0 as usize];
                         let (field, name, class) =
@@ -498,18 +513,19 @@ impl BodyCk<'_> {
                             format!("`{field}` cannot change on its own: a rule of `{name}`'s `init` reads it"),
                             help,
                         );
-                        return;
+                        return true;
                     }
                     if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Class {
-                        return;
+                        return false;
                     }
                     at = base;
                 }
                 ExprKind::NonNull(e) => at = e,
                 ExprKind::Call { receiver: Some(r), .. } if self.row_of_rows(at) => at = r,
-                _ => return,
+                _ => return false,
             }
         }
+        false
     }
 
     /// `target op= value` on a constrained field: the result is computed,
@@ -523,12 +539,8 @@ impl BodyCk<'_> {
         let read = self.reread(target)?;
         let ty = self.ty(target);
         let value = self.alloc(ExprKind::Binary(op, read, value), ty, range);
-        self.hold_assigned(target, value);
-        if stmts.is_empty() {
-            return Some(Stmt::Assign { target, value });
-        }
-        stmts.push(Stmt::Assign { target, value });
-        Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)))
+        let changed = self.assign_held(target, value);
+        Some(self.after(stmts, changed, range))
     }
 
     /// Make the place `field` one that can be read twice: the instance it
@@ -545,6 +557,7 @@ impl BodyCk<'_> {
         let held = self.temp(ty);
         let kind = self.kind(at).clone();
         let init = self.alloc(kind, ty, range);
+        self.moved(at, init);
         stmts.push(Stmt::Let { local: held, init: Some(init) });
         let read = self.alloc(ExprKind::Local(held), ty, range);
         self.body.exprs[at.0 as usize].kind = self.kind(read).clone();
@@ -554,7 +567,20 @@ impl BodyCk<'_> {
     /// or inside one: the call changes a copy of the field instead, which
     /// is checked and stored when the call returns (`inout_copies`).
     pub(super) fn copy_constrained(&mut self, e: ExprId) {
-        self.refuse_ruled(e);
+        if self.refuse_ruled(e, None) {
+            return;
+        }
+        let guarded = self.guarded_around(e).map(|(field, f)| self.copy_guarded(field, f));
+        if let Some((pre, after)) = guarded {
+            self.inout_copies.0.extend(pre);
+            self.copy_field(e);
+            self.inout_copies.1.push(after);
+        } else {
+            self.copy_field(e);
+        }
+    }
+
+    fn copy_field(&mut self, e: ExprId) {
         let mut at = e;
         let (field, base, index) = loop {
             match *self.kind(at) {
@@ -588,9 +614,9 @@ impl BodyCk<'_> {
         pre.push(Stmt::Let { local: copy, init: Some(read) });
         let changed = self.alloc(ExprKind::Local(copy), ty, range);
         self.body.exprs[field.0 as usize].kind = self.kind(changed).clone();
-        self.hold_assigned(target, changed);
+        let back = self.assign_held(target, changed);
         self.inout_copies.0.extend(pre);
-        self.inout_copies.1.push(Stmt::Assign { target, value: changed });
+        self.inout_copies.1.push(back);
     }
 
     /// The call `check(cond, message)` of a rule, as `if cond {} else {

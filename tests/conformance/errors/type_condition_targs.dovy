@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type argument with a condition where the call cannot check it, and
+// values that do not meet the one written (32.2).
+
+import json
+
+type Port = Int where 1 <= it and it <= 65535
+
+trait Zero {
+    static fun zero(): Self
+}
+
+fun make<T: Zero>(): T = T.zero()
+
+fun same<T>(x: T): T = x
+
+class Hub() {
+    pub let c: List<Port> = [1, 0]
+}
+
+fun main() {
+    print(make<Port>())
+    print(json.decode<Port>("0"))
+    print(same<Port>(0))
+    let xs = [1, 0]
+    print(same<List<Port>>(xs))
+}

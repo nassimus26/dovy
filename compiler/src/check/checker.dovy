@@ -15,7 +15,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, 
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS, ITEM_FACT, Tags}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM, CHECKS, namesSwapped}
-import hir.{article, Within, within}
+import hir.{article, Within, within, RECEIVER_AT}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -100,12 +100,17 @@ pub class Checker(pub cx: Collected) {
     // each those whose word it read.
     internal var running: List<Int> = []
     internal var wordsRead: List<List<Int>> = []
+    // Whether each function asked about is written private, with no
+    // annotation (inferred.dovy).
+    internal var writtenPrivate: Map<Int, Bool> = [:]
     // The functions that call themselves, by others or not, each with the
     // first of its cycle to be checked: they say nothing of their results.
     internal var cycles: Map<Int, Int> = [:]
     // Those of them that do it by others, and what was read too deep: the
     // next check reads them again.
     internal var unsettled: Set<Int> = Set()
+    // `List`, `Map` and `Set` of the prelude, once they were looked for.
+    internal var collectionAdts: List<Int> = []
     pub var bodies: Map<Int, Body> = [:]
     // The ambient types each function requires of its callers, as the
     // checks of Dovy-UI infer them (30.11): the type's name and the
@@ -1149,9 +1154,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var writtenOn: Map<Int, Within> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
+    // The conditions of the type arguments written at a call,
+    // `emit<Port>(n)`, by its place and the function called (32.2).
+    internal var targsWritten: Map<(Int, Int, Int), TargsWritten> = [:]
+    // In the lambda of a typed query, the first local of its own, or -1:
+    // the relations of its rows are read as their rows (24.6).
+    internal var queryRows: Int = -1
     internal var trusted: Set<Int> = Set()
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
+    // While the pattern of an arm is read, and no `|` in it, the tests it
+    // leaves to a guard.
+    internal var armTests: List<ArmTest> = []
+    internal var readsArm = false
     // The element indices down to the target of a destructuring assignment.
     internal var pathIndex: List<Int> = []
     internal var metaTypes: List<MetaType> = []
@@ -1205,6 +1220,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // elements and fields of classes stored back (3.4).
     internal var inoutPre: List<Stmt> = []
     internal var inoutPost: List<Stmt> = []
+    // The blocks that `assignHeld` made for a field with constraints, and
+    // the field: `keepConstraints` checks what their first statement
+    // computes.
+    internal var keptParts: List<(Int, Int)> = []
     // The call being matched is of a C function with C's `...`.
     internal var cVarargs = false
     // Calling `next()` on the iterator a `for` made, which nothing else
@@ -1504,6 +1523,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let l = addLocal("self", me, mutates, true)
             selfLocal = l
             body.params.add(l)
+            // What an extension of `Port` is called on is one (32.3).
+            let asked = program.paramConds[func * 4096 + RECEIVER_AT]
+            if asked != null {
+                self.meets(l, asked)
+            }
         }
         if source.kind == SOURCE_FUN or source.kind == SOURCE_GENERATED {
             funBody(source.node)
@@ -1916,6 +1940,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     let old = program.adts[adt].fields[next]
                     program.adts[adt].fields[next] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond, old.parts)
                     let l = addLocal(name, t, old.mutable, false)
+                    // As the type written on a variable.
+                    if typed and not old.whole().isNone {
+                        writtenOn[l] = old.whole()
+                    }
                     if old.cond >= 0 {
                         self.meets(l, old.cond)
                         if init >= 0 {
@@ -2958,6 +2986,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if setter >= 0 {
             return self.setThrough(target, setter, op, rhs)
         }
+        let guarded = self.guardedAround(target)
+        if guarded != null {
+            return self.assignPart(target, guarded, op, rhs)
+        }
         let targetTy = ty(target)
         let ok = checkAssignable(target)
         if rhs < 0 {
@@ -3013,16 +3045,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let call = self.operatorCall(o, readId, value, tree.starts[op], tree.ends[op])
             coerce(call, targetTy)
-            self.holdAssigned(target, call)
-            return Stmt(S_ASSIGN, target, call, -1)
+            return self.assignHeld(target, call)
         }
         let value = expr(rhs, want(targetTy))
         if not ok {
             return null
         }
         if bin < 0 {
-            self.holdAssigned(target, value)
-            return Stmt(S_ASSIGN, target, value, -1)
+            return self.assignHeld(target, value)
         }
         let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op], tree.ends[op])
         if bin == B_POW and rt.kind == TypeKind.Float {
@@ -3032,23 +3062,24 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 self.notYet(tree.starts[op], "`**=` on an element")
                 return null
             }
-            return Stmt(S_ASSIGN, target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]), -1)
+            return self.assignHeld(target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]))
         }
         let kept = self.keptCompound(target, bin, value, tree.starts[op], tree.ends[op])
         if kept != null {
             return kept
         }
         // `p += 1` is `p = p + 1`, whose value is checked first.
-        if self.assignedCond(target) >= 0 {
-            let readId = self.reread(target)
-            if readId >= 0 {
-                let sum = alloc(E_BINARY, targetTy, body.exprs[target].start, body.exprs[value].end)
+        if self.assignedCond(target) >= 0 or self.wholeHeld(target) != null {
+            let before = self.settleInstance(target)
+            if before != null {
+                let readId = self.reread(target)
+                let (from, to) = (body.exprs[target].start, body.exprs[value].end)
+                let sum = alloc(E_BINARY, targetTy, from, to)
                 sum.c = bin
                 sum.a = readId
                 sum.b = value
                 let sumId = body.exprs.count - 1
-                self.holdAssigned(target, sumId)
-                return Stmt(S_ASSIGN, target, sumId, -1)
+                return self.after(before, self.assignHeld(target, sumId), from, to)
             }
         }
         return Stmt(S_COMPOUND, target, value, bin)
@@ -5454,6 +5485,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun preludeAdt(name: String): Int {
+        // The collections are asked for at every value: found once.
+        let at = if name == "List" then 0 else if name == "Map" then 1 else if name == "Set" then 2 else -1
+        if at < 0 {
+            return self.preludeAdtFound(name)
+        }
+        if ck.collectionAdts.isEmpty {
+            ck.collectionAdts = ["List", "Map", "Set"].map { n -> self.preludeAdtFound(n) }
+        }
+        return ck.collectionAdts[at]
+    }
+
+    fun preludeAdtFound(name: String): Int {
         let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
     }
@@ -6231,6 +6274,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.items = args
         c.places = places
         var callId = body.exprs.count - 1
+        if self.ensuredByCaller(f) {
+            callId = self.checkedAfter(f, locals, args, callId)
+        }
         if self.hasClause(f, false) {
             callId = self.checkedEntry(f, locals, args, callId)
         }
@@ -6604,12 +6650,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let outerAt = explicitAt
         explicitTargs = null
         let ta = tree.child(node, Kind.TYPE_ARGS)
+        var wholes: List<Within> = []
+        var written: List<Type> = []
         if ta >= 0 {
             var tys: List<Type> = []
             for t in ck.cx.typeArgNodes(tree, node) {
-                tys.add(self.resolveTargBound(t))
+                tys.add(self.resolveTargWhole(t))
+                wholes.add(ck.cx.wholeFound())
             }
             explicitTargs = tys
+            written = tys
             explicitAt = tree.starts[ta]
         }
         let outerExtra = extraArg
@@ -6621,6 +6671,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         extraArg = outerExtra
         if explicitTargs != null {
             error(explicitAt, "type arguments are given only to a generic function or type")
+        } else if wholes.any({ w -> not w.isNone }) and not self.aroundWrapped() and ty(e).kind != TypeKind.Error {
+            let x = body.exprs[e]
+            let made = if x.kind == E_CALL then ck.expansions[x.a] else null
+            if x.kind == E_CALL and (x.tys == written or (made != null and made.bindings.map({ b -> b.ty }) == written)) {
+                targsWritten[(x.start, x.end, x.a)] = TargsWritten(written, wholes)
+            } else {
+                self.targsNotChecked(tree.starts[ta], tree.ends[ta])
+            }
         }
         explicitTargs = outerTargs
         explicitAt = outerAt
@@ -8150,6 +8208,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = types.adtOf(rt)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
+                if self.unreadRows(recv) {
+                    return errorExpr(start, end)
+                }
                 error(nameAt, "`${program.adts[adt].name}` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
                 return errorExpr(start, end)
             }
@@ -8437,7 +8498,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return memberOf(b, name, nameAt, start, end)
     }
 
-    internal fun memberOf(base: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+    internal fun memberOf(of: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+        if name == "value" and queryRows >= 0 and self.isRowsOf(of) {
+            return of
+        }
+        let base = if name == "isLoaded" then self.relationOf(of) else of
+        if name == "value" and self.alreadyRows(base, end) {
+            return base
+        }
         if name == "value" and self.unloadedRelation(base) {
             return errorExpr(start, end)
         }
@@ -8462,6 +8530,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let adt = types.adtOf(bt)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
+                if self.unreadRows(base) {
+                    return errorExpr(start, end)
+                }
                 error(nameAt, "`${program.adts[adt].name}` has no member `$name`", nameAt + name.byteCount, memberHelp(adt, name))
                 return errorExpr(start, end)
             }
@@ -8551,7 +8622,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if receiver >= 0 and self.changesReceiver(f) {
             self.copyConstrained(receiver)
         }
+        let copies = inoutPre.count
         let call = self.finishCallArgs(f, receiver, args, start, end, expect)
+        if copies > 0 {
+            self.copyLast(receiver, f, call, copies)
+        }
         var stmts = inoutPre
         let post = inoutPost
         inoutPre = outerPre
@@ -8747,6 +8822,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         self.checkBounds(fd.name, generics, targs, start, end)
         self.checkPtrElem(f, targs, start)
         written = self.dependentDefaults(f, written, inf, start, end)
+        self.holdObject(f, receiver)
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known. A
         // reflective function: its expansion for these types.
@@ -8773,8 +8849,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         self.holdArguments(f, written.items, written.places)
-        if callee == f and self.hasClause(f, false) {
+        let isAfter = callee == f and self.ensuredByCaller(f)
+        var held: Pledge? = null
+        if isAfter or (callee == f and self.hasClause(f, false)) {
             written = self.pledge(f, receiver, written, inf, start, end)
+            // The statement that checks what it requires was made last.
+            held = pledges[inoutPre[inoutPre.count - 1].a]
         }
         var defaults: List<Int> = []
         for i in 0..<fd.params.count {
@@ -8789,7 +8869,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.places = written.places
         e.more = defaults
         e.tys = callTargs
-        return body.exprs.count - 1
+        let call = body.exprs.count - 1
+        let given = held
+        return if isAfter and given != null then self.checkedAfter(f, given.locals, given.values, call) else call
     }
 
     // An `inout` argument that is an element of a collection, `xs[i]` or
@@ -8891,6 +8973,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let fty = ty(field)
         let fs = body.exprs[field].start
         let fe = body.exprs[field].end
+        let setter = self.setterOf(field)
         let held = temp(oty)
         let readObj = localExpr(held, fs, fe)
         let read = alloc(E_FIELD, fty, fs, fe)
@@ -8912,13 +8995,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         target.b = index
         let targetId = body.exprs.count - 1
         let value = localExpr(local, fs, fe)
-        inoutPost.add(Stmt(S_ASSIGN, targetId, value, -1))
-        let copy = localExpr(local, fs, fe)
-        if outer < 0 {
-            return copy
+        var store = Stmt(S_ASSIGN, targetId, value, -1)
+        if setter >= 0 {
+            let recv = localExpr(held, fs, fe)
+            store = exprStmt(self.setterCall(setter, recv, value, fs, fe))
         }
-        body.exprs[outer].a = copy
-        return e
+        let copy = localExpr(local, fs, fe)
+        if outer >= 0 {
+            body.exprs[outer].a = copy
+            // A field of the value in the copy has rules of its own.
+            self.copyConstrained(e)
+        }
+        inoutPost.add(store)
+        return if outer < 0 then copy else e
     }
 
     // Defaults that read earlier parameters (3.4): the arguments written
@@ -10043,6 +10132,17 @@ extend BodyCk {
     // `fun name(p: T): R { ... }` in a body: a `let` of a lambda with the
     // written types, in scope from the next statement on (3.7).
     // The type written at `node`, whose conditions `wholeFound` gives.
+    // A type argument written at a call, a type or a size, with its
+    // conditions.
+    internal fun resolveTargWhole(node: Int): Type {
+        let name = tree.textOf(node).trim()
+        if tree.kinds[node] == Kind.CONST_ARG or scope.any({ p -> program.params[p].size and program.params[p].name == name }) {
+            ck.cx.clearCond()
+            return self.resolveTargBound(node)
+        }
+        return self.resolveWhole(node)
+    }
+
     internal fun resolveWhole(node: Int): Type {
         if metaTypes.count > 0 or bindings.count > 0 {
             let m = self.metaType(node)
@@ -10273,6 +10373,7 @@ extend BodyCk {
         }
         self.deferred.add(local)
         self.deferredTys.add(t)
+        self.tagLater(local)
         self.keeps(local, if nullable then whole else within(-1, [whole]))
         if not nullable {
             // Read as `T`: the check proves it is assigned by then.
@@ -10303,6 +10404,7 @@ extend BodyCk {
             return null
         }
         let value = self.expr(rhs, want(t))
+        self.tagGiven(l, value)
         let held = self.body.locals[l].ty
         if held != t {
             self.coerce(value, held)

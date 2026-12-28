@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// As `locks_function_wrappers.dovy`, made by another function.
+shared class Shelf {
+    var n: Int = 0
+
+    pub fun hit(): Int {
+        n += 1
+        return n
+    }
+
+    pub fun with(f: () -> Unit) {
+        n += 1
+        f()
+    }
+}
+
+shared class Store {
+    var m: Int = 0
+
+    pub fun hit(): Int {
+        m += 1
+        return m
+    }
+
+    pub fun fill(s: Shelf) {
+        m += s.hit()
+    }
+}
+
+fun under(s: Shelf): (() -> Unit) -> Unit {
+    return { f -> s.with(f) }
+}
+
+fun main() {
+    let shelf = Shelf()
+    let store = Store()
+    under(shelf)({ _ = store.hit() })
+    store.fill(shelf)
+}

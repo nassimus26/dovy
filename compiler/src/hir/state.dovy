@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fields of the values of a type: those of a `value` or a class, and
+// those in the header of a trait (5.3), for a type parameter with that
+// bound, `Self` and `any Entity`. Each type that implements the trait holds
+// them first, so that a field has one number in all of them. It follows
+// crates/dovy_hir/src/contracts/state.rs of the compiler written in Rust.
+
+import types.{Bind, TraitRef, Type, TypeKind}
+
+// The trait whose fields a value of the type `t` holds, when `t` is known
+// by its traits.
+internal fun stateOf(program: Program, t: Type): TraitRef? {
+    var all: List<TraitRef> = []
+    if t.kind == TypeKind.Param {
+        all = program.params[t.id].bounds
+    } else {
+        all.add(program.types.dynOf(t) ?? return null)
+    }
+    var at = 0
+    while at < all.count {
+        let of = all[at]
+        let def = program.traits[of.id]
+        if not def.fields.isEmpty {
+            return of
+        }
+        for s in def.supers {
+            if not all.any({ x -> x.id == s.id }) {
+                all.add(TraitRef(s.id, s.args.map { a -> givenFor(a, def.generics, of.args) }))
+            }
+        }
+        at += 1
+    }
+    return null
+}
+
+// What stands for `t` where it is one of the type parameters `generics`.
+internal fun givenFor(t: Type, generics: List<Int>, args: List<Type>): Type {
+    if t.kind == TypeKind.Param {
+        for (i, g) in generics.indexed() {
+            if g == t.id and i < args.count {
+                return args[i]
+            }
+        }
+    }
+    return t
+}
+
+// The fields of a value, and what the type parameters of its type are.
+pub value HeldFields(pub fields: List<FieldDef>, pub binds: List<Bind>)
+
+pub fun heldFields(program: Program, t: Type): HeldFields? {
+    let adt = program.types.adtOf(t)
+    var fields: List<FieldDef> = []
+    var generics: List<Int> = []
+    var args: List<Type> = []
+    if adt >= 0 {
+        fields = program.adts[adt].fields
+        generics = program.adts[adt].generics
+        args = program.types.argsOf(t)
+    } else {
+        let of = stateOf(program, t) ?? return null
+        fields = program.traits[of.id].fields
+        generics = program.traits[of.id].generics
+        args = of.args
+    }
+    return HeldFields(fields, List.generate(min(generics.count, args.count)) { i -> Bind(generics[i], args[i]) })
+}

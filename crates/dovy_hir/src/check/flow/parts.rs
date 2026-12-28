@@ -15,6 +15,7 @@ use super::{Flow, Key, Linear, Stamps, Unnamed, is_temp};
 use crate::check::BodyCk;
 use crate::collect::Source;
 use crate::contracts::kinds::enum_of;
+use crate::contracts::state::fields_of;
 use crate::contracts::{Asks, Named};
 use crate::facts_report;
 use crate::{AdtKind, BinOp, ExprId, ExprKind, FuncId, FuncKind, Lit, LocalId, Ty};
@@ -72,37 +73,46 @@ impl Parts {
                     continue;
                 }
             }
-            match ck.kind(e) {
-                ExprKind::Field { .. } => {
-                    let ty = ck.ty(e);
-                    let count = !matches!(ty, Ty::Int(_) | Ty::Float(_));
-                    if let Some((l, path)) = path_of(ck, e) {
-                        let asks = if count { Asks::Count } else { Asks::Itself };
-                        ask(l, Asked { path, asks, ty: if count { Ty::INT } else { ty } });
+            if ck.field_read(e).is_some() {
+                let ty = ck.ty(e);
+                let count = !matches!(ty, Ty::Int(_) | Ty::Float(_));
+                if let Some((l, path)) = path_of(ck, e) {
+                    let asks = if count { Asks::Count } else { Asks::Itself };
+                    ask(l, Asked { path, asks, ty: if count { Ty::INT } else { ty } });
+                }
+                continue;
+            }
+            if let ExprKind::Call { func, receiver, args, .. } = ck.kind(e) {
+                let on = ck.cx.hir.funcs[func.0 as usize].params.len();
+                let all: Vec<_> = receiver.iter().map(|r| (on, ck.object_of(*r))).chain(args.iter().copied()).collect();
+                for n in ck.cx.hir.contracts.get(func).into_iter().flatten().flat_map(|c| &c.named) {
+                    let Some(a) = all.iter().find(|a| Some(a.0) == n.param) else { continue };
+                    if let Some((l, path)) = path_of(ck, seen_as(ck, a.1, n.asks)) {
+                        ask(l, below(&path, n));
                     }
                 }
-                ExprKind::Call { func, receiver, args, .. } => {
-                    let on = ck.cx.hir.funcs[func.0 as usize].params.len();
-                    let all: Vec<_> =
-                        receiver.iter().map(|r| (on, ck.object_of(*r))).chain(args.iter().copied()).collect();
-                    for n in ck.cx.hir.contracts.get(func).into_iter().flatten().flat_map(|c| &c.named) {
-                        let Some(a) = all.iter().find(|a| Some(a.0) == n.param) else { continue };
-                        if let Some((l, path)) = path_of(ck, seen_as(ck, a.1, n.asks)) {
-                            ask(l, below(&path, n));
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         for p in ck.pledges.values() {
             for n in ck.cx.hir.contracts.get(&p.func).into_iter().flatten().flat_map(|c| &c.named) {
+                if let (None, Some(l)) = (n.param, p.gave.flatten()) {
+                    ask(l, below(&[], n));
+                }
                 let Some((l, value)) = n.param.and_then(|i| p.args[i]) else { continue };
                 ask(l, below(&[], n));
                 if let Some((l, path)) = path_of(ck, seen_as(ck, value, n.asks)) {
                     ask(l, below(&path, n));
                 }
             }
+        }
+        // The fields that the condition of a type names.
+        let conds = &ck.cx.hir.conds;
+        for (l, c) in &ck.met {
+            conds[*c as usize].sums.iter().flat_map(|c| &c.named).for_each(|n| ask(*l, below(&[], n)));
+        }
+        for a in &ck.asks {
+            let Some((l, path)) = path_of(ck, a.value) else { continue };
+            conds[a.cond as usize].sums.iter().flat_map(|c| &c.named).for_each(|n| ask(l, below(&path, n)));
         }
         let own = ck.clauses(ck.func, true);
         for n in own.iter().flat_map(|c| &c.named) {
@@ -180,16 +190,11 @@ fn path_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
                 path.reverse();
                 return Some((l, path));
             }
-            ExprKind::Field { base, index } => {
-                let (adt, _) = ck.cx.hir.adt_of(ck.ty(base))?;
-                let def = ck.cx.hir.adt(adt);
-                if def.kind != AdtKind::Value && def.fields.get(index).is_none_or(|f| f.mutable) {
-                    return None;
-                }
+            _ => {
+                let (base, index) = ck.field_read(at)?;
                 path.push(index);
                 at = base;
             }
-            _ => return None,
         }
     }
 }
@@ -246,6 +251,12 @@ impl Flow<'_, '_> {
         }
         match *self.ck.kind(e) {
             ExprKind::Block { tail: Some(tail), .. } => self.part_in(tail, n),
+            // `s.at.lo = 9` keeps the fields that it does not name.
+            ExprKind::New { ref fields, .. } if !n.path.is_empty() => {
+                let field = fields.get(n.path[0]).copied();
+                let inside = Named { path: n.path[1..].to_vec(), ..n.clone() };
+                self.known(e, &n.path, n.asks).or_else(|| self.part_in(field?, &inside))
+            }
             _ => self.known(e, &n.path, n.asks),
         }
     }
@@ -338,11 +349,8 @@ impl Flow<'_, '_> {
             return None;
         }
         for &i in path {
-            let (adt, args) = hir.adt_of(ty)?;
-            let args = args.to_vec();
-            let def = hir.adt(adt);
-            let f = def.fields.get(i)?;
-            let known: Vec<_> = def.generics.iter().copied().zip(args).collect();
+            let (fields, known) = fields_of(hir, ty)?;
+            let f = fields.get(i)?;
             (cond, ty) = (f.cond, f.ty);
             ty = hir.subst(ty, &known);
         }
@@ -350,11 +358,11 @@ impl Flow<'_, '_> {
     }
 
     /// `base`, of the type `ty`, then the fields of `path`, or its count.
-    fn part_text(&self, base: String, ty: Ty, path: &[usize], asks: Asks) -> String {
+    pub(super) fn part_text(&self, base: String, ty: Ty, path: &[usize], asks: Asks) -> String {
         let (mut out, mut ty) = (base, ty);
         for &i in path {
-            let Some((adt, _)) = self.ck.cx.hir.adt_of(ty) else { break };
-            let Some(f) = self.ck.cx.hir.adt(adt).fields.get(i) else { break };
+            let Some((fields, _)) = fields_of(&self.ck.cx.hir, ty) else { break };
+            let Some(f) = fields.get(i) else { break };
             out = format!("{out}.{}", f.name);
             ty = f.ty;
         }
@@ -444,9 +452,15 @@ impl Flow<'_, '_> {
             let set = || inits.iter().any(|init| sets(init, &adt.fields[at].name));
             (at >= adt.inherited && kept && !set()).then_some(at)
         };
-        let fields: Vec<_> = args.iter().map(|a| field(a.0)).collect();
-        for ((&(_, a), v), at) in args.iter().zip(v).zip(fields) {
-            let Some(at) = at else { continue };
+        let fields = args.iter().zip(v).filter_map(|(a, v)| Some((field(a.0)?, a.1, v.clone())));
+        let fields: Vec<_> = fields.collect();
+        self.fields_are(e, &fields);
+    }
+
+    /// The value `e` was made of `fields`: the field of each, what was
+    /// written there, and its number.
+    pub(super) fn fields_are(&mut self, e: ExprId, fields: &[(usize, ExprId, Option<Linear>)]) {
+        for &(at, a, ref v) in fields {
             if let Some(v) = v {
                 let asks = if self.has_count(self.ck.ty(a)) { Asks::Count } else { Asks::Itself };
                 self.learn_part(e, vec![at], asks, v.clone());

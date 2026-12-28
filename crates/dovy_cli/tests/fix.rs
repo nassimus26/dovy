@@ -98,11 +98,35 @@ fn fix_removes_the_tests_whose_answer_is_known() {
     assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
 }
 
+/// `.value` on a relation that is loaded gives its rows, with a warning
+/// whose fix drops it (24.6). The program prints the same after it.
+#[test]
+fn fix_drops_the_value_of_a_loaded_relation() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(from.join("loaded.dovy"), dir.path().join("main.dovy")).unwrap();
+    let before = dovy(dir.path(), &["run", "main.dovy"]);
+    let said = String::from_utf8_lossy(&before.stderr).into_owned();
+    assert!(before.status.success(), "{said}");
+    assert_eq!(said.matches("is loaded here, so this already is its rows").count(), 3, "{said}");
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+    assert!(!fixed.contains("orders.value"), "{fixed}");
+    let after = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
+    assert!(!String::from_utf8_lossy(&after.stderr).contains("warning"));
+}
+
 /// A project whose `dovy.toml` asks for the lint `unproved-condition`.
 fn unproved(dir: &Path) {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix/unproved.dovy");
+    asking(dir, &std::fs::read_to_string(from).unwrap());
+}
+
+fn asking(dir: &Path, program: &str) {
     std::fs::create_dir(dir.join("src")).unwrap();
-    std::fs::copy(from, dir.join("src/main.dovy")).unwrap();
+    std::fs::write(dir.join("src/main.dovy"), program).unwrap();
     let manifest = "[package]\nname = \"unproved\"\nversion = \"0.1.0\"\n\n[lints]\nunproved-condition = \"warn\"\n";
     std::fs::write(dir.join("dovy.toml"), manifest).unwrap();
 }
@@ -132,6 +156,75 @@ fn fix_tests_what_is_not_proved() {
     let after = dovy(dir.path(), &["run"]);
     assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
     assert_eq!((codes(false), codes(true)), (2, 0));
+}
+
+/// Fixes made from the same text do not break one another: a test written
+/// inside a test that goes waits for the next round, and two values of one
+/// function have two names. The program prints the same after them.
+#[test]
+fn fixes_of_one_round_go_together() {
+    let program = r#"type Port = Int where it in 1..65535
+
+fun listen(p: Port) {
+    print("listening on $p")
+}
+
+pub fun start(n: Int, port: Int) {
+    if n < 0 {
+        return
+    }
+    if n >= 0 {
+        print("starting $n")
+        listen(port)
+    }
+}
+
+pub fun first(n: Int, port: Int) {
+    if n < 0 { return }
+    if n >= 0 { listen(port) }
+}
+
+pub fun both(base: Int) {
+    listen(base + 1)
+    listen(base + 2)
+    if base > 5 {
+        listen(base + 3)
+    }
+}
+
+pub fun one(base: Int) {
+    listen(base + 4)
+}
+
+fun main() {
+    start(2, 8080)
+    first(3, 8081)
+    both(8080)
+    one(8080)
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    asking(dir.path(), program);
+    let before = dovy(dir.path(), &["run"]);
+    assert!(before.status.success(), "{}", String::from_utf8_lossy(&before.stderr));
+    let out = dovy(dir.path(), &["fix", "--compiles"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("fixed 8 problems in 1 file; 0 fixes need a choice"), "{said}");
+    let fixed = std::fs::read_to_string(dir.path().join("src/main.dovy")).unwrap();
+    for (want, times) in [
+        ("    print(\"starting $n\")\n    require(port is Port)\n    listen(port)\n", 1),
+        ("    require(port is Port)\n    listen(port)\n", 4),
+        ("    let port = base + 1\n    require(port is Port)\n    listen(port)\n", 1),
+        ("    let port2 = base + 2\n    require(port2 is Port)\n    listen(port2)\n", 1),
+        ("        let port3 = base + 3\n        require(port3 is Port)\n        listen(port3)\n", 1),
+        ("    let port = base + 4\n", 1),
+        ("n >= 0", 0),
+    ] {
+        assert_eq!(fixed.matches(want).count(), times, "{want}\n{fixed}");
+    }
+    let after = dovy(dir.path(), &["run"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout), "{fixed}");
 }
 
 /// Without the test of `n > 2`, `digit(y)` surely fails and the program is

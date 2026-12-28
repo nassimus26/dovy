@@ -19,13 +19,16 @@ const GIVEN_PLACE: Int = 0
 const GIVEN_CALL: Int = 1
 const GIVEN_HELD: Int = 2
 const GIVEN_NEW: Int = 3
+// What a place held, which is written right after: its reference goes with
+// it.
+const GIVEN_MOVED: Int = 4
 
 // `at` is the offset written, all of it when `whole`; `slot` the place
 // given, or the function.
 value Given(internal at: Int, internal whole: Bool, internal kind: Int, internal slot: Int)
 
 // A local, or what it points to, at an offset, as one number.
-const SLOT_BASE: Int = 1099511627776
+internal const SLOT_BASE: Int = 1099511627776
 
 internal fun slotOf(deref: Bool, local: Int, offset: Int): Int =
     (local * 2 + (if deref then 1 else 0)) * SLOT_BASE + offset
@@ -50,6 +53,8 @@ class LetGoBody {
     internal var shown: Set<Int> = Set()
     // The parameters whose references the caller keeps.
     internal var lent: Set<Int> = Set()
+    // The releases that end nothing (held.dovy), once asked for.
+    internal var safe: Safe? = null
 
     internal fun put(to: Place, whole: Bool, kind: Int, slot: Int) {
         if to.deref {
@@ -122,10 +127,10 @@ class LetGoBody {
 // Those that give what the fiber has around it: what a `with` set is still
 // its caller's.
 lazy let AROUND: Set<String> = [runtimeSymbol(RuntimeFn.ContextGet), runtimeSymbol(RuntimeFn.ContextSwap), runtimeSymbol(RuntimeFn.FiberScopeGet), runtimeSymbol(RuntimeFn.FiberScopeSwap)]
-lazy let RELEASES: Set<String> = [runtimeSymbol(RuntimeFn.Release), runtimeSymbol(RuntimeFn.ReleaseDyn)]
+internal lazy let RELEASES: Set<String> = [runtimeSymbol(RuntimeFn.Release), runtimeSymbol(RuntimeFn.ReleaseDyn)]
 // Those that change no field.
-lazy let QUIET: Set<String> = [runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainStr), runtimeSymbol(RuntimeFn.RetainDyn), runtimeSymbol(RuntimeFn.ReleaseStr), runtimeSymbol(RuntimeFn.Alloc)]
-lazy let RETAINS: Set<String> = [runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainDyn)]
+internal lazy let QUIET: Set<String> = [runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainStr), runtimeSymbol(RuntimeFn.RetainDyn), runtimeSymbol(RuntimeFn.ReleaseStr), runtimeSymbol(RuntimeFn.Alloc)]
+internal lazy let RETAINS: Set<String> = [runtimeSymbol(RuntimeFn.Retain), runtimeSymbol(RuntimeFn.RetainDyn)]
 
 internal class LetGo(program: Program) {
     // The functions looked at, their references moved first.
@@ -197,6 +202,7 @@ internal class LetGo(program: Program) {
         }
         let f = program.functions[i]
         moveIn(program, f)
+        takeFields(program, f)
         let body = letGoBody(f, keeps)
         bodies[i] = body
         return body
@@ -228,7 +234,7 @@ internal class LetGo(program: Program) {
                 for r in f.retRefs {
                     seen = Set()
                     unknown = []
-                    let lent = isLent(body, ret, r.offset)
+                    let lent = isLent(g, body, ret, r.offset)
                     for h in unknown {
                         if within.add(h) {
                             all.add(h)
@@ -249,6 +255,16 @@ internal class LetGo(program: Program) {
         unknown = []
     }
 
+    fun safeOf(f: Int, body: LetGoBody): Safe {
+        let known = body.safe
+        if known != null {
+            return known
+        }
+        let safe = safeReleases(program, program.functions[f], body.failing)
+        body.safe = safe
+        return safe
+    }
+
     // Whether, as far as was looked at, the release of what is at `p`, statement `k` of the block `b`
     // of the function `f`, may end an object.
     internal fun mayEnd(f: Int, b: Int, k: Int, p: Place): Bool {
@@ -256,7 +272,7 @@ internal class LetGo(program: Program) {
             return true
         }
         let body = bodies[f] ?? return true
-        if body.failing[b] {
+        if body.failing[b] or safeOf(f, body).has(b, k, p) {
             return false
         }
         if p.deref {
@@ -289,7 +305,7 @@ internal class LetGo(program: Program) {
         while true {
             seen = Set()
             unknown = []
-            let lent = isLent(body, l, offset)
+            let lent = isLent(f, body, l, offset)
             // What is not known yet is taken to be borrowed.
             if not lent or unknown.isEmpty {
                 return lent
@@ -298,10 +314,14 @@ internal class LetGo(program: Program) {
         }
     }
 
-    fun isLent(body: LetGoBody, l: Int, offset: Int): Bool {
+    fun isLent(f: Int, body: LetGoBody, l: Int, offset: Int): Bool {
         let slot = slotOf(false, l, offset)
         if not seen.add(slot) or body.held.contains(l) {
             return true
+        }
+        // The place it was read from holds something else since.
+        if safeOf(f, body).owners.contains(slot) {
+            return false
         }
         var any = body.lent.contains(l)
         for g in body.given[l] ?? [] {
@@ -309,7 +329,7 @@ internal class LetGo(program: Program) {
                 continue
             }
             any = true
-            if g.kind == GIVEN_NEW or (g.kind == GIVEN_CALL and not gives[g.slot]) {
+            if g.kind == GIVEN_NEW or g.kind == GIVEN_MOVED or (g.kind == GIVEN_CALL and not gives[g.slot]) {
                 return false
             }
             if g.kind == GIVEN_CALL and not settled[g.slot] {
@@ -321,7 +341,7 @@ internal class LetGo(program: Program) {
                     continue
                 }
                 let base = from / SLOT_BASE
-                let ok = if base % 2 == 1 then body.kept.contains(slot) else isLent(body, base / 2, from % SLOT_BASE)
+                let ok = if base % 2 == 1 then body.kept.contains(slot) else isLent(f, body, base / 2, from % SLOT_BASE)
                 if not ok {
                     return false
                 }
@@ -377,7 +397,11 @@ fun letGoBody(f: Function, keeps: List<Bool>): LetGoBody {
         }
     }
     for block in f.blocks {
+        var k = 0
         for s in block.stmts {
+            k += 1
+            let next = if k < block.stmts.count then block.stmts[k].kind else null
+            let loaded = { from: Place -> if from.deref and next != null and replaces(next, from) then GIVEN_MOVED else GIVEN_PLACE }
             match s.kind {
                 Stmt.Assign(to, rv)           -> match rv {
                     // Null holds nothing.
@@ -386,13 +410,13 @@ fun letGoBody(f: Function, keeps: List<Bool>): LetGoBody {
                             out.emptied.add(to.local)
                         }
                     }
-                    Rvalue.Use(Operand.Copy(from))             -> out.put(to, true, GIVEN_PLACE, slotAt(from))
+                    Rvalue.Use(Operand.Copy(from))             -> out.put(to, true, loaded(from), slotAt(from))
                     else                                       -> {
                         out.put(to, true, GIVEN_NEW, 0)
                         out.showAll(operandsOf(rv))
                     }
                 }
-                Stmt.Copy(dst, src)           -> out.put(dst, false, GIVEN_PLACE, slotAt(src))
+                Stmt.Copy(dst, src)           -> out.put(dst, false, loaded(src), slotAt(src))
                 Stmt.Call(dest, callee, args) -> {
                     out.showAll(args)
                     let first = if args.isEmpty then null else copiedPlace(args[0])
@@ -490,7 +514,7 @@ fun doneTo(s: Stmt, slot: Int): Int {
 
 // The blocks that go on to each block of `f`, among those reached when
 // nothing failed.
-fun cameFrom(f: Function, failing: List<Bool>): List<List<Int>> {
+internal fun cameFrom(f: Function, failing: List<Bool>): List<List<Int>> {
     var out: List<List<Int>> = f.blocks.map { _ -> [] }
     var b = 0
     for block in f.blocks {

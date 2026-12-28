@@ -11,7 +11,8 @@ import os
 import time.{Instant}
 
 /// The interval of a display refreshing `hz` times a second.
-pub fun refreshInterval(hz: f64): Duration = Duration(Int((1000000000.0 / (if hz >= 10 and hz <= 1000 then hz else 60)).round()))
+pub fun refreshInterval(hz: f64): Duration =
+    Duration(Int((1000000000.0 / (if hz >= 10 and hz <= 1000 then hz else 60)).round()))
 
 /// The refresh rate a shell paces at: `DOVY_UI_FPS`, else what the shell
 /// read from the display, else 60.
@@ -24,7 +25,7 @@ pub fun refreshRate(fromDisplay: f64 = 0): f64 {
 }
 
 /// When a shell runs its window's frames.
-pub class FramePacer(pub interval: Duration = refreshInterval(refreshRate())) {
+pub class FramePacer(pub var interval: Duration = refreshInterval(refreshRate())) {
     internal var next: Instant = Instant.now()
     internal var ran: Int = 0
 
@@ -52,7 +53,9 @@ pub class FramePacer(pub interval: Duration = refreshInterval(refreshRate())) {
     pub fun wait(w: Window, now: Instant): Duration {
         if w.moving {
             let left = next - now
-            return if left < Duration(0) then Duration(0) else (if left > inputStep then inputStep else left)
+            return if left < Duration(0) then Duration(0) else (
+                if left > inputStep then inputStep else left
+            )
         }
         return inputStep
     }

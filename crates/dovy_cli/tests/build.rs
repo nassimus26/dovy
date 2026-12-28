@@ -100,6 +100,21 @@ fn single_file() {
     assert_eq!(stdout(&run), "from a file\n");
 }
 
+/// A program that a signal stops: `dovy run` names the signal, and gives
+/// the status a shell gives (18.1).
+#[cfg(unix)]
+#[test]
+fn run_names_the_signal_that_stopped_the_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (n, name) in [(11, "SIGSEGV (segmentation fault)"), (6, "SIGABRT (aborted)")] {
+        let program = "@Foreign(\"raise\", writes = false)\nunsafe fun cRaise(n: c.Int): c.Int\n\nfun main() {\n    let _ = unsafe { cRaise(NUMBER) }\n}\n";
+        std::fs::write(tmp.path().join("t.dovy"), program.replace("NUMBER", &n.to_string())).unwrap();
+        let run = dovy(tmp.path(), &["run", "t.dovy"]);
+        assert_eq!(stderr(&run), format!("error: the program was stopped by {name}\n"));
+        assert_eq!(run.status.code(), Some(128 + n));
+    }
+}
+
 /// `--timings` names each phase of the build, with its share (chapter
 /// 21.3), on the standard error, leaving the program's output alone.
 #[test]
@@ -1379,7 +1394,7 @@ fn the_kafka_package_passes_its_tests() {
     let out = dovy(&root, &["test", "--group", "kafka"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let both = stdout(&out) + &stderr(&out);
-    assert!(both.contains("8 passed, 0 failed"), "{both}");
+    assert!(both.contains("10 passed, 0 failed"), "{both}");
 }
 
 /// Whether the shared library `name` (`libxgboost`) is installed where

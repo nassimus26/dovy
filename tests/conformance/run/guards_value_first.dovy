@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A change of a part of a guarded or constrained field whose index,
+// argument or right side changes the same field (4.4): they are computed
+// first, as for any other field, and no change is lost.
+
+value Point(pub x: Int, pub y: Int) : Add<Point, Point> {
+    pub fun add(other: Point): Point = Point(x + other.x, y + other.y)
+}
+
+value Info(pub at: Point, pub note: String? = null, pub tags: List<Int> = [])
+
+class Bag(
+    pub var m: Map<String, Int> = [:],
+    pub var l: List<Int> = [1, 2],
+    pub var rows: List<List<Int>> = [[1], [2]],
+    pub var i: Info = Info(Point(1, 1)),
+    @Length(max = 20) pub var short: List<Int> = [1, 2]
+) {
+    set m(x) {
+        require(x.count < 99, "too many")
+        field = x
+    }
+    set l(x) {
+        require(x.count <= 30, "${x.count} are too many")
+        field = x
+    }
+    set rows(x) {
+        require(x.count < 99, "too many rows")
+        field = x
+    }
+    set i(x) {
+        require(x.at.x < 100000, "too far")
+        field = x
+    }
+
+    var n: Int = 10
+
+    pub fun next(what: String): Int {
+        n += 1
+        print("$what is computed")
+        m["seen$n"] = n
+        l.add(n)
+        rows.add([n])
+        short.add(n)
+        i = Info(Point(i.at.x + 100, n), i.note, [n])
+        return n - 10
+    }
+
+    pub fun index(): Int {
+        next("the index")
+        return 0
+    }
+}
+
+fun main() {
+    let b = Bag()
+    b.m["a"] = b.next("a value")
+    print(b.m)
+    b.m["b"] ??= b.next("a value")
+    print(b.m)
+
+    b.l = [1, 2]
+    b.l.add(b.next("an argument"))
+    b.l[b.index()] = b.next("a value")
+    print(b.l)
+    b.l = [1, 2]
+    b.l[0] += b.next("a value")
+    b.l.insert(b.index(), b.next("an argument"))
+    print(b.l)
+
+    b.rows = [[1], [2]]
+    b.rows[b.index()].add(b.next("an argument"))
+    b.rows[b.index()][b.index()] = 7
+    print(b.rows)
+
+    b.short = [1, 2]
+    b.short.add(b.next("an argument"))
+    b.short[0] = b.next("a value")
+    print(b.short)
+
+    b.i = Info(Point(1, 1))
+    b.i.at.x += b.next("a value")
+    print(b.i)
+    b.i = Info(Point(1, 1))
+    b.i.at += Point(b.next("a value"), 1)
+    b.i.note ??= "note ${b.next("a value")}"
+    b.i.note ??= "note ${b.next("not reached")}"
+    b.i.tags.add(b.next("an argument"))
+    print(b.i)
+
+    b.l = (1..29).toList()
+    let e = catchFailure { b.l.add(b.next("an argument")) }.err()
+    if e != null {
+        print("stopped: ${e.message}")
+    }
+    print(b.l.count)
+}

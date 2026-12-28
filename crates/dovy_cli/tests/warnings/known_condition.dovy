@@ -253,6 +253,23 @@ fun measured(s: Share, x: f64, name: Name, other: String, p: Part) {
     }
 }
 
+// A text written in the program is spared, as a number is.
+fun texts(given: String) {
+    let password = "rose"
+    if password == "tulip" { print("in") } else { print("out") }
+    if password == "rose" { print("in") }
+    if password.isEmpty { print("empty") }
+    if password.byteCount > 3 { print("long") }
+    var word = "rose"
+    if word == "tulip" { print("a tulip") } // warned
+    if given == "abc" {
+        if given.byteCount == 3 { print("three") } // warned
+        if given.isEmpty { print("never") } // warned
+    }
+    if given.isEmpty then return
+    if given == "" { print("never") } // warned
+}
+
 // A field meets the condition of its type.
 value Address(port: Port, names: Names, share: Share)
 
@@ -289,6 +306,7 @@ fun main() {
     stated(4, [1], ["Ada": 36])
     told(3)
     measured(0.5, 2.0, "a", "b", Part(3.0, "x"))
+    texts("abc")
     conditioned(Address(80, ["a"], 0.5), Listener(1, 2))
     fields(Line(Point(1, 2, u8(3)), [4]), Box(2, 3))
     Server(8080, "a").check()
@@ -340,4 +358,87 @@ fun risingAfter(xs: List<Int>): Int {
     var ys = xs
     while not isRising(ys) { ys = ys.sorted() }
     return if isRising(ys) then 1 else 2 // warned
+}
+
+// What a text or an enum is the same as.
+enum Color { Red, Green, Blue }
+
+fun sameText(s: String, t: String): Int {
+    if s == "a" {
+        if s == "b" { return 2 } // warned
+        if s == "a" { return 1 } // warned
+    }
+    if s == t {
+        if t == s { return 3 } // warned
+    }
+    if s.isEmpty { return 4 }
+    return if s != "" then 5 else 6 // warned
+}
+
+fun sameEnum(c: Color): Int {
+    if c == Color.Red { return 1 }
+    if c != Color.Red { // warned
+        return 2
+    }
+    return 3
+}
+
+fun sameArm(c: Color): Int {
+    if c == Color.Green {
+        return match c {
+            Color.Red -> 1 // warned
+            else      -> 2
+        }
+    }
+    return 4
+}
+
+fun sameCount(xs: List<Int>): Int {
+    if xs.isEmpty { return 0 }
+    let ys = xs.sorted()
+    if ys.isEmpty { return 1 } // warned
+    let zs = ys.map { it + 1 }
+    return if zs.count > 0 then 2 else 3 // warned
+}
+
+fun sameAgain(s: String, t: String, c: Color, xs: List<Int>): Int {
+    var u = s
+    if u == "a" {
+        u = t
+        if u == "a" { return 1 }
+    }
+    if s != "a" {
+        if s == "b" { return 2 }
+        if s.isEmpty { return 3 }
+    }
+    if c != Color.Red {
+        if c == Color.Green { return 4 }
+    }
+    if c == Color.Blue {
+        // Each variant has its arm: none can go.
+        return match c {
+            Color.Red   -> 7
+            Color.Green -> 8
+            Color.Blue  -> 9
+        }
+    }
+    if not xs.isEmpty {
+        if xs.filter({ it > 1 }).isEmpty { return 5 }
+    }
+    return 6
+}
+
+// An enum with an `==` of its own answers as it likes.
+enum Mood : Eq {
+    Good,
+    Bad
+
+    fun equals(other: Mood): Bool = false
+}
+
+fun sameMood(m: Mood): Int {
+    if m == Mood.Good {
+        if m == Mood.Good { return 1 }
+    }
+    return 2
 }

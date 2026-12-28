@@ -194,7 +194,7 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
         .map(|f| dovy_mir::SourceFile { display: f.display.clone(), path: f.path.display().to_string() })
         .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
         .collect();
-    let program = dovy_mir::lower::lower_for(&hir, &[unit.name.as_str()], 8, files, &locate, None);
+    let mut program = dovy_mir::lower::lower_for(&hir, &[unit.name.as_str()], 8, files, &locate, None);
 
     // The name of the function at `loc`, where its position is.
     let named = |loc: &dovy_mir::Loc, name: &str| {
@@ -224,25 +224,19 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
         return Err(());
     }
     // `@NoAlloc` and `@NoFail` (11.6), proved on the lowered program.
-    let breaches = dovy_mir::effects::check(&program, dovy_hir::facts::bare_main());
+    let mut breaches = dovy_mir::effects::check(&mut program, dovy_hir::facts::bare_main());
+    for b in &breaches {
+        let f = &program.functions[b.func.0 as usize];
+        // The function's name, or the call in it that is at fault.
+        let (file, range, _) = match &b.at {
+            Some(at) => named(at, "\0"),
+            None => named(&f.loc, &f.name),
+        };
+        let d = diag::Diagnostic { source: &sources[file], range, message: &b.message, help: Some(&b.help) };
+        eprint!("{}", if b.possible { diag::render_warning(&d) } else { diag::render(&d) });
+    }
+    breaches.retain(|b| !b.possible);
     if !breaches.is_empty() {
-        for b in &breaches {
-            let f = &program.functions[b.func.0 as usize];
-            // The function's name, or the call in it that is at fault.
-            let (file, range, _) = match &b.at {
-                Some(at) => named(at, "\0"),
-                None => named(&f.loc, &f.name),
-            };
-            eprint!(
-                "{}",
-                diag::render(&diag::Diagnostic {
-                    source: &sources[file],
-                    range,
-                    message: &b.message,
-                    help: Some(&b.help)
-                })
-            );
-        }
         could_not(breaches.len());
         return Err(());
     }

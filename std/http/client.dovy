@@ -34,8 +34,10 @@ pub class Client(
     pub var opened: Int = 0
 
     // Send a request, on a kept connection to its origin when there is
-    // one. A kept connection that the server closed meanwhile is replaced
-    // once, for a request that has not reached it.
+    // one. When a kept connection turns out to be closed, a request whose
+    // method may be repeated (`GET`, `PUT`, `DELETE`, not `POST`) is sent
+    // once more on a new one; another gives the error, since the server may
+    // have done what it asks.
     pub fun send(method: String, url: String, body: Bytes = Bytes.empty(), headers: Headers = Headers()): Result<Response, HttpError> {
         let responses = sendAll([ClientRequest(method, url, body, headers)])?
         return Ok(responses[0])
@@ -82,7 +84,7 @@ pub class Client(
             }
         }
         var reused = true
-        var p = take(origin)
+        var p = takeLive(origin)
         if p == null {
             p = connect(u)?
             reused = false
@@ -92,7 +94,8 @@ pub class Client(
             Ok(responses) -> return Ok(responses)
             Err(e) -> {
                 first.conn.close()
-                if not reused {
+                let repeats = requests.all { isRepeatable(it.method) }
+                if not reused or not repeats {
                     return Err(e)
                 }
             }
@@ -115,7 +118,7 @@ pub class Client(
     pub fun stream(method: String, url: String, headers: Headers = Headers()): Result<ClientStream, HttpError> {
         let u = Url.parse(url)?
         let origin = originOf(u)
-        var p = take(origin)
+        var p = takeLive(origin)
         if p == null {
             p = connect(u)?
         }
@@ -147,6 +150,21 @@ pub class Client(
             if idle[i].origin == origin {
                 return idle.removeAt(i)
             }
+        }
+        return null
+    }
+
+    // A kept connection that still answers, and that sent nothing since its
+    // last answer but what HTTP/2 allows.
+    internal fun takeLive(origin: String): Pooled? {
+        while true {
+            let p = take(origin) ?? return null
+            let h2 = p.h2
+            let lives = if h2 == null { p.wire.isQuiet() } else { (timeout(1s) { heardAll(p, h2) }) == true }
+            if lives {
+                return p
+            }
+            p.conn.close()
         }
         return null
     }
@@ -197,16 +215,23 @@ pub class Client(
         var responses: List<Response> = []
         var open = true
         for r in requests {
-            if not open {
+            if not open or (not responses.isEmpty and not p.wire.isQuiet()) {
+                p.conn.close()
                 let fresh = connect(Url.parse(r.url)?)?
-                responses.addAll(exchange(fresh, origin, requests.drop(responses.count))?)
+                match exchange(fresh, origin, requests.drop(responses.count)) {
+                    Ok(rest) -> responses.addAll(rest)
+                    Err(e) -> {
+                        fresh.conn.close()
+                        return Err(e)
+                    }
+                }
                 return Ok(responses)
             }
             let u = Url.parse(r.url)?
             p.conn.write(encodeRequest(r.method, u, r.headers, r.body, true, p.absolute, p.proxyAuth))?
-            let response = readResponse(p.wire, r.method == "HEAD")?
+            let (response, keeps) = readAnswer(p.wire, r.method == "HEAD")?
             responses.add(response)
-            open = (response.headers.get("connection") ?? "").lower() != "close"
+            open = keeps
         }
         if open {
             keep(p)
@@ -215,6 +240,25 @@ pub class Client(
         }
         return Ok(responses)
     }
+}
+
+// Handle the frames that came since the last answer: whether the connection
+// can take another request. One for a stream that is not open yet is an
+// error now, and would be taken for the answer once it is.
+fun heardAll(p: Pooled, h2: H2Conn): Bool {
+    while not h2.goingAway {
+        if p.wire.hasBuffered {
+            if h2.step().ok() != true {
+                return false
+            }
+        } else {
+            let more = __withoutWaiting { p.wire.fill() } ?? return true
+            if more.ok() != true {
+                return false
+            }
+        }
+    }
+    return false
 }
 
 internal fun originOf(u: Url): String = "${u.scheme}://${u.host}:${u.port}"

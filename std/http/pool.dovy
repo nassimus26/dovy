@@ -102,7 +102,7 @@ internal fun framingOf(headers: Headers, otherwise: Int): Result<Int, HttpError>
 }
 
 // The number that decimal digits alone write, or -1.
-fun digitsOf(text: String): Int {
+internal fun digitsOf(text: String): Int {
     if text == "" or text.byteCount > 18 {
         return -1
     }
@@ -565,7 +565,6 @@ fun runConnection(first: Order, origin: String, id: Int, tls: TlsConfig, proxy: 
         if not keeps {
             break
         }
-        let since = Instant.now().nanos
         var next: Order? = timeout(idleFor) { orders.receive() } ?? null
         if next == null and not idle.withdraw(id) {
             // Taken at that moment, or the pool has closed.
@@ -573,10 +572,9 @@ fun runConnection(first: Order, origin: String, id: Int, tls: TlsConfig, proxy: 
         }
         order = next ?? break
         reused = true
-        // After a while the service may have closed it: bytes, or their
-        // end, are there to read when it has.
-        let heard = if Instant.now().nanos - since > STALE { timeout(1ms) { line.wire.fill() } } else { null }
-        if heard != null {
+        // The service may have closed it: bytes, or their end, are there
+        // to read when it has.
+        if not line.wire.isQuiet() {
             line.conn.close()
             line = match connected(order.url, tls, proxy) {
                 Ok(l) -> l
@@ -590,8 +588,6 @@ fun runConnection(first: Order, origin: String, id: Int, tls: TlsConfig, proxy: 
     }
     line.conn.close()
 }
-
-const STALE: Int = 1_000_000_000
 
 value Carried(keeps: Bool, trailers: Headers)
 
@@ -671,6 +667,7 @@ internal fun responseHead(wire: Wire): Result<(Int, Headers, String), HttpError>
 // A request's first line and headers, for a body of `length` bytes, or in
 // chunks when it is -1; `upgrade` names the protocol to change to.
 internal fun requestHead(method: String, u: Url, headers: Headers, length: Int, absolute: Bool, auth: String, upgrade: String = ""): Bytes {
+    checkedLine(method, u)
     let standard = (u.scheme == "http" and u.port == 80) or (u.scheme == "https" and u.port == 443)
     let host = if standard { u.host } else { "${u.host}:${u.port}" }
     let out = StringBuilder()

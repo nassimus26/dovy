@@ -402,8 +402,13 @@ impl FnLower<'_, '_> {
     /// changes it: each list on the way is checked and made its block's
     /// only user, as a write to it does. Nothing else may run between
     /// this and the call.
-    pub(super) fn path_slot(&mut self, path: &[(ExprId, ExprId)], indices: &[Operand]) -> Option<Operand> {
-        let mut p = self.place(path[0].0)?;
+    pub(super) fn path_slot(
+        &mut self,
+        path: &[(ExprId, ExprId)],
+        indices: &[Operand],
+        holding: Option<bool>,
+    ) -> Option<Operand> {
+        let mut p = self.held_place(path[0].0, holding)?;
         for (&(list, _), &index) in path.iter().zip(indices) {
             let lt = self.ty(list);
             let elem = self.l.list_elem(lt)?;
@@ -924,9 +929,12 @@ impl FnLower<'_, '_> {
                     self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
                     self.term_to(Terminator::Goto(join), join);
                 } else {
-                    self.release(Val::Op(p), lt);
+                    // Emptied first: a `close()` that an element runs may
+                    // give the variable another list.
+                    let old = self.ptr_local(p);
                     let null = self.int(0, MTy::Ptr);
                     self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                    self.release(Val::Op(Operand::Copy(Place::local(old, MTy::Ptr))), lt);
                 }
                 Val::None
             }

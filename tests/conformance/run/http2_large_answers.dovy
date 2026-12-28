@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Large answers on one HTTP/2 connection (chapter 17.5): once a route is
+// known for them, the server prepares about 16 MB ahead of a client that
+// takes none, not an answer for each of its 100 requests. When the client
+// opens its window again, every request is answered. Frames are written by
+// hand, in the clear.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+const PAGE: Int = 2000000
+
+shared class Made() {
+    var count = 0
+
+    pub fun one() {
+        count += 1
+    }
+
+    pub get soFar: Int = count
+}
+
+fun frame(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(payload.count >> 16)).add(
+        u8((payload.count >> 8) & 255),
+    ).add(u8(payload.count & 255))
+    out.add(u8(kind)).add(u8(flags))
+    out.addU32(stream, true)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+fun number(n: Int): Bytes = ByteBuffer().addU32(n, true).toBytes()
+
+// `GET /`.
+fun get(stream: Int): Bytes = frame(1, 5, stream, Bytes.fromHex("828684") ?? fail("bad hex"))
+
+// Reads until `n` more streams have ended: how many did.
+fun ends(conn: TcpStream, n: Int): Result<Int, NetError> {
+    var got = Bytes.empty()
+    var ended = 0
+    while ended < n {
+        let more = conn.read()?
+        if more.isEmpty {
+            break
+        }
+        got = got + more
+        var at = 0
+        while at + 9 <= got.count and at + 9 + (got.readU32(at, true) >> 8) <= got.count {
+            let size = got.readU32(at, true) >> 8
+            if got[at + 3] == u8(0) {
+                if Int(got[at + 4]) & 1 == 1 {
+                    ended += 1
+                }
+            }
+            at += 9 + size
+        }
+        got = got.drop(at)
+    }
+    return Ok(ended)
+}
+
+fun main(): Result<Unit, HttpError> {
+    let made = Made()
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let page = "x".repeat(PAGE)
+    let router = Router().get("/") { req ->
+        made.one()
+        Response.text(page)
+    }
+    let serving = async { server.serve(router, connections = 1) }
+    let conn = TcpStream.connect("127.0.0.1", port).orFail("connect")
+
+    // Windows of 1 GB for the streams, and room for one page: its size is
+    // known then.
+    let first = ByteBuffer()
+    first.addText("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    first.addBytes(frame(4, 0, 0, ByteBuffer().addU16(4, true).addU32(1000000000, true).toBytes()))
+    first.addBytes(frame(8, 0, 0, number(PAGE - 65535))).addBytes(get(1))
+    conn.write(first.toBytes()).orFail("write")
+    print("${ends(conn, 1).orFail("read")} page")
+
+    // 100 more, for which there is no window.
+    let many = ByteBuffer()
+    for i in 1..100 {
+        many.addBytes(get(2 * i + 1))
+    }
+    conn.write(many.toBytes()).orFail("write")
+    sleep(500ms)
+    print("prepared at most 8 more: ${made.soFar <= 9}")
+
+    conn.write(frame(8, 0, 0, number(1000000000))).orFail("write")
+    print("${ends(conn, 100).orFail("read")} pages")
+    conn.close()
+    (await serving)?
+    return Ok(Unit)
+}

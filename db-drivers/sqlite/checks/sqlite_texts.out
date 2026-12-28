@@ -1,0 +1,18 @@
+[] Ok(Exec(rows=0, lastId=null)) 0 1
+[ ] Ok(Exec(rows=0, lastId=null)) 0 1
+[;] Ok(Exec(rows=0, lastId=null)) 0 1
+[;;\n;] Ok(Exec(rows=0, lastId=null)) 0 1
+[-- nothing] Ok(Exec(rows=0, lastId=null)) 0 1
+[/* x */] Ok(Exec(rows=0, lastId=null)) 0 1
+[/* never ends] Ok(Exec(rows=0, lastId=null)) 0 1
+[/* a */ ; -- b] Ok(Exec(rows=0, lastId=null)) 0 1
+in a transaction: Ok(())
+Syntax: one statement at a time: `insert into t values ('b')` comes after the first
+Syntax: one statement at a time: `; /* c */ insert into t values ('b')` comes after the first
+Syntax: one statement at a time: `/* /* */ insert into t values ('b')` comes after the first
+Syntax: near "insert": syntax error [1]
+Syntax: the statement holds a zero byte, where SQLite would end it
+one: Ok(Exec(rows=1, lastId=2))
+kept: 4 false
+one: 3 false
+a\0b\0: 4 true

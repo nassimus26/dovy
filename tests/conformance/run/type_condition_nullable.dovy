@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value that may be null, given where a `Port?` is asked: it is tested
+// where it is one (32.2).
+
+type Port = Int where 1 <= it and it <= 65535
+value Server(name: String, port: Port?)
+
+fun port(s: String): Port? = s.toInt()
+fun show(p: Port?): String = if p == null then "none" else "port $p"
+
+fun attempt(f: () -> String) {
+    match catchFailure(f) {
+        Ok(n) -> print(n)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    for s in ["80", "0", "x"] {
+        attempt { show(port(s)) }
+        attempt {
+            let p: Port? = s.toInt()
+            show(p)
+        }
+        attempt { show(s.toInt()) }
+        attempt { "${Server("a", s.toInt()).port}" }
+        attempt {
+            var p: Port? = null
+            p = s.toInt()
+            show(p)
+        }
+    }
+    let known: Int? = if port("80") != null { 443 } else { null }
+    let q: Port? = known
+    print(show(q))
+}

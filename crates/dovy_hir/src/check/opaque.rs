@@ -40,6 +40,19 @@ pub(crate) fn said_true(place: usize) -> Form {
     Form::One(Ineq { terms: smallvec![(place, -1)], k: Exact::new(-1) })
 }
 
+/// The function that stands for `==`: its two arguments are the same text,
+/// or the same variant of an enum.
+const SAME: FuncId = FuncId(u32::MAX);
+
+/// The text `s` as a message writes it. A long one, or one with an escape,
+/// is not shown.
+pub(super) fn shown_text(s: &str) -> String {
+    if s.len() > 40 || s.chars().any(|c| c.is_control() || "\"\\$".contains(c)) {
+        return "\u{1}".into();
+    }
+    format!("\"{s}\"")
+}
+
 /// Whether a part of `f` is a call of a predicate.
 pub(super) fn is_opaque(f: &Form) -> bool {
     f.places().into_iter().any(|p| p >= CALLED)
@@ -58,10 +71,13 @@ pub(super) enum Arg {
 pub(super) enum Name {
     Local(LocalId),
     At(ExprId),
+    /// A text, or a variant without fields: its number among those written
+    /// in the source.
+    Written(u32),
 }
 
 /// The values and the calls of a body. Nothing is kept while no function
-/// is called by a clause.
+/// is called by a clause, and no test could be settled by another `==`.
 #[derive(Default)]
 pub(super) struct Opaque {
     pub on: bool,
@@ -69,6 +85,17 @@ pub(super) struct Opaque {
     pub calls: Vec<(FuncId, Vec<Arg>)>,
     /// The value each expression gave when it was last read.
     pub given: std::collections::HashMap<ExprId, Arg>,
+    /// The texts and the variants written in the source.
+    pub written: std::collections::HashMap<Written, u32>,
+    /// How each of these is written.
+    pub texts: Vec<String>,
+}
+
+/// A value written in the source, which differs from every other one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Written {
+    Text(String),
+    Variant(AdtId, usize),
 }
 
 impl Opaque {
@@ -125,7 +152,7 @@ impl State {
 impl Flow<'_, '_> {
     /// `l`, or the field of it at `path`, was changed: it holds another
     /// value, and so do its parts and what it is a part of.
-    pub(super) fn forget_values(&mut self, l: LocalId, path: &[usize]) {
+    pub(super) fn forget_said(&mut self, l: LocalId, path: &[usize]) {
         self.st.values.retain(|k, _| k.0 != l || !(k.1.starts_with(path) || path.starts_with(&k.1)));
     }
 
@@ -138,6 +165,7 @@ impl Flow<'_, '_> {
                 && at.1.is_empty()
                 && named(at.0)
                 && !matches!(self.opaque.names[n as usize], Name::Local(l) if named(l))
+                && !self.is_of_source(v)
             {
                 self.opaque.names[n as usize] = Name::Local(at.0);
             }
@@ -175,7 +203,7 @@ impl Flow<'_, '_> {
         let known = match *self.ck.kind(e) {
             ExprKind::Lit(Lit::Int(n)) => Some(Arg::Number(n)),
             ExprKind::Local(l) if self.is_place(l) => Some(self.held((l, Vec::new()), Name::Local(l))),
-            ExprKind::Field { .. } => self.field_path(e).map(|at| self.held(at, Name::At(e))),
+            ExprKind::Field { .. } | ExprKind::Call { .. } => self.field_path(e).map(|at| self.held(at, Name::At(e))),
             ExprKind::NonNull(x) | ExprKind::Lift(x) => self.opaque.given.get(&x).copied(),
             ExprKind::Block { tail: Some(x), .. } => self.opaque.given.get(&x).copied(),
             _ => None,
@@ -213,6 +241,84 @@ impl Flow<'_, '_> {
         Some(said_true(self.opaque.call(func, args)))
     }
 
+    /// The value of `w`, written in the source.
+    pub(super) fn written(&mut self, w: Written) -> Arg {
+        if let Some(&n) = self.opaque.written.get(&w) {
+            return Arg::Value(n);
+        }
+        let text = match &w {
+            Written::Text(s) => shown_text(s),
+            Written::Variant(a, v) => {
+                let def = self.ck.cx.hir.adt(*a);
+                format!("{}.{}", def.name, def.variants[*v].name)
+            }
+        };
+        self.opaque.texts.push(text);
+        let n = self.opaque.fresh(Name::Written(self.opaque.texts.len() as u32 - 1));
+        self.opaque.written.insert(w, n);
+        Arg::Value(n)
+    }
+
+    /// That `v` is `w`, a value written in the source: it is then none of
+    /// the others, which is said of the one it is known to be.
+    pub(super) fn is_written_as(&mut self, v: Arg, w: Arg) -> Form {
+        let is = said_true(self.opaque.call(SAME, vec![v, w]));
+        let known = |f: &Rc<Fact>| {
+            let Form::One(i) = &f.form else { return None };
+            let (func, args) = self.opaque.calls.get(i.terms[0].0.checked_sub(CALLED)?)?;
+            let other = *func == SAME && i.terms[0].1 < 0 && args[0] == v && args[1] != w;
+            (other && self.is_of_source(args[1])).then(|| f.form.contrary())
+        };
+        match self.st.said.list.iter().find_map(known) {
+            Some(not) => Form::All(vec![is, not]),
+            None => is,
+        }
+    }
+
+    fn is_of_source(&self, v: Arg) -> bool {
+        matches!(v, Arg::Value(n) if matches!(self.opaque.names[n as usize], Name::Written(_)))
+    }
+
+    /// What `a == b` says when it compares two texts or two enums: what is
+    /// known where it holds, and that they are the same, alone, when this
+    /// is kept. `counts` are the lengths of two texts.
+    pub(super) fn same(
+        &mut self,
+        a: ExprId,
+        b: ExprId,
+        counts: Option<(Linear, Linear)>,
+    ) -> Option<(Form, Option<Form>)> {
+        let lengths = counts.and_then(|(a, b)| a.equals(&b));
+        if [a, b].iter().any(|e| matches!(self.ck.kind(*e), ExprKind::Lit(Lit::Str(s)) if s.is_empty())) {
+            return lengths.map(|f| (f.clone(), Some(f)));
+        }
+        if !self.opaque.on {
+            return lengths.map(|f| (f, None));
+        }
+        let source = [a, b].map(|e| written_at(self.ck, e).map(|w| self.written(w)));
+        let is = match source {
+            [Some(_), Some(_)] => return None,
+            [None, Some(w)] => self.is_written_as(*self.opaque.given.get(&a)?, w),
+            [Some(w), None] => self.is_written_as(*self.opaque.given.get(&b)?, w),
+            [None, None] => {
+                let ty = self.ck.ty(a);
+                let (Arg::Value(x), Arg::Value(y)) = (*self.opaque.given.get(&a)?, *self.opaque.given.get(&b)?) else {
+                    return None;
+                };
+                if x == y || ty != Ty::Str && !self.ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| is_plain(self.ck, a)) {
+                    return None;
+                }
+                said_true(self.opaque.call(SAME, vec![Arg::Value(x.min(y)), Arg::Value(x.max(y))]))
+            }
+        };
+        let whole = match lengths {
+            // Where they are the same, so are their lengths.
+            Some(f) if !self.st.knows(&is) => Form::All(vec![is.clone(), f]),
+            _ => is.clone(),
+        };
+        Some((whole, Some(is)))
+    }
+
     fn lasts(&mut self, e: ExprId) -> bool {
         let ty = self.ck.ty(e);
         let hir = &mut self.ck.cx.hir;
@@ -244,15 +350,36 @@ impl Flow<'_, '_> {
 
     /// What the parameters of the function hold in its body.
     pub(super) fn own_value(&mut self, i: usize) -> Option<Arg> {
-        let l = self.ck.own_params()[i];
+        let l = self.ck.named_params()[i];
+        self.local_value(l)
+    }
+
+    fn local_value(&mut self, l: LocalId) -> Option<Arg> {
         self.is_place(l).then(|| self.held((l, Vec::new()), Name::Local(l)))
+    }
+
+    /// What the variable or the field `e` holds now.
+    pub(super) fn value_at(&mut self, e: ExprId) -> Option<Arg> {
+        if let ExprKind::Local(l) = *self.ck.kind(e) {
+            return self.local_value(l);
+        }
+        let at = self.field_path(e)?;
+        Some(self.held(at, Name::At(e)))
+    }
+
+    /// What the call of `pledge` gives its parameter `i`: an `inout` one
+    /// begins with what its place holds. With no `i`, its result.
+    pub(super) fn pledged_value(&mut self, pledge: &Pledge, i: Option<usize>) -> Option<Arg> {
+        let Some(i) = i else { return self.local_value(pledge.gave.flatten()?) };
+        let Some((l, _)) = pledge.args[i] else { return self.value_at(pledge.places[i]?) };
+        self.st.values.get(&(l, Vec::new())).copied().or_else(|| self.local_value(l))
     }
 
     /// The clause `c` a call must meet, which has an opaque part: known
     /// here, or an error, since the compiler never runs a predicate the
     /// program did not write there.
     pub(super) fn pledged_opaque(&mut self, c: &Clause, pledge: &Pledge, each: Option<Vec<Linear>>) {
-        let calls = self.calls_of(c, |f, i| f.st.values.get(&(pledge.args[i?]?.0, Vec::new())).copied());
+        let calls = self.calls_of(c, |f, i| f.pledged_value(pledge, i));
         let goal = each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls));
         let known = !self.st.live || goal.as_ref().is_some_and(|g| self.st.knows(g));
         if self.trying > 0 {
@@ -275,7 +402,9 @@ impl Flow<'_, '_> {
         let mut out = Vec::new();
         for c in &clauses {
             let each = c.named.iter().map(|_| what.cloned()).collect::<Option<Vec<_>>>();
+            let each = each.and_then(|each| self.parted(c, each));
             let calls = self.calls_of(c, |_, _| v);
+            let each = each.and_then(|each| self.parted(c, each));
             out.push(each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls)));
         }
         out
@@ -321,7 +450,7 @@ impl Flow<'_, '_> {
     /// `isOrdered(xs)`, or `not isOrdered(xs)`.
     pub(super) fn shown_call(&self, i: &Ineq) -> String {
         let (func, args) = &self.opaque.calls[i.terms[0].0 - CALLED];
-        let args: Vec<String> = args
+        let shown: Vec<String> = args
             .iter()
             .map(|a| match *a {
                 Arg::Number(n) => n.to_string(),
@@ -330,11 +459,15 @@ impl Flow<'_, '_> {
                     Name::Local(l) if self.ck.body.locals[l.0 as usize].name == "<temp>" => "...".into(),
                     Name::Local(l) => self.ck.body.locals[l.0 as usize].name.clone(),
                     Name::At(e) => crate::facts_report::text_at(self.ck.range(e)),
+                    Name::Written(n) => self.opaque.texts[n as usize].clone(),
                 },
             })
             .collect();
-        let not = if i.terms[0].1 > 0 { "not " } else { "" };
-        format!("{not}{}({})", self.ck.short_name(*func), args.join(", "))
+        let no = i.terms[0].1 > 0;
+        if *func == SAME {
+            return shown.join(if no { " != " } else { " == " });
+        }
+        format!("{}{}({})", if no { "not " } else { "" }, self.ck.short_name(*func), shown.join(", "))
     }
 
     /// The values and the opaque facts where `a` and `b` meet: a local
@@ -393,6 +526,21 @@ impl Flow<'_, '_> {
         }
         Some(Form::One(Ineq { terms: smallvec![(self.opaque.call(func, args), c)], k: i.k }))
     }
+}
+
+/// The text, or the variant without fields, that `e` writes.
+pub(super) fn written_at(ck: &BodyCk, e: ExprId) -> Option<Written> {
+    match ck.kind(e) {
+        ExprKind::Lit(Lit::Str(s)) => Some(Written::Text(s.to_string())),
+        ExprKind::Variant { adt, variant, fields } if fields.is_empty() => Some(Written::Variant(*adt, *variant)),
+        _ => None,
+    }
+}
+
+/// Whether no variant of the enum `a` has a field.
+fn is_plain(ck: &BodyCk, a: AdtId) -> bool {
+    let def = ck.cx.hir.adt(a);
+    def.kind == AdtKind::Enum && def.variants.iter().all(|v| v.fields.is_empty())
 }
 
 impl BodyCk<'_> {
@@ -454,7 +602,7 @@ impl BodyCk<'_> {
         let name = self.short_name(pledge.func);
         // The test, with the caller's own names, where every argument has one.
         let named = |g: &Given| match *g {
-            Given::Param(i) => match *self.kind(pledge.args[i]?.1) {
+            Given::Param(i) => match *self.kind(pledge.args[i].map(|a| a.1).or(pledge.places[i])?) {
                 ExprKind::Local(l) => Some(self.body.locals[l.0 as usize].name.clone()).filter(|n| n != "<temp>"),
                 _ => None,
             },
@@ -464,13 +612,17 @@ impl BodyCk<'_> {
         let test = match (&c.said, c.calls.as_slice()) {
             (Said::Call(_), [call]) => {
                 let args = call.args.iter().map(named).collect::<Option<Vec<_>>>();
-                args.map(|a| format!("{}({})", call.name, a.join(", ")))
+                let it = call.args.iter().find(|a| !matches!(a, Given::Number(_)));
+                match &call.of {
+                    Some(of) => it.and_then(named).map(|it| format!("{it} is {of}")),
+                    None => args.map(|a| format!("{}({})", call.name, a.join(", "))),
+                }
             }
             _ => None,
         };
         let help = match test {
             Some(t) => format!("test it before the call: `if {t} {{ ... }}`, or `require({t})`"),
-            None => format!("keep each argument in a `let`, and test `{}` on them before the call", c.text),
+            None => format!("keep each argument in a variable, and test `{}` on them before the call", c.text),
         };
         self.error_help(pledge.call, format!("`{name}` requires `{}`, which is not known here", c.text), help);
     }
@@ -534,21 +686,6 @@ pub(crate) fn lasting(hir: &mut Hir, plain: &[AdtId], ty: Ty) -> bool {
 /// Finds the functions the clauses call, once every declaration is known,
 /// and refuses a call that could never be a fact.
 pub(crate) fn resolve(cx: &mut Cx) {
-    let mut funcs: Vec<FuncId> = cx.hir.contracts.keys().copied().collect();
-    funcs.sort_by_key(|f| f.0);
-    for f in funcs {
-        let mut clauses = cx.hir.contracts.remove(&f).unwrap_or_default();
-        let def = &cx.hir.funcs[f.0 as usize];
-        let file = def.span.file;
-        let own: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
-        let whole = Named { func: Some(f), params: own, ret: def.ret };
-        for call in clauses.iter_mut().flat_map(|c| &mut c.calls) {
-            call.file = file;
-            call.func = predicate_of(cx, &whole, call);
-            cx.hir.predicates.extend(call.func);
-        }
-        cx.hir.contracts.insert(f, clauses);
-    }
     for i in 0..cx.hir.conds.len() {
         let mut clauses = std::mem::take(&mut cx.hir.conds[i].opaque);
         let whole = Named { func: None, params: vec![("it".into(), cx.hir.conds[i].ty)], ret: Ty::Unit };
@@ -561,6 +698,25 @@ pub(crate) fn resolve(cx: &mut Cx) {
         }
         cx.hir.conds[i].opaque = clauses;
     }
+    let mut funcs: Vec<FuncId> = cx.hir.contracts.keys().copied().collect();
+    funcs.sort_by_key(|f| f.0);
+    for f in funcs {
+        let mut clauses = cx.hir.contracts.remove(&f).unwrap_or_default();
+        let def = &cx.hir.funcs[f.0 as usize];
+        let (file, ret) = (def.span.file, def.ret);
+        let mut own: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        own.extend(crate::contracts::fields::object_of(cx, f).map(|p| (p.name, p.ty)));
+        let whole = Named { func: Some(f), params: own, ret };
+        for call in clauses.iter_mut().flat_map(|c| &mut c.calls) {
+            // One of the condition of a type was found with it.
+            let of = |c: &&Called| call.of.is_some() && (c.file, c.range) == (call.file, call.range);
+            let known = cx.hir.conds.iter().flat_map(|c| &c.opaque).flat_map(|c| &c.calls).find(of).map(|c| c.func);
+            call.file.get_or_insert(file);
+            call.func = known.unwrap_or_else(|| predicate_of(cx, &whole, call));
+            cx.hir.predicates.extend(call.func);
+        }
+        cx.hir.contracts.insert(f, clauses);
+    }
 }
 
 /// What the arguments of a call in a clause name.
@@ -572,7 +728,7 @@ struct Named {
 }
 
 fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
-    let file = call.file;
+    let file = call.file?;
     let name = &call.name;
     let found = match name.split_once('.') {
         None => cx.lookup(file, name),
@@ -600,6 +756,7 @@ fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
     }
     if Some(func) == whole.func
         || cx.hir.contracts.contains_key(&func)
+        || cx.hir.param_conds.contains_key(&(func, crate::conds::RECEIVER))
         || (0..def.params.len()).any(|i| cx.hir.param_conds.contains_key(&(func, i)))
     {
         let what = format!("`{name}` asks something of its arguments, so a clause cannot call it yet");
@@ -674,7 +831,8 @@ pub(crate) fn check_pure(hir: &Hir, diags: &mut Vec<Diagnostic>) {
         for call in all.iter().flat_map(|c| &c.calls) {
             let Some(func) = call.func.filter(|_| seen.insert((call.file, call.range))) else { continue };
             let mut error = |message: String| {
-                diags.push(Diagnostic { file: call.file, range: call.range, message, help: Some(PURE.into()) });
+                let file = call.file.unwrap_or_default();
+                diags.push(Diagnostic { file, range: call.range, message, help: Some(PURE.into()) });
             };
             let ret = hir.funcs[func.0 as usize].ret;
             if ret == Ty::Error {

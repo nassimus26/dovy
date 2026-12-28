@@ -13,3 +13,5 @@ undo: [0004_notes.sql, 0002_balance.sql]
 pending: [0002_balance.sql, 0004_notes.sql, R_views.sql]
 again: [0002_balance.sql, 0004_notes.sql, R_views.sql]
 history: [0001:Versioned:true, 0002:Versioned:true, 0004:Versioned:true, :Repeatable:true]
+old lines: [0001_logged.sql] [[7], [2]]
+undone: [0001_logged.sql] true

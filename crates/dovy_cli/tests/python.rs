@@ -66,6 +66,31 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).replace("\r\n", "\n")
 }
 
+/// A program that uses what `std.python` gives is accepted, with no Python
+/// installed, and runs where there is one.
+#[test]
+fn a_program_that_uses_python_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = include_str!("python/calls.dovy");
+    std::fs::write(dir.path().join("calls.dovy"), source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["check", "calls.dovy"])
+        .current_dir(dir.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    if !python() {
+        return;
+    }
+    let out = run(dir.path(), "calls.dovy", source);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "4\n5 5 int true false\ntrue a\n2 None\n3\ntrue\n5\n2\n7\nZeroDivisionError: division by zero\n"
+    );
+}
+
 #[test]
 fn modules_are_called_with_ints_strings_and_lists() {
     if !python() {

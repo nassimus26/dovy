@@ -287,6 +287,16 @@ pub shared class Held() {
 
     // How many events wait.
     pub get count: Int = waiting.count
+
+    // How many handlers of `Phase.BeforeCommit` are still to run.
+    pub get checks: Int = before.count
+
+    // Forget the events published since `count` was `waiting` and `checks`
+    // was `before`: what published them was rolled back alone.
+    pub fun forget(waiting: Int, before: Int) {
+        self.waiting = self.waiting.take(waiting)
+        self.before = self.before.take(before)
+    }
 }
 
 lazy let heldKey: ContextKey<Held> = ContextKey<Held>()
@@ -294,6 +304,10 @@ lazy let heldKey: ContextKey<Held> = ContextKey<Held>()
 // Runs `body` with the events that `publish` is given in it, on this
 // fiber and the tasks it starts, kept in `held`.
 pub fun holding<R>(held: Held, body: () -> R): R = heldKey.with(held, body)
+
+// Runs `body` outside the transaction around it: `publish` delivers at
+// once.
+pub fun notHolding<R>(body: () -> R): R = __unbound(heldKey, body)
 
 // Publishes what `held` kept, in the order it was published, outside any
 // lock: the transaction committed.

@@ -1,0 +1,85 @@
+error: `Source.next` gives a `Port`, and `Plain.next` does not say that it does
+  --> type_condition_trait_args.dovy:31:9
+   |
+31 |     fun next(): Int = 0
+   |         ^^^^
+   |
+help: write `Port` as the type it gives
+error: this is never a `Port`: it is 0
+  --> type_condition_trait_args.dovy:35:18
+   |
+35 |     fun next() = 0
+   |                  ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: `Takes.put` takes a `Port` as `x`, and `Sink.put` does not
+  --> type_condition_trait_args.dovy:43:9
+   |
+43 |     fun put(x: Port) {}
+   |         ^^^
+   |
+help: take the type without the condition, or write `Port` in `Sink.put` too
+error: `Any.each` takes a `(Int) -> Unit` as `f`, and `Each.each` takes a `(Port) -> Unit`
+  --> type_condition_trait_args.dovy:47:9
+   |
+47 |     fun each(f: (Int) -> Unit) {
+   |         ^^^^
+   |
+help: write `(Port) -> Unit`, as `Each.each` does
+error: this is never a `Port`: it is 0
+  --> type_condition_trait_args.dovy:55:11
+   |
+55 |         f(0)
+   |           ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: `Held.kept` gives a `Kept<Port>`, and `Shelf.kept` gives a `Kept<Int>`
+  --> type_condition_trait_args.dovy:62:9
+   |
+62 |     fun kept(): Kept<Port> = mine
+   |         ^^^^
+   |
+help: write `Kept<Int>` as the type it gives
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_trait_args.dovy:69:39
+   |
+69 | class Passed(let part: Ints) : Source<Port> by part
+   |                                       ^^^^
+   |
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)
+error: `Source.next` gives a `Port`, and `Int.next` does not say that it does
+  --> type_condition_trait_args.dovy:72:9
+   |
+72 |     fun next(): Int = self
+   |         ^^^^
+   |
+help: write `Port` as the type it gives
+error: a trait is implemented for every `Int`, not only for what is a `Port`
+  --> type_condition_trait_args.dovy:75:8
+   |
+75 | extend Port : Sink<Int> {
+   |        ^^^^
+   |
+help: write `extend Int`, or hold the `Port` in a `value` type that implements the trait
+error: expected `any Source<Port>`, found `any Source<Int>`
+  --> type_condition_trait_args.dovy:84:18
+   |
+84 |     print(lowest(Ints()))
+   |                  ^^^^^^
+   |
+help: a condition inside a type is not checked for you: write `any Source<Port>` where the value is made, from what is a `Port`
+error: expected `any Source<Low>`, found `any Source<Int>`
+  --> type_condition_trait_args.dovy:85:15
+   |
+85 |     print(low(Lows()))
+   |               ^^^^^^
+   |
+help: a condition inside a type is not checked for you: write `any Source<Low>` where the value is made, from what is a `Low`
+error: expected `any Source<Port>`, found `any Source<Int>`
+  --> type_condition_trait_args.dovy:87:18
+   |
+87 |     print(lowest(any))
+   |                  ^^^
+   |
+help: a condition inside a type is not checked for you: write `any Source<Port>` where the value is made, from what is a `Port`
+error: could not compile `type_condition_trait_args`: 12 errors

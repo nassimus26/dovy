@@ -1,0 +1,232 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `xs is Sorted` in a clause (32.7): the condition of the type, asked of a
+// parameter, a field, the object or the result.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Full<T> = List<T> where it.count > 0
+type Sorted = List<Int> where isOrdered(it)
+type Ranked = Sorted where it.count > 1
+type Ratio = f64 where 0.0 <= it and it <= 1.0
+type Name = String where it.byteCount > 0
+type Warm = Color where isWarm(it)
+
+enum Color {
+    Red
+    Blue
+}
+
+value Server(pub port: Int, name: String) {
+    pub fun low(): Int requires port is Low = port
+}
+
+class Bag<T>(xs: List<T>) {
+    pub fun head(): T requires xs is Full<T> = xs[0]
+}
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun isWarm(c: Color): Bool = c == Color.Red
+
+fun open(n: Int): Int
+    requires n is Port
+{
+    return given(n)
+}
+
+fun given(p: Port): Int = p
+
+fun first<T>(xs: List<T>): T
+    requires xs is Full<T>
+{
+    return xs[0]
+}
+
+fun least(xs: List<Int>): Int
+    requires xs is Sorted
+    requires xs is Full<Int>
+{
+    return smallest(xs) + xs[0]
+}
+
+fun smallest(xs: Sorted): Int = if xs.isEmpty then 0 else xs[0]
+
+fun spread(xs: List<Int>): Int
+    requires xs is Ranked
+{
+    return xs[xs.count - 1] - xs[0]
+}
+
+fun sorted(xs: List<Int>, breaks: Bool): List<Int>
+    ensures result is Sorted
+{
+    return if breaks then xs else xs.sorted()
+}
+
+fun grow(xs: inout List<Int>, by: Int)
+    ensures xs is Full<Int> or old(xs) is not Full<Int>
+    ensures xs is Sorted
+{
+    xs.add(by)
+}
+
+type Span = Pair where it.low <= it.high
+type Wide = Pair where it is Span and it.high - it.low > 3
+type Red = Dot where it.color == Color.Red and it.at is Span and it.port is Port
+type Round = Shape where it.kind is Circle
+
+value Pair(low: Int, high: Int)
+
+value Dot(at: Pair, color: Color, port: Int)
+
+open class Kind
+
+class Circle(pub let size: Int) : Kind()
+
+value Shape(kind: Kind)
+
+fun width(p: Pair): Int
+    requires p is Span
+{
+    return p.high - p.low
+}
+
+fun inside(p: Pair): Int
+    requires p is Wide
+{
+    return width(p) - 2
+}
+
+fun dot(d: Dot): Int
+    requires d is Red
+{
+    return width(d.at) + open(d.port)
+}
+
+fun size(s: Shape): Int
+    requires s is Round
+{
+    return (s.kind as Circle).size
+}
+
+fun widen(p: inout Pair)
+    requires p is Span
+    ensures p is Span
+{
+    p.high += 1
+}
+
+type Even = Int where it % 2 == 0
+
+fun half(n: Int): Int
+    requires n is Even
+{
+    return n / 2
+}
+
+fun part(x: f64, of: Name): String
+    requires x is Ratio
+    requires of is Name
+{
+    return "$x of $of"
+}
+
+fun heat(c: Color): Int
+    requires c is Warm
+{
+    return 1
+}
+
+extend List<Int> {
+    fun few(): Int
+        requires self is Sorted
+        requires self is not Full<Int> or count < 9
+    {
+        return count
+    }
+}
+
+fun closed(n: Int): Int
+    requires n is not Port
+{
+    return n
+}
+
+fun shown(what: String, f: () -> Int) {
+    match catchFailure({ f() }) {
+        Ok(n)  -> print("$what $n")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "80".toInt() ?? 0
+    shown("open") { open(n) }
+    shown("open") { open(n - 80) }
+    shown("closed") { closed(n - 80) }
+    shown("closed") { closed(n) }
+    shown("low") { Server(n, "a").low() }
+    shown("low") { Server(n * 100, "a").low() }
+    let xs = List.generate(n / 20) { i -> i + 2 }
+    shown("first") { first(xs) }
+    shown("first") { first(xs.take(n - 80)) }
+    if xs is Sorted {
+        shown("least") { least(xs) }
+        if xs.count > 1 {
+            shown("spread") { spread(xs) }
+        }
+    }
+    let ys: Ranked = Ranked(xs)
+    shown("spread") { spread(ys) }
+    let zs = sorted([3, 1, 2], false)
+    print(smallest(zs))
+    shown("sorted") { sorted([3, 1, 2], true).count }
+    var grown = [n]
+    grow(&grown, 90)
+    print(smallest(grown))
+    shown("grow") {
+        var other = [n]
+        grow(&other, 1)
+        return other.count
+    }
+    shown("part") { part(f64(n) / 100.0, "all").byteCount }
+    shown("part") { part(f64(n), "all").byteCount }
+    let ns = [78, 82, 89, 0]
+    let colors = [Color.Red, Color.Blue]
+    let kinds: List<Kind> = [Circle(n), Kind()]
+    shown("width") { width(Pair(n, ns[1])) }
+    shown("width") { width(Pair(n, ns[0])) }
+    shown("inside") { inside(Pair(n, ns[2])) }
+    shown("inside") { inside(Pair(n, ns[1])) }
+    shown("dot") { dot(Dot(Pair(n, n + 1), colors[0], n)) }
+    shown("dot") { dot(Dot(Pair(n, n + 1), colors[0], ns[3])) }
+    shown("dot") { dot(Dot(Pair(n, n + 1), colors[1], n)) }
+    shown("size") { size(Shape(kinds[0])) }
+    shown("size") { size(Shape(kinds[1])) }
+    let pair = Pair(n, n * 2)
+    if pair is Span {
+        print(width(pair))
+    }
+    var wider = Pair(1, 2)
+    widen(&wider)
+    print(width(wider))
+    shown("half") { half(n) }
+    shown("half") { half(n + 1) }
+    let c = if n > 3 then Color.Red else Color.Blue
+    let last = grown
+    shown("few") { last.few() }
+    shown("head") { Bag(xs).head() }
+    shown("head") { Bag(xs.take(n - 80)).head() }
+    if c is Warm {
+        shown("heat") { heat(c) }
+    }
+}

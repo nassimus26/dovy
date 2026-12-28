@@ -210,7 +210,7 @@ fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(
                 _ => return None,
             },
             Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr), args }
-                if matches!(args.as_slice(), [Operand::Copy(p)] if !holders.iter().any(|l| uses(p, *l))) => {}
+                if counts_another(args, &holders) => {}
             Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) => {
                 let (d, from) = (local(dst)?, local(src)?);
                 let holds = holders.contains(&from);
@@ -233,6 +233,14 @@ fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(
         }
     }
     None
+}
+
+/// Whether what a retain is given, `args`, is none of the locals `holders`.
+fn counts_another(args: &[Operand], holders: &[LocalId]) -> bool {
+    match args {
+        [Operand::Copy(p)] => !holders.iter().any(|l| uses(p, *l)),
+        _ => false,
+    }
 }
 
 /// Whether the aggregate copied from `src` includes `place`.

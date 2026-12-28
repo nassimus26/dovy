@@ -7,7 +7,7 @@
 // crates/dovy_hir/src/check/flow/kinds.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, BOOL, STR}
-import hir.{AdtKind, Asks, ClauseName, FuncKind, Exact, Form, Ineq, Linear, Program, constantSum, exact, small}
+import hir.{AdtKind, Asks, Clause, ClauseName, FuncKind, Exact, Form, Ineq, Linear, Program, constantSum, exact, small}
 
 // What the patterns of a `match` ask of its subject: the integer it is, or
 // the variant, or whether it is true; whether it is null; and of which
@@ -16,23 +16,30 @@ internal value MatchSubject(
     internal number: StampedSum? = null,
     internal isNull: StampedSum? = null,
     internal kinds: List<(Type, StampedSum)> = [],
+    // The text or the enum it is, where a clause asks for no variant.
+    internal given: PredicateArg? = null,
 )
 
 // The types that the clauses of the program test for, in the order of the
 // functions.
 internal fun testedFor(program: Program): List<Type> {
-    var out: List<Type> = []
+    var all: List<Clause> = []
     for f in program.contracts.keys.sorted() {
-        for c in program.contracts[f] ?? [] {
-            for n in c.named {
-                match n.asks {
-                    Asks.Is(t) -> {
-                        if not out.contains(t) {
-                            out.add(t)
-                        }
+        all.addAll(program.contracts[f] ?? [])
+    }
+    for c in program.conds {
+        all.addAll(c.sums)
+    }
+    var out: List<Type> = []
+    for c in all {
+        for n in c.named {
+            match n.asks {
+                Asks.Is(t) -> {
+                    if not out.contains(t) {
+                        out.add(t)
                     }
-                    else       -> {}
                 }
+                else       -> {}
             }
         }
     }
@@ -224,7 +231,7 @@ extend FactFlow {
         let held = { s: Linear? -> if s == null then null else self.stamped(s) }
         let ty = body.exprs[e].ty
         if not flags or ty.kind == TypeKind.Int {
-            return MatchSubject(held(v))
+            return MatchSubject(held(v), given = if asksSame(e) then opaque.given[e] else null)
         }
         var out = MatchSubject()
         if ty.kind == TypeKind.Nullable {
@@ -244,6 +251,10 @@ extend FactFlow {
 
     fun takesAll(p: Int): Bool = body.pats[p].kind == P_WILD or body.pats[p].kind == P_BIND
 
+    // Whether what the text or the enum `e` is the same as is kept: which
+    // variant it is is a number where a clause asks for one.
+    internal fun asksSame(e: Int): Bool = ck.isSameAsked(e) and (not flags or body.exprs[e].ty == STR)
+
     // What `v` meets when it matches `p`, and whether that is all the
     // pattern asks.
     internal fun pattern(p: Int, v: MatchSubject): PatternSays {
@@ -252,6 +263,15 @@ extend FactFlow {
         let isWhole = x.ty.kind == TypeKind.Int
         if x.kind == P_WILD or x.kind == P_BIND {
             return PatternSays(Form.All([]), true)
+        }
+        let of = v.given
+        if of != null and x.kind == P_LIT and x.lit.kind == L_STR {
+            let w = self.writtenValue(WrittenValue(x.lit.text))
+            return PatternSays(self.isWrittenAs(of, w), true)
+        }
+        if of != null and x.kind == P_VARIANT and x.items.isEmpty {
+            let w = self.writtenValue(WrittenValue("", x.a, x.b))
+            return PatternSays(self.isWrittenAs(of, w), true)
         }
         if x.kind == P_LIT and x.lit.kind == L_INT and isWhole {
             let n = literalOf(x.lit)

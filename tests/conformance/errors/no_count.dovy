@@ -80,3 +80,16 @@ fun part(v: Int): Node {
     let b = Box(Node(v))
     return b.node
 }
+
+// So is one read from a field that the method empties.
+class Top(pub var kid: Node?) {
+    pub fun drop(): Int {
+        kid = null
+        return 1
+    }
+}
+
+fun Node.leave(t: Top): Int = t.drop() + v
+
+@NoCount
+fun leaving(t: Top): Int = t.kid?.leave(t) ?? 0

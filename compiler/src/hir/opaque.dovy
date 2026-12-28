@@ -119,15 +119,33 @@ pub fun lasts(program: Program, plain: List<Int>, ty: Type): Bool {
 extend Collector {
     // Finds the functions the clauses call.
     internal fun resolvePredicates() {
-        for f in program.contracts.keys.sorted() {
-            let def = program.funcs[f]
-            for c in program.contracts[f] ?? [] {
-                resolveCalls(c, Naming(f, def.params, def.ret))
-            }
-        }
+        // Those of the condition of a type, by where they are written: a
+        // clause that asks for the type calls the same.
+        var ofTypes: Map<(Int, Int), Int> = [:]
         for cond in program.conds {
             for c in cond.opaque {
                 resolveCalls(c, Naming(-1, [Param("it", cond.ty, -1, false, false, false)], UNIT))
+                for call in c.calls {
+                    ofTypes[(call.file, call.start)] = call.func
+                }
+            }
+        }
+        for f in program.contracts.keys.sorted() {
+            let def = program.funcs[f]
+            var params = def.params
+            let me = receiverOf(def)
+            if me != null {
+                params.add(me)
+            }
+            for c in program.contracts[f] ?? [] {
+                for call in c.calls {
+                    let found = ofTypes[(call.file, call.start)]
+                    if call.of != "" and found != null {
+                        call.func = found
+                        call.isRead = true
+                    }
+                }
+                resolveCalls(c, Naming(f, params, def.ret))
             }
         }
     }
@@ -172,7 +190,7 @@ extend Collector {
         if def.params.any({ p -> p.isInout or p.isLazy or p.variadic }) {
             return refused(call, "`$name` has an `inout`, `lazy` or variadic parameter, so a clause cannot call it", PURE_HELP)
         }
-        var asks = func == whole.func or program.contracts[func] != null
+        var asks = func == whole.func or program.contracts[func] != null or program.paramConds[func * 4096 + RECEIVER_AT] != null
         for i in 0..<def.params.count {
             asks = asks or program.paramConds[func * 4096 + i] != null
         }

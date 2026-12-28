@@ -2,15 +2,39 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // A decoder and `T.checked` test what is inside a list, a map, a tuple, a
-// value or a nullable type (chapter 32.2), and refuse the rest.
+// value, a class whose fields cannot change or a nullable type (chapter
+// 32.2), and refuse the rest.
 
 type Port = Int where it >= 1 and it <= 65535
 
 class Box<T>(pub var value: T)
 
-value Held(box: Box<Port>)
+open class Base<T>(pub let value: T)
+
+value Tree<T>(value: T, inside: List<Tree<T>>)
+
+enum Way<T> {
+    One(value: T)
+    None
+}
+
+class Named<T>(pub let by: () -> T)
+
+value Changes(box: Box<Port>)
+value Extended(base: Base<Port>)
+value Endless(tree: Tree<Port>)
+value Chosen(way: List<Way<Port>>)
+value Called(named: Named<Port>)
 
 fun main() {
-    let b: Box<Port> = Box(1)
-    print(Held.checked(b))
+    let box: Box<Port> = Box(1)
+    print(Changes.checked(box))
+    let base: Base<Port> = Base(1)
+    print(Extended.checked(base))
+    let tree: Tree<Port> = Tree(1, [])
+    print(Endless.checked(tree))
+    let way: Way<Port> = Way.One(1)
+    print(Chosen.checked([way]))
+    let named: Named<Port> = Named({ 1 })
+    print(Called.checked(named))
 }

@@ -15,9 +15,9 @@
 // `shared class`, whose fields other fibers assign too.
 
 import check.{Body}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, S_LET, S_ASSIGN, S_COMPOUND, S_USE, L_NULL, L_INT}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, S_LET, S_ASSIGN, S_COMPOUND, S_USE, L_NULL, L_INT, E_NEW, E_INTERP, E_BUILTIN, BI_PRINT}
 import hir.{AdtKind, FuncKind}
-import types.{Bind, Type, TypeKind}
+import types.{Bind, Type, TypeKind, adtType}
 import mir.{Kept, MTy, Operand, Place, Terminator}
 
 // Above this many functions reached, a function may assign any field.
@@ -33,6 +33,20 @@ internal class Changes {
     internal var fields: Set<String> = Set()
     internal var calls: List<CalledFn> = []
     internal var unknown: Bool = false
+
+    internal fun end(ends: Ends) {
+        calls.addAll(ends.calls)
+        if ends.unknown {
+            unknown = true
+        }
+    }
+}
+
+// What letting go of a value may run: the `close()` of what goes with it.
+// `unknown` when not all of them are known here.
+internal class Ends {
+    internal var calls: List<CalledFn> = []
+    internal var unknown: Bool = false
 }
 
 // The `var` fields a function may assign; `all` when it may be any.
@@ -46,6 +60,107 @@ internal value Filled(internal param: Int, internal lit: Int)
 internal value PlainCtor(internal adt: Int, internal fills: List<Filled>)
 
 extend Lower {
+    // Each `close()` that letting go of a `ty` may run, for the last
+    // reference to it or to something it holds. That of a `shared` class
+    // is left out: it reaches no field that a loan could rest on.
+    internal fun endsOf(ty: Type): Ends {
+        let key = tkey(ty)
+        let known = ends[key]
+        if known != null {
+            return known
+        }
+        let out = Ends()
+        var seen: Set<String> = Set()
+        addEnds(ty, &seen, out)
+        ends[key] = out
+        return out
+    }
+
+    fun addEnds(ty: Type, seen: inout Set<String>, out: Ends) {
+        if out.unknown or not seen.add(tkey(ty)) {
+            return
+        }
+        let k = ty.kind
+        var parts: List<Type> = []
+        if k == TypeKind.Nullable {
+            parts.add(tys.inner(ty) ?? return)
+        } else if k == TypeKind.Dyn or k == TypeKind.Fn {
+            // Whatever the program puts in one, or a lambda captured.
+            for i in 0..<hir.adts.count {
+                let def = hir.adts[i]
+                if not closes(i) or def.shared or funcFile(def.ctor) == preludeFile {
+                    continue
+                }
+                if def.generics.isEmpty {
+                    addClose(adtType(i), out)
+                } else {
+                    out.unknown = true
+                }
+            }
+        } else if isTask(ty) {
+            parts.add(taskResult(ty))
+        } else if k == TypeKind.Adt or k == TypeKind.App {
+            let id = adtOf(ty)
+            let def = hir.adts[id]
+            if def.shared {
+                return
+            }
+            // The elements of a list or an `Array` are in no field.
+            parts = tys.argsOf(ty)
+            if not isList(ty) {
+                addClose(ty, out)
+                for i in 0..<def.fields.count {
+                    if not def.fields[i].isWeak {
+                        parts.add(fieldTy(ty, i))
+                    }
+                }
+                for v in 0..<def.variants.count {
+                    for i in 0..<def.variants[v].fields.count {
+                        parts.add(variantValueTy(ty, v, i))
+                    }
+                }
+            }
+            // An instance of a class below it may be there.
+            if def.open {
+                for i in 0..<hir.adts.count {
+                    if i == id or hir.adts[i].parent == null or topOf(i) != topOf(id) {
+                        continue
+                    }
+                    if hir.adts[i].generics.isEmpty {
+                        parts.add(adtType(i))
+                    } else {
+                        out.unknown = true
+                    }
+                }
+            }
+        }
+        for p in parts {
+            addEnds(p, &seen, out)
+        }
+    }
+
+    // The `close()` of the class type `ty`, when it has one.
+    fun addClose(ty: Type, out: Ends) {
+        let m = closeMethod(ty)
+        if m < 0 {
+            return
+        }
+        let t = instanceFor(m, ty)
+        if t == null {
+            out.unknown = true
+        } else {
+            out.calls.add(CalledFn(t.func, t.targs))
+        }
+    }
+
+    // Whether `f`, which the compiler writes, may let go of elements of the
+    // collection it changes.
+    internal fun dropsElements(f: Int): Bool {
+        let def = hir.funcs[f]
+        let n = def.name
+        return def.kind == FuncKind.MutMethod and n != "List.add" and n != "List.reserveExtra" and n != "List.appendCopies" and n != "List.appendUnset"
+    }
+
     // The topmost class of the line of `adt`: a field has the same index
     // in all of them.
     internal fun topOf(adt: Int): Int {
@@ -66,6 +181,11 @@ extend Lower {
                 for s in x.stmts {
                     if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
                         targets.add(s.a)
+                        // What was there may end.
+                        out.end(endsOf(tys.subst(body.exprs[s.a].ty, subst)))
+                    } else if s.kind == S_USE {
+                        // It runs a `close()`.
+                        out.unknown = true
                     }
                 }
             } else if x.kind == E_CALL {
@@ -75,13 +195,8 @@ extend Lower {
                     let t = hir.traits[def.owner]
                     mutates = def.index < t.members.count and t.members[def.index].mutates
                 }
-                if x.b >= 0 {
-                    if body.exprs[x.b].ty.kind == TypeKind.Dyn {
-                        out.unknown = true
-                    }
-                    if mutates {
-                        targets.add(x.b)
-                    }
+                if x.b >= 0 and mutates {
+                    targets.add(x.b)
                 }
                 var i = 0
                 while i < x.items.count {
@@ -104,6 +219,16 @@ extend Lower {
             } else if x.kind == E_CALL_VALUE or x.kind == E_CALL_C or x.kind == E_ASYNC or x.kind == E_AWAIT {
                 // Another fiber may run meanwhile.
                 out.unknown = true
+            } else if x.kind == E_NEW {
+                if closes(x.a) {
+                    out.unknown = true
+                }
+            } else if x.kind == E_INTERP or (x.kind == E_BUILTIN and x.a == BI_PRINT) {
+                for part in x.items {
+                    if part >= 0 and not shows(tys.subst(body.exprs[part].ty, subst), &out.calls) {
+                        out.unknown = true
+                    }
+                }
             }
         }
         while true {
@@ -152,6 +277,19 @@ extend Lower {
         } else if body.root >= 0 and isIntrinsic(body, body.root) {
             // Written by the compiler: it runs only what it is given.
             out.unknown = def.params.any { it.ty.kind == TypeKind.Fn or it.ty.kind == TypeKind.Dyn }
+            // The `show()` of a collection runs that of its elements.
+            if def.name.endsWith(".show") {
+                for t in targs {
+                    if not shows(t, &out.calls) {
+                        out.unknown = true
+                    }
+                }
+            }
+            if dropsElements(f) {
+                for t in targs {
+                    out.end(endsOf(t))
+                }
+            }
         } else {
             var subst: List<Bind> = []
             var i = 0
@@ -161,7 +299,8 @@ extend Lower {
             }
             out = changesIn(body, subst)
         }
-        if isDispatched(r.func) {
+        // Reached through a method table or `any Trait`: whatever is there.
+        if isDispatched(r.func) or throughTable(r.func, targs) {
             out.unknown = true
         }
         changes[key] = out

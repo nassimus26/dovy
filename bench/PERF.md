@@ -3550,3 +3550,23 @@ output's gradient was let go at the end of the block that made it, before the
 kernel that reads it was queued, so the next buffer took its memory. It was
 right when each launch waited (`DOVY_METAL_PROFILE=1`), which is how it was
 found; it is held to the end of the function now.
+
+## 28 December: the sizes from which `bf16` products pay on an Apple GPU
+
+A product in mixed precision first copies its inputs in `bf16`. On an M5 Pro
+(all figures in `bench/results/2026-12-28-gpu-mixed-macos-arm64.md`):
+
+- Large products take 0.35 to 0.5 of their `f32` time. Square ones pay from
+  just above 256 x 256; at 128 the copies make them 1.4 times as long.
+- It pays from ten million multiply-adds plus 64 for each input element
+  copied. Past some six million elements in the three matrices they leave the
+  GPU's cache: copies cost twice as much, and short sums gain nothing
+  (64 products of 256 x 64 x 256 took 1.2 times as long).
+- Large products with the left matrix transposed, a weight's gradient, went to
+  Metal Performance Shaders in `f32` whatever the switch said. In `bf16` they
+  take 0.4 to 0.67 of that.
+- Two large models' steps in mixed precision: 14.2 to 10.8 ms (perceptron of
+  4096 units), 79.5 to 61.3 ms (transformer of 6 blocks of 512).
+- PyTorch 2.16 in mixed precision is still ahead on those two: 8.8 and 54.7 ms
+  against 10.8 and 62.1. Not looked into; Dovy copies a weight again for each
+  product that reads it.

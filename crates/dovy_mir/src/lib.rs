@@ -16,6 +16,7 @@
 
 pub mod counts;
 pub mod effects;
+mod held;
 mod lambdas;
 mod lent;
 mod letgo;
@@ -171,6 +172,8 @@ pub struct Program {
     /// by the numbers in [`effects::Marks::releases`].
     #[serde(skip)]
     pub let_go: Vec<Vec<FuncId>>,
+    /// Those of [`Program::let_go`] that run for one of several types.
+    pub let_go_several: Vec<FuncId>,
     /// The order of the locks taken in calls that are written (chapter 11.6).
     #[serde(skip)]
     pub locks: dovy_hir::effects::Locks,
@@ -297,6 +300,7 @@ impl Program {
             layouts: vec![s],
             vtables: Vec::new(),
             let_go: Vec::new(),
+            let_go_several: Vec::new(),
             locks: dovy_hir::effects::Locks::default(),
             type_infos: Vec::new(),
             tags: Vec::new(),
@@ -790,7 +794,7 @@ pub enum Operand {
     Const(Const),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Add,
     /// Integer addition that wraps around instead of failing: only for
@@ -1191,6 +1195,9 @@ pub enum RuntimeFn {
     /// `(a, b)`: take the locks of two instances in the order of their
     /// addresses, or give them back in reverse (`locked(a, b)`, 11.6).
     MonitorEnterPair,
+    /// `(first, second: Ptr)`: `locked(a, b)` of two classes, whose locks
+    /// the whole program takes in this order (`lockorder.rs`).
+    MonitorEnterOrder,
     MonitorExitPair,
     /// `(failure)`: raise a failure again; does not return.
     Rethrow,
@@ -1469,6 +1476,7 @@ impl RuntimeFn {
             RuntimeFn::MonitorWait => "dovy_rt_monitor_wait",
             RuntimeFn::MonitorRewait => "dovy_rt_monitor_rewait",
             RuntimeFn::MonitorEnterPair => "dovy_rt_monitor_enter_pair",
+            RuntimeFn::MonitorEnterOrder => "dovy_rt_monitor_enter_order",
             RuntimeFn::MonitorExitPair => "dovy_rt_monitor_exit_pair",
             RuntimeFn::Rethrow => "dovy_rt_rethrow",
             RuntimeFn::TaskFailure => "dovy_rt_task_failure",
@@ -1613,7 +1621,9 @@ impl RuntimeFn {
             RuntimeFn::Sleep => (&[I64], None),
             RuntimeFn::MonitorEnter | RuntimeFn::MonitorExit => (&[Ptr], None),
             RuntimeFn::MonitorWait | RuntimeFn::MonitorRewait => (&[Ptr, I64], None),
-            RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorExitPair => (&[Ptr, Ptr], None),
+            RuntimeFn::MonitorEnterPair | RuntimeFn::MonitorEnterOrder | RuntimeFn::MonitorExitPair => {
+                (&[Ptr, Ptr], None)
+            }
             RuntimeFn::Rethrow | RuntimeFn::TaskDropFailure | RuntimeFn::CloseFailed => (&[Ptr], None),
             RuntimeFn::Suppress => (&[Ptr, Ptr], None),
             RuntimeFn::TaskFailure => (&[Ptr], Some(Ptr)),

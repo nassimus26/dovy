@@ -244,7 +244,7 @@ class Square(pub length: Int) : Shape(4) {
 }
 ```
 
-A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
+A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's, `inc(&x.name)` and a change of a part such as `x.name.add(1)` included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
 
 ```kotlin dovy
 class Person(pub name: String, pub var age: Int) {
@@ -456,6 +456,7 @@ Ada
 | `let p: Port = 0` | An error when you build |
 | `let p: Port = n` | Proved, or checked when the program runs |
 | `n is Port` | A test: `n` is a `Port` where it is true |
+| `Port -> open(n)` in a `match` | The same test: `n` is a `Port` in that arm |
 | `n as? Port` | `null` when the condition is false |
 
 `team[0]` needs no check, because a `Team` is never empty. A class cannot have a condition, but its fields can.
@@ -544,6 +545,34 @@ fun main() {
 7
 ```
 
+A trait states a clause once, for every type that implements it. It may name the fields in the trait's header:
+
+```kotlin dovy
+trait Stock(pub count: Int) {
+    fun take(n: Int): Int
+        requires 0 < n and n <= count
+        ensures result >= 0
+}
+
+value Shelf(count: Int) : Stock(count) {
+    fun take(n: Int): Int = count - n
+}
+
+fun halve(s: any Stock): Int
+    requires s.count > 1
+{
+    return s.take(s.count / 2)
+}
+
+fun main() {
+    print(halve(Shelf(9)))
+}
+```
+
+```text
+5
+```
+
 A clause can also ask whether a `Bool` is true, or whether a value is `null`:
 
 ```kotlin dovy
@@ -568,6 +597,31 @@ fun main() {
 ```text
 450
 Hello, ADA
+```
+
+It can ask for the condition of a type, by its name:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+
+fun open(n: Int): String
+    requires n is Port
+{
+    return "open $n"
+}
+
+fun main() {
+    let n = "8080".toInt() ?? 0
+    let door = match n {
+        Port -> open(n)
+        else -> "not a port"
+    }
+    print(door)
+}
+```
+
+```text
+open 8080
 ```
 
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
@@ -653,6 +707,36 @@ fun main() {
 
 The compiler never runs `isOrdered` behind your back. Calling `find` without the test is an error, so the cost of the test is always in your code.
 
+A function that puts a list in order can promise it, and then the caller needs no test:
+
+```kotlin dovy
+fun isOrdered(xs: List<Int>): Bool = xs == xs.sorted()
+
+fun order(xs: inout List<Int>)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+
+fun least(xs: List<Int>): Int?
+    requires isOrdered(xs)
+{
+    return xs.first
+}
+
+fun main() {
+    var ages = [47, 18, 31]
+    order(&ages)
+    print(least(ages))
+}
+```
+
+```text
+18
+```
+
+The promise is tested once, where `order` ends.
+
 ### A step that must come first
 
 A **named fact** says that something was done to a value. Here, only `pay` gives `Paid`, and `ship` asks for it:
@@ -660,7 +744,7 @@ A **named fact** says that something was done to a value. Here, only `pay` gives
 ```kotlin dovy
 value Order(id: Int, total: Int, note: String = "")
 
-fact Paid on Order depends total
+fact Paid on Order depends id, total
 
 @Gives
 fun pay(o: Order, amount: Int): Order[Paid]? = if amount >= o.total then o else null
@@ -682,7 +766,7 @@ order 1 is on its way
 order 1 is on its way
 ```
 
-`ship(order)` does not compile. The copy is still paid, because `Paid` depends on `total` and only `note` changed. Facts exist only in the compiler: they cost nothing when the program runs. `dovy audit` lists them, with the functions that give them.
+`ship(order)` does not compile. The copy is still paid, because `Paid` depends on `id` and `total`, and only `note` changed. A fact depends on every field that says which thing it is about: without `id`, a copy with the number of another order would be paid too. Facts exist only in the compiler: they cost nothing when the program runs. `dovy audit` lists them, with the functions that give them.
 
 `dovy check --facts` shows what was proved and what stays a check: see [the dovy command](06-the-dovy-command.md#what-the-compiler-knows). Read more: [conditions and facts](../spec/32-facts.md), [named facts](../spec/13-annotations-and-comptime.md#136-annotations-that-act).
 

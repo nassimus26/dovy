@@ -33,6 +33,9 @@ pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int
     pub var members: List<TraitMember> = []
     // The traits it extends.
     pub var supers: List<TraitRef> = []
+    // What the type arguments of each of `supers` meet, as written: `Port`
+    // in `trait Ports : Source<Port>` (32.2).
+    pub var superConds: List<List<Within>> = []
     // The fields in its header (5.3): each implementing type holds them
     // first, in this order.
     pub var fields: List<FieldDef> = []
@@ -76,7 +79,9 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
 // A trait implemented by a type: for each member of the trait, the
 // function that implements it, or the trait's own when it is not
 // replaced.
-pub value Impl(pub traitRef: TraitRef, pub funcs: List<Int>)
+// `conds`: the conditions of the type arguments of the trait, `Port` in
+// `Source<Port>`, or nothing where none has one (32.2).
+pub value Impl(pub traitRef: TraitRef, pub funcs: List<Int>, pub conds: List<Within> = [])
 
 // What a function is.
 pub enum FuncKind: Int {
@@ -269,6 +274,9 @@ pub class LocksFound {
     pub var takes: Map<Int, List<(Int, String)>> = [:]
     // While the first is held the second is taken, and where that is said.
     pub var edges: Map<(Int, Int), String> = [:]
+    // The classes an object of each may be of too, by inheritance, with the
+    // one lock it has.
+    pub var kin: Map<Int, List<Int>> = [:]
 }
 
 pub class Program {
@@ -353,6 +361,8 @@ pub class Program {
     // memory of Dovy's and call nothing back, so a recorded run holds
     // their result (chapter 33.4).
     pub var foreignReads: Set<Int> = []
+    // The functions written in C, `@Foreign`.
+    pub var foreign: Set<Int> = []
     pub var problems: List<Problem> = []
     // What is allowed but likely a mistake, in the order found.
     pub var warnings: List<Problem> = []
@@ -388,6 +398,8 @@ pub class Program {
     pub var wrappedExtensions: List<WrappedExtension> = []
     // The wrapped functions with type parameters, and their levels.
     pub var wrappedGenerics: List<Int> = []
+    // The bodies written around the functions that annotations wrap.
+    pub var wrapBodies: Set<Int> = Set()
     // Every route of the controllers, for `dovy explain security`.
     pub var ruledRoutes: List<RuledRoute> = []
 

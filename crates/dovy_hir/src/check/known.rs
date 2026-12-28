@@ -13,7 +13,7 @@ use super::BodyCk;
 use super::opaque::CALLED;
 use super::prove::{Exact, Form, Ineq, Terms};
 use crate::conds::{Bounds, Cond, LEAST, MOST, Set, Subject};
-use crate::{BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
+use crate::{AdtKind, BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, Logic, Stmt, Ty};
 
 /// A sum of places, each with its coefficient, and a constant: the places
 /// in order, no coefficient zero.
@@ -181,6 +181,14 @@ impl BodyCk<'_> {
         }
     }
 
+    /// The same, or that of an element of a `List<Few>`, of `b.v` of a
+    /// `Box<Few>`, which their types say.
+    pub(super) fn held_cond(&self, place: ExprId) -> Option<u32> {
+        // What a call without an argument gives is a value of its own.
+        let own = matches!(self.kind(place), ExprKind::Call { args, .. } if args.is_empty());
+        self.assigned_cond(place).or_else(|| self.known_of.get(&place).copied().filter(|_| !own))
+    }
+
     /// Whether `value` meets the condition `c` by how it is written: a
     /// variable or a field of this type, a call that ensures it.
     pub(super) fn meets_already(&self, value: ExprId, c: u32) -> bool {
@@ -201,11 +209,14 @@ impl BodyCk<'_> {
             return Vec::new();
         }
         let parts: Vec<(ExprId, u32)> = match kind {
-            ExprKind::Call { func, args, .. } if !hir.param_conds.is_empty() => args
-                .iter()
-                .filter(|(i, _)| !hir.funcs[func.0 as usize].params.get(*i).is_some_and(|p| p.inout))
-                .filter_map(|&(i, a)| Some((a, *hir.param_conds.get(&(*func, i))?)))
-                .collect(),
+            ExprKind::Call { func, receiver, args, .. } if !hir.param_conds.is_empty() => {
+                let on = receiver.map(|r| (crate::conds::RECEIVER, r));
+                on.into_iter()
+                    .chain(args.iter().copied())
+                    .filter(|(i, _)| !hir.funcs[func.0 as usize].params.get(*i).is_some_and(|p| p.inout))
+                    .filter_map(|(i, a)| Some((a, *hir.param_conds.get(&(*func, i))?)))
+                    .collect()
+            }
             ExprKind::New { adt, fields } if hir.field_conds => {
                 let of = &hir.adts[adt.0 as usize].fields;
                 of.iter().zip(fields).filter_map(|(f, &e)| Some((e, f.cond?))).collect()
@@ -251,8 +262,20 @@ impl BodyCk<'_> {
             ExprKind::Field { base, index } => {
                 let adt = self.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
                 let field = adt.and_then(|a| self.cx.hir.adts[a.0 as usize].fields.get(index));
-                let (of, name) = (self.place_name(base), field.map_or("", |f| f.name.as_str()));
+                let nth = index.to_string();
+                let of_tuple = self.cx.hir.tuple_arity(self.ty(base)).is_some();
+                let name = if of_tuple { nth.as_str() } else { field.map_or("", |f| f.name.as_str()) };
+                let of = self.place_name(base);
                 if of.is_empty() { name.to_string() } else { format!("{of}.{name}") }
+            }
+            // An element, `rows[0]`.
+            ExprKind::Call { receiver: Some(list), ref args, .. } if args.len() == 1 => {
+                let of = self.place_name(list);
+                let at = match *self.kind(args[0].1) {
+                    ExprKind::Lit(Lit::Int(n)) => n.to_string(),
+                    _ => self.place_name(args[0].1),
+                };
+                if of.is_empty() || at.is_empty() { String::new() } else { format!("{of}[{at}]") }
             }
             _ => String::new(),
         }
@@ -262,6 +285,107 @@ impl BodyCk<'_> {
     pub(super) fn kept_cond(&self, l: LocalId) -> Option<u32> {
         let mutable = self.body.locals[l.0 as usize].mutable;
         self.met.iter().find(|m| mutable && m.0 == l).map(|m| m.1)
+    }
+
+    /// The value that `target` is a part of whose type has a condition on
+    /// its fields, the nearest one.
+    pub(super) fn whole_held(&self, target: ExprId) -> Option<(ExprId, u32)> {
+        let mut at = target;
+        while let ExprKind::Field { base, .. } = *self.kind(at) {
+            let (adt, _) = self.cx.hir.adt_of(self.ty(base))?;
+            if self.cx.hir.adt(adt).kind != AdtKind::Value {
+                return None;
+            }
+            let has = |c: &u32| self.cx.hir.conds[*c as usize].subject == Subject::Fields;
+            if let Some(c) = self.assigned_cond(base).filter(has) {
+                return Some((base, c));
+            }
+            at = base;
+        }
+        None
+    }
+
+    /// `target = value`. In a value whose type has a condition on its
+    /// fields, `s.lo = 9` is `s = Span(9, s.hi)`, which is proved or checked
+    /// before the write (32.2).
+    pub(super) fn assign_held(&mut self, target: ExprId, value: ExprId) -> Stmt {
+        self.hold_assigned(target, value);
+        let Some((base, c)) = self.whole_held(target) else { return Stmt::Assign { target, value } };
+        // The new value is made without `init`, whose rules are not read.
+        if self.refuse_ruled(target, Some(base)) {
+            return Stmt::Expr(value);
+        }
+        let mut stmts = Vec::new();
+        if !self.settle_instance(target, &mut stmts) {
+            return Stmt::Assign { target, value };
+        }
+        let whole = self.with_part(target, value, base);
+        self.hold(whole, c);
+        // The part is checked against its constraints first.
+        if let ExprKind::Field { base, index } = *self.kind(target)
+            && self.constrained_field(self.ty(base), index).is_some()
+        {
+            self.kept_parts.push((whole, target));
+        }
+        let changed = self.assign_held(base, whole);
+        self.after(stmts, changed, self.range(target))
+    }
+
+    /// Makes the place `field` one that can be read twice, with what
+    /// `stmts` then does before; false where it is in a copy.
+    pub(super) fn settle_instance(&mut self, field: ExprId, stmts: &mut Vec<Stmt>) -> bool {
+        if self.reread(field).is_some() {
+            return true;
+        }
+        let mut at = field;
+        while let ExprKind::Field { base, .. } = *self.kind(at) {
+            at = base;
+        }
+        let adt = self.cx.hir.adt_of(self.ty(at)).map(|(a, _)| a);
+        if adt.is_none_or(|a| self.cx.hir.adt(a).kind != AdtKind::Class) {
+            return false;
+        }
+        self.settle_base(field, stmts);
+        true
+    }
+
+    /// `stmts`, then `last`.
+    pub(super) fn after(&mut self, mut stmts: Vec<Stmt>, last: Stmt, range: TextRange) -> Stmt {
+        if stmts.is_empty() {
+            return last;
+        }
+        stmts.push(last);
+        Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range))
+    }
+
+    /// The value of `base` where its part `target` is `value`.
+    pub(super) fn with_part(&mut self, target: ExprId, value: ExprId, base: ExprId) -> ExprId {
+        let (ty, range) = (self.ty(value), self.range(target).cover(self.range(value)));
+        // It is computed before what stays as it is.
+        let local = self.temp(ty);
+        let mut made = self.alloc(ExprKind::Local(local), ty, range);
+        let mut at = target;
+        while at != base {
+            let ExprKind::Field { base: of, index } = *self.kind(at) else { break };
+            let ty = self.ty(of);
+            let Some((adt, _)) = self.cx.hir.adt_of(ty) else { break };
+            let mut fields = Vec::new();
+            for i in 0..self.cx.hir.adt(adt).fields.len() {
+                let kept = if i == index { None } else { self.reread(of) };
+                let nowhere = TextRange::empty(range.start());
+                fields.push(match kept {
+                    Some(read) => {
+                        let t = self.part_ty(ty, &[i]);
+                        self.alloc(ExprKind::Field { base: read, index: i }, t, nowhere)
+                    }
+                    None => made,
+                });
+            }
+            made = self.alloc(ExprKind::New { adt, fields }, ty, range);
+            at = of;
+        }
+        let stmts = vec![Stmt::Let { local, init: Some(value) }];
+        self.alloc(ExprKind::Block { stmts, tail: Some(made) }, self.ty(base), range)
     }
 
     /// `value` is about to be assigned to `target`.
@@ -289,6 +413,26 @@ impl BodyCk<'_> {
                 if tested { "test first that it still will, or " } else { "" }
             ),
         );
+    }
+
+    /// The call `e` of `def` makes a value of the type `ty`, written
+    /// with the conditions `w`, in a body that knows the type without
+    /// them: `json.decode<Port>(text)`.
+    pub(super) fn makes_unchecked(&mut self, e: ExprId, def: &crate::FuncDef, ty: Ty, w: &crate::within::Within) {
+        let (one, plain) = (crate::within::show(self.cx, ty, w), self.show(ty));
+        let name = &def.name;
+        self.error_help(
+            self.range(e),
+            format!("`{name}` makes {} `{plain}`, and does not test that it is {} `{one}`", article(&plain), article(&one)),
+            format!("write `{plain}` and test what it gives, or make a type with a field that is {} `{one}`, which is tested", article(&one)),
+        );
+    }
+
+    /// The type arguments at `at` name a condition that the call cannot
+    /// check.
+    pub(super) fn targs_not_checked(&mut self, at: TextRange) {
+        let what = "a type argument with a condition is not checked at this call yet";
+        self.error_help(at, what, crate::conds::UNCHECKED);
     }
 
     /// The variable `a` is passed to an `inout` parameter with the
@@ -443,12 +587,14 @@ impl BodyCk<'_> {
         });
         let test = self.test_of(tmp, ty, &cond, range);
         let what = match cond.subject {
-            Subject::It | Subject::Float => "it",
+            Subject::It | Subject::Float | Subject::Fields => "it",
             Subject::Count => "its count",
             Subject::Bytes => "its byteCount",
         };
         let text = format!("this is not {} `{}`, which meets `{}`", article(&cond.name), cond.name, cond.text);
-        let parts = if cond.numeric() {
+        let parts = if cond.subject == Subject::Fields {
+            self.shown_parts(text, tmp, &cond.sums, range)
+        } else if cond.numeric() {
             let read = self.read_subject(tmp, ty, cond.subject, range);
             vec![InterpPart::Text(format!("{text}: {what} is ")), InterpPart::Expr(read)]
         } else {
@@ -471,7 +617,7 @@ impl BodyCk<'_> {
     fn read_subject(&mut self, tmp: LocalId, ty: Ty, subject: Subject, range: TextRange) -> ExprId {
         let read = self.alloc(ExprKind::Local(tmp), ty, range);
         match subject {
-            Subject::It | Subject::Float => read,
+            Subject::It | Subject::Float | Subject::Fields => read,
             Subject::Count => self.member_of(read, "count", range, range),
             Subject::Bytes => self.member_of(read, "byteCount", range, range),
         }
@@ -479,8 +625,9 @@ impl BodyCk<'_> {
 
     /// Whether `tmp` meets `cond`: its numbers first, then its predicates.
     pub(super) fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
-        let mut test = cond.numeric().then(|| self.numbers_test(tmp, ty, cond, range));
-        for c in &cond.opaque {
+        let is_set = cond.has_set() || cond.sums.is_empty() && cond.opaque.is_empty();
+        let mut test = is_set.then(|| self.numbers_test(tmp, ty, cond, range));
+        for c in cond.sums.iter().chain(&cond.opaque) {
             let reads: Vec<_> = c.named.iter().map(|_| (tmp, false)).collect();
             let Some(one) = self.clause_test(c, &reads, &|_| Some(tmp), range) else { continue };
             test = Some(match test {
@@ -560,6 +707,16 @@ impl BodyCk<'_> {
                 self.part_of_call(func, i, arg);
                 self.hold(arg, c);
             }
+        }
+    }
+
+    /// What `func`, an extension, is called on meets the condition of the
+    /// type that it extends.
+    pub(super) fn hold_object(&mut self, func: FuncId, receiver: Option<ExprId>) {
+        if let Some(r) = receiver
+            && let Some(&c) = self.cx.hir.param_conds.get(&(func, crate::conds::RECEIVER))
+        {
+            self.hold(r, c);
         }
     }
 

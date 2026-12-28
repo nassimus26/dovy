@@ -38,7 +38,7 @@ pub enum Bson {
     pub get asInt: Int? = match self {
         Bson.Int32(n)  -> n
         Bson.Int64(n)  -> n
-        Bson.Double(x) -> Int(x)
+        Bson.Double(x) -> if x > -9.0e18 and x < 9.0e18 { Int(x) } else { null }
         else           -> null
     }
 
@@ -99,8 +99,8 @@ pub value Document(pub fields: List<Field> = []) {
     pub fun has(key: String): Bool = get(key) != null
 
     // This document with `key` set to `value`, in place if present, else
-    // last. A `Bson` or `Document` is kept as it is; any other value is
-    // converted as `toBson` does.
+    // last. The value is converted as `toBson` does: a `Bson` or a
+    // `Document` is kept as it is, inside a list too.
     pub fun with<T>(key: String, value: T): Document {
         let v = toBson(value)
         var out: List<Field> = []
@@ -152,6 +152,10 @@ pub value MongoError(pub code: Int, pub name: String, pub detail: String) : Erro
 
     pub get isDuplicateKey: Bool = code == 11000 or code == 11001
 
+    // Another transaction wrote the same document: this one was aborted, and
+    // may be run again.
+    pub get isWriteConflict: Bool = code == 112
+
     pub fun show(): String = if code == 0 { detail } else { "$detail [$code $name]" }
 }
 
@@ -159,28 +163,272 @@ internal fun driverError(detail: String): MongoError = MongoError(0, "", detail)
 
 // ------------------------------------------------------------- values
 
-// A Dovy value as BSON: a `Bson` or `Document` as it is, anything else
-// through its JSON form, whole numbers as 64-bit integers.
+// Whether `T` is this package's `name`, and not a type of the program with
+// the same name.
+internal fun isOurs<T>(name: String): Bool {
+    comptime if T.name == "Bson" and T.kind == Enum {
+        comptime for v in T.variants {
+            comptime if v.name == "Decimal128" {
+                return name == "Bson"
+            }
+        }
+    } else if T.kind == Value and T.fields.count == 1 {
+        comptime for f in T.fields {
+            comptime if T.name == "Document" and f.name == "fields" {
+                return name == "Document"
+            } else if T.name == "ObjectId" and f.name == "bytes" {
+                return name == "ObjectId"
+            }
+        }
+    }
+    return false
+}
+
+// A Dovy value as BSON, with the names and the rules of its JSON form. A
+// `Bson`, a `Document` or an `ObjectId` is kept as it is, wherever it is: in
+// a list, a map, a field of a value. Whole numbers are 64-bit integers, and
+// floats are doubles, 5.0 and infinity too.
 pub fun toBson<T>(x: T): Bson {
-    comptime if T.name == "Bson" {
+    comptime if isOurs<T>("Bson") {
         return x
-    } else if T.name == "Document" {
+    } else if isOurs<T>("Document") {
         return Bson.Doc(x)
-    } else if T.name == "ObjectId" {
+    } else if isOurs<T>("ObjectId") {
         return Bson.ObjectId(x.bytes)
+    } else if T.name == "JsonValue" {
+        return fromJsonValue(x)
+    } else if T.kind == Nullable {
+        if x == null {
+            return Bson.Null
+        }
+        let inner: T.inner = x
+        return toBson<T.inner>(inner)
+    } else if T.name == "f64" or T.name == "f32" {
+        // JSON has no infinity and no NaN, and writes 5.0 as 5.
+        return Bson.Double(f64(x))
+    } else if T.hasCodec(Format.Json) or T.asText or T.kind == Primitive {
+        return fromJsonValue(json.toJson(x))
+    } else if T.name == "List" {
+        var out: List<Bson> = []
+        for item in x {
+            out.add(toBson<T.inner>(item))
+        }
+        return Bson.Array(out)
+    } else if T.name == "Array" {
+        return toBson<List<T.inner>>(x.toList())
+    } else if T.name == "Set" {
+        return toBson<List<T.inner>>(x.elements)
+    } else if T.name == "Map" {
+        var out: List<Field> = []
+        for (key, value) in x.entries {
+            out.add(Field("$key", toBson<T.inner>(value)))
+        }
+        return unwrapped(out)
+    } else if T.kind == Enum {
+        comptime for variant in T.variants {
+            if x.isVariant(variant) {
+                comptime if variant.hasFields {
+                    var parts: List<Field> = []
+                    comptime for f in variant.fields {
+                        parts.add(Field(f.name, toBson<f.type>(x.get(f))))
+                    }
+                    return Bson.Doc(Document([Field(variant.name, Bson.Doc(Document(parts)))]))
+                } else {
+                    return Bson.Str(variant.name)
+                }
+            }
+        }
+        return Bson.Null
+    } else if T.kind == Tuple {
+        var out: List<Bson> = []
+        comptime for f in T.fields {
+            out.add(toBson<f.type>(x.get(f)))
+        }
+        return Bson.Array(out)
+    } else if T.kind == Value or T.kind == Class {
+        // A value of one field is written as that field.
+        comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
+            comptime for f in T.fields {
+                comptime if f.hasCodec(Format.Json) {
+                    return fromJsonValue(json.toJson(x))
+                } else {
+                    return toBson<f.type>(x.get(f))
+                }
+            }
+        }
+        var coded: JsonValue? = null
+        var out: List<Field> = []
+        comptime for f in T.fields {
+            comptime if not f.skips(Format.Json, Direction.Encode) {
+                let key = json.fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+                comptime if f.hasCodec(Format.Json) {
+                    // The codec's own form, which JSON's writer gives.
+                    let whole = coded ?? json.toJson(x)
+                    coded = whole
+                    let v = whole.get(key)
+                    if v != null {
+                        out.add(Field(key, fromJsonValue(v)))
+                    }
+                } else {
+                    let v = toBson<f.type>(x.get(f))
+                    var present = true
+                    comptime if f.type.kind == Nullable and (
+                        f.annotation<SkipNull>() != null or T.annotation<SkipNull>() != null
+                    ) {
+                        present = x.get(f) != null
+                    }
+                    if present {
+                        out.add(Field(key, v))
+                    }
+                }
+            }
+        }
+        return unwrapped(out)
     } else {
         return fromJsonValue(json.toJson(x))
     }
 }
 
+// These fields as a document, or as what they stand for when they are one of
+// Extended JSON's wrappers, such as `$oid`.
+fun unwrapped(fields: List<Field>): Bson {
+    if fields.count == 1 and fields[0].key.startsWith("\$") {
+        match fields[0].value {
+            Bson.Str(s)   -> return fromJsonValue(
+                JsonValue.Object([JsonMember(fields[0].key, JsonValue.Str(s))]),
+            )
+            Bson.Int64(n) -> return fromJsonValue(
+                JsonValue.Object([JsonMember(fields[0].key, JsonValue.Integer(n))]),
+            )
+            else          -> {
+            }
+        }
+    }
+    return Bson.Doc(Document(fields))
+}
+
 // A document as a `T`, through its JSON form: ObjectIds become their hex
-// text, dates their milliseconds.
+// text, dates their milliseconds. A `Bson`, a `Document` or an `ObjectId`
+// inside a `T` is read as it is.
 pub fun fromBson<T>(b: Bson): Result<T, MongoError> {
-    match json.fromJson<T>(toJsonValue(b)) {
+    match json.fromJson<T>(treeFor<T>(b)) {
         Ok(v)  -> return Ok(v)
         Err(e) -> return Err(
             MongoError(0, "", "cannot read the document as a `${T.name}`: ${e.message}"),
         )
+    }
+}
+
+// The JSON that a `T` is read from: `toJsonValue`, but for the parts of `T`
+// that are BSON, in the form JSON's reader gives them back from. What does
+// not fit `T` is left to that reader, which says why.
+fun treeFor<T>(b: Bson): JsonValue {
+    comptime if isOurs<T>("Bson") {
+        return json.toJson(b)
+    } else if isOurs<T>("Document") {
+        match b {
+            Bson.Doc(d) -> return json.toJson(d)
+            else        -> return toJsonValue(b)
+        }
+    } else if isOurs<T>("ObjectId") {
+        match b {
+            Bson.ObjectId(id) -> return json.toJson(ObjectId(id))
+            else              -> return JsonValue.Null
+        }
+    } else if T.name == "JsonValue" {
+        return toJsonValue(b)
+    } else if T.kind == Nullable {
+        match b {
+            Bson.Null -> return JsonValue.Null
+            else      -> return treeFor<T.inner>(b)
+        }
+    } else if T.hasCodec(Format.Json) or T.asText or T.kind == Primitive {
+        return toJsonValue(b)
+    } else if T.name == "List" or T.name == "Array" or T.name == "Set" {
+        match b {
+            Bson.Array(items) -> return JsonValue.Array(items.map { treeFor<T.inner>(it) })
+            else              -> return toJsonValue(b)
+        }
+    } else if T.name == "Map" {
+        match b {
+            Bson.Doc(d) -> return JsonValue.Object(
+                d.fields.map { JsonMember(it.key, treeFor<T.inner>(it.value)) },
+            )
+            else        -> return toJsonValue(b)
+        }
+    } else if T.kind == Enum {
+        let d = b.asDocument ?? return toJsonValue(b)
+        if d.count != 1 {
+            return toJsonValue(b)
+        }
+        let parts = d.fields[0].value.asDocument ?? return toJsonValue(b)
+        comptime for variant in T.variants {
+            comptime if variant.hasFields {
+                if d.fields[0].key == variant.name {
+                    var out: List<JsonMember> = []
+                    comptime for f in variant.fields {
+                        let v = parts.get(f.name)
+                        if v != null {
+                            out.add(JsonMember(f.name, treeFor<f.type>(v)))
+                        }
+                    }
+                    return JsonValue.Object([JsonMember(variant.name, JsonValue.Object(out))])
+                }
+            }
+        }
+        return toJsonValue(b)
+    } else if T.kind == Tuple {
+        let items = b.asList ?? return toJsonValue(b)
+        var out: List<JsonValue> = []
+        var k = 0
+        comptime for f in T.fields {
+            if k < items.count {
+                out.add(treeFor<f.type>(items[k]))
+            }
+            k += 1
+        }
+        return if items.count == k { JsonValue.Array(out) } else { toJsonValue(b) }
+    } else if T.kind == Value or T.kind == Class {
+        comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
+            comptime for f in T.fields {
+                comptime if f.hasCodec(Format.Json) {
+                    return toJsonValue(b)
+                } else {
+                    // Written as its field, or as an object that names it.
+                    let key = json.fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+                    let named = b.asDocument?.get(key)
+                    comptime if isOurs<f.type>("Bson") or isOurs<f.type>("Document") {
+                        return JsonValue.Object([JsonMember(key, treeFor<f.type>(b))])
+                    } else {
+                        if named == null {
+                            return treeFor<f.type>(b)
+                        }
+                        return JsonValue.Object([JsonMember(key, treeFor<f.type>(named))])
+                    }
+                }
+            }
+        }
+        let d = b.asDocument ?? return toJsonValue(b)
+        var out: List<JsonMember> = []
+        for field in d.fields {
+            var tree: JsonValue? = null
+            comptime for f in T.fields {
+                comptime if not f.skips(
+                    Format.Json,
+                    Direction.Decode,
+                ) and not f.hasCodec(Format.Json) {
+                    if tree == null and field.key == json.fieldName<T>(
+                        f.annotation<Name>()?.name ?? f.name,
+                    ) {
+                        tree = treeFor<f.type>(field.value)
+                    }
+                }
+            }
+            out.add(JsonMember(field.key, tree ?? toJsonValue(field.value)))
+        }
+        return JsonValue.Object(out)
+    } else {
+        return toJsonValue(b)
     }
 }
 
@@ -354,6 +602,37 @@ internal fun doubleFromBits(bits: Int): f64 {
     return if negative { -value } else { value }
 }
 
+// Why `v` cannot be written, or null: the names of fields and the texts of
+// patterns end at a zero byte in BSON, so what follows one inside them would
+// be read as something else than what was asked.
+internal fun unwritable(v: Bson): String? = match v {
+    Bson.Doc(d)            -> {
+        for f in d.fields {
+            if f.key.contains("\0") {
+                return "the field name `${f.key.replace("\0", "\\0")}` holds a zero byte"
+            }
+            let why = unwritable(f.value)
+            if why != null {
+                return why
+            }
+        }
+        null
+    }
+    Bson.Array(items)      -> {
+        for item in items {
+            let why = unwritable(item)
+            if why != null {
+                return why
+            }
+        }
+        null
+    }
+    Bson.Regex(p, o)       -> if p.contains("\0") or o.contains("\0") { "a pattern holds a zero byte" } else { null }
+    Bson.ObjectId(id)      -> if id.count == 12 { null } else { "an ObjectId has 12 bytes, not ${id.count}" }
+    Bson.Decimal128(bytes) -> if bytes.count == 16 { null } else { "a Decimal128 has 16 bytes, not ${bytes.count}" }
+    else                   -> null
+}
+
 fun cstring(out: ByteBuffer, text: String) {
     out.addBytes(text.bytes())
     out.add(u8(0))
@@ -390,7 +669,7 @@ fun element(out: ByteBuffer, key: String, v: Bson) {
     match v {
         Bson.Double(x)         -> out.addI64(doubleBits(x))
         Bson.Str(s)            -> string(out, s)
-        Bson.Doc(d)            -> out.addBytes(encode(d))
+        Bson.Doc(d)            -> out.addBytes(encoded(d))
         Bson.Array(items)      -> {
             var fs: List<Field> = []
             var i = 0
@@ -398,7 +677,7 @@ fun element(out: ByteBuffer, key: String, v: Bson) {
                 fs.add(Field("$i", items[i]))
                 i += 1
             }
-            out.addBytes(encode(Document(fs)))
+            out.addBytes(encoded(Document(fs)))
         }
         Bson.Binary(sub, data) -> {
             out.addU32(data.count)
@@ -421,8 +700,17 @@ fun element(out: ByteBuffer, key: String, v: Bson) {
     }
 }
 
-// The bytes of a document.
+// The bytes of a document. A field name that holds a zero byte is a failure:
+// BSON has no way to write it.
 pub fun encode(d: Document): Bytes {
+    let why = unwritable(Bson.Doc(d))
+    if why != null {
+        fail(why)
+    }
+    return encoded(d)
+}
+
+internal fun encoded(d: Document): Bytes {
     let body = ByteBuffer()
     body.addU32(0)
     for f in d.fields {
@@ -442,11 +730,20 @@ pub fun decode(data: Bytes, at: Int = 0): Result<Document, MongoError> {
     return r.document()
 }
 
+// The deepest nesting read. MongoDB itself stops at 100.
+const MAX_DEPTH = 200
+
 class BsonReader(data: Bytes, internal var at: Int) {
+    var depth = 0
+
     fun fail(why: String): MongoError = driverError("malformed BSON at byte $at: $why")
 
+    // Whether `n` bytes are left. `n` may be a length the sender wrote.
     fun need(n: Int): Result<Unit, MongoError> {
-        if at + n > data.count {
+        if n < 0 {
+            return Err(fail("a length of $n"))
+        }
+        if n > data.count - at {
             return Err(fail("it ends early"))
         }
         return Ok(())
@@ -475,6 +772,10 @@ class BsonReader(data: Bytes, internal var at: Int) {
 
     internal fun document(): Result<Document, MongoError> {
         let start = at
+        if depth == MAX_DEPTH {
+            return Err(fail("documents nested more than $MAX_DEPTH deep"))
+        }
+        depth += 1
         let length = i32()?
         if length < 5 or start + length > data.count {
             return Err(fail("a document of $length bytes"))
@@ -494,6 +795,7 @@ class BsonReader(data: Bytes, internal var at: Int) {
             return Err(fail("a value runs past the end of its document"))
         }
         at = end + 1
+        depth -= 1
         return Ok(Document(fields))
     }
 
@@ -504,6 +806,10 @@ class BsonReader(data: Bytes, internal var at: Int) {
         if kind == 0x02 or kind == 0x0D or kind == 0x0E {
             let n = i32()?
             need(n)?
+            // Its zero byte is counted.
+            if n < 1 or data.readU8(at + n - 1) != 0 {
+                return Err(fail("a string without its end"))
+            }
             let s = data.slice(at, at + n - 1).decodeUtf8() ?? return Err(fail("a string is not UTF-8"))
             at += n
             return Ok(Bson.Str(s))
@@ -517,6 +823,9 @@ class BsonReader(data: Bytes, internal var at: Int) {
         }
         if kind == 0x05 {
             let n = i32()?
+            if n < 0 {
+                return Err(fail("a length of $n"))
+            }
             need(n + 1)?
             let sub = data.readU8(at)
             let b = data.slice(at + 1, at + 1 + n)

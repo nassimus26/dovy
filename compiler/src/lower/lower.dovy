@@ -148,6 +148,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // of a captured `var` of it.
     internal var letGo: List<(Type, Bool)> = []
     internal var letGoIds: Map<String, Int> = [:]
+    // The number of each generic class with a lock and its type arguments.
+    internal var lockClasses: Map<String, Int> = [:]
     // Each type put in a trait value, with that trait type.
     internal var boxed: List<(Type, Type)> = []
     internal var adts: Map<String, AdtLayout> = [:]
@@ -215,6 +217,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var closedFns: Map<String, Bool> = [:]
     // Per function instance: what its own body assigns and calls.
     internal var changes: Map<String, Changes> = [:]
+    // What letting go of a value of each type may run (`endsOf`).
+    internal var ends: Map<String, Ends> = [:]
     // A function is `@NoCount`, or `--counts` is asked for: what is counted is named (`Function.kept`).
     internal let namesKept: Bool = cx.costsCounts or cx.program.annotations.any { u -> cx.program.annotationDefs[u.ann].builtin and cx.program.annotationDefs[u.ann].name == "NoCount" }
     internal var selfReturning: Map<Int, Bool> = [:]
@@ -1274,7 +1278,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             if niche(ty) {
                 return [RefSlot(0, RcKind.Strong)]
             }
-            return program.layouts[nullableLayout(ty).layout].refs
+            // The layout may be a new one, which the list read before it is
+            // made does not have.
+            let made = nullableLayout(ty).layout
+            return program.layouts[made].refs
         }
         if isClass(ty) or isList(ty) {
             return [RefSlot(0, RcKind.Strong)]

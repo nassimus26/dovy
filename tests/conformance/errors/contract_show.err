@@ -1,0 +1,43 @@
+error: `show()` cannot have a `requires`: `print` and text call it with no test before
+ --> contract_show.dovy:9:9
+  |
+9 |         requires n >= 10
+  |         ^^^^^^^^^^^^^^^^
+  |
+help: give the method another name, or write what it needs in its body: `require(...)`
+error: `show()` cannot have a `requires`: `print` and text call it with no test before
+  --> contract_show.dovy:16:29
+   |
+16 |     open fun show(): String requires n > 0 = "named $n"
+   |                             ^^^^^^^^^^^^^^
+   |
+help: give the method another name, or write what it needs in its body: `require(...)`
+error: `show()` cannot have a `requires`: `print` and text call it with no test before
+  --> contract_show.dovy:20:24
+   |
+20 |     fun show(): String requires n > 0 = "label $n"
+   |                        ^^^^^^^^^^^^^^
+   |
+help: give the method another name, or write what it needs in its body: `require(...)`
+error: `show()` cannot have a `requires`: `print` and text call it with no test before
+  --> contract_show.dovy:27:24
+   |
+27 |     fun show(): String requires self is High = "high"
+   |                        ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: give the method another name, or write what it needs in its body: `require(...)`
+error: `show()` cannot have a `requires`: `print` and text call it with no test before
+  --> contract_show.dovy:31:24
+   |
+31 |     fun show(): String requires n > 0 = "box $n"
+   |                        ^^^^^^^^^^^^^^
+   |
+help: give the method another name, or write what it needs in its body: `require(...)`
+error: `show` requires `width > 0`, which never holds here: `width` is 0
+  --> contract_show.dovy:49:11
+   |
+49 |     print(Other(1).show(0))
+   |           ^^^^^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: could not compile `contract_show`: 6 errors

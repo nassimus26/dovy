@@ -173,6 +173,18 @@ p.age = 37                // runs the guard
 
 The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
 
+A write is an assignment, alone or in one that takes a tuple apart (`(p.age, n) = (38, 1)`), a change by a function that takes the field `inout` (`birthday(&p.age)`), and a change of a part of the field: `c.pair.0 = 9`, `c.point.x += 1`, `c.list.add(1)`, `c.map["a"] = 1`. For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole. The copy is made last, after the index, the arguments and the right side are computed: in `c.map["a"] = c.next()`, what `next()` changes in `c.map` is kept. A guard that fails leaves the field as it was.
+
+This has a cost for a collection: each change of a guarded `List`, `Map` or `Set` copies it. To make many changes, make them in a `var` and assign it once:
+
+```kotlin
+var names = team.names
+for n in arrived {
+    names.add(n)
+}
+team.names = names        // the guard runs once
+```
+
 **Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. `x.name ??= v` evaluates `x` once and calls the setter only when the property is null (`run/setter_null_assign.dovy`). Not yet: modifiers (`override`, `open`) on a setter.
 
 A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.

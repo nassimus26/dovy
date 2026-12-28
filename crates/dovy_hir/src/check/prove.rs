@@ -85,6 +85,9 @@ pub(crate) type Terms = SmallVec<[(usize, i64); 2]>;
 /// The places a condition names, each once: a few, held in place.
 pub(crate) type Places = SmallVec<[usize; 8]>;
 
+/// Positions of facts: those of one query are few.
+type Positions = SmallVec<[usize; 16]>;
+
 /// `c1*p1 + ... + cn*pn <= k`, the places in order and no coefficient
 /// zero. With no place left it says `0 <= k`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,11 +423,71 @@ impl Search {
     }
 }
 
+/// How often the numbers of an example are looked at again.
+const MOST_TRIES: usize = 6;
+
+/// Whether numbers are found at once for `places` that meet `against` and
+/// `facts`: from 0, each inequality that does not hold moves one place just
+/// enough. That none are found says nothing.
+fn has_example<'a>(against: &'a Form, places: &[usize], facts: impl Iterator<Item = &'a Form>) -> bool {
+    let mut at: SmallVec<[i128; 8]> = SmallVec::from_elem(0, places.len());
+    let mut all: SmallVec<[&Form; 16]> = smallvec::smallvec![against];
+    all.extend(facts);
+    for round in 0..MOST_TRIES {
+        let mut moved = false;
+        for f in &all {
+            match meets(f, places, &mut at, round) {
+                Some(now) => moved |= now,
+                None => return false,
+            }
+        }
+        if !moved {
+            return true;
+        }
+    }
+    false
+}
+
+/// Moves a place of `at` when `f` does not hold there, and says whether it
+/// did; `None` when no place can, or the numbers grow too large.
+fn meets(f: &Form, places: &[usize], at: &mut [i128], round: usize) -> Option<bool> {
+    match f {
+        Form::One(i) => {
+            let place = |p: usize| places.iter().position(|q| *q == p);
+            let mut sum = 0i128;
+            for &(p, c) in &i.terms {
+                sum = sum.checked_add(at[place(p)?].checked_mul(c.into())?)?;
+            }
+            let over = sum.checked_sub(i.k.number()?)?;
+            if over <= 0 {
+                return Some(false);
+            }
+            let (p, c) = *i.terms.get(round % i.terms.len().max(1))?;
+            let by = i128::from(c.abs());
+            let by = over / by + i128::from(over % by != 0);
+            let x = &mut at[place(p)?];
+            *x = if c > 0 { x.checked_sub(by)? } else { x.checked_add(by)? };
+            Some(true)
+        }
+        Form::All(parts) => parts.iter().try_fold(false, |moved, p| Some(meets(p, places, at, round)? | moved)),
+        Form::Any(parts) => {
+            // One of them is enough.
+            for p in parts {
+                let mut same: SmallVec<[i128; 8]> = SmallVec::from_slice(at);
+                if meets(p, places, &mut same, round) == Some(false) {
+                    return Some(false);
+                }
+            }
+            meets(parts.get(round % parts.len().max(1))?, places, at, round)
+        }
+    }
+}
+
 /// The positions of the facts a query takes, outward from the contrary of
 /// its goal: those that name a place of it, then those that name a place
 /// of these, and so on. The first that passes a limit is left out with all
 /// after it. An error is the limit the contrary passes on its own.
-fn collect(against: &Form, facts: &Facts) -> Result<Vec<usize>, &'static str> {
+fn collect(against: &Form, facts: &Facts) -> Result<(Positions, Places), &'static str> {
     let mut cases = against.cases();
     let mut places = against.places();
     let mut size = against.size();
@@ -437,7 +500,7 @@ fn collect(against: &Form, facts: &Facts) -> Result<Vec<usize>, &'static str> {
     if size > MOST_INEQS {
         return Err("inequalities");
     }
-    let mut taken = Vec::new();
+    let mut taken = Positions::new();
     // The facts of the places reached before were all taken.
     let mut reached = 0;
     loop {
@@ -455,14 +518,14 @@ fn collect(against: &Form, facts: &Facts) -> Result<Vec<usize>, &'static str> {
             let split = cases * f.cases();
             if places.len() > MOST_PLACES || size + own > MOST_INEQS || split > MOST_CASES {
                 places.truncate(before);
-                return Ok(taken);
+                return Ok((taken, places));
             }
             size += own;
             cases = split;
             taken.push(k);
         }
         if taken.len() == before {
-            return Ok(taken);
+            return Ok((taken, places));
         }
     }
 }
@@ -631,8 +694,8 @@ impl Indexed {
     }
 
     /// The positions of the facts that name one of `places`, in order.
-    fn naming(&self, places: &[usize]) -> Vec<usize> {
-        let mut out: Vec<usize> = places.iter().flat_map(|&p| self.of(p)).collect();
+    fn naming(&self, places: &[usize]) -> Positions {
+        let mut out: Positions = places.iter().flat_map(|&p| self.of(p)).collect();
         out.sort_unstable();
         out.dedup();
         out
@@ -677,8 +740,8 @@ impl FactList {
     }
 
     /// The positions of the facts that name one of `places`, in order.
-    fn naming(&self, places: &[usize]) -> Vec<usize> {
-        self.0.as_ref().map_or_else(Vec::new, |x| x.naming(places))
+    fn naming(&self, places: &[usize]) -> Positions {
+        self.0.as_ref().map_or_else(Positions::new, |x| x.naming(places))
     }
 }
 
@@ -742,7 +805,8 @@ impl Facts {
         for (mine, theirs) in [(self, other), (other, self)] {
             for f in &mine.list[same..] {
                 // A fact is in normal form, and no `and`.
-                let given = |f: &Form| if lookup { theirs.stated(f).is_some() } else { theirs.prove_part(f).proved };
+                let given =
+                    |f: &Form| if lookup { theirs.stated(f).is_some() } else { theirs.prove_part(f, true).proved };
                 if theirs.list.iter().any(|g| Rc::ptr_eq(f, g)) || given(&f.form) {
                     out.add_one(f.clone());
                 }
@@ -768,8 +832,17 @@ impl Facts {
     /// Whether `goal` holds wherever the facts do: each part of an `and`
     /// is a query of its own, and all must be proved.
     pub(crate) fn prove(&self, goal: &Form) -> Proof {
+        self.prove_goal(goal, true)
+    }
+
+    /// The same, and the limit that stopped it, if one did.
+    pub(crate) fn prove_or_limit(&self, goal: &Form) -> Proof {
+        self.prove_goal(goal, false)
+    }
+
+    fn prove_goal(&self, goal: &Form, quick: bool) -> Proof {
         let mut used = Vec::new();
-        if let Some(stopped) = self.prove_parts(goal, &mut used) {
+        if let Some(stopped) = self.prove_parts(goal, quick, &mut used) {
             return stopped;
         }
         used.sort_unstable();
@@ -779,9 +852,9 @@ impl Facts {
 
     /// The first part of `goal` that is not proved, as its query ended; adds
     /// what the proofs of the others leaned on to `used`.
-    fn prove_parts(&self, goal: &Form, used: &mut Vec<usize>) -> Option<Proof> {
+    fn prove_parts(&self, goal: &Form, quick: bool, used: &mut Vec<usize>) -> Option<Proof> {
         let mut part = |p: &Form| {
-            let r = self.prove_part(p);
+            let r = self.prove_part(p, quick);
             if !r.proved {
                 return Some(r);
             }
@@ -789,7 +862,7 @@ impl Facts {
             None
         };
         match goal {
-            Form::All(parts) => parts.iter().find_map(|p| self.prove_parts(p, used)),
+            Form::All(parts) => parts.iter().find_map(|p| self.prove_parts(p, quick, used)),
             _ => match goal.normal(false) {
                 Form::All(parts) => parts.iter().find_map(part),
                 one => part(&one),
@@ -809,7 +882,9 @@ impl Facts {
         !(self.prove(&one).proved && self.prove(&one.contrary()).proved)
     }
 
-    fn prove_part(&self, g: &Form) -> Proof {
+    /// With `quick`, one that is not proved does not say which limit
+    /// stopped it.
+    fn prove_part(&self, g: &Form, quick: bool) -> Proof {
         if !g.in_bounds() {
             return Proof::stopped("numbers");
         }
@@ -821,12 +896,17 @@ impl Facts {
         if !against.in_bounds() {
             return Proof::stopped("numbers");
         }
-        let taken = match collect(&against, self) {
+        let (taken, places) = match collect(&against, self) {
             Ok(taken) => taken,
             Err(limit) => return Proof::stopped(limit),
         };
         // One inequality that no fact is about can hold.
         if taken.is_empty() && matches!(&against, Form::One(i) if !i.terms.is_empty()) {
+            return Proof::default();
+        }
+        // Most queries end here: numbers that meet the facts and the contrary
+        // are a case where the goal does not hold.
+        if quick && has_example(&against, &places, taken.iter().map(|&k| &self.list[k].form)) {
             return Proof::default();
         }
         // The last is taken first: the contrary, then the facts in the
@@ -950,7 +1030,7 @@ mod tests {
             assert_eq!(knowing(&chain).prove(&le(&[(0, 1), (n - 1, -1)], 0)).proved, n <= 12);
         }
         let wide: Vec<(usize, i64)> = (0..13).map(|p| (p, 1)).collect();
-        assert_eq!(Facts::default().prove(&le(&wide, 0)).limit, "places");
+        assert_eq!(Facts::default().prove_or_limit(&le(&wide, 0)).limit, "places");
         // Cases.
         let three = [at_least(0, 0), at_most(0, 3), other(0, 1), other(0, 2), other(0, 0)];
         assert!(knowing(&three).prove(&at_least(0, 3)).proved);
@@ -958,8 +1038,8 @@ mod tests {
         assert!(!knowing(&four).prove(&at_least(0, 4)).proved);
         let nine: Vec<Form> = (0..9).map(|i| at_most(i % 3, i as i128)).collect();
         let either = |parts: &[Form]| Form::Any(vec![at_least(3, 0), Form::All(parts.to_vec())]);
-        assert_eq!(Facts::default().prove(&either(&nine)).limit, "cases");
-        assert_eq!(Facts::default().prove(&either(&nine[..8])).limit, "");
+        assert_eq!(Facts::default().prove_or_limit(&either(&nine)).limit, "cases");
+        assert_eq!(Facts::default().prove_or_limit(&either(&nine[..8])).limit, "");
         // Inequalities collected.
         for n in 60..=62 {
             let mut facts: Vec<Form> =
@@ -971,14 +1051,14 @@ mod tests {
         for n in 7..=8 {
             let mut facts: Vec<Form> = (1..=8).map(|i| le(&[(0, i), (2, 1), (3, 1)], 0)).collect();
             facts.extend((1..=n).map(|j| le(&[(1, 10 * j), (3, -1)], 0)));
-            let r = knowing(&facts).prove(&at_least(0, 0));
+            let r = knowing(&facts).prove_or_limit(&at_least(0, 0));
             assert_eq!((r.proved, r.limit), (false, if n == 7 { "" } else { "inequalities" }));
         }
         // Numbers, tested on the normal form.
         assert!(knowing(&[le(&[(0, 1 << 31), (1, -1)], 0)]).list.is_empty());
         let k = knowing(&[le(&[(0, (1 << 31) - 1), (1, -1)], 0)]);
         assert_eq!(k.list.len(), 1);
-        assert_eq!(k.prove(&le(&[(0, 1 << 31), (1, -1)], 0)).limit, "numbers");
+        assert_eq!(k.prove_or_limit(&le(&[(0, 1 << 31), (1, -1)], 0)).limit, "numbers");
         assert!(k.prove(&le(&[(0, (1 << 32) - 2), (1, -2)], 1)).proved);
         assert!(Exact::new((1 << 100) - 1).in_bounds() && !Exact::new(1 << 100).in_bounds());
         assert!(Exact::new(1 - (1 << 100)).in_bounds() && !Exact::new(-(1 << 100)).in_bounds());
@@ -1073,6 +1153,8 @@ mod tests {
             let mut facts: Vec<Form> = (0..3).flat_map(|p| [at_least(p, -4), at_most(p, 4)]).collect();
             facts.extend((0..3).map(|_| dice.form(1)));
             let goal = dice.form(2);
+            let k = knowing(&facts);
+            assert_eq!(k.prove(&goal).proved, k.prove_or_limit(&goal).proved);
             if knowing(&facts).prove(&goal).proved {
                 proved += 1;
                 for n in 0..729 {

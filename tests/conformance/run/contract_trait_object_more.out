@@ -1,0 +1,8 @@
+walk: `walk` requires `owner != null`: owner is null
+walk: 2
+bark: 1
+small: `walk` ensures `result <= legs`: result is 2, legs is 1
+cost: 3
+cost: `cost` requires `n >= price`: n is 2, price is 3
+twice: 6
+at: `at` requires `0 <= i and i < items.count`: i is 3, items.count is 3

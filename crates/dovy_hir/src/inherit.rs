@@ -350,7 +350,7 @@ pub(crate) fn inherited_impls(cx: &mut Cx, id: AdtId, names: &HashMap<String, Me
                 _ => *g,
             })
             .collect();
-        out.push(Impl { trait_ref: tr, funcs });
+        out.push(Impl { trait_ref: tr, funcs, conds: imp.conds.clone() });
     }
     out
 }

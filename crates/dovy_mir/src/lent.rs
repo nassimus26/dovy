@@ -19,33 +19,133 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{Base, BlockId, Callee, FuncId, Function, LocalId, Operand, Place, Program, RuntimeFn, Stmt, Terminator};
+use crate::moved::reached;
+use crate::{Base, BlockId, Callee, Function, LocalId, Operand, Place, Program, RuntimeFn, Stmt, Terminator};
 
-/// Above this many functions reached, a call may release anything.
-const REACHED: usize = 256;
+/// The count of one object read, and what runs while it is held.
+struct Pair {
+    func: usize,
+    /// The statement that counts the object and those that give the count
+    /// back, by block and place in it.
+    stmts: Vec<At>,
+    calls: Vec<usize>,
+    /// The calls of the runtime that may let go of an object.
+    drops: Vec<At>,
+}
 
+/// A statement: its block and its place in it.
+type At = (usize, usize);
+
+/// What may let go of an object: the pairs, by number, then the functions
+/// they reach, each with those that are so because of it.
+struct Reached {
+    users: Vec<Vec<usize>>,
+    drops: Vec<bool>,
+    /// The number of each function reached.
+    funcs: HashMap<usize, usize>,
+    /// The pair whose release a statement is.
+    paired: HashMap<(usize, At), usize>,
+}
+
+/// Takes out every pair that nothing needs. A function lets go of nothing
+/// when its only releases are those of pairs that go: so all are taken to
+/// go, then those with something else in between stay, then those that
+/// reach one that stays, and so on. The order of the functions decides
+/// nothing, and a method may call itself.
 pub(crate) fn uncounted(program: &mut Program) {
-    let mut quiet = HashMap::new();
+    let mut all = Vec::new();
     for f in 0..program.functions.len() {
         for x in std::mem::take(&mut program.functions[f].marks.peeked) {
-            let Some(gone) = pairs(program, &program.functions[f], x, &mut quiet) else { continue };
-            let func = &mut program.functions[f];
-            for (b, i) in gone {
-                func.blocks[b].stmts.remove(i);
+            all.extend(pair(&program.functions[f], f, x));
+        }
+    }
+    if all.is_empty() {
+        return;
+    }
+    let mut r = Reached {
+        users: vec![Vec::new(); all.len()],
+        drops: vec![false; all.len()],
+        funcs: HashMap::new(),
+        paired: HashMap::new(),
+    };
+    for (k, p) in all.iter().enumerate() {
+        r.paired.extend(p.stmts.iter().map(|&at| ((p.func, at), k)));
+    }
+    let mut queue = Vec::new();
+    for (k, p) in all.iter().enumerate() {
+        for &at in &p.drops {
+            r.drop_at(k, p.func, at);
+        }
+        for &g in &p.calls {
+            r.call(k, g, &mut queue);
+        }
+    }
+    while let Some(g) = queue.pop() {
+        let n = r.funcs[&g];
+        let func = &program.functions[g];
+        for (b, (block, _)) in func.blocks.iter().zip(reached(func)).enumerate().filter(|(_, (_, r))| *r) {
+            for (i, s) in block.stmts.iter().enumerate() {
+                let Stmt::Call { callee, .. } = &s.kind else { continue };
+                match callee {
+                    Callee::Runtime(rt) if releases_none(*rt) => {}
+                    Callee::Runtime(_) => r.drop_at(n, g, (b, i)),
+                    Callee::Func(h) => r.call(n, h.0 as usize, &mut queue),
+                    _ => r.drops[n] = true,
+                }
+            }
+            if r.drops[n] {
+                break;
             }
         }
     }
+    let mut spread: Vec<usize> = (0..r.drops.len()).filter(|&n| r.drops[n]).collect();
+    while let Some(n) = spread.pop() {
+        for user in std::mem::take(&mut r.users[n]) {
+            if !std::mem::replace(&mut r.drops[user], true) {
+                spread.push(user);
+            }
+        }
+    }
+    let mut gone: Vec<(usize, At)> = Vec::new();
+    for (k, p) in all.iter().enumerate() {
+        if !r.drops[k] {
+            gone.extend(p.stmts.iter().map(|&at| (p.func, at)));
+        }
+    }
+    gone.sort_unstable();
+    for (f, (b, i)) in gone.into_iter().rev() {
+        program.functions[f].blocks[b].stmts.remove(i);
+    }
 }
 
-/// The statement that counts `x` and those that give the count back, the
-/// last of each block first, when nothing on any path between them may
-/// release an object.
-fn pairs(
-    program: &Program,
-    func: &Function,
-    x: LocalId,
-    quiet: &mut HashMap<FuncId, bool>,
-) -> Option<Vec<(usize, usize)>> {
+impl Reached {
+    /// `n` has the statement `at` of `f`, which lets go of an object unless
+    /// it is of a pair that goes.
+    fn drop_at(&mut self, n: usize, f: usize, at: At) {
+        match self.paired.get(&(f, at)) {
+            Some(&k) => self.users[k].push(n),
+            None => self.drops[n] = true,
+        }
+    }
+
+    /// `n` calls the function `g`.
+    fn call(&mut self, n: usize, g: usize, queue: &mut Vec<usize>) {
+        let next = self.drops.len();
+        let at = *self.funcs.entry(g).or_insert(next);
+        if at == next {
+            self.users.push(Vec::new());
+            self.drops.push(false);
+            queue.push(g);
+        }
+        self.users[at].push(n);
+    }
+}
+
+/// The count of the object in the local `x` of the function `f`, with what
+/// runs on every path from it to the statements that give it back; none
+/// when a path leaves with the count, or when something that is not known
+/// runs.
+fn pair(func: &Function, f: usize, x: LocalId) -> Option<Pair> {
     let is = |s: &Stmt, want: RuntimeFn| {
         matches!(s, Stmt::Call { callee: Callee::Runtime(rt), args, .. } if *rt == want
             && matches!(args[..], [Operand::Copy(Place { base: Base::Local(l), offset: 0, .. })] if l == x))
@@ -57,10 +157,10 @@ fn pairs(
     if counts.next().is_some() {
         return None;
     }
-    let mut gone = vec![start];
+    let mut out = Pair { func: f, stmts: vec![start], calls: Vec::new(), drops: Vec::new() };
     let mut entered: HashSet<usize> = HashSet::new();
     let mut queue = vec![(start.0, start.1 + 1)];
-    let go = |to: BlockId, queue: &mut Vec<(usize, usize)>, entered: &mut HashSet<usize>| {
+    let go = |to: BlockId, queue: &mut Vec<At>, entered: &mut HashSet<usize>| {
         if entered.insert(to.0 as usize) {
             queue.push((to.0 as usize, 0));
         }
@@ -69,16 +169,24 @@ fn pairs(
         let block = &func.blocks[b];
         for (i, s) in block.stmts.iter().enumerate().skip(from) {
             if is(&s.kind, RuntimeFn::Release) {
-                gone.push((b, i));
+                out.stmts.push((b, i));
                 continue 'paths;
             }
             let written = match &s.kind {
                 Stmt::Assign(d, _) | Stmt::Copy { dst: d, .. } => Some(*d),
                 Stmt::Call { dest, .. } => *dest,
             };
-            // Back where it was read, or a call that may release something.
-            if written.is_some_and(|d| d.base == Base::Local(x)) || !calls_quiet(program, &s.kind, quiet) {
+            // Back where it was read.
+            if written.is_some_and(|d| d.base == Base::Local(x)) {
                 return None;
+            }
+            if let Stmt::Call { callee, .. } = &s.kind {
+                match callee {
+                    Callee::Runtime(rt) if releases_none(*rt) => {}
+                    Callee::Runtime(_) => out.drops.push((b, i)),
+                    Callee::Func(g) => out.calls.push(g.0 as usize),
+                    _ => return None,
+                }
             }
             if let Some(to) = s.unwind {
                 go(to, &mut queue, &mut entered);
@@ -99,59 +207,7 @@ fn pairs(
             _ => return None,
         }
     }
-    gone.sort_by_key(|&(b, i)| (b, std::cmp::Reverse(i)));
-    Some(gone)
-}
-
-/// Whether `s` releases no object, itself or by what it calls.
-fn calls_quiet(program: &Program, s: &Stmt, quiet: &mut HashMap<FuncId, bool>) -> bool {
-    let Stmt::Call { callee, .. } = s else { return true };
-    match callee {
-        Callee::Runtime(rt) => releases_none(*rt),
-        Callee::Func(g) => is_quiet(program, *g, quiet),
-        _ => false,
-    }
-}
-
-/// Whether `f`, and every function it may call, releases no object.
-fn is_quiet(program: &Program, f: FuncId, quiet: &mut HashMap<FuncId, bool>) -> bool {
-    if let Some(q) = quiet.get(&f) {
-        return *q;
-    }
-    let mut seen = HashSet::from([f]);
-    let mut queue = vec![f];
-    let mut ok = true;
-    'all: while let Some(g) = queue.pop() {
-        match quiet.get(&g) {
-            Some(true) => continue,
-            Some(false) => {
-                ok = false;
-                break;
-            }
-            None => {}
-        }
-        for s in program.functions[g.0 as usize].blocks.iter().flat_map(|b| &b.stmts) {
-            let Stmt::Call { callee, .. } = &s.kind else { continue };
-            match callee {
-                Callee::Runtime(rt) if releases_none(*rt) => {}
-                Callee::Func(h) if seen.len() < REACHED || seen.contains(h) => {
-                    if seen.insert(*h) {
-                        queue.push(*h);
-                    }
-                }
-                _ => {
-                    ok = false;
-                    break 'all;
-                }
-            }
-        }
-    }
-    if ok {
-        quiet.extend(seen.into_iter().map(|g| (g, true)));
-    } else {
-        quiet.insert(f, false);
-    }
-    ok
+    Some(out)
 }
 
 /// The functions of the runtime that release no object and run no code of

@@ -1,0 +1,240 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method that runs outside the transaction of its caller (24.6), on a
+// second connection: `RequiresNew` in a transaction of its own, kept or
+// rolled back whatever the caller does, `NotSupported` in none. Neither
+// sees what the caller has not committed, a row both change is an error
+// and never a wait without end, and a database with one connection refuses
+// the method before it runs.
+
+import sql
+import sql.{MemoryDriver, Driver, SqlValue, Exec, Rows, DbError}
+import events
+import events.{On}
+import fencing
+import resilience.{Retry}
+import sync.{CopyOnWriteList}
+
+value Seen(n: Int)
+
+shared class Log() {
+    var said: List<String> = []
+    var keeps = 0
+
+    pub fun add(s: String) {
+        said.add(s)
+        if s.endsWith(" kept") {
+            keeps += 1
+        }
+    }
+
+    pub fun take(): List<String> {
+        let out = said
+        said = []
+        return out
+    }
+
+    // How many rows were kept since the last `forget`.
+    pub fun kept(): Int = keeps
+
+    pub fun forget() {
+        keeps = 0
+    }
+}
+
+lazy let log = Log()
+
+lazy let seen: CopyOnWriteList<Int> = CopyOnWriteList<Int>()
+
+@On
+fun added(e: Seen) {
+    seen.add(e.n)
+}
+
+// The events received. Each kept row has one, which its handler may receive
+// a moment after the commit, so this waits for as many.
+fun received(): List<Int> {
+    var waits = 0
+    while seen.snapshot().count < log.kept() and waits < 5000 {
+        sleep(1ms)
+        waits += 1
+    }
+    return seen.snapshot().sorted()
+}
+
+// A driver that has only the connection it is.
+class Single(memory: MemoryDriver) : Driver {
+    pub fun returnsKeys(): Bool = false
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> = memory.execute(text, params)
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = memory.query(text, params)
+
+    override fun transactionOpen(): Bool = memory.transactionOpen()
+}
+
+class Shop(db: sql.Database) {
+    var runs = 0
+
+    fun add(what: String): Result<Unit> {
+        let id = (db.execute("insert into t (what) values (?)", [SqlValue.Text(what)])?).lastId ?? 0
+        events.publish(Seen(id))
+        db.afterCommit { log.add("$what kept") }
+        db.afterRollback { log.add("$what undone") }
+        return Ok(())
+    }
+
+    fun rows(): String = match db.query("select what from t order by id") {
+        Ok(r) -> "${r.rows.map { it[0].show() }}"
+        Err(e) -> e.message
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun record(what: String, fails: Bool): Result<Unit> {
+        print("  $what sees ${rows()}, open: ${db.inTransaction}, ${sql.openTransaction.isBound()}")
+        add(what)?
+        return if fails { Err(DbError(sql.DbErrorKind.Constraint, "refused")) } else { Ok(()) }
+    }
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun note(what: String, fails: Bool): Result<Unit> {
+        print("  $what sees ${rows()}, open: ${db.inTransaction}, ${sql.openTransaction.isBound()}")
+        let scope = TaskScope()
+        scope.within { _ = add(what) }
+        scope.join()
+        print("  so far ${log.take()}, events ${received()}")
+        return if fails { Err(DbError(sql.DbErrorKind.Constraint, "refused")) } else { Ok(()) }
+    }
+
+    // The caller fails after both, which stay.
+    @Transactional
+    pub fun fails(): Result<Unit> {
+        add("first")?
+        record("audit", false)?
+        note("note", false)?
+        print("  caller sees ${rows()}, open: ${db.inTransaction}, ${sql.openTransaction.isBound()}")
+        add("last")?
+        return Err(DbError(sql.DbErrorKind.Constraint, "the caller failed"))
+    }
+
+    // Both fail, and the caller goes on.
+    @Transactional
+    pub fun goesOn(): Result<Unit> {
+        add("first")?
+        print("  record: ${record("audit", true)}")
+        print("  note: ${note("note", true)}")
+        return add("last")
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun rename(from: String, to: String): Result<Unit> {
+        db.execute("update t set what = ? where what = ?", [SqlValue.Text(to), SqlValue.Text(from)])?
+        return Ok(())
+    }
+
+    // The row the caller changed is its own until it ends; another one is
+    // not.
+    @Transactional
+    pub fun sameRow(): Result<Unit> {
+        db.execute("update t set what = 'mine' where what = 'one'")?
+        print("  the same row: ${rename("one", "yours")}")
+        print("  another: ${rename("two", "yours")}")
+        print("  caller sees ${rows()}")
+        return Ok(())
+    }
+
+    @Transactional(readOnly = true)
+    pub fun readsAround(): Result<Unit> {
+        print("  caller: ${add("no").ok() != null}")
+        record("audit", false)?
+        print("  caller, after: ${add("no").ok() != null}")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun deeper(): Result<Unit> {
+        add("second")?
+        record("third", false)?
+        return Err(DbError(sql.DbErrorKind.Constraint, "the second failed"))
+    }
+
+    @Transactional
+    pub fun deep(): Result<Unit> {
+        add("first")?
+        print("  second: ${deeper()}")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew, timeout = 20ms)
+    pub fun slow(): Result<Unit> {
+        add("slow")?
+        sleep(10s)
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun slowInside(): Result<Unit> {
+        add("first")?
+        print("  slow: ${slow()}")
+        return add("last")
+    }
+
+    // Retried by itself: the caller's transaction waits, and is not run
+    // again.
+    @Retry(times = 3, delay = 1ms)
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun again(): Result<Unit> {
+        runs += 1
+        if runs < 3 {
+            db.conflictNextWrites()
+        }
+        return add("try $runs")
+    }
+
+    @Transactional
+    pub fun retries(): Result<Unit> {
+        add("first")?
+        again()?
+        return add("last")
+    }
+}
+
+fun shows(db: sql.Database, what: String, r: () -> Result<Unit>): Result<Unit> {
+    print("$what:")
+    let scope = TaskScope()
+    var out = "?"
+    scope.within { out = "${r()}" }
+    scope.join()
+    let rows = (db.query("select id, what from t order by id")?).rows.map { "${it[0].show()} ${it[1].show()}" }
+    print("  $out, rows $rows, open: ${db.inTransaction}")
+    print("  ${log.take()}, events ${received()}")
+    seen.clear()
+    log.forget()
+    db.execute("delete from t")?
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.execute("create table t (id integer primary key, what text)")?
+    let shop = Shop(db)
+    shows(db, "outside any") {
+        shop.record("audit", false)?
+        shop.note("note", false)
+    }?
+    shows(db, "the caller fails") { shop.fails() }?
+    shows(db, "the caller goes on") { shop.goesOn() }?
+    db.execute("insert into t (what) values ('one'), ('two')")?
+    shows(db, "one row") { shop.sameRow() }?
+    shows(db, "a caller that reads") { shop.readsAround() }?
+    shows(db, "three deep") { shop.deep() }?
+    shows(db, "too slow") { shop.slowInside() }?
+    shows(db, "retried") { shop.retries() }?
+    shows(db, "under a fence") { fencing.fenced(fencing.Fence("job", 7)) { shop.goesOn() } }?
+    let one = sql.Database(Single(MemoryDriver()))
+    one.execute("create table t (id integer primary key, what text)")?
+    shows(one, "one connection") { Shop(one).goesOn() }?
+    shows(one, "one connection, outside any") { Shop(one).record("audit", false) }?
+    return Ok(())
+}

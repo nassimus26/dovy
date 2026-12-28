@@ -15,6 +15,8 @@ internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Networ
 // A connection, in the clear or over TLS. It belongs to the fiber that
 // made it.
 internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
+    internal get socket: TcpStream = tcp
+
     // A server's connections and this one's number among them: a client that
     // does not read what it is sent has its time too.
     internal var served: OpenConnections? = null
@@ -67,6 +69,9 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
             Err(e) -> Err(netFailure(e))
         }
     }
+
+    // Whether a part of a TLS record came, which `read` does not give yet.
+    internal get hasPartial: Bool = secure?.__hasPartial ?? false
 
     // A body that ends with the connection is whole only if TLS says so:
     // anyone on the way can end a connection.
@@ -121,7 +126,7 @@ const MAX_HEADERS: Int = 200
 internal class Wire(stream: Connection, internal limit: Int) {
     var pending = List<u8>()
     var at = 0
-    var ended = false
+    internal var ended = false
     // The server's connections, told of what arrives while a body is read.
     internal var watch: OpenConnections? = null
     internal var watched = 0
@@ -131,6 +136,11 @@ internal class Wire(stream: Connection, internal limit: Int) {
 
     // Whether bytes already read wait to be taken.
     internal get hasBuffered: Bool = pending.count > at
+
+    // Whether nothing came that no one asked for, nor the end: an HTTP/1.1
+    // connection takes another request only then, since what is there would
+    // be read as its answer. It does not wait.
+    internal fun isQuiet(): Bool = not hasBuffered and __withoutWaiting { fill() } == null and not stream.hasPartial
 
     // Read more from the stream; false at its end.
     internal fun fill(): Result<Bool, HttpError> {
@@ -440,6 +450,7 @@ internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): By
 
 // The bytes of a request.
 internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes, keepAlive: Bool = false, absolute: Bool = false, proxyAuth: String = ""): Bytes {
+    checkedLine(method, url)
     var out = ByteBuffer(body.count + 256)
     let standard = (url.scheme == "http" and url.port == 80) or (url.scheme == "https" and url.port == 443)
     // To a proxy, the whole URL (absolute form).
@@ -640,6 +651,17 @@ pub value Router(
             }
         }
         return null
+    }
+
+    // The route that answers `method` on `path`, as `GET /todos/{id}`, or "".
+    internal fun routeOf(method: String, path: String): String {
+        let parts = segmentsOf(path)
+        for r in routes {
+            if (r.method == method or r.method == "*" or (method == "HEAD" and r.method == "GET")) and matchSegments(r.segments, parts) != null {
+                return "${r.method} ${r.pattern}"
+            }
+        }
+        return ""
     }
 
     // The event handler for a `GET` of `request`, with its parameters.
@@ -1011,6 +1033,8 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
 
 // The connections a server serves, each idle (waiting for a request) or
 // answering one.
+internal const LARGE_ANSWER: Int = 65536
+
 internal shared class OpenConnections(patience: Int = 0) {
     // When each connection whose client is to send something is given up,
     // on the clock that only goes forward.
@@ -1019,6 +1043,8 @@ internal shared class OpenConnections(patience: Int = 0) {
     // client to open its HTTP/2 window.
     var stuck = Map<Int, Int>()
     var next = 0
+    // The routes with large answers, and about how large they are.
+    var large = Map<String, Int>()
     var conns = Map<Int, TcpStream>()
     var busy = Map<Int, Bool>()
     var closing = false
@@ -1032,6 +1058,25 @@ internal shared class OpenConnections(patience: Int = 0) {
         conns[next] = conn
         awaiting(next)
         return next
+    }
+
+    // Whether a route is known for large answers.
+    internal get hasLarge: Bool = not large.isEmpty
+
+    // How large an answer of `route` may be: 0 when it is not known for
+    // large ones.
+    internal fun sizeOf(route: String): Int = large[route] ?? 0
+
+    // `route` gave an answer of `n` bytes. The size it is known for goes
+    // down slowly.
+    internal fun noteAnswer(route: String, n: Int) {
+        let known = large[route] ?? 0
+        let size = max(n, known - known / 8)
+        if size >= LARGE_ANSWER {
+            large[route] = size
+        } else if known > 0 {
+            _ = large.remove(route)
+        }
     }
 
     // The client of connection `id` has its time from now.
@@ -1437,8 +1482,12 @@ internal fun exchange(
     return result
 }
 
-internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> {
+internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> = Ok((readAnswer(wire, head)?).0)
+
+// The response, and whether its connection can take another request.
+internal fun readAnswer(wire: Wire, head: Bool): Result<(Response, Bool), HttpError> {
     var status = 100
+    var version = ""
     var headers = Headers()
     // Interim 1xx responses come before the final one.
     while status >= 100 and status < 200 {
@@ -1452,11 +1501,14 @@ internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> {
             return Err(HttpError(HttpErrorKind.Malformed, "the status line `$line`"))
         }
         status = code
+        version = parts[0]
         headers = wire.headers()?
     }
     let bodiless = head or status == 204 or status == 304
     let body = if bodiless { Bytes.empty() } else { wire.body(headers, true)? }
-    return Ok(Response(status, headers, body))
+    // What follows an answer nobody asked for would be read as the next one.
+    let keeps = version != "HTTP/1.0" and not (headers.get("Connection") ?? "").lower().contains("close") and not wire.ended and not wire.hasBuffered
+    return Ok((Response(status, headers, body), keeps))
 }
 
 pub fun get(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig(), timeout: Duration? = null): Result<Response, HttpError> =

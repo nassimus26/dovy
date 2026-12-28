@@ -35,6 +35,18 @@ fn the_lints_warn_where_the_programs_say() {
         }
         warned.sort_unstable();
         assert_eq!(warned, marked, "{name}: the lines warned about, and those marked");
+        if lint == "known-condition" {
+            // Of a text, a reason says what the program wrote.
+            for (why, code) in [
+                ("`word == \"rose\"` is known", "word == \"tulip\""),
+                ("`given == \"abc\"` is known", "given.byteCount == 3"),
+                ("`given == \"abc\"` is known", "given.isEmpty { print(\"never\")"),
+                ("`not given.isEmpty` is known", "given == \"\""),
+            ] {
+                let said = lines.windows(4).any(|l| l[0].contains(why) && l[3].contains(code));
+                assert!(said, "no reason {why} at {code}: {report}");
+            }
+        }
     }
 }
 

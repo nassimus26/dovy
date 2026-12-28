@@ -312,7 +312,8 @@ at x = 1
 class Square(pub length: Int) : Shape(4) {
     pub let perimeter = sides * length
 }</code></pre></div>
-<p>A <code>get</code> property is computed on each read; <code>set name(v) { }</code> makes it assignable. A <code>set</code> named like a <code>var</code> field guards it: it runs on every write, the constructor's included, and <code>field</code> is the storage. A <code>lazy let</code> field is computed the first time it is read:</p>
+<p>A <code>get</code> property is computed on each read; <code>set name(v) { }</code> makes it assignable. A <code>set</code> named like a <code>var</code> field guards it: it runs on every write, the constructor's, <code>inc(&amp;x.name)</code> and a change of a part such as <code>x.name.add(1)</code> included, and <code>field</code> is the storage.</p>
+<p>A <code>lazy let</code> field is computed the first time it is read:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Person(pub name: String, pub var age: Int) {
     pub get decade: Int = age / 10
     set decade(d) {
@@ -472,6 +473,7 @@ Ada
 <tr><td><code>let p: Port = 0</code></td><td>An error when you build</td></tr>
 <tr><td><code>let p: Port = n</code></td><td>Proved, or checked when the program runs</td></tr>
 <tr><td><code>n is Port</code></td><td>A test: <code>n</code> is a <code>Port</code> where it is true</td></tr>
+<tr><td><code>Port -&gt; open(n)</code> in a <code>match</code></td><td>The same test: <code>n</code> is a <code>Port</code> in that arm</td></tr>
 <tr><td><code>n as? Port</code></td><td><code>null</code> when the condition is false</td></tr>
 </table></div>
 <p><code>team[0]</code> needs no check, because a <code>Team</code> is never empty. A class cannot have a condition, but its fields can.</p>
@@ -536,6 +538,27 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7</div></div>
 <details class="deep"><summary>Read more</summary>
+<p>A trait states a clause once, for every type that implements it. It may name the fields in the trait's header:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Stock(pub count: Int) {
+    fun take(n: Int): Int
+        requires 0 &lt; n and n &lt;= count
+        ensures result &gt;= 0
+}
+
+value Shelf(count: Int) : Stock(count) {
+    fun take(n: Int): Int = count - n
+}
+
+fun halve(s: any Stock): Int
+    requires s.count &gt; 1
+{
+    return s.take(s.count / 2)
+}
+
+fun main() {
+    print(halve(Shelf(9)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+5</div></div>
 <p>A clause can also ask whether a <code>Bool</code> is true, or whether a value is <code>null</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun price(cents: Int, member: Bool, discount: Int): Int
     requires discount == 0 or member
@@ -555,6 +578,24 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 450
 Hello, ADA</div></div>
+<p>It can ask for the condition of a type, by its name:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Port = Int where it in 1..65535
+
+fun open(n: Int): String
+    requires n is Port
+{
+    return "open $n"
+}
+
+fun main() {
+    let n = "8080".toInt() ?? 0
+    let door = match n {
+        Port -&gt; open(n)
+        else -&gt; "not a port"
+    }
+    print(door)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+open 8080</div></div>
 <p>After <code>requires name != null</code>, the body uses <code>name</code> as a <code>String</code>. <code>greet(null)</code> does not compile.</p>
 <p>Or which case of an enum a value is, and of which type an object is:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Order {
@@ -621,11 +662,33 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 2</div></div>
 <p>The compiler never runs <code>isOrdered</code> behind your back. Calling <code>find</code> without the test is an error, so the cost of the test is always in your code.</p>
+<p>A function that puts a list in order can promise it, and then the caller needs no test:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun isOrdered(xs: List&lt;Int&gt;): Bool = xs == xs.sorted()
+
+fun order(xs: inout List&lt;Int&gt;)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+
+fun least(xs: List&lt;Int&gt;): Int?
+    requires isOrdered(xs)
+{
+    return xs.first
+}
+
+fun main() {
+    var ages = [47, 18, 31]
+    order(&amp;ages)
+    print(least(ages))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+18</div></div>
+<p>The promise is tested once, where <code>order</code> ends.</p>
 <h3 id="a-step-that-must-come-first">A step that must come first</h3>
 <p>A <strong>named fact</strong> says that something was done to a value. Here, only <code>pay</code> gives <code>Paid</code>, and <code>ship</code> asks for it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(id: Int, total: Int, note: String = "")
 
-fact Paid on Order depends total
+fact Paid on Order depends id, total
 
 @Gives
 fun pay(o: Order, amount: Int): Order[Paid]? = if amount &gt;= o.total then o else null
@@ -642,7 +705,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 order 1 is on its way
 order 1 is on its way</div></div>
-<p><code>ship(order)</code> does not compile. The copy is still paid, because <code>Paid</code> depends on <code>total</code> and only <code>note</code> changed. Facts exist only in the compiler: they cost nothing when the program runs. <code>dovy audit</code> lists them, with the functions that give them.</p>
+<p><code>ship(order)</code> does not compile. The copy is still paid, because <code>Paid</code> depends on <code>id</code> and <code>total</code>, and only <code>note</code> changed. A fact depends on every field that says which thing it is about: without <code>id</code>, a copy with the number of another order would be paid too. Facts exist only in the compiler: they cost nothing when the program runs. <code>dovy audit</code> lists them, with the functions that give them.</p>
 <p><code>dovy check --facts</code> shows what was proved and what stays a check: see <a href="06-the-dovy-command.html#what-the-compiler-knows">the dovy command</a>. Read more: <a href="../spec/32-facts.html">conditions and facts</a>, <a href="../spec/13-annotations-and-comptime.html#136-annotations-that-act">named facts</a>.</p>
 <h2 id="traits-and-generics">Traits and generics</h2>
 <p>A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. <code>any Trait</code> is a value of any type that implements it.</p>

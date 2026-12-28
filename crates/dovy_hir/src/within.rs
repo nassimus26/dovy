@@ -197,7 +197,8 @@ pub(crate) fn written(cx: &mut Cx, file: usize, node: &SyntaxNode, noted: &[(Tex
             written(cx, file, &types(node)[0], noted)
         }
         NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE => inner(cx, types(node)),
-        // What implements the trait is not held to them.
+        // `any Source<Port>` gives ports, as what implements it does.
+        ANY_TYPE if types(node).len() == 1 => written(cx, file, &types(node)[0], noted),
         _ => {
             let inside = |r: &TextRange| node.text_range().contains_range(*r);
             let stray = noted
@@ -227,6 +228,26 @@ pub fn only_read(hir: &Hir, p: ParamId) -> bool {
     hir.params[p.0 as usize].bounds.iter().all(reads)
 }
 
+/// Whether `func` only takes what is of the type `p`, `encode<Port>(x)`:
+/// what its body makes of it reaches nobody.
+pub fn only_taken(hir: &Hir, func: &crate::FuncDef, p: ParamId) -> bool {
+    fn read(hir: &Hir, ty: Ty, p: ParamId) -> bool {
+        let of = parts_of(hir, ty);
+        of.into_iter()
+            .enumerate()
+            .all(|(i, t)| if use_of(hir, ty, i) == Use::Read { read(hir, t, p) } else { !names(hir, t, p) })
+    }
+    let taken = func.params.iter().any(|q| names(hir, q.ty, p));
+    taken
+        && !names(hir, func.ret, p)
+        && func.params.iter().all(|q| if q.inout { !names(hir, q.ty, p) } else { read(hir, q.ty, p) })
+}
+
+/// Whether `p` is in the type `ty`.
+fn names(hir: &Hir, ty: Ty, p: ParamId) -> bool {
+    ty == Ty::Param(p) || parts_of(hir, ty).into_iter().any(|t| names(hir, t, p))
+}
+
 /// What the type parameters of the type `ty` stand for, by its conditions.
 pub fn bindings(hir: &Hir, ty: Ty, got: &Within) -> Bindings {
     let Some((adt, _)) = hir.adt_of(ty) else {
@@ -237,6 +258,41 @@ pub fn bindings(hir: &Hir, ty: Ty, got: &Within) -> Bindings {
     let generics = &hir.adts[adt.0 as usize].generics;
     let part = |(i, p): (usize, &ParamId)| (*p, if only_read(hir, *p) { got.part(i) } else { Within::default() });
     generics.iter().enumerate().map(part).collect()
+}
+
+/// What the type arguments of the trait `trait_` meet where the type `ty`
+/// implements it: `Port` in `class Ports : Source<Port>`. Nothing where it
+/// has none, or implements the trait more than once.
+pub fn implemented(hir: &Hir, ty: Ty, trait_: crate::TraitId) -> Vec<Within> {
+    let Some((adt, _)) = hir.adt_of(ty) else {
+        return hir.builtin_impl(ty, trait_).map(|i| i.conds.clone()).unwrap_or_default();
+    };
+    let mut of = hir.adts[adt.0 as usize].impls.iter().filter(|i| i.trait_ref.trait_ == trait_);
+    match (of.next(), of.next()) {
+        (Some(i), None) => i.conds.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The conditions of the type arguments of `above`, a trait that `trait_`
+/// extends, where those of `trait_` are `conds`: `Port` for `Source` in
+/// `trait Ports : Source<Port>`, whatever `conds` are.
+pub(crate) fn above(hir: &Hir, trait_: crate::TraitId, conds: &[Within], above: crate::TraitId) -> Vec<Within> {
+    if trait_ == above {
+        return conds.to_vec();
+    }
+    let def = &hir.traits[trait_.0 as usize];
+    let bound: Bindings = def.generics.iter().copied().zip(conds.iter().cloned()).collect();
+    def.supers
+        .iter()
+        .zip(&def.super_conds)
+        .map(|(s, written)| {
+            let own = |i: usize| written.get(i).cloned().unwrap_or_default();
+            let of: Vec<Within> = s.args.iter().enumerate().map(|(i, a)| with(hir, *a, &own(i), &bound)).collect();
+            self::above(hir, s.trait_, if of.iter().all(Within::is_none) { &[] } else { &of }, above)
+        })
+        .find(|of| !of.is_empty())
+        .unwrap_or_default()
 }
 
 /// `ty` as it is shown, with the names of its conditions.

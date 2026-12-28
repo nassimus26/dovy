@@ -932,7 +932,7 @@ score: must be at least 0
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
-Err(/Address.zip: must match `[0-9]{5}`)
+Err(/Address/zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false
 ```

@@ -325,6 +325,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             origins: Vec::new(),
             lent: Vec::new(),
             reading: false,
+            holding: None,
             cell_locals: HashSet::new(),
             handlers: std::collections::HashMap::new(),
             in_handler: false,

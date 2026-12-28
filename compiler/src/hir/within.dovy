@@ -8,7 +8,7 @@
 // its parts. It follows crates/dovy_hir/src/within.rs.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, ERROR, marksText}
+import types.{Type, TypeKind, TraitRef, ERROR, marksText, paramType}
 
 // The condition of a type, among `Program.conds` or -1, and those of its
 // parts: one for each, or none where no part has one. `open`: nothing is
@@ -96,6 +96,9 @@ pub fun boundOf(bound: List<WithinBind>, param: Int): Within {
 // through an object that others hold too.
 const USE_READ: Int = 0
 pub const USE_GIVEN: Int = 1
+
+// The place, among the parameters of an extension, of what it is called on.
+pub const RECEIVER_AT: Int = 4095
 const USE_BOTH: Int = 2
 
 // What the parameter `place` of a function asks.
@@ -169,7 +172,8 @@ extend Program {
         let x = conds[a]
         let y = conds[b]
         let has = { c: Clause -> x.opaque.any { o -> o.text == c.text and o.calls[0].func == c.calls[0].func } }
-        return a == b or (x.subject == y.subject and x.set.within(y.set) and y.opaque.all(has))
+        let says = { c: Clause -> x.sums.any { o -> o.text == c.text } }
+        return a == b or (x.subject == y.subject and x.set.within(y.set) and y.sums.all(says) and y.opaque.all(has))
     }
 
     // Whether what has the conditions `got` can be used where those of
@@ -205,6 +209,23 @@ extend Program {
     pub fun onlyRead(param: Int): Bool =
         params[param].bounds.all { b -> traits[b.id].name in ["Eq", "Hash", "Show", "Ord", "Compare"] }
 
+    // Whether `f` only takes what is of the type `p`, `encode<Port>(x)`:
+    // what its body makes of it reaches nobody.
+    pub fun onlyTaken(f: FuncDef, p: Int): Bool =
+        f.params.any({ q -> namesParam(q.ty, p) }) and not namesParam(f.ret, p) and f.params.all { q -> if q.isInout then not namesParam(q.ty, p) else onlyReadIn(q.ty, p) }
+
+    fun onlyReadIn(ty: Type, p: Int): Bool {
+        for (i, t) in self.partsOf(ty).indexed() {
+            if not (if self.useOf(ty, i) == USE_READ then onlyReadIn(t, p) else not namesParam(t, p)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether the type parameter `p` is in the type `ty`.
+    fun namesParam(ty: Type, p: Int): Bool = ty == paramType(p) or self.partsOf(ty).any { t -> namesParam(t, p) }
+
     // What the type parameters of the type `ty` stand for, by its
     // conditions.
     pub fun bindingsOf(ty: Type, got: Within): List<WithinBind> {
@@ -222,6 +243,47 @@ extend Program {
         }
         return out
     }
+
+    // What the type arguments of the trait `tr` meet where the type `ty`
+    // implements it: `Port` in `class Ports : Source<Port>`. Nothing where
+    // it has none, or implements the trait more than once.
+    pub fun implementedConds(ty: Type, tr: Int): List<Within> {
+        let a = types.adtOf(ty)
+        if a < 0 {
+            return self.builtinImpl(ty, tr)?.conds ?? []
+        }
+        let of = adts[a].impls.filter { i -> i.traitRef.id == tr }
+        return if of.count == 1 then of[0].conds else []
+    }
+
+    // The conditions of the type arguments of `above`, a trait that `tr`
+    // extends, where those of `tr` are `conds`: `Port` for `Source` in
+    // `trait Ports : Source<Port>`, whatever `conds` are.
+    pub fun condsAbove(tr: Int, conds: List<Within>, above: Int): List<Within> {
+        if tr == above {
+            return conds
+        }
+        var bound: List<WithinBind> = []
+        for (i, p) in traits[tr].generics.indexed() {
+            if i < conds.count {
+                bound.add(WithinBind(p, conds[i]))
+            }
+        }
+        for (k, s) in traits[tr].supers.indexed() {
+            let written = traits[tr].superConds[k]
+            let of = s.args.indexed().map { (i, a) ->
+                self.withBound(a, if i < written.count then written[i] else Within(), bound)
+            }
+            let found = condsAbove(s.id, if of.all({ w -> w.isNone }) then [] else of, above)
+            if not found.isEmpty {
+                return found
+            }
+        }
+        return []
+    }
+
+    // The conditions of what `func` gives, and those of its parts.
+    internal fun retWhole(func: Int): Within = (retParts[func] ?? Within()).owning(retConds[func] ?? -1)
 
     // The conditions of the parameter `i` of `func`: its own, and those of
     // its parts.
@@ -247,6 +309,24 @@ extend Collector {
         wholeFound = whole
         program.parts = program.parts or whole.parts.count > 0
         return t
+    }
+
+    // The trait written at `node`: `wholeFound` has the conditions of its
+    // type arguments as its parts, afterwards: `Source<Port>`.
+    internal fun traitWhole(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+        let outer = notedAliases
+        notedAliases = []
+        let tr = self.traitRef(file, tree, node, selfAdt)
+        let found = notedAliases ?? []
+        notedAliases = outer
+        wholeFound = Within()
+        if tr == null or not found.any({ n -> aliases[n.id].asks() }) {
+            return tr
+        }
+        let whole = self.writtenWithin(file, tree, node, found)
+        wholeFound = whole
+        program.parts = program.parts or whole.parts.count > 0
+        return tr
     }
 
     // The conditions of the type written at `node`, whose aliases are
@@ -281,7 +361,10 @@ extend Collector {
         if kind == Kind.NULLABLE_TYPE or kind == Kind.TUPLE_TYPE or kind == Kind.FUN_TYPE {
             return self.withinEach(file, tree, inside, found)
         }
-        // What implements the trait is not held to them.
+        // `any Source<Port>` gives ports, as what implements it does.
+        if kind == Kind.ANY_TYPE and inside.count == 1 {
+            return self.writtenWithin(file, tree, inside[0], found)
+        }
         for n in found {
             if tree.starts[n.node] >= tree.starts[node] and tree.ends[n.node] <= tree.ends[node] and aliases[n.id].asks() {
                 self.problem(file, tree, n.node, "`${aliases[n.id].name}` has a condition, which is not checked here yet", UNCHECKED)
