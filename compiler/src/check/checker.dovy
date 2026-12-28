@@ -1207,6 +1207,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // its receiver, or -1.
     internal var callingFunc: Int = -1
     internal var callingOn: Int = -1
+    // The arguments that the last `matchArgs` left as they are, with the
+    // types they are for, which nothing in the call told yet.
+    internal var lateArgs: List<LateArg> = []
     // What `annotationCall` read.
     internal var annOn: Int = -1
     internal var annOwner: Int = -1
@@ -8802,6 +8805,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         callingFunc = f
         callingOn = receiver
         var written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
+        let late = lateArgs
         written = self.fillFunctionNames(f, written, start, end)
         written = self.fillCallSites(f, written, start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
@@ -8834,6 +8838,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if open >= 0 {
             error(start, "cannot tell which type `${program.params[open].name}` is in this call to `${fd.name}`", end, "give it: `${fd.name}<Type>(...)`, or write the type of the result")
             return errorExpr(start, end)
+        }
+        for x in late {
+            _ = self.coerceKnown(x.arg, x.want, inf)
         }
         let t = inf.apply(types, r)
         let targs = inf.solution()
@@ -9513,6 +9520,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var spreadItems: List<Int> = []
         var spreadFlags: List<Bool> = []
         var spreadAt = -1
+        // The arguments given before the type they are for was known.
+        var late: List<LateArg> = []
         // Each argument: its name node or -1, its expression, its node.
         var names: List<Int> = []
         var exprs: List<Int> = []
@@ -9642,9 +9651,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if inf.open(types, wantT) {
                         v = expr(e, INFER)
                         inf.unify(types, wantT, ty(v))
-                        let w2 = inf.apply(types, wantT)
-                        if not inf.open(types, w2) {
-                            coerce(v, w2)
+                        if not self.coerceKnown(v, wantT, inf) {
+                            late.add(LateArg(v, wantT))
                         }
                     } else {
                         v = expr(e, want(wantT))
@@ -9750,9 +9758,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if inf.open(types, pt) {
                 v = expr(e, INFER)
                 inf.unify(types, pt, ty(v))
-                let pt2 = inf.apply(types, pt)
-                if not inf.open(types, pt2) {
-                    coerce(v, pt2)
+                if not self.coerceKnown(v, pt, inf) {
+                    late.add(LateArg(v, pt))
                 }
             } else {
                 if ek == Kind.LAMBDA {
@@ -9789,9 +9796,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let v = if dk == Kind.LAMBDA or dk == Kind.BLOCK then lambda(de, want(pt)) else expr(de, hintOf(pt))
             openInf = null
             inf.unify(types, pt, ty(v))
-            let pt2 = inf.apply(types, pt)
-            if not inf.open(types, pt2) {
-                coerce(v, pt2)
+            if not self.coerceKnown(v, pt, inf) {
+                late.add(LateArg(v, pt))
             }
             if given[index] >= 0 {
                 errorAt(deferredNode[d], "`${params[index].name}` is given twice")
@@ -9803,6 +9809,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             items.add(v)
             places.add(index)
             d += 1
+        }
+        // What came after them may have told their types.
+        var left: List<LateArg> = []
+        for x in late {
+            if not self.coerceKnown(x.arg, x.want, inf) {
+                left.add(x)
+            }
         }
         if variadic >= 0 {
             if given[variadic] >= 0 and spreadItems.count > 0 {
@@ -9830,9 +9843,24 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 ok = false
             }
         }
+        lateArgs = left
         return if ok then Written(items, places) else null
     }
+
+    // Makes the argument `e` a `wanted`; `false`, leaving it as it is, when
+    // nothing in the call tells yet which type that is.
+    fun coerceKnown(e: Int, wanted: Type, inf: Infer): Bool {
+        let t = inf.apply(types, wanted)
+        if inf.open(types, t) {
+            return false
+        }
+        coerce(e, t)
+        return true
+    }
 }
+
+// An argument written before the type `want` of its parameter was known.
+internal value LateArg(internal arg: Int, internal want: Type)
 
 // The arguments written in a call, with the parameter each fills.
 internal value Written(internal items: List<Int>, internal places: List<Int>)

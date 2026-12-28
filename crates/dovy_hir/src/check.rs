@@ -771,6 +771,9 @@ struct BodyCk<'a> {
     /// While a call's arguments are matched: for each parameter, whether
     /// it is `lazy` and whether it is variadic.
     arg_modes: Vec<(bool, bool)>,
+    /// The arguments that the last `match_args` left as they are, with the
+    /// types they are for, which nothing in the call told yet.
+    late_args: Vec<(ExprId, Ty)>,
     /// While a call's arguments are matched: how many of the last
     /// parameters, before a wrapped function's site, are those a
     /// component takes without declaring them (30.2).
@@ -890,6 +893,7 @@ impl<'a> BodyCk<'a> {
             for_name: None,
             c_varargs: false,
             arg_modes: Vec::new(),
+            late_args: Vec::new(),
             call_sites: 0,
             decl: None,
             site_counts: None,
@@ -9211,6 +9215,7 @@ impl<'a> BodyCk<'a> {
             .count();
         self.calling = Some((func, receiver));
         let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
+        let late = std::mem::take(&mut self.late_args);
         self.calling = None;
         self.arg_modes.clear();
         self.c_varargs = false;
@@ -9245,6 +9250,9 @@ impl<'a> BodyCk<'a> {
                 format!("give it: `{fname}<Type>(...)`, or write the type of the result"),
             );
             return self.error_expr(range);
+        }
+        for (e, t) in late {
+            self.coerce_known(e, t, &inf);
         }
         let ty = inf.apply(&mut self.cx.hir, ret);
         let targs = inf.solution();
@@ -9760,6 +9768,8 @@ impl<'a> BodyCk<'a> {
         // lists, and where in `written` the list goes.
         let mut spread: Vec<(ExprId, bool)> = Vec::new();
         let mut spread_at = None;
+        // The arguments given before the type they are for was known.
+        let mut late: Vec<(ExprId, Ty)> = Vec::new();
         let mut list: Vec<(Option<ast::Name>, SyntaxNode, SyntaxNode, bool)> = Vec::new();
         // The collections whose elements are passed `inout`, by text.
         let mut elements: Vec<String> = Vec::new();
@@ -9852,10 +9862,7 @@ impl<'a> BodyCk<'a> {
                         let e = if inf.open(&self.cx.hir, want) {
                             let e = self.expr(&expr, Expect::Infer);
                             inf.unify(&self.cx.hir, want, self.ty(e));
-                            let want = inf.apply(&mut self.cx.hir, want);
-                            if !inf.open(&self.cx.hir, want) {
-                                self.coerce(e, want);
-                            }
+                            late.extend(self.coerce_known(e, want, inf));
                             e
                         } else {
                             self.expr(&expr, Expect::Ty(want))
@@ -9965,10 +9972,7 @@ impl<'a> BodyCk<'a> {
             let e = if inf.open(&self.cx.hir, pt) {
                 let e = self.expr(&expr, Expect::Infer);
                 inf.unify(&self.cx.hir, pt, self.ty(e));
-                let pt = inf.apply(&mut self.cx.hir, pt);
-                if !inf.open(&self.cx.hir, pt) {
-                    self.coerce(e, pt);
-                }
+                late.extend(self.coerce_known(e, pt, inf));
                 e
             } else {
                 if expr.kind() == LAMBDA
@@ -10003,10 +10007,7 @@ impl<'a> BodyCk<'a> {
             };
             self.open_inf = None;
             inf.unify(&self.cx.hir, pt, self.ty(e));
-            let pt = inf.apply(&mut self.cx.hir, pt);
-            if !inf.open(&self.cx.hir, pt) {
-                self.coerce(e, pt);
-            }
+            late.extend(self.coerce_known(e, pt, inf));
             if given[index].is_some() {
                 self.error(a.text_range(), format!("`{}` is given twice", params[index].0));
                 ok = false;
@@ -10015,6 +10016,8 @@ impl<'a> BodyCk<'a> {
             given[index] = Some(e);
             written.push((index, e));
         }
+        // What came after them may have told their types.
+        let left = late.into_iter().filter_map(|(e, t)| self.coerce_known(e, t, inf)).collect();
         if let Some(v) = variadic {
             if given[v].is_some() && !spread.is_empty() {
                 self.error(range, format!("`{}` is given both by name and by position", params[v].0));
@@ -10033,7 +10036,19 @@ impl<'a> BodyCk<'a> {
             self.error(range, format!("missing argument{s} {list} for `{fname}`"));
             ok = false;
         }
+        self.late_args = left;
         ok.then_some(written)
+    }
+
+    /// Makes the argument `e` a `want`, unless nothing in the call tells yet
+    /// which type that is: gives both back then, for later.
+    fn coerce_known(&mut self, e: ExprId, want: Ty, inf: &Infer) -> Option<(ExprId, Ty)> {
+        let ty = inf.apply(&mut self.cx.hir, want);
+        if inf.open(&self.cx.hir, ty) {
+            return Some((e, want));
+        }
+        self.coerce(e, ty);
+        None
     }
 
     /// The argument of a `lazy` parameter of type `pt`, `Lazy<T>`: the

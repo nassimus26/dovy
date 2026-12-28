@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An argument written before the one that tells its type is held to that
+// type (chapter 25.4).
+
+trait Keep<T> {
+    fun keep(x: T): T
+}
+class Same() : Keep<Int> {
+    pub fun keep(x: Int): Int = x
+}
+class Other()
+
+fun first<T>(r: any Keep<T>, x: T): T = r.keep(x)
+fun size<T>(xs: List<T>, x: T): Int = xs.count
+fun maybe<T>(xs: List<T>?, x: T): T = x
+fun apply<T>(f: (T) -> T, x: T): T = f(x)
+
+value Row<T>(pub xs: List<T>, pub x: T)
+enum Step<T> {
+    Go(xs: List<T>, x: T)
+}
+
+fun main() {
+    print(first(Other(), 1))
+    print(first(Same(), "a"))
+    print(size("abc", 1))
+    print(maybe(3, 1))
+    print(apply(4, 1))
+    print(Row("abc", 1))
+    print(Step.Go("abc", 1))
+}
