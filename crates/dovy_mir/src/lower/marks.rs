@@ -12,7 +12,7 @@ use dovy_hir::{ExprId, ExprKind, FnMarks, Ty};
 use super::closure::Slot;
 use super::{FnLower, Lower};
 use crate::effects::{Held, Known, Lock, Marks, What};
-use crate::{FuncId, Function, MTy, Operand, Place, TypeInfoId};
+use crate::{FuncId, Function, LocalId, MTy, Operand, Place, TypeInfoId};
 
 /// What a reference let go of was to.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,6 +87,10 @@ impl Lower<'_> {
         if matches!(adt, Some("ContextHeldValue" | "ContextCell")) || func.name.starts_with("ContextCell.") {
             return;
         }
+        if matches!(self.tys.inner(ty).unwrap_or(ty), Ty::Fn(_)) && matches!(what, LetGo::Value(_)) {
+            func.marks.values.push((p.base, p.offset));
+            return;
+        }
         let next = self.let_go.len() as u32;
         let id = *self.let_go_ids.entry(what).or_insert(next);
         if id == next {
@@ -157,6 +161,18 @@ impl Lower<'_> {
             }
         }
         out
+    }
+}
+
+impl Lower<'_> {
+    /// In `func`, `l` points to an object of the class `ty`, whose field
+    /// `index` is read or written at `offset`.
+    pub(super) fn know_field(&mut self, func: &mut Function, l: LocalId, offset: u32, ty: Ty, index: usize) {
+        let fty = self.field_ty(ty, index);
+        let Some((adt, _)) = self.tys.adt_of(ty) else { return };
+        if self.tys.fn_of(self.tys.inner(fty).unwrap_or(fty)).is_some() {
+            func.marks.objects.push((l, offset, self.hir.declaring(adt, index).0));
+        }
     }
 }
 

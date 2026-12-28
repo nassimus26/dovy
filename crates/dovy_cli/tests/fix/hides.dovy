@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+type Tiny = Int where it < 3
+fun k(m: Int): Int {
+    var q = 1
+    if m > 3 {
+        if m > 1 { q = 5 }
+        let t: Tiny = q
+        return t
+    }
+    return 2
+}
+fun main() { print(k(1)) }

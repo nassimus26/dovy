@@ -40,15 +40,21 @@ struct Cleaner<'a> {
     /// Someone has to look at the result: names moved to the code around
     /// them, or a value has lost one of its two types.
     look: bool,
+    /// A test stays, since what is beside it has to run.
+    stays: bool,
 }
 
-/// The edits that remove the tests of `problems` from `file`, and whether
-/// the program surely does the same after them.
-pub fn without<'p>(
-    a: &Analysis,
-    file: usize,
-    problems: impl Iterator<Item = &'p Problem>,
-) -> Option<(Vec<Edit>, bool)> {
+/// A file without some of its tests.
+pub struct Cleaned {
+    pub edits: Vec<Edit>,
+    /// The program surely does the same.
+    pub same: bool,
+    /// None of the tests is left.
+    pub whole: bool,
+}
+
+/// The edits that remove the tests of `problems` from `file`.
+pub fn without<'p>(a: &Analysis, file: usize, problems: impl Iterator<Item = &'p Problem>) -> Option<Cleaned> {
     let mut c = Cleaner {
         a,
         file,
@@ -57,6 +63,7 @@ pub fn without<'p>(
         arms: Vec::new(),
         changed: false,
         look: false,
+        stays: false,
     };
     let mut roots: Vec<SyntaxNode> = Vec::new();
     for p in problems {
@@ -81,7 +88,7 @@ pub fn without<'p>(
             edits.push(narrowed(file, r.text_range().start(), old, &new));
         }
     }
-    (!edits.is_empty()).then_some((edits, !c.look))
+    (!edits.is_empty()).then_some(Cleaned { edits, same: !c.look, whole: !c.stays })
 }
 
 /// The edit that makes `new` of `old`, without the lines they share.
@@ -393,7 +400,10 @@ impl<'a> Cleaner<'a> {
                 let Cond::Is(a) = a else { return a };
                 let b = match b {
                     Cond::Is(t) => t,
-                    _ => self.raw(y.text_range()).to_string(),
+                    _ => {
+                        self.stays = true;
+                        self.raw(y.text_range()).to_string()
+                    }
                 };
                 Cond::Is(format!("{a}{}{b}", self.between(x.text_range().end(), y.text_range().start())))
             }
