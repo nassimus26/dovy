@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest at 23:35), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 00:42), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -157,7 +157,7 @@ fun main() {
 
 **Expected:** `close 1`, `close 2` and `close 3`, and nothing left. 10.12: the collector runs "when the program ends", and "Garbage cycles close first, then free".
 
-**Real:** only `close 3`, then `leak check: 4 block(s) not freed`. `open` and `kept` differ by one line that reads `s` after the cycle is made. The same with `v.next = v` as the last use of `v`.
+**Real:** only `close 3`, then `leak check: 4 block(s) not freed`. `open` and `kept` differ by one line that reads `s` after the cycle is made. The same with `v.next = v`, `v.all = [v]` and `v.byId[1] = v` as the last use of `v`; not with a method, `v.link(v)`.
 
 **Where:** the last use of `s` moves it into `Handler(s)`, so no count goes down after the cycle is closed, and only a release that leaves a count makes an object a candidate for the collector.
 
@@ -2193,9 +2193,12 @@ fun main() {
   - Recorded runs of a database: two programs that talk to PostgreSQL and two on a Dovy-DB in files, 80,000 to 280,000 operations each: each replay the same.
   - A type with a condition through 23 generic, `inout`, channel, task and collection operations; private functions that a test calls with values that the program never gives; `@Transactional` beside `@Retry`, `@Timeout`, `@Cached` and `@Timed`.
   - New seeds: 39 programs of `live.py`, 40 of `predicates.py`, 30 of `edits.py`.
+- On 29 December at 00:42, on `63beba8c1` again:
+  - `bughunt/tools/objects.py`: objects with a `close()` kept in fields, lists, maps, values, variants and lambdas, taken out and given back, run with the leak check. 68 programs without cycles, about 27,000 objects, each closed once, the same output from the four builds; with cycles, 12 programs from `dovy` and 90 from the four builds, where only the bug "A cycle that is closed by the last use" was found.
+  - What comes from outside: a C program that calls `@Export` functions with values the program never gives, the routes of a controller, the rows of a repository, the arguments of GraphQL. Each condition is tested, or refused as not built.
 
 ## Next
 
+- `objects.py` with tasks and shared classes.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
-- Conditions on what comes from outside: `@Export`, Python and C callbacks.
