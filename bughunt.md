@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest at 20:32), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest at 21:38), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `integers.py`, `transactions.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -2050,9 +2050,16 @@ fun main() {
   - `bughunt/tools/transactions.py`: random methods with every propagation, on an embedded Dovy-DB, against a model of 24.6. 34 programs of 9 methods: the rows, the results and the `afterCommit` that the model gives.
   - Facts over eight types of integers, mixed: `bughunt/tools/integers.py`, about 110 programs of 4 to 7 functions, against the same programs with little known: the same output, in dev and release builds of `dovy`.
 - 60 random programs on `Int` with objects, in the four builds: the same output, and one difference in a listing, above.
+- At 21:35, on `63beba8c1` again, with four generators more:
+  - `transactions.py` on PostgreSQL 16 and MariaDB 10.11: 42 and 40 programs of 9 methods, each as the model of 24.6 says.
+  - `bughunt/tools/predicates.py`: conditions that call a predicate, on lists, values and numbers that are changed, copied and joined. 84 programs, about 1,300 uses that the compiler accepts, tested again when they run: none was false. On 80 of them both compilers refused the same places.
+  - `bughunt/tools/rebuilds.py`: a program built again in the same directory after each small edit, against one built from nothing. About 20 programs with 25 edits each, 4 of them in release builds: the same each time. By hand, the same over two packages, where a clause or the condition of a type changes in the other one.
+  - `bughunt/tools/constants.py`: functions with contracts, as constants and at run time: about 1,900 values, all the same.
+- 38 ways for a function to call a function it is given, under each of the three marks of chapter 34: each is refused, but for a failure inside a `close()`, which does not leave it.
+- 30 programs on `i8` in three builds: the same output. Conditions inside enums, maps, generic values and nullable values that `json` decodes: 11 cases.
 
 ## Next
 
-- `transactions.py` on PostgreSQL and MariaDB, with levels and timeouts.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
+- `transactions.py` with levels and timeouts.

@@ -2,7 +2,8 @@
 # transactions.py SEED COUNT: random `@Transactional` methods that insert a row,
 # call each other with every propagation, drop or pass on errors and fail, on an
 # embedded Dovy-DB; and the rows and the `afterCommit` that 24.6 says must stay,
-# computed here. Settings: DOVY, WORK.
+# computed here. Settings: DOVY, WORK; DB=postgres or mysql and URL, as
+# postgres://user:password@host:port/name, for a server in place of Dovy-DB.
 import random,sys,subprocess,os,shutil
 R=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DOVY=os.path.abspath(os.environ.get('DOVY',R+'/target/release/dovy')); W=os.path.abspath(os.environ.get('WORK','/tmp/transactions')); os.makedirs(W,exist_ok=True)
@@ -94,10 +95,16 @@ class S(db: sql.Database) {
     for i in range(N):
         o+=f'    need(a.execute("delete from t"))\n    s.reset()\n    print("= {i} ${{(catchFailure<Result<Unit>> {{ s.m{i}() }}.ok()?.isOk()) ?? false}} in ${{a.inTransaction}}")\n    print(need(a.query("select id from t order by id")).map({{ q -> need(sql.number(q)) }}))\n    print(s.hooks.sorted())\n'.replace('need(a.query("select id from t order by id")).map({ q -> need(sql.number(q)) })','rows(a)')
     return o+'}\nfun rows(a: sql.Database): List<Int> {\n    var out: List<Int> = []\n    for i in 1..60 {\n        if need(sql.number(a, "select count(*) from t where id = $i", [])) > 0 {\n            out.add(i)\n        }\n    }\n    return out\n}\n'
+DB=os.environ.get('DB'); URL=os.environ.get('URL','')
+def served(o):
+    # The same program over a pool of connections to a server.
+    o=o.replace('import dovydb\nimport dovydb_migrate.{Embedded}\n',f'import {DB}.{{Config, Pool}}\n')
+    i=o.index('    let base ='); j=o.index('    need(a.execute("create table')
+    return o[:i]+f'    let pool = Pool(need(Config.url("{URL}")), size = 12)\n    let a = pool.database()\n    need(a.execute("drop table if exists t"))\n'+o[j:].replace('}\nfun rows','    pool.close()\n}\nfun rows',1)
 def go(seed):
     r=random.Random(seed); ms=gen(r); d=f'{W}/x{seed}'; shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/src')
-    open(d+'/dovy.toml','w').write(f'[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\ndovydb = {{ path = "{R}/db/core" }}\ndovydb_migrate = {{ path = "{R}/db/migrate" }}\n')
-    open(d+'/src/main.dovy','w').write(program(ms)); want=[]
+    open(d+'/dovy.toml','w').write(f'[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\ndovydb = {{ path = "{R}/db/core" }}\ndovydb_migrate = {{ path = "{R}/db/migrate" }}\n' if not DB else f'[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\n{DB} = {{ path = "{R}/db-drivers/{DB}" }}\n')
+    o=program(ms); open(d+'/src/main.dovy','w').write(served(o) if DB else o); want=[]
     for i in range(N):
         m=M(ms)
         try: ok=m.call(i,None)
