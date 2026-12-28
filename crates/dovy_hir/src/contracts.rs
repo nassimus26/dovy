@@ -29,7 +29,8 @@ use crate::{AdtId, BinOp, FloatTy, FuncId, Hir, Param, Ty};
 const COEFF_END: i128 = 1 << 30;
 
 const HELP: &str = "for now a clause compares sums of the function's integers, of the counts of its collections and of the \
-                    `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)";
+                    `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name \
+                    is null, joined by `and`, `or` and `not` (32.16)";
 
 /// What a comparison of a float that is not a bound is told (32.1).
 pub(crate) const NOT_BOUNDS: &str = "a clause compares a float with constants by `<`, `<=`, `>` and `>=`, joined by `and` and \
@@ -37,6 +38,25 @@ pub(crate) const NOT_BOUNDS: &str = "a clause compares a float with constants by
 
 const CALL_HELP: &str = "a predicate is a function that returns a `Bool`, called on parameters, `result` and integers: \
                          `isOrdered(xs)` (32.7)";
+
+/// What of a value a clause asks for, or the facts of a body keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// The number it is.
+    Itself,
+    /// Its count, for a list, or its `byteCount`, for a string.
+    Count,
+    /// Whether it is `true`, and whether it is null: 1 or 0.
+    Flag,
+    Null,
+}
+
+impl Asks {
+    /// Whether the answer is yes or no.
+    pub fn yes_or_no(self) -> bool {
+        matches!(self, Asks::Flag | Asks::Null)
+    }
+}
 
 /// What a clause names: a parameter, by its index, or the result, or a
 /// field of it.
@@ -46,14 +66,13 @@ pub(crate) struct Named {
     pub param: Option<usize>,
     /// The fields that lead to it, by their numbers.
     pub path: Vec<usize>,
-    /// Its count, for a list, or its `byteCount`, for a string.
-    pub count: bool,
+    pub asks: Asks,
     /// What it held on entry, for an `inout` parameter: `old(xs.count)`.
     pub old: bool,
     /// `/` or `%` and a positive constant, for what is divided by it. What
     /// it is made from is named too.
     pub part: Option<(BinOp, i64)>,
-    /// The type of the number it is.
+    /// The type of the number it is, or `Bool` for a yes or a no.
     pub ty: Ty,
     /// As a message writes it: `to`, `xs.count`, `s.lo`, `old(n)`, `result`
     /// or `n / 2`.
@@ -63,7 +82,7 @@ pub(crate) struct Named {
 impl Named {
     /// Whether both are the same part of the same parameter.
     pub fn same(&self, o: &Named) -> bool {
-        (self.param, &self.path, self.count) == (o.param, &o.path, o.count)
+        (self.param, &self.path, self.asks) == (o.param, &o.path, o.asks)
     }
 
     /// The type of the float it is.
@@ -100,6 +119,8 @@ pub(crate) enum Said {
     Any(Vec<Said>),
     Not(Box<Said>),
     Compare(BinOp, Linear, Linear),
+    /// A `Bool`, or whether a name is null.
+    Yes(usize),
     /// One of the calls of its `Clause`.
     Call(usize),
     /// A float and a constant.
@@ -238,6 +259,7 @@ fn form_of(said: &Said, named: usize) -> Option<Form> {
         Said::Any(parts) => Form::Any(all(parts)?),
         Said::Not(a) => form_of(a, named)?.contrary(),
         Said::Compare(op, a, b) => compared(*op, a, b)?,
+        Said::Yes(at) => at_least(*at, 1),
         Said::Bound(op, at, x) => match op {
             BinOp::Lt => at_most(*at, rank(*x) - 1),
             BinOp::Le => at_most(*at, rank(*x)),
@@ -259,7 +281,7 @@ impl Said {
         match self {
             Said::All(parts) | Said::Any(parts) => parts.iter().any(Said::has_bound),
             Said::Not(a) => a.has_bound(),
-            Said::Compare(..) | Said::Call(_) => false,
+            Said::Compare(..) | Said::Yes(_) | Said::Call(_) => false,
             Said::Bound(..) => true,
         }
     }
@@ -284,7 +306,10 @@ impl Reader<'_> {
                 }
                 None => refuse("this is not a condition".into()),
             },
-            FIELD_EXPR if matches!(member(node).as_str(), "isEmpty" | "isNotEmpty") => {
+            FIELD_EXPR
+                if matches!(member(node).as_str(), "isEmpty" | "isNotEmpty")
+                    && self.type_of(node) != Some(Ty::Bool) =>
+            {
                 let count = self.count(node)?;
                 let op = if member(node) == "isEmpty" { BinOp::Eq } else { BinOp::Gt };
                 Ok(Said::Compare(op, count, Linear::default()))
@@ -303,6 +328,10 @@ impl Reader<'_> {
                 match op {
                     AND_KW => Ok(Said::All(vec![self.condition(&l)?, self.condition(&r)?])),
                     OR_KW => Ok(Said::Any(vec![self.condition(&l)?, self.condition(&r)?])),
+                    EQ2 | NEQ if is_null(&l) != is_null(&r) => {
+                        let null = Said::Yes(self.yes_or_no(if is_null(&l) { &r } else { &l }, Asks::Null)?);
+                        Ok(if op == EQ2 { null } else { Said::Not(Box::new(null)) })
+                    }
                     _ if self.float(&l).is_some() || self.float(&r).is_some() => self.bound(node, &l, op, &r),
                     IN_KW if r.kind() == RANGE_EXPR && r.children().count() == 2 => {
                         let open = r.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == DOT2_LT);
@@ -331,8 +360,14 @@ impl Reader<'_> {
                     _ => refuse(format!("`{}` is not a condition", one_line(&node.text().to_string()))),
                 }
             }
+            _ if self.type_of(node) == Some(Ty::Bool) => Ok(Said::Yes(self.yes_or_no(node, Asks::Flag)?)),
             CALL_EXPR => self.call(node),
-            _ => refuse(format!("`{}` is not a condition a clause can state", one_line(&node.text().to_string()))),
+            _ => {
+                if is_path(node) {
+                    self.reached(node, node)?;
+                }
+                refuse(format!("`{}` is not a condition a clause can state", one_line(&node.text().to_string())))
+            }
         }
     }
 
@@ -399,16 +434,38 @@ impl Reader<'_> {
         Ok(Said::Call(self.calls.len() - 1))
     }
 
-    /// The float the parameter, the result or the field `node` is.
-    fn float(&self, node: &SyntaxNode) -> Option<FloatTy> {
+    /// The type of the parameter, the result or the field `node` is.
+    fn type_of(&self, node: &SyntaxNode) -> Option<Ty> {
         match node.kind() {
-            PAREN_EXPR => self.float(&node.children().next()?),
-            CALL_EXPR => self.float(&old_of(node)?),
-            _ if is_path(node) => match self.reached(node, node).ok()?.ty {
-                Ty::Float(t) => Some(t),
-                _ => None,
-            },
+            PAREN_EXPR => self.type_of(&node.children().next()?),
+            CALL_EXPR => self.type_of(&old_of(node)?),
+            _ if is_path(node) => Some(self.reached(node, node).ok()?.ty),
             _ => None,
+        }
+    }
+
+    /// The float `node` is.
+    fn float(&self, node: &SyntaxNode) -> Option<FloatTy> {
+        if let Some(Ty::Float(t)) = self.type_of(node) { Some(t) } else { None }
+    }
+
+    /// Whether what `node` names is true, or null.
+    fn yes_or_no(&mut self, node: &SyntaxNode, asks: Asks) -> Result<usize, Refused> {
+        match (node.kind(), node.children().next(), old_of(node)) {
+            (PAREN_EXPR, Some(inner), _) => self.yes_or_no(&inner, asks),
+            (CALL_EXPR, _, Some(inner)) => self.on_entry(node, &inner, |r, n| r.yes_or_no(n, asks)),
+            _ if is_path(node) => {
+                let at = self.reached(node, node)?;
+                if asks == Asks::Null && !matches!(at.ty, Ty::Nullable(_) | Ty::Error) {
+                    let what = format!("`{}` is never null", at.name);
+                    return Err((node.text_range(), what, "leave the test out".into()));
+                }
+                Ok(self.numbered_at(at, asks))
+            }
+            _ => {
+                let what = format!("`{}` is not a name a clause can test for null", one_line(&node.text().to_string()));
+                Err((node.text_range(), what, HELP.into()))
+            }
         }
     }
 
@@ -445,7 +502,7 @@ impl Reader<'_> {
             (CALL_EXPR, _, Some(inner)) => self.on_entry(node, &inner, Self::bounded),
             _ => {
                 let at = self.reached(node, node)?;
-                Ok(self.numbered_at(at, None))
+                Ok(self.numbered_at(at, Asks::Itself))
             }
         }
     }
@@ -631,7 +688,7 @@ impl Reader<'_> {
         let refuse = |what: String, help: &str| Err((node.text_range(), what, help.to_string()));
         let name = &at.name;
         match (at.ty, self.count_name(at.ty)) {
-            (Ty::Error | Ty::Int(_), _) => Ok(Sum { sum: Linear::place(self.numbered_at(at, None)), size: 1 }),
+            (Ty::Error | Ty::Int(_), _) => Ok(Sum { sum: Linear::place(self.numbered_at(at, Asks::Itself)), size: 1 }),
             (Ty::Float(_), _) => refuse(format!("`{name}` is a float"), NOT_BOUNDS),
             (ty, Some(count)) => {
                 let what = self.kind(ty).map_or("string".into(), |k| COUNTED[k].to_lowercase());
@@ -650,16 +707,20 @@ impl Reader<'_> {
             let kind = if member == "count" { "a list, a map or a set" } else { "a string" };
             return Err((whole.text_range(), format!("`{}` is not {kind}", of.name), HELP.into()));
         }
-        Ok(Sum { sum: Linear::place(self.numbered_at(of, Some(member))), size: 1 })
+        let of = Reached { name: format!("{}.{member}", of.name), ..of };
+        Ok(Sum { sum: Linear::place(self.numbered_at(of, Asks::Count)), size: 1 })
     }
 
-    fn numbered_at(&mut self, at: Reached, count: Option<&str>) -> usize {
+    fn numbered_at(&mut self, at: Reached, asks: Asks) -> usize {
         let Reached { param, path, ty, name } = at;
-        let name = count.map_or(name.clone(), |m| format!("{name}.{m}"));
         let old = self.old || self.entry && param.is_some_and(|i| self.params[i].inout);
         let name = if old { format!("old({name})") } else { name };
-        let ty = if count.is_some() { Ty::INT } else { ty };
-        self.numbered(Named { param, path, count: count.is_some(), old, part: None, ty, name })
+        let ty = match asks {
+            Asks::Itself => ty,
+            Asks::Count => Ty::INT,
+            Asks::Flag | Asks::Null => Ty::Bool,
+        };
+        self.numbered(Named { param, path, asks, old, part: None, ty, name })
     }
 
     /// The object of the method, among the parameters.
@@ -750,6 +811,11 @@ fn is_path(node: &SyntaxNode) -> bool {
         FIELD_EXPR => plain() && node.children().next().is_some_and(|b| is_path(&b)),
         _ => false,
     }
+}
+
+/// Whether `node` is `null`.
+fn is_null(node: &SyntaxNode) -> bool {
+    node.kind() == LITERAL && node.text() == "null"
 }
 
 /// What `old(...)` holds, when the call `node` is one.
@@ -844,7 +910,7 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
     }
     let same = |a: &Clause, b: &Clause| {
         let places = |c: &Clause| {
-            let one = |n: &Named| (n.param, n.path.clone(), n.count, n.old, n.part);
+            let one = |n: &Named| (n.param, n.path.clone(), n.asks, n.old, n.part);
             c.named.iter().map(one).collect::<Vec<_>>()
         };
         let calls = |c: &Clause| c.calls.iter().map(|c| (c.func, c.args.clone())).collect::<Vec<_>>();

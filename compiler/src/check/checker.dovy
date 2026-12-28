@@ -1783,6 +1783,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             position += 1
         }
         self.ownFacts()
+        self.requiredTypes()
         let fb = tree.child(decl, Kind.FUN_BODY)
         if fb < 0 {
             return

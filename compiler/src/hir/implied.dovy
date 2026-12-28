@@ -164,6 +164,7 @@ fun differences(said: ClauseSaid, out: inout List<Linear>) {
                 out.add(d)
             }
         }
+        ClauseSaid.Yes(_)           -> {}
         ClauseSaid.Call(_)          -> {}
         // No type of a float is read here.
         ClauseSaid.Bound(_, _, _)   -> {}
@@ -254,7 +255,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
             let of = if i < known.count then i else -1
             // A place that changes meets it on entry and at the end.
             for p in 0..<named.count {
-                if named[p].param == of and named[p].count == own.named[0].count and named[p].by == 0 {
+                if named[p].param == of and named[p].asks == own.named[0].asks and named[p].by == 0 {
                     given.add(saidOf(clauseForm(said, 1) ?? return null, placeSum(p)) ?? return null)
                     var its: List<Linear> = []
                     differences(said, &its)
@@ -266,7 +267,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
         }
     }
     for p in 0..<named.count {
-        if named[p].count {
+        if named[p].asks == Asks.Count {
             given.add(atLeastNumber(p, exact(0)))
         }
     }
@@ -280,7 +281,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
     var tried: List<List<Exact>> = []
     for p in 0..<named.count {
         let w = if named[p].param >= 0 then known[named[p].param] else result ?? return null
-        let ends = wholeNumbers(if named[p].count then "Int" else w.base) ?? return null
+        let ends = wholeNumbers(if named[p].asks == Asks.Count then "Int" else w.base) ?? return null
         facts.addOne(atLeastNumber(p, ends.lo), 0)
         facts.addOne(atMostNumber(p, ends.hi), 0)
         tried.add(candidates(p, ends, lines))
