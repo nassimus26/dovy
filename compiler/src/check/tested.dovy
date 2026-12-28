@@ -78,12 +78,20 @@ internal class TestsSeen {
     internal var told: Point? = null
     // The locals a test could be settled by, or null for all of them.
     internal var near: Near? = null
+    // Nothing but the tests is asked for.
+    internal var alone = false
     // The locals that something is said of together, where a loop is read
     // to try what holds of them.
     internal var groups: Near? = null
     // With `near`, the expressions that name one of them or end the code
     // around them: the others change nothing.
     internal var matters: List<Bool> = []
+    // With `near`, the loops that have no other inside.
+    internal var flat: Set<Int> = Set()
+    internal var loopsMet = 0
+    // How many loops are inside one another at most.
+    internal var deepest = 0
+    internal var inside = 0
     // Where a `let` was given a value written in the source.
     internal var written: Set<Int> = []
 }
@@ -326,7 +334,13 @@ extend FactFlow {
     fun markMatters(e: Int, follows: (Int) -> Bool, found: inout List<Bool>): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        var yes = x.ty == NEVER or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and follows(x.a)) or (
+        let loopsBefore = tests.loopsMet
+        let isLoop = k == E_WHILE or k == E_FOR_EACH or k == E_FOR_RANGE
+        if isLoop {
+            tests.inside += 1
+            tests.deepest = max(tests.deepest, tests.inside)
+        }
+        var yes = x.ty == NEVER or ck.gives.contains(e) or k == E_BREAK or k == E_CONTINUE or ((k == E_LOCAL) and follows(x.a)) or (
             k == E_FOR_RANGE and follows(x.c)
         )
         if k == E_BLOCK {
@@ -336,10 +350,17 @@ extend FactFlow {
                 }
             }
         }
-        for c in children(body, e) {
+        for c in self.under(e) {
             if markMatters(c, follows, &found) {
                 yes = true
             }
+        }
+        if isLoop {
+            tests.inside -= 1
+            if tests.loopsMet == loopsBefore {
+                tests.flat.add(e)
+            }
+            tests.loopsMet += 1
         }
         found[e] = yes
         return yes
@@ -356,7 +377,7 @@ extend FactFlow {
         if not self.isNear(l) or isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
             return null
         }
-        return placeSum(place(PlaceKey(kind, l), exact(0), exact(1)))
+        return sumOf(place(PlaceKey(kind, l), exact(0), exact(1)))
     }
 
     // What the condition `e` says when it is a null test of a local, or a
