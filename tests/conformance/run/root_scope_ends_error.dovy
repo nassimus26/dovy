@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `main` gives an error while tasks still run: they end first (11.2), and
+// the status is 1.
+
+lazy let late: List<Int> = List.generate(20) { i -> i }
+
+fun work(n: Int) {
+    let good = catchFailure { require(n % 3 != 0) }.ok() != null
+    if good and late.count != 20 {
+        print("wrong")
+    }
+}
+
+fun main(): Result<Unit, String> {
+    for n in 0..<60 {
+        TaskScope.current.spawn { work(n) }
+    }
+    return Err("stopped")
+}

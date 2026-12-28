@@ -1809,10 +1809,16 @@ pub(crate) fn moved(from: *mut u8, to: *mut u8) {
 /// whose cell is at `cell` now, as the recording's next operation says. When
 /// that operation is another fiber's, this fiber waits first, until its
 /// turn may have come or a `lazy let` changed ([`wake_all`]), and the
-/// answer is no: the caller looks at the cell again. Called with no lock
-/// held, for a cell nobody computes or has computed.
-pub(crate) fn once_turn(cell: *mut u8) -> bool {
+/// answer is no: the caller looks at the cell again, as it does when the
+/// cell, whose state is `state`, changed since. Called with no lock held,
+/// for a cell nobody computed when the caller looked.
+pub(crate) fn once_turn(cell: *mut u8, state: &AtomicU64) -> bool {
     fiber::turn_lock();
+    // The state changes only under this lock.
+    if state.load(Ordering::Acquire) != 0 {
+        fiber::turn_unlock();
+        return false;
+    }
     lock();
     if MODE.load(Ordering::Relaxed) != REPLAYING {
         unlock();
@@ -1840,9 +1846,14 @@ pub(crate) fn once_turn(cell: *mut u8) -> bool {
 }
 
 /// Replaying: the running fiber waits for a `lazy let` that another fiber
-/// computes, until [`wake_all`] or its turn. Called with no lock held.
-pub(crate) fn once_wait() {
+/// computes, until [`wake_all`] or its turn, unless it is computed by now, as
+/// `state` says. Called with no lock held.
+pub(crate) fn once_wait(state: &AtomicU64) {
     fiber::turn_lock();
+    if state.load(Ordering::Acquire) != 1 {
+        fiber::turn_unlock();
+        return;
+    }
     lock();
     if MODE.load(Ordering::Relaxed) != REPLAYING {
         unlock();

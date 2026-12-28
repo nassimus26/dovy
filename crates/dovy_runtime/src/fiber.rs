@@ -7239,21 +7239,23 @@ pub unsafe extern "C" fn dovy_rt_once_begin(o: *mut Once, name: *const u8) -> u8
                 // A replay computes the value in the fiber the recording
                 // names, when it says so; a fiber that found the value
                 // computed, or waited for it, waits here until it is.
-                if (*o).state.load(Ordering::Acquire) == 0 && crate::record::once_turn(named) {
+                if (*o).state.load(Ordering::Acquire) == 0 && crate::record::once_turn(named, &(*o).state) {
                     lock();
+                    note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
                     unlock();
                     return 1;
                 }
                 if (*o).state.load(Ordering::Acquire) == 1 {
-                    crate::record::once_wait();
+                    crate::record::once_wait(&(*o).state);
                 }
                 continue;
             }
             lock();
             match (*o).state.load(Ordering::Acquire) {
                 0 => {
+                    note_root_scope(o, name);
                     (*o).state.store(1, Ordering::Release);
                     (*o).owner = me;
                     if recorded {
@@ -7368,34 +7370,95 @@ pub unsafe extern "C" fn dovy_rt_once_value(o: *mut Once) -> *mut u8 {
     unsafe { (*o).value }
 }
 
+/// The cell of the program's root scope (chapter 11.2), once a fiber
+/// computed it.
+static ROOT_SCOPE: AtomicPtr<Once> = AtomicPtr::new(null_mut());
+
+/// The name of the `lazy let` that holds the root scope, in the prelude.
+const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
+
+/// Keeps the cell `o` when it is the root scope's.
+///
+/// # Safety
+/// `name` is a C string.
+unsafe fn note_root_scope(o: *mut Once, name: *const u8) {
+    // SAFETY: guaranteed by the caller.
+    if unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == ROOT_SCOPE_NAME {
+        ROOT_SCOPE.store(o, Ordering::Relaxed);
+    }
+}
+
+/// At the end of the program: close the root scope, whose tasks may still
+/// run, and wait for them. They read `lazy let`s, those computed after the
+/// root scope too, so it ends before any other value is released.
+pub fn release_root_scope() {
+    lock();
+    // SAFETY: `LOCK` is held; the cells live for the whole program.
+    unsafe { first_root_scope() };
+    // SAFETY: as above.
+    let first = unsafe { !ONCES.is_null() && ONCES == ROOT_SCOPE.load(Ordering::Relaxed) };
+    unlock();
+    if first {
+        release_once();
+    }
+}
+
+/// Moves the root scope's cell, when it is on the list, to its front.
+///
+/// # Safety
+/// `LOCK` is held.
+unsafe fn first_root_scope() {
+    let root = ROOT_SCOPE.load(Ordering::Relaxed);
+    // SAFETY: guaranteed by the caller; the cells live for the whole program.
+    unsafe {
+        let mut at = &raw mut ONCES;
+        while !(*at).is_null() && *at != root {
+            at = &raw mut (**at).next;
+        }
+        if !(*at).is_null() {
+            *at = (*root).next;
+            (*root).next = ONCES;
+            ONCES = root;
+        }
+    }
+}
+
 /// At the end of the program: release every `lazy let`'s value, most
 /// recent first, so that the leak check sees only real leaks; whether
-/// there was any.
+/// there was any. The root scope, which a release may compute again to
+/// start a task, always goes first.
 pub fn release_onces() -> bool {
     let mut any = false;
-    loop {
-        lock();
-        // SAFETY: `LOCK` is held; the cells live for the whole program.
-        // The cell is reset before its value goes: what that release
-        // runs (a `close()` of an object it held) may read the `lazy
-        // let` again, or another one released already, and then computes
-        // it afresh, which puts it back on the list, instead of reading
-        // a freed value.
-        let v = unsafe {
-            let o = ONCES;
-            if o.is_null() {
-                None
-            } else {
-                ONCES = (*o).next;
-                (*o).state.store(0, Ordering::Release);
-                (*o).next = null_mut();
-                Some(core::mem::replace(&mut (*o).value, null_mut()))
-            }
-        };
-        unlock();
-        let Some(v) = v else { return any };
+    while release_once() {
         any = true;
-        // SAFETY: a computed cell owned its value or failure.
-        unsafe { crate::dovy_rt_release(v) };
     }
+    any
+}
+
+/// Releases the first value of the list; whether there was one.
+fn release_once() -> bool {
+    lock();
+    // SAFETY: `LOCK` is held; the cells live for the whole program.
+    // The cell is reset before its value goes: what that release
+    // runs (a `close()` of an object it held) may read the `lazy
+    // let` again, or another one released already, and then computes
+    // it afresh, which puts it back on the list, instead of reading
+    // a freed value.
+    let v = unsafe {
+        first_root_scope();
+        let o = ONCES;
+        if o.is_null() {
+            None
+        } else {
+            ONCES = (*o).next;
+            (*o).state.store(0, Ordering::Release);
+            (*o).next = null_mut();
+            Some(core::mem::replace(&mut (*o).value, null_mut()))
+        }
+    };
+    unlock();
+    let Some(v) = v else { return false };
+    // SAFETY: a computed cell owned its value or failure.
+    unsafe { crate::dovy_rt_release(v) };
+    true
 }

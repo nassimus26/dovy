@@ -1261,6 +1261,11 @@ pub struct Once {
 
 static mut ONCES: Vec<*mut Once> = Vec::new();
 
+/// The cell of the program's root scope, once it is computed, and its name
+/// in the prelude: see `release_onces`.
+static mut ROOT_SCOPE: *mut Once = core::ptr::null_mut();
+const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
     let o = o as usize as *mut Once;
@@ -1269,6 +1274,9 @@ pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
         loop {
             match (*o).state {
                 0 => {
+                    if core::ffi::CStr::from_ptr(name as usize as *const _).to_bytes() == ROOT_SCOPE_NAME {
+                        ROOT_SCOPE = o;
+                    }
                     (*o).state = 1;
                     (*o).owner = me() as usize as u64;
                     return 1;
@@ -1334,21 +1342,37 @@ pub extern "C" fn dovy_rt_once_value(o: W) -> W {
     once(o).value
 }
 
-/// Release every `lazy let`, most recent first; whether there was one.
+/// Release every `lazy let`, the root scope first, whose tasks read the
+/// others, then the most recent; whether there was one.
 fn release_onces() -> bool {
     let mut any = false;
-    // SAFETY: one thread; the list is not held across the release, which
-    // may compute a `lazy let` again.
-    while let Some(o) = unsafe { (*(&raw mut ONCES)).pop() } {
+    while release_once(false) {
         any = true;
-        // SAFETY: a cell of static memory.
-        let v = unsafe {
-            (*o).state = 0;
-            core::mem::take(&mut (*o).value)
-        };
-        rc::dovy_rt_release(v);
     }
     any
+}
+
+/// Release the next `lazy let`, or the root scope alone; whether there was
+/// one.
+fn release_once(root_alone: bool) -> bool {
+    // SAFETY: one thread; the list is not held across the release, which
+    // may compute a `lazy let` again.
+    let next = unsafe {
+        let all = &mut *(&raw mut ONCES);
+        match all.iter().position(|o| *o == ROOT_SCOPE) {
+            Some(at) => Some(all.remove(at)),
+            None if root_alone => None,
+            None => all.pop(),
+        }
+    };
+    let Some(o) = next else { return false };
+    // SAFETY: a cell of static memory.
+    let v = unsafe {
+        (*o).state = 0;
+        core::mem::take(&mut (*o).value)
+    };
+    rc::dovy_rt_release(v);
+    true
 }
 
 /// End the program: release what it still holds, and give the number of
@@ -1356,6 +1380,8 @@ fn release_onces() -> bool {
 /// tests call it; a page is simply closed.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_end() -> i32 {
+    // The tasks that still run read what is released below.
+    release_once(true);
     loop {
         rc::collect_if_linked();
         if !release_onces() {
