@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where the compiler does not know which function a value is, or which of two
+// maps of one type, a cycle of the locks is only possible (chapter 11.6): a
+// warning, and this program is right.
+import sync.ConcurrentMap
+
+fun adder(k: Int): () -> Int {
+    return { k + 1 }
+}
+
+lazy let TOTAL: Int = adder(3)()
+
+shared class Low {
+    var n: Int = 0
+
+    pub fun hit(): Int {
+        n += 1
+        return n + TOTAL
+    }
+}
+
+fun other(l: Low): () -> Int {
+    return { l.hit() }
+}
+
+fun main() {
+    print(other(Low())())
+    let users: ConcurrentMap<Int, Int> = ConcurrentMap()
+    let ages: ConcurrentMap<Int, Int> = ConcurrentMap()
+    print(users.getOrPut(1, { ages.getOrPut(2, { 41 }) }))
+}

@@ -148,6 +148,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // of a captured `var` of it.
     internal var letGo: List<(Type, Bool)> = []
     internal var letGoIds: Map<String, Int> = [:]
+    // The number of each generic class with a lock and its type arguments.
+    internal var lockClasses: Map<String, Int> = [:]
     // Each type put in a trait value, with that trait type.
     internal var boxed: List<(Type, Type)> = []
     internal var adts: Map<String, AdtLayout> = [:]

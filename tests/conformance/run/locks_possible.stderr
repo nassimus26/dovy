@@ -1,0 +1,19 @@
+warning: possible lock-order cycle: `TOTAL` → `Low` → `TOTAL`
+  --> locks_possible.dovy:13:10
+   |
+13 | lazy let TOTAL: Int = adder(3)()
+   |          ^
+   |
+help: `TOTAL` is computed once, and calls Low.hit
+Low.hit holds Low and calls TOTAL
+a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken
+it is not known here which function or object that is: where it is never the one of the cycle, the program is right
+warning: possible lock-order cycle: `MapStripe` → `MapStripe`
+  --> locks_possible.dovy:32:11
+   |
+32 |     print(users.getOrPut(1, { ages.getOrPut(2, { 41 }) }))
+   |           ^
+   |
+help: main holds MapStripe and calls ConcurrentMap.getOrPut<Int, Int> → MapStripe.getOrPut<Int, Int>
+a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there
+it is not known here which function or object that is: where it is never the one of the cycle, the program is right

@@ -5,6 +5,6 @@ error: lock-order cycle: `Cache` → `Stats` → `Cache`
    |         ^
    |
 help: main holds Cache and calls Stats.seen
-Stats.keep holds Stats and calls Cache.set
+Stats.keep holds Stats and calls Cache.set<Int, Int>
 a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there
 error: could not compile `locks_cache_through`: 1 error
