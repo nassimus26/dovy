@@ -71,6 +71,9 @@ fun modes(dir: String) {
 
 fun main() {
     let dir = fs.join(os.tempDir(), "dovy-links-modes-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(dir)
     fs.createDir(dir, parents = true).ok() ?? fail("createDir")
     fs.writeText(fs.join(dir, "data.txt"), "data").ok() ?? fail("write")
     links(dir)
