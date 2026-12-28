@@ -5610,9 +5610,9 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
 }
 
 /// Runs `body` holding the locks of `a` and `b`, two instances of `shared
-/// class`es (chapter 11.6). They are taken in a fixed order, by identity, so
-/// no two fibers take them in opposite orders; the compiler accepts it where
-/// it would reject taking one lock while holding the other.
+/// class`es (chapter 11.6). They are taken in one order in the whole program,
+/// so no two fibers take them in opposite orders; the compiler accepts it
+/// where it would reject taking one lock while holding the other.
 pub fun locked<A, B, R>(a: A, b: B, body: () -> R): R {
     var out = List<R>()
     lockBoth(a, b)

@@ -1,0 +1,8 @@
+error: `half` is `@NoAlloc`, but may allocate: half → a new string (no_alloc_failure_print.dovy:10)
+ --> no_alloc_failure_print.dovy:8:5
+  |
+8 | fun half(n: Int, loud: Bool): Int {
+  |     ^^^^
+  |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: could not compile `no_alloc_failure_print`: 1 error

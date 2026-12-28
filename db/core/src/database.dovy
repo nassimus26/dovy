@@ -1574,15 +1574,16 @@ fun nextJob(store: any Store, queue: String): Result<Int?, DbError> {
 // The counters of a store, made when first asked for: outside the lock,
 // so two first callers may make them, and `keep` says whose stay.
 pub shared class CountersHome() {
-    var made: Counters? = null
+    // None, or the first ones made. They are only ever added, so nothing is
+    // let go of under the lock.
+    var made: List<Counters> = []
 
-    pub fun taken(): Counters? = made
+    pub fun taken(): Counters? = made.first
 
-    // It may wait for the tasks of counters it lets go of.
-    @ParksLocked
     pub fun keep(c: Counters): Counters {
-        let first = made ?? c
-        made = first
-        return first
+        if made.isEmpty {
+            made.add(c)
+        }
+        return made[0]
     }
 }

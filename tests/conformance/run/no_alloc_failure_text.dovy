@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: the text of a failure does not count for `@NoAlloc`, with
+// what it shows of a value chosen on the way.
+type Share = f64 where it >= 0.0 and it <= 1.0
+
+@NoAlloc
+fun split(n: Int, on: Bool): Int {
+    require(on, "on is $on, n is $n")
+    return n / 2
+}
+
+@NoAlloc
+fun part(x: f64): Bool {
+    let s: Share = x
+    return s > 0.5
+}
+
+@NoAlloc
+fun odd(n: Int, loud: Bool): Int {
+    if n % 2 != 0 {
+        fail("$n is ${if loud then "ODD" else "odd"}")
+    }
+    return n / 2
+}
+
+fun said(run: () -> Unit) {
+    match catchFailure(run) {
+        Ok(_)  -> print("fine")
+        Err(f) -> print(f.message)
+    }
+}
+
+fun main() {
+    said { _ = split(4, false) }
+    said { _ = split(4, true) }
+    said { _ = part(1.5) }
+    said { _ = odd(3, true) }
+}
