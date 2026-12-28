@@ -315,6 +315,8 @@ The same, written on a function:
 
 When a function called inside another's transaction fails, everything is undone, even if the caller ignores the error. With `Propagation.Nested`, only the part that failed is undone.
 
+With `Propagation.RequiresNew`, the function has a transaction of its own, on a second connection: what it saves stays, even if the caller is undone.
+
 ## Replicating between databases
 
 Keep the result of a query up to date in another service's database:

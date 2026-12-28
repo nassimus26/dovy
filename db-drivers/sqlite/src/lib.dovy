@@ -317,14 +317,63 @@ fun expanded(text: String, params: List<SqlValue>): (String, List<SqlValue>) {
 
 // A `sql.Driver` over one connection.
 pub class SqliteDriver(pub connection: Connection) : Driver {
+    // Set on a connection `another` gave: why its transaction waits.
+    var beside = false
+    // The rows changed on this connection when its transaction began.
+    var changedBefore = 0
+
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
-        let (_, e) = connection.run(text, params)?
+        let (_, e) = told(connection.run(text, params))?
         return Ok(e)
     }
 
     pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> {
-        let (r, _) = connection.run(text, params)?
+        let (r, _) = told(connection.run(text, params))?
         return Ok(r)
+    }
+
+    // The error of a lock with the reason it may have.
+    fun told(out: Result<(Rows, Exec), DbError>): Result<(Rows, Exec), DbError> = match out {
+        Err(e) if beside and e.kind == DbErrorKind.Conflict -> Err(DbError(e.kind, "${e.detail}: SQLite has one writer at a time, and the transaction that waits for this one may have written already"))
+        else -> out
+    }
+
+    // A second connection to the file, set as the first is. When the
+    // transaction open on this one has changed rows, it holds SQLite's one
+    // write lock until it ends: a write on the second fails at once rather
+    // than wait for it.
+    override fun another(): Result<any Driver, DbError> {
+        let path = connection.path
+        if path == "" or path.contains(":memory:") or path.contains("mode=memory") {
+            return Err(DbError(DbErrorKind.Driver, "a SQLite database in memory has the connection that made it and no other"))
+        }
+        let c = Connection.open(path, busyTimeoutMillis = if changes()? > changedBefore { 0 } else { min(setting("busy_timeout")?, 5000) })?
+        let d = SqliteDriver(c)
+        d.beside = true
+        for name in ["foreign_keys", "recursive_triggers", "synchronous"] {
+            match setting(name) {
+                Ok(v) -> { _ = d.query("pragma $name = $v", []) }
+                Err(_) -> {}
+            }
+        }
+        return Ok(d)
+    }
+
+    override fun letGo() {
+        connection.close()
+    }
+
+    fun setting(name: String): Result<Int, DbError> = number("pragma $name")
+
+    // The rows this connection changed since it was opened.
+    fun changes(): Result<Int, DbError> = number("select total_changes()")
+
+    fun number(text: String): Result<Int, DbError> {
+        let r = query(text, [])?
+        return match r.rows.first?.first {
+            SqlValue.Integer(n) -> Ok(n)
+            else -> Ok(0)
+        }
     }
 
     pub fun returnsKeys(): Bool = false
@@ -343,6 +392,7 @@ pub class SqliteDriver(pub connection: Connection) : Driver {
         if dirty and isolation != Isolation.Default and isolation != Isolation.ReadUncommitted {
             return Err(DbError(DbErrorKind.Driver, "this connection reads uncommitted rows (`pragma read_uncommitted`): it cannot start a transaction at `$isolation`"))
         }
+        changedBefore = changes()?
         execute("begin", [])?
         return Ok(if dirty { Isolation.ReadUncommitted } else { Isolation.Serializable })
     }

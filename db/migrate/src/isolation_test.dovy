@@ -8,6 +8,7 @@
 import fs
 import sql
 import dovydb
+import dovydb_sql.{Session}
 
 // Two doctors, both on call; one may leave while the other stays.
 class Rota(db: sql.Database) {
@@ -51,6 +52,24 @@ class Rota(db: sql.Database) {
 
     @Transactional
     pub fun joins(): Result<Unit> = serializable(1) { }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun apart(id: Int): Result<Unit> = leave(id) { }
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun outside(id: Int): Result<Unit> = leave(id) { }
+
+    // Its own row, then another: `apart` cannot have the first.
+    @Transactional
+    pub fun around(inside: (Int) -> Result<Unit>): Result<Unit> {
+        db.execute("update doctors set oncall = 2 where id = 1", [])?
+        match inside(1) {
+            Ok(_) -> fail("changed the row its caller holds")
+            Err(e) -> { assert (e as? sql.DbError)?.kind == sql.DbErrorKind.Conflict, e.message }
+        }
+        inside(2)?
+        return Err(sql.DbError(sql.DbErrorKind.Driver, "the caller failed"))
+    }
 }
 
 // Two sessions of one database.
@@ -109,4 +128,20 @@ test "a level the open transaction has not is an error" {
         Err(e) -> { assert e.message.contains("needs `Serializable`"), e.message }
     }
     assert onCall(a) == 2
+}
+
+test "a method outside its caller's transaction keeps its row and never waits for the caller's" {
+    let base = ".dovy-build/dovydb-outside-${__wallNanos()}"
+    _ = fs.createDir(base, parents = true)
+    let store = dovydb.Database.open(base).ok() ?? fail("cannot open $base")
+    let db = sql.Database(EmbeddedDriver(Session(store), patience = 50ms))
+    need(db.execute("create table doctors (id integer primary key, oncall integer not null)"))
+    need(db.execute("insert into doctors (id, oncall) values (1, 1), (2, 1)"))
+    let r = Rota(db)
+    for alone in [true, false] {
+        let out = r.around { id -> if alone { r.outside(id) } else { r.apart(id) } }
+        assert "$out" == "Err(the caller failed)"
+        assert onCall(db) == 1
+        need(db.execute("update doctors set oncall = 1"))
+    }
 }

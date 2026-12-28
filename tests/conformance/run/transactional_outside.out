@@ -1,0 +1,62 @@
+outside any:
+  audit sees [], open: true, true
+  note sees ['audit'], open: false, false
+  so far [audit kept, note kept], events [1, 2]
+  Ok(()), rows [1 'audit', 2 'note'], open: false
+  [], events [1, 2]
+the caller fails:
+  audit sees [], open: true, true
+  note sees ['audit'], open: false, false
+  so far [audit kept, note kept], events [2, 3]
+  caller sees ['first', 'audit', 'note'], open: true, true
+  Err(the caller failed), rows [2 'audit', 3 'note'], open: false
+  [first undone, last undone], events [2, 3]
+the caller goes on:
+  audit sees [], open: true, true
+  record: Err(refused)
+  note sees [], open: false, false
+  so far [audit undone, note kept], events [2]
+  note: Err(refused)
+  Ok(()), rows [1 'first', 2 'note', 3 'last'], open: false
+  [first kept, last kept], events [1, 2, 3]
+one row:
+  the same row: Err(`t`: the transaction that waits for this one changed the same row, and holds it until it ends)
+  another: Ok(())
+  caller sees ['mine', 'yours']
+  Ok(()), rows [1 'mine', 2 'yours'], open: false
+  [], events []
+a caller that reads:
+  caller: false
+  audit sees [], open: true, true
+  caller, after: false
+  Ok(()), rows [1 'audit'], open: false
+  [audit kept], events [1]
+three deep:
+  third sees [], open: true, true
+  second: Err(the second failed)
+  Ok(()), rows [1 'first', 3 'third'], open: false
+  [third kept, second undone, first kept], events [1, 3]
+too slow:
+  slow: Err(the transaction ran past its timeout of PT0.02S and was rolled back)
+  Ok(()), rows [1 'first', 2 'last'], open: false
+  [slow undone, first kept, last kept], events [1, 2]
+retried:
+  Ok(()), rows [1 'first', 2 'try 3', 3 'last'], open: false
+  [try 3 kept, first kept, last kept], events [1, 2, 3]
+under a fence:
+  audit sees [], open: true, true
+  record: Err(refused)
+  note sees [], open: false, false
+  so far [audit undone, note kept], events [2]
+  note: Err(refused)
+  Ok(()), rows [1 'first', 2 'note', 3 'last'], open: false
+  [first kept, last kept], events [1, 2, 3]
+one connection:
+  record: Err(a method that runs outside the open transaction needs a second connection: the driver of this database (`sql`) has one connection: it has no `another` that opens a second)
+  note: Err(a method that runs outside the open transaction needs a second connection: the driver of this database (`sql`) has one connection: it has no `another` that opens a second)
+  Ok(()), rows [1 'first', 2 'last'], open: false
+  [first kept, last kept], events [1, 2]
+one connection, outside any:
+  audit sees [], open: true, true
+  Ok(()), rows [1 'audit'], open: false
+  [audit kept], events [1]

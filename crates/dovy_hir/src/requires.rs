@@ -65,6 +65,7 @@ pub(crate) fn check(cx: &Cx, diags: &mut Vec<Diagnostic>) {
         let written = &hir.annotation_defs[u.ann.0 as usize].name;
         if let Some((_, pkg, key)) = BINDING.iter().find(|b| b.0 == written)
             && let Some(key) = key_named(cx, pkg, key)
+            && (written != "Transactional" || crate::tx::has_transaction(cx, u))
         {
             for (i, def) in hir.funcs.iter().enumerate() {
                 let on = match u.owner {
