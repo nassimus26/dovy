@@ -1,0 +1,55 @@
+error: `orders` is not known to be loaded here
+  --> named_facts_kept.dovy:24:30
+   |
+24 | fun read(c: Customer): Int = c.orders.count
+   |                              ^^^^^^^^
+   |
+help: add `@Load("orders")` to the repository method that read it, call `repo.load(x, "orders")`, or mark the parameter `@Loaded("orders")`; `.value` reads the rows, and fails where they are not loaded
+error: `orders` is not known to be loaded here
+  --> named_facts_kept.dovy:26:34
+   |
+26 | fun filtered(c: Customer): Int = c.orders.filter { it.total > 1 }.count
+   |                                  ^^^^^^^^
+   |
+help: add `@Load("orders")` to the repository method that read it, call `repo.load(x, "orders")`, or mark the parameter `@Loaded("orders")`; `.value` reads the rows, and fails where they are not loaded
+error: this call does not take a trailing lambda
+  --> named_facts_kept.dovy:26:50
+   |
+26 | fun filtered(c: Customer): Int = c.orders.filter { it.total > 1 }.count
+   |                                                  ^^^^^^^^^^^^^^^^
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts_kept.dovy:30:16
+   |
+30 |     print(ship(o))
+   |                ^
+   |
+help: `pay` gives it; a `var` does not keep it, since it can change: keep the value in a `let`
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts_kept.dovy:37:16
+   |
+37 |     print(ship(p))
+   |                ^
+   |
+help: `pay` gives it
+error: `orders` is not loaded here
+  --> named_facts_kept.dovy:39:11
+   |
+39 |     print(c.orders.count)
+   |           ^^^^^^^^
+   |
+help: add `@Load("orders")` to the repository method that read it, call `repo.load(x, "orders")`, or mark the parameter `@Loaded("orders")`
+error: `orders` is not known to be loaded here
+  --> named_facts_kept.dovy:41:11
+   |
+41 |     print(d.orders.count)
+   |           ^^^^^^^^
+   |
+help: add `@Load("orders")` to the repository method that read it, call `repo.load(x, "orders")`, or mark the parameter `@Loaded("orders")`; `.value` reads the rows, and fails where they are not loaded; a `var` does not keep it, since it can change: keep the value in a `let`
+error: `orders` is not known to be loaded here
+  --> named_facts_kept.dovy:43:11
+   |
+43 |     print(d.orders.nothing)
+   |           ^^^^^^^^
+   |
+help: add `@Load("orders")` to the repository method that read it, call `repo.load(x, "orders")`, or mark the parameter `@Loaded("orders")`; `.value` reads the rows, and fails where they are not loaded; a `var` does not keep it, since it can change: keep the value in a `let`
+error: could not compile `named_facts_kept`: 8 errors

@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Many bodies at once on one HTTP/2 connection (chapter 17.5): the server
+// keeps about twice `maxBody` of them, not `maxBody` for each stream. It
+// opens the windows again one body after the other, so a client that waits
+// for them has every body answered. Frames are written by hand, in the clear.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+const STREAMS: Int = 20
+const BODY: Int = 200000
+const FIRST_WINDOW: Int = 65535
+
+fun frame(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(payload.count >> 16)).add(
+        u8((payload.count >> 8) & 255),
+    ).add(u8(payload.count & 255))
+    out.add(u8(kind)).add(u8(flags))
+    out.addU32(stream, true)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+// What the client knows of its streams, which all send together.
+class Sender(conn: TcpStream) {
+    var window = FIRST_WINDOW
+    var windows = Map<Int, Int>()
+    var left = Map<Int, Int>()
+    pub var answered = 0
+    var sent = 0
+    // The most bytes sent before the first body was whole.
+    pub var before = 0
+
+    fun open(): Result<Unit, NetError> {
+        let out = ByteBuffer()
+        out.addText("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").addBytes(frame(4, 0, 0, Bytes.empty()))
+        for i in 0..<STREAMS {
+            let id = 2 * i + 1
+            // `:method: POST`, `:scheme: http` and `:path: /`.
+            out.addBytes(frame(1, 4, id, Bytes.fromHex("838684") ?? fail("bad hex")))
+            windows[id] = FIRST_WINDOW
+            left[id] = BODY
+        }
+        return conn.write(out.toBytes())
+    }
+
+    // Sends what the windows let through, a frame of each stream in turn.
+    fun push(): Result<Unit, NetError> {
+        var moved = true
+        while moved {
+            moved = false
+            for id in left.keys {
+                let rest = left[id] ?? 0
+                let n = min(min(rest, 16384), min(window, windows[id] ?? 0))
+                if n == 0 {
+                    continue
+                }
+                conn.write(frame(0, if n == rest then 1 else 0, id, Bytes.zeros(n)))?
+                window -= n
+                windows[id] = (windows[id] ?? 0) - n
+                left[id] = rest - n
+                sent += n
+                if n == rest and before == 0 {
+                    before = sent
+                }
+                moved = true
+            }
+        }
+        return Ok(Unit)
+    }
+
+    pub fun run(): Result<Unit, NetError> {
+        open()?
+        push()?
+        var got = List<u8>()
+        while answered < STREAMS {
+            let more = conn.read()?
+            if more.isEmpty {
+                break
+            }
+            got.addAll(more.toList())
+            let bytes = Bytes(got)
+            var at = 0
+            while at + 9 <= bytes.count {
+                let n = bytes.readU32(at, true) >> 8
+                if at + 9 + n > bytes.count {
+                    break
+                }
+                let kind = Int(bytes[at + 3])
+                let id = bytes.readU32(at + 5, true)
+                if kind == 8 {
+                    let more = bytes.readU32(at + 9, true)
+                    if id == 0 {
+                        window += more
+                    } else {
+                        windows[id] = (windows[id] ?? 0) + more
+                    }
+                } else if kind == 0 and Int(bytes[at + 4]) & 1 == 1 {
+                    answered += 1
+                }
+                at += 9 + n
+            }
+            got = bytes.drop(at).toList()
+            push()?
+        }
+        return Ok(Unit)
+    }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2, maxBody = 250000).bind()?
+    let port = server.port
+    let router = Router().post("/") { req -> Response.text("${req.body.count}") }
+    let serving = async { server.serve(router, connections = 1) }
+    let conn = TcpStream.connect("127.0.0.1", port).orFail("connect")
+    let s = Sender(conn)
+    s.run().orFail("run")
+    conn.close()
+    (await serving)?
+    print("answered ${s.answered} of $STREAMS")
+    // Each stream has its first window, whatever the connection holds.
+    print("within the limit: ${s.before <= 2 * 250000 + STREAMS * FIRST_WINDOW}")
+    return Ok(Unit)
+}

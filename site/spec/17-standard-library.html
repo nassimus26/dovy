@@ -396,7 +396,7 @@ fun main(): Result&lt;Unit&gt; {
 <p><code>close()</code> lets the requests in flight finish.</p>
 <p>A client has <code>requestTimeout</code> (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it.</p>
 <p>A request whose body could end in two places (two lengths, a length beside <code>Transfer-Encoding</code>, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers.</p>
-<p>Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code> and <code>run/http_slow_client.dovy</code>.</p>
+<p>Of the bodies that arrive together on one connection it keeps about twice <code>maxBody</code>: the client waits to send the others. Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code>, <code>run/http2_many_bodies.dovy</code> and <code>run/http_slow_client.dovy</code>.</p>
 </details></li>
 <li><code>Router.use(m)</code> adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling <code>next</code> refuses it.<details class="more"><summary>Read more</summary>
 <p><code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies, over HTTP/2 and HTTP/1.1; <code>Exchange.abort</code> breaks a response off.</p>
@@ -405,7 +405,7 @@ fun main(): Result&lt;Unit&gt; {
 </ul>
 <p>Client:</p>
 <ul>
-<li><code>http.send</code>, <code>get</code>, <code>post</code> and <code>postText</code>, with <code>https</code> URLs and <code>timeout</code>.</li>
+<li><code>http.send</code>, <code>get</code>, <code>post</code> and <code>postText</code>, with <code>https</code> URLs and <code>timeout</code>. <code>Url.parse</code> refuses a space, a control character and a host that can be read in two ways (<code>http://a@b@c/</code>). Tested by <code>run/outside_input.dovy</code>.</li>
 <li><code>http.Client</code> keeps a connection per origin, HTTP/1.1 or HTTP/2. <code>sendAll</code> sends requests together on one HTTP/2 connection.</li>
 <li><code>http.Pool</code> shares HTTP/1.1 connections between fibers: <code>send</code> for whole messages, <code>open</code> for streamed ones. A request that may be sent twice is sent again when a kept connection had been closed.</li>
 <li><code>http.tunnel</code> passes a WebSocket on to another server. Tested by <code>run/http_shared_pool.dovy</code> and <code>run/http_shared_pool_tls.dovy</code>. Not yet: HTTP/2 in a <code>Pool</code>, and a tunnel over TLS 1.2.</li>

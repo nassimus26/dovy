@@ -1,0 +1,32 @@
+1e90000000: null
+1e-90000000: null
+1e6145: null
+1.0000000000: null
+1 294001
+1e3: 1000
+-0.50: -0.5
+1_0.5_0: 10.5
+12.50e-1: 1.25
+100e-2: 1
+-.0: 0
+0.00: 0
+malformed HTTP: a space or a control character in the URL `http://h/a b`
+malformed HTTP: a space or a control character in the URL `http://h/a  X-Evil: 1`
+malformed HTTP: the host in `http://good.com\@evil/`
+malformed HTTP: the host in `http://a@b@evil/`
+malformed HTTP: the host in `http://[::1]evil/`
+h: http://h:81/x?q=a@b
+[::1]: http://[::1]:81/
+malformed HTTP: a space or a control character in the URL `http://127.0.0.1:1/a b  X-Evil: 1`
+99999999999999999999-01-01: null null
++99999999999999999999-01-01: null null
++9999999999-01-01: null null
++999999999-01-01: +999999999-01-01 null
+2026-12-28: 2026-12-28 2026-12-28T00:00:00Z
+40000
+40000
+40001
+line 21: the key `k3` is given twice
+line 21: the key `k3` is given twice
+0 damaged files stopped the program
+true

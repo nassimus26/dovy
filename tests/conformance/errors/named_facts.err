@@ -148,7 +148,7 @@ error: `ship` needs `Paid` on `o`, which is not known here
 100 |     print(ship(last))
     |                ^^^^
     |
-help: `pay` gives it
+help: `pay` gives it; a `var` does not keep it, since it can change: keep the value in a `let`
 error: `ship` needs `Paid` on `o`, which is not known here
    --> named_facts.dovy:104:20
     |

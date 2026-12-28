@@ -1424,9 +1424,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     if at < 0 or written < 0 {
                         continue
                     }
-                    let recv = self.resolveType(file, tree, written, -1)
+                    let isPlain = tree.child(decl, Kind.ANNOTATION) < 0
+                    let recv = if isPlain then self.resolveWhole(file, tree, written, -1) else self.resolveType(file, tree, written, -1)
+                    let whole = if isPlain then wholeFound else Within()
                     let owner = program.types.show(recv, program.names())
                     let id = propertySignature(file, tree, decl, owner, FuncKind.Getter, -1)
+                    self.keepParam(id, RECEIVER_AT, whole)
                     program.funcs[id].recv = recv
                     self.note(file, tree, decl, ON_FUNC, id, 0, "Property")
                     extensionsAt.add(ExtensionAt(tree.textOf(at), id, file, tree, at))
@@ -1642,6 +1645,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // The facts its parameters name (13.6), and where.
         var factPlaces: List<Int> = []
         var factTags: List<Tags> = []
+        // The conditions of the parameters that have any (32.2).
+        var paramConds: List<AskedParam> = []
         // `fun List<T>.second<T>()`: the receiver may name the function's
         // own type parameters.
         var kind = how
@@ -1650,7 +1655,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let receiverType = if receiver >= 0 then typeNode(tree, receiver) else -1
         if receiverType >= 0 {
             self.factsIn(file, tree, receiverType)
-            recv = self.resolveType(file, tree, receiverType, -1)
+            if tree.child(decl, Kind.FUN_BODY) >= 0 and self.allPlain(file, tree, decl) {
+                recv = self.resolveWhole(file, tree, receiverType, -1)
+                if not wholeFound.isNone {
+                    paramConds.add(AskedParam(RECEIVER_AT, wholeFound))
+                }
+            } else {
+                recv = self.resolveType(file, tree, receiverType, -1)
+            }
             self.factsIn(file, tree, -1)
             factPlaces.add(RECEIVER_FACTS)
             factTags.add(self.factsOf(file, tree, receiverType, recv, []))
@@ -1659,8 +1671,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         var generics = scope
         var params: List<Param> = []
-        // The conditions of the parameters that have any (32.2).
-        var paramConds: List<AskedParam> = []
         // A condition is checked at the calls: of a function with a body,
         // or of a member of a trait, whatever stands for it. `main`, a
         // `@Foreign` function and one with an annotation that acts are
@@ -1736,14 +1746,15 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
             self.factsIn(file, tree, typeAt)
             var ty = ERROR
-            if typeAt >= 0 and (isLazy or not conditioned) {
+            if typeAt >= 0 and not conditioned {
                 ty = self.resolveType(file, tree, typeAt, selfAdt)
             } else if typeAt >= 0 {
                 ty = self.resolveWhole(file, tree, typeAt, selfAdt)
                 if not wholeFound.isNone {
-                    // `ports: Port...` is a list of them.
-                    paramConds.add(AskedParam(params.count, if variadic then Within(-1, [wholeFound]) else wholeFound))
-                    program.parts = program.parts or variadic
+                    // `ports: Port...` is a list of them, and what a `lazy`
+                    // one computes meets it.
+                    paramConds.add(AskedParam(params.count, if variadic or isLazy then Within(-1, [wholeFound]) else wholeFound))
+                    program.parts = program.parts or variadic or isLazy
                 }
             } else {
                 problem(file, tree, nameAt, "the parameter `$pname` needs a type: `$pname: Type`")
@@ -1954,8 +1965,19 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let outer = scope
         scope = own
         whereBounds(file, tree, decl)
-        let recv = self.resolveType(file, tree, written, -1)
-        if tree.child(decl, Kind.PARENTS) >= 0 {
+        // What the block is on meets the conditions of its type: each call
+        // of a member checks it (32.2), unless an annotation acts on one of
+        // them, or it implements a trait.
+        let ofTraits = tree.child(decl, Kind.PARENTS) >= 0
+        var whole = Within()
+        var recv = ERROR
+        if ofTraits or self.actsInside(file, tree, decl) {
+            recv = self.resolveType(file, tree, written, -1)
+        } else {
+            recv = self.resolveWhole(file, tree, written, -1)
+            whole = wholeFound
+        }
+        if ofTraits {
             scope = outer
             let adt = program.types.adtOf(recv)
             if adt >= 0 {
@@ -2006,12 +2028,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     let id = funSignature(file, tree, m, "$shown.${tree.textOf(at)}", FuncKind.Extension, -1)
                     if id >= 0 {
+                        self.keepParam(id, RECEIVER_AT, whole)
                         self.note(file, tree, m, ON_FUNC, id, 0, "Function")
                         program.funcs[id].recv = recv
                         extensionsAt.add(ExtensionAt(tree.textOf(at), id, file, tree, at))
                     }
                 } else {
                     let id = propertySignature(file, tree, m, shown, FuncKind.Getter, -1)
+                    self.keepParam(id, RECEIVER_AT, whole)
                     program.funcs[id].recv = recv
                     self.note(file, tree, m, ON_FUNC, id, 0, "Property")
                     extensionsAt.add(ExtensionAt(tree.textOf(at), id, file, tree, at))
@@ -2020,6 +2044,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
         }
         scope = outer
+    }
+
+    // Whether an annotation acts on a member of the block `decl`.
+    fun actsInside(file: Int, tree: Tree, decl: Int): Bool {
+        let body = tree.child(decl, Kind.BODY)
+        if body < 0 {
+            return false
+        }
+        for m in tree.nodes(body) {
+            if if tree.kinds[m] == Kind.FUN_DECL then not self.allPlain(file, tree, m) else tree.child(m, Kind.ANNOTATION) >= 0 {
+                return true
+            }
+        }
+        return false
     }
 
     // `extend Type : Trait { ... }` on a declared type: its methods
@@ -3373,12 +3411,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
                     var ty = ERROR
                     var cond = Within()
-                    if written >= 0 and not isWeak {
+                    if written >= 0 {
                         ty = self.resolveWhole(file, tree, written, id)
                         cond = wholeFound
                         program.fieldConds = program.fieldConds or not cond.isNone
-                    } else if written >= 0 {
-                        ty = self.resolveType(file, tree, written, id)
                     }
                     let mutable = tree.token(m, Kind.VAR_KW) >= 0
                     if isWeak and not weakFieldOk(ty, mutable) {

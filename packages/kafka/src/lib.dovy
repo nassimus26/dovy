@@ -299,8 +299,19 @@ fun takeError(error: Ptr<Unit>?): KafkaError? {
 
 fun configError(detail: String): KafkaError = KafkaError(-186, "_INVALID_ARG", detail)
 
+// Refuses a text that C would cut at a zero byte: `orders\0x` would be
+// taken for `orders`.
+fun whole(what: String, text: String): Result<Unit, KafkaError> =
+    if text.contains("\0") { Err(configError("the $what `${text.replace("\0", "\\0")}` holds a zero byte")) } else { Ok(()) }
+
 // A client handle of `kind` with `settings`, and its events enabled.
 fun client(kind: Int, settings: Map<String, String>, events: Int): Result<Ptr<Unit>?, KafkaError> {
+    for (name, value) in settings {
+        whole("setting", name)?
+        if value.contains("\0") {
+            return Err(configError("the value of the setting `$name` holds a zero byte"))
+        }
+    }
     unsafe {
         let errstr = malloc(u64(ERRSTR)) ?? return Err(configError("out of memory"))
         let conf = rd_kafka_conf_new()
@@ -393,6 +404,8 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
     var topics: Map<String, Ptr<Unit>?> = Map()
     var next = 1
     var reports: Map<Int, Result<Delivered, KafkaError>> = Map()
+    // The records whose reports are waited for: the others' are dropped.
+    var expected: Set<Int> = Set()
     var failed: KafkaError? = null
     var alive = true
 
@@ -407,28 +420,40 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
         return Ok(Producer(rk, queue, all.get("transactional.id") != null))
     }
 
-    fun topic(name: String): Ptr<Unit>? {
+    fun topic(name: String): Result<Ptr<Unit>?, KafkaError> {
         let known = topics.get(name)
         if known != null {
-            return known
+            return Ok(known)
         }
+        whole("topic", name)?
         let t = unsafe { rd_kafka_topic_new(handle, name.toC(), null) }
+        if t == null {
+            return Err(codeError(unsafe { Int(rd_kafka_last_error()) }))
+        }
         topics[name] = t
-        return t
+        return Ok(t)
     }
+
+    // The reports of `ids` are waited for no more.
+    internal fun forget(ids: List<Int>) {
+        for id in ids {
+            expected.remove(id)
+            reports.remove(id)
+        }
+    }
+
+    internal fun usable(): Result<Unit, KafkaError> = if alive { Ok(()) } else { Err(configError("the producer is closed")) }
 
     // Hand one record to librdkafka: its id for the delivery report.
     fun enqueue(r: Outgoing): Result<Int, KafkaError> {
-        if not alive {
-            return Err(configError("the producer is closed"))
-        }
+        usable()?
         let f = failed
         if f != null {
             return Err(f)
         }
         let id = next
         next = next + 1
-        let t = topic(r.topic)
+        let t = topic(r.topic)?
         unsafe {
             let payload = if r.tombstone { null } else { cBytes(r.value) }
             let key = r.key
@@ -450,6 +475,7 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
                 return Err(codeError(Int(rd_kafka_last_error())))
             }
         }
+        expected.add(id)
         return Ok(id)
     }
 
@@ -462,6 +488,9 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
                     let m = rd_kafka_event_message_next(event) ?? break
                     let err = Int(m.cast<i32>().read())
                     let id = Int(m.offset(64).cast<u64>().read())
+                    if not expected.contains(id) {
+                        continue
+                    }
                     if err != 0 {
                         reports[id] = Err(codeError(err))
                     } else {
@@ -481,8 +510,10 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
         }
     }
 
-    // Wait for the report of record `id`.
+    // Wait for the report of record `id`, `timeout` at most whatever else
+    // the client reports meanwhile.
     fun awaitReport(id: Int, timeout: Duration): Result<Delivered, KafkaError> {
+        let started = __monotonicNanos()
         while true {
             let done = reports.get(id)
             if done != null {
@@ -493,8 +524,12 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
             if f != null {
                 return Err(f)
             }
-            let event = nextEvent(queue, timeout) ?? return Err(codeError(ERR_TIMED_OUT, "no delivery report within $timeout"))
+            let left = max(timeout.nanos - (__monotonicNanos() - started), 0)
+            let event = nextEvent(queue, Duration(left)) ?? return Err(codeError(ERR_TIMED_OUT, "no delivery report within $timeout"))
             drain(event)
+            if left == 0 and reports.get(id) == null {
+                return Err(codeError(ERR_TIMED_OUT, "no delivery report within $timeout"))
+            }
         }
         return Err(codeError(ERR_TIMED_OUT))
     }
@@ -502,18 +537,19 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
     // Send `value` to `topic` and wait until it is stored.
     pub fun send(topic: String, value: String, key: String? = null, partition: Int? = null, timeout: Duration = 30s): Result<Delivered, KafkaError> {
         let id = enqueue(Outgoing(topic, value.bytes(), key, partition))?
+        use reported = Reported(self, [id])
         return awaitReport(id, timeout)
     }
 
     // Send `records` together and wait until each is stored: where each
     // went, in order, or the first refusal.
     pub fun sendAll(records: List<Outgoing>, timeout: Duration = 30s): Result<List<Delivered>, KafkaError> {
-        var ids: List<Int> = []
+        use reported = Reported(self, [])
         for r in records {
-            ids.add(enqueue(r)?)
+            reported.ids.add(enqueue(r)?)
         }
         var out: List<Delivered> = []
-        for id in ids {
+        for id in reported.ids {
             out.add(awaitReport(id, timeout)?)
         }
         return Ok(out)
@@ -521,6 +557,7 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
 
     // Wait until every record handed over is delivered.
     pub fun flush(timeout: Duration = 30s): Result<Unit, KafkaError> {
+        usable()?
         let rc = unsafe { Int(rd_kafka_flush(handle, i32(timeout.millis))) }
         if rc != 0 {
             return Err(codeError(rc))
@@ -552,6 +589,7 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
     // it returns `Ok`, and aborted when it returns `Err` or fails. An
     // abortable error from the commit aborts too.
     pub fun transaction<T>(timeout: Duration = 30s, body: () -> Result<T, KafkaError>): Result<T, KafkaError> {
+        usable()?
         initTransactions(timeout)?
         let h = handle
         let begun = takeError(unsafe { rd_kafka_begin_transaction(handle) })
@@ -618,6 +656,14 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
     }
 }
 
+// Records handed over, while their reports are waited for: a caller that
+// stops waiting leaves none behind.
+class Reported(producer: Producer, internal var ids: List<Int>) : Closeable {
+    pub fun close() {
+        producer.forget(ids)
+    }
+}
+
 // A record read from a topic.
 pub value Record(
     pub topic: String,
@@ -631,6 +677,8 @@ pub value Record(
     // True when the record has no value at all: a tombstone, which deletes
     // its key in a compacted topic.
     pub tombstone: Bool = false,
+    // The key as it was sent: `key` is null for one that is not text.
+    pub keyBytes: Bytes? = null,
 ) {
     // The value as UTF-8 text, or null when it is not text.
     pub get text: String? = value.decodeUtf8()
@@ -653,9 +701,15 @@ pub class Consumer(internal handle: Ptr<Unit>?) : Closeable {
         return Ok(Consumer(rk))
     }
 
+    fun usable(): Result<Unit, KafkaError> = if alive { Ok(()) } else { Err(configError("the consumer is closed")) }
+
     // Join the group for `topics`: the group shares their partitions out
     // among its consumers.
     pub fun subscribe(topics: List<String>): Result<Unit, KafkaError> {
+        usable()?
+        for t in topics {
+            whole("topic", t)?
+        }
         unsafe {
             let list = rd_kafka_topic_partition_list_new(i32(topics.count))
             for t in topics {
@@ -673,6 +727,10 @@ pub class Consumer(internal handle: Ptr<Unit>?) : Closeable {
     // Read the partitions given, each `(topic, partition, offset)`, without
     // joining the group (offset -2 is the first record kept, -1 the end).
     pub fun assign(partitions: List<(String, Int, Int)>): Result<Unit, KafkaError> {
+        usable()?
+        for (t, _, _) in partitions {
+            whole("topic", t)?
+        }
         unsafe {
             let list = rd_kafka_topic_partition_list_new(i32(partitions.count))
             for (t, p, offset) in partitions {
@@ -691,9 +749,7 @@ pub class Consumer(internal handle: Ptr<Unit>?) : Closeable {
     // The next record, waiting up to `timeout`: null when none came, or,
     // with the setting `enable.partition.eof`, at the end of a partition.
     pub fun poll(timeout: Duration = 1s): Result<Record?, KafkaError> {
-        if not alive {
-            return Err(configError("the consumer is closed"))
-        }
+        usable()?
         var waited = 0
         var pause = 1
         while true {
@@ -742,21 +798,23 @@ pub class Consumer(internal handle: Ptr<Unit>?) : Closeable {
             let keyLen = Int(m.offset(48).cast<u64>().read())
             let offset = Int(m.offset(56).cast<i64>().read())
             let ts = Int(rd_kafka_message_timestamp(m, null))
-            let key = if keyPtr != null { bytesAt(keyPtr, keyLen).decodeUtf8() } else { null }
+            let key = if keyPtr != null { bytesAt(keyPtr, keyLen) } else { null }
             return Ok(Record(
                 String.fromC(rd_kafka_topic_name(t)),
                 partition,
                 offset,
-                key,
+                key?.decodeUtf8(),
                 bytesAt(payload, len),
                 if ts < 0 { null } else { ts },
                 payload == null,
+                key,
             ))
         }
     }
 
     // Commit the offsets of the records polled so far, and wait for it.
     pub fun commit(): Result<Unit, KafkaError> {
+        usable()?
         let rc = unsafe { Int(rd_kafka_commit(handle, null, 0)) }
         // Nothing polled since the last commit is not a failure.
         if rc != 0 and rc != ERR_NO_OFFSET {
@@ -784,18 +842,19 @@ pub value TopicInfo(pub name: String, pub partitions: Int)
 
 // Topics: created, deleted and listed. Each call waits for the cluster's
 // answer, parking the fiber.
-pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Closeable {
+pub class Admin(internal handle: Ptr<Unit>?) : Closeable {
     var alive = true
 
     pub static fun open(settings: Map<String, String>): Result<Admin, KafkaError> {
         let rk = client(PRODUCER, settings, 0)?
-        let queue = unsafe { rd_kafka_queue_new(rk) }
-        return Ok(Admin(rk, queue))
+        return Ok(Admin(rk))
     }
 
-    // Wait for the result event of `kind`, and read its topic results:
-    // the first refusal, or nothing.
-    fun results(kind: Int, timeout: Duration): Result<Unit, KafkaError> {
+    fun usable(): Result<Unit, KafkaError> = if alive { Ok(()) } else { Err(configError("the admin client is closed")) }
+
+    // Wait for the result event of `kind` on the call's own `queue`, and
+    // read its topic results: the first refusal, or nothing.
+    fun results(queue: Ptr<Unit>?, kind: Int, timeout: Duration): Result<Unit, KafkaError> {
         let event = nextEvent(queue, timeout) ?? return Err(codeError(ERR_TIMED_OUT, "no answer within $timeout"))
         unsafe {
             let code = Int(rd_kafka_event_error(event))
@@ -804,7 +863,15 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
                 rd_kafka_event_destroy(event)
                 return Err(e)
             }
-            let countSlot = malloc(8) ?? return Err(configError("out of memory"))
+            let got = Int(rd_kafka_event_type(event))
+            if got != kind {
+                rd_kafka_event_destroy(event)
+                return Err(configError("librdkafka answered with an event of type $got, not $kind"))
+            }
+            let countSlot = malloc(8) ?? {
+                rd_kafka_event_destroy(event)
+                return Err(configError("out of memory"))
+            }
             let list = if kind == EVENT_CREATE_TOPICS {
                 rd_kafka_CreateTopics_result_topics(rd_kafka_event_CreateTopics_result(event), countSlot)
             } else {
@@ -838,6 +905,13 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
     // `replication` brokers, with the topic settings `configs` (such as
     // `cleanup.policy`).
     pub fun createTopic(name: String, partitions: Int = 1, replication: Int = 1, timeout: Duration = 30s, configs: Map<String, String> = Map()): Result<Unit, KafkaError> {
+        usable()?
+        whole("topic", name)?
+        for (k, v) in configs {
+            whole("setting", k)?
+            whole("value", v)?
+        }
+        use answers = Answers.of(handle)
         unsafe {
             let errstr = malloc(u64(ERRSTR)) ?? return Err(configError("out of memory"))
             let t = rd_kafka_NewTopic_new(name.toC(), i32(partitions), i32(replication), errstr, u64(ERRSTR))
@@ -854,31 +928,38 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
                     return Err(codeError(rc))
                 }
             }
-            let array = malloc(8) ?? return Err(configError("out of memory"))
+            let array = malloc(8) ?? {
+                rd_kafka_NewTopic_destroy(t)
+                return Err(configError("out of memory"))
+            }
             array.cast<Ptr<Unit>?>().write(t)
-            rd_kafka_CreateTopics(handle, array, 1, null, queue)
+            rd_kafka_CreateTopics(handle, array, 1, null, answers.queue)
             free(array)
             rd_kafka_NewTopic_destroy(t)
         }
-        return results(EVENT_CREATE_TOPICS, timeout)
+        return results(answers.queue, EVENT_CREATE_TOPICS, timeout)
     }
 
     // Delete the topic `name` and its records.
     pub fun deleteTopic(name: String, timeout: Duration = 30s): Result<Unit, KafkaError> {
+        usable()?
+        whole("topic", name)?
+        use answers = Answers.of(handle)
         unsafe {
-            let t = rd_kafka_DeleteTopic_new(name.toC())
             let array = malloc(8) ?? return Err(configError("out of memory"))
+            let t = rd_kafka_DeleteTopic_new(name.toC())
             array.cast<Ptr<Unit>?>().write(t)
-            rd_kafka_DeleteTopics(handle, array, 1, null, queue)
+            rd_kafka_DeleteTopics(handle, array, 1, null, answers.queue)
             free(array)
             rd_kafka_DeleteTopic_destroy(t)
         }
-        return results(EVENT_DELETE_TOPICS, timeout)
+        return results(answers.queue, EVENT_DELETE_TOPICS, timeout)
     }
 
     // The topics of the cluster, by name, Kafka's internal topics left out
     // as Kafka's admin client leaves them out by default.
     pub fun topics(timeout: Duration = 10s): Result<List<TopicInfo>, KafkaError> {
+        usable()?
         var out: List<TopicInfo> = []
         unsafe {
             let slot = malloc(8) ?? return Err(configError("out of memory"))
@@ -915,10 +996,18 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
             return
         }
         alive = false
-        unsafe {
-            rd_kafka_queue_destroy(queue)
-            rd_kafka_destroy(handle)
-        }
+        unsafe { rd_kafka_destroy(handle) }
+    }
+}
+
+// The queue of one admin call's answer. Each call has its own, so that the
+// answer to one that timed out is never read as the next one's: it goes
+// with its queue.
+class Answers(internal queue: Ptr<Unit>?) : Closeable {
+    internal static fun of(handle: Ptr<Unit>?): Answers = Answers(unsafe { rd_kafka_queue_new(handle) })
+
+    pub fun close() {
+        unsafe { rd_kafka_queue_destroy(queue) }
     }
 }
 
@@ -946,6 +1035,10 @@ pub class MockCluster(internal owner: Ptr<Unit>?, internal cluster: Ptr<Unit>?, 
 
     // Create `name` on the brokers directly.
     pub fun createTopic(name: String, partitions: Int = 1, replication: Int = 1): Result<Unit, KafkaError> {
+        if not alive {
+            return Err(configError("the cluster is closed"))
+        }
+        whole("topic", name)?
         let rc = unsafe { Int(rd_kafka_mock_topic_create(cluster, name.toC(), i32(partitions), i32(replication))) }
         if rc != 0 {
             return Err(codeError(rc))
