@@ -1457,7 +1457,7 @@ internal class FactFlow(internal ck: BodyCk) {
             indexed(e, v[0], v[1])
         }
         calledWith(e, x, v.drop(parts.count - x.items.count))
-        let olds = if ensures then before(x, parts.count - x.items.count, &v) else []
+        let olds = if ensures then before(x, &v) else []
         let first = parts.count - x.items.count
         let given = v.drop(first)
         // An argument is the value it had: one whose place the call changed
@@ -2394,7 +2394,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 if not n.old or n.param < 0 or oldSum(entryOlds, n) != null {
                     continue
                 }
-                let l = ck.ownParams()[n.param]
+                let l = ck.namedParams()[n.param]
                 let now = self.part(l, [], n)
                 let old = keptAsOld(l, if n.count then UNIT else n.ty, now)
                 here(at)
@@ -2444,15 +2444,16 @@ internal class FactFlow(internal ck: BodyCk) {
     // Before the call `x` of a function with an `ensures`: what each place
     // given `inout` holds is kept, where a clause or another argument
     // names it, and the arguments `v` are said of what is kept.
-    fun before(x: Expr, first: Int, v: inout List<Linear?>): List<OldSum> {
+    fun before(x: Expr, v: inout List<Linear?>): List<OldSum> {
         let clauses = ck.clausesOf(x.a, true)
         var out: List<OldSum> = []
-        for k in 0..<x.items.count {
-            let i = x.places[k]
-            if not ck.program.funcs[x.a].params[i].isInout {
+        let all = ck.givenTo(x)
+        for k in 0..<all.count {
+            let (i, a) = all[k]
+            if not ck.takesInout(x.a, i) {
                 continue
             }
-            let root = (ck.placePath(x.items[k]) ?? continue).local
+            let root = (ck.placePath(a) ?? continue).local
             var said: List<ClauseName> = []
             for c in clauses {
                 for n in c.named {
@@ -2462,7 +2463,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 }
             }
             let named = said.count
-            let t = body.exprs[x.items[k]].ty
+            let t = body.exprs[a].ty
             let count = hasCount(t)
             let whole = ClauseName(i, count, true, "", if count then INT else t)
             if isMeasured(t) and not said.any({ s -> s.same(whole) }) {
@@ -2470,13 +2471,13 @@ internal class FactFlow(internal ck: BodyCk) {
             }
             for s in 0..<said.count {
                 let n = said[s]
-                let now = self.partIn(x.items[k], n) ?? continue
+                let now = self.partIn(a, n) ?? continue
                 let place = now.places[0]
                 // Unless a clause names it, only for another argument.
                 var isNamed = s < named
                 for j in 0..<v.count {
                     let w = v[j]
-                    isNamed = isNamed or (j != first + k and w != null and w.places.contains(place))
+                    isNamed = isNamed or (j != k and w != null and w.places.contains(place))
                 }
                 if not isNamed {
                     continue
@@ -2537,7 +2538,7 @@ internal class FactFlow(internal ck: BodyCk) {
             } else if n.old {
                 each.add(oldSum(entryOlds, n) ?? return null)
             } else {
-                each.add(self.part(ck.ownParams()[n.param], [], n) ?? return null)
+                each.add(self.part(ck.namedParams()[n.param], [], n) ?? return null)
             }
         }
         return parted(c, each)
@@ -2733,6 +2734,7 @@ internal class FactFlow(internal ck: BodyCk) {
             }
             return null
         }
+        let all = ck.givenTo(x)
         for c in ck.clausesOf(x.a, true) {
             var each: List<Linear> = []
             for n in c.named {
@@ -2743,16 +2745,17 @@ internal class FactFlow(internal ck: BodyCk) {
                 if n.param >= 0 and n.old {
                     found = oldSum(olds, n)
                 }
-                for k in 0..<x.places.count {
-                    if x.places[k] != n.param or n.old {
+                for k in 0..<all.count {
+                    let (i, a) = all[k]
+                    if i != n.param or n.old {
                         continue
                     }
                     // An `inout` parameter is what its place holds now.
-                    let isInout = ck.program.funcs[x.a].params[n.param].isInout
+                    let isInout = ck.takesInout(x.a, i)
                     if isInout or not n.path.isEmpty {
-                        found = self.fieldAfter(x.items[k], n, isInout, fields)
+                        found = self.fieldAfter(a, n, isInout, fields)
                     } else {
-                        found = v[if x.b >= 0 then k + 1 else k]
+                        found = v[k]
                     }
                 }
                 // An argument that is no place: a place no fact names.

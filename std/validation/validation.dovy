@@ -309,6 +309,22 @@ pub fun __unmade(type: String) {
     fail("a `$type` is not made with fields that break the conditions of their types")
 }
 
+// The argument `name` of a constructor is a value made here: what it
+// breaks is told under that name.
+pub fun __enter(name: String) { __enterField(name) }
+
+pub fun __leave() { __leaveField() }
+
+// Notes what the argument `name` of a constructor is, for a form.
+pub fun __mark<V>(name: String, v: V) {
+    comptime if V.kind == Function {
+    } else {
+        if __marking() {
+            __noteMark(name, "${v}".hash())
+        }
+    }
+}
+
 // Whether the arguments of a function that returns its errors break some
 // of its constraints.
 pub fun __some(found: List<Violation>): Bool = found.count > 0
@@ -340,30 +356,63 @@ pub fun __kept<T, V, N: Int>(v: V): V {
 // value, but null, while a field breaks the condition of its type (32.2).
 //
 //     let (server, broken) = validation.attempted { Server(host, port) }
-pub fun attempted<T>(body: () -> T): (T?, List<Violation>) {
+pub fun attempted<T>(body: () -> T): (T?, List<Violation>) = attempt(__Collected(), body)
+
+// The same for a form, with what each field was given, hashed.
+pub fun __held<T>(body: () -> T): (T?, List<Violation>, List<(String, Int)>) {
     let broken = __Collected()
+    broken.marks = []
+    let (x, found) = attempt(broken, body)
+    return (x, found, broken.marks ?? [])
+}
+
+fun attempt<T>(broken: __Collected, body: () -> T): (T?, List<Violation>) {
     let read = made<T, T>(broken, body)
     if read == null {
+        let isPlaced = broken.scopes.count > 0 or broken.unmadeType == T.name
+        while broken.scopes.count > 0 {
+            __closeScope(broken)
+        }
+        // A value inside a `T` was not made by a function: its fields are
+        // told from the `T`.
         let found = notedIn(broken)
-        // A value inside a `T` was not made: its fields are told from the `T`.
-        let type = broken.unmadeType
         return (
             null,
-            if type == "" or type == T.name then inOrder<T>(found) else within<T>(found, type)
+            inOrder<T>(if isPlaced then found else within<T>(found, broken.unmadeType))
         )
     }
     let x = read[0]
     return (x, brokenBy(x, broken))
 }
 
-// `found`, in the order of the fields of a `T`.
+// `found`, in the order of the fields of a `T`, and of those inside them.
 fun inOrder<T>(found: List<Violation>): List<Violation> {
+    if found.count < 2 {
+        return found
+    }
     var out: List<Violation> = []
     var names: List<String> = []
     comptime if T.kind == Value or T.kind == Class {
         comptime for f in T.fields {
             names.add(f.name)
-            out.addAll(found.filter { firstOf(it.path) == f.name })
+            let inside = "${f.name}."
+            let own =
+                found.filter { it.path != f.name and not it.path.startsWith(inside) and firstOf(it.path) == f.name }
+            out.addAll(found.filter { it.path == f.name })
+            var deeper: List<Violation> = []
+            for v in found {
+                if v.path.startsWith(inside) {
+                    deeper.add(
+                        Violation(v.path.__slice(inside.byteCount, v.path.byteCount), v.message, v.code, v.args, v.rejected, v.key),
+                    )
+                }
+            }
+            if deeper.count > 0 {
+                deeper = inOrder<f.type>(deeper)
+                under(&deeper, 0, f.name)
+                out.addAll(deeper)
+            }
+            out.addAll(own)
         }
     } else {
     }
@@ -383,7 +432,7 @@ fun within<T>(found: List<Violation>, type: String): List<Violation> {
         comptime for f in T.fields {
             if f.type.name == type {
                 fields += 1
-                out = inOrder<f.type>(found)
+                out = found
                 under(&out, 0, f.name)
             }
         }

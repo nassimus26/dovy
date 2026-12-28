@@ -17,7 +17,7 @@
 // time.
 
 import types.{Type, TypeKind}
-import hir.{Program, Problem, Collected, FuncKind, AdtKind, ON_FUNC}
+import hir.{Program, Problem, Collected, FuncKind, AdtKind, Param, ON_FUNC}
 
 // `@Live` calls on an object that is certainly finished, and `@Live`
 // written where nothing can finish the object.
@@ -184,6 +184,10 @@ class LiveMarks(ck: Checker) {
     }
 }
 
+// Whether the parameter `i` is `inout`: a C function takes more arguments
+// than it lists (`printf`).
+fun isInoutAt(params: List<Param>, i: Int): Bool = i < params.count and params[i].isInout
+
 // The locals that a lambda assigns or passes `inout`: what they hold can
 // change at any time.
 fun changedInLambdas(program: Program, body: Body): Set<Int> {
@@ -206,7 +210,7 @@ fun changedInLambdas(program: Program, body: Body): Set<Int> {
             if y.kind == E_CALL {
                 var i = 0
                 while i < y.items.count {
-                    if program.funcs[y.a].params[y.places[i]].isInout {
+                    if isInoutAt(program.funcs[y.a].params, y.places[i]) {
                         changed.add(y.items[i])
                     }
                     i += 1
@@ -413,7 +417,7 @@ class FinishedWalk(marks: LiveMarks, program: Program, body: Body, changed: Set<
         var i = 0
         while i < x.items.count {
             let a = body.exprs[x.items[i]]
-            if a.kind == E_LOCAL and program.funcs[x.a].params[x.places[i]].isInout {
+            if a.kind == E_LOCAL and isInoutAt(program.funcs[x.a].params, x.places[i]) {
                 st = forget(st, a.a)
             }
             i += 1

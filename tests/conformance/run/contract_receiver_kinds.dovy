@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clauses on the object of a method, through a superclass, a trait, a shared
+// class, a lambda, a loop and a generic type (chapter 32.6).
+
+open class Shelf(pub let size: Int, let extra: Int) {
+    // `extra` is private: only this class can write such a clause.
+    pub open fun left(used: Int): Int
+        requires used >= 0 and used <= size + extra
+        ensures result == size + extra - used
+    {
+        return size + extra - used
+    }
+}
+
+class Wide(size: Int, pub let more: Int) : Shelf(size, 1) {
+    override fun left(used: Int): Int
+        ensures result >= 0 and more >= more
+    {
+        return super.left(used)
+    }
+}
+
+class Wrong(size: Int) : Shelf(size, 1) {
+    override fun left(used: Int): Int {
+        return used
+    }
+}
+
+trait Steps {
+    mut fun step(by: Int): Int
+        requires by > 0
+        ensures result >= by
+}
+
+value Count(at: Int, seen: List<Int>) : Steps {
+    mut fun step(by: Int): Int
+        ensures at == old(at) + by and seen.count == old(seen.count) + 1
+    {
+        at += by
+        seen.add(by)
+        return by + at - at
+    }
+
+    // Changes all of it.
+    pub mut fun restart(from: Int)
+        requires from <= at
+        ensures at == from and seen.isEmpty
+    {
+        self = Count(from, [])
+    }
+
+    pub mut fun twice(by: Int)
+        requires by > 0 and at >= 0
+        ensures at == old(at) + by + by
+    {
+        step(by)
+        self.step(by)
+    }
+}
+
+shared class Gate(let most: Int, var now: Int = 0) {
+    pub fun enter(n: Int): Int
+        requires n > 0 and n <= most
+    {
+        now += n
+        return now
+    }
+}
+
+value Grid<T>(rows: Int, columns: Int, cells: List<T>) {
+    pub fun at(r: Int, c: Int): T
+        requires r >= 0 and r < rows and c >= 0 and c < columns
+    {
+        return cells[r * columns + c]
+    }
+
+    pub fun each(f: (T) -> Unit)
+        requires rows >= 0 and columns >= 0
+    {
+        for r in 0..<rows {
+            for c in 0..<columns {
+                f(at(r, c))
+            }
+        }
+    }
+}
+
+fun List<T>.middle<T>(): T
+    requires not self.isEmpty
+{
+    return self[self.count / 2]
+}
+
+fun String.initial(): Int
+    requires byteCount > 0 and self.byteCount < 100
+{
+    return Int(byteAt(0))
+}
+
+pub fun some(n: Int): Int {
+    return n
+}
+
+fun tried(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun stepped<T: Steps>(x: inout T, by: Int): Int {
+    return x.step(by)
+}
+
+fun main() {
+    let shelves = [Shelf(4, 0), Wide(4, 2), Wrong(4)]
+    for s in shelves {
+        tried { s.left(some(3)) }
+        tried { s.left(some(5)) }
+    }
+    tried { Wide(some(1), 0).left(some(-1)) }
+
+    var c = Count(0, [])
+    print(c.step(2))
+    c.twice(3)
+    print(c)
+    print(stepped(&c, 4))
+    c.restart(5)
+    print(c)
+    var d = c
+    tried {
+        d.restart(some(6))
+        d.at
+    }
+    tried {
+        d.twice(some(0))
+        d.at
+    }
+    var total = 0
+    for i in 1..3 {
+        c.step(i)
+        c.twice(i)
+        total += c.at
+    }
+    print("$total $c")
+
+    let gate = Gate(3)
+    print(gate.enter(2))
+    tried { gate.enter(some(4)) }
+    let tasks = [1, 2].parMap { n -> gate.enter(n) }
+    print(tasks.count)
+
+    let grid = Grid(2, 2, ["a", "b", "c", "d"])
+    var all = ""
+    grid.each { x -> all += x }
+    print(all)
+    print(grid.at(1, 0))
+    tried { grid.at(some(2), 0).byteCount }
+    let pick = { r: Int -> grid.at(r, 1) }
+    print(pick(0))
+    tried { pick(some(-1)).byteCount }
+
+    print([1, 2, 3].middle())
+    print(["x"].middle())
+    tried { [1].filter { it > some(1) }.middle() }
+    print("dovy".initial())
+    tried { "a".replace("a", if some(1) == 1 then "" else "b").initial() }
+}

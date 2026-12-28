@@ -14,7 +14,9 @@ type Names = List<String> where it.count > 0
 
 value Address(@NotBlank host: String, port: Port, @Hidden @Length(min = 3) key: String = "abc")
 
-value Backup(@Length(min = 3) name: String, to: Address)
+value Backup(@Length(min = 3) name: String, to: Address, copies: Int = 1)
+
+value Deep(level: Port, backup: Backup)
 
 value Pair(first: Address, second: Address)
 
@@ -26,6 +28,13 @@ class Server(@NotBlank let host: String, let port: Port) {
 
 fun number(s: String): Int = s.toInt() ?? 0
 
+fun said(s: String): Int {
+    print("computed $s")
+    return number(s)
+}
+
+fun broken(): Address = Address("h", number("0"))
+
 fun text(s: String): String = s.trim()
 
 fun show(found: List<Violation>) {
@@ -35,20 +44,63 @@ fun show(found: List<Violation>) {
 }
 
 fun main() {
-    let (a, broken) = validation.attempted { Address(text(" "), number("70000"), text("k")) }
+    let (a, wrongs) = validation.attempted { Address(text(" "), number("70000"), text("k")) }
     print(a == null)
-    show(broken)
+    show(wrongs)
     let (b, blank) = validation.attempted { Address(text(" "), number("80")) }
     print(b?.port)
     show(blank)
     let (c, none) = validation.attempted { Address(text("h"), number("80")) }
     print("$c $none")
 
-    // Inside a nested value: told from the outer one, where a single field
-    // has that type.
+    // Inside a nested value: told from the outer one, with what the outer
+    // one breaks itself.
     show(validation.attempted { Backup(text("disk"), Address(text(""), number("0"))) }.1)
     show(validation.attempted { Backup(text("a"), Address("h", number("1"))) }.1)
     show(validation.attempted { Pair(Address("h", 1), Address("h", number("0"))) }.1)
+
+    show(
+        validation.attempted { Pair(
+            Address(text(""), number("0")),
+            Address(text(""), number("0")),
+        ) }.1,
+    )
+    show(
+        validation.attempted { Deep(
+            number("0"),
+            Backup(text("a"), Address(text(""), number("0"))),
+        ) }.1,
+    )
+    show(
+        validation.attempted { Deep(
+            number("0"),
+            Backup(text("a"), Address(text(""), number("1"))),
+        ) }.1,
+    )
+    print(
+        validation.attempted { Deep(
+            number("1"),
+            Backup(text("abc"), Address("h", number("1"))),
+        ) }.0,
+    )
+
+    // The arguments are still computed in the order they are written.
+    print(
+        validation.attempted { Deep(
+            said("0"),
+            Backup("abc", Address("h", said("0")), said("3")),
+        ) }.0,
+    )
+    print(
+        validation.attempted { Deep(
+            said("1"),
+            Backup("abc", Address("h", said("2")), said("3")),
+        ) }.0,
+    )
+
+    // Made by a function: told from the outer one too.
+    show(validation.attempted { Backup(text("disk"), broken()) }.1)
+    show(validation.attempted { Pair(Address("h", 1), broken()) }.1)
 
     show(
         validation.attempted { Mixed(
