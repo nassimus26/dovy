@@ -1,0 +1,22 @@
+// 11.6: nothing here parks, and the call of a kept function under the object
+// lock is refused, because of a lambda of the prelude that never runs.
+shared class Bus(var fired: Int = 0) {
+    var kept: List<shared () -> Unit> = []
+
+    pub fun on(f: shared () -> Unit) {
+        kept.add(f)
+    }
+
+    pub fun fire() {
+        fired += 1
+        for f in kept {
+            f()
+        }
+    }
+}
+
+fun main() {
+    let bus = Bus()
+    bus.on { print("fired") }
+    bus.fire()
+}

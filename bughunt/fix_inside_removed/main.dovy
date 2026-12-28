@@ -1,0 +1,21 @@
+// 18.2, 32.13: `dovy fix --compiles` removes the test that is always true and
+// writes `require(port is Port)` inside it, in one round: the file is broken.
+type Port = Int where it in 1..65535
+
+fun listen(p: Port) {
+    print("listening on $p")
+}
+
+pub fun start(n: Int, port: Int) {
+    if n < 0 {
+        return
+    }
+    if n >= 0 {
+        print("starting $n")
+        listen(port)
+    }
+}
+
+fun main() {
+    start(2, 8080)
+}

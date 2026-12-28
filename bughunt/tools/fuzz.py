@@ -266,7 +266,7 @@ class G:
             t=r.choice('RROMS'); n=s.name('z')
             s.objs.append((t,n)); s.scope.add(n)
             return [{'R':f'var {n} = Raw({E()}, {E()}, [{E(0)}, {E(0)}])','O':f'let {n} = Obj({E(0)}, {E()}, Raw({E(0)}, {E(0)}, [{E(0)}]))','M':f'var {n}: Map<Int, Int> = [{E(0)}: 1, {E(0)}: 2]','S':f'var {n} = text({E()})'}[t]]
-        t,n=r.choice(have); u=s.name('y'); oob=lambda idx,cnt,ex:[f'let {u} = {idx}',f'if opaque({u}) < 0 or opaque({u}) >= opaque({cnt}) {{',f'    print("OOB {at}")','}',f'let {u}z = {ex}[{u}]',f'print("PAST {at}")']
+        t,n=r.choice(have); u=s.name('y'); oob=lambda idx,cnt,ex:[f'let {u} = {idx}',f'if opaque({u}) < 0 or opaque({u}) >= opaque({cnt}) {{',f'    print("OOB {at} ${u}")','}',f'let {u}z = {ex}[{u}]',f'print("PAST {at} ${u}")']
         ck=lambda c,oc,b:[f'if {c} {{']+s.ind(b)+['}']
         if t=='R':
             return r.choice([
@@ -313,14 +313,14 @@ class G:
         r=s.r; s.asks+=1; at=s.asks; iv=sc['i']+sc['v']; ls=sc['l']+sc['m']; k=r.random()
         if k<.4 and ls:
             m=r.choice(ls); i=s.name('qq'); e=s.e(sc,r.choice([0,0,1,1]))
-            return [f'let {i} = {e}',f'if opaque({i}) < 0 or opaque({i}) >= opaque({m}.count) {{',f'    print("OOB {at}")','}',
-                    f'let {i}z = {m}[{"Wide("+i+")" if TY!="Int" else i}]' if r.random()<.6 or m not in sc['m'] else f'{m}[{"Wide("+i+")" if TY!="Int" else i}] = {i}',f'print("PAST {at}")']
+            return [f'let {i} = {e}',f'if opaque({i}) < 0 or opaque({i}) >= opaque({m}.count) {{',f'    print("OOB {at} ${i}")','}',
+                    f'let {i}z = {m}[{"Wide("+i+")" if TY!="Int" else i}]' if r.random()<.6 or m not in sc['m'] else f'{m}[{"Wide("+i+")" if TY!="Int" else i}] = {i}',f'print("PAST {at} ${i}")']
         if k<.6:
             a,b=r.choice(iv),s.e(sc,r.choice([0,1])); i=s.name('qq'); op=r.choice('/%')
-            return [f'let {i} = {b}',f'if opaque({i}) == 0 {{',f'    print("OOB {at}")','}',f'let {i}z = {a} {op} {i}',f'print("PAST {at}")']
+            return [f'let {i} = {b}',f'if opaque({i}) == 0 {{',f'    print("OOB {at} ${i}")','}',f'let {i}z = {a} {op} {i}',f'print("PAST {at} ${i}")']
         if k<.8 and TY=='i8':
             a,b=s.e(sc,0),s.e(sc,1); i=s.name('qq'); op=r.choice('+-*'); W='Wide'
-            return [f'let {i} = {a}',f'let {i}b = {b}',f'if wide({i}) {op} wide({i}b) > 127 or wide({i}) {op} wide({i}b) < -128 {{',f'    print("OOB {at}")','}',f'let {i}z = {i} {op} {i}b',f'print("PAST {at}")']
+            return [f'let {i} = {a}',f'let {i}b = {b}',f'if wide({i}) {op} wide({i}b) > 127 or wide({i}) {op} wide({i}b) < -128 {{',f'    print("OOB {at} ${i}")','}',f'let {i}z = {i} {op} {i}b',f'print("PAST {at} ${i}")']
         a,b=r.choice(iv),r.choice(iv+[str(s.c())]) ; c,d=r.choice(iv),str(s.c()); f=s.name('qq')
         if TY!='Int' and not b.isidentifier(): b=f'{TY}({b})'
         if TY!='Int': d=f'{TY}({d})'
@@ -455,7 +455,7 @@ def go(seed,modes):
         if not hit: return ('BUILD',e[:600])
     else: return ('LOOP','')
     c,x,e=sh([o],20); res=[]
-    bad=set(re.findall(r'(?:BADREQ|BAD|NEVER) .*',x)) | {'UNCHECKED '+m for m in re.findall(r'OOB (\d+)\nPAST \1\n',x)}
+    bad=set(re.findall(r'(?:BADREQ|BAD|NEVER) .*',x)) | {'UNCHECKED '+m for m in re.findall(r'OOB (\d+ -?\d+)\nPAST \1\n',x)}
     if bad or c!=0: 
         res.append(('BAD',c,sorted(bad)[:5],e[-300:]))
     if any(m[0].endswith('dovyc') for m in modes):
