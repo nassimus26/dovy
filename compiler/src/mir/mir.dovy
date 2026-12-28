@@ -349,6 +349,10 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var noSuspend: Held? = null
     pub var parks: String = ""
     pub var lockOf: String = ""
+    // The classes of the two objects whose locks `locked` holds while it
+    // runs its third parameter, or -1. What it calls to take them and to
+    // give them back has them too.
+    pub var both: List<Int> = []
     pub var parksLocked: Bool = false
     pub var object: Int = -1
     pub var lambda: Int = -1
@@ -432,6 +436,11 @@ pub class Program(pub var ptrBytes: Int) {
     pub var lockNames: Map<Int, String> = [:]
     pub var lockTakes: Map<Int, List<(Int, String)>> = [:]
     pub var lockEdges: Map<(Int, Int), String> = [:]
+    // The classes an object of each may be of too, with the one lock it has.
+    pub var lockKin: Map<Int, List<Int>> = [:]
+    // Two classes whose locks `locked` takes, the first one first, as
+    // `lockCycles` last chose them.
+    pub var lockFirsts: Set<(Int, Int)> = Set()
     // Whether it is a library that a process holding the runtime loads: a
     // cell of a notebook (chapter 18.7).
     pub var hosted: Bool = false

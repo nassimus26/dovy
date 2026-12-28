@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An object of a subclass has one lock, whichever class its method was
+// written in (chapter 11.6).
+
+open shared class Shelf {
+    var books: Int = 0
+
+    pub fun put() {
+        books += 1
+    }
+}
+
+shared class LockedShelf : Shelf() {
+    var keys: Int = 0
+
+    // The shelf, then the desk.
+    pub fun lend(d: Desk) {
+        keys += 1
+        d.note()
+    }
+
+    // Its own lock again: accepted.
+    pub fun fill() {
+        keys += 1
+        put()
+        print("${self}")
+    }
+}
+
+shared class Desk {
+    var notes: Int = 0
+
+    pub fun note() {
+        notes += 1
+    }
+
+    // The desk, then a shelf, which may be a `LockedShelf`.
+    pub fun receive(s: Shelf) {
+        notes += 1
+        s.put()
+    }
+}
+
+fun main() {
+    let s = LockedShelf()
+    let d = Desk()
+    s.fill()
+    s.lend(d)
+    d.receive(s)
+}
