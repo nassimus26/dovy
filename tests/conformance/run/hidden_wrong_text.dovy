@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The text of a `@Hidden` field that is not of its type is in no error of a
+// decoder (24.3): the error names the field, not what it was given.
+import cli
+import csv
+import json
+import sql
+import sql.{Migration}
+import time.{Date}
+import xml
+
+@Derive(Json, Xml, Csv)
+enum Level {
+    Low
+    High
+}
+
+@Derive(Json, Xml, Csv)
+value Account(
+    name: String,
+    @Hidden pin: Int,
+    @Hidden level: Level = Level.Low,
+    @Hidden since: Date? = null,
+)
+
+value Row(id: Int, @Hidden pin: Int, @Hidden level: Level)
+
+value Options(name: String, @Hidden pin: Int)
+
+fun main(): Result<Unit> {
+    print(json.decode<Account>("{\"name\": \"a\", \"pin\": \"s3cret\"}"))
+    print(json.decode<Account>("{\"name\": \"a\", \"pin\": 1, \"level\": \"s3cret\"}"))
+    print(json.decode<Account>("{\"name\": \"a\", \"pin\": 1, \"since\": \"s3cret\"}"))
+    print(json.decode<Account>("{\"name\": \"a\"}"))
+    print(xml.decode<Account>("<account name=\"a\"><pin>s3cret</pin></account>"))
+    print(xml.decode<Account>("<account name=\"a\" pin=\"1\" level=\"s3cret\"/>"))
+    print(csv.decode<Account>("name,pin\na,s3cret\n"))
+    print(csv.decode<Account>("name,pin,since\na,1,s3cret\n"))
+    print(cli.parse<Options>(["--name", "a", "--pin", "s3cret"]))
+    let db = sql.memory()
+    db.apply(
+        [Migration("0001.sql", "create table rows (id integer primary key, pin text, level text)")],
+    )?
+    db.execute("insert into rows (id, pin, level) values (1, 's3cret', 'Low')", [])?
+    print(sql.decodeRow<Row>(db.query("select * from rows", [])?, 0))
+    db.execute("update rows set pin = '7', level = 's3cret'", [])?
+    print(sql.decodeRow<Row>(db.query("select id, 7 as pin, level from rows", [])?, 0))
+    // One that is not hidden is quoted.
+    print(json.decode<Level>("\"other\""))
+    return Ok(())
+}
