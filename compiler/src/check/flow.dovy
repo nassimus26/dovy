@@ -3161,7 +3161,7 @@ internal class FactFlow(internal ck: BodyCk) {
         var proved = false
         var limit = ""
         if goal != null {
-            let proof = st.facts.prove(goal)
+            let proof = st.facts.proveOrLimit(goal)
             limit = proof.limit
             proved = proof.proved
             if proved {
