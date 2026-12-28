@@ -542,10 +542,11 @@ the phone, `-c:a aac -b:a 80k -movflags +faststart`.
 
 ## The desktop video under ten minutes (28 December 2026)
 
-The owner asked for at most 9 min 59.9 s and gave up two slides, "Well documented." and "Open to all.". The rest came
-from the pauses of the voice, shortened to 0.6 s, and a speed 2.75% higher; no other sentence is left out:
+The owner asked for at most 9 min 59.9 s and gave up the slide "Well documented." and the sentence on the White House,
+CISA and the NSA. The rest came from the pauses of the voice, shortened to 0.57 s, and a speed about 3% higher; no
+other sentence is left out:
 
-`shorten.py LONG.mp4 LONG.srt SHORT.mp4 SHORT.srt 599 0.6 636.8333-657.5667`
+`shorten.py LONG.mp4 LONG.srt SHORT.mp4 SHORT.srt 599.4 0.57 60.9333-67.2 636.8333-648.7`
 
-The stretch to skip lies on two scene changes. `shorten.py` cuts sound, picture and subtitles together. Change
+Each stretch to skip starts and ends on a change of picture. `shorten.py` cuts sound, picture and subtitles together. Change
 the long video (11 min 5 s) first, then run it again; with `-` for both outputs it only prints the figures.
