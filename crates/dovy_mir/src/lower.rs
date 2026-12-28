@@ -132,6 +132,7 @@ pub fn lower_for(
         retains: HashMap::new(),
         traces: HashMap::new(),
         tasks_held: HashMap::new(),
+        fns_kept: HashMap::new(),
         infos: HashMap::new(),
         cyclic: HashMap::new(),
         symbols: HashMap::new(),
@@ -441,6 +442,8 @@ struct Lower<'a> {
     traces: HashMap<Ty, Option<FuncId>>,
     /// Whether a value of the type may hold a task (`Lower::holds_task`).
     tasks_held: HashMap<Ty, bool>,
+    /// Whether a value of the type keeps a function (`Lower::keeps_fn`).
+    fns_kept: HashMap<Ty, bool>,
     /// The type information of each type stored in a heap block.
     infos: HashMap<Ty, Option<crate::TypeInfoId>>,
     /// Whether each class can be part of a cycle.

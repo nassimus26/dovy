@@ -39,6 +39,8 @@ enum Origin {
     Capture(FuncId, u32, u32),
     /// The field of this class at this offset.
     Field(u32, u32, u32),
+    /// What this call of a function value gives back, at this offset.
+    Made(u32, u32, u32),
 }
 
 /// A place, and the length of what is asked about there.
@@ -53,6 +55,8 @@ enum From<'a> {
     Place(Place),
     /// The result of this function, given these.
     Call(FuncId, &'a [Operand]),
+    /// The result of this call of a function value.
+    Made(u32),
     /// An address in the block this one points to.
     Inside(Place),
 }
@@ -112,6 +116,8 @@ struct Flow<'a> {
     reached: HashMap<Origin, BTreeSet<FuncId>>,
     /// The local that points to the block of each lambda a function makes.
     envs: Vec<HashMap<LocalId, FuncId>>,
+    /// The calls of function values that give something back.
+    sites: Vec<(FuncId, Place, &'a [Operand])>,
     /// What each function puts in blocks, once asked for.
     stores: HashMap<FuncId, std::rc::Rc<Vec<Store<'a>>>>,
     /// The functions that read or write the fields of each class.
@@ -241,6 +247,7 @@ impl<'a> Flow<'a> {
             open: Vec::new(),
             reached: HashMap::new(),
             envs: Vec::with_capacity(program.functions.len()),
+            sites: Vec::new(),
             stores: HashMap::new(),
             users: HashMap::new(),
         };
@@ -273,12 +280,22 @@ impl<'a> Flow<'a> {
                         Rvalue::Offset(Operand::Copy(p), ..) | Rvalue::Bin(crate::BinOp::Add, _, Operand::Copy(p), ..),
                     ) if to.ty == crate::MTy::Ptr => (to, From::Inside(*p)),
                     Stmt::Call { dest, callee, args } => {
-                        for g in called(program, f, callee) {
-                            out.calls.entry(g).or_default().push((me, args));
+                        let all = called(program, f, callee);
+                        for g in &all {
+                            out.calls.entry(*g).or_default().push((me, args));
                         }
-                        match (dest, callee) {
-                            (Some(to), Callee::Func(g)) => (to, From::Call(*g, args)),
-                            _ => continue,
+                        // A result is a local's first.
+                        let Some(to) = dest else { continue };
+                        if let (Base::Local(l), [first, more @ ..]) = (to.base, &all[..]) {
+                            let size = program.size_of(to.ty);
+                            let more = more.iter().map(|g| (to.offset, size, From::Call(*g, args)));
+                            locals.entry(l).or_default().extend(more);
+                            (to, From::Call(*first, args))
+                        } else if let Callee::Indirect(p) = callee {
+                            out.sites.push((me, *p, args));
+                            (to, From::Made(out.sites.len() as u32 - 1))
+                        } else {
+                            continue;
                         }
                     }
                     _ => continue,
@@ -435,12 +452,12 @@ impl<'a> Flow<'a> {
                 }
                 let (start, stop) = (offset.max(at), end.min(at + size));
                 let part = if len == 0 { 0 } else { stop - start };
-                self.read(f, from, start - at, part, &mut next, &mut out);
+                self.read(from, start - at, part, &mut next, &mut out);
             }
             if len > 0 {
                 for store in self.stores(f).iter() {
                     if store.slots.iter().any(|(m, at, size)| *m == l && offset < at + size && *at < end) {
-                        self.put(f, store.put, &mut next, &mut out);
+                        self.put(store.put, &mut next, &mut out);
                     }
                 }
             }
@@ -452,7 +469,7 @@ impl<'a> Flow<'a> {
     /// What `from`, written in `f`, has at `offset`: more places to look
     /// at, or where it comes from.
     #[allow(clippy::too_many_arguments)]
-    fn read(&mut self, f: FuncId, from: From<'a>, offset: u32, len: u32, next: &mut Vec<Slot>, out: &mut Origins) {
+    fn read(&mut self, from: From<'a>, offset: u32, len: u32, next: &mut Vec<Slot>, out: &mut Origins) {
         match from {
             From::Code(g) => {
                 out.insert(Origin::Lambda(g));
@@ -460,15 +477,18 @@ impl<'a> Flow<'a> {
             From::Place(p) => next.push((p.base, p.offset + offset, len)),
             From::Inside(p) if len > 0 => next.push((p.base, p.offset, self.program.ptr_bytes)),
             From::Inside(_) => {}
+            From::Made(n) => {
+                out.insert(Origin::Made(n, offset, len));
+            }
             From::Call(g, args) => {
                 let all = self.ask(Ask::Result(g, offset, len));
-                self.translate(f, g, args, all, next, out);
+                self.translate(g, args, all, next, out);
             }
         }
     }
 
     /// What `g` says of its parameters, for a call in `f` with `args`.
-    fn translate(&self, _: FuncId, g: FuncId, args: &[Operand], all: Origins, next: &mut Vec<Slot>, out: &mut Origins) {
+    fn translate(&self, g: FuncId, args: &[Operand], all: Origins, next: &mut Vec<Slot>, out: &mut Origins) {
         for o in all {
             match o {
                 Origin::Param(h, k, at, len) if h == g => next.extend(self.argument(g, k, at, len, args)),
@@ -483,12 +503,12 @@ impl<'a> Flow<'a> {
     }
 
     /// The same for what is put in a block.
-    fn put(&mut self, f: FuncId, put: Put<'a>, next: &mut Vec<Slot>, out: &mut Origins) {
+    fn put(&mut self, put: Put<'a>, next: &mut Vec<Slot>, out: &mut Origins) {
         match put {
-            Put::Write(size, from) => self.read(f, from, 0, size, next, out),
+            Put::Write(size, from) => self.read(from, 0, size, next, out),
             Put::By(g, k, args) => {
                 let all = self.ask(Ask::Stored(g, k));
-                self.translate(f, g, args, all, next, out);
+                self.translate(g, args, all, next, out);
             }
             Put::Captured(l, at) => out.extend(self.ask(Ask::Captured(l, at))),
         }
@@ -497,7 +517,7 @@ impl<'a> Flow<'a> {
     /// Where what `f` puts in a block comes from.
     fn put_from(&mut self, f: FuncId, put: Put<'a>) -> Origins {
         let (mut next, mut out) = (Vec::new(), Origins::new());
-        self.put(f, put, &mut next, &mut out);
+        self.put(put, &mut next, &mut out);
         for slot in next {
             out.extend(self.origins(f, slot));
         }
@@ -599,71 +619,154 @@ impl<'a> Flow<'a> {
         if let Some(known) = self.reached.get(&from) {
             return known.clone();
         }
-        let mut out = BTreeSet::new();
-        let mut seen = HashSet::from([from]);
-        let mut todo = vec![from];
-        while let Some(o) = todo.pop() {
-            let mut next = Origins::new();
-            let (writes, users, offset, len) = match o {
-                Origin::Lambda(l) | Origin::Given(l) => {
-                    out.insert(l);
-                    continue;
-                }
-                Origin::Param(f, k, offset, len) => {
-                    for (caller, args) in self.calls.get(&f).cloned().unwrap_or_default() {
-                        if let Some(slot) = self.argument(f, k, offset, len, args) {
-                            next.extend(self.origins(caller, slot));
+        let mut all = vec![from];
+        let mut ids = HashMap::from([(from, 0)]);
+        // The lambdas of each, and those whose lambdas are also theirs.
+        let mut sets: Vec<BTreeSet<FuncId>> = Vec::new();
+        let mut into: Vec<BTreeSet<usize>> = vec![BTreeSet::new()];
+        // The calls of a function value, each with one place it comes from.
+        let mut calls: Vec<(usize, usize)> = Vec::new();
+        let mut asked: HashSet<(usize, FuncId)> = HashSet::new();
+        let mut node = |o: Origin, all: &mut Vec<Origin>, into: &mut Vec<BTreeSet<usize>>| {
+            *ids.entry(o).or_insert_with(|| {
+                all.push(o);
+                into.push(BTreeSet::new());
+                all.len() - 1
+            })
+        };
+        loop {
+            let mut todo: Vec<usize> = Vec::new();
+            while sets.len() < all.len() {
+                let (n, o) = (sets.len(), all[sets.len()]);
+                let known = self.reached.get(&o).cloned();
+                todo.push(n);
+                match o {
+                    Origin::Lambda(l) | Origin::Given(l) => sets.push(BTreeSet::from([l])),
+                    _ if known.is_some() => sets.push(known.unwrap_or_default()),
+                    Origin::Made(site, ..) => {
+                        sets.push(BTreeSet::new());
+                        let (f, p, _) = self.sites[site as usize];
+                        for o in self.origins(f, (p.base, p.offset, 0)) {
+                            calls.push((n, node(o, &mut all, &mut into)));
                         }
                     }
-                    (Vec::new(), Vec::new(), 0, 0)
-                }
-                Origin::Capture(l, offset, len) => {
-                    (self.captured.get(&l).cloned().unwrap_or_default(), vec![l], offset, len)
-                }
-                Origin::Field(class, offset, len) => (
-                    self.fields.get(&class).cloned().unwrap_or_default(),
-                    self.users.get(&class).cloned().unwrap_or_default(),
-                    offset,
-                    len,
-                ),
-            };
-            let end = offset + len.max(1);
-            for (f, (at, size, from)) in writes {
-                if end <= at || offset >= at + size {
-                    continue;
-                }
-                let start = offset.max(at);
-                let part = if len == 0 { 0 } else { end.min(at + size) - start };
-                match from {
-                    From::Code(g) => {
-                        next.insert(Origin::Lambda(g));
-                    }
-                    From::Place(p) => {
-                        next.extend(self.origins(f, (p.base, p.offset + start - at, part)));
-                    }
-                    // A result is a local's first.
-                    From::Call(..) | From::Inside(_) => {}
-                }
-            }
-            // And what is put in the block it points to.
-            if len > 0 {
-                let same = |g: &Origin| match (g, &o) {
-                    (Origin::Field(a, at, size), Origin::Field(b, ..)) if a == b => offset < at + size && *at < end,
-                    (Origin::Capture(a, at, size), Origin::Capture(b, ..)) if a == b => offset < at + size && *at < end,
-                    _ => false,
-                };
-                for f in users {
-                    for store in self.stores(f).iter() {
-                        if store.given.iter().any(same) {
-                            next.extend(self.put_from(f, store.put));
+                    _ => {
+                        sets.push(BTreeSet::new());
+                        for o in self.before(o) {
+                            let k = node(o, &mut all, &mut into);
+                            into[k].insert(n);
+                            todo.push(k);
                         }
                     }
                 }
             }
-            todo.extend(next.into_iter().filter(|o| seen.insert(*o)));
+            todo.extend(0..all.len());
+            while let Some(n) = todo.pop() {
+                if n >= sets.len() || sets[n].is_empty() {
+                    continue;
+                }
+                for k in into[n].clone() {
+                    let had = sets[k].len();
+                    let more = sets[n].clone();
+                    sets[k].extend(more);
+                    if sets[k].len() > had {
+                        todo.push(k);
+                    }
+                }
+            }
+            // What the lambdas found so far give back.
+            let mut found = false;
+            for (n, from) in calls.clone() {
+                for l in sets[from].clone() {
+                    if !asked.insert((n, l)) {
+                        continue;
+                    }
+                    let Origin::Made(site, offset, len) = all[n] else { continue };
+                    for o in self.gives(l, site, offset, len) {
+                        let k = node(o, &mut all, &mut into);
+                        found |= into[k].insert(n);
+                    }
+                }
+            }
+            if !found {
+                break;
+            }
         }
-        self.reached.insert(from, out.clone());
+        let out = sets[0].clone();
+        self.reached.extend(all.into_iter().zip(sets));
         out
+    }
+
+    /// Where what the lambda `l` gives back comes from, called at `site`.
+    fn gives(&mut self, l: FuncId, site: u32, offset: u32, len: u32) -> Origins {
+        let (f, _, args) = self.sites[site as usize];
+        let all = self.ask(Ask::Result(l, offset, len));
+        let (mut next, mut out) = (Vec::new(), Origins::new());
+        self.translate(l, args, all, &mut next, &mut out);
+        for slot in next {
+            out.extend(self.origins(f, slot));
+        }
+        out
+    }
+
+    /// Where what comes from there comes from in turn: what the callers
+    /// give, or what is written in the block or the field.
+    fn before(&mut self, o: Origin) -> Origins {
+        let mut next = Origins::new();
+        let (writes, users, offset, len) = match o {
+            Origin::Lambda(_) | Origin::Given(_) | Origin::Made(..) => return next,
+            Origin::Param(f, k, offset, len) => {
+                for (caller, args) in self.calls.get(&f).cloned().unwrap_or_default() {
+                    if let Some(slot) = self.argument(f, k, offset, len, args) {
+                        next.extend(self.origins(caller, slot));
+                    }
+                }
+                (Vec::new(), Vec::new(), 0, 0)
+            }
+            Origin::Capture(l, offset, len) => {
+                (self.captured.get(&l).cloned().unwrap_or_default(), vec![l], offset, len)
+            }
+            Origin::Field(class, offset, len) => (
+                self.fields.get(&class).cloned().unwrap_or_default(),
+                self.users.get(&class).cloned().unwrap_or_default(),
+                offset,
+                len,
+            ),
+        };
+        let end = offset + len.max(1);
+        for (f, (at, size, from)) in writes {
+            if end <= at || offset >= at + size {
+                continue;
+            }
+            let start = offset.max(at);
+            let part = if len == 0 { 0 } else { end.min(at + size) - start };
+            match from {
+                From::Code(g) => {
+                    next.insert(Origin::Lambda(g));
+                }
+                From::Place(p) => {
+                    next.extend(self.origins(f, (p.base, p.offset + start - at, part)));
+                }
+                // A result is a local's first.
+                From::Call(..) | From::Made(_) | From::Inside(_) => {}
+            }
+        }
+        // And what is put in the block it points to.
+        if len > 0 {
+            let same = |g: &Origin| match (g, &o) {
+                (Origin::Field(a, at, size), Origin::Field(b, ..)) if a == b => offset < at + size && *at < end,
+                (Origin::Capture(a, at, size), Origin::Capture(b, ..)) if a == b => offset < at + size && *at < end,
+                _ => false,
+            };
+            for f in users {
+                for store in self.stores(f).iter() {
+                    if store.given.iter().any(same) {
+                        next.extend(self.put_from(f, store.put));
+                    }
+                }
+            }
+        }
+        next
     }
 }
 
