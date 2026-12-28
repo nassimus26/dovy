@@ -1,0 +1,10 @@
+// 33.4, 24.3: a `@Hidden` setting given as an option of the command line.
+import config
+
+@Derive(Config)
+@ConfigRoot("login")
+value Login(user: String = "ada", @Hidden password: String)
+
+fun main() {
+    print(config.explain<Login>().ok() ?? "refused")
+}

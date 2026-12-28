@@ -1,0 +1,10 @@
+// 24.3: the old key of a renamed setting, given by an environment variable.
+import config
+
+@Derive(Config)
+@ConfigRoot("pool")
+value Pool(@Renamed("pool.max-idle") minIdle: Int = 2)
+
+fun main() {
+    print(config.load<Pool>())
+}
