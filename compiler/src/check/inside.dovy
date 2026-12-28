@@ -15,7 +15,7 @@
 
 import types.{Type, TypeKind, NEVER, UNIT, ERROR, BOOL}
 import hir.{AdtKind, RECEIVER_AT, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
-import hir.{partsOf, implementedConds, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
+import hir.{partsOf, implementedConds, condsAbove, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
 
 // The members of collections that compare what they are given with what they
@@ -513,6 +513,26 @@ class InsideWalk(ck: BodyCk) {
             return Within()
         }
         // Seen as another type, it could be changed through it.
+        let seen = if k == E_TO_DYN or k == E_UPCAST or k == E_DOWNCAST then ck.types.dynOf(ck.ty(x.a)) else null
+        let to = ck.types.dynOf(x.ty)
+        if seen != null and to != null and k != E_DOWNCAST {
+            // An `any Def<Port>` seen as its parent, an `any Source<Port>`.
+            let got = self.infer(x.a)
+            if got.isNone {
+                return Within()
+            }
+            var conds: List<Within> = []
+            for i in 0..<ck.program.partsOf(ck.ty(x.a)).count {
+                conds.add(got.part(i))
+            }
+            return within(-1, ck.program.condsAbove(seen.id, conds, to.id))
+        }
+        if seen != null and k == E_DOWNCAST and ck.program.partsOf(x.ty).isEmpty {
+            // Found to be a class with no type of its own to say, whose
+            // members ask and give what the class does: `if s is Ports`.
+            self.infer(x.a)
+            return Within()
+        }
         if k == E_TO_DYN {
             // `Ports : Source<Port>` seen as the trait gives ports.
             self.plain(x.a)

@@ -10,6 +10,7 @@ mod compiles;
 mod contract;
 mod dynamic;
 mod each;
+mod guard;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 pub(crate) mod flow;
@@ -4233,6 +4234,9 @@ impl<'a> BodyCk<'a> {
     fn assign_to(&mut self, target: ExprId, op: &SyntaxToken, rhs: Option<SyntaxNode>) -> Option<Stmt> {
         if let Some(f) = self.setter_of(target) {
             return self.set_through(target, f, op, rhs);
+        }
+        if let Some(g) = self.guarded_around(target) {
+            return self.assign_part(target, g, op, rhs);
         }
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
@@ -9436,6 +9440,7 @@ impl<'a> BodyCk<'a> {
         }
         let (oty, fty) = (self.ty(obj), self.ty(field));
         let range = self.range(field);
+        let guard = self.setter_of(field);
         let held = self.temp(oty);
         let read_obj = self.alloc(ExprKind::Local(held), oty, range);
         let read = self.alloc(ExprKind::Field { base: read_obj, index }, fty, range);
@@ -9449,18 +9454,28 @@ impl<'a> BodyCk<'a> {
         let write_obj = self.alloc(ExprKind::Local(held), oty, range);
         let target = self.alloc(ExprKind::Field { base: write_obj, index }, fty, range);
         let value = self.alloc(ExprKind::Local(local), fty, range);
+        let store = match guard {
+            Some(f) => {
+                let recv = self.alloc(ExprKind::Local(held), oty, range);
+                Stmt::Expr(self.setter_call(f, recv, value, range))
+            }
+            None => Stmt::Assign { target, value },
+        };
         self.inout_copies.0.extend(pre);
-        self.inout_copies.1.push(Stmt::Assign { target, value });
         let copy = self.alloc(ExprKind::Local(local), fty, range);
-        match outer {
-            None => Some(copy),
+        let place = match outer {
+            None => copy,
             Some(o) => {
                 if let ExprKind::Field { base, .. } = &mut self.body.exprs[o.0 as usize].kind {
                     *base = copy;
                 }
-                Some(e)
+                // A field of the value in the copy has rules of its own.
+                self.copy_constrained(e);
+                e
             }
-        }
+        };
+        self.inout_copies.1.push(store);
+        Some(place)
     }
 
     /// The local a place expression (a local and fields) starts from.

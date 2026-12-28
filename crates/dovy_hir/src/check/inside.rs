@@ -227,6 +227,13 @@ impl Walk<'_, '_> {
         tested
     }
 
+    /// The trait of `x`, an `any Trait` that is seen as the `any` type `to`.
+    fn trait_seen(&self, x: ExprId, to: Ty) -> Option<crate::TraitId> {
+        let hir = &self.ck.cx.hir;
+        hir.dyn_of(to)?;
+        hir.dyn_of(self.ty(x)).map(|t| t.trait_)
+    }
+
     fn implied(&self, a: u32, b: u32) -> bool {
         crate::conds::implied(&self.ck.cx.hir, a, b)
     }
@@ -569,6 +576,23 @@ impl Walk<'_, '_> {
                         self.infer(*x);
                     }
                 }
+                Within::default()
+            }
+            // An `any Def<Port>` seen as its parent, an `any Source<Port>`.
+            ExprKind::ToDyn(x) | ExprKind::Upcast(x) if let Some(from) = self.trait_seen(*x, ty) => {
+                let got = self.infer(*x);
+                let hir = &self.ck.cx.hir;
+                let Some(to) = hir.dyn_of(ty).map(|t| t.trait_) else { return Within::default() };
+                let args = parts_of(hir, self.ty(*x)).len();
+                let conds: Vec<Within> = (0..args).map(|i| got.part(i)).collect();
+                Within::of(None, if got.is_none() { Vec::new() } else { within::above(hir, from, &conds, to) })
+            }
+            // Found to be a class with no type of its own to say, whose
+            // members ask and give what the class does: `if s is Ports`.
+            ExprKind::Downcast(x)
+                if self.ck.cx.hir.dyn_of(self.ty(*x)).is_some() && parts_of(&self.ck.cx.hir, ty).is_empty() =>
+            {
+                self.infer(*x);
                 Within::default()
             }
             // `Ports : Source<Port>` seen as the trait gives ports.

@@ -244,7 +244,7 @@ class Square(pub length: Int) : Shape(4) {
 }
 ```
 
-A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
+A `get` property is computed on each read; `set name(v) { }` makes it assignable. A `set` named like a `var` field guards it: it runs on every write, the constructor's, `inc(&x.name)` and a change of a part such as `x.name.add(1)` included, and `field` is the storage. A `lazy let` field is computed the first time it is read:
 
 ```kotlin dovy
 class Person(pub name: String, pub var age: Int) {

@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The constraints of a value held by a class (24.1) are checked when one of
+// its fields is passed `inout`, as they are for a value in a variable.
+
+import validation.{Range, Length}
+
+value I(k: Int, top: Int) {
+    init { check(k <= top, "k is over") }
+}
+
+value V(lo: Int, hi: Int, @Range(0..9) r: Int = 1, @Length(1..2) ys: List<Int> = [1], xs: List<Int> = [], i: I = I(1, 5)) {
+    init { check(lo <= hi and xs.count < 3, "lo is over hi") }
+}
+
+class C(pub var v: V)
+
+fun inc(n: inout Int) {
+    n = n + 100
+}
+
+fun grow(n: inout List<Int>) {
+    n.add(1)
+    n.add(2)
+    n.add(3)
+}
+
+fun attempt(name: String, f: () -> Unit) {
+    match catchFailure(f) {
+        Ok(_) -> print("$name passed")
+        Err(e) -> print("$name: ${e.message}")
+    }
+}
+
+fun main() {
+    let c = C(V(1, 5))
+    attempt("r") { inc(&c.v.r) }
+    attempt("ys") { grow(&c.v.ys) }
+    attempt("add") { c.v.ys.add(7) }
+    attempt("add") { c.v.ys.add(7) }
+    print(c.v)
+}

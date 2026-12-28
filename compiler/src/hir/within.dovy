@@ -241,7 +241,7 @@ extend Program {
 
     // The conditions of the type arguments of `above`, a trait that `tr`
     // extends, where those of `tr` are `conds`.
-    internal fun condsAbove(tr: Int, conds: List<Within>, above: Int): List<Within> {
+    pub fun condsAbove(tr: Int, conds: List<Within>, above: Int): List<Within> {
         if conds.isEmpty or tr == above {
             return conds
         }

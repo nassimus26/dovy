@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An object seen as its trait's parent, or found to be a class, still gives
+// what its type arguments say (32.2).
+
+type Port = Int where 1 <= it and it <= 65535
+
+trait Source<T> {
+    fun next(): T
+}
+
+trait Def<T> : Source<T> {
+    fun name(): String
+}
+
+class Ok1() : Source<Port> {
+    fun next(): Port = 80
+}
+
+class Named() : Def<Port> {
+    fun next(): Port = 443
+    fun name(): String = "named"
+}
+
+fun low(p: Port): Bool = p < 1024
+
+fun take(s: any Source<Port>): Port = s.next()
+
+fun main() {
+    let d: any Def<Port> = Named()
+    let s: any Source<Port> = d
+    print(low(s.next()))
+    print(take(d))
+    let z: any Source<Port> = Ok1()
+    if z is Ok1 {
+        print(low(z.next()))
+    }
+    if z is Ok1 {
+        z.next()
+    }
+}
