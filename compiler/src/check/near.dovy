@@ -147,6 +147,13 @@ extend BodyCk {
                 self.matchedNear(x, near)
             }
         }
+        // A function is followed for what it says of its result too.
+        for e in gives {
+            var of: List<Int> = []
+            if self.readsLocals(e, &of) {
+                near.test(of, false, true)
+            }
+        }
         return if near.whole then null else near
     }
 
