@@ -5558,9 +5558,7 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
     cx.in_trait = Some(id);
     // The traits it extends: a type implementing it implements them too,
     // and their members are its members (chapter 5.2).
-    if !cx.inherited.contains_key(&(file, tname.clone()))
-        && let Some(ps) = child(node, PARENTS)
-    {
+    if let Some(ps) = child(node, PARENTS) {
         let mut supers: Vec<TraitRef> = Vec::new();
         let mut super_conds = Vec::new();
         for parent in ps.children().filter(|n| n.kind() == PARENT) {

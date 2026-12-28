@@ -4395,8 +4395,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // ------------------------------------------------------- coercions
 
     internal fun coerce(e: Int, w: Type) {
-        let got = ty(e)
         let target = strip(w)
+        self.neverReturns(e, target)
+        let got = ty(e)
         // A `shared` or marked function where a plain one is expected; a
         // named function, which captures nothing, where a `shared` one is,
         // and any lambda where a marked one is: the pass over the call graph
@@ -9854,7 +9855,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if inf.open(types, t) {
             return false
         }
-        coerce(e, t)
+        self.giveType(e, t)
         return true
     }
 }

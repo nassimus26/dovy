@@ -11,6 +11,7 @@ mod compiles;
 mod contract;
 mod dynamic;
 mod each;
+mod given;
 mod guard;
 mod guard_count;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
@@ -2447,8 +2448,9 @@ impl<'a> BodyCk<'a> {
     }
 
     fn coerce(&mut self, e: ExprId, want: Ty) {
-        let got = self.ty(e);
         let target = self.strip(want);
+        self.never_returns(e, target);
+        let got = self.ty(e);
         // A `shared` or marked function where a plain one is expected; a
         // named function, which captures nothing, where a `shared` one is,
         // and any lambda where a marked one is: the pass over the call graph
@@ -2564,6 +2566,21 @@ impl<'a> BodyCk<'a> {
                 Some(h) => self.error_help(range, format!("expected `{w}`, found `{g}`"), h),
                 None => self.error(range, format!("expected `{w}`, found `{g}`")),
             }
+        }
+    }
+
+    /// A lambda or a named function that never returns gives a value of any
+    /// type: `e` gets the result of the function type `target`.
+    fn never_returns(&mut self, e: ExprId, target: Ty) {
+        let got = self.ty(e);
+        if let (Some((ps, Ty::Never)), Some((want, ret))) = (self.cx.hir.fn_of(got), self.cx.hir.fn_of(target))
+            && ps == want
+            && ret != Ty::Never
+            && matches!(self.kind(e), ExprKind::Lambda { .. })
+        {
+            let (ps, marks) = (ps.to_vec(), self.cx.hir.fn_marks(got));
+            let plain = self.cx.hir.fn_(ps, ret);
+            self.body.exprs[e.0 as usize].ty = self.cx.hir.fn_with_marks(plain, marks);
         }
     }
 
@@ -4932,24 +4949,8 @@ impl<'a> BodyCk<'a> {
         let range = node.text_range();
         let h = expect.hint()?;
         let h = self.cx.hir.inner(h).unwrap_or(h);
-        let (a, args) = self.cx.hir.adt_of(h)?;
-        let args = args.to_vec();
-        let hir = &self.cx.hir;
-        if [hir.list, hir.array, hir.map].contains(&Some(a)) {
-            return None;
-        }
-        let Some(Member::Static(f)) = self.cx.members[a.0 as usize].get("of").copied() else { return None };
-        let def = &self.cx.hir.funcs[f.0 as usize];
-        let adt_generics = self.cx.hir.adts[a.0 as usize].generics.clone();
-        if def.params.is_empty()
-            || def.params[1..].iter().any(|p| p.default.is_none())
-            || def.generics.iter().any(|g| !adt_generics.contains(g))
-        {
-            return None;
-        }
-        let (first, nparams) = (def.params[0].ty, def.params.len());
-        let subst = self.cx.hir.adt_subst(h);
-        let want = self.cx.hir.subst(first, &subst);
+        let args = self.cx.hir.adt_of(h)?.1.to_vec();
+        let (f, want, nparams) = self.builds(h)?;
         let lit = if map && let Some(lit) = self.entries_lit(node, want) {
             lit
         } else {
@@ -10047,7 +10048,7 @@ impl<'a> BodyCk<'a> {
         if inf.open(&self.cx.hir, ty) {
             return Some((e, want));
         }
-        self.coerce(e, ty);
+        self.give_type(e, ty);
         None
     }
 

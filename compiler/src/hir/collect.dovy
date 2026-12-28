@@ -2510,7 +2510,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 k += 1
             }
         }
-        if parents >= 0 and fromParent == null {
+        if parents >= 0 {
             var supers: List<TraitRef> = []
             var superConds: List<List<Within>> = []
             for parent in tree.nodes(parents) {
