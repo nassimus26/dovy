@@ -1,0 +1,185 @@
+<!doctype html><meta charset="utf-8">
+<!-- The smart compiler in the phone's video (1080 x 1920): the scenes of smart.html, drawn for a phone, with shorter
+lines. Filmed by film_smart.mjs in a WORK of its own (see ../README.md). -->
+<style>
+@font-face { font-family: Disp; src: url(fonts/RedHatDisplay.ttf); font-weight: 300 900 }
+@font-face { font-family: Mono; src: url(fonts/RedHatMono.ttf); font-weight: 300 700 }
+* { margin: 0; box-sizing: border-box }
+body { width: 1080px; height: 1920px; overflow: hidden; background: url(plate_mobile.png); font-family: Disp; color: #F5FBFF }
+.scene { position: absolute; inset: 0; display: none }
+.scene > *, .abs { position: absolute; white-space: pre }
+#label { position: absolute; right: 151px; top: 180px; font: 400 29px/38px Mono; letter-spacing: 1.2px; color: #75C9E1 }
+#cap { position: absolute; left: 30px; width: 1020px; top: 1424px; text-align: center; font: 500 47px/61px Disp; color: #F3FBFF; white-space: pre }
+.h { left: 0; width: 1080px; top: 345px; text-align: center; font: 700 96px/114px Disp }
+.teal { color: #30D0E4 }
+.card { left: 40px; width: 1000px; background: #0A1625; border: 2px solid #26405F; border-radius: 20px; overflow: hidden }
+.dots { position: absolute; left: 28px; top: 24px; width: 80px; height: 14px; background: radial-gradient(circle 7px at 7px 7px, #FF5F57 96%, #0000), radial-gradient(circle 7px at 33px 7px, #FEBC2E 96%, #0000), radial-gradient(circle 7px at 59px 7px, #28C840 96%, #0000) }
+.file { position: absolute; left: 0; right: 0; top: 16px; text-align: center; font: 400 23px/30px Mono; color: #9FB2C8 }
+.code { position: absolute; left: 0; right: 0; top: 62px; border-top: 2px solid #26405F; padding-top: 12px; font: 400 29px/42px Mono; color: #EEF3F9 }
+.code div { height: 42px; position: relative; border-left: 4px solid #0000; margin: 0 14px; white-space: pre; padding-left: 14px; overflow: hidden }
+.k { color: #C792EA } .t { color: #82AAFF } .f { color: #82AAFF } .s { color: #A5E3B5 } .n { color: #F5C451 } .m { color: #30D0E4 }
+.row { left: 40px; width: 1000px; background: #0A1625; border-radius: 16px; border: 2.5px solid; font: 400 26px/38px Mono; padding: 0 28px; display: flex; flex-direction: column; justify-content: center }
+.ok { border-color: #7FE0A8 } .no { border-color: #FF7A7A } .warn { border-color: #F5C451 }
+.ok b { color: #7FE0A8; font-weight: 600 } .no b { color: #FF7A7A; font-weight: 600 } .warn b { color: #F5C451; font-weight: 600 }
+.mut { color: #9FB2C8 }
+.tag { position: absolute; right: 26px; background: #0E2A2A; color: #7FE0A8; border: 2px solid #7FE0A8; border-radius: 11px; font: 600 25px/40px Mono; padding: 0 16px }
+.idea { left: 130px; font: 600 43px/58px Disp; color: #F3FBFF } .idea::before { content: "+"; color: #30E4E4; font: 700 44px/58px Mono; margin-right: 22px }
+.cut { left: 0; width: 1080px }
+.big { left: 0; width: 1080px; text-align: center; font: 700 104px/122px Disp }
+</style>
+<div id="label"></div><div id="cap" style="z-index:2"></div>
+<div class="scene" id="more">
+  <div class="cut" id="m4" style="top:612px;height:310px;background-image:url(meet_end.png)"></div>
+  <div class="card" id="m2" style="top:640px;height:250px;border-color:#30D0E4">
+    <div class="abs" id="m6" style="left:36px;top:34px;font:700 52px/64px Disp">More than checking types.</div>
+    <div class="abs teal" id="m7" style="left:36px;top:34px;font:700 52px/64px Disp">Useless checks removed.</div>
+    <div class="tag" id="m8" style="top:190px">✓ faster</div>
+    <div class="abs" id="m9" style="left:36px;top:128px;font:400 33px/48px Mono;color:#EEF3F9"><span class="k">if</span> users.<span class="m">count</span> &gt; <span class="n">0</span> { users[<span class="n">0</span>] }</div>
+    <div class="tag" id="m3" style="top:190px">✓ proved</div>
+    <div class="abs" id="ma" style="left:36px;top:122px;font:400 33px/48px Mono;color:#EEF3F9;white-space:pre"><span class="k">if</span> users.<span class="m">count</span> &gt; <span class="n">0</span> <span id="mb" style="position:relative">and users.count != 0<i id="mc" style="position:absolute;left:-4px;top:20px;height:4px;border-radius:2px;background:#FF7A7A"></i></span></div>
+    <div class="tag" id="md" style="top:190px;left:36px;right:auto;background:#2B2410;color:#F5C451;border-color:#F5C451">⚠&#xFE0E; useless check</div></div>
+</div>
+<div class="scene" id="proof">
+  <div class="h" id="p0">A simple test
+<span class="teal">is a proof.</span></div>
+  <div class="card" id="p1" style="top:640px;height:470px"><i class="dots"></i><div class="file">port.dovy</div><div class="code" id="pc"></div></div>
+  <div class="row ok" id="p2" style="top:1120px;height:100px"><div><b>✓ proved</b>  listen(typed)</div><div class="mut">1 &lt;= typed, typed &lt;= 65535 (line 6)</div></div>
+  <div class="row no" id="p3" style="top:1238px;height:118px"><div>listen(70_000)</div><div><b>error:</b> this is never a `Port`: it is 70000</div></div>
+</div>
+<div class="scene" id="needs">
+  <div class="h" id="n0">The rule is
+<span class="teal">in the code.</span></div>
+  <div class="card" id="n3" style="top:640px;height:428px"><i class="dots"></i><div class="file">order.dovy</div><div class="code" id="nc"></div></div>
+  <div class="row no" id="n5" style="top:1078px;height:162px"><div>ship(Order.Draft)</div><div><b>error:</b> `ship` requires `order is Paid`,</div><div>which never holds here: `order` is `Draft`</div></div>
+  <div class="card" id="n6" style="top:1258px;height:98px;border-color:#30D0E4">
+    <div class="abs teal" style="left:30px;top:20px;font:700 38px/54px Disp">The compiler finds the proof.</div><div class="tag" id="n7" style="top:25px">✓ every build</div></div>
+</div>
+<div class="scene" id="gone">
+  <div class="h" id="g0">Proved once.
+<span class="teal">Check gone.</span></div>
+  <div class="card" id="g1" style="top:640px;height:270px"><i class="dots"></i><div class="file">team.dovy</div><div class="code" id="gc"></div><div class="tag" id="g2" style="top:212px">✓ no check left</div></div>
+  <div class="card" id="g3" style="top:928px;height:300px"><i class="dots"></i><div class="file">lamp.dovy</div><div class="code" id="gd" style="font-size:27px"></div></div>
+  <div class="row warn" id="g4" style="top:1246px;height:110px"><div><b>warning:</b> this test is always false:</div><div>`0 &lt;= light` is known from line 2</div></div>
+  <div class="row ok" id="g5" style="top:1246px;height:110px"><div><span class="mut">$</span> dovy fix</div><div><b>fixed 1 problem in 1 file</b></div></div>
+</div>
+<div class="scene" id="ideas">
+  <div class="cut" id="i9" style="top:680px;height:545px;background-image:url(ideas_empty.png)"></div>
+  <div class="card" id="i0" style="left:90px;width:900px;top:672px;height:572px;border-color:#2C7C93"><div class="abs" style="left:40px;top:22px;font:600 31px/42px Mono;color:#30D0E4;letter-spacing:1px">NEW IN DOVY</div></div>
+</div>
+<div class="scene" id="locks">
+  <div class="h" id="l0">Beyond
+<span class="teal">type checks.</span></div>
+  <svg id="ls" width="1000" height="520" style="position:absolute;left:40px;top:620px;overflow:visible"></svg>
+  <div class="row no" id="l9" style="top:1206px;height:170px;font-size:25px;line-height:36px"><div><b>error:</b> lock-order cycle: `Orders` → `Stock` →</div><div>       `Shipping` → `Invoices` → `Bank` → `Orders`</div><div id="lh"><b style="color:#7FE0A8">help:</b> take the locks in one order everywhere</div></div>
+</div>
+<div class="scene" id="tools">
+  <div class="cut" id="t0" style="left:60px;width:476px;top:1254px;height:44px;background-image:url(math_end.png)"></div>
+  <div id="t1" style="left:536px;top:1256px;font:400 29px/38px Mono;color:#7FE0A8"> · … others</div>
+</div>
+<div class="scene" id="close">
+  <canvas id="wave" width="1080" height="1920" style="left:0;top:0"></canvas>
+  <div class="big" id="e0" style="top:590px">Readable code.</div>
+  <div class="big teal" id="e1" style="top:712px">Smart compiler.</div>
+  <div class="big" id="e2" style="top:834px">Native speed.</div>
+  <div class="big teal" id="e3" style="top:956px">Large ecosystem.</div>
+  <div id="e4" style="left:205px;top:1412px;width:670px;height:132px;border-radius:66px;background:#30E4E4;color:#06142A;text-align:center;font:700 62px/128px Disp">Try Dovy</div>
+  <div id="e5" style="left:205px;top:1576px;width:670px;text-align:center;font:400 58px/80px Mono">dovy.cc</div>
+</div>
+<script src="timing.js"></script>
+<script src="smart_common.js"></script>
+<script>
+const CODE = {
+  pc: `type Port = Int where it in 1..65535
+
+fun listen(port: Port) = print("listening on $port")
+
+fun start(typed: Int) {
+    if typed > 0 and typed < 65536 {
+        listen(typed)
+    }
+}`,
+  nc: `enum Order { Draft, Paid(cents: Int), Sent }
+
+fun ship(order: Order): Order
+    requires order is Paid
+    ensures result == Order.Sent
+{
+    return Order.Sent
+}`,
+  gc: `type Team = List<String> where it.count > 0
+
+fun leader(team: Team): String = team[0]`,
+  gd: `type Percent = Int where it in 0..100
+fun describe(light: Percent): String {
+    if light < 0 { return "broken" }
+    return if light == 0 then "off" else "on at $light%"
+}` }
+for (const id in CODE) $(id).innerHTML = CODE[id].split("\n").map(() => "<div></div>").join("")
+$("ideas").insertAdjacentHTML("beforeend", ["Rules the compiler proves", "Useless checks removed", "Debuggable annotations", "Tests see private fields", "Hidden costs shown", "Deadlocks caught early", "Compile-checked SQL", "… more"]
+  .map((s, i) => `<div class="idea" id="i${i + 1}" style="top:${748 + 60 * i}px;${i == 7 ? "color:#30D0E4" : ""}">${s}</div>`).join(""))
+document.querySelectorAll(".cut").forEach(e => e.style.backgroundPosition = `-${e.style.left || "0px"} -${e.style.top}`)
+const back = (name, label) => { document.body.style.backgroundImage = `url(${name}.png)`; $("label").textContent = label }
+
+const DRAW = {
+  more(t, A) {                                             // goes on from the last picture of the published "Meet Dovy"
+    back("plate_mobile_meet", "")
+    const S = A.smart[0], T = A.then[0]
+    $("m4").style.opacity = 1 - ease((t - 0.1) / 0.3)
+    show("m2", t, 0.35); show("m3", t, S + 2.6, T + 0.2); show("m9", t, 0, T + 0.2); show("m6", t, 0, T + 0.2); show("m7", t, T + 0.45)
+    show("ma", t, T + 0.45); show("md", t, T + 1.05); show("m8", t, A.then[1] - 0.75)
+    const cut = ease((t - T - 1.05) / 0.5)
+    $("mc").style.width = 104 * cut + "%"; $("mb").style.color = `rgb(${238 - 60 * cut},${243 - 70 * cut},${249 - 60 * cut})`
+    $("m2").style.boxShadow = `0 0 ${40 * on(t, T)}px rgba(48,208,228,0.55)`
+    caption(t, [[-9, ""], [S - 0.1, "And its compiler does more\nthan check types: it proves\nwhat your code already says."], [T, "Then it removes the useless checks,\nso your program runs faster."]])
+  },
+  proof(t, A) {
+    back("plate_mobile", "SMART COMPILER")
+    show("p0", t, 0.05); show("p1", t, 0.2); type("pc", t, 0.4, 90)
+    light("pc", 0, on(t, A.type[0], A.test[0] - 0.1))
+    light("pc", 5, on(t, A.test[0]), "127,224,168"); light("pc", 6, on(t, A.test[0] + 1.6), "127,224,168")
+    show("p2", t, A.test[0] + 1.6); show("p3", t, A.bad[0] + 0.1)
+    caption(t, [[-9, "Give a type its rule:\nwhat a port can be."], [A.test[0], "You test the number once, and\nthe compiler knows it is a port."], [A.bad[0], "Pass one that cannot exist, and\nthe program does not compile."]])
+  },
+  needs(t, A) {
+    back("plate_mobile", "SMART COMPILER")
+    show("n0", t, 0.05); show("n3", t, 0.2); type("nc", t, 0.4, 90)
+    light("nc", 3, on(t, A.say[0] + 1.6)); show("n5", t, A.draft[0] + 0.2)
+    show("n6", t, A.finds[0] + 0.9); show("n7", t, A.finds[1] - 0.8)
+    $("n6").style.boxShadow = `0 0 ${36 * on(t, A.finds[0] + 0.9)}px rgba(48,208,228,0.55)`
+    caption(t, [[-9, "A function can say what it needs,\nin plain Dovy."], [A.draft[0], "Ship a draft, and the compiler\nrefuses, before anything runs."], [A.finds[0], "You write the rule, and the compiler\nfinds the proof by itself, in every build."]])
+  },
+  gone(t, A) {
+    back("plate_mobile", "SMART COMPILER")
+    show("g0", t, 0.05); show("g1", t, 0.2); type("gc", t, 0.3, 110)
+    light("gc", 2, on(t, A.once[0] + 0.9, A.never[0]), "127,224,168"); show("g2", t, A.once[0] + 1.3)
+    show("g3", t, A.never[0] - 0.4); type("gd", t, A.never[0] - 0.3, 300)
+    const at = A.never[0] + 3.4, cut = ease((t - at - 0.4) / 0.4), row = $("gd").children[2]       // "and dovy fix removes it"
+    light("gd", 2, on(t, A.never[0] + 0.3), "245,196,81")
+    row.style.height = 42 * (1 - cut) + "px"; row.style.opacity = 1 - cut
+    show("g4", t, A.never[0] + 1.2, at); show("g5", t, at + 0.25)
+    caption(t, [[-9, "And what is proved\nis not checked again."], [A.never[0], "This test can never be true: the compiler\ntells you, and dovy fix removes it."], [A.less[0], "Fewer tests at run time\nmeans faster execution."]])
+  },
+  ideas(t) {                                               // from 43.3 s of the published video: the hint takes the place of the three ideas
+    back("plate_mobile_ideas", ""); $("cap").textContent = ""
+    $("i9").style.opacity = ease((t - 1.2) / 0.3)
+    show("i0", t, 1.3); for (let i = 1; i < 9; i++) show("i" + i, t, 1.3 + 0.16 * i)
+  },
+  locks(t, A) {
+    back("plate_mobile", "COMPILE TIME")
+    show("l0", t, 0.05); drawMap(t, A.stop[0])
+    show("l9", t, A.stop[0] + 1.9); $("lh").style.opacity = ease((t - A.stop[1] + 0.9) / 0.4)
+    caption(t, [[-9, "The compiler even traces\nhow your code takes its locks."], [A.cycle[0], "Five of these classes can wait for each\nother in a circle. Can you spot them?"], [A.stop[0], "Dovy can. It shows the cycle,\nand refuses to compile it."]])
+  },
+  tools(t, A) {
+    back("plate_mobile_tools", ""); show("t0", t, A.keep[0] + 0.2); show("t1", t, A.keep[1] - 1)
+    caption(t, [[-9, ""], [A.keep[0] - 0.15, "And you keep pandas, plots,\nJupyter, and many others."]])
+  },
+  close(t, A) {
+    back("plate_mobile_close", ""); $("cap").textContent = ""
+    ;["read", "smart", "speed", "eco"].forEach((k, i) => show("e" + i, t, A[k][0] - 0.05))
+    show("e4", t, A.try[0] - 0.1); show("e5", t, A.try[0] + 0.15)
+    drawWave($("wave"), t, 1175)
+  } }
+buildMap("ls", 1.04, 1.32, 28)
+TIMING.ideas = { frames: 168, at: {} }
+</script>
