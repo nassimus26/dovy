@@ -1263,7 +1263,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if cx.recorded {
         l.program.recorded = true
         l.markSeen()
-        l.program.hidden = hiddenOptions(l.hir) { f ->
+        l.program.hidden = hiddenOptions(l.hir, cx.configTypes()) { f ->
             let body = l.bodyOf(f)
             if body == null or body.root < 0 {
                 null

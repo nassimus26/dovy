@@ -277,7 +277,8 @@ Hidden options of the command line (33.4): the compiler lists their names in a
 recorded build (`hidden_options` in `check/secret.rs`, `hiddenOptions` in
 `secret.dovy`), the trace table carries them after the files as `<hidden>=name`
 or `<hidden>~name`, and `record.rs` leaves the values out as it writes the
-arguments.
+arguments. `<hidden>@root` and `<hidden>+key` tell it which options under a
+configuration's root name no setting, whose values are left out too.
 
 Hidden settings (24.3, 33.4) in `std/config`: `Key.inner` holds the paths of the
 hidden fields of what a map, a list or a variant holds, `Gathered.hidden(path)`
