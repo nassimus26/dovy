@@ -31,7 +31,10 @@ subprocess.run(['python3',f'{D}/addcues.py','preview.srt','99999','0',
  cue('gone','less','less',g,'Fewer tests at run time means faster execution.')],check=True)
 x=96.2+T["meet"]["frames"]/30-13.7+L-172/30     # "Modern ideas. One language." stays 2.4 s longer
 subprocess.run(['python3',f'{D}/addcues.py','preview.srt',str(x-0.1),'2.4'],check=True)
-e=2.4+594.333333+T["meet"]["frames"]/30-13.7+L-172/30
+y=x-96.2+2.4+175.3; d=T["tools"]["frames"]/30-176/30     # the sentence on the tools, said again with "and many others"
+subprocess.run(['python3',f'{D}/replacecue.py','preview.srt',str(y),str(y+176/30),str(T["tools"]["frames"]/30),
+ cue('tools','keep','keep',y,'And because you keep your tools: NumPy, pandas,\nSciPy, matplotlib, Jupyter, and many others.')],check=True)
+e=d+2.4+594.333333+T["meet"]["frames"]/30-13.7+L-172/30
 subprocess.run(['python3',f'{D}/addcues.py','preview.srt','99999','0',
  cue('close','read','smart',e,'Readable code. Smart compiler.'),
  cue('close','speed','eco',e,'Native speed. Large ecosystem.'),

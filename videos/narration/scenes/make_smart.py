@@ -86,6 +86,9 @@ scenes = {
   ("never", "This test can never be true. The compiler tells you,", 0.15, 1.0),
   ("fix", "and dovy fix removes it.", 0.5, 1.0),
   ("less", "Fewer tests at run time means faster execution.", 0, 1.0)]),
+ # The last sentence of "Why Dovy for math and data?", so that the list of tools does not sound closed (the owner).
+ "tools": (0.2, 0.75, [
+  ("keep", "And because you keep your tools: NumPy, pandas, SciPy, matplotlib, Jupyter, and many others.", 0, 1.0)]),
  # The closing slide, with the compiler added at the owner's request.
  "close": (0.5, 1.3, [
   ("read", "Readable code.", 0.05, 1.0),

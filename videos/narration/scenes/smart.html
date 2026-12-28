@@ -28,6 +28,7 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
 .tick { left: 105px; font: 500 34px/44px Disp } .tick::before, .chip::before { content: ""; display: inline-block; width: 24px; height: 13px; border: solid #30D0E4; border-width: 0 0 4px 4px; transform: rotate(-45deg); margin: 0 20px 9px 4px }
 .chip { background: #0A1625; border: 2px solid #2C7C93; border-radius: 12px; font: 600 30px/66px Disp; padding-left: 26px; height: 70px; top: 770px; width: 411.75px }
 .chip::before { width: 18px; height: 9px; margin: 0 16px 7px 0 }
+.cut { background: url(plate_tools_end.png) }
 .idea { font: 600 29px/44px Disp; color: #F3FBFF } .idea::before { content: "+"; color: #30E4E4; font: 700 30px/44px Mono; margin-right: 12px }
 .bar { position: absolute; left: 170px; width: 630px; height: 13px; border-radius: 7px; background: #1A2C44 } .bar i { display: block; height: 13px; border-radius: 7px }
 .bn { position: absolute; width: 148px; left: 0; text-align: right; font: 600 25px/30px Disp } .bv { position: absolute; left: 824px; font: 400 24px/30px Mono }
@@ -87,7 +88,19 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
   <div class="idea" id="i2" style="left:133px;top:716px">Useless checks removed</div>
   <div class="idea" id="i3" style="left:545px;top:662px">Hidden costs shown</div>
   <div class="idea" id="i4" style="left:545px;top:716px">Deadlocks caught early</div>
-  <div id="i5" style="left:133px;top:772px;font:600 28px/44px Disp;color:#30D0E4">… more</div>
+  <div class="idea" id="i5" style="left:133px;top:770px">Debuggable annotations</div>
+  <div class="idea" id="i6" style="left:545px;top:770px;color:#30D0E4">… more</div>
+</div>
+<div class="scene" id="tools">
+  <div style="left:110px;top:864px;width:1700px;height:156px;background:#030F18"></div>
+  <div class="cut" id="t0" style="left:100px;top:770px;width:380px;height:50px"></div>
+  <div class="cut" id="t1" style="left:885px;top:658px;width:280px;height:30px"></div>
+  <div class="cut" id="t2" style="left:892px;top:700px;width:132px;height:56px"></div>
+  <div class="cut" id="t3" style="left:1035px;top:700px;width:130px;height:56px"></div>
+  <div class="cut" id="t4" style="left:1175px;top:700px;width:112px;height:56px"></div>
+  <div class="cut" id="t5" style="left:1297px;top:700px;width:164px;height:56px"></div>
+  <div class="cut" id="t6" style="left:1472px;top:700px;width:139px;height:56px"></div>
+  <div id="t7" style="left:1622px;top:701px;width:170px;height:54px;border:2px dashed #2C7C93;border-radius:12px;color:#30E4E4;text-align:center;font:600 26px/48px Disp">… others</div>
 </div>
 <div class="scene" id="close">
   <canvas id="wave" width="1920" height="1080" style="left:0;top:0"></canvas>
@@ -210,7 +223,15 @@ const DRAW = {
 TIMING.ideas = { frames: 150, at: {} }
 DRAW.ideas = t => {
   document.body.style.backgroundImage = "url(plate_ideas.png)"; $("bar").style.width = 0; $("label").textContent = $("cap").textContent = ""
-  show("i0", t, 0.4); for (let i = 1; i < 6; i++) show("i" + i, t, 0.35 + 0.25 * i) }
+  show("i0", t, 0.4); for (let i = 1; i < 7; i++) show("i" + i, t, 0.35 + 0.22 * i) }
+// The end of "Why Dovy for math and data?" (from 175.3 s): the published pictures, with one more chip. The times are
+// those of the words in smart-tools.wav.
+const TOOLS = [0.3, 0.3, 1.7, 2.35, 3.0, 3.65, 4.25, 4.75]
+DRAW.tools = (t, A) => {
+  document.body.style.backgroundImage = "url(plate_tools.png)"; $("bar").style.width = 0; $("label").textContent = ""
+  TOOLS.forEach((at, i) => show("t" + i, t, at))
+  caption(t, [[-9, ""], [A.keep[0] - 0.1, "And because you keep your tools: NumPy, pandas,\nSciPy, matplotlib, Jupyter, and many others."]]) }
+document.querySelectorAll(".cut").forEach(e => e.style.backgroundPosition = `-${e.style.left} -${e.style.top}`)
 DRAW.close = (t, A) => {
   document.body.style.backgroundImage = "url(plate_smart-open.png)"
   $("label").textContent = "GET STARTED"; $("bar").style.width = "1718px"
