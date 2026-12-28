@@ -15,9 +15,11 @@ const PROGRAM: &str = r#"class Item(let name: String, let n: Int)
 
 shared class Box() {
     var total = 0
+    // Long beside the 2 ms of `rest`: on a fast machine a shorter loop is a
+    // few samples of a second, below what the runtime spends waking.
     pub fun slow(n: Int) {
         var x = 0
-        for i in 0..<100000 {
+        for i in 0..<1000000 {
             x = (x * 31 + i + n) % 1000003
         }
         total += x
