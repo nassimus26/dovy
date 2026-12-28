@@ -730,6 +730,9 @@ fun listen(port: Port, names: List&lt;String&gt;) {
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li>What a text or an enum was found to be is remembered too: after <code>if s == "a"</code>, both <code>s == "a"</code> and <code>s == "b"</code> are of no use, and so is <code>t == s</code> after <code>s == t</code>, until one of them changes.<details class="more"><summary>Read more</summary>
+<p>A list that is not empty is still not empty after <code>sorted</code>, <code>reversed</code>, <code>map</code> or <code>indexed</code>. An enum with an <code>==</code> of its own is left alone.</p>
+</details></li>
 <li>A test that hides an error is kept: where the compiler refuses the program once the test is gone, because the code after it always breaks a condition, no fix is offered and <code>dovy fix</code> says so.</li>
 <li>Tests that can each go alone may not go together: in <code>f() or (a and b)</code>, <code>f()</code> has to run, so one test stays; in <code>if a and b { return x }</code>, removing the last one leaves the code after it unreached, so that one is a choice.</li>
 <li>Each warning has a quick fix, <em>Remove this test</em>: the code that always runs stays and the code that never runs goes.<details class="more"><summary>Read more</summary>
