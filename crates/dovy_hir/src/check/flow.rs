@@ -122,7 +122,7 @@ pub(super) struct State {
     pub said: Facts,
     pub values: BTreeMap<(LocalId, Vec<usize>), Arg>,
     /// For each place, a number that is new each time the place changes.
-    stamps: Vec<u32>,
+    stamps: Rc<Vec<u32>>,
     /// The places whose type's facts are recorded.
     known: usize,
 }
@@ -235,11 +235,18 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let needed = asked || tests.wanted;
     let Some(root) = ck.body.root.filter(|_| needed) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
-    changed_by_lambdas(ck, root, &mut shared);
+    if ck.body.exprs.iter().any(|e| matches!(e.kind, ExprKind::Lambda { .. })) {
+        changed_by_lambdas(ck, root, &mut shared);
+    }
+    // Few bodies change one, and to look at every expression is fast.
     let mut temps = Vec::new();
-    changed_by(ck, root, &[], &mut temps);
-    temps.retain(|&l| is_temp(ck, l));
-    shared.append(&mut temps);
+    (0..ck.body.exprs.len()).for_each(|e| changed_here(ck, ExprId(e as u32), &mut temps));
+    if temps.iter().any(|&l| is_temp(ck, l)) {
+        temps.clear();
+        changed_by(ck, root, &[], &mut temps);
+        temps.retain(|&l| is_temp(ck, l));
+        shared.append(&mut temps);
+    }
     let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty(), ..Opaque::default() };
     if let Some(near) = &tests.near {
         tests.matters = near.matters(ck, root);
@@ -865,10 +872,11 @@ impl Flow<'_, '_> {
 
     fn new_stamp(&mut self, place: usize) {
         self.stamp += 1;
-        if self.st.stamps.len() <= place {
-            self.st.stamps.resize(place + 1, 0);
+        let stamps = Rc::make_mut(&mut self.st.stamps);
+        if stamps.len() <= place {
+            stamps.resize(place + 1, 0);
         }
-        self.st.stamps[place] = self.stamp;
+        stamps[place] = self.stamp;
     }
 
     /// The variable, or the field of it, `(l, path)` was changed in place:
@@ -906,11 +914,14 @@ impl Flow<'_, '_> {
             ..State::default()
         };
         self.meet_opaque(&a, &b, &mut out);
-        out.stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
-        for p in 0..out.stamps.len() {
-            if a.stamp(p) != b.stamp(p) {
-                self.stamp += 1;
-                out.stamps[p] = self.stamp;
+        if a.stamps != b.stamps {
+            let stamps = Rc::make_mut(&mut out.stamps);
+            stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
+            for (p, stamp) in stamps.iter_mut().enumerate() {
+                if a.stamp(p) != b.stamp(p) {
+                    self.stamp += 1;
+                    *stamp = self.stamp;
+                }
             }
         }
         out
