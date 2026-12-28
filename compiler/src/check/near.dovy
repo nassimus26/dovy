@@ -303,6 +303,18 @@ extend BodyCk {
 
     fun isCountedType(t: Type): Bool = self.isCollectionOf(types.adtOf(t))
 
+    // What the call of `f` does to the count of the collection it changes: a
+    // member of the type itself, and no extension of the same name.
+    internal fun countedCall(f: Int): Counted? {
+        let def = program.funcs[f]
+        let isMember = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        if not isMember or not isCollectionOf(def.owner) {
+            return null
+        }
+        let parts = def.name.split(".")
+        return countedAfter(parts[parts.count - 1], def.owner == preludeAdt("List"))
+    }
+
     fun isCollectionOf(adt: Int): Bool =
         adt >= 0 and (
             adt == preludeAdt("List") or adt == preludeAdt("Map") or adt == preludeAdt("Set")

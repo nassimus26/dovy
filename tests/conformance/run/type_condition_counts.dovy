@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Every operation of a list, a map or a set that says what the count is
+// after it may change a variable or a field whose type has a condition on
+// the count, where it is proved to keep it (32.2).
+type Some = List<Int> where it.count > 0
+type Few = List<Int> where it.count <= 4
+type Pair = List<Int> where it.count == 2
+type Ages = Map<String, Int> where it.count > 0
+type Small = Map<String, Int> where it.count <= 2
+type Tags = Set<String> where it.count in 1..3
+
+class Team(pub var names: Some, pub var ages: Ages)
+
+fun ordered(xs: inout Some) {
+    xs.sort()
+    xs.sortDescending()
+    xs.sortBy { -it }
+    xs.sortWith { a, b -> b - a }
+    xs.addAll([7, 8])
+}
+
+fun grown(few: inout Few, more: List<Int>) {
+    if few.count + more.count <= 4 {
+        few.addAll(more)
+    }
+    few.removeWhere { it > 8 }
+    few.removeLast()
+    few.add(1)
+}
+
+fun main() {
+    var xs: Some = [3, 1, 2]
+    ordered(&xs)
+    print(xs)
+    var few: Few = [9]
+    grown(&few, [5, 6])
+    grown(&few, [5, 6, 7, 8])
+    print(few)
+    few.clear()
+    few.removeLast()
+    print(few)
+    var pair: Pair = [2, 1]
+    pair.sort()
+    pair.swap(0, 1)
+    print(pair)
+
+    var ages: Ages = ["Ana": 30]
+    ages["Bo"] = 41
+    ages["Bo"] = 42
+    ages.update("Ana", { (it ?? 0) + 1 })
+    if ages.count > 1 {
+        ages.remove("Ana")
+    }
+    print(ages)
+    var small: Small = [:]
+    if small.count < 2 {
+        small["a"] = 1
+    }
+    small.remove("b")
+    small.clear()
+    print(small)
+
+    var tags: Tags = ["x"]
+    if tags.count < 3 {
+        tags.add("y")
+    }
+    if tags.count >= 2 {
+        tags.remove("x")
+    }
+    print(tags)
+
+    let team = Team([2, 1], ["Ana": 30])
+    team.names.sort()
+    team.names.addAll(team.names)
+    team.ages["Bo"] = 41
+    print("${team.names} ${team.ages}")
+}

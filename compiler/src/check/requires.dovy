@@ -16,7 +16,8 @@ import hir.{FuncKind, SOURCE_GENERATED, SOURCE_LAZY_GETTER}
 
 // Annotations whose function runs with a key bound, the package that
 // declares the key, and the key.
-const BINDING: List<(String, String, String)> = [("Auth", "std.security", "signedIn"), ("Transactional", "std.sql", "openTransaction")]
+const BINDING: List<(String, String, String)> =
+    [("Auth", "std.security", "signedIn"), ("Transactional", "std.sql", "openTransaction")]
 
 // Every error of `@Requires` in the checked program.
 internal fun requiredKeys(ck: Checker): List<BodyError> {
@@ -47,7 +48,9 @@ internal fun requiredKeys(ck: Checker): List<BodyError> {
     while f < program.funcs.count {
         let body = ck.bodies[f]
         let source = cx.source(f)
-        if body != null and body.root >= 0 and (source.kind != SOURCE_GENERATED or f == program.entry) {
+        if body != null and body.root >= 0 and (
+            source.kind != SOURCE_GENERATED or f == program.entry
+        ) {
             w.enter(body, source.file)
             w.expr(body.root, w.ownKeys(f))
         }
@@ -80,7 +83,15 @@ internal class RequireWalk(let ck: Checker) {
         let key = keyOf(written, written.root)
         if key < 0 {
             let s = ck.cx.source(arg)
-            errors.add(BodyError(s.file, s.tree.starts[s.node], "the key of `@$name` is not a context key of the program", end = s.tree.ends[s.node], help = "name a top-level `lazy let` holding a `ContextKey`"))
+            errors.add(
+                BodyError(
+                    s.file,
+                    s.tree.starts[s.node],
+                    "the key of `@$name` is not a context key of the program",
+                    end = s.tree.ends[s.node],
+                    help = "name a top-level `lazy let` holding a `ContextKey`",
+                ),
+            )
             return
         }
         if name == "Binds" {

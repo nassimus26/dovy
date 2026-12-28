@@ -23,7 +23,9 @@ pub class LineTables(cx: Collected) {
         return cx.program.types.adtOf(p)
     }
 
-    pub fun inLine(id: Int): Bool = cx.program.adts[id].kind == AdtKind.Class and (cx.program.adts[id].open or cx.program.adts[id].parent != null)
+    pub fun inLine(id: Int): Bool = cx.program.adts[id].kind == AdtKind.Class and (
+        cx.program.adts[id].open or cx.program.adts[id].parent != null
+    )
 
     // The method or getter `name` of the class, or -1.
     fun lineMember(id: Int, name: String): Int {
@@ -49,7 +51,9 @@ pub class LineTables(cx: Collected) {
                 continue
             }
             // Whether a subclass may replace it.
-            let replaceable = hir.virtuals.containsKey(f) or (hir.adts[id].open and hir.funcs[f].kind == FuncKind.Member)
+            let replaceable = hir.virtuals.containsKey(f) or (
+                hir.adts[id].open and hir.funcs[f].kind == FuncKind.Member
+            )
             if replaceable and not own.any({ s -> not s.isTrait and s.name == n }) {
                 own.add(LineSlot(false, n, -1))
             }
