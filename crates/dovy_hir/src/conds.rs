@@ -346,7 +346,7 @@ fn infers_result(cx: &Cx, f: FuncId) -> bool {
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is not checked as the receiver of an \
     extension, as a type argument written at a call or of a trait that a type implements, on a `lazy` parameter or a \
-    `weak` field, in `main` or a function with an annotation, or as an arm of a `match`, unless it compares an \
+    `weak` field, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an \
     integer with constants (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,

@@ -632,3 +632,58 @@ fn a_changed_call_decides_again_what_every_call_proves() {
     assert!(!proved_in_add(&mut s, &more));
     assert!(!proved_in_add(&mut s, &text.replace("add(1, 2)", "1").replace("add(3, 4)", "2")));
 }
+
+/// Bodies that use a member without naming it, or the type it is of, are
+/// checked again when it changes: each pair is checked both ways.
+#[test]
+fn a_member_used_without_its_name_checks_its_users_again() {
+    let pairs: &[(&str, &str, &str, &str)] = &[
+        (
+            "a lambda given as a trait",
+            "trait Sink {\n    fun put(x: Int)\n}\n\nfun feed(s: any Sink) {\n    s.put(1)\n}\n\nfun main() {\n    feed { print(1) }\n}\n",
+            "put(x: Int)",
+            "put(x: Ixnt)",
+        ),
+        (
+            "the type of the parameter of such a lambda",
+            "trait Sink {\n    fun put(x: Int)\n}\n\nfun feed(s: any Sink) {\n    s.put(1)\n}\n\nfun main() {\n    feed { print(it + 1) }\n}\n",
+            "put(x: Int)",
+            "put(x: String)",
+        ),
+        (
+            "`==` of values",
+            "class Thing(n: Int)\n\nvalue P(x: Int)\n\nfun make(): P = P(1)\n\nfun same(): Bool = make() == make()\n\nfun main() {\n    print(same())\n}\n",
+            "value P(x: Int)",
+            "value P(x: Thing)",
+        ),
+        (
+            "`==` of values inside others",
+            "class Thing(n: Int)\n\nvalue P(x: Int)\n\nvalue Q(p: P)\n\nfun make(): Q = Q(P(1))\n\nfun same(): Bool = make() == make()\n\nfun main() {\n    print(same())\n}\n",
+            "value P(x: Int)",
+            "value P(x: Thing)",
+        ),
+        (
+            "the key of a map",
+            "class Thing(n: Int)\n\nvalue P(x: Int)\n\nfun make(): P = P(1)\n\nfun main() {\n    let m = [make(): 1]\n    print(m.count)\n}\n",
+            "value P(x: Int)",
+            "value P(x: Thing)",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, text, from, to) in pairs {
+        let other = text.replace(from, to);
+        assert_ne!(*text, other, "{what}");
+        for (a, b) in [(*text, other.as_str()), (other.as_str(), *text)] {
+            let mut s = Session::new();
+            s.check(&[a]);
+            let (hir, diags) = s.check(&[b]);
+            let incremental = summary(&hir, &diags);
+            let (hir, diags) = s.check_from_scratch(&[b]);
+            eprintln!("{what}: {} errors, {:?}", diags.len(), s.stats());
+            if incremental != summary(&hir, &diags) {
+                wrong.push(format!("{what}, to {}", if b == *text { from } else { to }));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the incremental check differs:\n{}", wrong.join("\n"));
+}

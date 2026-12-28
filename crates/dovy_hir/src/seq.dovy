@@ -546,7 +546,7 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
             let failure = runCaught { body(Emitter<T, Never>(out)) }
             if failure != null {
                 if failure.message != "cancelled" {
-                    out.trySend(SeqItem<T, Never>(null, failure.message))
+                    runCaught { out.send(SeqItem<T, Never>(null, failure.message)) }
                 }
             }
             out.close()
@@ -572,7 +572,7 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
             }
             if failure != null {
                 if failure.message != "cancelled" {
-                    out.trySend(SeqItem<T, E>(null, failure.message))
+                    runCaught { out.send(SeqItem<T, E>(null, failure.message)) }
                 }
             }
             out.close()
@@ -603,6 +603,9 @@ pub fun __seqBlock<T>(body: shared (Emitter<T>) -> Unit): Seq<T> = Seq<T>.produc
 /// `Result<Unit, E>`, and an `Err`, by `?` or returned, ends the sequence.
 pub fun __trySeqBlock<T, E>(body: shared (Emitter<T, E>) -> Result<Unit, E>): Seq<T, E> = Seq<T, E>.tryProduce(body)
 
+// A producer's failure is sent as an element is, after those that still wait
+// to be asked for; a consumer that has gone refuses it.
+
 // One element of a produced sequence on its way to the consumer: a value,
 // a failure of the producer, or its error.
 value SeqItem<T, E>(item: T?, failure: String? = null, outcome: Result<Unit, E> = Ok(()))
@@ -631,7 +634,7 @@ fun pump<T, E>(up: Seq<T, E>, out: Channel<SeqItem<T, E>>, scope: TaskScope, liv
         let failure = runCaught { pumpAll(up, out) }
         if failure != null {
             if failure.message != "cancelled" {
-                out.trySend(SeqItem<T, E>(null, failure.message))
+                runCaught { out.send(SeqItem<T, E>(null, failure.message)) }
             }
         }
         up.close()
@@ -690,7 +693,7 @@ fun mapInOrder<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, order
             if failure.message != "cancelled" {
                 let slot = Channel<SeqItem<U, E>>(1)
                 slot.send(SeqItem<U, E>(null, failure.message))
-                order.trySend(slot)
+                runCaught { order.send(slot) }
             }
         }
         up.close()
@@ -747,7 +750,7 @@ fun mapAsReady<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, out: 
         }
         if failure != null {
             if failure.message != "cancelled" {
-                out.trySend(SeqItem<U, E>(null, failure.message))
+                runCaught { out.send(SeqItem<U, E>(null, failure.message)) }
             }
         }
         up.close()

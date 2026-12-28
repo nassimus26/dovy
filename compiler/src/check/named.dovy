@@ -820,7 +820,8 @@ extend BodyCk {
     }
 
     // What a call of a `@Repository` trait's method loads on its rows: the
-    // paths of its `@Load`; for `load(x, path)`, those of `x` and `path`;
+    // paths of its `@Load`; for `load(x, path)`, `path` and those of `x` that
+    // it does not read again;
     // for `insert(x)` and `save(x)`, those of `x`. Null for any other call.
     fun repositoryLoads(f: Int, items: List<Int>, places: List<Int>): Tags? {
         let fact = program.loadedFact
@@ -838,7 +839,12 @@ extend BodyCk {
             }
             let new = loadedFacts(fact, [path.lit.text], KNOWN_WHOLE)
             let x = positionOf(places, 0) ?? return new
-            return self.innermost(ty(items[x]), self.tagsOf(items[x])).also(new)
+            // The rows of the first relation are read again, without what
+            // was loaded below them.
+            let below = "${path.lit.text.split(".")[0]}."
+            let had = self.innermost(ty(items[x]), self.tagsOf(items[x]))
+            let kept = had.own.filter { f -> not (f.fact == fact and f.args.count == 1 and f.args[0].kind == GIVEN_TEXT and f.args[0].text.startsWith(below)) }
+            return had.copy(own = kept).also(new)
         }
         // The row given back has the relations of the one given.
         if (last == "insert" or last == "save" or last == "insertAll") and items.count == 1 {
