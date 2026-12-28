@@ -132,3 +132,24 @@ fun main() {
     let run = dovy(dir.path(), &["run", "main.dovy"]);
     assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n");
 }
+
+/// Tests that can each go alone but not together: one goes, the other
+/// stays or is a choice, and nothing is said to be fixed that is not.
+#[test]
+fn fix_judges_the_tests_that_go_together() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let cases = [
+        ("hides", "m > 1", "m > 1", "fixed 0 problems in 0 files; 1 fix needs a choice"),
+        ("both", "m > 2 and m > 1", "m > 1", "fixed 1 problem in 1 file; 0 fixes need a choice"),
+        ("leaves", "m > 2 and m > 1", "m > 1", "fixed 1 problem in 1 file; 1 fix needs a choice"),
+    ];
+    for (name, old, new, said) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let program = std::fs::read_to_string(from.join(format!("{name}.dovy"))).unwrap();
+        std::fs::write(dir.path().join("main.dovy"), &program).unwrap();
+        let out = dovy(dir.path(), &["fix", "main.dovy"]);
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), said, "{name}");
+        let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+        assert_eq!(fixed, program.replace(old, new), "{name}");
+    }
+}

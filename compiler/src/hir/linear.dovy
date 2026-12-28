@@ -22,6 +22,10 @@ pub value Linear(pub places: List<Int>, pub coeffs: List<Int>, pub k: Exact) {
     }
 
     pub fun plus(o: Linear): Linear? {
+        if o.places.isEmpty {
+            let sum = k.plus(o.k)
+            return if held(sum) then Linear(places, coeffs, sum) else null
+        }
         var outPlaces: List<Int> = []
         var outCoeffs: List<Int> = []
         var i = 0
@@ -54,8 +58,8 @@ pub value Linear(pub places: List<Int>, pub coeffs: List<Int>, pub k: Exact) {
     // `self <= o + n`.
     pub fun atMost(o: Linear, n: Int): Form? {
         let d = minus(o) ?? return null
-        let all = d.plus(constantSum(exact(-n))) ?? return null
-        return Form.One(Ineq(all.places, all.coeffs, all.k.negated()))
+        let sum = d.k.plus(exact(-n))
+        return if held(sum) then Form.One(Ineq(d.places, d.coeffs, sum.negated())) else null
     }
 
     // `self <= o` and then `self >= o`.
@@ -75,6 +79,10 @@ fun held(k: Exact): Bool = k.a >= -2147483648 and k.a < 2147483648
 
 // `k * n`, or null past 2^127: `n` is taken 31 bits at a time.
 pub fun scaled(k: Exact, n: Int): Exact? {
+    if n > -2147483648 and n < 2147483648 {
+        let all = k.times(if n < 0 then -n else n)
+        return if not held(all) then null else if n < 0 then all.negated() else all
+    }
     let by = u64.wrapping(if n < 0 then 0.wrappingSub(n) else n)
     var out = exact(0)
     for shift in [62, 31, 0] {

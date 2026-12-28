@@ -64,9 +64,14 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
     let mut files_changed = BTreeMap::new();
     let mut left: Vec<String> = Vec::new();
     for round in 0..ROUNDS {
-        let wanted =
-            |a: &Analysis, problems: &[Problem], i: usize| chosen(&fixes_of(a, problems, i), args.compiles).is_some();
-        let (a, problems, tests) = crate::lsp::analyze_without_tests(&key, wanted).map_err(Failure::from)?;
+        let writable = |a: &Analysis, fix: &Action| {
+            fix.edits.iter().all(|(f, _, _)| a.files[*f].user && a.files[*f].path.is_some())
+        };
+        let wanted = |a: &Analysis, problems: &[Problem], i: usize| {
+            chosen(&fixes_of(a, problems, i), args.compiles).is_some_and(|fix| writable(a, fix))
+        };
+        let (a, problems, tests) =
+            crate::lsp::analyze_without_tests(&key, !args.compiles, wanted).map_err(Failure::from)?;
         // Edits by file, in the order found; one problem's edits go in
         // whole or not at all, and never over another's.
         let mut edits: BTreeMap<usize, Vec<Edit>> = BTreeMap::new();
@@ -83,8 +88,8 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
         for i in 0..problems.len() {
             let fixes = fixes_of(&a, &problems, i);
             let p = &problems[i];
-            let is_test = p.code == Some("known-condition") && chosen(&fixes, args.compiles).is_some();
-            if is_test && !tests.iter().any(|(kept, _)| kept.contains(&i)) {
+            let is_test = tests.iter().any(|(found, _)| found.tests.contains(&i));
+            if tests.iter().any(|(found, _)| found.needed.contains(&i)) {
                 left.push(format!(
                     "{}: {}\n  kept: without this test, the compiler finds an error in the code after it",
                     location(&a, p.file, p.range.start().into()),
@@ -104,11 +109,12 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
                 }
                 continue;
             };
-            let writable = fix.edits.iter().all(|(f, _, _)| a.files[*f].user && a.files[*f].path.is_some());
             let clashes = fix.edits.iter().any(|(f, r, _)| {
                 taken.iter().any(|(g, s, _)| f == g && (r.intersect(*s).is_some_and(|x| !x.is_empty()) || r == s))
             });
-            if !is_test && (!writable || clashes) {
+            // A test that cannot go with the others is for the next round.
+            let waits = !is_test && p.code == Some("known-condition");
+            if waits || !is_test && (!writable(&a, fix) || clashes) {
                 continue;
             }
             println!(
