@@ -181,6 +181,14 @@ impl BodyCk<'_> {
         }
     }
 
+    /// The same, or that of an element of a `List<Few>`, of `b.v` of a
+    /// `Box<Few>`, which their types say.
+    pub(super) fn held_cond(&self, place: ExprId) -> Option<u32> {
+        // What a call without an argument gives is a value of its own.
+        let own = matches!(self.kind(place), ExprKind::Call { args, .. } if args.is_empty());
+        self.assigned_cond(place).or_else(|| self.known_of.get(&place).copied().filter(|_| !own))
+    }
+
     /// Whether `value` meets the condition `c` by how it is written: a
     /// variable or a field of this type, a call that ensures it.
     pub(super) fn meets_already(&self, value: ExprId, c: u32) -> bool {
@@ -256,6 +264,15 @@ impl BodyCk<'_> {
                 let name = if of_tuple { nth.as_str() } else { field.map_or("", |f| f.name.as_str()) };
                 let of = self.place_name(base);
                 if of.is_empty() { name.to_string() } else { format!("{of}.{name}") }
+            }
+            // An element, `rows[0]`.
+            ExprKind::Call { receiver: Some(list), ref args, .. } if args.len() == 1 => {
+                let of = self.place_name(list);
+                let at = match *self.kind(args[0].1) {
+                    ExprKind::Lit(Lit::Int(n)) => n.to_string(),
+                    _ => self.place_name(args[0].1),
+                };
+                if of.is_empty() || at.is_empty() { String::new() } else { format!("{of}[{at}]") }
             }
             _ => String::new(),
         }

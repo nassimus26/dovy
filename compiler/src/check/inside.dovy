@@ -603,12 +603,11 @@ class InsideWalk(ck: BodyCk) {
         if x.b >= 0 {
             let got = self.infer(x.b).closed()
             let r = ck.body.exprs[x.b]
-            // What a call without an argument gives is a value of its own.
-            let own = r.kind == E_CALL and r.items.isEmpty
             if ck.changesReceiver(func) {
                 changesPart(x.b)
             }
-            if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and not own {
+            // Any other place is known by its type, and is followed.
+            if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and r.kind == E_LOCAL {
                 ck.notChecked(x.b, got.own)
             }
             bound = self.received(def, r.ty, got)
