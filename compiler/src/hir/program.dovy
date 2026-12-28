@@ -353,6 +353,8 @@ pub class Program {
     // memory of Dovy's and call nothing back, so a recorded run holds
     // their result (chapter 33.4).
     pub var foreignReads: Set<Int> = []
+    // The functions written in C, `@Foreign`.
+    pub var foreign: Set<Int> = []
     pub var problems: List<Problem> = []
     // What is allowed but likely a mistake, in the order found.
     pub var warnings: List<Problem> = []

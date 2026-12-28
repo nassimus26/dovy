@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Calls of functions that ask a predicate of an `inout` parameter or of the
+// object, where nothing known says it (chapter 32.7).
+
+fun isOrdered(xs: List<Int>): Bool = xs == xs.sorted()
+fun find(xs: List<Int>): Int
+    requires isOrdered(xs)
+{
+    return xs.count
+}
+fun order(xs: inout List<Int>)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+value Shelf(books: List<Int>) {
+    pub fun a(): Int
+        requires isTidy(self)
+    {
+        return books.count
+    }
+    pub mut fun tidy()
+        ensures isTidy(self)
+    {
+        books.sort()
+    }
+    pub mut fun spoil() {
+        books.add(-9)
+    }
+}
+fun isTidy(s: Shelf): Bool = isOrdered(s.books)
+class K(pub var n: Int) {
+    pub fun f()
+        requires isOk(self)
+    {
+    }
+}
+fun isOk(k: K): Bool = k.n > 0
+
+// Each type that implements the trait is one of its own.
+trait Named(id: Int) {
+    fun a(): Int
+        requires isNamed(self)
+}
+fun isNamed(x: Int): Bool = true
+
+fun put(xs: inout List<Int>, x: Int)
+    requires isOrdered(xs)
+{
+    xs.add(x)
+}
+class Room(pub var shelf: List<Int>)
+fun main() {
+    var s = Shelf([3, 2])
+    s.tidy()
+    s.spoil()
+    print(s.a())
+    s.tidy()
+    s.books.add(3)
+    print(s.a())
+    var i = 0
+    s.tidy()
+    while i < 2 {
+        print(s.a())
+        s.spoil()
+        i += 1
+    }
+    var xs = [1]
+    order(&xs)
+    xs[0] = 4
+    print(find(xs))
+    order(&xs)
+    print(find(xs))
+    Shelf([2]).a()
+    order(&xs)
+    put(&xs, 1)
+    put(&xs, 2)
+    let r = Room([1])
+    if isOrdered(r.shelf) {
+        put(&r.shelf, 1)
+    }
+}

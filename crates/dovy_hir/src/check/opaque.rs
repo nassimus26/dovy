@@ -194,7 +194,7 @@ impl Flow<'_, '_> {
         let known = match *self.ck.kind(e) {
             ExprKind::Lit(Lit::Int(n)) => Some(Arg::Number(n)),
             ExprKind::Local(l) if self.is_place(l) => Some(self.held((l, Vec::new()), Name::Local(l))),
-            ExprKind::Field { .. } => self.field_path(e).map(|at| self.held(at, Name::At(e))),
+            ExprKind::Field { .. } | ExprKind::Call { .. } => self.field_path(e).map(|at| self.held(at, Name::At(e))),
             ExprKind::NonNull(x) | ExprKind::Lift(x) => self.opaque.given.get(&x).copied(),
             ExprKind::Block { tail: Some(x), .. } => self.opaque.given.get(&x).copied(),
             _ => None,
@@ -345,15 +345,36 @@ impl Flow<'_, '_> {
 
     /// What the parameters of the function hold in its body.
     pub(super) fn own_value(&mut self, i: usize) -> Option<Arg> {
-        let l = self.ck.own_params()[i];
+        let l = self.ck.named_params()[i];
+        self.local_value(l)
+    }
+
+    fn local_value(&mut self, l: LocalId) -> Option<Arg> {
         self.is_place(l).then(|| self.held((l, Vec::new()), Name::Local(l)))
+    }
+
+    /// What the variable or the field `e` holds now.
+    pub(super) fn value_at(&mut self, e: ExprId) -> Option<Arg> {
+        if let ExprKind::Local(l) = *self.ck.kind(e) {
+            return self.local_value(l);
+        }
+        let at = self.field_path(e)?;
+        Some(self.held(at, Name::At(e)))
+    }
+
+    /// What the call of `pledge` gives its parameter `i`: an `inout` one
+    /// begins with what its place holds. With no `i`, its result.
+    pub(super) fn pledged_value(&mut self, pledge: &Pledge, i: Option<usize>) -> Option<Arg> {
+        let Some(i) = i else { return self.local_value(pledge.gave.flatten()?) };
+        let Some((l, _)) = pledge.args[i] else { return self.value_at(pledge.places[i]?) };
+        self.st.values.get(&(l, Vec::new())).copied().or_else(|| self.local_value(l))
     }
 
     /// The clause `c` a call must meet, which has an opaque part: known
     /// here, or an error, since the compiler never runs a predicate the
     /// program did not write there.
     pub(super) fn pledged_opaque(&mut self, c: &Clause, pledge: &Pledge, each: Option<Vec<Linear>>) {
-        let calls = self.calls_of(c, |f, i| f.st.values.get(&(pledge.args[i?]?.0, Vec::new())).copied());
+        let calls = self.calls_of(c, |f, i| f.pledged_value(pledge, i));
         let goal = each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls));
         let known = !self.st.live || goal.as_ref().is_some_and(|g| self.st.knows(g));
         if self.trying > 0 {
@@ -377,6 +398,7 @@ impl Flow<'_, '_> {
         for c in &clauses {
             let each = c.named.iter().map(|_| what.cloned()).collect::<Option<Vec<_>>>();
             let calls = self.calls_of(c, |_, _| v);
+            let each = each.and_then(|each| self.parted(c, each));
             out.push(each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls)));
         }
         out
@@ -574,7 +596,7 @@ impl BodyCk<'_> {
         let name = self.short_name(pledge.func);
         // The test, with the caller's own names, where every argument has one.
         let named = |g: &Given| match *g {
-            Given::Param(i) => match *self.kind(pledge.args[i]?.1) {
+            Given::Param(i) => match *self.kind(pledge.args[i].map(|a| a.1).or(pledge.places[i])?) {
                 ExprKind::Local(l) => Some(self.body.locals[l.0 as usize].name.clone()).filter(|n| n != "<temp>"),
                 _ => None,
             },
@@ -590,7 +612,7 @@ impl BodyCk<'_> {
         };
         let help = match test {
             Some(t) => format!("test it before the call: `if {t} {{ ... }}`, or `require({t})`"),
-            None => format!("keep each argument in a `let`, and test `{}` on them before the call", c.text),
+            None => format!("keep each argument in a variable, and test `{}` on them before the call", c.text),
         };
         self.error_help(pledge.call, format!("`{name}` requires `{}`, which is not known here", c.text), help);
     }
@@ -659,9 +681,10 @@ pub(crate) fn resolve(cx: &mut Cx) {
     for f in funcs {
         let mut clauses = cx.hir.contracts.remove(&f).unwrap_or_default();
         let def = &cx.hir.funcs[f.0 as usize];
-        let file = def.span.file;
-        let own: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
-        let whole = Named { func: Some(f), params: own, ret: def.ret };
+        let (file, ret) = (def.span.file, def.ret);
+        let mut own: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        own.extend(crate::contracts::fields::object_of(cx, f).map(|p| (p.name, p.ty)));
+        let whole = Named { func: Some(f), params: own, ret };
         for call in clauses.iter_mut().flat_map(|c| &mut c.calls) {
             call.file = file;
             call.func = predicate_of(cx, &whole, call);

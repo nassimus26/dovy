@@ -209,6 +209,26 @@ unsafe fun strlen(s: c.Str): c.Size
 fun length(s: String): Int = unsafe { i64(strlen(s.toC())) }
 ```
 
+A C function can say what it needs and what it gives, with the `requires` and `ensures` of any function. Dovy cannot prove what C code does, so the `ensures` is checked right after each call, and is known from there on:
+
+```kotlin dovy
+@Foreign("abs")
+unsafe fun cAbs(n: c.Int): c.Int
+    requires n > -1000000
+    ensures result >= 0
+
+fun root(n: c.Int): Int requires n >= 0 = Int(f64(n).sqrt())
+
+fun main() {
+    // `root` needs no check: what `cAbs` gives is at least 0.
+    print(root(unsafe { cAbs(-16) }))
+}
+```
+
+```text
+4
+```
+
 `import c "header.h"` goes further: clang reads the header, and its functions, enum constants, simple macros and structs become a package of bindings. Here `c_import.h` is a small header of the program's own, beside system headers:
 
 ```kotlin dovy

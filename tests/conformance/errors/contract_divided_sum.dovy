@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause cannot say of a sum it divides, and calls that break one.
+
+fun wide(a: Int, b: Int): Int requires (a + b) / 1 > 0 = a
+
+fun byName(a: Int, b: Int): Int requires (a + b) % b == 0 = a
+
+fun even(a: Int, b: Int): Int requires (a + b) % 2 == 0 = a
+
+@Foreign("abs")
+unsafe fun cAbs(n: c.Int): c.Int requires n > 0
+
+@Get("/a")
+fun route(n: Int): Int requires n > 0 = n
+
+fun main() {
+    print(even(1, 2))
+    print(unsafe { cAbs(-1) })
+}

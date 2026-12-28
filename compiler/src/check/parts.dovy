@@ -9,7 +9,7 @@
 
 import syntax.{Kind}
 import types.{Type, TypeKind, BOOL, INT, UNIT}
-import hir.{AdtKind, Asks, ClauseName, FuncKind, Linear, SOURCE_CTOR, constantSum, exact, isKindAsked, isYesOrNoAsked, placeSum}
+import hir.{AdtKind, Asks, ClauseName, FuncKind, Linear, SOURCE_CTOR, constantSum, exact, heldFields, isKindAsked, isYesOrNoAsked, placeSum}
 
 // A part of a value, a number, a count, or a yes or a no, that is known.
 internal value KnownPart(path: List<Int>, asks: Asks, held: StampedSum)
@@ -19,6 +19,9 @@ internal value AskedPart(path: List<Int>, asks: Asks, ty: Type)
 
 // A variable, and the fields that lead to a place in it.
 internal value PlacePath(internal local: Int, internal path: List<Int>)
+
+// The object a field is read of, and its number.
+internal value FieldRead(internal base: Int, internal index: Int)
 
 // What a name of a clause was, before a call or on entry.
 internal value NamedSum(internal name: ClauseName, internal held: StampedSum)
@@ -112,7 +115,7 @@ extend BodyCk {
                     continue
                 }
             }
-            if x.kind == E_FIELD {
+            if self.fieldRead(e) != null {
                 let count = x.ty.kind != TypeKind.Int and x.ty.kind != TypeKind.Float
                 let of = placePath(e) ?? continue
                 out.ask(of.local, AskedPart(of.path, countOrNumber(count), if count then INT else x.ty))
@@ -135,6 +138,9 @@ extend BodyCk {
             let p = pledges[at] ?? continue
             for c in program.contracts[p.func] ?? [] {
                 for n in c.named {
+                    if n.param < 0 and p.gave >= 0 {
+                        out.ask(p.gave, partBelow([], n))
+                    }
                     if n.param < 0 or p.locals[n.param] < 0 {
                         continue
                     }
@@ -178,23 +184,48 @@ extend BodyCk {
         return if isRead and x.ty == BOOL then Question(e, Asks.Flag, false) else null
     }
 
-    // The variable `e` is, or is a field of, where each field on the way is
-    // a place: any field of a value, a `let` field of a class.
-    internal fun placePath(e: Int): PlacePath? {
-        var path: List<Int> = []
-        var at = e
-        while body.exprs[at].kind == E_FIELD {
-            let x = body.exprs[at]
+    // The object of which `e` reads a field, and the number of the field,
+    // where it is a place: any field of a value, a `let` field of a class,
+    // and one in the header of a trait, which its property reads.
+    internal fun fieldRead(e: Int): FieldRead? {
+        let x = body.exprs[e]
+        if x.kind == E_FIELD {
             let adt = types.adtOf(body.exprs[x.a].ty)
             if adt < 0 {
                 return null
             }
             let def = program.adts[adt]
-            if def.kind != AdtKind.Value and (x.b >= def.fields.count or def.fields[x.b].mutable) {
-                return null
+            let isFixed = def.kind == AdtKind.Value or (x.b < def.fields.count and not def.fields[x.b].mutable)
+            return if isFixed then FieldRead(x.a, x.b) else null
+        }
+        if x.kind != E_CALL or x.b < 0 {
+            return null
+        }
+        let f = program.funcs[x.a]
+        if f.kind != FuncKind.Member {
+            return null
+        }
+        let def = program.traits[f.owner]
+        if def.fields.isEmpty or f.index >= def.members.count or not def.members[f.index].getter {
+            return null
+        }
+        for (i, field) in def.fields.indexed() {
+            if field.name == def.members[f.index].name and not field.mutable {
+                return FieldRead(self.objectOf(x.b), i)
             }
-            path.add(x.b)
-            at = x.a
+        }
+        return null
+    }
+
+    // The variable `e` is, or is a field of, where each field on the way is
+    // a place: any field of a value, a `let` field of a class.
+    internal fun placePath(e: Int): PlacePath? {
+        var path: List<Int> = []
+        var at = e
+        while true {
+            let of = self.fieldRead(at) ?? break
+            path.add(of.index)
+            at = of.base
         }
         return if body.exprs[at].kind == E_LOCAL then PlacePath(
             body.exprs[at].a,
@@ -370,13 +401,12 @@ extend FactFlow {
         var ty = t
         var cond = -1
         for i in path {
-            let adt = ck.types.adtOf(ty)
-            if adt < 0 or i >= ck.program.adts[adt].fields.count {
+            let held = heldFields(ck.program, ty) ?? return -1
+            if i >= held.fields.count {
                 return -1
             }
-            let f = ck.program.adts[adt].fields[i]
-            cond = f.cond
-            ty = ck.types.subst(f.ty, ck.ck.substOf(ty))
+            cond = held.fields[i].cond
+            ty = ck.types.subst(held.fields[i].ty, held.binds)
         }
         return cond
     }
@@ -387,11 +417,11 @@ extend FactFlow {
         var out = base
         var ty = t
         for i in path {
-            let adt = ck.types.adtOf(ty)
-            if adt < 0 or i >= ck.program.adts[adt].fields.count {
+            let held = heldFields(ck.program, ty) ?? break
+            if i >= held.fields.count {
                 break
             }
-            let f = ck.program.adts[adt].fields[i]
+            let f = held.fields[i]
             out = "$out.${f.name}"
             ty = f.ty
         }
