@@ -675,7 +675,7 @@ struct BodyCk<'a> {
     known_of: std::collections::HashMap<ExprId, u32>,
     /// The conditions of the type arguments written at a call,
     /// `emit<Port>(n)`, by its place and the function called (32.2).
-    targs_written: std::collections::HashMap<(TextRange, FuncId), Vec<Within>>,
+    targs_written: std::collections::HashMap<(TextRange, FuncId), (Vec<Ty>, Vec<Within>)>,
     /// In the lambda of a typed query, the first local of its own: the
     /// relations of its rows are read as their rows (24.6).
     query_rows: Option<u32>,
@@ -7776,12 +7776,19 @@ impl<'a> BodyCk<'a> {
         } else if let Some((tys, trange)) = written
             && self.ty(e) != Ty::Error
         {
-            match self.kind(e) {
-                ExprKind::Call { func, targs, .. } if *targs == tys => {
-                    let at = (self.range(e), *func);
-                    self.targs_written.insert(at, wholes);
+            let called = match self.kind(e) {
+                ExprKind::Call { func, targs, .. } => {
+                    let made = self.cx.reflect.expansions.get(func);
+                    let expanded = made.is_some_and(|x| x.bindings.iter().map(|b| b.1).eq(tys.iter().copied()));
+                    (*targs == tys || expanded).then_some(*func)
                 }
-                _ => self.targs_not_checked(trange),
+                _ => None,
+            };
+            match called {
+                Some(func) => {
+                    self.targs_written.insert((self.range(e), func), (tys, wholes));
+                }
+                None => self.targs_not_checked(trange),
             }
         }
         e
