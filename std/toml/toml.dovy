@@ -490,6 +490,9 @@ internal class Reader(text: String) {
         let plain = word.replace("_", "")
         if plain.startsWith("0x") or plain.startsWith("0o") or plain.startsWith("0b") {
             let base = if plain.startsWith("0x") { 16 } else if plain.startsWith("0o") { 8 } else { 2 }
+            if plain.byteCount == 2 {
+                return Err(fail("`$word` is not a number"))
+            }
             var n = 0
             for ch in plain.drop(2).chars() {
                 let d = if ch >= '0' and ch <= '9' {
@@ -503,6 +506,9 @@ internal class Reader(text: String) {
                 }
                 if d >= base {
                     return Err(fail("`$word` is not a number"))
+                }
+                if n > (9223372036854775807 - d) / base {
+                    return Err(fail("`$word` is too large for an integer"))
                 }
                 n = n * base + d
             }

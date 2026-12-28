@@ -13,10 +13,7 @@ import net.tls.{TlsConfig}
 pub value ClientRequest(pub method: String, pub url: String, pub body: Bytes = Bytes.empty(), pub headers: Headers = Headers())
 
 // An open connection to one origin, and how it speaks.
-internal class Pooled(internal origin: String, internal conn: Connection, internal wire: Wire, internal h2: H2Conn?, internal absolute: Bool = false, internal proxyAuth: String = "") {
-    // When it was given back, on the clock that never goes back.
-    internal var since: Int = 0
-}
+internal class Pooled(internal origin: String, internal conn: Connection, internal wire: Wire, internal h2: H2Conn?, internal absolute: Bool = false, internal proxyAuth: String = "")
 
 pub class Client(
     pub tls: TlsConfig = TlsConfig(),
@@ -157,25 +154,15 @@ pub class Client(
         return null
     }
 
-    // A kept connection that still answers. After a while the server may
-    // have closed it: its end is there to read when it has, and on
-    // HTTP/1.1 nothing else can be.
+    // A kept connection that still answers, and that sent nothing since its
+    // last answer but what HTTP/2 allows.
     internal fun takeLive(origin: String): Pooled? {
         while true {
             let p = take(origin) ?? return null
-            if __monotonicNanos() - p.since <= STALE {
-                return p
-            }
-            let heard = timeout(1ms) { p.wire.fill() }
-            if heard == null {
-                return p
-            }
             let h2 = p.h2
-            if h2 != null and heard.ok() == true {
-                let lives = timeout(1s) { heardAll(p, h2) }
-                if lives == true {
-                    return p
-                }
+            let lives = if h2 == null { p.wire.isQuiet() } else { (timeout(1s) { heardAll(p, h2) }) == true }
+            if lives {
+                return p
             }
             p.conn.close()
         }
@@ -183,7 +170,6 @@ pub class Client(
     }
 
     internal fun keep(p: Pooled) {
-        p.since = __monotonicNanos()
         if idle.count >= maxIdle {
             closePooled(idle.removeAt(0))
         }
@@ -229,7 +215,7 @@ pub class Client(
         var responses: List<Response> = []
         var open = true
         for r in requests {
-            if not open {
+            if not open or (not responses.isEmpty and not p.wire.isQuiet()) {
                 p.conn.close()
                 let fresh = connect(Url.parse(r.url)?)?
                 match exchange(fresh, origin, requests.drop(responses.count)) {
@@ -256,15 +242,23 @@ pub class Client(
     }
 }
 
-// Handle the frames that came while the connection was idle: whether it can
-// take another request.
+// Handle the frames that came since the last answer: whether the connection
+// can take another request. One for a stream that is not open yet is an
+// error now, and would be taken for the answer once it is.
 fun heardAll(p: Pooled, h2: H2Conn): Bool {
-    while p.wire.hasBuffered {
-        if h2.step().ok() != true {
-            return false
+    while not h2.goingAway {
+        if p.wire.hasBuffered {
+            if h2.step().ok() != true {
+                return false
+            }
+        } else {
+            let more = __withoutWaiting { p.wire.fill() } ?? return true
+            if more.ok() != true {
+                return false
+            }
         }
     }
-    return not h2.goingAway
+    return false
 }
 
 internal fun originOf(u: Url): String = "${u.scheme}://${u.host}:${u.port}"
