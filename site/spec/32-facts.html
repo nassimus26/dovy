@@ -241,7 +241,8 @@ type Name = String where it.byteCount in 1..200</code></pre></div>
 <p>What the name adds is a fact: a value of type <code>Port</code> satisfies the condition, for as long as it has that type. For a type that must not mix with <code>Int</code> at all, a one-field <code>value</code> is still the tool.</p>
 </details></li>
 <li><strong>From <code>Int</code> to <code>Port</code>.</strong> An <code>Int</code> is accepted where a <code>Port</code> is expected when the condition is a fact at that point. Otherwise the compiler checks it there (32.8).<details class="more"><summary>Read more</summary>
-<p>A constant is checked while compiling: <code>let p: Port = 0</code> is an error. Code after a call that never returns, such as <code>fail("no")</code>, is not reached, so no condition is refused there.</p>
+<p>An <code>Int?</code> given where a <code>Port?</code> is expected, <code>let p: Port? = text.toInt()</code>, is checked when it is not null. A constant is checked while compiling: <code>let p: Port = 0</code> is an error.</p>
+<p>Code after a call that never returns, such as <code>fail("no")</code>, is not reached, so no condition is refused there.</p>
 </details></li>
 <li><strong>Tests.</strong> <code>x is Port</code> tests the condition and gives the fact in the branch where it holds, as <code>x is Circle</code> does; <code>x as? Port</code> is a <code>Port?</code>, <code>x as Port</code> fails with the condition and the value. <code>Port(x)</code> converts like <code>Int(x)</code> and then checks the condition, as <code>u16(x)</code> checks its range.</li>
 <li><strong>Arithmetic gives the base type.</strong> <code>port + 1</code> is an <code>Int</code>, known to lie in 2..65536. It is a <code>Port</code> again only where that is asked and proved or checked.</li>

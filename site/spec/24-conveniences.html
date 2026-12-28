@@ -1675,6 +1675,7 @@ fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
 <p>The loaded paths flow through <code>let</code>, <code>if</code>, <code>match</code> and collections like a narrowed nullable type does (2.9), and <code>copy</code> keeps them.</p>
 <p><code>load(c, "orders")</code> reads the orders again: what was loaded below them, their lines, is loaded again only when the path names it, and the other relations of <code>c</code> stay.</p>
 <p>A repository written by hand, such as one that keeps its rows in a list for a test, promises the same: what it gives in place of <code>insert</code>, <code>save</code>, <code>load</code> or a method with <code>@Load</code> is tested where the method returns, unless the compiler knows it has the relations, and a row without one stops the program there, naming the method and the relation.</p>
+<p>Where the row given holds an empty list, nothing tells which relations its rows would have had, so the rows given in its place need all of theirs.</p>
 <p><strong>Writing.</strong> Values are immutable, so a change is a new value: <code>customers.save(c.copy(name = "Ada"))</code>.</p>
 <p>A value read from the database carries a snapshot of the columns it was read with, and <code>save</code> updates only the columns that differ, and only when something differs; a value never read (no snapshot) is inserted.</p>
 <p>A <code>@Version</code> field makes the update optimistic: it adds <code>where version = ?</code>, increments the field, and returns <code>Err(Conflict)</code> when another writer got there first.</p>
