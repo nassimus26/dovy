@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The longest and shortest `Duration` come back from Protocol Buffers
+// (17.6), one nanosecond more is an error, and a key given twice in a YAML
+// mapping between braces is one too, as in the other form.
+
+import encoding.binary.{Id}
+import proto
+import time.{Instant}
+import yaml
+
+value Wait(@Id(1) time: Duration)
+value Moment(@Id(1) at: Instant)
+value Parts(@Id(1) seconds: Int, @Id(2) nanos: Int)
+value Written(@Id(1) time: Parts)
+
+fun main() {
+    for n in [
+        9223372036854775807,
+        (-9223372036854775807 - 1),
+        (-9223372036854775807 - 1) + 1,
+        9223372036854775807 - 1,
+        -1,
+        0,
+        999999999,
+        -1000000000,
+    ] {
+        let wait = proto.decode<Wait>(proto.encode(Wait(Duration(n)))) == Ok(Wait(Duration(n)))
+        let moment =
+            proto.decode<Moment>(proto.encode(Moment(Instant(n)))) == Ok(Moment(Instant(n)))
+        print("$n $wait $moment")
+    }
+    for (s, n) in [
+        (9223372036, 854775807),
+        (9223372036, 854775808),
+        (-9223372036, -854775808),
+        (-9223372036, -854775809),
+        (9223372036854775807, 0),
+        ((-9223372036854775807 - 1), 0),
+        (1, -1),
+    ] {
+        print(proto.decode<Wait>(proto.encode(Written(Parts(s, n)))))
+    }
+    for text in ["c: {g: 1, g: 2}", "c:\n  g: 1\n  g: 2", "c: {g: 1, h: {g: 2}}"] {
+        print(yaml.parse(text))
+    }
+}

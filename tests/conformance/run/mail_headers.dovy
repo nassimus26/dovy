@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `mail` (17.2) and headers a reader would take for something else: a field
+// whose name is not one, or a word longer than a line, is refused before
+// anything is sent; a subject or a name that looks encoded is encoded; a
+// file name keeps its quotes and backslashes.
+
+import mail
+import mail.{Address, Attachment, Message, Security, Smtp}
+
+fun why(name: String, value: String): String {
+    let m = Message(
+        Address("a@example.com"),
+        [Address("b@example.com")],
+        "Hi",
+        headers = [(name, value)],
+    )
+    // Nothing listens there: a message that is not refused fails to connect.
+    return match mail.send(Smtp("127.0.0.1", 1, Security.None, timeout = 1s), m) {
+        Ok(_)  -> "sent"
+        Err(e) -> if e.message.contains("cannot name") or e.message.contains("998") { e.message } else { "not refused" }
+    }
+}
+
+fun main() {
+    for name in ["X-Good", "", "X Bad", "X:Bad", "X-é", "X-A\r\nBcc: eve@example.com\r\nX-B"] {
+        print(why(name, "1"))
+    }
+    print(why("X-Long", "x".repeat(990)))
+    print(why("X-Long", "x".repeat(999)))
+
+    let m = Message(
+        Address("a@example.com", "=?utf-8?q?x?="),
+        [Address("b@example.com", "Ann")],
+        "=?utf-8?q?x?=",
+        text = "Hi",
+        attachments = [Attachment("a \"b\" c\\d.txt", "text/plain", "x".bytes()), Attachment("plain.txt", "text/plain", "x".bytes())],
+    )
+    for line in mail.mime(m).split("\r\n") {
+        if line.startsWith("From:") or line.startsWith("To:") or line.startsWith("Subject:") or line.contains("name") {
+            print(line)
+        }
+    }
+    let long = Message(Address("a@example.com"), [Address("b@example.com")], "y".repeat(2000), text = "Hi")
+    print(mail.mime(long).split("\r\n").all({ it.byteCount <= 78 }))
+}
