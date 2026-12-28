@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2) in the members of traits and in what an
+// `open` method takes and gives: a call through the trait or the parent
+// checks what is written there. An implementation may ask less and give
+// more, and one that does not write its result gives what the trait says.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Small = Int where it < 10
+
+fun number(s: String): Int = s.toInt() ?? 0
+fun wants(p: Port): Int = p
+
+trait Listener {
+    fun listen(port: Port): Port
+    fun wide(low: Low): Port
+    fun more(port: Port): Int = port + 1
+    get at: Port
+}
+trait Least { static fun least(p: Port): Low }
+
+class A() : Listener, Least {
+    pub fun listen(port: Port): Port = number("0")
+    pub fun wide(low: Port): Low = 5
+    pub get at: Port = 8
+    pub static fun least(p: Int): Low = 3
+}
+
+class B(let n: Int) : Listener, Least {
+    pub fun listen(port: Int): Low = 9
+    fun wide(low: Int) = n
+    override fun more(port: Port): Int = port + 2
+    get at = n
+    pub static fun least(p: Port): Low = 4
+}
+
+extend Int : Listener2 {
+    fun listen(port: Port): Port = port
+}
+trait Listener2 { fun listen(port: Port): Port }
+
+
+open class Base() {
+    pub open fun f(p: Low): Port = p
+}
+class Sub() : Base() {
+    pub override fun f(p: Port): Low = super.f(1)
+}
+fun any(l: any Listener, n: Int): Int = l.listen(n)
+fun each<T: Listener + Least>(l: T, n: Int): Int = l.wide(n) + wants(l.at) + wants(T.least(n))
+fun failed(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(n) -> print("gives $n")
+        Err(e) -> print(e.message)
+    }
+}
+fun main() {
+    failed { any(A(), 1) }
+    failed { any(B(0), 0) }
+    failed { any(B(0), 5) }
+    failed { each(B(0), 5) }
+    failed { each(A(), 5) }
+    failed { each(A(), 5000) }
+    failed { A().more(number("0")) }
+    failed { B(3).more(number("0")) }
+    failed { Sub().f(number("5")) }
+    let b: Base = Sub()
+    failed { b.f(number("2000")) }
+    failed { 5.listen(number("0")) }
+}

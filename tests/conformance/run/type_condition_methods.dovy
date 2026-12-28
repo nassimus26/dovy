@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition (32.2) as the parameters and the results of
+// methods, static functions, properties and extensions: checked where they
+// are called, and where the function gives its result.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Small = Int where it < 10
+type Names = List<String> where it.count > 0
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] { return false }
+    }
+    return true
+}
+type Ordered = List<Int> where isOrdered(it)
+
+fun number(s: String): Int = s.toInt() ?? 0
+
+fun wants(p: Port): Int = p
+
+class Server(let name: String, var at: Port) {
+    pub fun bind(port: Port, extra: Port = 80): Int {
+        at = port
+        return port + extra
+    }
+    pub fun port(): Port = at
+    pub fun next(by: Int): Port = at + by
+    pub static fun standard(port: Port): Server = Server("s", port)
+    pub get first: Port = 80
+    pub get computed: Port {
+        return number("0")
+    }
+    pub fun raised(by: Small): Int
+        requires by > 0
+    {
+        return at + by
+    }
+    pub fun reset(p: inout Port) { p = 80 }
+}
+
+fun Int.asPort(): Port = self
+fun Int.shifted(by: Small): Int = self + by
+fun String.repeated(names: Names): String = names[0] + self
+
+value Pair(a: Int, b: Int) {
+    pub fun plus(o: Pair): Pair = Pair(a + o.a, b + o.b)
+    pub fun scaled(by: Small): Pair = Pair(a * by, b * by)
+    pub mut fun grow(by: Small) { a += by }
+}
+
+enum Shape {
+    Dot
+    Line(n: Int)
+    pub fun size(at: Low): Int = at
+}
+
+class Sorted() {
+    pub fun least(xs: Ordered): Int = xs[0]
+}
+
+class Box<T>(let x: T) {
+    pub fun with(p: Port): T {
+        print(p)
+        return x
+    }
+}
+
+fun failed(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(n) -> print("gives $n")
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let s = Server("a", 80)
+    print(s.bind(443))
+    print(s.bind(443, extra = 8))
+    print(wants(s.port()))
+    let p = s.port()
+    print(wants(p))
+    print(wants(s.first))
+    failed { s.bind(number("70000")) }
+    failed { s.bind(1, number("0")) }
+    failed { s.next(70000) }
+    failed { s.computed }
+    failed { Server.standard(number("0")).port() }
+    failed { number("0").asPort() }
+    failed { 5.shifted(number("10")) }
+    print(5.shifted(3))
+    print("x".repeated(["a"]))
+    failed { "x".repeated(["a"].filter { it == "zz" }).byteCount }
+    failed { s.raised(number("12")) }
+    failed { s.raised(number("0")) }
+    print(s.raised(4))
+    var port: Port = 9
+    s.reset(&port)
+    print(port)
+    var q = Pair(1, 2)
+    q.grow(3)
+    failed { q.scaled(number("11")).a }
+    print(q)
+    print(Shape.Dot.size(22))
+    let xs = [1, 2, 3]
+    if isOrdered(xs) { print(Sorted().least(xs)) }
+    print(Sorted().least(Ordered(xs)))
+    failed { Box("t").with(number("0")).byteCount }
+    let maybe: Server? = s
+    print(maybe?.bind(number("7")) ?? 0)
+    print([1, 2].map { s.bind(it) })
+}
