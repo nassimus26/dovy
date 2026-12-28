@@ -78,6 +78,18 @@ pub extern "C" fn dovy_rt_main_closed(argc: i32, argv: W, entry: W) -> i32 {
     dovy_rt_main(argc, argv, entry)
 }
 
+/// The names a program built with `[profile] monitor = false` enters
+/// through (chapter 20.6): nothing watches a program here.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_bare(argc: i32, argv: W, entry: W) -> i32 {
+    dovy_rt_main(argc, argv, entry)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_closed_bare(argc: i32, argv: W, entry: W) -> i32 {
+    dovy_rt_main(argc, argv, entry)
+}
+
 /// Set the hash keys: called once, before any code of the program.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_init() {

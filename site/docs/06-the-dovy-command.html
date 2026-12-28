@@ -375,6 +375,7 @@ dev = "run --watch"</code></pre></div>
 <div class="table"><table>
 <tr><th>Section</th><th>What it holds</th></tr>
 <tr><td><code>[profile] flight-recorder</code></td><td><code>false</code> turns the flight recorder off in this program; <code>{ rate = 50, size = "8 MB" }</code> sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB).<details class="more"><summary>Read more</summary><ul><li>A program that never waits and starts no task has no recorder</li></ul></details></td></tr>
+<tr><td><code>[profile] monitor</code></td><td><code>false</code> builds the program without what answers <code>dovy monitor</code> and <code>dovy profile</code>, and without the flight recorder: it is 55 to 75 KB smaller, and those commands say that it does not answer</td></tr>
 <tr><td><code>[workspace]</code></td><td>Several projects built together, with one <code>dovy.lock</code> at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; <code>[workspace.groups]</code> names sets of members</td></tr>
 <tr><td><code>[c-dependencies]</code></td><td>C and C++ libraries from vcpkg, Conan, Git or the system</td></tr>
 <tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>

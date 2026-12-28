@@ -686,7 +686,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         rt_sig.params.push(AbiParam::new(cx.ptr));
         let rt = cx
             .module
-            .declare_function("dovy_rt_main", Linkage::Import, &rt_sig)
+            .declare_function(dovy_codegen::runtime_main(false), Linkage::Import, &rt_sig)
             .map_err(|e| err("declaring the runtime's main")(&e))?;
         ctx.func.signature = sig;
         ctx.func.name = UserFuncName::user(0, program.functions.len() as u32 + 1);

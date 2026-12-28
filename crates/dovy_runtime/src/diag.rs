@@ -137,6 +137,7 @@ pub(crate) unsafe fn walk(sp: usize, fp: usize, high: usize, out: &mut [usize; D
 )))]
 mod os {
     pub fn init() {}
+    pub fn use_monitor() {}
     #[inline]
     pub fn wanted() -> bool {
         false
@@ -268,6 +269,33 @@ mod os {
             // SAFETY: a C string; no other thread runs yet.
             unsafe { unsetenv(ENDS_NAME.as_ptr().cast()) };
         }
+        let begin = BEGIN.load(Ordering::Relaxed);
+        if !begin.is_null() {
+            // SAFETY: only `use_monitor` stores here, a `fn()`.
+            let begin: fn() = unsafe { core::mem::transmute(begin) };
+            begin();
+        }
+    }
+
+    /// What answers `dovy monitor` and `dovy profile`, and the flight
+    /// recorder, are part of a program that enters the runtime through
+    /// `dovy_rt_main`: one built with `[profile] monitor = false` does
+    /// not, and their code is left out of it (chapter 20.6).
+    ///
+    /// Both have a name outside the runtime, so that nothing built with it
+    /// takes what they hold for known: the code they name would then stay
+    /// in every program.
+    #[unsafe(export_name = "dovy_rt_monitor_begin")]
+    static BEGIN: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+    #[unsafe(export_name = "dovy_rt_monitor_thread")]
+    static THREAD: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+    pub fn use_monitor() {
+        BEGIN.store(begin as fn() as *mut (), Ordering::Relaxed);
+        THREAD.store(start_thread as fn() as *mut (), Ordering::Relaxed);
+    }
+
+    fn begin() {
         if sys::env_value(b"DOVY_DIAGNOSTICS\0") != Some(b"off") {
             let quit = sys::handle_free(SIGQUIT, on_signal);
             let attach = sys::handle_free(SIGURG, on_signal);
@@ -288,7 +316,13 @@ mod os {
     #[inline]
     pub fn start() {
         if STATE.load(Ordering::Relaxed) == 0 && TAKEN.load(Ordering::Relaxed) {
-            start_thread();
+            // `TAKEN` is set only by a program that has the thread's code.
+            let thread = THREAD.load(Ordering::Relaxed);
+            if !thread.is_null() {
+                // SAFETY: only `use_monitor` stores here, a `fn()`.
+                let thread: fn() = unsafe { core::mem::transmute(thread) };
+                thread();
+            }
         }
     }
 

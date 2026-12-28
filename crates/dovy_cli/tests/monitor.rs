@@ -238,3 +238,49 @@ fn the_flight_recorder_follows_the_manifest() {
     let (n, gap, said) = dump("flight-recorder = { rate = 100 }", None);
     assert!(n > 1 && gap < Some(40), "{n} {gap:?} {said}");
 }
+
+/// `[profile] monitor = false` in `dovy.toml` (chapter 20.6): the program
+/// is built without what answers `dovy monitor`, is smaller for it, runs
+/// the same and is told apart; without the setting it answers.
+#[test]
+fn a_program_is_built_without_the_monitor_when_asked() {
+    let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("monitor-setting");
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("src/main.dovy"), "fun main() {\n    print(\"started\")\n    sleep(60s)\n}\n").unwrap();
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/monitor"), "dovy-monitor-setting");
+    // The size of the program built with `setting`, and what
+    // `dovy monitor` says of it while it runs.
+    let watched = |setting: &str| {
+        std::fs::write(
+            app.join("dovy.toml"),
+            format!("[package]\nname = \"quiet\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
+        )
+        .unwrap();
+        let built = dovy().args(["build", "--release", "-o", "quiet"]).current_dir(&app).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let size = std::fs::metadata(app.join("quiet")).unwrap().len();
+        let mut c = Command::new(app.join("quiet"));
+        c.env_remove("DOVY_DIAGNOSTICS").stdout(Stdio::piped());
+        let mut child = Running(c.spawn().unwrap());
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "started\n");
+        let pid = child.0.id().to_string();
+        let out = dovy().env("DOVY_MONITOR", &tool).args(["monitor", &pid, "--once"]).output().unwrap();
+        assert!(child.0.try_wait().unwrap().is_none(), "attaching ended the program built with `{setting}`");
+        (size, String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (with, said) = watched("monitor = true");
+    assert!(said.contains("Fibers"), "{said}");
+    let (without, said) = watched("monitor = false");
+    assert!(said.contains("does not answer") && said.contains("monitor = false"), "{said}");
+    assert!(without + 30_000 < with, "{without} bytes without the monitor, {with} with it");
+    std::fs::write(
+        app.join("dovy.toml"),
+        "[package]\nname = \"quiet\"\nversion = \"0.1.0\"\n\n[profile]\nmonitor = 1\n",
+    )
+    .unwrap();
+    let refused = dovy().arg("build").current_dir(&app).output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("monitor = 1: write true or false"));
+}
