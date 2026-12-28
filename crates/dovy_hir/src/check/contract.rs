@@ -16,9 +16,11 @@ use super::known::Linear;
 use super::typetest::a;
 use crate::collect::Item;
 use crate::contracts::kinds::enum_of;
+use crate::contracts::state::fields_of;
 use crate::contracts::{Asks, Clause, Named, Said};
 use crate::{
-    Arm, BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, IntTy, InterpPart, Lit, LocalId, Logic, PatKind, Stmt, Ty,
+    AdtKind, Arm, BinOp, Builtin, Expr, ExprId, ExprKind, FuncId, FuncKind, IntTy, InterpPart, Lit, LocalId, Logic,
+    PatKind, Stmt, Ty,
 };
 
 /// The clauses a call must meet, settled where its statement stands.
@@ -81,6 +83,31 @@ fn filled(said: &Said, holds: bool, named: &[Named], out: &mut Vec<(usize, Optio
 }
 
 impl BodyCk<'_> {
+    /// The object of which `e` reads a field, and the number of the field,
+    /// where it is a place: any field of a value, a `let` field of a class,
+    /// and one in the header of a trait, which its property reads.
+    pub(super) fn field_read(&self, e: ExprId) -> Option<(ExprId, usize)> {
+        match *self.kind(e) {
+            ExprKind::Field { base, index } => {
+                let (adt, _) = self.cx.hir.adt_of(self.ty(base))?;
+                let def = self.cx.hir.adt(adt);
+                let fixed = def.kind == AdtKind::Value || def.fields.get(index).is_some_and(|f| !f.mutable);
+                fixed.then_some((base, index))
+            }
+            ExprKind::Call { func, receiver: Some(on), .. } => {
+                let FuncKind::Trait { trait_, index } = self.cx.hir.funcs[func.0 as usize].kind else { return None };
+                let def = self.cx.hir.trait_def(trait_);
+                if def.fields.is_empty() {
+                    return None;
+                }
+                let name = &def.members.get(index).filter(|m| m.getter)?.name;
+                let at = def.fields.iter().position(|f| f.name == *name && !f.mutable)?;
+                Some((self.object_of(on), at))
+            }
+            _ => None,
+        }
+    }
+
     /// The clauses of a function expanded for its types are not checked.
     pub(super) fn refuse_reflective(&mut self, func: FuncId, name: &str, range: TextRange) {
         if self.cx.hir.contracts.contains_key(&func) {
@@ -605,7 +632,12 @@ impl BodyCk<'_> {
     fn part_ty(&mut self, ty: Ty, path: &[usize]) -> Ty {
         let mut ty = ty;
         for &index in path {
-            let Some((adt, args)) = self.cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return ty };
+            let Some((adt, args)) = self.cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else {
+                // A field in the header of a trait.
+                let Some((raw, s)) = fields_of(&self.cx.hir, ty).map(|(all, s)| (all[index].ty, s)) else { return ty };
+                ty = self.cx.hir.subst(raw, &s);
+                continue;
+            };
             let raw = self.field_ty(adt, index);
             let s: Vec<_> = self.cx.hir.adt(adt).generics.iter().copied().zip(args).collect();
             ty = self.cx.hir.subst(raw, &s);
@@ -618,7 +650,14 @@ impl BodyCk<'_> {
     fn part_read(&mut self, base: ExprId, path: &[usize], asks: Asks, range: TextRange) -> ExprId {
         let mut read = base;
         for &index in path {
-            let ty = self.part_ty(self.ty(read), &[index]);
+            let of = self.ty(read);
+            if self.cx.hir.adt_of(of).is_none()
+                && let Some(name) = fields_of(&self.cx.hir, of).map(|(all, _)| all[index].name.clone())
+            {
+                read = self.member_of(read, &name, range, range);
+                continue;
+            }
+            let ty = self.part_ty(of, &[index]);
             read = self.alloc(ExprKind::Field { base: read, index }, ty, range);
         }
         match asks {

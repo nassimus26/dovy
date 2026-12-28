@@ -433,14 +433,8 @@ internal class ClauseReader(
                     at = i
                 }
             }
-            if at >= 0 and word == "self" {
-                return notCalled(e, "a clause does not call a predicate on the object of a method yet")
-            }
             if at >= 0 and params[at].isLazy {
                 return notCalled(e, "`$word` is `lazy`: a clause that names it would evaluate it")
-            }
-            if at >= 0 and params[at].isInout {
-                return notCalled(e, "a clause does not call a predicate on an `inout` parameter yet, and `$word` is one")
             }
             if at < 0 and word == "result" and result == null {
                 return notCalled(e, "`result` is what the function gives, which a `requires` cannot name")
@@ -1013,7 +1007,7 @@ internal class ClauseReader(
             return own
         }
         let what = match {
-            name == "self"  -> "`self` is named in a clause of a method or an extension, not yet of a member of a trait"
+            name == "self"  -> "`self` is named in a clause of a method, an extension or a member of a trait"
             receiver() >= 0 -> "a clause names the function's parameters and the fields of its object, not `$name`"
             else            -> "a clause names the function's parameters, and `$name` is not one"
         }
@@ -1058,14 +1052,23 @@ extend Collector {
     }
 
     // The object of the method, which a clause names as a parameter: `self`.
-    fun receiverOf(def: FuncDef): Param? {
+    internal fun receiverOf(def: FuncDef): Param? {
         let ty = match def.kind {
             FuncKind.Method    -> self.selfOf(def.owner)
             FuncKind.MutMethod -> self.selfOf(def.owner)
             FuncKind.Extension -> def.recv
+            FuncKind.Member     -> Type(TypeKind.Param, program.traits[def.owner].selfParam)
             else               -> return null
         }
-        return Param("self", ty, -1, def.kind == FuncKind.MutMethod, false, false)
+        var changes = def.kind == FuncKind.MutMethod
+        if def.kind == FuncKind.Member {
+            let all = program.traits[def.owner].members
+            if def.index >= all.count or all[def.index].isStatic {
+                return null
+            }
+            changes = all[def.index].mutates
+        }
+        return Param("self", ty, -1, changes, false, false)
     }
 
     // The field `name` of `t`, or why a clause of `u` cannot read it.
@@ -1073,7 +1076,7 @@ extend Collector {
         let refuse = { why: String, help: String -> FieldFound(-1, t, why, help) }
         let adt = program.types.adtOf(t)
         if adt < 0 {
-            return refuse("is not a sum a clause can state", "")
+            return traitField(u, t, name)
         }
         let def = program.adts[adt]
         let m = members[adt][name] ?? return refuse("$NO_SUCH: `${def.name}` has no field of that name", "")
@@ -1090,13 +1093,48 @@ extend Collector {
         if def.kind != AdtKind.Value and field.mutable {
             return refuse("is a `var` field of a class, which code out of sight can change", "a clause names a `let` field, or a field of a value (32.5)")
         }
-        if field.ty.kind == TypeKind.Error {
-            return refuse("has no written type", "write the type of the field")
+        return typedField(m.id, field.ty)
+    }
+
+    fun typedField(index: Int, t: Type): FieldFound = match t.kind {
+        TypeKind.Error -> FieldFound(-1, t, "has no written type", "write the type of the field")
+        TypeKind.Param -> FieldFound(-1, t, "has a type its value chooses, and a clause compares integers", "")
+        else           -> FieldFound(index, t)
+    }
+
+    // The field `name` in the header of a trait of `t`: a type parameter
+    // with that bound, `Self`, or `any Entity`.
+    fun traitField(u: UnreadClauses, t: Type, name: String): FieldFound {
+        let refuse = { why: String, help: String -> FieldFound(-1, t, why, help) }
+        let boxed = program.types.dynOf(t)
+        if t.kind != TypeKind.Param and boxed == null {
+            return refuse("is not a sum a clause can state", "")
         }
-        if field.ty.kind == TypeKind.Param {
-            return refuse("has a type its value chooses, and a clause compares integers", "")
+        let of = stateOf(program, t)
+        if of == null {
+            let shown = if boxed == null then program.params[t.id].name else "any ${program.traits[boxed.id].name}"
+            return refuse("$NO_SUCH: `$shown` has no field of that name", "")
         }
-        return FieldFound(m.id, field.ty)
+        let def = program.traits[of.id]
+        for (i, field) in def.fields.indexed() {
+            if field.name != name {
+                continue
+            }
+            let f = program.funcs[u.func]
+            let isWithin = f.kind == FuncKind.Member and f.owner == of.id
+            let v = traitFieldVis["${of.id}.$name"]
+            if not isWithin and (v == Vis.Private or v == Vis.Protected) {
+                return refuse("is private to `${def.name}`", "mark it `pub` or `internal` to use it outside `${def.name}`")
+            }
+            if field.mutable {
+                return refuse("is a `var` field of a trait, which code out of sight can change", "a clause names a `let` field, or a field of a value (32.5)")
+            }
+            return typedField(i, givenFor(field.ty, def.generics, of.args))
+        }
+        if def.members.any({ m -> m.name == name and m.getter }) {
+            return refuse("is computed at each read, and a clause reads a field", "name the fields it is made from")
+        }
+        return refuse("$NO_SUCH: `${def.name}` has no field of that name", "")
     }
 
     // Whether the function sees the member `name` of `adt`, as its body

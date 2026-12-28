@@ -275,7 +275,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var traitStates: Map<Int, Int> = [:]
     internal var traitStateRefs: Map<Int, TraitRef> = [:]
     // The visibility written on each field of a trait, by "trait.name".
-    var traitFieldVis: Map<String, Vis> = [:]
+    internal var traitFieldVis: Map<String, Vis> = [:]
     // Per trait with fields: the function computing them from its header
     // arguments, and the value type holding them.
     internal var traitInits: Map<Int, Int> = [:]
@@ -4511,11 +4511,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         parentParts()
         fieldsKnown = true
+        // A clause reads the fields a type parameter has by its bounds.
+        resolveBounds()
         self.readClauses()
         self.resolvePredicates()
         self.inheritContracts()
         self.inheritConds()
-        resolveBounds()
         resolveDefaults()
         showTrait = preludeTrait("Show")
         eqTrait = preludeTrait("Eq")

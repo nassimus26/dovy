@@ -11,6 +11,7 @@
 pub mod compat;
 pub(crate) mod fields;
 pub(crate) mod kinds;
+pub(crate) mod state;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -439,16 +440,8 @@ impl Reader<'_> {
             }
             let word = e.text().to_string();
             given.push(match self.params.iter().position(|p| p.name == word) {
-                Some(_) if word == "self" => {
-                    return refuse(&e, "a clause does not call a predicate on the object of a method yet".into());
-                }
                 Some(i) if self.params[i].lazy => {
                     return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
-                }
-                Some(i) if self.params[i].inout => {
-                    let what =
-                        format!("a clause does not call a predicate on an `inout` parameter yet, and `{word}` is one");
-                    return refuse(&e, what);
                 }
                 Some(i) => Given::Param(i),
                 None if word == "result" && self.result.is_some() => Given::Result,
@@ -895,7 +888,7 @@ impl Reader<'_> {
                     }
                 }
                 let what = if name == "self" {
-                    "`self` is named in a clause of a method or an extension, not yet of a member of a trait".into()
+                    "`self` is named in a clause of a method, an extension or a member of a trait".into()
                 } else if self.receiver().is_some() {
                     format!("a clause names the function's parameters and the fields of its object, not `{name}`")
                 } else {

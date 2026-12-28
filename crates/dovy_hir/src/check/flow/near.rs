@@ -334,6 +334,13 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             }
             _ => false,
         },
+        ExprKind::Call { .. } if measured && ck.field_read(e).is_some() => match field_of(ck, e) {
+            Some((l, _)) => {
+                out.push(l);
+                true
+            }
+            None => false,
+        },
         ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
         ExprKind::Binary(_, a, b) => int && reads(ck, *a, out) && reads(ck, *b, out),
         ExprKind::Call { func, .. } if is_bound(ck, *func) => {

@@ -32,8 +32,8 @@ use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Asks, Clause, Named};
 use crate::facts_report::{self, Held, Listed};
 use crate::{
-    AdtId, AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId,
-    PatKind, Stmt, Ty, UnOp,
+    AdtId, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind,
+    Stmt, Ty, UnOp,
 };
 
 mod near;
@@ -535,16 +535,11 @@ fn field_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
                 path.reverse();
                 return Some((l, path));
             }
-            ExprKind::Field { base, index } => {
-                let (adt, _) = ck.cx.hir.adt_of(ck.ty(base))?;
-                let def = ck.cx.hir.adt(adt);
-                if def.kind != AdtKind::Value && def.fields.get(index).is_none_or(|f| f.mutable) {
-                    return None;
-                }
+            _ => {
+                let (base, index) = ck.field_read(at)?;
                 path.push(index);
                 at = base;
             }
-            _ => return None,
         }
     }
 }
@@ -837,7 +832,10 @@ impl Flow<'_, '_> {
         if !self.tests.follows(l) || !self.is_place(l) {
             return None;
         }
-        let cond = self.ck.assigned_cond(e);
+        let cond = match self.ck.kind(e) {
+            ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
+            _ => self.ck.assigned_cond(e),
+        };
         let key = if count { Key::FieldCount(l, path) } else { Key::Field(l, path) };
         let p = self.place_held(key, ty, cond);
         self.places[p].seen.get_or_insert(e);
@@ -1212,6 +1210,12 @@ impl Flow<'_, '_> {
             ExprKind::Call { func, receiver, args, .. } => {
                 let (func, receiver) = (*func, *receiver);
                 let args: SmallVec<[(usize, ExprId); 4]> = SmallVec::from_slice(args);
+                // A field in the header of a trait is read by its property.
+                if self.ck.field_read(e).is_some()
+                    && let Some(v) = self.read_field(e, ty)
+                {
+                    return Some(v);
+                }
                 return self.call(e, func, receiver, &args);
             }
             ExprKind::Block { stmts, tail } => {
@@ -1986,7 +1990,7 @@ impl Flow<'_, '_> {
         let ty = self.ck.ty(e);
         match *self.ck.kind(e) {
             ExprKind::Local(l) => self.read(l, ty),
-            ExprKind::Field { .. } => self.read_field(e, ty),
+            ExprKind::Field { .. } | ExprKind::Call { .. } => self.read_field(e, ty),
             _ => None,
         }
     }
@@ -2424,7 +2428,11 @@ impl Flow<'_, '_> {
                 });
             }
             let value = |f: &mut Self, i: Option<usize>| match i {
-                Some(i) => args.iter().find(|a| a.0 == i).and_then(|a| f.opaque.given.get(&a.1).copied()),
+                Some(i) => {
+                    let a = args.iter().find(|a| a.0 == i)?.1;
+                    // An `inout` parameter is what its place holds now.
+                    if f.ck.takes_inout(func, i) { f.value_at(a) } else { f.opaque.given.get(&a).copied() }
+                }
                 None => gave,
             };
             if let Some(calls) = self.calls_of(&c, value)

@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause of a trait's member cannot say of the object, and the calls
+// that can never meet one (chapter 32.6).
+
+trait Entity(pub id: Int, name: String, pub var version: Int = 0) {
+    get size: Int
+
+    // Code out of sight can change it.
+    fun a(): Int
+        requires version > 0
+
+    // Computed at each read.
+    fun b(): Int
+        requires size > 0
+
+    // Nothing of that name.
+    fun c(): Int
+        requires self.key > 0
+
+    // Known while compiling.
+    fun d(): Int
+        requires self is Sku
+
+    fun e(): Int
+        requires id > 1
+        ensures result > 0
+
+    static fun f(): Int
+        requires id > 1
+}
+
+value Sku(id: Int) : Entity(id, "a") {
+    get size: Int = 1
+    fun a(): Int = 1
+    fun b(): Int = 1
+    fun c(): Int = 1
+    fun d(): Int = 1
+    pub fun e(): Int = 0
+    static fun f(): Int = 1
+}
+
+// A field that is not `pub` is the trait's own.
+fun long(e: any Entity): Bool
+    requires e.name.byteCount > 3
+{
+    return true
+}
+
+fun none<T>(t: T): Bool
+    requires t.id > 3
+{
+    return true
+}
+
+fun pick<T: Entity>(t: T): Int
+    requires t.id > 3
+{
+    return t.e()
+}
+
+fun main() {
+    let s = Sku(1)
+    if s.id < 2 {
+        print(s.e())
+        print(pick(s))
+    }
+    let e: any Entity = s
+    if e.id == 0 {
+        print(e.e())
+    }
+}

@@ -15,6 +15,7 @@ use super::{Flow, Key, Linear, Stamps, Unnamed, is_temp};
 use crate::check::BodyCk;
 use crate::collect::Source;
 use crate::contracts::kinds::enum_of;
+use crate::contracts::state::fields_of;
 use crate::contracts::{Asks, Named};
 use crate::facts_report;
 use crate::{AdtKind, BinOp, ExprId, ExprKind, FuncId, FuncKind, Lit, LocalId, Ty};
@@ -72,15 +73,16 @@ impl Parts {
                     continue;
                 }
             }
-            match ck.kind(e) {
-                ExprKind::Field { .. } => {
-                    let ty = ck.ty(e);
-                    let count = !matches!(ty, Ty::Int(_) | Ty::Float(_));
-                    if let Some((l, path)) = path_of(ck, e) {
-                        let asks = if count { Asks::Count } else { Asks::Itself };
-                        ask(l, Asked { path, asks, ty: if count { Ty::INT } else { ty } });
-                    }
+            if ck.field_read(e).is_some() {
+                let ty = ck.ty(e);
+                let count = !matches!(ty, Ty::Int(_) | Ty::Float(_));
+                if let Some((l, path)) = path_of(ck, e) {
+                    let asks = if count { Asks::Count } else { Asks::Itself };
+                    ask(l, Asked { path, asks, ty: if count { Ty::INT } else { ty } });
                 }
+                continue;
+            }
+            match ck.kind(e) {
                 ExprKind::Call { func, receiver, args, .. } => {
                     let on = ck.cx.hir.funcs[func.0 as usize].params.len();
                     let all: Vec<_> =
@@ -180,16 +182,11 @@ fn path_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
                 path.reverse();
                 return Some((l, path));
             }
-            ExprKind::Field { base, index } => {
-                let (adt, _) = ck.cx.hir.adt_of(ck.ty(base))?;
-                let def = ck.cx.hir.adt(adt);
-                if def.kind != AdtKind::Value && def.fields.get(index).is_none_or(|f| f.mutable) {
-                    return None;
-                }
+            _ => {
+                let (base, index) = ck.field_read(at)?;
                 path.push(index);
                 at = base;
             }
-            _ => return None,
         }
     }
 }
@@ -338,11 +335,8 @@ impl Flow<'_, '_> {
             return None;
         }
         for &i in path {
-            let (adt, args) = hir.adt_of(ty)?;
-            let args = args.to_vec();
-            let def = hir.adt(adt);
-            let f = def.fields.get(i)?;
-            let known: Vec<_> = def.generics.iter().copied().zip(args).collect();
+            let (fields, known) = fields_of(hir, ty)?;
+            let f = fields.get(i)?;
             (cond, ty) = (f.cond, f.ty);
             ty = hir.subst(ty, &known);
         }
@@ -353,8 +347,8 @@ impl Flow<'_, '_> {
     fn part_text(&self, base: String, ty: Ty, path: &[usize], asks: Asks) -> String {
         let (mut out, mut ty) = (base, ty);
         for &i in path {
-            let Some((adt, _)) = self.ck.cx.hir.adt_of(ty) else { break };
-            let Some(f) = self.ck.cx.hir.adt(adt).fields.get(i) else { break };
+            let Some((fields, _)) = fields_of(&self.ck.cx.hir, ty) else { break };
+            let Some(f) = fields.get(i) else { break };
             out = format!("{out}.{}", f.name);
             ty = f.ty;
         }

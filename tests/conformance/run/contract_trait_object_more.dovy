@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fields of a trait whose type has a condition, may be null or depends on a
+// type parameter, and the fields a trait has from the one it extends
+// (chapter 32.6).
+
+type Positive = Int where it > 0
+
+trait Animal(pub legs: Positive, let owner: String?) {
+    fun walk(): Int
+        requires owner != null
+        ensures result <= legs
+
+    fun bark(): Int
+        requires legs > 1
+}
+
+trait Pet(pub price: Int) {
+    fun cost(n: Int): Int
+        requires n >= price
+        ensures result <= n and result >= price
+    {
+        return n
+    }
+}
+
+trait Toy : Pet {
+    fun twice(): Int
+        requires price > 0 and price < 1000
+        ensures result > price
+    {
+        return cost(price) + price
+    }
+}
+
+value Ball(price: Int) : Toy, Pet(price)
+
+trait Holder<T>(pub items: List<T>) {
+    fun at(i: Int): T
+        requires 0 <= i and i < items.count
+    {
+        return items[i]
+    }
+}
+
+value Box(items: List<Int>) : Holder<Int>(items)
+
+value Dog(legs: Positive, owner: String?) : Animal(legs, owner) {
+    fun walk(): Int = 2
+    fun bark(): Int = 1
+}
+
+fun last<H: Holder<String>>(h: H): String
+    requires h.items.count > 0
+{
+    return h.at(h.items.count - 1)
+}
+
+fun tried(name: String, f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$name: $v")
+        Err(e) -> print("$name: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "3".toInt() ?? 0
+    let d = Dog(4, if n > 5 then "x" else null)
+    tried("walk") { d.walk() }
+    tried("walk") { Dog(4, "me").walk() }
+    tried("bark") { d.bark() }
+    let a: any Animal = Dog(1, "me")
+    tried("small") { a.walk() }
+    let b = Ball(n)
+    tried("cost") { b.cost(n) }
+    tried("cost") { b.cost(n - 1) }
+    tried("twice") { b.twice() }
+    let x = Box([1, 2, n])
+    if n < x.items.count {
+        tried("at") { x.at(n) }
+    }
+    tried("at") { x.at(n) }
+}

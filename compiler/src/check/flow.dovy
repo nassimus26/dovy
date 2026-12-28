@@ -952,7 +952,9 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let of = fieldPath(e) ?? return null
         let kind = if count then K_COUNT else K_LOCAL
-        let p = placeTyped(PlaceKey(kind, l, path = of.path), t, ck.assignedCond(e))
+        let x = body.exprs[e]
+        let cond = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
+        let p = placeTyped(PlaceKey(kind, l, path = of.path), t, cond)
         if places[p].seen < 0 {
             places[p].seen = e
         }
@@ -967,9 +969,10 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         var path: List<Int> = []
         var at = e
-        while body.exprs[at].kind == E_FIELD {
-            path.add(body.exprs[at].b)
-            at = body.exprs[at].a
+        while true {
+            let of = ck.fieldRead(at) ?? break
+            path.add(of.index)
+            at = of.base
         }
         return PartOf(l, path.reversed(), true)
     }
@@ -1478,6 +1481,11 @@ internal class FactFlow(internal ck: BodyCk) {
             return arithmetic(e, x.c, v[0], v[1], x.ty)
         }
         if k == E_CALL {
+            // A field in the header of a trait is read by its property.
+            let field = if ck.fieldRead(e) == null then null else readField(e, x.ty)
+            if field != null {
+                return field
+            }
             return called(e, x)
         }
         if k == E_LIST_LIT {
@@ -1900,7 +1908,7 @@ internal class FactFlow(internal ck: BodyCk) {
     // The count of the collection `e`, a variable or a field, as it is now.
     fun countOf(e: Int): Linear? {
         let x = body.exprs[e]
-        return if x.kind == E_LOCAL then read(x.a, x.ty) else if x.kind == E_FIELD then readField(e, x.ty) else null
+        return if x.kind == E_LOCAL then read(x.a, x.ty) else if x.kind == E_FIELD or x.kind == E_CALL then readField(e, x.ty) else null
     }
 
     // The call `e` changes a collection whose type has the condition `c`,
@@ -2808,18 +2816,19 @@ internal class FactFlow(internal ck: BodyCk) {
     ): Linear? {
         let result = if isMeasured(x.ty) then unnamed(e, x.ty) else null
         self.noteValue(e)
+        let all = ck.givenTo(x)
         let value = { n: Int ->
             if n < 0 {
                 return opaque.given[e]
             }
-            for k in 0..<x.places.count {
-                if x.places[k] == n {
-                    return opaque.given[x.items[k]]
+            for (i, a) in all {
+                if i == n {
+                    // An `inout` parameter is what its place holds now.
+                    return if ck.takesInout(x.a, i) then self.valueAt(a) else opaque.given[a]
                 }
             }
             return null
         }
-        let all = ck.givenTo(x)
         for c in ck.clausesOf(x.a, true) {
             var each: List<Linear> = []
             for n in c.named {

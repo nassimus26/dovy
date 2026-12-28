@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, Bind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
-import hir.{Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum}
+import hir.{Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum, heldFields}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
@@ -267,7 +267,10 @@ extend BodyCk {
         for index in path {
             let adt = types.adtOf(ty)
             if adt < 0 {
-                return ty
+                // A field in the header of a trait.
+                let held = heldFields(program, ty) ?? return ty
+                ty = types.subst(held.fields[index].ty, held.binds)
+                continue
             }
             let raw = self.fieldTy(adt, index) ?? return ty
             let gens = program.adts[adt].generics
@@ -511,7 +514,7 @@ extend BodyCk {
 
     // The object `receiver` gives, before it is seen as a type above its
     // own.
-    fun objectOf(receiver: Int): Int {
+    internal fun objectOf(receiver: Int): Int {
         var at = receiver
         while body.exprs[at].kind == E_UPCAST {
             at = body.exprs[at].a
@@ -679,6 +682,11 @@ extend BodyCk {
     fun partRead(base: Int, path: List<Int>, asks: Asks, start: Int, end: Int): Int {
         var read = base
         for index in path {
+            let held = if types.adtOf(ty(read)) >= 0 then null else heldFields(program, ty(read))
+            if held != null {
+                read = memberOf(read, held.fields[index].name, start, start, end)
+                continue
+            }
             let field = alloc(E_FIELD, partTy(ty(read), [index]), start, end)
             field.a = read
             field.b = index

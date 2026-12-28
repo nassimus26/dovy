@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A clause of a trait's member names the object and the fields in the
+// trait's header, which a type parameter with that bound and an `any` value
+// have too (chapters 5.3 and 32.6).
+
+trait Entity(pub id: Int, name: String, pub var version: Int = 0) {
+    fun rank(by: Int): Int
+        requires by > 0 and by <= id
+        ensures result >= by
+
+    fun half(): Int
+        requires id > 1
+    {
+        return id / 2
+    }
+
+    fun short(n: Int): Int
+        requires n < name.byteCount
+    {
+        if id > 1 {
+            print(half())
+        }
+        return n
+    }
+
+    mut fun touch()
+        requires self.id > 0
+    {
+        version += 1
+    }
+}
+
+value Sku(id: Int, code: String) : Entity(id, code) {
+    fun rank(by: Int): Int = by
+}
+
+open class Customer(id: Int, extra: Int) : Entity(id, "ada") {
+    fun rank(by: Int): Int = by + extra
+}
+
+fun first(e: any Entity): Int
+    requires e.id > 3
+{
+    return e.half() + e.rank(2)
+}
+
+fun pick<T: Entity>(t: T, n: Int): Int
+    requires n <= t.id and n > 0
+{
+    return t.rank(n)
+}
+
+fun tried(name: String, f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$name: $v")
+        Err(e) -> print("$name: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "6".toInt() ?? 0
+    let s = Sku(n, "abc")
+    tried("rank") { s.rank(2) }
+    tried("rank") { s.rank(7) }
+    tried("wrong") { Customer(9, n - 9).rank(4) }
+    tried("half") { Sku(1 + n - 6, "a").half() }
+    tried("short") { s.short(1) }
+    tried("short") { s.short(3) }
+    tried("first") { first(s) }
+    tried("first") { first(Customer(n - 4, 0)) }
+    tried("pick") { pick(s, 3) }
+    tried("pick") { pick(Customer(5, 1), n) }
+    var t = Sku(n, "abc")
+    if t.id > 3 {
+        t.touch()
+        print(first(t))
+    }
+    let e: any Entity = Customer(8, 1)
+    if e.id >= n {
+        tried("any") { e.rank(n) }
+    }
+}

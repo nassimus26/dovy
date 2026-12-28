@@ -2589,11 +2589,12 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     crate::inherit::finish(&mut cx, &adts);
     cx.fields_known = true;
+    // A clause reads the fields a type parameter has by its bounds.
+    resolve_bounds(&mut cx);
     crate::contracts::fields::read_all(&mut cx);
     crate::check::opaque::resolve(&mut cx);
     crate::contracts::inherit(&mut cx);
     crate::conds::inherit(&mut cx);
-    resolve_bounds(&mut cx);
     // Defaults no reference needed are still checked.
     let mut left: Vec<ParamId> = cx.pending_defaults.keys().copied().collect();
     left.sort();
