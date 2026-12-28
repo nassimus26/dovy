@@ -99,6 +99,9 @@ impl Parts {
         }
         for p in ck.pledges.values() {
             for n in ck.cx.hir.contracts.get(&p.func).into_iter().flatten().flat_map(|c| &c.named) {
+                if let (None, Some(l)) = (n.param, p.gave.flatten()) {
+                    ask(l, below(&[], n));
+                }
                 let Some((l, value)) = n.param.and_then(|i| p.args[i]) else { continue };
                 ask(l, below(&[], n));
                 if let Some((l, path)) = path_of(ck, seen_as(ck, value, n.asks)) {

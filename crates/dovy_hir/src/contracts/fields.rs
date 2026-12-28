@@ -13,6 +13,7 @@ use super::state::state_of;
 use super::{Clause, NO_SUCH, read};
 use crate::collect::{Cx, Member, Vis};
 use crate::conds::one_line;
+use crate::named::annotation_name;
 use crate::{AdtId, AdtKind, FuncId, FuncKind, Param, Ty};
 
 /// The clauses of a function whose signature was read.
@@ -66,7 +67,12 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
             cx.error(
                 u.file,
                 node.text_range(),
-                format!("`{word}` is checked for now only on a function with a body and no annotation"),
+                match crate::named::changes_calls(&u.decl) {
+                    Some(a) => format!("`{word}` is not checked yet on a function with `@{}`", annotation_name(&a)),
+                    None => {
+                        format!("`{word}` is checked for now only on a function with a body that the program calls")
+                    }
+                },
                 Some("write `require(...)` in the body (32.16)".into()),
             );
             return Vec::new();

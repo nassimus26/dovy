@@ -4412,14 +4412,15 @@ pub(crate) fn fun_signature(
     cx.facts_at = None;
     let ret_facts = ret_node.map(|t| crate::named::in_type(cx, file, &t, ret, &all_names)).unwrap_or_default();
     let written_ret = matches!(state, RetState::Known).then_some(ret);
-    // The compiler calls `main`, the functions of an annotation and those
-    // with an annotation itself.
-    let stated = (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
-        && !(kind == FuncKind::Free && name == "main")
-        && !name.starts_with('@')
-        && !decl.children().any(|n| n.kind() == ANNOTATION);
     // A C function is declared without a body (chapter 15.2).
     let foreign = crate::foreign::is_foreign_decl(decl);
+    // The compiler calls `main`, the functions of an annotation and most of
+    // those with an annotation itself.
+    let stated = foreign
+        || (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
+            && !(kind == FuncKind::Free && name == "main")
+            && !name.starts_with('@')
+            && crate::named::changes_calls(decl).is_none();
     if body.is_none() && !body_optional && !foreign {
         cx.error(file, range, format!("the function `{name}` has no body"), None);
     }

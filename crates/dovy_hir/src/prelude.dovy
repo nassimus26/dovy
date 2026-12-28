@@ -5806,6 +5806,23 @@ fun __exactSum(hi: Int, lo: Int): __Exact = __Exact(hi + (lo >> 32), lo & 0xFFFF
 // -1, 0 or 1, as the sum is below, at or above zero.
 fun __exactSign(s: __Exact): Int = if s.hi < 0 { -1 } else if s.hi == 0 and s.lo == 0 { 0 } else { 1 }
 
+// The sum without its sign.
+fun __exactSize(s: __Exact): __Exact =
+    if s.hi >= 0 { s } else if s.lo == 0 { __Exact(-s.hi, 0) } else { __Exact(-s.hi - 1, 0x1_0000_0000 - s.lo) }
+
+// `s / by` and `s % by`, as the operators round them, for a `by` below
+// 2^31 and a quotient that fits.
+fun __exactDiv(s: __Exact, by: Int): Int {
+    let n = __exactSize(s)
+    let low = ((n.hi % by) * 0x1_0000_0000 + n.lo) / by
+    return if s.hi < 0 { -(n.hi / by) * 0x1_0000_0000 - low } else { (n.hi / by) * 0x1_0000_0000 + low }
+}
+fun __exactRem(s: __Exact, by: Int): Int {
+    let n = __exactSize(s)
+    let rest = ((n.hi % by) * 0x1_0000_0000 + n.lo) % by
+    return if s.hi < 0 { -rest } else { rest }
+}
+
 // Integer arithmetic that says what happens past the ends of the type
 // (2.2): the operators fail on overflow; these wrap around, give null or
 // hold at the nearest end. `wrapping*` are intrinsics of the compiler (one

@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, Bind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
-import hir.{Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum, heldFields}
+import hir.{Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum, heldFields, typeLeast, typeMost}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
@@ -26,6 +26,10 @@ internal value Pledge(
     internal values: List<Int>,
     internal held: List<Int>,
     internal now: List<HeldName>,
+    // The clauses are those a foreign function ensures, which its caller
+    // checks after the call; `gave` holds the result, or is -1.
+    internal ensures: Bool = false,
+    internal gave: Int = -1,
 )
 
 // The temporary that holds what `name` was: on entry, or before a call.
@@ -72,6 +76,8 @@ value NamedRead(
     ty: Type,
     by: Int = 0,
     isRest: Bool = false,
+    // The sum it divides, of the reads before it, and nothing of `local`.
+    sum: Linear? = null,
 )
 
 fun comparisonOp(op: Comparing): Int = match op {
@@ -104,13 +110,13 @@ extend BodyCk {
     internal fun checkTheRest() {
         for at in pledges.keys.sorted() {
             let p = pledges[at] ?? continue
-            let clauses = clausesOf(p.func, false)
+            let clauses = clausesOf(p.func, p.ensures)
             for c in clauses {
-                if not c.calls.isEmpty {
+                if not c.ensures and not c.calls.isEmpty {
                     self.notKnown(c, p)
                 }
             }
-            checkPledge(at, clauses.filter { c -> c.calls.isEmpty }, p)
+            checkPledge(at, clauses.filter { c -> c.ensures or c.calls.isEmpty }, p)
         }
         pledges = [:]
         let clauses = clausesOf(func, true)
@@ -166,6 +172,10 @@ extend BodyCk {
         }
         for k in 0..<items.count {
             let i = places[k]
+            // What a C function takes for its `...` is no parameter.
+            if i >= params.count {
+                continue
+            }
             if params[i].isInout {
                 held[i] = items[k]
                 holdNamed(f, i, ty(items[k]), &now)
@@ -204,6 +214,31 @@ extend BodyCk {
                 }
             }
         }
+    }
+
+    // Whether the caller of `f` checks what it ensures: C keeps no word the
+    // compiler can prove.
+    internal fun ensuredByCaller(f: Int): Bool = program.foreign.contains(f) and hasClause(f, true)
+
+    // `call`, of such a function: the clauses are checked after it. `locals`
+    // holds its arguments, `values`.
+    internal fun checkedAfter(f: Int, locals: List<Int>, values: List<Int>, call: Int): Int {
+        let x = body.exprs[call]
+        let result = if x.ty == UNIT then -1 else temp(x.ty)
+        alloc(E_BLOCK, UNIT, x.start, x.end)
+        let at = body.exprs.count - 1
+        let none = locals.map { _ -> -1 }
+        pledges[at] = Pledge(f, x.start, x.end, locals, values, none, [], true, result)
+        var tail = -1
+        if result >= 0 {
+            let read = alloc(E_LOCAL, x.ty, x.start, x.end)
+            read.a = result
+            tail = body.exprs.count - 1
+        }
+        let whole = alloc(E_BLOCK, x.ty, x.start, x.end)
+        whole.stmts = [if result >= 0 then Stmt(S_LET, result, call, -1) else exprStmt(call), exprStmt(at)]
+        whole.a = tail
+        return body.exprs.count - 1
     }
 
     // `call`, of a function with a `requires` that is used as a value: the
@@ -290,6 +325,9 @@ extend BodyCk {
             var reads: List<PartRead> = []
             for n in c.named {
                 if n.param < 0 {
+                    if p.gave >= 0 {
+                        reads.add(PartRead(p.gave, false))
+                    }
                     continue
                 }
                 if p.locals[n.param] >= 0 {
@@ -306,7 +344,7 @@ extend BodyCk {
                     reads.add(PartRead(local, true))
                 }
             }
-            let whole = { i: Int -> if i < 0 then -1 else p.locals[i] }
+            let whole = { i: Int -> if i < 0 then p.gave else p.locals[i] }
             stmts.add(clauseCheck(p.func, c, reads, whole, x.start, x.end) ?? continue)
         }
         body.exprs[at].stmts = stmts
@@ -448,11 +486,8 @@ extend BodyCk {
         let x = body.exprs[root]
         var stmts: List<Stmt> = []
         for o in olds {
-            let read = readNamed(
-                NamedRead(namedParams()[o.name.param], o.name.path, o.name.asks, o.name.ty),
-                x.start,
-                x.end,
-            )
+            let of = NamedRead(namedParams()[o.name.param], o.name.path, o.name.asks, o.name.ty)
+            let read = readNamed([of], 0, x.start, x.end)
             stmts.add(Stmt(S_LET, o.local, read, -1))
         }
         olds = []
@@ -601,7 +636,7 @@ extend BodyCk {
         return saidTest(c.said, namedReads(reads, c), calls, start, end)
     }
 
-    // What a test of `c` reads for each of its names.
+    // What a test of `c` reads for each of its places.
     fun namedReads(reads: List<PartRead>, c: Clause): List<NamedRead> {
         var divided: List<NamedRead> = []
         for k in 0..<reads.count {
@@ -609,6 +644,13 @@ extend BodyCk {
             let r = reads[k]
             let path = if r.whole then [] else n.path
             divided.add(NamedRead(r.local, path, if r.whole then Asks.Itself else n.asks, n.ty, n.by, n.isRest))
+        }
+        // The second place of each name is read by the first.
+        if not c.sums.isEmpty and not reads.isEmpty {
+            divided.addAll(divided)
+            for s in c.sums {
+                divided.add(NamedRead(reads[0].local, [], Asks.Itself, INT, s.by, s.isRest, s.sum))
+            }
         }
         return divided
     }
@@ -639,7 +681,7 @@ extend BodyCk {
             items.add(-1)
             before = ""
             texts.add("")
-            let read = readNamed(divided[k], start, end)
+            let read = readNamed(divided, k, start, end)
             items.add(self.kindText(read, c.named[k].asks, start, end))
         }
         if before != "" {
@@ -661,7 +703,14 @@ extend BodyCk {
         return parts[parts.count - 1]
     }
 
-    fun readNamed(n: NamedRead, start: Int, end: Int): Int {
+    fun readNamed(reads: List<NamedRead>, at: Int, start: Int, end: Int): Int {
+        let n = reads[at]
+        let of = n.sum
+        if of != null {
+            let sum = exactSum(of, reads, start, end)
+            let by = clauseNumber(n.by, INT, start, end)
+            return exactCall(if n.isRest then "__exactRem" else "__exactDiv", [sum, by], start, end)
+        }
         let read = alloc(E_LOCAL, body.locals[n.local].ty, start, end)
         read.a = n.local
         let id = partRead(body.exprs.count - 1, n.path, n.asks, start, end)
@@ -734,9 +783,9 @@ extend BodyCk {
                 body.exprs.count - 1
             }
             ClauseSaid.Compare(op, a, b)   -> compareSums(op, a, b, reads, start, end)
-            ClauseSaid.Yes(at)             -> readNamed(reads[at], start, end)
+            ClauseSaid.Yes(at)             -> readNamed(reads, at, start, end)
             ClauseSaid.Case(at, adt, n)    -> {
-                let read = readNamed(reads[at], start, end)
+                let read = readNamed(reads, at, start, end)
                 let p = self.allocPat(P_VARIANT, ty(read), start, end)
                 p.a = adt
                 p.b = n
@@ -748,7 +797,7 @@ extend BodyCk {
             }
             ClauseSaid.Call(k)             -> calls[k]
             ClauseSaid.Bound(op, at, than) -> {
-                let read = readNamed(reads[at], start, end)
+                let read = readNamed(reads, at, start, end)
                 let lit = alloc(E_LIT, reads[at].ty, start, end)
                 lit.lit = Lit(L_FLOAT, 0, "$than")
                 comparedBy(op, read, body.exprs.count - 1, start, end)
@@ -810,17 +859,25 @@ extend BodyCk {
             }
             if t.kind == TypeKind.Int and fits(a) and fits(b) {
                 let sides = [a, b].map { s ->
-                    if s.isConstant() then clauseNumber(small(s.k) ?? 0, t, start, end) else readNamed(reads[s.places[0]], start, end)
+                    if s.isConstant() then clauseNumber(small(s.k) ?? 0, t, start, end) else readNamed(reads, s.places[0], start, end)
                 }
                 return comparedBy(op, sides[0], sides[1], start, end)
             }
         }
         // The clause was read with room for the difference.
-        let diff = a.minus(b) ?? constantSum(exact(0))
-        var sum = exactCall("__exact", [clauseNumber(small(diff.k) ?? 0, INT, start, end)], start, end)
-        for i in 0..<diff.places.count {
-            let p = diff.places[i]
-            let read = readNamed(reads[p], start, end)
+        let sum = exactSum(a.minus(b) ?? constantSum(exact(0)), reads, start, end)
+        let sign = exactCall("__exactSign", [sum], start, end)
+        let zero = clauseNumber(0, INT, start, end)
+        return comparedBy(op, sign, zero, start, end)
+    }
+
+    // `of` in two halves, whatever its size.
+    fun exactSum(of: Linear, reads: List<NamedRead>, start: Int, end: Int): Int {
+        let typeAt = { p: Int -> reads[p].ty }
+        var sum = exactCall("__exact", [clauseNumber(small(of.k) ?? 0, INT, start, end)], start, end)
+        for i in 0..<of.places.count {
+            let p = of.places[i]
+            let read = readNamed(reads, p, start, end)
             let unsigned = isUnsigned64(typeAt(p))
             var value = read
             if not unsigned and typeAt(p) != INT {
@@ -829,12 +886,10 @@ extend BodyCk {
                 whole.items = [read]
                 value = body.exprs.count - 1
             }
-            let by = clauseNumber(diff.coeffs[i], INT, start, end)
+            let by = clauseNumber(of.coeffs[i], INT, start, end)
             sum = exactCall(if unsigned then "__exactPlusBits" else "__exactPlus", [sum, by, value], start, end)
         }
-        let sign = exactCall("__exactSign", [sum], start, end)
-        let zero = clauseNumber(0, INT, start, end)
-        return comparedBy(op, sign, zero, start, end)
+        return sum
     }
 
     // A call of a function of the prelude.

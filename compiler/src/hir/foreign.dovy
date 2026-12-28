@@ -131,6 +131,7 @@ extend Collector {
                 problem(spot.file, spot.tree, at, "a `@Foreign` function is written in C, so it has no body here", "remove the body, or remove `@Foreign` to write the function in Dovy")
                 continue
             }
+            program.foreign.add(f)
             for p in def.params {
                 if not self.crossesC(p.ty) {
                     problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which cannot cross to C", CROSSING_HELP)

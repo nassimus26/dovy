@@ -138,6 +138,9 @@ extend BodyCk {
             let p = pledges[at] ?? continue
             for c in program.contracts[p.func] ?? [] {
                 for n in c.named {
+                    if n.param < 0 and p.gave >= 0 {
+                        out.ask(p.gave, partBelow([], n))
+                    }
                     if n.param < 0 or p.locals[n.param] < 0 {
                         continue
                     }

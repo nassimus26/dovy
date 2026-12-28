@@ -26,7 +26,9 @@ trait Entity(pub id: Int, name: String, pub var version: Int = 0) {
     fun e(): Int
         requires id > 1
         ensures result > 0
+}
 
+trait Made(pub id: Int) {
     static fun f(): Int
         requires id > 1
 }
@@ -38,7 +40,6 @@ value Sku(id: Int) : Entity(id, "a") {
     fun c(): Int = 1
     fun d(): Int = 1
     pub fun e(): Int = 0
-    static fun f(): Int = 1
 }
 
 // A field that is not `pub` is the trait's own.

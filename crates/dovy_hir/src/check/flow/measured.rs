@@ -123,12 +123,13 @@ impl Flow<'_, '_> {
             n.float().is_none_or(|t| self.float(Ty::Float(t)).is_some())
                 && (n.float().is_none() || v.terms.iter().all(|t| self.places[t.0].float.is_some()))
         };
-        if each.len() != c.named.len() || !c.named.iter().zip(each).all(known) {
+        if each.len() != c.named.len() + c.sums.len() || !c.named.iter().zip(each).all(known) {
             return None;
         }
+        let (each, sums) = each.split_at(c.named.len());
         // An integer has no other rank, and its place there is never named.
         let low = c.named.iter().zip(each).map(|(n, v)| if n.float().is_some() { Self::low(v) } else { v.clone() });
-        let both: Vec<Linear> = each.iter().cloned().chain(low).collect();
+        let both: Vec<Linear> = each.iter().cloned().chain(low).chain(sums.iter().cloned()).collect();
         said_with_calls(&c.form, &both, calls)
     }
 

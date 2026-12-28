@@ -248,10 +248,10 @@ extend FactFlow {
     }
 
     // What the call of `p` gives its parameter `i`: an `inout` one begins
-    // with what its place holds.
-    fun pledgedValue(p: Pledge, i: Int): PredicateArg? {
+    // with what its place holds. Its result with a negative `i`.
+    internal fun pledgedValue(p: Pledge, i: Int): PredicateArg? {
         if i < 0 {
-            return null
+            return if p.gave < 0 then null else localValue(p.gave)
         }
         if p.locals[i] < 0 {
             return if p.held[i] < 0 then null else valueAt(p.held[i])
@@ -289,8 +289,8 @@ extend FactFlow {
             if what != null {
                 each = one.named.map { _ -> what }
             }
-            let isWhole = each.count == one.named.count
-            out.add(if calls == null or not isWhole then null else self.saidOfAll(one, each, calls))
+            let all = self.parted(one, each)
+            out.add(if calls == null or all == null then null else self.saidOfAll(one, all, calls))
         }
         return out
     }

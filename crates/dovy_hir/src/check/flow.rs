@@ -29,6 +29,7 @@ use super::known::{Ask, Linear, compared, span, span_text};
 use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
+use crate::contracts::sums::first_sum;
 use crate::contracts::{Asks, Clause, Named};
 use crate::facts_report::{self, Held, Listed};
 use crate::{
@@ -1403,7 +1404,7 @@ impl Flow<'_, '_> {
         let ty = self.ck.ty(e);
         let parts: SmallVec<[ExprId; 4]> = receiver.into_iter().chain(args.iter().map(|a| a.1)).collect();
         let on_list = receiver.is_some_and(|r| self.is_list(self.ck.ty(r)));
-        let ensures = self.ck.has_clause(func, true);
+        let ensures = self.ck.has_clause(func, true) && !self.ck.ensured_by_caller(func);
         // A clause names the object after the parameters.
         let on = self.ck.cx.hir.funcs[func.0 as usize].params.len();
         let all: SmallVec<[(usize, ExprId); 4]> = if ensures {
@@ -1522,7 +1523,12 @@ impl Flow<'_, '_> {
             return Some(Linear::constant(if op == BinOp::Div { a.k / k } else { a.k % k }));
         }
         let by = i64::try_from(k).ok()?;
-        let stamps = self.stamps_of(&a);
+        let mut stamps = self.stamps_of(&a);
+        // In a clause a sum is as large as it is, and its parts are not kept
+        // within the type a body adds in: they are other places.
+        if ty != Ty::INT && !matches!((a.terms.as_slice(), a.k), (&[(_, 1)], 0)) {
+            stamps.push(u32::MAX);
+        }
         let q = Linear::place(self.place_typed(Key::Quotient(a.clone(), stamps.clone(), by), ty));
         let r = Linear::place(self.place_typed(Key::Remainder(a.clone(), stamps, by), ty));
         let zero = Linear::default();
@@ -2185,7 +2191,7 @@ impl Flow<'_, '_> {
 
     /// What the clause `c` of `func` names, given what each name holds
     /// before it is divided.
-    fn parted(&mut self, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
+    pub(super) fn parted(&mut self, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
         if each.len() != c.named.len() {
             return None;
         }
@@ -2195,6 +2201,15 @@ impl Flow<'_, '_> {
                 None => v,
                 Some((op, by)) => self.divided(v, by.into(), op, n.ty)?,
             });
+        }
+        for s in &c.sums {
+            let first = first_sum(c.named.len());
+            let mut sum = Linear::constant(s.sum.k);
+            for &(p, by) in &s.sum.terms {
+                let at = if p < first { p } else { p - first + c.named.len() };
+                sum = sum.plus(&out[at].times(by.into())?)?;
+            }
+            out.push(self.divided(sum, s.by.into(), s.op, Ty::INT)?);
         }
         Some(out)
     }
@@ -2218,10 +2233,14 @@ impl Flow<'_, '_> {
     /// clauses the callee requires are proved, refused or checked here.
     fn pledged(&mut self, at: ExprId, pledge: &Pledge) {
         let (mut unproved, mut left) = (Vec::new(), Vec::new());
-        for c in self.ck.clauses(pledge.func, false) {
+        for c in self.ck.clauses(pledge.func, pledge.ensures()) {
             let mut each = Vec::new();
             for n in &c.named {
-                let Some(i) = n.param else { return };
+                let Some(i) = n.param else {
+                    let Some(l) = pledge.gave.flatten() else { return };
+                    each.extend(self.part(l, &[], n));
+                    continue;
+                };
                 if let Some(at) = pledge.places[i] {
                     each.push(self.part_or_new(at, n));
                     continue;
@@ -2240,13 +2259,15 @@ impl Flow<'_, '_> {
                 each.extend(self.read(l, ty));
             }
             let each = self.parted(&c, each);
-            if !c.calls.is_empty() {
+            if !c.calls.is_empty() && !c.ensures {
                 self.pledged_opaque(&c, pledge, each);
                 continue;
             }
-            let goal = each.as_ref().and_then(|each| self.said_of_all(&c, each, &[]));
+            let calls = self.calls_of(&c, |f, i| f.pledged_value(pledge, i));
+            let goal = each.as_ref().zip(calls).and_then(|(each, calls)| self.said_of_all(&c, each, &calls));
+            let label = if c.ensures { format!("ensures {}", c.text) } else { String::new() };
             let open = self.left_to_callers(goal.as_ref());
-            if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, "") {
+            if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, &label) {
                 unproved.push(c);
                 left.push((open, self.listed));
             }

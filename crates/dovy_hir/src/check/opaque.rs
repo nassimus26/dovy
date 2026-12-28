@@ -262,8 +262,9 @@ impl Flow<'_, '_> {
     }
 
     /// What the call of `pledge` gives its parameter `i`: an `inout` one
-    /// begins with what its place holds.
-    fn pledged_value(&mut self, pledge: &Pledge, i: usize) -> Option<Arg> {
+    /// begins with what its place holds. With no `i`, its result.
+    pub(super) fn pledged_value(&mut self, pledge: &Pledge, i: Option<usize>) -> Option<Arg> {
+        let Some(i) = i else { return self.local_value(pledge.gave.flatten()?) };
         let Some((l, _)) = pledge.args[i] else { return self.value_at(pledge.places[i]?) };
         self.st.values.get(&(l, Vec::new())).copied().or_else(|| self.local_value(l))
     }
@@ -272,7 +273,7 @@ impl Flow<'_, '_> {
     /// here, or an error, since the compiler never runs a predicate the
     /// program did not write there.
     pub(super) fn pledged_opaque(&mut self, c: &Clause, pledge: &Pledge, each: Option<Vec<Linear>>) {
-        let calls = self.calls_of(c, |f, i| f.pledged_value(pledge, i?));
+        let calls = self.calls_of(c, |f, i| f.pledged_value(pledge, i));
         let goal = each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls));
         let known = !self.st.live || goal.as_ref().is_some_and(|g| self.st.knows(g));
         if self.trying > 0 {
@@ -296,6 +297,7 @@ impl Flow<'_, '_> {
         for c in &clauses {
             let each = c.named.iter().map(|_| what.cloned()).collect::<Option<Vec<_>>>();
             let calls = self.calls_of(c, |_, _| v);
+            let each = each.and_then(|each| self.parted(c, each));
             out.push(each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls)));
         }
         out
