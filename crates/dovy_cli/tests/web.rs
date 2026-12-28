@@ -93,7 +93,7 @@ const WAIT: [&str; 16] = [
     "context_plain_values",
     "fiber_stacks",
 ];
-const PLAIN: [&str; 22] = [
+const PLAIN: [&str; 23] = [
     "float_text",
     "append_parts",
     "string_append",
@@ -116,6 +116,7 @@ const PLAIN: [&str; 22] = [
     "tensor_half",
     "c_enums",
     "sort_radix",
+    "inject_fiber_main",
 ];
 
 #[test]
