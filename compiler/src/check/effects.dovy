@@ -1179,6 +1179,21 @@ internal class LockPass(internal ck: Checker) {
                     }
                 }
             }
+            // One given to a method that calls it while it holds a lock.
+            let locking = to.find { g -> lockOf(g) >= 0 and not self.parksLocked(g) } ?? -1
+            if held.isEmpty and locking >= 0 {
+                for h in places.given(x, to) {
+                    if h.given.param < 0 and self.mayCallAt([locking], h.at) {
+                        let outerFunc = underFunc
+                        let outerAdt = underAdt
+                        underFunc = locking
+                        underAdt = lockOf(locking)
+                        valueRuns([Held(lockOf(locking), R_OTHER)], start, x.end, h.given.ty, "a function value given to `$name`")
+                        underFunc = outerFunc
+                        underAdt = outerAdt
+                    }
+                }
+            }
             // A lambda given to a method that holds a lock and calls it runs
             // under it. One that is only kept runs where a value of its type
             // is called.

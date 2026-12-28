@@ -1409,6 +1409,24 @@ impl Walk<'_, '_> {
                         }
                     }
                 }
+                // One given to a method that calls it while it holds a lock.
+                if held.is_empty()
+                    && let Some(g) = to
+                        .iter()
+                        .copied()
+                        .find(|g| lock_of(self.hir(), *g).is_some() && !self.hir().parks_locked.contains(g))
+                    && let Some(adt) = lock_of(self.hir(), g)
+                {
+                    for (k, v) in self.places.given(self.hir(), self.body, *receiver, args) {
+                        if let Handed::Held(t) = v
+                            && self.pass.called.contains(&(g, k))
+                        {
+                            let outer = self.under.replace((g, adt));
+                            self.value(&[(adt, Recv::Other)], span, t, format!("a function value given to `{name}`"));
+                            self.under = outer;
+                        }
+                    }
+                }
                 // A lambda given to a method that holds a lock and calls it
                 // runs under it. One that is only kept runs where a value of
                 // its type is called.
