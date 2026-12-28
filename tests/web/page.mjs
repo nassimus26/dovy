@@ -6,6 +6,8 @@
 // (`webkit.swift`, built as `webkit`), and uses it like a person and like a
 // screen reader: `node page.mjs BROWSER DIR [QUERY]`, where DIR may be the
 // address of a server instead. Prints `KEY VALUE` lines.
+// A browser is a function that opens it and gives `load(url)`, `js(code)`,
+// `click(x, y)`, `text(s)`, `compose(s)`, `backspace()`, `errors()`, `close()`.
 // With `nopark` in the query the program runs as in an engine whose fibers
 // cannot park.
 import { createServer } from "node:http";
