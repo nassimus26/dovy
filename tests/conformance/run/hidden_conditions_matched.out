@@ -1,0 +1,10 @@
+the other field: this is not a `Small`, which meets `it < 100`: it is 205
+a field: this is not a `Small`, which meets `it < 100`: `raw` is `@Hidden`
+in a variant: this is not a `Small`, which meets `it < 100`: `raw` is `@Hidden`
+in a list: this is not a `Small`, which meets `it < 100`: `all` is `@Hidden`
+with a guard: `plain` requires `n < 100`: n is `@Hidden`
+beside it: this is not a `Small`, which meets `it < 100`: it is 505
+by a lambda: this is not a `Small`, which meets `it < 100`: `raw` is `@Hidden`
+by a task: this is not a `Small`, which meets `it < 100`: `raw` is `@Hidden`
+of a superclass: this is not a `Pin`, which meets `it in 1000..9999`: `secret` is `@Hidden`
+in a superclass: this is not a `Small`, which meets `it < 100`: `start` is `@Hidden`

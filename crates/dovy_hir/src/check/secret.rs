@@ -96,20 +96,35 @@ impl Secrets {
     }
 }
 
+/// A variable that a pattern gives: the whole matched value or an element
+/// or a payload of it, or what a value's field holds.
+struct Bound {
+    local: LocalId,
+    of_field: bool,
+    /// The secret that this field is.
+    secret: Option<String>,
+}
+
 /// The variables that a pattern gives.
-fn bound(ck: &BodyCk, p: PatId, out: &mut Vec<LocalId>) {
+fn bound(ck: &BodyCk, p: PatId, at: (bool, Option<&str>), out: &mut Vec<Bound>) {
+    let one = |l: LocalId| Bound { local: l, of_field: at.0, secret: at.1.map(str::to_string) };
     match &ck.body.pat(p).kind {
-        PatKind::Bind(l) => out.push(*l),
-        PatKind::Type { bind, .. } => out.extend(bind),
+        PatKind::Bind(l) => out.push(one(*l)),
+        PatKind::Type { bind, .. } => out.extend(bind.map(one)),
         PatKind::List { before, after, whole, .. } => {
-            out.extend(whole);
-            before.iter().chain(after).for_each(|p| bound(ck, *p, out));
+            out.extend(whole.map(one));
+            before.iter().chain(after).for_each(|p| bound(ck, *p, at, out));
         }
-        PatKind::Variant { fields, .. } | PatKind::Fields { fields, .. } => {
-            fields.iter().for_each(|f| bound(ck, f.1, out));
+        PatKind::Variant { fields, .. } => fields.iter().for_each(|f| bound(ck, f.1, at, out)),
+        PatKind::Fields { adt, fields } => {
+            for (i, p) in fields {
+                let own = ck.secret_field(*adt, *i);
+                let own = own.as_deref().filter(|n| !n.is_empty()).or(at.1).or(own.as_deref());
+                bound(ck, *p, (true, own), out);
+            }
         }
-        PatKind::Or(all) => all.iter().for_each(|p| bound(ck, *p, out)),
-        PatKind::Some(p) => bound(ck, *p, out),
+        PatKind::Or(all) => all.iter().for_each(|p| bound(ck, *p, at, out)),
+        PatKind::Some(p) => bound(ck, *p, at, out),
         PatKind::Wild | PatKind::Lit(_) | PatKind::Range { .. } | PatKind::Null => {}
     }
 }
@@ -200,6 +215,18 @@ impl BodyCk<'_> {
                 let own = self.cx.hir.adt_of(self.ty(*base)).and_then(|(adt, _)| self.secret_field(adt, *index));
                 own.clone().filter(|n| !n.is_empty()).or_else(|| self.carried(*base, known)).or(own)
             }
+            // An object is no secret for a secret that it holds.
+            ExprKind::Call { func, args, .. } if self.made_by(*func).is_some() => {
+                first(&args.iter().filter(|a| self.secret_param(*func, a.0).is_none()).map(|a| a.1).collect::<Vec<_>>())
+            }
+            ExprKind::New { adt, fields } => first(
+                &fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.secret_field(*adt, *i).is_none())
+                    .map(|(_, x)| *x)
+                    .collect::<Vec<_>>(),
+            ),
             ExprKind::Call { func, .. } => self
                 .member_field(*func)
                 .and_then(|(adt, i)| self.secret_field(adt, i))
@@ -208,7 +235,7 @@ impl BodyCk<'_> {
             ExprKind::Block { tail, .. } => self.carried((*tail)?, known),
             ExprKind::If { then, els, .. } => first(&[Some(*then), *els].into_iter().flatten().collect::<Vec<_>>()),
             ExprKind::Match { arms, .. } => first(&arms.iter().map(|a| a.body).collect::<Vec<_>>()),
-            ExprKind::Lambda { .. } => None,
+            ExprKind::Lambda { body, .. } => self.carried(*body, known),
             _ => first(&children(&self.body, e)),
         }
     }
@@ -245,7 +272,7 @@ impl BodyCk<'_> {
         // What each variable is given, what is given to a secret, and what
         // is given to a place that may be one.
         let (mut links, mut sinks, mut places) = (Vec::new(), Vec::new(), Vec::new());
-        let mut open = Vec::new();
+        let (mut open, mut matched) = (Vec::new(), Vec::new());
         for i in 0..self.body.exprs.len() {
             let e = ExprId(i as u32);
             match self.kind(e) {
@@ -291,13 +318,13 @@ impl BodyCk<'_> {
                 ExprKind::SafeAccess { base, tmp, .. } => links.push((*tmp, *base)),
                 ExprKind::Matches { value, pat } => {
                     let mut all = Vec::new();
-                    bound(self, *pat, &mut all);
-                    links.extend(all.into_iter().map(|l| (l, *value)));
+                    bound(self, *pat, (false, None), &mut all);
+                    matched.extend(all.into_iter().map(|b| (b, *value)));
                 }
                 ExprKind::Match { scrutinee: Some(value), arms } => {
                     let mut all = Vec::new();
-                    arms.iter().filter_map(|a| a.pat).for_each(|p| bound(self, p, &mut all));
-                    links.extend(all.into_iter().map(|l| (l, *value)));
+                    arms.iter().filter_map(|a| a.pat).for_each(|p| bound(self, p, (false, None), &mut all));
+                    matched.extend(all.into_iter().map(|b| (b, *value)));
                 }
                 _ => {}
             }
@@ -308,9 +335,24 @@ impl BodyCk<'_> {
                 known.note(l, &name);
             }
         }
+        for (b, value) in &matched {
+            if let Some(name) = &b.secret {
+                known.note(b.local, name);
+            }
+            if !b.of_field {
+                links.push((b.local, *value));
+            }
+        }
+        matched.retain(|m| m.0.of_field);
         let mut changed = true;
         while changed {
             changed = false;
+            // A field given to a secret does not make its whole object one.
+            for (b, value) in &matched {
+                if let Some(name) = self.carried(*value, &known) {
+                    changed |= known.note(b.local, &name);
+                }
+            }
             for &(target, value) in &places {
                 if let Some(name) = self.carried(target, &known) {
                     changed |= self.goes_to(value, &name, &mut known);
