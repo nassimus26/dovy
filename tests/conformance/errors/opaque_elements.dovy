@@ -1,0 +1,39 @@
+// What is not an element of the list (32.7), or is one no longer, is not known to
+// be of the type: a list of plain numbers, a variable that was changed, a
+// sum, and a number given to a lambda that takes the type.
+
+type Prime = Int where prime(it)
+fun prime(n: Int): Bool = n == 7 or n == 3
+fun take(x: Prime): Int = x
+fun gen(): List<Prime> = [Prime(3), Prime(7)]
+fun main() {
+    let xs = gen()
+    let ys = [4, 6]
+    for v in ys {
+        print(take(v))
+    }
+    for v in xs {
+        var w = v
+        w = 4
+        print(take(w))
+    }
+    var n = 5
+    for v in xs {
+        n = v
+        print(take(n))
+        n = n + 1
+        print(take(n))
+    }
+    print(take(n))
+    print(xs.map { take(it + 1) })
+    print(ys.map { take(it) })
+    let f = { p: Prime -> take(p) }
+    print(f(4))
+    for v in xs {
+        var u = v
+        for k in ys {
+            u = k
+        }
+        print(take(u))
+    }
+}

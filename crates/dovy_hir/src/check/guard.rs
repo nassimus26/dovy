@@ -36,7 +36,9 @@ impl BodyCk<'_> {
         let (bt, ty, range) = (self.ty(base), self.ty(field), self.range(field));
         let mut pre = Vec::new();
         let held = match *self.kind(base) {
-            ExprKind::Local(l) => l,
+            ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable => l,
+            // A `var` too: what is computed before the change may give it
+            // another object.
             _ => {
                 let held = self.temp(bt);
                 pre.push(Stmt::Let { local: held, init: Some(base) });
@@ -178,6 +180,15 @@ impl BodyCk<'_> {
         }
     }
 
+    /// Whether `e` gives the same value wherever it is computed.
+    pub(super) fn fixed(&self, e: ExprId) -> bool {
+        match *self.kind(e) {
+            ExprKind::Lit(_) | ExprKind::Lambda { .. } | ExprKind::Error => true,
+            ExprKind::Local(l) => !self.body.locals[l.0 as usize].mutable,
+            _ => self.ty(e) == Ty::Never,
+        }
+    }
+
     /// `call` changes copies of fields that `receiver` is in, taken by the
     /// first `copies` statements before it. Where an index or an argument
     /// may change a field, all are computed first, in order, and the copies
@@ -223,12 +234,7 @@ impl BodyCk<'_> {
             if n == rows.len() {
                 self.inout_copies.0.append(&mut rest);
             }
-            let fixed = match *self.kind(e) {
-                ExprKind::Lit(_) | ExprKind::Lambda { .. } | ExprKind::Error => true,
-                ExprKind::Local(l) => !self.body.locals[l.0 as usize].mutable,
-                _ => self.ty(e) == Ty::Never,
-            };
-            if n >= count || fixed {
+            if n >= count || self.fixed(e) {
                 continue;
             }
             let (ty, range) = (self.ty(e), self.range(e));

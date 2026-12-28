@@ -5,7 +5,7 @@
 
 import syntax.{Kind, Tree}
 import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, sizeType, U64}
-import hir.{lastOfPath, formatAt, FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf, WHOLE, placeOf, REACH_PUB, REACH_INTERNAL, REACH_ALL}
+import hir.{lastOfPath, paramWhole, formatAt, FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST, SOURCE_FUN, SOURCE_CTOR, Problem, MEMBER_METHOD, MEMBER_STATIC, SITE_PARAM, ON_FUNC, ON_ADT, ON_TRAIT, ON_FIELD, ON_VARIANT, ON_PARAM, ON_PLACE, placeIndex, placePath, placeType, outerPlace, placeInLayer, layerOf, WHOLE, placeOf, REACH_PUB, REACH_INTERNAL, REACH_ALL}
 
 // Where an expansion was asked for: what reflection may see from there.
 internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
@@ -1899,15 +1899,37 @@ extend BodyCk {
         let target = body.exprs.count - 1
         // Run-time reflection asked `__settable`, by the author's choice.
         let ok = self.atRunTime() or checkAssignable(target)
-        let value = expr(valueN, want(t))
+        var value = expr(valueN, want(t))
         if not ok {
             return errorExpr(start, end)
+        }
+        if self.atRunTime() {
+            value = self.partsTested(value, program.adts[fm.adt].fields[fm.index].whole())
+        }
+        // A guard runs on every write (4.4).
+        let guard = self.setterOf(target)
+        if guard >= 0 {
+            return self.setterCall(guard, recv, value, start, end)
         }
         self.holdAssigned(target, value)
         let b = alloc(E_BLOCK, UNIT, start, end)
         b.stmts = [Stmt(S_ASSIGN, target, value, -1)]
         b.a = -1
         return body.exprs.count - 1
+    }
+
+    // Whether the function being checked is the `__dynCall` of a type,
+    // which calls its methods by a name found while the program runs.
+    internal fun callsByName(): Bool = selfAdt >= 0 and program.funcs[func].name.endsWith(".__dynCall")
+
+    // The arguments of `f`, called by a name found while the program runs,
+    // once what is inside them was tested (32.2).
+    internal fun testPartsOf(f: Int, given: Written): Written {
+        var items = given.items
+        for k in 0..<items.count {
+            items[k] = self.partsTested(items[k], program.paramWhole(f, given.places[k]))
+        }
+        return Written(items, given.places)
     }
 
     // `x.call(method, args...)`: the method called on `x`, checked as
@@ -1934,6 +1956,30 @@ extend BodyCk {
         if lambda < 0 {
             return finishCall(m.adt, receiver, args, start, end, INFER)
         }
+        let outerPre = inoutPre
+        let outerPost = inoutPost
+        inoutPre = []
+        inoutPost = []
+        let changed = receiver >= 0 and self.changesReceiver(m.adt)
+        let kept = if changed then self.inPlace(m.adt, receiver) else null
+        if kept != null {
+            self.beforeInPlace(kept)
+        } else if changed {
+            self.copyConstrained(receiver)
+        }
+        let copies = inoutPre.count
+        let call = self.blockCall(m, receiver, start, end, lambda, name)
+        if kept != null {
+            self.afterInPlace(kept, call)
+        } else if copies > 0 {
+            self.copyLast(receiver, m.adt, call, copies)
+        }
+        return self.withCopies(call, outerPre, outerPost, start, end)
+    }
+
+    // The call of `x.call(method) { param -> value }`, whose arguments are
+    // held to what the method asks as written ones are.
+    fun blockCall(m: Meta, receiver: Int, start: Int, end: Int, lambda: Int, name: String): Int {
         let on = if receiver >= 0 then receiverFor(m.adt, receiver) else -1
         var items: List<Int> = []
         var places: List<Int> = []
@@ -1947,15 +1993,28 @@ extend BodyCk {
             items.add(e)
             places.add(p.index)
         }
+        var written = Written(items, places)
+        if self.atRunTime() {
+            written = self.testPartsOf(m.adt, written)
+        }
+        self.holdArguments(m.adt, on, written.items, written.places)
+        let isAfter = self.ensuredByCaller(m.adt)
+        var held: Pledge? = null
+        if isAfter or self.hasClause(m.adt, false) {
+            written = self.pledge(m.adt, on, written, Infer([]), start, end)
+            held = pledges[inoutPre[inoutPre.count - 1].a]
+        }
         let fd = program.funcs[m.adt]
-        let up = if fk == FuncKind.Static then m.owner else ancestor(m.owner, fd.owner) ?? m.owner
+        let up = if fd.kind == FuncKind.Static then m.owner else ancestor(m.owner, fd.owner) ?? m.owner
         let c = alloc(E_CALL, self.inMethod(m.owner, m.adt, fd.ret), start, end)
         c.a = m.adt
         c.b = on
-        c.items = items
-        c.places = places
+        c.items = written.items
+        c.places = written.places
         c.tys = types.argsOf(up)
-        return body.exprs.count - 1
+        let call = body.exprs.count - 1
+        let given = held
+        return if isAfter and given != null then self.checkedAfter(m.adt, given.locals, given.values, call) else call
     }
 
     // `x.call(method) { param -> value }`: the method called with the value
@@ -2859,6 +2918,10 @@ extend BodyCk {
             if settling != null {
                 stmts.add(settling)
             }
+        } else if self.atRunTime() {
+            // No decoder is in the program, and what is inside the values
+            // is tested all the same.
+            items = self.testPartsOf(def.ctor, Written(items, places)).items
         }
         let c = alloc(E_CALL, t, start, end)
         c.a = def.ctor

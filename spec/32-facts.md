@@ -394,6 +394,7 @@ fun listen(port: Port) {
 - **`shared class`.** The same rule, for the same reason, with nothing added: no fact depends on which fiber runs.
 - **`@Kernel`.** A kernel's conditions are proved or checked like any function's. Proofs matter more there, since a check inside a kernel is a branch on every thread ([27.7](27-performance.md#277-gpu-programming)); `@Hot` and the lint `unproved-condition` make the remaining ones visible.
 - **`dyn`.** A `dyn` value has no facts until a test gives it some.
+- **Names found while the program runs.** What `invoke`, `set` and a method of a `dyn` are given meets the conditions of the parameter or of the field, and so does each value inside it: `[80, 0]` given for a `List<Port>` fails there. What is inside a value that a decoder cannot test, such as a `Result<Port, E>`, fails too, and the program calls that method as usual (`run/type_condition_by_name.dovy`).
 - **Compile-time code.** A `const` and a `comptime` function are evaluated, so their conditions are simply computed.
 
 ## 32.12 The listing

@@ -1737,6 +1737,12 @@ internal class CostBuild(internal c: CostPass, internal body: Body) {
         }
         if k == E_IF {
             _ = expr(x.a)
+            // One element too many is taken back, and the program stops
+            // there (guard_count.dovy): no cost of the change.
+            let test = body.exprs[x.a]
+            if test.kind == E_BINARY and test.c == B_GT and test.start == test.end {
+                return merged([])
+            }
             let split = push(STEP_NOTHING, start)
             let a = expr(x.b)
             var out: List<CostGiven> = []

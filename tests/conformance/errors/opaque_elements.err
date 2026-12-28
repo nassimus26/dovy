@@ -1,0 +1,57 @@
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:13:20
+   |
+13 |         print(take(v))
+   |                    ^
+   |
+help: test it: `if v is Prime { ... }`, or `Prime(v)`, which fails where it is not one
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:18:20
+   |
+18 |         print(take(w))
+   |                    ^
+   |
+help: test it: `if w is Prime { ... }`, or `Prime(w)`, which fails where it is not one
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:25:20
+   |
+25 |         print(take(n))
+   |                    ^
+   |
+help: test it: `if n is Prime { ... }`, or `Prime(n)`, which fails where it is not one
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:27:16
+   |
+27 |     print(take(n))
+   |                ^
+   |
+help: test it: `if n is Prime { ... }`, or `Prime(n)`, which fails where it is not one
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:28:25
+   |
+28 |     print(xs.map { take(it + 1) })
+   |                         ^^^^^^
+   |
+help: test it: `Prime(...)` runs the test, and fails where it is not one
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:29:25
+   |
+29 |     print(ys.map { take(it) })
+   |                         ^^
+   |
+help: test it: `if it is Prime { ... }`, or `Prime(it)`, which fails where it is not one
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:31:13
+   |
+31 |     print(f(4))
+   |             ^
+   |
+help: test it: `Prime(...)` runs the test, and fails where it is not one
+error: this is not known to be a `Prime`, which meets `prime(it)`
+  --> opaque_elements.dovy:37:20
+   |
+37 |         print(take(u))
+   |                    ^
+   |
+help: test it: `if u is Prime { ... }`, or `Prime(u)`, which fails where it is not one
+error: could not compile `opaque_elements`: 8 errors

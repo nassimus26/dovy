@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The main fiber has a scope as every other one (chapter 24.4): its
+// component of scope `Fiber` is made once, and closed after `main` ends.
+
+@Component(scope = Fiber)
+class Buffer() : Closeable {
+    pub fun name(): String = "the main fiber's buffer"
+
+    pub fun close() {
+        print("${name()} closed")
+    }
+}
+
+@Component
+class Handler(buffer: Provider<Buffer>) {
+    pub fun handle(): String = buffer.get().name()
+}
+
+fun main() {
+    let handler = wire<Handler>()
+    print(handler.handle())
+    print(handler.handle())
+    print("main ends")
+}

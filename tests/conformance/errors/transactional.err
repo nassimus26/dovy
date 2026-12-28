@@ -14,8 +14,27 @@ error: `@Transactional` on `next`: `n` is `inout`, and a rollback does not undo 
 20 |     pub fun next(n: inout Int): Result<Int> = Ok(n)
    |             ^^^^
 error: `@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on
-  --> transactional.dovy:24:5
+  --> transactional.dovy:23:20
    |
-24 | fun free(): Result<Unit> = Ok(())
+23 |     pub static fun open(): Result<Int> = Ok(1)
+   |                    ^^^^
+error: `@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on
+  --> transactional.dovy:28:9
+   |
+28 |     fun place(n: Int): Result<Int>
+   |         ^^^^^
+   |
+help: write it on the method of the class that implements the trait
+error: `@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on
+  --> transactional.dovy:31:9
+   |
+31 |     fun twice(n: Int): Result<Int> = place(n * 2)
+   |         ^^^^^
+   |
+help: write it on the method of the class that implements the trait
+error: `@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on
+  --> transactional.dovy:35:5
+   |
+35 | fun free(): Result<Unit> = Ok(())
    |     ^^^^
-error: could not compile `transactional`: 4 errors
+error: could not compile `transactional`: 7 errors

@@ -1489,8 +1489,9 @@ impl Flow<'_, '_> {
                 self.st = self.meet(without, with);
                 None
             }
-            ExprKind::Lambda { body, locals, .. } => {
-                self.lambda(body, locals.0);
+            ExprKind::Lambda { ref params, body, locals, .. } => {
+                let params = params.clone();
+                self.lambda(&params, body, locals.0);
                 None
             }
             ExprKind::While { cond, body } => {
@@ -1508,6 +1509,8 @@ impl Flow<'_, '_> {
                 let exit = self.turns(&[body], |f| {
                     let none = f.st.clone();
                     f.declare(var, None);
+                    // An element of a list of a type is one of that type.
+                    f.begun(var);
                     f.value(body);
                     none
                 });
@@ -1909,7 +1912,7 @@ impl Flow<'_, '_> {
 
     /// A lambda's body runs later, or never: it knows what names nothing
     /// that changes, and what it learns ends with it (32.5).
-    fn lambda(&mut self, body: ExprId, first: u32) {
+    fn lambda(&mut self, params: &[LocalId], body: ExprId, first: u32) {
         let outside = self.st.clone();
         let places = &self.places;
         self.st.facts.list.retain(|f| f.places().into_iter().all(|p| places[p].fixed));
@@ -1921,6 +1924,10 @@ impl Flow<'_, '_> {
         self.st.live = true;
         let loops = std::mem::take(&mut self.loops);
         let lambda = std::mem::replace(&mut self.lambda, first);
+        // A parameter of a type with a predicate is one of that type.
+        for &p in params {
+            self.begun(p);
+        }
         self.value(body);
         self.lambda = lambda;
         self.loops = loops;

@@ -3623,6 +3623,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let member = names[name]
         var ty = ERROR
         var guard = -1
+        // The new value meets the conditions of the parts of the type: a
+        // `List<Port>` holds ports.
+        var parts = Within()
         if member != null and member.kind == GETTER {
             if not program.funcs[member.id].known {
                 problem(file, tree, at, "`$name` has a setter, so it spells out its type", "write it: `get $name: Type = ...`")
@@ -3633,6 +3636,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 return
             }
             ty = program.funcs[member.id].ret
+            parts = program.retParts[member.id] ?? Within()
         } else if member != null and member.kind == FIELD {
             let f = fields[member.id]
             if not f.mutable {
@@ -3645,6 +3649,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
             ty = f.ty
             guard = member.id
+            parts = Within(-1, f.parts)
         } else {
             problem(file, tree, at, "`$name` is not a field or a property of `$adtName`", "a setter sets a `var` field or a `get` declared in the type: `get $name: Type`")
             return
@@ -3659,6 +3664,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let f = addFunc(def)
         setterSpots[f] = Spot(file, tree, m)
         setterGuards[f] = guard
+        self.keepParam(f, 0, parts)
         own[name] = f
         setters[id] = own
     }

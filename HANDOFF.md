@@ -225,7 +225,10 @@ properties, extensions and members of traits are built: `conds::inherit` (`conds
 stands for, and gives what the compiler writes for `by` the same conditions; a function
 wrapped by an annotation hands its plain conditions to its `$body` (`asks_too`), and the
 others are refused. `check/guard.rs` (`check/guard.dovy`) runs the guard of a field for the
-writes that are not `=`: a tuple, `inout`, a change of a part. A broken condition of a field in a decoder or in `T.checked` is noted
+writes that are not `=`: a tuple, `inout`, a change of a part. The copy it changes is taken
+after the arguments and the right side (`copy_last`, `copyLast`), since they may change the
+field. `check/guard_count.rs` (`check/guard_count.dovy`) makes no copy where the guard only
+tests a count. A broken condition of a field in a decoder or in `T.checked` is noted
 by `__unmet` (`check/unmet.rs`, `check/unmet.dovy`) and the constructor ends by
 `__unmade`; `made` in `std/validation` catches it, and `std/json/broken.dovy` reads the
 document again for the other violations. A field of

@@ -56,7 +56,8 @@ extend BodyCk {
         if body.root < 0 or source.kind == SOURCE_LAZY_GETTER or isStdPkg(ck.cx, ck.cx.pkgOf(file)) {
             return
         }
-        if self.aroundWrapped() {
+        // What is inside its arguments is tested there (`testPartsOf`).
+        if self.aroundWrapped() or self.callsByName() {
             return
         }
         let walk = InsideWalk(self)

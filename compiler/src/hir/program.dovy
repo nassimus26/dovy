@@ -398,6 +398,9 @@ pub class Program {
     pub var wrappedExtensions: List<WrappedExtension> = []
     // The wrapped functions with type parameters, and their levels.
     pub var wrappedGenerics: List<Int> = []
+    // The methods made for a transaction, each with the one it runs: one is
+    // expanded for each type when the other is (tx.dovy).
+    pub var carried: List<(Int, Int)> = []
     // The bodies written around the functions that annotations wrap.
     pub var wrapBodies: Set<Int> = Set()
     // Every route of the controllers, for `dovy explain security`.

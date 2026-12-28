@@ -1268,6 +1268,13 @@ impl<'a> Build<'a, '_> {
         }
     }
 
+    /// Whether `cond` is the test, written nowhere in the program, that a
+    /// guarded collection has more elements than its guard takes.
+    fn taken_back(&self, cond: ExprId) -> bool {
+        let e = self.body.expr(cond);
+        e.span.range.is_empty() && matches!(e.kind, ExprKind::Binary(BinOp::Gt, ..))
+    }
+
     /// How a place is written, quoted.
     pub fn text(&self, e: ExprId) -> String {
         match &self.body.expr(e).kind {
@@ -1564,6 +1571,11 @@ impl<'a> Build<'a, '_> {
             }
             ExprKind::If { cond, then, els } => {
                 self.expr(*cond);
+                // One element too many is taken back, and the program stops
+                // there (`check/guard_count.rs`): no cost of the change.
+                if self.taken_back(*cond) {
+                    return merge(Vec::new());
+                }
                 let split = self.push(Step::Nothing, span);
                 let a = self.expr(*then);
                 let mut out = Vec::new();

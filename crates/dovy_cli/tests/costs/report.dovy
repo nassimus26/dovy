@@ -190,9 +190,11 @@ pub fun belowTwice(): Int = below(3) + below(80)
 
 class Team(pub var names: List<String> = [], pub var ages: Map<String, Int> = [:]) {
     set names(x) {
+        require(not x.contains(""), "a name is empty")
         field = x
     }
     set ages(x) {
+        require(not x.containsKey(""), "a name is empty")
         field = x
     }
 }
@@ -207,4 +209,26 @@ fun guarded(team: Team, name: String) {
         names.add(name)
     }
     team.names = names
+}
+
+// The guards only test the count: nothing is copied.
+class Crew(pub var names: List<String> = [], pub var ages: Map<String, Int> = [:], pub var marks: List<Int> = []) {
+    set names(x) {
+        require(x.count <= 1000, "too many")
+        field = x
+    }
+    set ages(x) {
+        require(x.count <= 1000, "too many")
+        field = x
+    }
+    set marks(x) {
+        field = x
+    }
+}
+
+fun counted(crew: Crew, name: String) {
+    crew.names.add(name)
+    crew.names[0] = name
+    crew.ages[name] = 1
+    crew.marks.add(1)
 }
