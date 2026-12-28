@@ -381,6 +381,9 @@ pub struct Fiber {
     shield_from: u64,
     /// A cancellation held back until the `close()` calls end, or 0.
     held_cancel: u64,
+    /// The fiber that started this one was cancelled already: this is work
+    /// of a cleanup, which the end of its block does not cut short.
+    late: bool,
     /// While a handler lets go of a value that may hold tasks: `shield`
     /// then, plus 1, so that what a `close()` it runs lets go of is not
     /// meant; else 0. The tasks that go are cancelled first.
@@ -1010,6 +1013,7 @@ const fn thread_fiber() -> Fiber {
         shield: 0,
         shield_from: 0,
         held_cancel: 0,
+        late: false,
         failing: 0,
         queued_cancel: 0,
         dying: crate::cycles::Blocks::new(),
@@ -3995,7 +3999,11 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
     // In a recorded run, the fiber's number, by an ordered operation of
     // the fiber that starts it.
-    let number = if crate::record::on() { crate::record::started() } else { 0 };
+    let creator = current();
+    // SAFETY: the running fiber, or null; `cancel` is read atomically.
+    let late =
+        !creator.is_null() && unsafe { AtomicU64::from_ptr(&raw mut (*creator).cancel).load(Ordering::Acquire) != 0 };
+    let (number, late) = if crate::record::on() { crate::record::started(late) } else { (0, late) };
     crate::counters::count(C::FibersStarted);
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
@@ -4034,6 +4042,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             context,
             group: if me.is_null() { null_mut() } else { (*me).group },
             number,
+            late,
             ..thread_fiber()
         });
         if owned != 0 && !me.is_null() {
@@ -4174,6 +4183,11 @@ pub fn task_end_wait(f: usize) -> *mut u8 {
                 (*me).parked = Park::Join(f);
             }
             wunlock(at);
+            // Cancelled before it came here: the task that ran then is
+            // cancelled too, as it is when that happens during the wait.
+            if parks && before != 0 && !(*f).late {
+                cancel_locked(f, CANCELLED);
+            }
         }
         if replayed {
             // The task's end comes before this fiber's turn, which wakes
@@ -4367,6 +4381,12 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     lock();
     // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
     unsafe {
+        // Cancelled since the look above, when it slept nowhere yet: no
+        // one would wake it, so it does not sleep.
+        if (*me).cancel != 0 {
+            unlock();
+            return cancelled();
+        }
         let w = (*me).worker;
         (*me).wake_at = clock(w).saturating_add(nanos as u64);
         (*me).wake_turn = NEXT_TURN;

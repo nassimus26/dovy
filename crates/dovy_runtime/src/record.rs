@@ -1631,8 +1631,9 @@ pub(crate) fn result_on(kind: u8, obj: *mut u8, value: u64, want: u64) {
     }
 }
 
-/// A fiber starts another: the number of the new one.
-pub(crate) fn started() -> u64 {
+/// A fiber starts another, itself cancelled already or not as `late`
+/// says: the number of the new one, and `late` as the recording has it.
+pub(crate) fn started(late: bool) -> (u64, bool) {
     SHARED.store(true, Ordering::Relaxed);
     match MODE.load(Ordering::Relaxed) {
         RECORDING => {
@@ -1640,22 +1641,22 @@ pub(crate) fn started() -> u64 {
             let n = state().fibers;
             state().fibers += 1;
             if MODE.load(Ordering::Relaxed) == RECORDING {
-                ordered(START, n, 0);
+                ordered(START, n, u64::from(late));
             }
             unlock();
-            n
+            (n, late)
         }
         REPLAYING => {
-            let Some(op) = take(START, ANY, 0) else { return 0 };
+            let Some(op) = take(START, ANY, 0) else { return (0, late) };
             let n = state().fibers;
             state().fibers += 1;
             if op.object != n {
                 state().count -= 1;
                 diverged(kind_name(START), b"started another fiber");
             }
-            n
+            (n, op.value != 0)
         }
-        _ => 0,
+        _ => (0, late),
     }
 }
 

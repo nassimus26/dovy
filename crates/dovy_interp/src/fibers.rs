@@ -80,6 +80,8 @@ pub(crate) struct Fiber {
     shield: u32,
     shield_from: u64,
     held_cancel: u64,
+    /// As in the runtime: started by a fiber that was cancelled already.
+    late: bool,
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
     /// Its state while another fiber runs.
@@ -500,7 +502,8 @@ impl Machine<'_> {
         let context = self.sched.fibers[me].context;
         self.retain(context)?;
         let (owner, owner_region) = if owned { (Some(me), self.sched.fibers[me].region) } else { (None, 0) };
-        self.sched.fibers.push(Fiber { context, owner, owner_region, ..Fiber::default() });
+        let late = self.sched.fibers[me].cancel != 0;
+        self.sched.fibers.push(Fiber { context, owner, owner_region, late, ..Fiber::default() });
         let shared = Shared((self as *mut Machine<'_>).cast::<Machine<'static>>());
         let thread = std::thread::Builder::new()
             .name(format!("dovy-fiber-{id}"))
@@ -574,6 +577,9 @@ impl Machine<'_> {
                 self.counted.task_waits += 1;
                 self.sched.fibers[f].waiter = Some(me);
                 self.sched.fibers[me].parked = Some(Park::Join(f));
+                if before != 0 && !self.sched.fibers[f].late {
+                    self.cancel_fiber(f, CANCELLED);
+                }
                 self.park()?;
             }
             self.adopt(f)?;

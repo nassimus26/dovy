@@ -15,7 +15,7 @@ const nap = async (ms) => {
 // Two calls wait at once, and one that does not goes between them.
 console.log(await Promise.all([nap(60), nap(5), program.call("add", 40n, 2n)]), order);
 await program.callText("greet", "Zoé");
-console.log("leaked", program.end());
+console.log("leaked", await program.end());
 // A failure ends the program, and every call after it says so.
 await program.call("add", 2n ** 62n, 2n ** 62n).catch((e) => console.log(e.name, e.status));
 await program.call("add", 1n, 2n).catch((e) => console.log(e.name, e.status));
