@@ -3,8 +3,10 @@
 
 // A client of Dovy-Cache, or of any Redis server or cluster: commands sent
 // over RESP2, each to the node that owns its key's slot (learned from
-// `MOVED` answers), on connections kept for the next call. Safe to share
-// between fibers. `cacheStore(client)` makes it the store behind
+// `MOVED` answers), on connections kept for the next call. A command waits
+// for its answer no longer than `patience` (null: without limit), and one
+// that may have run is not sent again unless running it twice changes
+// nothing. Safe to share between fibers. `cacheStore(client)` makes it the store behind
 // `@Cached(store = ...)`:
 //
 //     let client = CacheClient.connect("127.0.0.1", 7301)
@@ -13,13 +15,15 @@
 import cache.{CacheStore}
 import net.{TcpStream}
 
-pub shared class CacheClient(pub host: String, pub port: Int, pub prefix: String = "") {
+pub shared class CacheClient(pub host: String, pub port: Int, pub prefix: String = "", pub patience: Duration? = 10s) {
     // Where each slot's leader takes clients, as `MOVED` said.
     var owners: Map<Int, (String, Int)> = Map()
-    var idle: Map<String, List<TcpStream>> = Map()
+    // The connections kept, each with when it was given back, on the clock
+    // that never goes back.
+    var idle: Map<String, List<(TcpStream, Int)>> = Map()
     var opened = 0
 
-    pub static fun connect(host: String, port: Int, prefix: String = ""): CacheClient = CacheClient(host, port, prefix)
+    pub static fun connect(host: String, port: Int, prefix: String = "", patience: Duration? = 10s): CacheClient = CacheClient(host, port, prefix, patience)
 
     internal fun addressFor(slot: Int): (String, Int) = owners[slot] ?? (host, port)
 
@@ -27,7 +31,7 @@ pub shared class CacheClient(pub host: String, pub port: Int, pub prefix: String
         owners[slot] = at
     }
 
-    internal fun take(addr: String): TcpStream? {
+    internal fun take(addr: String): (TcpStream, Int)? {
         var list = idle[addr] ?? return null
         if list.isEmpty {
             return null
@@ -43,7 +47,7 @@ pub shared class CacheClient(pub host: String, pub port: Int, pub prefix: String
         if list.count >= 16 {
             return false
         }
-        list.add(c)
+        list.add((c, __monotonicNanos()))
         idle[addr] = list
         return true
     }
@@ -55,12 +59,19 @@ pub shared class CacheClient(pub host: String, pub port: Int, pub prefix: String
     // How many connections the client has opened: to show they are kept.
     pub fun connections(): Int = opened
 
-    internal fun drain(): List<TcpStream> {
+    // The connections kept to `addr`, or to every node, which are no longer.
+    internal fun drain(addr: String? = null): List<TcpStream> {
         var out: List<TcpStream> = []
-        for (_, list) in idle {
-            out.addAll(list)
+        for (at, list) in idle {
+            if addr == null or at == addr {
+                out.addAll(list.map { it.0 })
+            }
         }
-        idle = Map()
+        if addr == null {
+            idle = Map()
+        } else {
+            idle[addr] = []
+        }
         return out
     }
 }
@@ -72,30 +83,73 @@ pub fun disconnect(client: CacheClient) {
     }
 }
 
-// One exchange on a connection: the request out, one reply back; null when
-// the connection failed.
-internal fun exchange(c: TcpStream, req: Bytes): Reply? {
+// How one exchange ended.
+internal enum Exchanged {
+    Answered(Reply)
+    // The server did not get the whole command: it has not run.
+    Unsent
+    // It may have run, and why its answer is not known.
+    Unknown(String)
+}
+
+// One exchange on a connection: the request out, one reply back, and
+// nothing after it.
+internal fun exchange(c: TcpStream, req: Bytes): Exchanged {
     if c.write(req).ok() == null {
-        return null
+        return Exchanged.Unsent
     }
     var buf = Bytes.empty()
     while true {
-        let got = parseReply(buf, 0)
-        if got != null {
-            return got.0
+        match replyAt(buf, 0) {
+            Ok(null) -> {}
+            Ok((reply, end)) -> return if end == buf.count { Exchanged.Answered(reply) } else { Exchanged.Unknown("the server sent more than one reply") }
+            Err(why) -> return Exchanged.Unknown("the server sent $why")
         }
-        let more = c.read(65536).ok() ?? return null
+        let more = c.read(65536).ok() ?? Bytes.empty()
         if more.count == 0 {
-            return null
+            return Exchanged.Unknown("the connection was lost")
         }
         buf = buf + more
     }
-    return null
+    return Exchanged.Unsent
 }
 
+// A connection at work: closed unless its exchange ended well, so that a
+// caller that gives up leaves no answer for the next one.
+class Working(stream: TcpStream) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            stream.close()
+        }
+    }
+}
+
+// The commands that may be sent twice: those that only read, and a `SET`
+// that sets whatever was there.
+const READS: List<String> = ["GET", "MGET", "STRLEN", "GETRANGE", "EXISTS", "TYPE", "TTL", "PTTL", "HGET", "HMGET", "HGETALL", "HLEN", "HEXISTS", "HKEYS", "HVALS", "LLEN", "LRANGE", "LINDEX", "SCARD", "SMEMBERS", "SISMEMBER", "ZCARD", "ZRANGE", "ZSCORE", "ZRANK", "ZCOUNT", "PING", "ECHO", "DBSIZE", "SCAN", "HSCAN", "SSCAN", "ZSCAN", "XLEN", "XRANGE"]
+
+fun repeats(words: List<Bytes>): Bool {
+    let name = (words.first?.decodeUtf8() ?? "").upper()
+    if name == "SET" {
+        return words.drop(3).all { w -> not ["NX", "XX", "GET", "IFEQ", "IFNE", "IFDEQ", "IFDNE"].contains((w.decodeUtf8() ?? "").upper()) }
+    }
+    return READS.contains(name)
+}
+
+// A kept connection that rested this long may have been closed meanwhile.
+const RESTED: Int = 1_000_000_000
+
 // Sends `words` to the node owning the slot of `key` (any node when null),
-// following `MOVED` and waiting out `TRYAGAIN`; the reply.
-pub fun send(client: CacheClient, words: List<Bytes>, key: Bytes? = null): Reply {
+// following `MOVED` and waiting out `TRYAGAIN`; the reply. It waits
+// `within` at most for each answer, the client's `patience` unless it is
+// given: a command that blocks needs more than it blocks for. When the
+// connection fails once the command was sent, it is sent again only if
+// `again` says that running it twice does no harm, which for reads and
+// plain `SET`s is known; otherwise the reply is an error that says it may
+// have run.
+pub fun send(client: CacheClient, words: List<Bytes>, key: Bytes? = null, within: Duration? = client.patience, again: Bool = repeats(words)): Reply {
     let slot = if key != null { keySlot(key) } else { -1 }
     var (host, port) = if slot >= 0 { client.addressFor(slot) } else { (client.host, client.port) }
     let req = requestBytes(words)
@@ -103,14 +157,26 @@ pub fun send(client: CacheClient, words: List<Bytes>, key: Bytes? = null): Reply
     while tries < 20 {
         tries += 1
         let addr = "$host:$port"
-        var conn = client.take(addr)
-        if conn == null {
-            match TcpStream.connect(host, port) {
+        var conn: TcpStream? = null
+        let kept = client.take(addr)
+        if kept != null {
+            let (c, since) = kept
+            // Bytes, or their end, are there to read when it was closed.
+            let heard = if __monotonicNanos() - since > RESTED { timeout(1ms) { c.read(1) } } else { null }
+            if heard != null {
+                c.close()
+                continue
+            }
+            conn = c
+        } else {
+            let (h, p) = (host, port)
+            let made = limited(within) { TcpStream.connect(h, p) }
+            match made {
                 Ok(c) -> {
                     client.countOpened()
                     conn = c
                 }
-                Err(_) -> {
+                else -> {
                     // A node that is gone: start again from the first one.
                     host = client.host
                     port = client.port
@@ -120,21 +186,34 @@ pub fun send(client: CacheClient, words: List<Bytes>, key: Bytes? = null): Reply
             }
         }
         let c = conn ?? continue
-        let r = exchange(c, req) ?? {
-            c.close()
-            continue
+        use working = Working(c)
+        let outcome = limited(within) { exchange(c, req) } ?? Exchanged.Unknown("no answer within ${(within ?? 0s).millis} ms")
+        let r = match outcome {
+            Exchanged.Answered(reply) -> reply
+            Exchanged.Unsent -> {
+                closeKept(client, addr)
+                continue
+            }
+            Exchanged.Unknown(why) -> {
+                closeKept(client, addr)
+                if again and why == "the connection was lost" {
+                    continue
+                }
+                return Reply.Error("UNKNOWN $why${if again { "" } else { ": the command may have run" }}")
+            }
         }
-        if not client.keep(addr, c) {
-            c.close()
-        }
+        working.over = client.keep(addr, c)
         match r {
             Error(m) -> {
                 if m.startsWith("MOVED ") {
                     let parts = m.split(" ")
-                    let at = (parts.last ?? "").split(":")
-                    if parts.count == 3 and at.count == 2 {
-                        host = at[0]
-                        port = at[1].toInt() ?? port
+                    let at = parts.last ?? ""
+                    let colon = at.lastIndexOf(":")
+                    if parts.count == 3 and colon != null {
+                        let named = at.slice(StrIndex(0), colon)
+                        // No name: the node that answered, at another port.
+                        host = if named == "" { host } else { named }
+                        port = at.slice(StrIndex(colon.byte + 1)).toInt() ?? port
                         if slot >= 0 {
                             client.learn(slot, (host, port))
                         }
@@ -151,6 +230,16 @@ pub fun send(client: CacheClient, words: List<Bytes>, key: Bytes? = null): Reply
         return r
     }
     return Reply.Error("TRYAGAIN no node answered for this key")
+}
+
+// `body`, or null when `limit` passes first.
+fun limited<T>(limit: Duration?, body: () -> T): T? = if limit == null { body() } else { timeout(limit) { body() } }
+
+// The other connections to a node that broke one are not trusted.
+fun closeKept(client: CacheClient, addr: String) {
+    for c in client.drain(addr) {
+        c.close()
+    }
 }
 
 internal fun requestBytes(words: List<Bytes>): Bytes {

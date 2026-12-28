@@ -40,13 +40,13 @@ pub fun backend(client: CacheClient): Backend = Backend(
     wait = { queue, most -> waitFor(client, queue, most) },
     tick = { name, at, job -> said(run(client, job.queue, TICK, both([name.bytes(), text(at / 1000000)], words(job)))) },
     counts = { queue ->
-        match run(client, queue, COUNTS, [])? {
-            Reply.Array(n) -> Ok(QueueCounts(number(n[0]), number(n[1]), number(n[2]), number(n[3])))
+        match run(client, queue, COUNTS, [], again = true)? {
+            Reply.Array(n) if n.count >= 4 -> Ok(QueueCounts(number(n[0]), number(n[1]), number(n[2]), number(n[3])))
             _ -> Err(CacheJobsError("the server counted no jobs"))
         }
     },
     dead = { queue, limit ->
-        let got = items(run(client, queue, DEAD, [text(limit)])?)
+        let got = items(run(client, queue, DEAD, [text(limit)], again = true)?)
         var out = List<DeadJob>()
         for i in 0..<got.count / 6 {
             let j = got.drop(6 * i)
@@ -84,7 +84,10 @@ fun renewed(client: CacheClient, list: List<Claimed>, lease: Duration): Result<L
                 at.add(i)
             }
         }
-        for (n, b) in items(run(client, q, RENEW, args)?).indexed() {
+        for (n, b) in items(run(client, q, RENEW, args, again = true)?).indexed() {
+            if n >= at.count {
+                return Err(CacheJobsError("the server renewed more jobs than it was asked to"))
+            }
             out[at[n]] = if b.count == 0 { null } else { int(b) * 1000000 }
         }
     }
@@ -95,7 +98,7 @@ fun renewed(client: CacheClient, list: List<Claimed>, lease: Duration): Result<L
 // and wakes one waiter. Delays and leases end without a bell, so the wait
 // is no longer than the next of them.
 fun waitFor(client: CacheClient, queue: String, most: Duration) {
-    let next = match run(client, queue, NEXT, []) {
+    let next = match run(client, queue, NEXT, [], again = true) {
         Ok(Reply.Integer(n)) -> n
         else -> {
             sleep(if most.nanos > 200000000 { 200ms } else { most })
@@ -114,7 +117,10 @@ fun waitFor(client: CacheClient, queue: String, most: Duration) {
     }
     let bell = keyOf(queue, "b")
     let seconds = "${pause / 1000}.${"${pause % 1000}".padStart(3, '0')}"
-    match send(client, ["BLPOP".bytes(), bell, seconds.bytes()], bell) {
+    // The answer has its time after the wait.
+    let patience = client.patience
+    let within = if patience == null { null } else { Duration(pause * 1000000 + patience.nanos) }
+    match send(client, ["BLPOP".bytes(), bell, seconds.bytes()], bell, within = within) {
         Reply.Error(_) -> sleep(200ms)
         else -> {}
     }
@@ -123,8 +129,8 @@ fun waitFor(client: CacheClient, queue: String, most: Duration) {
 fun keyOf(queue: String, part: String): Bytes = "jobs:{$queue}:$part".bytes()
 
 // Run `script` on the keys of `queue`, by its hash, and whole the first
-// time a server sees it.
-fun run(client: CacheClient, queue: String, script: String, args: List<Bytes>): Result<Reply> {
+// time a server sees it. `again`: whether it may run twice.
+fun run(client: CacheClient, queue: String, script: String, args: List<Bytes>, again: Bool = false): Result<Reply> {
     if queue == "" or queue.contains("{") or queue.contains("}") {
         return Err(CacheJobsError("`$queue` cannot name a queue: a name is not empty and has no braces"))
     }
@@ -134,11 +140,11 @@ fun run(client: CacheClient, queue: String, script: String, args: List<Bytes>): 
     }
     let slot = tail[1]
     tail.addAll(args)
-    var r = send(client, both(["EVALSHA".bytes(), hashOf(script)], tail), slot)
+    var r = send(client, both(["EVALSHA".bytes(), hashOf(script)], tail), slot, again = again)
     match r {
         Reply.Error(m) -> {
             if m.startsWith("NOSCRIPT") {
-                r = send(client, both(["EVAL".bytes(), script.bytes()], tail), slot)
+                r = send(client, both(["EVAL".bytes(), script.bytes()], tail), slot, again = again)
             }
         }
         else -> {}

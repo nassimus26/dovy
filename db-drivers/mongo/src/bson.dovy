@@ -38,7 +38,7 @@ pub enum Bson {
     pub get asInt: Int? = match self {
         Bson.Int32(n)  -> n
         Bson.Int64(n)  -> n
-        Bson.Double(x) -> Int(x)
+        Bson.Double(x) -> if x > -9.0e18 and x < 9.0e18 { Int(x) } else { null }
         else           -> null
     }
 
@@ -354,6 +354,37 @@ internal fun doubleFromBits(bits: Int): f64 {
     return if negative { -value } else { value }
 }
 
+// Why `v` cannot be written, or null: the names of fields and the texts of
+// patterns end at a zero byte in BSON, so what follows one inside them would
+// be read as something else than what was asked.
+internal fun unwritable(v: Bson): String? = match v {
+    Bson.Doc(d)            -> {
+        for f in d.fields {
+            if f.key.contains("\0") {
+                return "the field name `${f.key.replace("\0", "\\0")}` holds a zero byte"
+            }
+            let why = unwritable(f.value)
+            if why != null {
+                return why
+            }
+        }
+        null
+    }
+    Bson.Array(items)      -> {
+        for item in items {
+            let why = unwritable(item)
+            if why != null {
+                return why
+            }
+        }
+        null
+    }
+    Bson.Regex(p, o)       -> if p.contains("\0") or o.contains("\0") { "a pattern holds a zero byte" } else { null }
+    Bson.ObjectId(id)      -> if id.count == 12 { null } else { "an ObjectId has 12 bytes, not ${id.count}" }
+    Bson.Decimal128(bytes) -> if bytes.count == 16 { null } else { "a Decimal128 has 16 bytes, not ${bytes.count}" }
+    else                   -> null
+}
+
 fun cstring(out: ByteBuffer, text: String) {
     out.addBytes(text.bytes())
     out.add(u8(0))
@@ -390,7 +421,7 @@ fun element(out: ByteBuffer, key: String, v: Bson) {
     match v {
         Bson.Double(x)         -> out.addI64(doubleBits(x))
         Bson.Str(s)            -> string(out, s)
-        Bson.Doc(d)            -> out.addBytes(encode(d))
+        Bson.Doc(d)            -> out.addBytes(encoded(d))
         Bson.Array(items)      -> {
             var fs: List<Field> = []
             var i = 0
@@ -398,7 +429,7 @@ fun element(out: ByteBuffer, key: String, v: Bson) {
                 fs.add(Field("$i", items[i]))
                 i += 1
             }
-            out.addBytes(encode(Document(fs)))
+            out.addBytes(encoded(Document(fs)))
         }
         Bson.Binary(sub, data) -> {
             out.addU32(data.count)
@@ -421,8 +452,17 @@ fun element(out: ByteBuffer, key: String, v: Bson) {
     }
 }
 
-// The bytes of a document.
+// The bytes of a document. A field name that holds a zero byte is a failure:
+// BSON has no way to write it.
 pub fun encode(d: Document): Bytes {
+    let why = unwritable(Bson.Doc(d))
+    if why != null {
+        fail(why)
+    }
+    return encoded(d)
+}
+
+internal fun encoded(d: Document): Bytes {
     let body = ByteBuffer()
     body.addU32(0)
     for f in d.fields {
@@ -442,11 +482,20 @@ pub fun decode(data: Bytes, at: Int = 0): Result<Document, MongoError> {
     return r.document()
 }
 
+// The deepest nesting read. MongoDB itself stops at 100.
+const MAX_DEPTH = 200
+
 class BsonReader(data: Bytes, internal var at: Int) {
+    var depth = 0
+
     fun fail(why: String): MongoError = driverError("malformed BSON at byte $at: $why")
 
+    // Whether `n` bytes are left. `n` may be a length the sender wrote.
     fun need(n: Int): Result<Unit, MongoError> {
-        if at + n > data.count {
+        if n < 0 {
+            return Err(fail("a length of $n"))
+        }
+        if n > data.count - at {
             return Err(fail("it ends early"))
         }
         return Ok(())
@@ -475,6 +524,10 @@ class BsonReader(data: Bytes, internal var at: Int) {
 
     internal fun document(): Result<Document, MongoError> {
         let start = at
+        if depth == MAX_DEPTH {
+            return Err(fail("documents nested more than $MAX_DEPTH deep"))
+        }
+        depth += 1
         let length = i32()?
         if length < 5 or start + length > data.count {
             return Err(fail("a document of $length bytes"))
@@ -494,6 +547,7 @@ class BsonReader(data: Bytes, internal var at: Int) {
             return Err(fail("a value runs past the end of its document"))
         }
         at = end + 1
+        depth -= 1
         return Ok(Document(fields))
     }
 
@@ -504,6 +558,10 @@ class BsonReader(data: Bytes, internal var at: Int) {
         if kind == 0x02 or kind == 0x0D or kind == 0x0E {
             let n = i32()?
             need(n)?
+            // Its zero byte is counted.
+            if n < 1 or data.readU8(at + n - 1) != 0 {
+                return Err(fail("a string without its end"))
+            }
             let s = data.slice(at, at + n - 1).decodeUtf8() ?? return Err(fail("a string is not UTF-8"))
             at += n
             return Ok(Bson.Str(s))
@@ -517,6 +575,9 @@ class BsonReader(data: Bytes, internal var at: Int) {
         }
         if kind == 0x05 {
             let n = i32()?
+            if n < 0 {
+                return Err(fail("a length of $n"))
+            }
             need(n + 1)?
             let sub = data.readU8(at)
             let b = data.slice(at + 1, at + 1 + n)

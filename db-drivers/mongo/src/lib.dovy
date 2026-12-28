@@ -27,6 +27,8 @@ pub value Config(
     pub tls: Bool = false,
     pub tlsConfig: TlsConfig = TlsConfig(),
     pub appName: String = "dovy",
+    // The longest wait for a connection to be made and signed in.
+    pub connectTimeout: Duration = 10s,
 ) {
     // A configuration from `mongodb://user:password@host:port/database`,
     // with `?tls=true` and `?authSource=...`.
@@ -98,6 +100,15 @@ pub value Config(
 
 const OP_MSG = 2013
 
+// The bytes of a message before its document, and the most a message has:
+// what a server says of `maxMessageSizeBytes`.
+const HEAD = 21
+const MAX_MESSAGE = 48_000_000
+
+// How long the last word of a caller that gave up may take: a transaction
+// to abort, a cursor to close.
+const SETTLE = 5s
+
 // One connection to a server: commands in, replies out. It belongs to the
 // fiber that opened it.
 pub class Connection(internal tcp: TcpStream) : Closeable {
@@ -110,12 +121,18 @@ pub class Connection(internal tcp: TcpStream) : Closeable {
 
     pub get isSecure: Bool = secure != null
 
-    pub static fun open(config: Config): Result<Connection, MongoError> {
+    pub static fun open(config: Config): Result<Connection, MongoError> =
+        timeout(config.connectTimeout) { opened(config) } ?? Err(
+            driverError("no connection to ${config.host}:${config.port} within ${config.connectTimeout}"),
+        )
+
+    static fun opened(config: Config): Result<Connection, MongoError> {
         let tcp = match TcpStream.connect(config.host, config.port) {
             Ok(t)  -> t
             Err(e) -> return Err(driverError("network: ${e.message}"))
         }
         let c = Connection(tcp)
+        use starting = Starting(c)
         if config.tls {
             match TlsStream.over(tcp, config.host, config.tlsConfig) {
                 Ok(s)  -> {
@@ -132,8 +149,15 @@ pub class Connection(internal tcp: TcpStream) : Closeable {
         if config.user != "" {
             c.authenticate(config)?
         }
+        starting.over = true
         return Ok(c)
     }
+
+    // Whether it can take a command: not once it was closed, or an answer
+    // was wrong, late or cut short.
+    pub get isOpen: Bool = alive
+
+    internal get stream: TcpStream = tcp
 
     fun write(data: Bytes): Result<Unit, MongoError> {
         let s = secure
@@ -177,15 +201,29 @@ pub class Connection(internal tcp: TcpStream) : Closeable {
     }
 
     // Run `command` on database `db`: the reply, or the error it reports.
+    // After an answer that did not come whole, or is not one, the connection
+    // is closed: what comes next would be taken for the next command's.
     pub fun command(db: String, command: Document): Result<Document, MongoError> {
         if not alive {
             return Err(driverError("the connection is closed"))
         }
-        let body = encode(command.with("\$db", db))
+        let whole = command.with("\$db", db)
+        let why = unwritable(Bson.Doc(whole))
+        if why != null {
+            return Err(driverError(why))
+        }
+        use exchange = Starting(self)
+        let reply = exchanged(encoded(whole))?
+        exchange.over = true
+        return checked(reply)
+    }
+
+    fun exchanged(body: Bytes): Result<Document, MongoError> {
+        let id = nextRequest
+        nextRequest = if id == 0x7FFFFFFF { 1 } else { id + 1 }
         let out = ByteBuffer()
-        out.addU32(16 + 4 + 1 + body.count)
-        out.addU32(nextRequest)
-        nextRequest += 1
+        out.addU32(HEAD + body.count)
+        out.addU32(id)
         out.addU32(0)
         out.addU32(OP_MSG)
         out.addU32(0)
@@ -194,18 +232,23 @@ pub class Connection(internal tcp: TcpStream) : Closeable {
         write(out.toBytes())?
         fill(16)?
         let length = buffer.readI32(0)
+        if length < HEAD or length > MAX_MESSAGE {
+            return Err(driverError("the server announced an answer of $length bytes"))
+        }
+        if buffer.readI32(12) != OP_MSG {
+            return Err(driverError("the server answered with opcode ${buffer.readI32(12)}"))
+        }
+        if buffer.readI32(8) != id {
+            return Err(driverError("the server answered another request"))
+        }
         fill(length)?
         let message = buffer.take(length)
         buffer = buffer.drop(length)
-        if message.readI32(12) != OP_MSG {
-            return Err(driverError("the server answered with opcode ${message.readI32(12)}"))
-        }
         // Flags, then a section of kind 0: the reply document.
         if message.readU8(20) != 0 {
             return Err(driverError("the reply starts with a section of kind ${message.readU8(20)}"))
         }
-        let reply = decode(message, 21)?
-        return checked(reply)
+        return decode(message, HEAD)
     }
 
     // SCRAM-SHA-256 through `saslStart` and `saslContinue`.
@@ -234,8 +277,13 @@ pub class Connection(internal tcp: TcpStream) : Closeable {
                 iterations = part.slice(StrIndex(2)).toInt() ?? 0
             }
         }
-        if not serverNonce.startsWith(nonce) or iterations <= 0 {
+        if not serverNonce.startsWith(nonce) or salt.isEmpty {
             return Err(driverError("SCRAM: the server's first message is not valid"))
+        }
+        // Fewer rounds would give the password away to who asks for them,
+        // and the most a server sets is far below the other bound.
+        if iterations < 4096 or iterations > 10_000_000 {
+            return Err(driverError("SCRAM: the server asks for $iterations rounds"))
         }
         let salted = pbkdf2(config.password.bytes(), salt, iterations)
         let clientKey = crypto.hmac(salted, "Client Key".bytes(), Hash.Sha256)
@@ -287,12 +335,24 @@ pub class Connection(internal tcp: TcpStream) : Closeable {
     }
 }
 
+// A connection at work: closed when that did not end well.
+class Starting(connection: Connection) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            connection.close()
+        }
+    }
+}
+
 fun payload(reply: Document): String = match reply.get("payload") ?? Bson.Null {
     Bson.Binary(_, data) -> data.decodeUtf8() ?? ""
     else                 -> ""
 }
 
-// A reply with `ok: 0`, or with write errors, as an error.
+// A reply with `ok: 0`, with write errors, or for a write that was not kept
+// as it was asked to be, as an error.
 fun checked(reply: Document): Result<Document, MongoError> {
     let ok = reply.get("ok")
     let good = match ok ?? Bson.Null {
@@ -320,6 +380,16 @@ fun checked(reply: Document): Result<Document, MongoError> {
                 code,
                 if code == 11000 { "DuplicateKey" } else { "WriteError" },
                 first.get("errmsg")?.asString ?? "the write failed",
+            ),
+        )
+    }
+    let unkept = reply.get("writeConcernError")?.asDocument
+    if unkept != null {
+        return Err(
+            MongoError(
+                unkept.get("code")?.asInt ?? 64,
+                unkept.get("codeName")?.asString ?? "WriteConcernFailed",
+                "the write is not confirmed: ${unkept.get("errmsg")?.asString ?? "the write concern failed"}",
             ),
         )
     }
@@ -463,12 +533,38 @@ pub class Client(internal runner: any Runner, pub config: Config) {
     // A session, for a transaction. It keeps one connection until it ends.
     pub fun startSession(): Result<Session, MongoError> {
         let pinned = runner.pin()?
+        use pin = Pin(pinned)
         let reply = pinned.run("admin", Document().with("startSession", 1))?
         let id = (reply.get("id")?.asDocument) ?? Document().with(
             "id",
             Bson.Binary(4, crypto.random(16)),
         )
+        pin.over = true
         return Ok(Session(self, pinned, id))
+    }
+}
+
+// A connection kept for a session or a cursor that is being started: given
+// back when it does not start.
+class Pin(runner: any Runner) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            runner.release()
+        }
+    }
+}
+
+// A transaction at work: aborted when it was neither committed nor aborted,
+// as when its caller is cancelled.
+class Unfinished(session: Session) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            session.giveUp()
+        }
     }
 }
 
@@ -496,6 +592,13 @@ pub class Session(
             }
         }
         return runner.run(db, c)
+    }
+
+    internal fun giveUp() {
+        if inTransaction {
+            _ = timeout(SETTLE) { abort() }
+            inTransaction = false
+        }
     }
 
     pub fun startTransaction() {
@@ -537,13 +640,16 @@ pub class Session(
     // if it returns an error.
     pub fun transaction<R>(body: (Session) -> Result<R, MongoError>): Result<R, MongoError> {
         startTransaction()
+        use unfinished = Unfinished(self)
         match body(self) {
             Ok(r)  -> {
                 commit()?
+                unfinished.over = true
                 return Ok(r)
             }
             Err(e) -> {
                 let _ = abort()
+                unfinished.over = true
                 return Err(e)
             }
         }
@@ -552,11 +658,9 @@ pub class Session(
     pub fun close() {
         if not ended {
             ended = true
-            if inTransaction {
-                let _ = abort()
-            }
-            let _ = runner.run("admin", Document().with("endSessions", Bson.Array([Bson.Doc(id)])))
-            runner.release()
+            use pin = Pin(runner)
+            giveUp()
+            _ = timeout(SETTLE) { runner.run("admin", Document().with("endSessions", Bson.Array([Bson.Doc(id)]))) }
         }
     }
 }
@@ -650,7 +754,7 @@ pub class Collection(pub database: MongoDatabase, pub name: String) {
         filter: Document = Document(),
         options: FindOptions = FindOptions(),
     ): Result<List<Document>, MongoError> {
-        let c = cursor(filter, options)?
+        use c = cursor(filter, options)?
         return c.all()
     }
 
@@ -682,7 +786,7 @@ pub class Collection(pub database: MongoDatabase, pub name: String) {
 
     // Run the aggregation `pipeline`: its output documents.
     pub fun aggregate(pipeline: List<Document>): Result<List<Document>, MongoError> {
-        let c = Cursor.start(
+        use c = Cursor.start(
             database,
             Document().with("aggregate", name).with(
                 "pipeline",
@@ -890,17 +994,11 @@ pub class Cursor(internal database: MongoDatabase, internal runner: any Runner, 
     internal static fun start(database: MongoDatabase, command: Document): Result<Cursor, MongoError> {
         let s = database.session
         let runner = if s != null { s.runner } else { database.client.runner.pin()? }
-        let c = if s != null { command.with("lsid", s.id) } else { command }
-        let reply = match if s != null { s.run(database.name, command) } else { runner.run(database.name, c) } {
-            Ok(r)  -> r
-            Err(e) -> {
-                if s == null {
-                    runner.release()
-                }
-                return Err(e)
-            }
-        }
-        let cursor = reply.get("cursor")?.asDocument ?? Document()
+        use pin = Pin(runner)
+        // A session keeps its connection itself.
+        pin.over = s != null
+        let reply = if s != null { s.run(database.name, command) } else { runner.run(database.name, command) }?
+        let cursor = reply.get("cursor")?.asDocument ?? return Err(driverError("the server answered without a cursor"))
         let ns = cursor.get("ns")?.asString ?? ""
         let dot = ns.indexOf(".")
         let collectionName = if dot != null { ns.slice(StrIndex(dot.byte + 1)) } else { ns }
@@ -908,7 +1006,8 @@ pub class Cursor(internal database: MongoDatabase, internal runner: any Runner, 
         out.batch = ((cursor.get("firstBatch")?.asList) ?? []).map { it.asDocument ?? Document() }
         if out.id == 0 and s == null {
             out.released = true
-            runner.release()
+        } else {
+            pin.over = true
         }
         return Ok(out)
     }
@@ -935,8 +1034,19 @@ pub class Cursor(internal database: MongoDatabase, internal runner: any Runner, 
             c = c.with("maxTimeMS", waitMillis)
         }
         let s = database.session
-        let reply = if s != null { s.run(database.name, c) } else { runner.run(database.name, c) }?
-        let cursor = reply.get("cursor")?.asDocument ?? Document()
+        let answer = if s != null { s.run(database.name, c) } else { runner.run(database.name, c) }
+        if answer is Err {
+            // The server has it no more, or cannot be asked.
+            id = 0
+            free()
+        }
+        let reply = answer?
+        let got = reply.get("cursor")?.asDocument
+        if got == null {
+            id = 0
+            free()
+        }
+        let cursor = got ?? return Err(driverError("the server answered without a cursor"))
         id = (cursor.get("id")?.asInt) ?? 0
         batch = ((cursor.get("nextBatch")?.asList) ?? []).map { it.asDocument ?? Document() }
         at = 0
@@ -967,8 +1077,9 @@ pub class Cursor(internal database: MongoDatabase, internal runner: any Runner, 
 
     pub fun close() {
         if id != 0 {
-            let _ = runner.run(database.name, Document().with("killCursors", collection).with("cursors", Bson.Array([Bson.Int64(id)])))
+            let open = id
             id = 0
+            _ = timeout(SETTLE) { runner.run(database.name, Document().with("killCursors", collection).with("cursors", Bson.Array([Bson.Int64(open)]))) }
         }
         free()
     }
@@ -1000,29 +1111,54 @@ pub class ChangeStream(internal cursor: Cursor) : Closeable {
 
 // ------------------------------------------------------------- pool
 
-value Job(db: String, command: Document, reply: Channel<Result<Document, MongoError>>)
+value Job(db: String, command: Document, reply: Channel<Answer>)
+
+// What a command gave, and whether its connection can take another.
+value Answer(out: Result<Document, MongoError>, alive: Bool)
+
+// How long a connection may rest before it is asked whether it still
+// answers.
+const RESTED = 30s
 
 shared class Slots(size: Int) {
     var idle: List<Int> = []
     var started = 0
+    // When each connection was given back, and when one was last found
+    // broken, on the clock that never goes back.
+    var rested: Map<Int, Int> = Map()
+    var broke = -1
 
+    // A connection's number, waiting until one is idle or can be started:
+    // -1 to start one.
     internal fun take(): Int {
-        if idle.count == 0 and started < size {
+        waitUntil { idle.count > 0 or started < size }
+        if idle.count == 0 {
             started += 1
             return -1
         }
-        waitUntil { idle.count > 0 }
         let n = idle[idle.count - 1]
         idle = idle.take(idle.count - 1)
         return n
     }
 
     internal fun give(n: Int) {
+        rested[n] = __monotonicNanos()
         idle.add(n)
     }
 
+    // Whether connection `n` may have been closed since it was last used.
+    internal fun doubtful(n: Int): Bool {
+        let at = rested[n] ?? return false
+        return at <= broke or __monotonicNanos() - at > RESTED.nanos
+    }
+
+    // A connection is gone, and leaves its place to a new one.
     internal fun lost() {
         started -= 1
+    }
+
+    internal fun broken() {
+        broke = __monotonicNanos()
     }
 
     internal fun count(): Int = started
@@ -1030,22 +1166,38 @@ shared class Slots(size: Int) {
     internal fun free(): Int = idle.count
 }
 
+// The connections started, by number: where their commands go, and the
+// stream to close under one that is given up.
 shared class Lines() {
-    var lines: List<Channel<Job>> = []
+    var lines: Map<Int, (Channel<Job>, TcpStream)> = Map()
+    var next = 0
 
-    internal fun add(line: Channel<Job>): Int {
-        lines.add(line)
-        return lines.count - 1
+    internal fun add(line: Channel<Job>, stream: TcpStream): Int {
+        lines[next] = (line, stream)
+        next += 1
+        return next - 1
     }
 
-    internal fun get(n: Int): Channel<Job> = lines[n]
+    internal fun isLost(n: Int): Bool = lines[n] == null
 
-    internal fun all(): List<Channel<Job>> = lines
+    internal fun get(n: Int): Channel<Job>? = lines[n]?.0
+
+    // It is used no more; its stream, for the caller to close.
+    internal fun lose(n: Int): TcpStream? {
+        let (line, stream) = lines[n] ?? return null
+        lines.remove(n)
+        line.close()
+        return stream
+    }
+
+    internal fun all(): List<Channel<Job>> = lines.values.map { it.0 }
 }
 
 // A pool of up to `size` connections shared by every fiber, each on a
 // fiber of its own. A command takes an idle connection and gives it back;
-// a session or a cursor keeps one until it ends.
+// a session or a cursor keeps one until it ends. A connection that broke,
+// or whose caller gave up before its answer, is closed and leaves its place
+// to a new one.
 pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
     let slots = Slots(size)
     let lines = Lines()
@@ -1058,21 +1210,42 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 
     pub get idle: Int = slots.free()
 
+    // A connection to run on: an idle one that answers, or a new one.
     internal fun acquire(): Result<Int, MongoError> {
-        let n = slots.take()
-        if n >= 0 {
-            return Ok(n)
+        while true {
+            let n = slots.take()
+            use taking = Taking(self, n)
+            if n < 0 {
+                let opened = start(taking)
+                taking.over = opened.ok() != null
+                return opened
+            }
+            if not slots.doubtful(n) or answers(n) {
+                taking.over = true
+                return Ok(n)
+            }
         }
+        return Err(driverError("unreachable"))
+    }
+
+    fun answers(n: Int): Bool = timeout(SETTLE) { send(n, "admin", Document().with("ping", 1)).ok() != null } ?? false
+
+    fun start(taking: Taking): Result<Int, MongoError> {
         let line = Channel<Job>(capacity = 1)
-        let ready = Channel<Result<Document, MongoError>>(capacity = 1)
+        taking.line = line
+        let ready = Channel<Result<TcpStream, MongoError>>(capacity = 1)
         let settings = config
         scope.spawn {
             match Connection.open(settings) {
                 Ok(c)  -> {
-                    ready.send(Ok(c.hello))
+                    ready.send(Ok(c.stream))
                     while true {
                         let job = line.receive() ?? break
-                        job.reply.send(c.command(job.db, job.command))
+                        let out = c.command(job.db, job.command)
+                        job.reply.send(Answer(out, c.isOpen))
+                        if not c.isOpen {
+                            break
+                        }
                     }
                     c.close()
                 }
@@ -1080,28 +1253,51 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
             }
         }
         match ready.receive() {
-            Ok(_)  -> {
-            }
-            Err(e) -> {
-                slots.lost()
-                return Err(e)
-            }
-            null   -> {
-                slots.lost()
-                return Err(driverError("the pool's connection did not start"))
-            }
+            Ok(stream) -> return Ok(lines.add(line, stream))
+            Err(e)     -> return Err(e)
+            null       -> return Err(driverError("the pool's connection did not start"))
         }
-        return Ok(lines.add(line))
     }
 
+    // Run `command` on connection `n`, which is lost when the caller gives
+    // up before the answer.
     internal fun send(n: Int, db: String, command: Document): Result<Document, MongoError> {
-        let reply = Channel<Result<Document, MongoError>>(capacity = 1)
-        lines.get(n).send(Job(db, command, reply))
-        return reply.receive() ?? Err(driverError("the pool's connection stopped"))
+        let line = lines.get(n) ?? return Err(driverError("the connection was lost at a command before this one"))
+        let reply = Channel<Answer>(capacity = 1)
+        use waiting = Waiting(self, n)
+        line.send(Job(db, command, reply))
+        let answer = reply.receive() ?? Answer(Err(driverError("the pool's connection stopped")), false)
+        if answer.alive {
+            waiting.over = true
+        } else {
+            slots.broken()
+        }
+        return answer.out
+    }
+
+    internal fun isLost(n: Int): Bool = lines.isLost(n)
+
+    // Give up connection `n`: its place stays its user's until `release`.
+    internal fun lose(n: Int) {
+        // The fiber that reads it wakes.
+        lines.lose(n)?.close()
+    }
+
+    // Give up the connection `n`, or the place of the one that did not
+    // start.
+    internal fun drop(n: Int) {
+        if n >= 0 {
+            lose(n)
+        }
+        slots.lost()
     }
 
     internal fun release(n: Int) {
-        slots.give(n)
+        if lines.isLost(n) {
+            slots.lost()
+        } else {
+            slots.give(n)
+        }
     }
 
     pub fun close() {
@@ -1112,17 +1308,57 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
     }
 }
 
+// The wait for a pooled connection's answer.
+class Waiting(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            pool.lose(n)
+        }
+    }
+}
+
+// A connection being taken from the pool. When the caller is cancelled, or
+// the connection does not answer, its place is free for a new one.
+class Taking(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+    internal var line: Channel<Job>? = null
+
+    pub fun close() {
+        if not over {
+            line?.close()
+            pool.drop(n)
+        }
+    }
+}
+
+// A pooled connection for one command.
+class Lease(pool: Pool, n: Int) : Closeable {
+    pub fun close() {
+        pool.release(n)
+    }
+}
+
 // Commands through a pool: on any idle connection, or on the one pinned.
-class Pooled(pool: Pool, pinned: Int?) : Runner {
+class Pooled(pool: Pool, var pinned: Int?) : Runner {
     pub fun run(db: String, command: Document): Result<Document, MongoError> {
         let p = pinned
-        if p != null {
+        if p != null and not pool.isLost(p) {
             return pool.send(p, db, command)
         }
+        if p != null {
+            // Sessions and cursors are the server's, not the connection's:
+            // another one reaches them, to abort or to close them.
+            pinned = null
+            pool.release(p)
+            let n = pool.acquire()?
+            pinned = n
+            return pool.send(n, db, command)
+        }
         let n = pool.acquire()?
-        let out = pool.send(n, db, command)
-        pool.release(n)
-        return out
+        use lease = Lease(pool, n)
+        return pool.send(n, db, command)
     }
 
     pub fun pin(): Result<any Runner, MongoError> {
@@ -1136,6 +1372,7 @@ class Pooled(pool: Pool, pinned: Int?) : Runner {
     pub fun release() {
         let p = pinned
         if p != null {
+            pinned = null
             pool.release(p)
         }
     }
