@@ -562,6 +562,17 @@ pub(crate) fn flush() -> bool {
     true
 }
 
+/// Whether blocks were retired since [`flush`]: at the end of the program,
+/// by a `close()` that something else released.
+pub(crate) fn left() -> bool {
+    if record::replaying() {
+        // SAFETY: the end of a replay, on the thread that ran it.
+        return unsafe { (0..KEPT_LEN).any(|at| *KEPT.add(at) != 0) };
+    }
+    // SAFETY: no other thread runs operations now.
+    (0..USED.load(Ordering::Acquire)).any(|i| unsafe { (*local(i)).len != 0 })
+}
+
 /// Replaying: what [`flush`] released in the recording, or else what the
 /// recording did not come to release: one that stopped being exact, or was
 /// cut.
