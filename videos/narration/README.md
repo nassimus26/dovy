@@ -322,7 +322,7 @@ Then, at "thirty percent less memory", the bars change to peak memory during the
 (25% less), 3.00 against 3.09 (3%), 2.78 against 3.45 (19%), 4.23 against 5.10 (17%), 4.57 against 6.55 (30%). Small
 print: "Apple M5 Pro, same model, batch, seed, data and tokenizer". The vocabulary bar stays on screen: the voice says
 "four tasks out of five". These are the figures of `site/genta.html#benchmark`, from the GENTA rewrite's
-`benchmarks/2026-12-24-gpu-learning.md` (branch `claude/genta-gpu-tape-b48fd8` of dovy-genta on 24 December: check it
+`benchmarks/2026-12-24-gpu-learning.md` (on a branch of dovy-genta on 24 December: check it
 is merged before the video quotes it).
 
 ### What rendering needs that the repository does not hold
@@ -429,7 +429,7 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
   all of them are stopped by the compiler." (the owner found the list of three badly spoken). The scene keeps its
   780 frames and its voice at 0.5; `memsafe.swift` is retimed to the new voice. Cut in with
   `cutin.py outD15c.mp4 outD15d.mp4 53.633333-79.633333 clipSB.mp4`, then the opening into `outD15d.mp4`.
-- While `/private/tmp/claude-501/dovy-gpu-busy` exists, run encodes with `nice -n 15` and `-threads 4`, one at a time.
+- While a benchmark runs on the machine, run encodes with `nice -n 15` and `-threads 4`, one at a time.
 - The pages reference the videos as `videos/presentation.mp4?v=DATE`: the host lets browsers cache a video for an hour,
   and a file replaced under the same address stalled for the owner at 1:08 (cached pieces of the old file mixed with
   the new one). Change the `?v=` in `site/index.html`, `site/dovy-vs-php.html` and `site/why-dovy.html` whenever a
