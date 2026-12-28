@@ -25,8 +25,8 @@
 use crate::effects::ListOp;
 use crate::fast::{HashMap, HashSet};
 use crate::{
-    Base, BinOp, Callee, Const, Function, LocalId, MTy, Operand, Place, Program, RcKind, RuntimeFn, Rvalue, Stmt,
-    Terminator,
+    Base, BinOp, Callee, Const, FuncId, Function, LocalId, MTy, Operand, Place, Program, RcKind, RuntimeFn, Rvalue,
+    Stmt, Terminator,
 };
 
 /// Where the elements of a list start in its block.
@@ -43,6 +43,8 @@ enum At {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Same {
     Int(i64),
+    /// The address of a function.
+    Code(FuncId),
     Bin(BinOp, u32, u32),
     /// The address of an element: of the list, its index, and its size.
     Element(u32, u32, u32),
@@ -80,6 +82,10 @@ struct State {
     /// The locals whose address is kept: anything may write to them.
     shown: HashSet<u32>,
     owners: HashSet<(LocalId, u32)>,
+    /// The lists whose elements another list has too, and that list.
+    within: HashMap<u32, u32>,
+    /// The numbers that are the address of a function.
+    code: HashMap<u32, FuncId>,
 }
 
 /// What `f` lets go of and holds another reference to.
@@ -206,6 +212,28 @@ fn reference(program: &Program, ty: MTy) -> Option<u32> {
     }
 }
 
+/// Whether `g` changes nothing that its caller can see, by what it does and
+/// what it calls, `deep` calls down.
+fn quiet(program: &Program, g: &Function, deep: u32) -> bool {
+    use RuntimeFn::{MonitorEnter, MonitorExit, Poll, Retain, RetainDyn, RetainStr, StrCmp, StrEq};
+    g.blocks.iter().flat_map(|b| &b.stmts).all(|s| match &s.kind {
+        Stmt::Assign(to, _) | Stmt::Copy { dst: to, .. } => matches!(to.base, Base::Local(_)),
+        Stmt::Call { dest, callee, .. } => {
+            dest.is_none_or(|d| matches!(d.base, Base::Local(_)))
+                && match callee {
+                    Callee::Func(h) => deep > 0 && quiet(program, &program.functions[h.0 as usize], deep - 1),
+                    Callee::Runtime(rt) => {
+                        matches!(
+                            rt,
+                            MonitorEnter | MonitorExit | Poll | Retain | RetainDyn | RetainStr | StrCmp | StrEq
+                        )
+                    }
+                    _ => false,
+                }
+        }
+    })
+}
+
 impl State {
     fn fresh(&mut self) -> u32 {
         self.next += 1;
@@ -224,6 +252,9 @@ impl State {
             }
             Same::Element(list, index, size) => {
                 self.elements.insert(n, (list, index, size));
+            }
+            Same::Code(g) => {
+                self.code.insert(n, g);
             }
             Same::Bin(..) => {}
         }
@@ -259,6 +290,7 @@ impl State {
                 self.read(at)
             }
             Operand::Const(Const::Int(n, _)) => self.numbered(Same::Int(*n)),
+            Operand::Const(Const::FuncAddr(g)) => self.numbered(Same::Code(*g)),
             _ => self.fresh(),
         }
     }
@@ -357,11 +389,22 @@ impl State {
                 };
                 let at = self.address(to.base, to.offset);
                 self.cover(to, program.size_of(to.ty));
+                // An element, or the number of them.
+                if let At::Memory(a, _) = at
+                    && (reference(program, to.ty).is_some()
+                        || self.elements.contains_key(&a)
+                        || self.within.values().any(|all| *all == a))
+                {
+                    self.within.clear();
+                }
                 self.write(at, n);
                 false
             }
             Stmt::Copy { dst, src } => {
                 let size = program.size_of(dst.ty);
+                if matches!(dst.base, Base::Deref(_)) {
+                    self.within.clear();
+                }
                 // What is in a larger value is not followed.
                 let words: Vec<u32> =
                     if size > 64 { Vec::new() } else { (0..size).step_by(program.ptr_bytes as usize).collect() };
@@ -455,14 +498,73 @@ impl State {
                 self.copied(place, block);
                 (safe, None)
             }
+            // The list holds the element now.
+            (Some(ListOp::Adds), [Operand::Addr(list), .., v @ Operand::Copy(p)])
+                if reference(program, p.ty).is_some() =>
+            {
+                let n = self.operand(v);
+                self.ran();
+                self.show(&[Operand::Addr(*list)]);
+                if !g.is_some_and(|g| g.params.last().is_some_and(|p| g.given.contains(p))) {
+                    *self.count.entry(n).or_default() += 1;
+                }
+                let element = self.fresh();
+                self.slots.insert(At::Memory(element, ELEMS), n);
+                (true, None)
+            }
+            (Some(ListOp::AddsAll), [Operand::Addr(list), more @ Operand::Copy(_)]) => {
+                let more = self.operand(more);
+                self.ran();
+                self.show(&[Operand::Addr(*list)]);
+                let place = self.address(list.base, list.offset);
+                let all = self.read(place);
+                self.within.insert(more, all);
+                (true, None)
+            }
+            // What the new list holds, the other one does.
+            (Some(ListOp::Part), [list @ (Operand::Copy(_) | Operand::Addr(_)), rest @ ..]) => {
+                let all = match list {
+                    // A map, whose entries are its first field.
+                    Operand::Addr(p) => {
+                        let at = self.address(p.base, p.offset);
+                        self.read(at)
+                    }
+                    _ => self.operand(list),
+                };
+                if g.is_some_and(|g| g.params.first().is_some_and(|p| g.given.contains(p))) {
+                    *self.count.entry(all).or_default() -= 1;
+                }
+                for a in rest {
+                    let Operand::Addr(p) = a else { continue };
+                    let at = self.address(p.base, p.offset);
+                    let n = self.read(at);
+                    let same = self.code.get(&n).is_some_and(|g| quiet(program, &program.functions[g.0 as usize], 3));
+                    if !same {
+                        self.ran();
+                    }
+                }
+                let part = self.fresh();
+                self.within.insert(part, all);
+                (false, Some(part))
+            }
             // What the list held is in it still.
-            (Some(ListOp::Moves | ListOp::Sorts), _) => {
+            (Some(ListOp::Adds | ListOp::AddsAll | ListOp::Moves | ListOp::Sorts), _) => {
                 self.ran();
                 self.show(args);
                 (true, None)
             }
             _ => {
-                self.ran();
+                if let Some(g) = g {
+                    for (a, p) in args.iter().zip(&g.params) {
+                        if matches!(a, Operand::Copy(_)) && g.given.contains(p) {
+                            let n = self.operand(a);
+                            *self.count.entry(n).or_default() -= 1;
+                        }
+                    }
+                }
+                if self.within.is_empty() || !g.is_some_and(|g| quiet(program, g, 3)) {
+                    self.ran();
+                }
                 self.show(args);
                 (false, None)
             }
@@ -491,16 +593,36 @@ impl State {
     fn show(&mut self, args: &[Operand]) {
         for a in args {
             if let Operand::Addr(Place { base: Base::Local(l), .. }) = a {
-                self.slots.retain(|at, _| !matches!(at, At::Local(m, _) if *m == l.0));
+                let count = &mut self.count;
+                self.slots.retain(|at, n| {
+                    let shown = matches!(at, At::Local(m, _) if *m == l.0);
+                    if shown {
+                        *count.entry(*n).or_default() -= 1;
+                    }
+                    !shown
+                });
             }
         }
     }
 
     /// A reference to `n` is let go of: whether another one is left.
     fn lets_go(&mut self, n: u32) -> bool {
+        // Null.
+        if self.same.get(&Same::Int(0)) == Some(&n) {
+            return true;
+        }
         let count = self.count.entry(n).or_default();
         *count -= 1;
         if *count < 1 {
+            // A list ends, and all it has is in one that is held.
+            let mut part = n;
+            for _ in 0..self.within.len() {
+                let Some(all) = self.within.get(&part) else { break };
+                if self.count.get(all).is_some_and(|c| *c > 0) && self.slots.values().any(|m| m == all) {
+                    return true;
+                }
+                part = *all;
+            }
             self.ran();
             return false;
         }

@@ -544,6 +544,7 @@ extend Lower {
         func.hot = cx.funcHas(f, "Hot")
         self.markFunc(func, f)
         func.locked = lockedBy(func, f, fl.subst)
+        func.ends = movesOf(f, fl.subst)
         if (def.name == "locked" or def.name == "lockBoth" or def.name == "unlockBoth") and cx.source(f).file == preludeFile {
             func.both = def.params.take(2).map {
                 let t = tys.subst(it.ty, fl.subst)

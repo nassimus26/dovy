@@ -150,6 +150,10 @@ pub struct Marks {
     pub vars: Vec<LocalId>,
     /// What an operation of the prelude's `List` does with the elements.
     pub list: Option<ListOp>,
+    /// For an operation of the prelude that only moves the elements: what
+    /// it lets go of for good, by the numbers of
+    /// [`crate::Program::let_go`]. All else it lets go of is held still.
+    pub ends: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,8 +162,17 @@ pub enum ListOp {
     Get,
     /// Puts one at an index, in place of another.
     Set,
-    /// Adds some: the list holds all it held, and those.
+    /// Puts its last argument in: the list holds that and all it held.
+    Adds,
+    /// Puts in what the list it is given holds.
+    AddsAll,
+    /// Holds all it held.
     Moves,
+    /// Gives an element, which the list has no more.
+    Takes,
+    /// Gives a new list of some of the elements, or of the keys or the
+    /// values of a map.
+    Part,
     /// Changes their order only. What it is given to compare them with is
     /// not one of them.
     Sorts,
@@ -563,8 +576,9 @@ fn path(program: &Program, found: &Found, f: FuncId) -> Option<String> {
 }
 
 /// Where the function that each function gives back comes from, when all it
-/// may give back is seen there: lambdas it makes, or what it is given.
-type Returned = HashMap<FuncId, Froms>;
+/// may give back is seen there: lambdas it makes, or what it is given. One in
+/// a tuple or a `value` has its offset there.
+type Returned = HashMap<(FuncId, u32), Froms>;
 
 fn returned(program: &Program, effect: Effect) -> Returned {
     let mut out = Returned::default();
@@ -574,23 +588,209 @@ fn returned(program: &Program, effect: Effect) -> Returned {
         for (i, f) in program.functions.iter().enumerate() {
             let me = FuncId(i as u32);
             let (Some(crate::MTy::Agg(_)), Some(r)) = (f.ret, f.ret_local) else { continue };
-            if out.contains_key(&me) {
+            let places: Vec<u32> = std::iter::once(0)
+                .chain(functions_in(program, f.locals[r.0 as usize]))
+                .filter(|o| !out.contains_key(&(me, *o)))
+                .collect();
+            if places.is_empty() {
                 continue;
             }
-            let all = std::mem::take(&mut held(program, me, effect, &out)[r.0 as usize]);
-            let seen = |x: &From| matches!(x, From::Func(_) | From::Free) || matches!(x, From::Param(o, _) if *o == me);
-            if all.iter().all(seen) && all.iter().any(|x| *x != From::Free) {
-                out.insert(me, all);
-                more = true;
+            let held = held(program, me, effect, &out);
+            for o in places {
+                let Some(l) = held.slot(r, o) else { continue };
+                let all = &held.froms[l.0 as usize];
+                let seen =
+                    |x: &From| matches!(x, From::Func(_) | From::Free) || matches!(x, From::Param(o, _) if *o == me);
+                if all.iter().all(seen) && all.iter().any(|x| *x != From::Free) {
+                    out.insert((me, o), all.clone());
+                    more = true;
+                }
             }
         }
     }
     out
 }
 
+/// Where a value of the type `ty`, a tuple or a `value`, has a function after
+/// its first word: before the reference to what that captured.
+fn functions_in(program: &Program, ty: crate::MTy) -> Vec<u32> {
+    let crate::MTy::Agg(layout) = ty else { return Vec::new() };
+    let refs = &program.layouts[layout.0 as usize].refs;
+    let refs = refs.iter().filter(|r| r.kind == crate::RcKind::Strong && r.guards.is_empty());
+    refs.filter_map(|r| r.offset.checked_sub(program.ptr_bytes)).filter(|o| *o > 0).collect()
+}
+
+/// Where the functions a function holds come from.
+struct Holds {
+    /// By local, nothing for one that is not known; then what its lists
+    /// hold, and what is inside a tuple or a `value`.
+    froms: Vec<Froms>,
+    inside: HashMap<(LocalId, u32), LocalId>,
+}
+
+impl Holds {
+    /// Which of them has what is in the local `l` at `offset`.
+    fn slot(&self, l: LocalId, offset: u32) -> Option<LocalId> {
+        if offset == 0 { Some(l) } else { self.inside.get(&(l, offset)).copied() }
+    }
+
+    /// Where the function value at `p` of `f` comes from.
+    fn at(&self, f: &crate::Function, me: FuncId, p: &Place, effect: Effect) -> Froms {
+        match source(f, me, p, effect) {
+            Ok(from) => match p.base {
+                Base::Local(l) if from == From::Any => {
+                    self.slot(l, p.offset).map_or(Froms::One(from), |l| known(&self.froms, l))
+                }
+                _ => Froms::One(from),
+            },
+            Err(l) => known(&self.froms, l),
+        }
+    }
+}
+
+/// What is in the locals of `f` after their first word, and is read there or
+/// given back: each has a number after `next`, and where it comes from, seen
+/// at each place that writes it.
+fn inside(
+    program: &Program,
+    me: FuncId,
+    effect: Effect,
+    returned: &Returned,
+    out: &mut Vec<Froms>,
+    copies: &mut Vec<(LocalId, LocalId)>,
+) -> HashMap<(LocalId, u32), LocalId> {
+    let f = &program.functions[me.0 as usize];
+    let mut slots: HashMap<(LocalId, u32), LocalId> = HashMap::default();
+    let mut todo: Vec<(LocalId, u32)> = Vec::new();
+    let mut want = |out: &mut Vec<Froms>, todo: &mut Vec<(LocalId, u32)>, l: LocalId, offset: u32| -> LocalId {
+        if offset == 0 {
+            return l;
+        }
+        *slots.entry((l, offset)).or_insert_with(|| {
+            out.push(Froms::None);
+            todo.push((l, offset));
+            LocalId(out.len() as u32 - 1)
+        })
+    };
+    if let Some(r) = f.ret_local {
+        for o in functions_in(program, f.locals[r.0 as usize]) {
+            want(out, &mut todo, r, o);
+        }
+    }
+    let mut read = |p: &Place| {
+        let Base::Local(l) = p.base else { return };
+        if p.offset > 0 {
+            want(out, &mut todo, l, p.offset);
+        }
+        for o in functions_in(program, p.ty) {
+            want(out, &mut todo, l, p.offset + o);
+        }
+    };
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        match &s.kind {
+            // What is written to a local is asked for where that is read.
+            Stmt::Copy { dst, src } if dst.offset == 0 || matches!(dst.base, Base::Deref(_)) => read(src),
+            Stmt::Call { callee, args, .. } => {
+                if let Callee::Indirect(p) = callee {
+                    read(p);
+                }
+                for a in args {
+                    if let Operand::Addr(p) | Operand::Copy(p) = a
+                        && p.ty.is_agg()
+                    {
+                        read(p);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    while let Some((l, offset)) = todo.pop() {
+        let own = want(out, &mut todo, l, offset);
+        let covers = |p: &Place| {
+            let size = program.size_of(p.ty);
+            (p.base == Base::Local(l) && (p.offset..p.offset + size).contains(&offset)).then(|| offset - p.offset)
+        };
+        let mut froms = Froms::None;
+        if f.params.contains(&l) || f.marks.vars.contains(&l) {
+            froms.insert(From::Any);
+        }
+        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+            let mut moved = |froms: &mut Froms, from: Place| match (from.base, source(f, me, &from, effect)) {
+                (_, Ok(from)) if from != From::Any => froms.insert(from),
+                (Base::Local(m), _) => copies.push((own, want(out, &mut todo, m, from.offset))),
+                _ => froms.insert(From::Any),
+            };
+            match &s.kind {
+                Stmt::Assign(p, rv) => {
+                    if covers(p).is_some() {
+                        match rv {
+                            Rvalue::Use(Operand::Const(Const::FuncAddr(g))) => froms.insert(From::Func(*g)),
+                            Rvalue::Use(Operand::Const(Const::Int(0, _))) => froms.insert(From::Free),
+                            Rvalue::Use(Operand::Copy(q)) => moved(&mut froms, *q),
+                            _ => froms.insert(From::Any),
+                        }
+                    }
+                    if crate::moved::operands(rv).any(|o| matches!(o, Operand::Addr(q) if q.base == Base::Local(l))) {
+                        froms.insert(From::Any);
+                    }
+                }
+                Stmt::Copy { dst, src } => {
+                    if let Some(at) = covers(dst) {
+                        moved(&mut froms, Place { offset: src.offset + at, ..*src });
+                    }
+                }
+                Stmt::Call { dest, callee, args } => {
+                    if let Some(at) = dest.as_ref().and_then(covers) {
+                        let known = if let Callee::Func(g) = callee { returned.get(&(*g, at)) } else { None };
+                        for from in known.unwrap_or(&Froms::One(From::Any)) {
+                            let From::Param(_, k) = from else {
+                                froms.insert(*from);
+                                continue;
+                            };
+                            match args.get(*k) {
+                                Some(Operand::Const(Const::FuncAddr(g))) => froms.insert(From::Func(*g)),
+                                Some(Operand::Copy(p) | Operand::Addr(p)) => moved(&mut froms, *p),
+                                _ => froms.insert(From::Any),
+                            }
+                        }
+                    }
+                    for (i, a) in args.iter().enumerate() {
+                        if matches!(a, Operand::Addr(q) if q.base == Base::Local(l) && !gives_copy(program, f, callee, i))
+                        {
+                            froms.insert(From::Any);
+                        }
+                    }
+                }
+            }
+        }
+        // Written nowhere that is seen.
+        if froms.iter().len() == 0 && !copies.iter().any(|(to, _)| *to == own) {
+            froms.insert(From::Any);
+        }
+        out[own.0 as usize].extend(froms.iter().copied());
+    }
+    slots
+}
+
+/// Whether what a call is given the address of as its argument `i` is copied:
+/// a function copies an aggregate it is given, unless the parameter is the
+/// caller's storage.
+fn gives_copy(program: &Program, f: &crate::Function, callee: &Callee, i: usize) -> bool {
+    match callee {
+        Callee::Func(g) => {
+            let g = &program.functions[g.0 as usize];
+            g.params.get(i).is_some_and(|p| !g.by_ref.contains_key(p))
+        }
+        // A function value takes no storage.
+        Callee::Indirect(p) => f.marks.at(p).any(|k| matches!(k.what, What::Value(..))),
+        _ => false,
+    }
+}
+
 /// Where what `f` holds in each local whose first word is the address of a
 /// function comes from: nothing for one that is not known.
-fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> Vec<Froms> {
+fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> Holds {
     let f = &program.functions[me.0 as usize];
     // What a list holds is as a local of its own, after those of `f`.
     let lists = if effect == Effect::Lock { crate::listed::lists(f) } else { Vec::new() };
@@ -618,6 +818,8 @@ fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> V
             out[l.0 as usize].insert(from);
         }
     };
+    // Those that come from inside another local.
+    let mut later: Vec<(LocalId, Place)> = Vec::new();
     // Read from a place or given back by a call, in one place only.
     let mut once: HashSet<LocalId> = HashSet::default();
     let mut got = |p: &Place| match p.base {
@@ -652,11 +854,12 @@ fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> V
             }
             Stmt::Copy { dst, src } => match (dst.base, source(f, me, src, effect)) {
                 (Base::Local(l), Err(from)) if dst.offset == 0 => copies.push((l, from)),
+                (Base::Local(l), Ok(From::Any)) if dst.offset == 0 => later.push((l, *src)),
                 (_, Ok(from)) if dst.offset == 0 => put(dst, from),
                 _ => {}
             },
             Stmt::Call { dest, callee, args } => {
-                let known = if let Callee::Func(g) = callee { returned.get(g) } else { None };
+                let known = if let Callee::Func(g) = callee { returned.get(&(*g, 0)) } else { None };
                 match (dest, known) {
                     (Some(d @ Place { base: Base::Local(to), offset: 0, .. }), Some(all)) => {
                         for from in all {
@@ -667,6 +870,7 @@ fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> V
                             match args.get(*k) {
                                 Some(Operand::Const(Const::FuncAddr(g))) => put(d, From::Func(*g)),
                                 Some(Operand::Copy(p) | Operand::Addr(p)) => match source(f, me, p, effect) {
+                                    Ok(From::Any) => later.push((*to, *p)),
                                     Ok(from) => put(d, from),
                                     Err(l) => copies.push((*to, l)),
                                 },
@@ -679,29 +883,30 @@ fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> V
                 }
                 for (i, a) in args.iter().enumerate() {
                     let Operand::Addr(q) = a else { continue };
-                    // A function copies an aggregate it is given, unless
-                    // the parameter is the caller's storage.
-                    let copied = match callee {
-                        Callee::Func(g) => {
-                            let g = &program.functions[g.0 as usize];
-                            g.params.get(i).is_some_and(|p| !g.by_ref.contains_key(p))
-                        }
-                        // A function value takes no storage.
-                        Callee::Indirect(p) => f.marks.at(p).any(|k| matches!(k.what, What::Value(..))),
-                        _ => false,
-                    };
-                    if !copied {
+                    if !gives_copy(program, f, callee, i) {
                         put(q, From::Any);
                     }
                 }
             }
         }
     }
+    let inside = match effect {
+        Effect::Lock => inside(program, me, effect, returned, &mut out, &mut copies),
+        _ => HashMap::default(),
+    };
+    for (l, p) in later {
+        match p.base {
+            Base::Local(from) if inside.contains_key(&(from, p.offset)) => copies.push((l, inside[&(from, p.offset)])),
+            _ => out[l.0 as usize].insert(From::Any),
+        }
+    }
+    let filled: HashSet<LocalId> = copies.iter().map(|(to, _)| *to).collect();
     loop {
         let mut changed = false;
         for (to, from) in &copies {
-            // What a list holds is not known yet: later, in another turn.
-            if from.0 as usize >= f.locals.len() && out[from.0 as usize].iter().len() == 0 {
+            // What this one, a list or a tuple holds is not known yet:
+            // later, in another turn.
+            if (from.0 as usize >= f.locals.len() || filled.contains(from)) && out[from.0 as usize].iter().len() == 0 {
                 continue;
             }
             let all = known(&out, *from);
@@ -711,7 +916,7 @@ fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> V
             changed |= to.iter().len() != before;
         }
         if !changed {
-            return out;
+            return Holds { froms: out, inside };
         }
     }
 }
@@ -803,16 +1008,19 @@ fn read(
             return (Vec::new(), None, None, captured);
         }
         let held = held(program, me, effect, &returned);
-        let from = |p: &Place| match source(f, me, p, effect) {
-            Ok(from) => Froms::from([from]),
-            Err(l) => known(&held, l),
-        };
+        let from = |p: &Place| held.at(f, me, p, effect);
         for (lambda, env) in closures(f) {
             for s in f.blocks.iter().flat_map(|b| &b.stmts) {
                 if let Stmt::Copy { dst: Place { base: Base::Deref(e), offset, .. }, src } = &s.kind
                     && *e == env
                 {
                     captured.push(((lambda, *offset), from(src)));
+                    if effect == Effect::Lock {
+                        for o in functions_in(program, src.ty) {
+                            let inner = Place { offset: src.offset + o, ..*src };
+                            captured.push(((lambda, offset + o), from(&inner)));
+                        }
+                    }
                 }
                 // A reference, for whose lock is taken.
                 if effect == Effect::Lock
@@ -844,6 +1052,10 @@ fn read(
             let mut runs: Vec<FuncId> = Vec::new();
             for (_, _, k) in f.marks.releases.iter().filter(|(b, o, _)| *b == p.base && *o == p.offset) {
                 runs.extend(program.let_go.get(*k as usize).into_iter().flatten());
+            }
+            if let Some(kinds) = &f.marks.ends {
+                let own = |g: &FuncId| kinds.iter().any(|k| program.let_go[*k as usize].contains(g));
+                runs.retain(own);
             }
             runs.dedup();
             runs
@@ -888,6 +1100,11 @@ fn read(
                         Callee::Func(g)
                             if effect != Effect::Park
                                 && program.functions[g.0 as usize].marks.held(effect).is_some() => {}
+                        // The element this one replaces is held still.
+                        Callee::Func(g)
+                            if matches!(effect, Effect::Park | Effect::Lock)
+                                && f.marks.ends.is_some()
+                                && program.functions[g.0 as usize].marks.list == Some(ListOp::Set) => {}
                         Callee::Func(g) => mine.push((Step::Call(*g, given(args), true), s.loc)),
                         // A cleanup on the way of a failure raises it again:
                         // what failed is counted already.

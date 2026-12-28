@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A cycle of the locks through a function read from a tuple or a `value` that
+// is made in the same function (chapter 11.6): it is known, so it is an error.
+shared class Log(var n: Int = 0) {
+    pub fun add(): Unit {
+        n += 1
+    }
+
+    pub fun with(f: () -> Unit) {
+        n += 1
+        f()
+    }
+}
+
+shared class Page(var n: Int = 0) {
+    pub fun add(): Unit {
+        n += 1
+    }
+
+    pub fun with(f: () -> Unit) {
+        n += 1
+        f()
+    }
+}
+
+value Two(pub let one: () -> Unit, pub let two: () -> Unit)
+
+fun quiet(): () -> Unit {
+    return { print("quiet") }
+}
+
+fun adder(log: Log): () -> Unit {
+    return { log.add() }
+}
+
+fun both(f: () -> Unit, g: () -> Unit): (() -> Unit, () -> Unit) = (f, g)
+
+fun main() {
+    let (log, page) = (Log(), Page())
+    let (_, second) = both(quiet(), adder(log))
+    page.with(second)
+    let two = Two(quiet(), { page.add() })
+    log.with(two.two)
+}

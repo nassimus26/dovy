@@ -1912,7 +1912,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             marks: {
                 let marks = l.marks_of(id);
                 let locked = l.locked_of(id, &subst).or(marks.object);
-                crate::effects::Marks { both: l.both_of(id, &subst), locked, ..marks }
+                crate::effects::Marks { both: l.both_of(id, &subst), locked, ends: l.moves_of(id, &subst), ..marks }
             },
             fields: Default::default(),
             vcalls: Default::default(),
