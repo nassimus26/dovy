@@ -778,6 +778,10 @@ const COMPILED: &[&str] = &[
 /// called by the program.
 const ROUTED: &[&str] = &["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"];
 
+/// `@On` gives the function to a topic as a value, which checks its
+/// `requires` on entry, and C calls the gate of an `@Export` (`gates.rs`).
+const ENTERED: &[&str] = &["On", "Export"];
+
 /// The method around the transaction has the same clauses as its body
 /// (`tx.rs`).
 const TRANSACTIONAL: &[&str] = &["Transactional"];
@@ -792,7 +796,11 @@ pub(crate) fn changes_calls(cx: &Cx, file: usize, decl: &SyntaxNode) -> Option<S
             Some(crate::collect::Item::Annotation(id)) => name != "View" && crate::wrap::wraps(cx, id),
             _ => false,
         };
-        ![BESIDE, COMPILED, ROUTED, TRANSACTIONAL].iter().any(|of| of.contains(&name.as_str())) && !wraps()
+        // Another language calls an export through code of its own.
+        let foreign = name == "Export" && (cx.pkgs.in_python_module(file) || cx.pkgs.in_java_module(file));
+        foreign
+            || ![BESIDE, COMPILED, ROUTED, ENTERED, TRANSACTIONAL].iter().any(|of| of.contains(&name.as_str()))
+                && !wraps()
     })
 }
 

@@ -277,6 +277,10 @@ const COMPILED: List<String> = ["AsWritten", "Binds", "Consumes", "Hot", "Live",
 // called by the program.
 const ROUTED: List<String> = ["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"]
 
+// `@On` gives the function to a topic as a value, which checks its
+// `requires` on entry, and C calls the gate of an `@Export` (`gates.dovy`).
+const ENTERED: List<String> = ["On", "Export"]
+
 // The method around the transaction has the same clauses as its body
 // (`tx.dovy`).
 const TRANSACTIONAL = "Transactional"
@@ -289,7 +293,12 @@ extend Collector {
         for a in tree.nodes(decl) {
             if tree.kinds[a] == Kind.ANNOTATION {
                 let name = annotationName(tree, a)
-                if not BESIDE.contains(name) and not COMPILED.contains(name) and not ROUTED.contains(name) and name != TRANSACTIONAL and not self.wrapsHere(file, name) {
+                // Another language calls an export through code of its own.
+                let s = pkgs.scopeOfFile(file)
+                if name == "Export" and s >= 0 and (pkgs.scopes[s].pythonModule or pkgs.scopes[s].javaModule) {
+                    return a
+                }
+                if not BESIDE.contains(name) and not COMPILED.contains(name) and not ROUTED.contains(name) and not ENTERED.contains(name) and name != TRANSACTIONAL and not self.wrapsHere(file, name) {
                     return a
                 }
             }

@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `requires` of an `@Export` function (chapters 15.2 and 32.6). No call
+// written in the program passes what C gives it, so C calls a function made
+// here, its gate, whose call to the function checks the clauses. It follows
+// crates/dovy_hir/src/gates.rs of the compiler written in Rust.
+
+import syntax.{Kind, parse}
+import types.{UNIT}
+
+extend Collector {
+    // Makes the gate of the exported function `f`, declared at `spot` with
+    // its name at `at`, when it has a `requires`.
+    internal fun addGate(f: Int, spot: Spot, at: Int) {
+        let clauses = (program.contracts[f] ?? return).filter { c -> not c.ensures }
+        if clauses.isEmpty {
+            return
+        }
+        // A call counts on a predicate that was tested just before it.
+        let met = clauses.filter({ c -> not c.calls.isEmpty }).map(
+            { c -> "    require(${c.text})\n" },
+        ).join("")
+        let def = program.funcs[f]
+        if not def.known {
+            problem(
+                spot.file,
+                spot.tree,
+                at,
+                "`${def.name}` has a `requires` and is called by C, so its result type is written",
+                "write it after the parameters: `: c.Int`",
+            )
+            return
+        }
+        let names = def.params.map { p -> p.name }
+        var call = "${def.name}(${names.join(", ")})"
+        let mods = spot.tree.child(spot.node, Kind.MODIFIERS)
+        if mods >= 0 and spot.tree.token(mods, Kind.UNSAFE_KW) >= 0 {
+            call = "unsafe { $call }"
+        }
+        let back = if def.ret == UNIT then "" else "return "
+        let name = "__entry_${def.name}"
+        let header = names.map({ n -> "$n: Int" }).join(", ")
+        program.generated.add(parse("fun $name($header) {\n$met    $back$call\n}\n"))
+        let gate = copied(def, name)
+        genAt[gate] = spot.tree.starts[at]
+        genEnd[gate] = spot.tree.ends[at]
+        gates[f] = gate
+        gateFiles[gate] = spot.file
+    }
+}

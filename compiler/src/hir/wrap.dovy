@@ -1042,7 +1042,7 @@ extend Collector {
     }
 
     // A copy of a function's signature under another name.
-    fun copied(def: FuncDef, name: String): Int {
+    internal fun copied(def: FuncDef, name: String): Int {
         let d = FuncDef(name, def.kind, def.params, def.ret, def.generics)
         d.owner = def.owner
         d.index = def.index

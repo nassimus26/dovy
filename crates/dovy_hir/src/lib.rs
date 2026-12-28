@@ -41,6 +41,7 @@ mod finished;
 pub mod foreign;
 mod formats;
 pub mod fused;
+mod gates;
 mod gohandles;
 mod graphql;
 pub mod half;
@@ -497,6 +498,9 @@ pub struct Hir {
     pub cfn: Option<AdtId>,
     /// `@Export` functions (chapter 15.2).
     pub exports: Vec<FuncId>,
+    /// The function that C calls in the place of an `@Export` one with a
+    /// `requires`: see `gates.rs`.
+    pub gates: std::collections::BTreeMap<FuncId, FuncId>,
     /// `@Interrupt(line)` functions, by line (chapter 23.8).
     pub interrupts: std::collections::BTreeMap<u32, FuncId>,
     /// The functions a microcontroller's runtime calls, `@PanicHandler`,
