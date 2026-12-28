@@ -965,7 +965,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             // The handler starts now, and the body follows it as it comes.
             let (handler, route, params) = streamed
             let inbox = Channel<Bytes>(16)
-            let state = ExchangeState()
+            let state = ExchangeState(bell)
             s.started = true
             s.inbox = inbox
             s.state = state
@@ -982,9 +982,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             release(id)?
             let most = limit
-            let ring = bell
             handlers.spawn {
-                runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state, maxBody = most, bell = ring))
+                runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state, maxBody = most))
             }
             return Ok(true)
         }
