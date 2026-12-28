@@ -59,6 +59,10 @@ fn reads(before: &str, after: &str) -> bool {
 /// The quick fixes of problem `i`.
 fn fixes_of(a: &Analysis, problems: &[Problem], i: usize) -> Vec<Action> {
     let p = &problems[i];
+    // What an annotation made stands after the text of the file.
+    if usize::from(p.range.end()) > a.files[p.file].text.len() {
+        return Vec::new();
+    }
     actions::actions(a, problems, p.file, p.range)
         .into_iter()
         .filter(|x| x.problem == Some(i) && x.class.is_some())

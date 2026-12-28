@@ -172,7 +172,7 @@ extend BodyCk {
 
     // A lambda of a `shared` function type may capture only what is safe
     // to share between fibers, and no `var` (chapter 11.5).
-    internal fun checkSharedCaptures(captures: List<Int>, at: Int) {
+    internal fun checkSharedCaptures(captures: List<Int>, at: Int, end: Int) {
         // The prelude's tasks hand over what they made and gave up, and its
         // concurrent stages (28.7) a sequence to the task that pulls it.
         let trusted = self.ck.cx.isPrelude(file)
@@ -182,9 +182,9 @@ extend BodyCk {
                 continue
             }
             if l.boxed {
-                self.error(at, "a `shared` function cannot capture the `var` `${l.name}`", help = "copy it to a `let`, or keep it in a `shared class`")
+                self.error(at, "a `shared` function cannot capture the `var` `${l.name}`", end, help = "copy it to a `let`, or keep it in a `shared class`")
             } else {
-                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", help = self.shareHelp(l.ty, "make the class a `shared class`, or pass what it needs as a parameter"))
+                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, help = self.shareHelp(l.ty, "make the class a `shared class`, or pass what it needs as a parameter"))
             }
         }
     }

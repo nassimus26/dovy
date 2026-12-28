@@ -113,6 +113,7 @@ value Edge(
     internal to: Int,
     internal file: Int,
     internal start: Int,
+    internal end: Int,
     internal text: String,
 )
 
@@ -1083,9 +1084,9 @@ internal class LockPass(internal ck: Checker) {
         }
     }
 
-    fun edge(held: List<Held>, to: Int, start: Int, how: String) {
+    fun edge(held: List<Held>, to: Int, start: Int, end: Int, how: String) {
         for h in held {
-            edges.add(Edge(h.adt, to, file, start, "${program.funcs[func].name} holds ${className(h.adt)} and $how"))
+            edges.add(Edge(h.adt, to, file, start, end, "${program.funcs[func].name} holds ${className(h.adt)} and $how"))
         }
     }
 
@@ -1153,13 +1154,13 @@ internal class LockPass(internal ck: Checker) {
                 let gname = program.funcs[g].name
                 let adt = lockOf(g)
                 if adt >= 0 and not heldHere {
-                    edge(held, adt, start, "calls $gname")
+                    edge(held, adt, start, x.end, "calls $gname")
                 }
                 for a in takenBy(g) {
                     if prelude and takesOutside(g, a) {
                         continue
                     }
-                    edge(held, a, start, "calls ${takePath(g, a)}")
+                    edge(held, a, start, x.end, "calls ${takePath(g, a)}")
                 }
                 // A re-entered lock is given back by a `waitUntil` the
                 // callee makes; any other lock held stays held.
@@ -1235,7 +1236,7 @@ internal class LockPass(internal ck: Checker) {
             let r = recv(func, body, x.a)
             if adt >= 0 and x.b < program.adts[adt].fields.count and program.adts[adt].fields[x.b].mutable and r != R_SELF and not holds(held, r, true) {
                 let field = program.adts[adt].fields[x.b].name
-                edge(held, adt, start, "reads `${className(adt)}.$field`")
+                edge(held, adt, start, x.end, "reads `${className(adt)}.$field`")
             }
         }
         for c in children(body, e) {
@@ -1257,12 +1258,12 @@ internal class LockPass(internal ck: Checker) {
             walk(a, held)
             let adt = lockedClass(ax.ty)
             if adt < 0 and badLocked == null {
-                badLocked = BodyError(file, ax.start, "`locked` takes objects with a lock, and `${types.show(ax.ty, ck.names)}` has none", help = "only an instance of a `shared class` with a `var` field has a lock")
+                badLocked = BodyError(file, ax.start, "`locked` takes objects with a lock, and `${types.show(ax.ty, ck.names)}` has none", ax.end, help = "only an instance of a `shared class` with a `var` field has a lock")
             }
             if adt >= 0 {
                 let r = recv(func, body, a)
                 if not holds(held, r, true) {
-                    edge(held, adt, start, "takes `${className(adt)}` with `locked`")
+                    edge(held, adt, start, x.end, "takes `${className(adt)}` with `locked`")
                 }
                 inner.add(Held(adt, r))
             }
@@ -1399,7 +1400,7 @@ internal class LockPass(internal ck: Checker) {
         for k in 0..<edges.count {
             let e = edges[k]
             for a in kin[e.to] ?? [] {
-                edges.add(Edge(e.from, a, e.file, e.start, e.text))
+                edges.add(Edge(e.from, a, e.file, e.start, e.end, e.text))
             }
         }
     }
@@ -1488,6 +1489,7 @@ internal class LockPass(internal ck: Checker) {
             names.add("`${className(start)}`")
             var firstFile = 0
             var firstStart = 0
+            var firstEnd = -1
             var have = false
             var lines: List<String> = []
             i = 0
@@ -1499,6 +1501,7 @@ internal class LockPass(internal ck: Checker) {
                         if not have {
                             firstFile = e.file
                             firstStart = e.start
+                            firstEnd = e.end
                             have = true
                         }
                         lines.add(e.text)
@@ -1508,7 +1511,7 @@ internal class LockPass(internal ck: Checker) {
                 i += 1
             }
             let both = if turned.count == 1 then "two instances of one class: take both with `locked(a, b) { ... }`, which orders them" else "take the locks in one order everywhere, or together with `locked(a, b) { ... }`"
-            errors.add(BodyError(firstFile, firstStart, "lock-order cycle: ${names.join(" → ")}", help = "${lines.join("\n")}\n$both"))
+            errors.add(BodyError(firstFile, firstStart, "lock-order cycle: ${names.join(" → ")}", firstEnd, help = "${lines.join("\n")}\n$both"))
         }
     }
 
@@ -1916,7 +1919,7 @@ extend LockPass {
         let delta = start - w.start
         let moved = Walked(factsKey, start)
         for e in w.edges {
-            let shifted = Edge(e.from, e.to, e.file, e.start + delta, e.text)
+            let shifted = Edge(e.from, e.to, e.file, e.start + delta, e.end + delta, e.text)
             moved.edges.add(shifted)
             self.edges.add(shifted)
         }

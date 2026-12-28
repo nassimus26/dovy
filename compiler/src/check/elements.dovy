@@ -432,7 +432,7 @@ extend BodyCk {
         let hi = if upper >= 0 then expr(upper, if second != null then hintOf(second) else INFER) else -1
         var t = ERROR
         if lo >= 0 and hi >= 0 {
-            t = sameType(lo, hi, "..", start)
+            t = sameType(lo, hi, "..", start, end)
         } else if lo >= 0 {
             t = ty(lo)
         } else if hi >= 0 {

@@ -122,15 +122,17 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
         reported.add(l)
         let local = body.locals[l]
         var at = 0
+        var end = -1
         var i = originLocal.count - 1
         while i >= 0 {
             if originLocal[i] == l {
                 at = body.exprs[originExpr[i]].start
+                end = body.exprs[originExpr[i]].end
                 break
             }
             i -= 1
         }
-        errors.add(BodyError(file, at, "`${local.name}` holds a `${must(local.ty)}`, which is `@MustConsume`, and $how without being consumed", help = "${consumers(local.ty)} on every path, or hand it on"))
+        errors.add(BodyError(file, at, "`${local.name}` holds a `${must(local.ty)}`, which is `@MustConsume`, and $how without being consumed", end, help = "${consumers(local.ty)} on every path, or hand it on"))
     }
 
     // Reports the locals of `scope` from `from` on still pending in `st`.
@@ -357,7 +359,7 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
                 let consumed = ex.kind == E_CALL and ck.cx.funcHas(ex.a, "Consumes")
                 let name = must(ex.ty)
                 if not consumed and ex.kind != E_LOCAL and ex.kind != E_BLOCK and ex.kind != E_IF and ex.kind != E_MATCH and name != "" {
-                    errors.add(BodyError(file, ex.start, "this `$name` is `@MustConsume`, and is dropped here without being consumed", help = "keep it in a local and ${consumers(ex.ty)}"))
+                    errors.add(BodyError(file, ex.start, "this `$name` is `@MustConsume`, and is dropped here without being consumed", ex.end, help = "keep it in a local and ${consumers(ex.ty)}"))
                 }
             } else {
                 let next = expr(s.b, cur)

@@ -210,16 +210,23 @@ impl Report<'_> {
     }
 
     /// Where `f` is said to be: a type that an annotation made, whose code
-    /// is not in the text of the file, is where its trait is.
+    /// is not in the text of the file, is where its trait is, and a
+    /// derivative where the function it is of is.
     fn place(&self, f: FuncId) -> Span {
         let (hir, files) = (self.c.hir, self.c.files);
         let def = &hir.funcs[f.0 as usize];
-        let (FuncKind::Method { adt, .. } | FuncKind::Static { adt } | FuncKind::Ctor { adt }) = def.kind else {
-            return def.span;
-        };
         if files.written(def.span) {
             return def.span;
         }
+        if let Some((of, _)) = def.name.rsplit_once("__").filter(|(of, _)| !of.is_empty()) {
+            let same = |g: &&crate::FuncDef| g.name == of && g.span.file == def.span.file && files.written(g.span);
+            if let Some(g) = hir.funcs.iter().find(same) {
+                return g.span;
+            }
+        }
+        let (FuncKind::Method { adt, .. } | FuncKind::Static { adt } | FuncKind::Ctor { adt }) = def.kind else {
+            return def.span;
+        };
         let of = hir.adts[adt.0 as usize].impls.iter().map(|i| self.traits[i.trait_ref.trait_.0 as usize]);
         of.into_iter().find(|t| t.file == def.span.file && files.written(*t)).unwrap_or(def.span)
     }
@@ -508,20 +515,22 @@ impl Collect<'_> {
     }
 
     fn item(&mut self, span: Span, kind: usize, always: bool, text: String, calls: Vec<FuncId>) {
+        // Written code that is all at one place says nothing of its loops.
+        let around = |s: &Span| s.range.contains_range(span.range) && !(self.written && s.range == span.range);
+        let inside = self.loops.iter().filter(|(s, _)| around(s));
+        let within = inside.min_by_key(|(s, _)| s.range.len()).map(|(_, l)| *l);
         // What the compiler wrote for a type costs where the type is.
         let span = if self.written { self.place } else { span };
         // What an annotation or a default brings is not in the text here.
         if span.file != self.file {
             return;
         }
-        let inside = self.loops.iter().filter(|(s, _)| s.range.contains_range(span.range));
-        let within = inside.min_by_key(|(s, _)| s.range.len()).map(|(_, l)| *l);
         self.items.push(Item { line: self.files.line(span), kind, always, text, within, calls });
     }
 
     fn walk(&mut self, e: ExprId) {
         let span = self.body.expr(e).span;
-        let line = |b: &Self, s: Span| b.files.line(s);
+        let line = |b: &Self, s: Span| b.files.line(if b.written { b.place } else { s });
         match &self.body.expr(e).kind {
             ExprKind::While { cond, body } => {
                 let at = line(self, span);
