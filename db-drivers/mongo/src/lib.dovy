@@ -556,6 +556,13 @@ class Pin(runner: any Runner) : Closeable {
     }
 }
 
+// A command whose answer changes nothing for the caller, such as the one
+// that ends a session. Not a method: a `close()` that runs because nothing
+// holds its object any more cannot give the object to a function.
+fun lastWord(runner: any Runner, db: String, command: Document) {
+    _ = timeout(SETTLE) { runner.run(db, command) }
+}
+
 // A transaction at work: aborted when it was neither committed nor aborted,
 // as when its caller is cancelled.
 class Unfinished(session: Session) : Closeable {
@@ -596,7 +603,9 @@ pub class Session(
 
     internal fun giveUp() {
         if inTransaction {
-            _ = timeout(SETTLE) { abort() }
+            if not first {
+                lastWord(runner, "admin", ending("abortTransaction"))
+            }
             inTransaction = false
         }
     }
@@ -611,22 +620,16 @@ pub class Session(
 
     pub fun abort(): Result<Unit, MongoError> = finish("abortTransaction")
 
+    fun ending(word: String): Document =
+        Document().with(word, 1).with("lsid", id).with("txnNumber", Bson.Int64(txnNumber)).with("autocommit", false)
+
     fun finish(word: String): Result<Unit, MongoError> {
         if not inTransaction {
             return Err(driverError("no transaction is open"))
         }
         let started = not first
         let reply = if started {
-            runner.run(
-                "admin",
-                Document().with(word, 1).with("lsid", id).with(
-                    "txnNumber",
-                    Bson.Int64(txnNumber),
-                ).with(
-                    "autocommit",
-                    false,
-                ),
-            )
+            runner.run("admin", ending(word))
         } else {
             Ok(Document())
         }
@@ -660,7 +663,7 @@ pub class Session(
             ended = true
             use pin = Pin(runner)
             giveUp()
-            _ = timeout(SETTLE) { runner.run("admin", Document().with("endSessions", Bson.Array([Bson.Doc(id)]))) }
+            lastWord(runner, "admin", Document().with("endSessions", Bson.Array([Bson.Doc(id)])))
         }
     }
 }
@@ -1079,7 +1082,7 @@ pub class Cursor(internal database: MongoDatabase, internal runner: any Runner, 
         if id != 0 {
             let open = id
             id = 0
-            _ = timeout(SETTLE) { runner.run(database.name, Document().with("killCursors", collection).with("cursors", Bson.Array([Bson.Int64(open)]))) }
+            lastWord(runner, database.name, Document().with("killCursors", collection).with("cursors", Bson.Array([Bson.Int64(open)])))
         }
         free()
     }

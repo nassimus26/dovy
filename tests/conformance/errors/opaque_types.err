@@ -18,7 +18,7 @@ error: this part of the condition of `Other` is not read yet
 25 | type Other = Int where isOdd(n)
    |                              ^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this is not known to be a `Some`, which meets `isOrdered(it) and it.count > 0`
   --> opaque_types.dovy:38:18
    |
@@ -39,7 +39,7 @@ error: `Odd` has a condition, which is not checked here yet
 44 |     Odd -> 1
    |     ^^^
    |
-help: for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
   --> opaque_types.dovy:50:15
    |

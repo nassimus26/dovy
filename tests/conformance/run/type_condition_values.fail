@@ -1,0 +1,2 @@
+failure: this is not an `Ordered`, which meets `it.lo <= it.hi`: it.lo is 20, it.hi is 14
+  at main  type_condition_values.dovy:72

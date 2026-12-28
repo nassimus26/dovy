@@ -1,31 +1,31 @@
 error: this part of the condition of `Huge` is not read yet
-  --> type_condition_places.dovy:12:23
+  --> type_condition_places.dovy:12:28
    |
 12 | type Huge = Int where it > 4611686018427387904
-   |                       ^^^^^^^^^^^^^^^^^^^^^^^^
+   |                            ^^^^^^^^^^^^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Fraction` is not read yet
-  --> type_condition_places.dovy:13:27
+  --> type_condition_places.dovy:13:32
    |
 13 | type Fraction = Int where it < 1.5
-   |                           ^^^^^^^^
+   |                                ^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Other` is not read yet
   --> type_condition_places.dovy:14:24
    |
 14 | type Other = Int where 1 <= 2
    |                        ^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Mixed` is not read yet
   --> type_condition_places.dovy:15:34
    |
 15 | type Mixed = Int where it > 0 or it.count > 0
    |                                  ^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this is never a `Port`: it is 0
   --> type_condition_places.dovy:29:25
    |

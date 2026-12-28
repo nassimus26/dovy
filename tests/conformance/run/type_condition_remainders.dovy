@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type's condition with products, sums, quotients and remainders by a
+// constant (32.1, 32.2): proved, or checked, like a comparison of `it`.
+
+import json
+
+fun isPrime(n: Int): Bool = n > 1 and not (2..<n).toList().any { n % it == 0 }
+
+type Even = Int where it % 2 == 0
+type Half = Even where 0 <= it and it <= 100
+type Big = Int where it * 2 > 6
+type Decade = Int where it / 10 in 1..2
+type Around = Int where not (it - 3 < 4 and it + 3 > 4)
+type Digit = u8 where it % 10 == it
+type Pairs<T> = List<T> where it.count % 2 == 0 and it.count > 0
+type Odd = Int where (it + 1) % 2 == 0
+type Word = String where it.byteCount * 2 <= 10
+type OddPrime = Int where isPrime(it) and it % 2 == 1
+
+value Box(size: Even)
+
+fun half(n: Even): Int {
+    // Exact: nothing is lost.
+    assert n / 2 * 2 == n
+    return n / 2
+}
+
+fun first(xs: Pairs<Int>): Int = xs[0] + xs[1]
+
+fun twice(n: Int): Even = n * 2
+
+fun after(n: Even): Odd = n + 1
+
+fun next(n: Even): Even = n + 2
+
+fun size(w: Word): Int = w.byteCount
+
+fun prime(n: OddPrime): Int = n % 2
+
+fun main() {
+    print("${half(8)} ${half(-6)} ${twice(21)} ${next(-2)}")
+    let n = "14".toInt() ?? 0
+    if n % 2 == 0 {
+        print(half(n))
+    }
+    var e: Even = 10
+    e = e + 4
+    e += 6
+    print(half(e))
+    let h: Half = e
+    print(h is Half)
+    print([3, 4, -4].map { it is Big })
+    print([9, 10, 29, 30, -10].map { it is Decade })
+    print([1, 2, 6, 7].map { it is Around })
+    let d: Digit = 9
+    print("$d ${u8(10) is Digit}")
+    print("${after(8)} ${[7, 8].map { it is Odd }}")
+    print(first([1, 2]))
+    print("${[1, 2, 3] is Pairs<Int>} ${(n as? Even) == null} ${(n + 1) as? Even}")
+    print("${size("abcde")} ${"abcdef" is Word}")
+    print("${n is OddPrime} ${2 is OddPrime} ${prime(OddPrime(7))}")
+    print(json.decodeChecked<Box>("{\"size\": 4}"))
+    print(json.decodeChecked<Box>("{\"size\": 5}"))
+    print(half(n + 1))
+}

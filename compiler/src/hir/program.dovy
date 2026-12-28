@@ -76,7 +76,9 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
 // A trait implemented by a type: for each member of the trait, the
 // function that implements it, or the trait's own when it is not
 // replaced.
-pub value Impl(pub traitRef: TraitRef, pub funcs: List<Int>)
+// `conds`: the conditions of the type arguments of the trait, `Port` in
+// `Source<Port>`, or nothing where none has one (32.2).
+pub value Impl(pub traitRef: TraitRef, pub funcs: List<Int>, pub conds: List<Within> = [])
 
 // What a function is.
 pub enum FuncKind: Int {

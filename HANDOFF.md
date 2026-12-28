@@ -189,7 +189,11 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 `run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
-`@NoFail`. Not built: a condition on
+`@NoFail`. A condition that is no set of numbers is `Cond::sums`, clauses over `it`
+(`summed_cond` in `collect.rs`, `summedCond` in `hir/resolve.dovy`); one on the fields of a
+value (`Subject::Fields`, `OF_FIELDS`) is read by `contracts/fields.rs` (`readConds` in
+`hir/contracts.dovy`) once the fields have their types, and `assign_held` (`assignHeld`)
+makes `s.lo = 9` an assignment of the whole. Not built: a condition on
 the type an extension is on, in a function an annotation wraps, and a change in place of
 an element, `rows[0].add(2)` on a `List<Few>`. Conditions inside a type (`List<Port>`, `Port?`,
 `(Port) -> Int`) are beside it, in `Within` (`within.rs`, `hir/within.dovy`), and followed

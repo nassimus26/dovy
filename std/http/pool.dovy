@@ -591,7 +591,7 @@ fun runConnection(first: Order, origin: String, id: Int, tls: TlsConfig, proxy: 
     line.conn.close()
 }
 
-const STALE: Int = 1_000_000_000
+internal const STALE: Int = 1_000_000_000
 
 value Carried(keeps: Bool, trailers: Headers)
 
