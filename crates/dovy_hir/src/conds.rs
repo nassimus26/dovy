@@ -25,7 +25,8 @@ use crate::check::known::article;
 use crate::check::prove::{Exact, Form, Ineq};
 use crate::collect::{Cx, Source, is_type_node};
 use crate::contracts::Clause;
-use crate::{BinOp, FloatTy, FuncId, Ty};
+use crate::within::fits;
+use crate::{BinOp, FloatTy, FuncDef, FuncId, Ty};
 
 /// The ends of a set that has none: every number a condition names lies
 /// strictly between them, so `LEAST` reads as "however small" and `MOST`
@@ -208,7 +209,11 @@ pub(crate) fn asks(cx: &Cx, f: FuncId) -> bool {
 
 /// Whether what meets `a` meets `b`, by what both say.
 fn implies(cx: &Cx, a: u32, b: u32) -> bool {
-    let (x, y) = (&cx.hir.conds[a as usize], &cx.hir.conds[b as usize]);
+    implied(&cx.hir, a, b)
+}
+
+pub(crate) fn implied(hir: &crate::Hir, a: u32, b: u32) -> bool {
+    let (x, y) = (&hir.conds[a as usize], &hir.conds[b as usize]);
     let has = |c: &Clause| x.opaque.iter().any(|o| o.text == c.text && o.calls[0].func == c.calls[0].func);
     a == b || (x.subject == y.subject && x.set.within(&y.set) && y.opaque.iter().all(has))
 }
@@ -218,7 +223,8 @@ fn implies(cx: &Cx, a: u32, b: u32) -> bool {
 /// checks what the trait says, so no parameter asks for more, and the
 /// result gives no less.
 pub(crate) fn inherit(cx: &mut Cx) {
-    if cx.hir.param_conds.is_empty() && cx.hir.ret_conds.is_empty() {
+    let h = &cx.hir;
+    if h.param_conds.is_empty() && h.ret_conds.is_empty() && h.param_parts.is_empty() && h.ret_parts.is_empty() {
         return;
     }
     let stated = crate::contracts::stated(cx);
@@ -234,6 +240,8 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
     }
     let def = cx.hir.funcs[f.0 as usize].clone();
     let shown = |cx: &Cx, c: u32| cx.hir.conds[c as usize].name.clone();
+    // What a lambda becomes where the trait is asked is not in the program.
+    let def = FuncDef { name: def.name.trim_start_matches("__Lambda_").to_string(), ..def };
     for &g in stated.get(&f).into_iter().flatten() {
         take(cx, stated, done, g);
         let up = cx.hir.funcs[g.0 as usize].name.clone();
@@ -247,7 +255,16 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
             if let Some(&c) = cx.hir.ret_conds.get(&g) {
                 cx.hir.ret_conds.entry(f).or_insert(c);
             }
+            for i in 0..def.params.len() {
+                if let Some(w) = cx.hir.param_parts.get(&(g, i)).cloned() {
+                    cx.hir.param_parts.entry((f, i)).or_insert(w);
+                }
+            }
+            if let Some(w) = cx.hir.ret_parts.get(&g).cloned() {
+                cx.hir.ret_parts.entry(f).or_insert(w);
+            }
         }
+        take_parts(cx, &def, f, g);
         for (i, p) in def.params.iter().enumerate() {
             let own = cx.hir.param_conds.get(&(f, i)).copied();
             let said = cx.hir.param_conds.get(&(g, i)).copied();
@@ -289,6 +306,33 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
     }
 }
 
+/// The same for the parts of the types: `List<Port>`.
+fn take_parts(cx: &mut Cx, def: &FuncDef, f: FuncId, g: FuncId) {
+    let up = cx.hir.funcs[g.0 as usize].name.clone();
+    for (i, p) in def.params.iter().enumerate() {
+        let own = cx.hir.param_parts.get(&(f, i)).cloned().unwrap_or_default();
+        let said = cx.hir.param_parts.get(&(g, i)).cloned().unwrap_or_default();
+        if fits(&cx.hir, p.ty, &said, &own) && (!p.inout || fits(&cx.hir, p.ty, &own, &said)) {
+            continue;
+        }
+        let (a, b) = (crate::within::show(cx, p.ty, &own), crate::within::show(cx, p.ty, &said));
+        let what = format!("`{}` takes a `{a}` as `{}`, and `{up}` takes a `{b}`", def.name, p.name);
+        cx.error(def.span.file, def.span.range, what, Some(format!("write `{b}`, as `{up}` does")));
+    }
+    let Some(said) = cx.hir.ret_parts.get(&g).cloned() else { return };
+    let own = cx.hir.ret_parts.get(&f).cloned();
+    if own.is_none() && infers_result(cx, f) {
+        cx.hir.ret_parts.insert(f, said);
+        return;
+    }
+    let own = own.unwrap_or_default();
+    if !fits(&cx.hir, def.ret, &own, &said) {
+        let (a, b) = (crate::within::show(cx, def.ret, &own), crate::within::show(cx, def.ret, &said));
+        let what = format!("`{}` gives a `{a}`, and `{up}` gives a `{b}`", def.name);
+        cx.error(def.span.file, def.span.range, what, Some(format!("write `{b}` as the type it gives")));
+    }
+}
+
 /// Whether `f` is a function with a body that does not write what it gives.
 fn infers_result(cx: &Cx, f: FuncId) -> bool {
     match &cx.sources[f.0 as usize] {
@@ -300,8 +344,10 @@ fn infers_result(cx: &Cx, f: FuncId) -> bool {
 }
 
 /// What a type with a condition is told where this stage does not check it.
-pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
-     function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)";
+pub(crate) const UNCHECKED: &str = "for now a type with a condition is not checked as the receiver of an \
+    extension, as a type argument written at a call or of a trait that a type implements, on a `lazy` parameter or a \
+    `weak` field, in `main` or a function with an annotation, or as an arm of a `match`, unless it compares an \
+    integer with constants (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,
 /// public lists where any code can write an element (32.2).

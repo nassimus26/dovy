@@ -27,33 +27,12 @@ error: this part of the condition of `Mixed` is not read yet
    |
 help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: `Port` has a condition, which is not checked here yet
-  --> type_condition_places.dovy:18:22
-   |
-18 |     fun listen(port: Port?)
-   |                      ^^^^
-   |
-help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
-error: `Port` has a condition, which is not checked here yet
-  --> type_condition_places.dovy:22:26
-   |
-22 |     fun bind(ports: List<Port>) {}
-   |                          ^^^^
-   |
-help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
-error: `Port` has a condition, which is not checked here yet
-  --> type_condition_places.dovy:24:32
-   |
-24 |     static fun standard(port: (Port, Int)): Server = Server("s")
-   |                                ^^^^
-   |
-help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
-error: `Port` has a condition, which is not checked here yet
   --> type_condition_places.dovy:27:5
    |
 27 | fun Port.next(): Int = self + 1
    |     ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
+help: for now a type with a condition is not checked as the receiver of an extension, as a type argument written at a call or of a trait that a type implements, on a `lazy` parameter or a `weak` field, in `main` or a function with an annotation, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: this is never a `Port`: it is 0
   --> type_condition_places.dovy:29:25
    |
@@ -75,13 +54,6 @@ error: this is never a `Pair`: its count is 1
    |                     ^^^
    |
 help: a `Pair` meets `it.count == 2`
-error: `Port` has a condition, which is not checked here yet
-  --> type_condition_places.dovy:47:18
-   |
-47 |     let h = { p: Port -> p }
-   |                  ^^^^
-   |
-help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: this is never a `Port`: it is at most 0
   --> type_condition_places.dovy:50:20
    |
@@ -131,4 +103,4 @@ error: this is never a `Pair`: its count is 3
    |                   ^^^^^^^^^
    |
 help: a `Pair` meets `it.count == 2`
-error: could not compile `type_condition_places`: 19 errors
+error: could not compile `type_condition_places`: 15 errors

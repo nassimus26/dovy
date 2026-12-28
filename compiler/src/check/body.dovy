@@ -258,6 +258,9 @@ pub class Body {
     // The named facts (13.6) of the variables that have any, for the
     // language server.
     pub var facts: Map<Int, Tags> = [:]
+    // The temporaries made once a lambda was checked, for a value inside
+    // it, with that lambda: they are its own, outside the range it has.
+    pub var lateLocals: Map<Int, Int> = [:]
 }
 
 // A lanes loop `live` over the variable `list`, and the loop as written.

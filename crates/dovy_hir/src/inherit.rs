@@ -558,6 +558,9 @@ fn parent_init(cx: &mut Cx, adt: AdtId, adts: &[AdtSyntax]) {
         if let Some(&c) = cx.hir.param_conds.get(&(def.ctor, i)) {
             cx.hir.param_conds.insert((f, i), c);
         }
+        if let Some(w) = cx.hir.param_parts.get(&(def.ctor, i)).cloned() {
+            cx.hir.param_parts.insert((f, i), w);
+        }
     }
     cx.hir.parent_inits.insert(adt, (f, state));
 }

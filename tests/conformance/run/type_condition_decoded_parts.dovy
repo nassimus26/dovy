@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A decoder and `T.checked` test every value inside what they read
+// (chapter 32.2), and say which one breaks its condition.
+
+import json
+
+type Port = Int where it >= 1 and it <= 65535
+
+value Pair<A>(a: A, n: Int)
+value Server(name: String, ports: List<Port>, main: Port? = null, by: Map<String, Port> = [:], pair: Pair<Port>? = null)
+enum Kind {
+    One(ports: List<Port>)
+    Two(p: Port?)
+}
+
+fun main() {
+    print(json.decode<Server>("{\"name\":\"a\",\"ports\":[80],\"main\":1}"))
+    print(json.decode<Server>("{\"name\":\"a\",\"ports\":[80,0],\"main\":0}"))
+    print(json.decode<Server>("{\"name\":\"a\",\"ports\":[80],\"by\":{\"k\":0},\"pair\":{\"a\":0,\"n\":1}}"))
+    print(json.decode<Kind>("{\"One\":{\"ports\":[1,2,0]}}"))
+    print(json.decode<Kind>("{\"Two\":{\"p\":0}}"))
+    print(json.decode<Kind>("{\"Two\":{\"p\":5}}"))
+    print(Server.checked("a", [0], 0))
+    print(Server.checked("a", [1], 1))
+    print(json.encode(Server("a", [1])))
+}
