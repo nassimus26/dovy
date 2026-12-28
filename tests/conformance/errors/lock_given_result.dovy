@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The function a call gives back may be any lambda of its type (11.6): it
+// is not given to a method that calls it while it holds a lock. One that
+// only keeps it may have it, and so may one marked `@ParksLocked`.
+
+shared class Box {
+    var n = 0
+    var kept: (shared () -> Unit)? = null
+
+    pub fun run(f: () -> Unit) {
+        n += 1
+        f()
+    }
+
+    @ParksLocked
+    pub fun waits(f: () -> Unit) {
+        n += 1
+        f()
+    }
+
+    pub fun on(f: shared () -> Unit) {
+        kept = f
+    }
+}
+
+fun same(f: shared () -> Unit): shared () -> Unit = f
+
+fun main() {
+    let slow: shared () -> Unit = {
+        sleep(1ms)
+    }
+    let b = Box()
+    b.on(same(slow))
+    b.waits(same(slow))
+    b.run(same(slow))
+}

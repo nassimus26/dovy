@@ -105,13 +105,17 @@ extend FactFlow {
     // `l`, or the field of it at `path`, was changed: it holds another
     // value, and so do its parts and what it is a part of.
     internal fun forgetSaid(l: Int, path: List<Int>) {
-        if not st.held.isEmpty {
-            st.held = st.held.filter { h -> h.local != l or not (beginsWith(h.path, path) or beginsWith(path, h.path)) }
+        let held = st.held()
+        if not held.isEmpty {
+            st.says(
+                st.said(),
+                held.filter { h -> h.local != l or not (beginsWith(h.path, path) or beginsWith(path, h.path)) },
+            )
         }
     }
 
     fun heldAt(l: Int, path: List<Int>): PredicateArg? {
-        for h in st.held {
+        for h in st.held() {
             if h.local == l and h.path == path {
                 return h.arg
             }
@@ -120,22 +124,23 @@ extend FactFlow {
     }
 
     fun hold(at: Point, one: HeldValue): Point {
-        var out = at
-        out.held = []
+        var held: List<HeldValue> = []
         var isIn = false
-        for h in at.held {
+        for h in at.held() {
             if h.local == one.local and h.path == one.path {
                 continue
             }
             if not isIn and not isBefore(h, one.local, one.path) {
-                out.held.add(one)
+                held.add(one)
                 isIn = true
             }
-            out.held.add(h)
+            held.add(h)
         }
         if not isIn {
-            out.held.add(one)
+            held.add(one)
         }
+        var out = at
+        out.says(at.said(), held)
         return out
     }
 
@@ -250,7 +255,7 @@ extend FactFlow {
     // the others, which is said of the one it is known to be.
     internal fun isWrittenAs(v: PredicateArg, w: PredicateArg): Form {
         let same = saidTrue(opaque.called(SAME, [v, w]))
-        for f in st.said.facts {
+        for f in st.said().facts {
             match f {
                 Form.One(i) -> {
                     let call = opaque.calls[i.places[0] - CALLED]
@@ -424,7 +429,7 @@ extend FactFlow {
     internal fun saidOfCalls(goal: Form): List<(String, Int)> {
         let named = placesIn(goal)
         var out: List<(String, Int)> = []
-        for all in [st.said, st.facts] {
+        for all in [st.said(), st.facts] {
             for k in 0..<all.facts.count {
                 if all.lines[k] >= 0 and placesIn(all.facts[k]).any({ p -> named.contains(p) }) {
                     out.add((self.shown(all.facts[k]), all.lines[k]))
@@ -465,9 +470,10 @@ extend FactFlow {
             return
         }
         var made: Map<(PredicateArg, PredicateArg), PredicateArg> = [:]
-        for h in a.held {
+        var held: List<HeldValue> = []
+        for h in a.held() {
             var other: PredicateArg? = null
-            for o in b.held {
+            for o in b.held() {
                 if o.local == h.local and o.path == h.path {
                     other = o.arg
                 }
@@ -483,27 +489,29 @@ extend FactFlow {
                     made[(x, y)] = v
                 }
             }
-            out.held.add(HeldValue(h.local, h.path, v))
+            held.add(HeldValue(h.local, h.path, v))
         }
-        var said = Known(now = a.said.now)
+        var said = Known(now = a.said().now)
         for (mine, theirs) in [(a, b), (b, a)] {
-            for k in 0..<mine.said.facts.count {
-                if theirs.knows(mine.said.facts[k]) {
-                    said.addOne(mine.said.facts[k], mine.said.lines[k])
+            let own = mine.said()
+            for k in 0..<own.facts.count {
+                if theirs.knows(own.facts[k]) {
+                    said.addOne(own.facts[k], own.lines[k])
                 }
             }
         }
         // In the order of the values, as the other compiler takes them.
         for ((x, y), v) in made.entries.sortedWith({ p, q -> pairOrder(p.0, q.0) }) {
-            for k in 0..<a.said.facts.count {
-                let moved = about(a.said.facts[k], x, v) ?? continue
-                let other = about(a.said.facts[k], x, y) ?? continue
+            let own = a.said()
+            for k in 0..<own.facts.count {
+                let moved = about(own.facts[k], x, v) ?? continue
+                let other = about(own.facts[k], x, y) ?? continue
                 if b.knows(other) {
-                    said.addOne(moved, a.said.lines[k])
+                    said.addOne(moved, own.lines[k])
                 }
             }
         }
-        out.said = said
+        out.says(said, held)
     }
 
     // `f`, one call that names the value `old`, said of `new` instead.

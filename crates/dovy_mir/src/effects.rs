@@ -857,6 +857,16 @@ impl<'a> Run<'a> {
             Step::LetGo(g) => self.call(*g, None),
             Step::Call(g, args) => self.call(*g, Some(args)),
             Step::Value(what, args, text, ty) => {
+                // What a function not known here is given it may call; for
+                // the other effects, it may do anything already.
+                let hidden = what.iter().any(|w| !matches!(w, From::Func(_) | From::Free));
+                if hidden && self.effect == Effect::Park {
+                    for from in args.iter().flatten() {
+                        if let From::Param(f, k) = from {
+                            self.opens.push(((*f, *k), Why::Here(text.clone())));
+                        }
+                    }
+                }
                 for w in what {
                     match w {
                         From::Func(g) => self.call(*g, Some(args)),

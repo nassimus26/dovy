@@ -2034,7 +2034,9 @@ fun keepsLoaded<V>(given: List<V>, got: List<V>, but: String): Bool {
         return true
     }
     if given.isEmpty {
-        return false
+        // Nothing says which relations a row had: all of them, since what
+        // holds of every row of an empty list is anything.
+        return allLoaded(got)
     }
     comptime if V.kind == Nullable {
         var before: List<V.inner> = []
@@ -2062,6 +2064,33 @@ fun keepsLoaded<V>(given: List<V>, got: List<V>, but: String): Bool {
                     if not keepsLoaded(given.map { x -> x.get(f).value }, got.map { x -> x.get(f).value }, "") {
                         return false
                     }
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
+
+// Whether every relation of the rows of `v` is loaded, and of the rows below.
+fun allLoaded<V>(v: V): Bool {
+    comptime if V.kind == Nullable {
+        let x = v ?? return true
+        return allLoaded(x)
+    } else if V.name == "List" {
+        for x in v {
+            if not allLoaded(x) {
+                return false
+            }
+        }
+        return true
+    } else if V.fields.count > 0 {
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                let rel = v.get(f)
+                if not rel.isLoaded or not allLoaded(rel.value) {
+                    return false
                 }
             }
         }

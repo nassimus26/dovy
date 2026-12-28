@@ -388,7 +388,7 @@ internal fun recordedRun(request: BuildRequest, scratch: String, to: String, siz
         }
         Err(e) -> printError("error: the run left no recording: $e")
     }
-    return if status < 0 then 1 else status
+    return status
 }
 
 // The name of the program at `exe`, without where it is.
@@ -534,5 +534,5 @@ fun replayed(request: BuildRequest, scratch: String, file: String, recording: Re
         }
         else                    -> {}
     }
-    return if status < 0 then 1 else status
+    return status
 }

@@ -1,0 +1,22 @@
+error: `Box.fire` holds the lock of `Box` and a function value may park (a lambda in raceAll → Channel.send → `waitUntil`)
+  --> lock_given_to_function.dovy:28:9
+   |
+28 |         f()
+   |         ^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Box.pass` holds the lock of `Box` while it runs this lambda, and `sleep` may park
+  --> lock_given_to_function.dovy:33:14
+   |
+33 |     b.pass({ sleep(1ms) }, { g -> g() })
+   |              ^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: `Box.caught` holds the lock of `Box` while it runs this lambda, and `sleep` may park
+  --> lock_given_to_function.dovy:37:16
+   |
+37 |     b.caught { sleep(1ms) }
+   |                ^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: could not compile `lock_given_to_function`: 3 errors

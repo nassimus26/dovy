@@ -171,10 +171,43 @@ impl Walk<'_, '_> {
         {
             self.ask(e, c);
         }
+        let got = self.or_null(e, ty, got, want);
         if !fits(&self.ck.cx.hir, ty, &got, want) {
             self.mismatch(e, ty, &got, want);
         }
         Within { own: want.own.or(got.own), ..filled(want, &got) }
+    }
+
+    /// `let p: Port? = "80".toInt()`: a value that may be null is tested
+    /// where it is one, as any other is, `{ let v = e; if v != null { v };
+    /// v }`. What `e` has then.
+    fn or_null(&mut self, e: ExprId, ty: Ty, got: Within, want: &Within) -> Within {
+        let Some(inner) = self.ck.cx.hir.inner(ty) else { return got };
+        let (had, asked) = (got.part(0), want.part(0));
+        let Some(c) = asked.own.filter(|c| !had.own.is_some_and(|g| self.implied(g, *c))) else { return got };
+        let tested = Within::of(None, vec![Within { own: Some(c), ..had }]);
+        if !fits(&self.ck.cx.hir, ty, &tested, want) {
+            return got;
+        }
+        let (range, v) = (self.ck.range(e), self.ck.temp(ty));
+        if let Some((lambda, _)) = self.around.last() {
+            self.ck.body.late_locals.push((v, *lambda));
+        }
+        let read = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let held = self.ck.alloc(ExprKind::NonNull(read), inner, range);
+        let read = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let some = self.ck.alloc(ExprKind::IsNull { value: read, negated: true }, Ty::Bool, range);
+        let then = self.ck.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(held)], tail: None }, Ty::Unit, range);
+        let test = self.ck.alloc(ExprKind::If { cond: some, then, els: None }, Ty::Unit, range);
+        let tail = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let old = self.ck.body.exprs[e.0 as usize].clone();
+        let moved = ExprId(self.ck.body.exprs.len() as u32);
+        self.ck.body.exprs.push(old);
+        let stmts = vec![Stmt::Let { local: v, init: Some(moved) }, Stmt::Expr(test)];
+        self.ck.body.exprs[e.0 as usize].kind = ExprKind::Block { stmts, tail: Some(tail) };
+        self.ck.moved(e, moved);
+        self.ask(held, c);
+        tested
     }
 
     fn implied(&self, a: u32, b: u32) -> bool {
