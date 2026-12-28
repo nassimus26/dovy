@@ -498,6 +498,38 @@ fn a_lazy_field_without_a_type_infers_the_same_after_an_edit_of_its_class() {
     assert_eq!(incremental, summary(&hir, &diags));
 }
 
+/// Checks `before`, then `after`, which must give what a check from
+/// scratch gives.
+fn same_after_an_edit(before: &str, after: &str) -> Vec<Diagnostic> {
+    assert_ne!(before, after);
+    let mut s = Session::new();
+    s.check(&[before]);
+    let (hir, diags) = s.check(&[after]);
+    let incremental = summary(&hir, &diags);
+    let (hir, scratch) = s.check_from_scratch(&[after]);
+    assert_eq!(incremental, summary(&hir, &scratch));
+    diags
+}
+
+#[test]
+fn a_lazy_field_that_calls_an_edited_method_infers_its_type() {
+    // `compute` is checked while the type of `square` is inferred, and
+    // reads the fields of its class, which the constructor completes with
+    // that type: the constructor is not made to check then.
+    let before = "class Cache(pub seed: Int) {\n    lazy let square = compute()\n\n    fun compute(): Int {\n        let c = Cache(7)\n        return seed * seed + c.seed\n    }\n\n    pub fun total(): Int = square\n}\n\nfun main() {\n    print(Cache(7).total())\n}\n";
+    let diags = same_after_an_edit(before, &before.replace("return seed", "return 1 + seed"));
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn an_error_in_a_lazy_field_is_said_once_after_an_edit() {
+    // The constructor makes the getter of `cached` check, inside its own
+    // class: the getter's error is kept with the getter alone.
+    let before = "// A counter.\nclass Counter(pub var n: Int) {\n    lazy let cached = missing\n}\n\nfun main() {\n    print(Counter(2).n)\n}\n";
+    let diags = same_after_an_edit(before, &before.replace("A counter", "The counter"));
+    assert_eq!(diags.iter().filter(|d| d.message.contains("missing")).count(), 1, "{diags:?}");
+}
+
 #[test]
 fn editing_an_annotation_checks_the_calls_of_what_it_marks_again() {
     // Whether the wrap reads `call.site` decides whether each call of

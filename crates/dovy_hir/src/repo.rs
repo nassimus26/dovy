@@ -270,6 +270,7 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let Some(fname) = name_of(&f) else { continue };
                 order.push(fname.clone());
                 let ty = f.children().find(is_type).map(|t| t.text().to_string()).unwrap_or_default();
+                let ty = crate::conds::unaliased(files, &ty);
                 let rel = ["HasMany", "HasOne", "BelongsTo", "ManyToMany"]
                     .into_iter()
                     .find_map(|k| annotation_named(&f, k).map(|a| (k, a)));
@@ -1128,7 +1129,8 @@ fn repository(
         }
         let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
         let ret = ret.trim().trim_start_matches(':').trim().to_string();
-        let ps = params_of(&fun);
+        let mut ps = params_of(&fun);
+        ps.iter_mut().for_each(|p| p.ty = crate::conds::unaliased(files, &p.ty));
         let sig =
             format!("    pub fun {fname}({}): {ret}", ps.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join(", "));
         macro_rules! fail {

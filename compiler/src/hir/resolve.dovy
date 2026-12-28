@@ -662,7 +662,7 @@ extend Collector {
         if aliases[id].cond >= 0 {
             if condFile == file and condNode == node {
                 condFound = aliases[id].cond
-            } else {
+            } else if not repeatsTypes {
                 problem(file, tree, node, "`$name` has a condition, which is not checked here yet", UNCHECKED)
             }
         }

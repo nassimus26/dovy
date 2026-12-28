@@ -913,6 +913,22 @@ extend Checker {
         return not (incr.inferred[g] ?? false) and self.cx.source(g).kind == SOURCE_FUN
     }
 
+    // Whether a type is being inferred: the result type of a function, or
+    // the types of the fields of a constructor that made `f`'s body check.
+    internal fun inferring(f: Int): Bool {
+        let incr = self.incr ?? return false
+        for g in running {
+            if retState[g] != RET_KNOWN {
+                return true
+            }
+            let def = program.funcs[g]
+            if g != f and checked[g] != DONE and def.kind == FuncKind.Ctor and (incr.inferredFields[def.owner] ?? false) {
+                return true
+            }
+        }
+        return false
+    }
+
     // Take `f`'s body from the previous check, if its text is unchanged
     // and every fact it read from other bodies still holds.
     internal fun reuseBody(f: Int): Bool {
@@ -930,6 +946,14 @@ extend Checker {
         }
         let key = bodyKey(self.cx, f) ?? return false
         if c.key != key or c.reflective != (self.reflective[f] ?? false) {
+            return false
+        }
+        // While a type is being inferred, here or in a body that made this
+        // one check, the bodies this one read are not made to check before
+        // their turn: one of them may need that type (a constructor and the
+        // getter of a `lazy` field without a type). Checked afresh, it
+        // reads them only as a check from scratch would.
+        if self.inferring(f) and c.reads.any({ g -> self.checked[g] == NOT_STARTED and not self.genericOnly(g) }) {
             return false
         }
         var i = 0

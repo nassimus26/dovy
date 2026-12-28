@@ -1,0 +1,14 @@
+Ok(Plan(port=5, rows=[1, 2], name=x, second=3, tags=[1]))
+Err(MissingField(name=rows))
+true
+Err(port: must be between 1 and 65535)
+true
+true
+true
+4
+[Host(id=1, port=80, v=2)]
+Mapping: port: must be between 1 and 65535
+Shown(port=4)
+HostDto(port=4)
+true
+Err($.port: must be between 1 and 65535)

@@ -56,7 +56,7 @@ fun ServerForm(save: (Server) -> Unit) {
 - **An error shows once its field was changed**, or once a submission was tried.
 - **`f.value` is a `Server?`**: null until nothing is broken. `f.errors` lists everything broken now.
 - **`submit` gives the value only when it is right.** Otherwise it shows every error and moves the focus to the first field in error.
-- **A value inside the value** has its path: `FormField(f, "server.port")`. When two fields have the same type, give each a form of its own.
+- **A value inside the value** has its path: `FormField(f, "server.port")`. Write its constructor in the form, `form { Backup(name.value, Server(...)) }`: when a function of yours makes it, the fields after it show their errors only once it can be made.
 
 ## Data from other fibers
 

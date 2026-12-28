@@ -60,7 +60,7 @@ error: `s` never changes, so `old` says nothing of it
 30 | pub fun i(s: Span): Int ensures old(s.lo) == result { return s.lo }
    |                                     ^^^^
    |
-help: `old` is for an `inout` parameter: write the name alone
+help: `old` is for an `inout` parameter and what a `mut fun` changes: write the name alone
 error: `k` requires `s.lo < s.hi`, which never holds here: `s.lo` is 4, `s.hi` is 4
   --> contract_fields.dovy:37:11
    |

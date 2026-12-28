@@ -222,8 +222,9 @@ extend FnLower {
             let wait = newBlock()
             let done = newBlock()
             termTo(Terminator.Goto(head), head)
-            let okv = expr(c.a)
-            let ok = op(okv, MTy.I8)
+            // What a check makes is let go of before the wait: the next
+            // check makes its own.
+            let ok = condition(c.a)
             termTo(Terminator.Branch(ok, done, wait), wait)
             parkInWait(me, key, again, head, done)
             return Val.None
