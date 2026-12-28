@@ -43,9 +43,11 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
   <div class="card" id="m2" style="left:101px;top:606px;width:765px;height:134px;border-color:#30D0E4">
     <div class="abs" id="m6" style="left:30px;top:16px;font:700 34px/42px Disp">More than checking types.</div>
     <div class="abs teal" id="m7" style="left:30px;top:16px;font:700 34px/42px Disp">Useless checks removed.</div>
-    <div class="tag" id="m8" style="top:20px">✓ faster</div>
-    <div class="abs" style="left:30px;top:74px;font:400 25px/38px Mono;color:#EEF3F9"><span class="k">if</span> users.<span class="m">count</span> &gt; <span class="n">0</span> { users[<span class="n">0</span>] }</div>
-    <div class="tag" id="m3" style="top:76px">✓ proved</div></div>
+    <div class="tag" id="m8" style="top:76px">✓ faster</div>
+    <div class="abs" id="m9" style="left:30px;top:74px;font:400 25px/38px Mono;color:#EEF3F9"><span class="k">if</span> users.<span class="m">count</span> &gt; <span class="n">0</span> { users[<span class="n">0</span>] }</div>
+    <div class="tag" id="m3" style="top:76px">✓ proved</div>
+    <div class="abs" id="ma" style="left:30px;top:74px;font:400 22px/38px Mono;color:#EEF3F9;white-space:pre"><span class="k">if</span> users.<span class="m">count</span> &gt; <span class="n">0</span> <span id="mb" style="position:relative">and users.count != 0<i id="mc" style="position:absolute;left:-3px;top:13px;height:3px;border-radius:2px;background:#FF7A7A"></i></span></div>
+    <div class="tag" id="md" style="top:20px;background:#2B2410;color:#F5C451;border-color:#F5C451">⚠&#xFE0E; useless check</div></div>
   <div class="card" id="m4" style="left:900px;top:212px;width:920px;height:232px"><i class="dots"></i>
     <div class="abs" style="left:110px;top:22px;font:400 19px/24px Mono;color:#9FB2C8">users.dovy</div><div class="abs teal" style="right:34px;top:18px;font:600 22px/28px Disp">Dovy</div>
     <div class="abs" style="left:40px;top:72px;font:400 28px/44px Mono;color:#EEF3F9"><span class="k">fun</span> <span class="f">names</span>(users: <span class="t">List</span>&lt;<span class="t">User</span>&gt;) =
@@ -178,7 +180,11 @@ const DRAW = {
     document.querySelectorAll(".bar i").forEach((e, i) => { const g = ease((t - fast - 0.1 - i * 0.12) / 0.7); e.style.width = Math.max(630 * [100, 86, 81, 4][i] / 100 * g, 10 * g) + "px" })
     const g = Math.max(on(t, A.what[0] + 0.9, fast))
     $("m4").style.borderColor = `rgb(${38 + 10 * g},${64 + 144 * g},${95 + 133 * g})`
-    show("m2", t, A.smart[0]); show("m3", t, A.smart[0] + 2.6)
+    show("m2", t, A.smart[0]); show("m3", t, A.smart[0] + 2.6, A.then[0] + 0.2); show("m9", t, 0, A.then[0] + 0.2)
+    // the warning known-condition: a test that is always true, crossed out as `dovy fix` removes it
+    show("ma", t, A.then[0] + 0.45); show("md", t, A.then[0] + 1.05)
+    const cut = ease((t - A.then[0] - 1.05) / 0.5)
+    $("mc").style.width = 104 * cut + "%"; $("mb").style.color = `rgb(${238 - 60 * cut},${243 - 70 * cut},${249 - 60 * cut})`
     show("m6", t, 0, A.then[0] + 0.2); show("m7", t, A.then[0] + 0.45); show("m8", t, A.then[1] - 0.75)
     $("m2").style.boxShadow = `0 0 ${36 * on(t, A.then[0], A.who[0])}px rgba(48,208,228,0.55)`
     ;[0.55, 1.7, 2.75].forEach((d, i) => show("c" + i, t, A.who[0] + d - 0.15)); show("c3", t, A.who[1] - 0.85)

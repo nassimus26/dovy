@@ -450,7 +450,8 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
 - "Meet Dovy" keeps its lines, code card, bars and chips, and gains "And its compiler does more than check types:
   it proves what your code already says." (the owner's choice; "its compiler is smart" was refused),
   then "Then it removes the useless checks, so your program runs faster." (the owner: the slide must show how smart
-  the compiler is and that it avoids useless checks), with a card under "All three." (22.2 s, 667 frames, in place of 13.400-27.100). The three
+  the compiler is and that it avoids useless checks), with a card under "All three." (there a second test that is always true is crossed out and marked "useless check":
+  `dovy check` warns with `known-condition` on that line and `dovy fix` removes it) (22.2 s, 667 frames, in place of 13.400-27.100). The three
   opening slides are not touched.
 - Three scenes after the safety scene (91.567 of the new file, 50.4 s), in place of the savings slide and its two
   questions (83.033-88.767 of the old file), which the owner had removed: "A simple test is a
