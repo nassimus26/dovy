@@ -519,6 +519,22 @@ fun main() {
 15
 took 4, 6 left</div></div>
 <p><code>average([])</code> does not compile. Because of <code>requires</code>, the division in <code>average</code> can never be by zero.</p>
+<p>A method names the fields of its object as its body does. In a <code>mut fun</code>, <code>old(level)</code> is the field before the call:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Tank(level: Int, size: Int) {
+    pub mut fun fill(by: Int)
+        requires by &gt;= 0 and level + by &lt;= size
+        ensures level == old(level) + by
+    {
+        level += by
+    }
+}
+
+fun main() {
+    var tank = Tank(2, 10)
+    tank.fill(5)
+    print(tank.level)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+7</div></div>
 <h3 id="a-property-you-name">A property you name</h3>
 <p>"This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun isOrdered(xs: List&lt;Int&gt;): Bool {

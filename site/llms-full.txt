@@ -877,6 +877,29 @@ took 4, 6 left
 
 `average([])` does not compile. Because of `requires`, the division in `average` can never be by zero.
 
+A method names the fields of its object as its body does. In a `mut fun`, `old(level)` is the field before the call:
+
+```kotlin dovy
+value Tank(level: Int, size: Int) {
+    pub mut fun fill(by: Int)
+        requires by >= 0 and level + by <= size
+        ensures level == old(level) + by
+    {
+        level += by
+    }
+}
+
+fun main() {
+    var tank = Tank(2, 10)
+    tank.fill(5)
+    print(tank.level)
+}
+```
+
+```text
+7
+```
+
 ### A property you name
 
 "This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:

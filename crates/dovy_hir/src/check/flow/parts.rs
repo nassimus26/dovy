@@ -64,9 +64,12 @@ impl Parts {
                         ask(l, Asked { path, count, ty: if count { Ty::INT } else { ty } });
                     }
                 }
-                ExprKind::Call { func, args, .. } => {
+                ExprKind::Call { func, receiver, args, .. } => {
+                    let on = ck.cx.hir.funcs[func.0 as usize].params.len();
+                    let all: Vec<_> =
+                        receiver.iter().map(|r| (on, ck.object_of(*r))).chain(args.iter().copied()).collect();
                     for n in ck.cx.hir.contracts.get(func).into_iter().flatten().flat_map(|c| &c.named) {
-                        let Some(a) = args.iter().find(|a| Some(a.0) == n.param) else { continue };
+                        let Some(a) = all.iter().find(|a| Some(a.0) == n.param) else { continue };
                         if let Some((l, path)) = path_of(ck, a.1) {
                             ask(l, below(&path, n));
                         }
@@ -87,7 +90,7 @@ impl Parts {
         let own = ck.clauses(ck.func, true);
         for n in own.iter().flat_map(|c| &c.named) {
             if let Some(i) = n.param {
-                ask(ck.own_params()[i], below(&[], n));
+                ask(ck.named_params()[i], below(&[], n));
             }
         }
         for e in ck.ends.keys() {
@@ -356,9 +359,7 @@ impl Flow<'_, '_> {
         for n in self.ck.clauses(func, true).into_iter().flat_map(|c| c.named) {
             let Some(i) = n.param.filter(|_| !n.path.is_empty()) else { continue };
             let Some(&(_, a)) = args.iter().find(|a| a.0 == i) else { continue };
-            if self.ck.cx.hir.funcs[func.0 as usize].params.get(i).is_some_and(|p| p.inout)
-                || out.iter().any(|o| o.0.same(&n))
-            {
+            if self.ck.takes_inout(func, i) || out.iter().any(|o| o.0.same(&n)) {
                 continue;
             }
             if path_of(self.ck, a).is_some()
