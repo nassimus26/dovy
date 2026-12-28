@@ -93,6 +93,17 @@ pub fn prove_checks() {
     ONLY_CHECKED.store(false, Ordering::Relaxed);
 }
 
+/// Whether one of the files, each with its text, writes `@NoFail`, on a
+/// function or in a function type: it is proved with the operations that
+/// cannot fail. Its name in a string or a comment asks for no proof.
+pub fn marks_no_fail<'a>(files: impl IntoIterator<Item = (&'a str, &'a dovy_syntax::Parse)>) -> bool {
+    let marked = |p: &dovy_syntax::Parse| {
+        let mut all = p.syntax().descendants().filter(|n| n.kind() == dovy_syntax::SyntaxKind::ANNOTATION);
+        all.any(|n| n.text().to_string().contains("NoFail"))
+    };
+    files.into_iter().any(|(text, p)| text.contains("NoFail") && marked(p))
+}
+
 /// Whether the operations that can fail are to be proved.
 pub(crate) fn of_checks() -> bool {
     asked() || !ONLY_CHECKED.load(Ordering::Relaxed)

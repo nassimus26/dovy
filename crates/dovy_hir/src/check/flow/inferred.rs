@@ -29,6 +29,19 @@ pub(crate) fn infers(cx: &Cx, func: FuncId) -> bool {
 /// Whether `func` is a private function or method that has no annotation,
 /// and is neither written nor called by the compiler itself.
 pub(super) fn is_private(cx: &Cx, func: FuncId) -> bool {
+    let Source::Fun { node, .. } = &cx.sources[func.0 as usize] else { return false };
+    let known = cx.private.borrow().get(&func).filter(|k| k.0 == *node).map(|k| k.1);
+    let private = known.unwrap_or_else(|| {
+        let private = is_written_private(cx, func);
+        cx.private.borrow_mut().insert(func, (node.clone(), private));
+        private
+    });
+    private && !cx.synthetic.contains_key(&func) && !cx.reflect.is_template(func) && !cx.reflect.is_expansion(func)
+}
+
+/// Whether the declaration of `func` is one of a private function or
+/// method that has no annotation, outside the prelude.
+fn is_written_private(cx: &Cx, func: FuncId) -> bool {
     let Source::Fun { file, node } = &cx.sources[func.0 as usize] else { return false };
     let def = &cx.hir.funcs[func.0 as usize];
     let private = match def.kind {
@@ -46,9 +59,6 @@ pub(super) fn is_private(cx: &Cx, func: FuncId) -> bool {
         && !node.children().any(|n| n.kind() == ANNOTATION)
         && def.name != "main"
         && !def.name.starts_with('@')
-        && !cx.synthetic.contains_key(&func)
-        && !cx.reflect.is_template(func)
-        && !cx.reflect.is_expansion(func)
 }
 
 /// Whether what `func` says of its result can be read: its body is checked
