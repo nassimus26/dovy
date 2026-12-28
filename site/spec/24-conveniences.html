@@ -1946,8 +1946,9 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p>The caller may handle the error and go on, but the transaction can then only roll back: its commit is an <code>Err</code> that says which error doomed it and keeps that error's kind, so that <code>@Retry</code> sees a conflict. Half of a failed method's work is never kept.</p>
 <p>A method whose failure its caller means to survive is <code>Nested</code>. A joined method refused before its body ran (its <code>isolation</code>, a missing transaction) did nothing, and dooms nothing.</p>
 </details></li>
-<li><strong>A transaction the database ended is over.</strong> MySQL rolls the whole transaction back at a deadlock, SQLite at <code>insert or rollback</code>.<details class="more"><summary>Read more</summary>
+<li><strong>A transaction the database ended is over.</strong> MySQL rolls the whole transaction back at a deadlock, and commits it before a <code>create table</code> or another change of the schema, even one that then fails; SQLite rolls it back at <code>insert or rollback</code>.<details class="more"><summary>Read more</summary>
 <p>A caller that drops that error writes nothing more: every statement after it is the same error, and so is the commit. A commit the database refuses is rolled back, and its error returned.</p>
+<p><code>begin</code>, <code>start transaction</code>, <code>commit</code> and <code>end</code> given to <code>db.execute</code> inside a transaction are errors, and do not reach the database: a part that is rolled back alone is a method with <code>Propagation.Nested</code>.</p>
 </details></li>
 <li><strong>No proxies, so no self-call trap.</strong> The annotation wraps the function itself (13.6), not a proxy around its class, so it applies to every call: from another component, from the same class (<code>record(order)</code> above opens its own transaction), from a lambda, and on a <code>private</code> function.<details class="more"><summary>Read more</summary>
 <p>In Spring, a call within the same class bypasses the proxy and silently gets no transaction; here that cannot happen.</p>
