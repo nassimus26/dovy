@@ -79,6 +79,52 @@ fun grow(xs: inout List<Int>, by: Int)
     xs.add(by)
 }
 
+type Span = Pair where it.low <= it.high
+type Wide = Pair where it is Span and it.high - it.low > 3
+type Red = Dot where it.color == Color.Red and it.at is Span and it.port is Port
+type Round = Shape where it.kind is Circle
+
+value Pair(low: Int, high: Int)
+
+value Dot(at: Pair, color: Color, port: Int)
+
+open class Kind
+
+class Circle(pub let size: Int) : Kind()
+
+value Shape(kind: Kind)
+
+fun width(p: Pair): Int
+    requires p is Span
+{
+    return p.high - p.low
+}
+
+fun inside(p: Pair): Int
+    requires p is Wide
+{
+    return width(p) - 2
+}
+
+fun dot(d: Dot): Int
+    requires d is Red
+{
+    return width(d.at) + open(d.port)
+}
+
+fun size(s: Shape): Int
+    requires s is Round
+{
+    return (s.kind as Circle).size
+}
+
+fun widen(p: inout Pair)
+    requires p is Span
+    ensures p is Span
+{
+    p.high += 1
+}
+
 type Even = Int where it % 2 == 0
 
 fun half(n: Int): Int
@@ -154,6 +200,25 @@ fun main() {
     }
     shown("part") { part(f64(n) / 100.0, "all").byteCount }
     shown("part") { part(f64(n), "all").byteCount }
+    let ns = [78, 82, 89, 0]
+    let colors = [Color.Red, Color.Blue]
+    let kinds: List<Kind> = [Circle(n), Kind()]
+    shown("width") { width(Pair(n, ns[1])) }
+    shown("width") { width(Pair(n, ns[0])) }
+    shown("inside") { inside(Pair(n, ns[2])) }
+    shown("inside") { inside(Pair(n, ns[1])) }
+    shown("dot") { dot(Dot(Pair(n, n + 1), colors[0], n)) }
+    shown("dot") { dot(Dot(Pair(n, n + 1), colors[0], ns[3])) }
+    shown("dot") { dot(Dot(Pair(n, n + 1), colors[1], n)) }
+    shown("size") { size(Shape(kinds[0])) }
+    shown("size") { size(Shape(kinds[1])) }
+    let pair = Pair(n, n * 2)
+    if pair is Span {
+        print(width(pair))
+    }
+    var wider = Pair(1, 2)
+    widen(&wider)
+    print(width(wider))
     shown("half") { half(n) }
     shown("half") { half(n + 1) }
     let c = if n > 3 then Color.Red else Color.Blue

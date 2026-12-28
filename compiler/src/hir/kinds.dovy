@@ -3,8 +3,9 @@
 
 // What a clause asks of the kind of a value (chapter 32.1): the variant of
 // an enum, `c == Color.Red` or `result is Ok`, the type of an object,
-// `s is Circle`, and the condition of a type, `xs is Sorted` (32.7). It follows crates/dovy_hir/src/contracts/kinds.rs of the
-// compiler written in Rust.
+// `s is Circle`, and the condition of a type, `xs is Sorted` (32.7). It
+// follows crates/dovy_hir/src/contracts/kinds.rs of the compiler written in
+// Rust.
 
 import syntax.{Tree, Kind}
 import types.{adtType, Bind, Type, TypeKind, UNIT, primitive}
@@ -21,6 +22,7 @@ internal value KindFound(
     // of.
     internal name: String = "",
     internal parts: List<CondPart> = [],
+    internal cond: Int = -1,
 )
 
 fun noKind(why: String, help: String = ""): KindFound = KindFound(-1, UNIT, why, help)
@@ -84,11 +86,7 @@ extend Collector {
             let t = program.types.show(named.ty, program.names())
             return noKind("`$name` is a condition on `$t`, and this is ${articleOf(f)} `$f`", "test a value of the type `$t`")
         }
-        let parts = condParts[named.cond] ?? return noKind(
-            "`$name` is a condition on the fields of a value, which a clause does not ask for yet",
-            "write what it says of the fields, `x.low <= x.high` (32.16)",
-        )
-        return KindFound(-1, named.ty, "", "", name, parts)
+        return KindFound(-1, named.ty, "", "", name, condParts[named.cond] ?? [], named.cond)
     }
 
     // `ty`, whose conditions are `within`, as `node` names it.
@@ -250,10 +248,16 @@ extend ClauseReader {
             isOld = false
             return said
         }
+        if asking.contains(found.cond) {
+            refuse(what, "the condition of `${found.name}` asks for `${found.name}` itself", "a condition is made of others that do not ask for it")
+            return null
+        }
         let of = reached(node, node) ?? return null
         var all: ClauseSaid? = null
         for p in found.parts {
-            let part = ClauseReader(p.tree, params, counted, adtOf, fieldOf, kindAt, enumOf, ownEq, nameOf)
+            let part = readerFor(p) ?? return null
+            part.asking = asking
+            part.asking.add(found.cond)
             part.result = result
             part.ensures = ensures
             part.entry = entry

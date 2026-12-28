@@ -8,13 +8,21 @@
 use dovy_syntax::SyntaxKind::{CONTRACT, ENSURES_KW};
 use dovy_syntax::SyntaxNode;
 
-use super::kinds::{Kind, enum_of, types_of, variant_of};
+use super::kinds::{Kind, Part, enum_of, types_of, variant_of};
 use super::state::state_of;
 use super::{Clause, NO_SUCH, read, read_condition};
 use crate::collect::{Cx, Member, Vis};
 use crate::conds::one_line;
 use crate::named::annotation_name;
 use crate::{AdtId, AdtKind, FuncId, FuncKind, Param, Ty};
+
+impl Unread {
+    /// The condition `node` of a type, or a part of it, which sees what its
+    /// file does.
+    pub(super) fn of_part(file: usize, node: &SyntaxNode) -> Unread {
+        Unread { func: FuncId(0), file, decl: node.clone(), checked: true, ret: None, within: None }
+    }
+}
 
 /// The clauses of a function whose signature was read.
 pub(crate) struct Unread {
@@ -46,12 +54,16 @@ fn read_conds(cx: &mut Cx) {
     for u in std::mem::take(&mut cx.unread_conds) {
         let ty = cx.hir.conds[u.at as usize].ty;
         let it = [Param { name: "it".into(), ty, default: None, inout: false, lazy: false, variadic: false }];
-        let within =
-            Unread { func: FuncId(0), file: u.file, decl: u.expr.clone(), checked: true, ret: None, within: None };
+        let within = Unread::of_part(u.file, &u.expr);
+        cx.asking.push(u.at);
         let types = types_of(cx, &within, &u.expr, &it);
+        cx.asking.pop();
         let read = {
-            let field = |ty: Ty, name: &str| field_of(cx, &within, ty, name);
-            let kind = |ty: Ty, node: &SyntaxNode| kind_of(cx, &within, &types, ty, node);
+            let field = |p: Option<&Part>, ty: Ty, name: &str| match p {
+                Some(p) => field_of(cx, &Unread::of_part(p.file, &p.node), ty, name),
+                None => field_of(cx, &within, ty, name),
+            };
+            let kind = |p: Option<&Part>, ty: Ty, node: &SyntaxNode| kind_of(cx, &within, &types, p, ty, node);
             read_condition(&cx.hir, (&field, &kind), &counted, &u.expr, &it, None, false)
         };
         let mut sums = u.first.map(|i| cx.hir.conds[i as usize].sums.clone()).unwrap_or_default();
@@ -67,6 +79,8 @@ fn read_conds(cx: &mut Cx) {
             Err((range, message, help)) => {
                 let help = if help == super::HELP { FIELDS_UNREAD.to_string() } else { help };
                 cx.error(u.file, range, message, Some(help));
+                // Said once, not again by each clause that asks for it.
+                cx.cond_parts.insert(u.at, Vec::new());
             }
         }
         cx.hir.conds[u.at as usize].sums = sums;
@@ -86,9 +100,13 @@ fn kind_of(
     cx: &Cx,
     u: &Unread,
     types: &super::kinds::Types,
+    part: Option<&Part>,
     ty: Ty,
     node: &SyntaxNode,
 ) -> Result<Kind, (String, String)> {
+    if let Some(p) = part {
+        return kind_of(cx, &Unread::of_part(p.file, &p.node), &p.types, None, ty, node);
+    }
     match (types.get(&node.text_range()), enum_of(&cx.hir, ty)) {
         (Some(found), _) => found.clone(),
         (None, Some(adt)) => variant_of(cx, u, adt, node),
@@ -166,8 +184,11 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
             return Vec::new();
         }
         let types = types_of(cx, u, &node, params);
-        let field = |ty: Ty, name: &str| field_of(cx, u, ty, name);
-        let kind = |ty: Ty, node: &SyntaxNode| kind_of(cx, u, &types, ty, node);
+        let field = |p: Option<&Part>, ty: Ty, name: &str| match p {
+            Some(p) => field_of(cx, &Unread::of_part(p.file, &p.node), ty, name),
+            None => field_of(cx, u, ty, name),
+        };
+        let kind = |p: Option<&Part>, ty: Ty, node: &SyntaxNode| kind_of(cx, u, &types, p, ty, node);
         match read(&cx.hir, (&field, &kind), &counted, &node, params, u.ret) {
             Ok(c) => out.push(c),
             Err((range, message, help)) => cx.error(u.file, range, message, Some(help)),

@@ -25,7 +25,7 @@ use crate::check::opaque::{CALLED, said_true};
 use crate::check::prove::{Form, MOST_PLACES};
 use crate::collect::{Cx, Source};
 use crate::conds::{at_least, at_most, float, number, one_line, rank, turned};
-use crate::contracts::kinds::{Kind, KindOf, Of, enum_of, no_kind, own_eq};
+use crate::contracts::kinds::{Kind, KindOf, Of, Part, enum_of, no_kind, own_eq};
 use crate::contracts::sums::{Divided, placed};
 use crate::{AdtId, BinOp, FloatTy, FuncId, Hir, Param, Ty};
 
@@ -178,10 +178,10 @@ type Refused = (TextRange, String, String);
 
 /// The number and the type of a field, given the type it is read from and
 /// its name, or why a clause cannot read it, with a help.
-type FieldOf<'a> = &'a dyn Fn(Ty, &str) -> Result<(usize, Ty), (String, String)>;
+type FieldOf<'a> = &'a dyn Fn(Option<&Part>, Ty, &str) -> Result<(usize, Ty), (String, String)>;
 
 /// The types a condition is over, given by name, have no field to read.
-fn no_field(_: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
+fn no_field(_: Option<&Part>, _: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
     Err(Default::default())
 }
 
@@ -497,7 +497,7 @@ impl Reader<'_> {
                 }
             });
         }
-        let (file, of) = self.from_type();
+        let (file, of) = self.asked_by();
         self.calls.push(Called { name, file, of, range: node.text_range(), args: given, func: None });
         Ok(Said::Call(self.calls.len() - 1))
     }
@@ -556,7 +556,7 @@ impl Reader<'_> {
             let said = "a clause compares a value of an enum with one of its variants, not with another value";
             return refuse(it, (said.into(), String::new()));
         }
-        match (self.kind)(ty, what) {
+        match (self.kind)(self.part(), ty, what) {
             Err(why) => refuse(what, why),
             Ok(Kind::Type(Ty::Error)) => Ok(Said::Yes(self.yes_or_no(it, Asks::Flag)?)),
             Ok(Kind::Type(t)) => Ok(Said::Yes(self.yes_or_no(it, Asks::Is(t))?)),
@@ -814,7 +814,7 @@ impl Reader<'_> {
         {
             let of = self.reached(&base, node)?;
             // A field may be named `count` too.
-            if self.count_name(of.ty).is_some() || (self.field)(of.ty, &what).is_err() {
+            if self.count_name(of.ty).is_some() || (self.field)(self.part(), of.ty, &what).is_err() {
                 return self.counted(of, node, &what);
             }
         }
@@ -887,7 +887,7 @@ impl Reader<'_> {
             if self.count_name(of.ty).is_some() {
                 return refuse(format!("`{name}` is not a sum a clause can state"), HELP);
             }
-            return match (self.field)(of.ty, &field) {
+            return match (self.field)(self.part(), of.ty, &field) {
                 Ok((index, ty)) => {
                     let path = of.path.iter().copied().chain([index]).collect();
                     Ok(Reached { param: of.param, path, ty, name })
@@ -924,7 +924,7 @@ impl Reader<'_> {
             None => {
                 // A field of the object of the method, by its name alone.
                 if let Some(i) = self.receiver() {
-                    match (self.field)(self.params[i].ty, &name) {
+                    match (self.field)(self.part(), self.params[i].ty, &name) {
                         Ok(_) if self.old && !self.params[i].inout => {
                             return refuse(format!("`{name}` never changes, so `old` says nothing of it"), OLD_HELP);
                         }

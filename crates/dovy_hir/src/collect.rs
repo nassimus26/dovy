@@ -314,6 +314,9 @@ pub(crate) struct Cx {
     /// its file.
     pub(crate) cond_parts: HashMap<u32, Vec<(usize, SyntaxNode)>>,
     pub(crate) unread_conds: Vec<UnreadCond>,
+    /// The conditions being read for a clause that asks for them, each
+    /// inside the one before.
+    pub(crate) asking: Vec<u32>,
     pub(crate) fields_known: bool,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
@@ -1076,13 +1079,9 @@ impl Cx {
     fn keep_cond(&mut self, cond: crate::conds::Cond, file: usize, expr: &SyntaxNode, inherited: Option<u32>) -> u32 {
         let id = self.hir.conds.len() as u32;
         self.hir.conds.push(cond);
-        // A condition on the fields of a value has no parts, nor has one
-        // over it.
-        let outer = inherited.map_or(Some(Vec::new()), |i| self.cond_parts.get(&i).cloned());
-        if let Some(mut parts) = outer {
-            parts.push((file, expr.clone()));
-            self.cond_parts.insert(id, parts);
-        }
+        let mut parts = inherited.and_then(|i| self.cond_parts.get(&i).cloned()).unwrap_or_default();
+        parts.push((file, expr.clone()));
+        self.cond_parts.insert(id, parts);
         id
     }
 
@@ -1104,8 +1103,7 @@ impl Cx {
             sums: Vec::new(),
             opaque: outer.map(|c| c.opaque.clone()).unwrap_or_default(),
         };
-        self.hir.conds.push(cond);
-        let at = self.hir.conds.len() as u32 - 1;
+        let at = self.keep_cond(cond, file, expr, first);
         self.unread_conds.push(UnreadCond { at, first, file, expr: expr.clone() });
         at
     }
@@ -2222,6 +2220,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         unread_clauses: Vec::new(),
         cond_parts: HashMap::new(),
         unread_conds: Vec::new(),
+        asking: Vec::new(),
         fields_known: false,
         diags: Vec::new(),
         pkgs: crate::packages::Packages::with_scopes(layout),

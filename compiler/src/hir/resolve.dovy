@@ -250,12 +250,8 @@ extend Collector {
         let id = program.conds.count
         program.conds.add(cond)
         var parts = condParts[inherited] ?? []
-        // A condition on the fields of a value has no parts, nor has one
-        // over it.
-        if inherited < 0 or not parts.isEmpty {
-            parts.add(CondPart(a.file, a.tree, expr))
-            condParts[id] = parts
-        }
+        parts.add(CondPart(a.file, a.tree, expr))
+        condParts[id] = parts
         return id
     }
 
@@ -268,9 +264,9 @@ extend Collector {
             text = "${program.conds[first].text} and $text"
             opaque = program.conds[first].opaque
         }
-        program.conds.add(TypeCond(a.name, text, OF_FIELDS, allNumbers(), Form.All([]), t, null, opaque))
-        unreadConds.add(UnreadCond(program.conds.count - 1, first, a.file, a.tree, expr))
-        return program.conds.count - 1
+        let id = addCond(TypeCond(a.name, text, OF_FIELDS, allNumbers(), Form.All([]), t, null, opaque), a, expr, first)
+        unreadConds.add(UnreadCond(id, first, a.file, a.tree, expr))
+        return id
     }
 
     // What a condition on a `t` speaks of.

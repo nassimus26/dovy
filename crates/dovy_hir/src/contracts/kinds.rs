@@ -33,25 +33,36 @@ pub(crate) enum Kind {
 pub(crate) struct Meets {
     /// The type, as it is written after `is`.
     name: String,
-    /// What the condition is made of, over `it`, each part with its file.
-    parts: Vec<(usize, SyntaxNode)>,
+    /// What the condition is made of, over `it`.
+    parts: Vec<Part>,
+}
+
+/// One part of the condition of a type, and the file it is written in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub file: usize,
+    pub node: SyntaxNode,
+    /// The types it names.
+    pub types: Types,
 }
 
 /// What `it` stands for in the condition of a type that a clause asks for.
 pub(super) struct Of {
     pub at: Reached,
-    file: usize,
+    /// The part of the condition being read.
+    pub part: Part,
     name: String,
 }
 
 /// Why a clause cannot ask it, and a help.
 type Why = (String, String);
 
-/// What `node` stands for, asked of a value of this type.
-pub(crate) type KindOf<'a> = &'a dyn Fn(Ty, &SyntaxNode) -> Result<Kind, Why>;
+/// What `node` stands for, asked of a value of this type, in the clause or
+/// in this part of the condition of a type it asks for.
+pub(crate) type KindOf<'a> = &'a dyn Fn(Option<&Part>, Ty, &SyntaxNode) -> Result<Kind, Why>;
 
 /// The numbers a type's condition is over have no kind to ask for.
-pub(crate) fn no_kind(_: Ty, _: &SyntaxNode) -> Result<Kind, Why> {
+pub(crate) fn no_kind(_: Option<&Part>, _: Ty, _: &SyntaxNode) -> Result<Kind, Why> {
     Err(("a clause cannot ask this here".into(), String::new()))
 }
 
@@ -106,7 +117,7 @@ pub(super) fn variant_of(cx: &Cx, u: &Unread, adt: AdtId, node: &SyntaxNode) -> 
 }
 
 /// The types that the `is` of a clause name, by where they are written.
-pub(super) type Types = HashMap<TextRange, Result<Kind, Why>>;
+pub(crate) type Types = HashMap<TextRange, Result<Kind, Why>>;
 
 /// Reads those of `clause`, and whether a value there can be one.
 pub(super) fn types_of(cx: &mut Cx, u: &Unread, clause: &SyntaxNode, params: &[Param]) -> Types {
@@ -116,7 +127,7 @@ pub(super) fn types_of(cx: &mut Cx, u: &Unread, clause: &SyntaxNode, params: &[P
         let mut parts = node.children();
         let (Some(subject), Some(pattern)) = (parts.next(), parts.next()) else { continue };
         let from = {
-            let field = |ty: Ty, name: &str| super::fields::field_of(cx, u, ty, name);
+            let field = |_: Option<&Part>, ty: Ty, name: &str| super::fields::field_of(cx, u, ty, name);
             Reader::new(&cx.hir, &field, &counted, params, u.ret, true).type_of(&subject)
         };
         let Some(from) = from.filter(|t| *t != Ty::Error) else { continue };
@@ -134,20 +145,26 @@ pub(super) fn types_of(cx: &mut Cx, u: &Unread, clause: &SyntaxNode, params: &[P
 }
 
 /// The condition `c` of the type `to`, asked of a value of the type `from`.
-fn meets(cx: &Cx, from: Ty, to: Ty, c: u32, node: &SyntaxNode) -> Result<Kind, Why> {
+fn meets(cx: &mut Cx, from: Ty, to: Ty, c: u32, node: &SyntaxNode) -> Result<Kind, Why> {
     let name = one_line(&node.text().to_string());
     if from != to {
         let (from, to) = (cx.hir.show(from), cx.hir.show(to));
         let what = format!("`{name}` is a condition on `{to}`, and this is {} `{from}`", a(&from));
         return Err((what, format!("test a value of the type `{to}`")));
     }
-    match cx.cond_parts.get(&c) {
-        Some(parts) => Ok(Kind::Meets(Meets { name, parts: parts.clone() })),
-        None => Err((
-            format!("`{name}` is a condition on the fields of a value, which a clause does not ask for yet"),
-            "write what it says of the fields, `x.low <= x.high` (32.16)".into(),
-        )),
+    if cx.asking.contains(&c) {
+        let help = "a condition is made of others that do not ask for it";
+        return Err((format!("the condition of `{name}` asks for `{name}` itself"), help.into()));
     }
+    cx.asking.push(c);
+    let it = [Param { name: "it".into(), ty: to, default: None, inout: false, lazy: false, variadic: false }];
+    let mut parts = Vec::new();
+    for (file, node) in cx.cond_parts.get(&c).cloned().unwrap_or_default() {
+        let types = types_of(cx, &Unread::of_part(file, &node), &node, &it);
+        parts.push(Part { file, node, types });
+    }
+    cx.asking.pop();
+    Ok(Kind::Meets(Meets { name, parts }))
 }
 
 /// The type `node` names, if it does, and its condition.
@@ -232,9 +249,9 @@ impl Reader<'_> {
         }
         let at = self.reached(node, node)?;
         let mut said = Vec::new();
-        for (file, part) in &of.parts {
-            let outer = self.it.replace(Of { at: at.clone(), file: *file, name: of.name.clone() });
-            let one = self.condition(part);
+        for part in &of.parts {
+            let outer = self.it.replace(Of { at: at.clone(), part: part.clone(), name: of.name.clone() });
+            let one = self.condition(&part.node);
             self.it = outer;
             // The condition itself was read where it is written.
             said.push(one.map_err(|(_, why, help)| (what.text_range(), why, help))?);
@@ -257,8 +274,13 @@ impl Reader<'_> {
         Ok(of.at.param.map_or(Given::Result, Given::Param))
     }
 
+    /// The part of the condition of a type being read.
+    pub(super) fn part(&self) -> Option<&Part> {
+        self.it.as_ref().map(|of| &of.part)
+    }
+
     /// The file and the name of the type whose condition is being read.
-    pub(super) fn from_type(&self) -> (Option<usize>, Option<String>) {
-        self.it.as_ref().map_or((None, None), |of| (Some(of.file), Some(of.name.clone())))
+    pub(super) fn asked_by(&self) -> (Option<usize>, Option<String>) {
+        self.it.as_ref().map_or((None, None), |of| (Some(of.part.file), Some(of.name.clone())))
     }
 }

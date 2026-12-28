@@ -723,7 +723,7 @@ struct Named {
 }
 
 fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
-    let Some(file) = call.file else { return None };
+    let file = call.file?;
     let name = &call.name;
     let found = match name.split_once('.') {
         None => cx.lookup(file, name),

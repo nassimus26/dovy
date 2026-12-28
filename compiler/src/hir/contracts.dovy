@@ -224,6 +224,9 @@ internal class ClauseReader(
     internal enumOf: (Type) -> Int = { _: Type -> -1 },
     internal ownEq: (Int) -> Bool = { _: Int -> false },
     internal nameOf: (Int, Int) -> (String, Bool) = { _: Int, _: Int -> ("", false) },
+    // What reads a part of the condition of a type, which sees what its file
+    // does.
+    internal readerFor: (CondPart) -> ClauseReader? = { _: CondPart -> null },
 ) {
     // Why the clause is refused, and where: the first reason found.
     pub var at = -1
@@ -244,6 +247,8 @@ internal class ClauseReader(
     internal var it: ReachedPart? = null
     internal var itOf = ""
     internal var itFile = -1
+    // The conditions of types being read, each inside the one before.
+    internal var asking: List<Int> = []
     let numbers: CondReader = CondReader(tree)
 
     // The clause `node`. `ret` is the function's result type, when it is
@@ -1085,6 +1090,7 @@ extend Collector {
             let it = Param("it", cond.ty, -1, false, false, false)
             let within = UnreadClauses(0, u.file, u.tree, u.expr, true, null, -1)
             let reader = readerOf(within, [it])
+            reader.asking = [u.at]
             let clause = reader.readCondition(u.expr)
             if u.first >= 0 {
                 cond.sums = program.conds[u.first].sums
@@ -1097,6 +1103,8 @@ extend Collector {
                 cond.sums.add(clause)
             } else {
                 problem(u.file, u.tree, reader.at, reader.why, if reader.help == CLAUSE_HELP then FIELDS_UNREAD else reader.help)
+                // Said once, not again by each clause that asks for it.
+                condParts[u.at] = []
             }
         }
     }
@@ -1272,6 +1280,7 @@ extend Collector {
                 let v = program.adts[adt].variants[n]
                 (v.name, v.fields.isEmpty)
             },
+            { p: CondPart -> self.readerOf(UnreadClauses(0, p.file, p.tree, p.node, true, null, -1), params) },
         )
     }
 
