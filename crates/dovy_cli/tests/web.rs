@@ -98,7 +98,7 @@ const WAIT: [&str; 21] = [
     "root_scope_ends_again",
     "root_scope_held",
 ];
-const PLAIN: [&str; 23] = [
+const PLAIN: [&str; 24] = [
     "float_text",
     "append_parts",
     "string_append",
@@ -113,6 +113,7 @@ const PLAIN: [&str; 23] = [
     "generics",
     "classes",
     "cycles",
+    "cycles_made_by_close",
     "collections_weak_cache",
     "close_failure",
     "cast_failure",

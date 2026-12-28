@@ -1462,9 +1462,14 @@ fn release_once(root_alone: bool) -> bool {
 pub extern "C" fn dovy_web_end() -> i32 {
     // The tasks that still run read what is released below.
     while release_once(true) {}
+    // As the native runtime: a `close()` may leave new cycles, and one that
+    // always makes another object to close does not keep the program.
+    let mut rounds = 0;
     loop {
         rc::collect_if_linked();
-        if !release_onces() {
+        let onces = release_onces();
+        rounds += 1;
+        if !onces && (!rc::left() || rounds >= rc::LAST_ROUNDS) {
             break;
         }
     }
