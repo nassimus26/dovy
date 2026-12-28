@@ -77,7 +77,12 @@ fun heldTo(f: Function, effect: Effect): Held? = match effect {
 
 // Whether `effectBreaches` has something to prove.
 fun effectsToProve(program: Program, bare: Bool): Bool =
-    bare or program.functions.any { f -> f.lockOf != "" or not f.both.isEmpty or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
+    bare or takesLocks(program) or program.functions.any { f -> f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
+
+// Whether a function of the program takes the lock of an object, one of the
+// program or of the standard library.
+fun takesLocks(program: Program): Bool =
+    program.functions.any { f -> f.lockOf != "" or not f.both.isEmpty or lockTaken(program, f) >= 0 }
 
 // With `bare`, the program has no heap (`freestanding`, chapter 23.8): its
 // `main` is held to `@NoAlloc` too, and has no task to give way to.
@@ -173,7 +178,7 @@ fun closeLook(program: Program, bare: Bool): List<Breach> {
 fun breachesWith(program: Program, ends: LetGo, looks: inout Map<Int, EffectsFound>, again: List<Bool>): List<Breach> {
     var out: List<Breach> = []
     let bare = ends.bare
-    let locks = program.functions.any { it.lockOf != "" or not it.both.isEmpty }
+    let locks = takesLocks(program)
     for effect in [Effect.Alloc, Effect.Fail, Effect.Count, Effect.Park] {
         var marked: List<Int> = []
         var i = 0
