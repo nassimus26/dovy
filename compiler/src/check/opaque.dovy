@@ -255,7 +255,7 @@ extend FactFlow {
     // the others, which is said of the one it is known to be.
     internal fun isWrittenAs(v: PredicateArg, w: PredicateArg): Form {
         let same = saidTrue(opaque.called(SAME, [v, w]))
-        for f in st.said.facts {
+        for f in st.said().facts {
             match f {
                 Form.One(i) -> {
                     let call = opaque.calls[i.places[0] - CALLED]
