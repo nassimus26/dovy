@@ -193,7 +193,11 @@ fun lookInto(program: Program, r: Reached, g: Int) {
     let n = r.funcs[g] ?? return
     let func = program.functions[g]
     moveIn(program, func)
+    let reached = reachedIn(func)
     for (b, block) in func.blocks.indexed() {
+        if not reached.contains(b) {
+            continue
+        }
         for (i, s) in block.stmts.indexed() {
             match s.kind {
                 Stmt.Call(_, Callee.Runtime(symbol), _) -> {

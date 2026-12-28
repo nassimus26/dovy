@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    Base, BinOp, Block, BlockId, Callee, Const, Function, Loc, LocalId, MTy, Operand, Place, Program, RcKind,
+    Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Loc, LocalId, MTy, Operand, Place, Program, RcKind,
     RuntimeFn, Rvalue, Statement, Stmt, Terminator,
 };
 
@@ -35,11 +35,129 @@ pub fn last_uses(program: &Program, func: &mut Function) {
     for b in 0..func.blocks.len() {
         let mut i = 0;
         while i <= func.blocks[b].stmts.len() {
-            if !moved(program, func, &seen, (b, i)) && !taken(program, func, &seen, (b, i)) {
-                i += 1;
+            if moved(program, func, &seen, (b, i)) {
+                continue;
+            }
+            match taken(program, func, &seen, (b, i), &mut |_, _| false) {
+                Some(field) => take(func, (b, i), field),
+                None => i += 1,
             }
         }
     }
+}
+
+/// The same for the fields of objects that were given to calls: once every
+/// function is lowered, what each does with what it is given is known.
+pub(crate) fn fields_taken(program: &mut Program) {
+    let mut looks = HashMap::new();
+    for f in 0..program.functions.len() {
+        let func = &program.functions[f];
+        let read = |s: &Statement| matches!(retained(&s.kind), Some(Place { base: Base::Deref(_), .. }));
+        if !func.blocks.iter().any(|b| b.stmts.iter().any(read)) {
+            continue;
+        }
+        let seen = Seen::of(func);
+        if seen.made.is_empty() {
+            continue;
+        }
+        for b in 0..program.functions[f].blocks.len() {
+            let mut i = 0;
+            while i < program.functions[f].blocks[b].stmts.len() {
+                let func = &program.functions[f];
+                match taken(program, func, &seen, (b, i), &mut |g, k| only_looks(program, g, k, &mut looks)) {
+                    Some(field) => take(&mut program.functions[f], (b, i), field),
+                    None => i += 1,
+                }
+            }
+        }
+    }
+}
+
+/// Whether the function `g` only looks at the object given as its argument
+/// `k`, and so does every function it gives it to: when it returns, nothing
+/// new refers to the object.
+fn only_looks(program: &Program, g: FuncId, k: usize, known: &mut HashMap<(FuncId, usize), bool>) -> bool {
+    if let Some(r) = known.get(&(g, k)) {
+        return *r;
+    }
+    let mut met = HashSet::from([(g, k)]);
+    let mut queue = vec![(g, k)];
+    while let Some(at) = queue.pop() {
+        let next = match known.get(&at) {
+            Some(true) => continue,
+            Some(false) => None,
+            None => given_on(&program.functions[at.0.0 as usize], at.1),
+        };
+        let Some(next) = next else {
+            known.insert((g, k), false);
+            return false;
+        };
+        for to in next {
+            if met.insert(to) {
+                queue.push(to);
+            }
+        }
+    }
+    known.extend(met.into_iter().map(|at| (at, true)));
+    true
+}
+
+/// The calls that `func` gives its argument `k` to, when it keeps that
+/// object in its own locals only; none when it may keep it elsewhere. The
+/// counts of those locals end with the function.
+fn given_on(func: &Function, k: usize) -> Option<Vec<(FuncId, usize)>> {
+    let names = names_of(func, *func.params.get(k)?);
+    if func.ret_local.iter().chain(&func.exn).any(|l| names.contains(l)) {
+        return None;
+    }
+    let named = |p: &Place| matches!(p.base, Base::Local(l) if names.contains(&l));
+    let inside = |p: &Place| matches!(p.base, Base::Deref(l) if names.contains(&l));
+    let mut out = Vec::new();
+    for s in func.blocks.iter().zip(reached(func)).filter(|(_, r)| *r).flat_map(|(b, _)| &b.stmts) {
+        match &s.kind {
+            Stmt::Assign(d, rv) => {
+                let copied = matches!(rv, Rvalue::Use(Operand::Copy(p)) if named(p));
+                if copied && !named(d) {
+                    return None;
+                }
+                let tested = matches!(rv, Rvalue::Bin(BinOp::Eq | BinOp::Ne, ..));
+                for o in operands(rv) {
+                    match o {
+                        Operand::Copy(p) if named(p) && !copied && !tested => return None,
+                        Operand::Addr(p) if named(p) || inside(p) => return None,
+                        _ => {}
+                    }
+                }
+            }
+            Stmt::Copy { dst, src } => {
+                if named(dst) || named(src) {
+                    return None;
+                }
+            }
+            Stmt::Call { callee, args, .. } => {
+                if callee.place().is_some_and(|p| named(&p)) {
+                    return None;
+                }
+                for (i, o) in args.iter().enumerate() {
+                    match (o, callee) {
+                        (Operand::Copy(p), Callee::Func(h)) if named(p) => out.push((*h, i)),
+                        (
+                            Operand::Copy(p),
+                            Callee::Runtime(
+                                RuntimeFn::Retain | RuntimeFn::Release | RuntimeFn::IsA | RuntimeFn::Identity,
+                            ),
+                        ) if named(p) => {}
+                        // The address of a field is lent for the call.
+                        (Operand::Addr(p), Callee::Func(_) | Callee::Runtime(_)) if inside(p) => {}
+                        (Operand::Copy(p), _) if named(p) => return None,
+                        (Operand::Addr(p), _) if named(p) || inside(p) => return None,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Count nothing where the block itself wrote `null`, as in a `weak` field
@@ -92,6 +210,16 @@ fn settle(func: &mut Function) {
         return;
     }
     // What only the other answer led to counts nothing.
+    let reached = reached(func);
+    for (block, _) in func.blocks.iter_mut().zip(reached).filter(|(_, r)| !r) {
+        block.stmts.clear();
+        block.term = Terminator::Unreachable;
+    }
+}
+
+/// The blocks that some path from the start of the function goes through.
+/// What follows a `return` is in none.
+pub(crate) fn reached(func: &Function) -> Vec<bool> {
     let mut reached = vec![false; func.blocks.len()];
     let mut queue = vec![BlockId(0)];
     while let Some(b) = queue.pop() {
@@ -107,10 +235,7 @@ fn settle(func: &mut Function) {
             _ => {}
         }
     }
-    for (block, _) in func.blocks.iter_mut().zip(reached).filter(|(_, r)| !r) {
-        block.stmts.clear();
-        block.term = Terminator::Unreachable;
-    }
+    reached
 }
 
 /// Whether what is counted from `at` on, if anything is, became a move.
@@ -173,25 +298,32 @@ fn moved(program: &Program, func: &mut Function, seen: &Seen, at: (usize, usize)
 /// Where the header of an object has the address of its type.
 const TYPE_INFO: u32 = 8;
 
-/// Whether what is counted at `at` became a move out of an object: a field
-/// of one that was made here, that nothing but locals ever held, and of
-/// which nothing is read any more, as in `return Box(t).t`. The field is
-/// emptied, and the object lets go of nothing there when it ends.
-fn taken(program: &Program, func: &mut Function, seen: &Seen, (b, i): (usize, usize)) -> bool {
+/// The field whose value is counted at `(b, i)`, when it can move out of its
+/// object instead: one that was made here, that nothing but locals ever
+/// held, and of which nothing is read any more, as in `return Box(t).t`.
+/// `looks` says whether a call only looks at what it is given as an
+/// argument.
+fn taken(
+    program: &Program,
+    func: &Function,
+    seen: &Seen,
+    (b, i): (usize, usize),
+    looks: &mut dyn FnMut(FuncId, usize) -> bool,
+) -> Option<Place> {
     let stmts = &func.blocks[b].stmts;
-    let Some(s) = stmts.get(i) else { return false };
+    let s = stmts.get(i)?;
     // A trait value has a second word, which says how to let go of it.
     let dynamic = matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::RetainDyn), .. });
     let Some(at @ Place { base: Base::Deref(object), .. }) = retained(&s.kind).filter(|_| !dynamic) else {
-        return false;
+        return None;
     };
     if !seen.made.contains(&object) {
-        return false;
+        return None;
     }
     let (dst, src) = match stmts.get(i + 1) {
         Some(Statement { kind: Stmt::Assign(d, Rvalue::Use(Operand::Copy(s))), unwind: None, .. })
         | Some(Statement { kind: Stmt::Copy { dst: d, src: s }, unwind: None, .. }) => (*d, *s),
-        _ => return false,
+        _ => return None,
     };
     let one = match src.ty {
         MTy::Agg(l) => program.layout(l).refs.len() == 1,
@@ -199,11 +331,11 @@ fn taken(program: &Program, func: &mut Function, seen: &Seen, (b, i): (usize, us
     };
     let inside = at.offset >= src.offset && at.offset + program.ptr_bytes <= src.offset + program.size_of(src.ty);
     if src.base != at.base || !one || !inside {
-        return false;
+        return None;
     }
-    let Some(names) = own_object(program, func, object) else { return false };
+    let names = own_object(program, func, object, looks)?;
     if names.contains(&base(&dst)) {
-        return false;
+        return None;
     }
     let after = (b, i + 2);
     for &n in &names {
@@ -213,14 +345,19 @@ fn taken(program: &Program, func: &mut Function, seen: &Seen, (b, i): (usize, us
                 .into_iter()
                 .any(|a| !names.contains(&a) && read_after(func, seen, after, a, &[]).is_some())
         {
-            return false;
+            return None;
         }
     }
+    Some(Place { ty: MTy::Ptr, ..at })
+}
+
+/// Move what is counted at `(b, i)` out of `field`: it is emptied, and the
+/// object lets go of nothing there when it ends.
+fn take(func: &mut Function, (b, i): (usize, usize), field: Place) {
     let loc = func.blocks[b].stmts[i + 1].loc;
-    let empty = Stmt::Assign(Place { ty: MTy::Ptr, ..at }, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
+    let empty = Stmt::Assign(field, Rvalue::Use(Operand::Const(Const::Int(0, MTy::Ptr))));
     func.blocks[b].stmts.insert(i + 2, Statement { kind: empty, loc, unwind: None });
     func.blocks[b].stmts.remove(i);
-    true
 }
 
 /// The locals given a new object, and those these are copied to.
@@ -245,16 +382,14 @@ fn made(func: &Function) -> HashSet<LocalId> {
     }
 }
 
-/// The locals that name the object in `x`, when it was made in this
-/// function, runs no `close()`, and nothing but these locals ever held it:
-/// its end is where they let go of it.
-fn own_object(program: &Program, func: &Function, x: LocalId) -> Option<HashSet<LocalId>> {
+/// The locals that may name the object in `x`: those it is copied to or
+/// from.
+fn names_of(func: &Function, x: LocalId) -> HashSet<LocalId> {
     let word = |p: &Place| matches!(p, Place { base: Base::Local(_), offset: 0, ty: MTy::Ptr });
-    let all = || func.blocks.iter().flat_map(|b| &b.stmts);
     let mut names = HashSet::from([x]);
     loop {
         let before = names.len();
-        for s in all() {
+        for s in func.blocks.iter().flat_map(|b| &b.stmts) {
             if let Stmt::Assign(d, Rvalue::Use(Operand::Copy(s))) = &s.kind
                 && word(d)
                 && word(s)
@@ -264,9 +399,21 @@ fn own_object(program: &Program, func: &Function, x: LocalId) -> Option<HashSet<
             }
         }
         if names.len() == before {
-            break;
+            return names;
         }
     }
+}
+
+/// The locals that name the object in `x`, when it was made in this
+/// function, runs no `close()`, and nothing but these locals ever held it:
+/// its end is where they let go of it.
+fn own_object(
+    program: &Program,
+    func: &Function,
+    x: LocalId,
+    looks: &mut dyn FnMut(FuncId, usize) -> bool,
+) -> Option<HashSet<LocalId>> {
+    let names = names_of(func, x);
     if func.params.iter().chain(&func.ret_local).chain(&func.exn).any(|l| names.contains(l)) {
         return None;
     }
@@ -274,7 +421,7 @@ fn own_object(program: &Program, func: &Function, x: LocalId) -> Option<HashSet<
     let reached = |p: &Place| matches!(p.base, Base::Deref(l) if names.contains(&l));
     let mut made = 0;
     let mut typed = false;
-    for s in all() {
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
         match &s.kind {
             Stmt::Assign(d, rv) => {
                 let null = matches!(rv, Rvalue::Use(Operand::Const(Const::Int(0, _))));
@@ -319,12 +466,13 @@ fn own_object(program: &Program, func: &Function, x: LocalId) -> Option<HashSet<
                     made += 1;
                 }
                 let ends = matches!(callee, Callee::Runtime(RuntimeFn::Release));
-                let given = |o: &Operand| match o {
-                    Operand::Copy(p) => named(p) && !ends,
-                    Operand::Addr(p) => named(p),
-                    Operand::Const(_) => false,
+                let kept = |(k, o): (usize, &Operand)| match (o, callee) {
+                    (Operand::Copy(p), Callee::Func(g)) => named(p) && !looks(*g, k),
+                    (Operand::Copy(p), _) => named(p) && !ends,
+                    (Operand::Addr(p), _) => named(p),
+                    (Operand::Const(_), _) => false,
                 };
-                if args.iter().any(given) || callee.place().is_some_and(|p| named(p) || reached(p)) {
+                if args.iter().enumerate().any(kept) || callee.place().is_some_and(|p| named(p) || reached(p)) {
                     return None;
                 }
             }

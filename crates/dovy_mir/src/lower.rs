@@ -249,6 +249,7 @@ pub fn lower_for(
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     if !raw {
+        crate::moved::fields_taken(&mut l.program);
         crate::lent::uncounted(&mut l.program);
     }
     l.find_let_go();
