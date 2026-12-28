@@ -541,7 +541,8 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 <p>A <strong>decided</strong> condition is built from the comparisons of numbers and the null, type, enum-case and flag tests of 32.1, over types whose own conditions are decided; checking it is a <strong>bounded test</strong>, a fixed number of comparisons that calls nothing.</p>
 <p>An <strong>opaque</strong> condition needs a predicate or a package's word, and follows 32.7. Only a bounded test is ever inserted by the compiler.</p>
 <p>A test of a type whose condition sits inside a type argument (<code>xs is List&lt;Port&gt;</code>) needs a pass over the collection: it is not a bounded test, and is refused in a clause.</p>
-<p>Each place where a decided condition must hold has one of four outcomes, the same in every build mode, and none is silent. "Proved" is tried first: in code whose facts contradict each other, which cannot run, a condition is proved, not disproved.</p>
+<p>Each place where a decided condition must hold has one of four outcomes, the same in every build mode, and none is silent. "Proved" is tried first: in code whose facts contradict each other, which cannot run, no condition is disproved.</p>
+<p>It is proved when its proof (32.9) meets the contradiction, and checked when the facts that contradict each other say nothing of what it names.</p>
 <ol>
 <li><strong>Proved.</strong> The check is gone, in every build mode.</li>
 <li><strong>Disproved.</strong> The facts show that it cannot hold: a compile error.</li>

@@ -1,0 +1,14 @@
+$ dovy check assigned.dovy --facts
+assigned.dovy
+  low
+    10  proved   clamp(n, 0, 9): Dig  0 <= clamp(n, 0, 9) (line 10), clamp(n, 0, 9) <= 9 (line 10)
+  least
+    16  proved   ensures result <= b  a <= b (line 13)
+    16  proved   ensures result <= b  0 <= a (line 13), a <= b (line 13)
+  given
+    23  proved   least(x, y, 4)       the call (line 48)
+    24  checked  least(1, v, 5)       needs a in 0..b; known: v == x (line 20)
+    28  proved   x - v                v == x (line 20)
+    32  checked  5 + k                needs k <= 9223372036854775802; known: k == xs.count (line 32)
+    36  proved   0 / q                6 <= x (line 33), x <= 5 (line 33)
+1 file: 8 conditions, 6 proved, 2 checked

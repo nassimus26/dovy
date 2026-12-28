@@ -253,6 +253,8 @@ extend ClauseReader {
             return null
         }
         let of = reached(node, node) ?? return null
+        // Null with no reason where the condition was refused where it is
+        // written, which is said once.
         var all: ClauseSaid? = null
         for p in found.parts {
             let part = readerFor(p) ?? return null

@@ -308,7 +308,7 @@ What differs is how they are established, since the compiler cannot prove them. 
 
 Every condition is of one of two kinds, and the whole chapter uses this one division. A **decided** condition is built from the comparisons of numbers and the null, type, enum-case and flag tests of 32.1, over types whose own conditions are decided; checking it is a **bounded test**, a fixed number of comparisons that calls nothing. An **opaque** condition needs a predicate or a package's word, and follows 32.7. Only a bounded test is ever inserted by the compiler. A test of a type whose condition sits inside a type argument (`xs is List<Port>`) needs a pass over the collection: it is not a bounded test, and is refused in a clause.
 
-Each place where a decided condition must hold has one of four outcomes, the same in every build mode, and none is silent. "Proved" is tried first: in code whose facts contradict each other, which cannot run, a condition is proved, not disproved.
+Each place where a decided condition must hold has one of four outcomes, the same in every build mode, and none is silent. "Proved" is tried first: in code whose facts contradict each other, which cannot run, no condition is disproved. It is proved when its proof (32.9) meets the contradiction, and checked when the facts that contradict each other say nothing of what it names.
 
 1. **Proved.** The check is gone, in every build mode.
 2. **Disproved.** The facts show that it cannot hold: a compile error.

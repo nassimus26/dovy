@@ -1103,6 +1103,10 @@ pub value Known(
         return not (prove(one).proved and prove(contraryOf(one)).proved)
     }
 
+    // Whether the facts contradict each other: one of them can hold nowhere
+    // the others do.
+    pub fun contradict(): Bool = facts.any { f -> prove(contraryOf(f)).proved }
+
     // Whether `g` is one inequality, and no fact names a place of it.
     fun isAlone(g: Form): Bool {
         match g {

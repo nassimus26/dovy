@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The count of a list given to a field is one place, the one its reads have
+// (32.9): a second would take the proof of the division to its limits.
+
+type Dig = Int where it in 0..9
+value Raw(lo: Int, hi: Int, xs: List<Int>)
+
+fun low(n: Int): Dig = clamp(n, 0, 9)
+
+fun least(a: Int, b: Int, at: Int): Int
+    requires a in 0..b
+    ensures result <= b
+{
+    return if a < 0 then a else 0
+}
+
+fun given(x: Int, y: Int, xs: List<Int>) {
+    var v = x
+    for j in x..9 {
+    }
+    var z = Raw(least(x, y, 4), x % 2, [])
+    if 0 >= least(1, v, 5) {
+    }
+    z.xs = xs
+    match 0 {
+        1..7 if xs.count != (x - v) -> {
+        }
+        -7 if low(-3) <= x -> {
+            match xs.count {
+                k if 5 + k in -5..-1 -> {
+                    if x > 5 {
+                    }
+                    let q = v % 3
+                    print(0 / q)
+                }
+                else -> {
+                }
+            }
+        }
+        else -> {
+        }
+    }
+}
+
+fun main() {
+    given(1, 2, [3])
+}

@@ -25,6 +25,13 @@ fn a_copy_keeps_what_is_known_of_the_fields() {
     listed("copied", &[&[]]);
 }
 
+/// The count of a list given to a field is one place, and a proof about it
+/// stays within its limits.
+#[test]
+fn a_list_given_to_a_field_keeps_its_count() {
+    listed("assigned", &[&[]]);
+}
+
 /// The named facts that the calls ask for, with the package that gives each
 /// (13.6).
 #[test]

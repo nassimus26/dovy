@@ -642,6 +642,9 @@ internal class FactFlow(internal ck: BodyCk) {
     // How many loops are being read for their candidates only, when
     // nothing is reported or changed.
     internal var trying = 0
+    // An error was found in a value that is known never to meet what it is
+    // for: facts that contradict each other after it may come from it.
+    var refused = false
     // The tests of the body are noted, with what is known of them.
     internal var tests: TestsSeen = TestsSeen()
     // The operations that can fail, and whether each is proved not to:
@@ -2721,8 +2724,9 @@ internal class FactFlow(internal ck: BodyCk) {
         if trying == 0 and ck.reports() {
             list(ask, if cond.isNumeric() and st.live then goal else null, said, proved)
         }
-        let never = goal != null and not decided and st.facts.refutes(goal)
+        let never = goal != null and not decided and st.facts.refutes(goal) and self.mayRun()
         if trying == 0 {
+            refused = refused or never
             if never {
                 let rules = "what is known here about its fields rules it out"
                 ck.neverMeets(ask.target, ask.cond, if what == null then rules else knownOf(t, what, ask.cond))
@@ -3054,6 +3058,11 @@ internal class FactFlow(internal ck: BodyCk) {
         }
     }
 
+    // Whether the code here may run, for all that is known: nothing is
+    // disproved where facts contradict each other, also those that say
+    // nothing of it (32.8).
+    fun mayRun(): Bool = refused or not st.facts.contradict()
+
     // Whether the clause `c`, which says `goal` here, needs no check: it is
     // proved, or it cannot hold and that is said. It is a fact after.
     fun settled(
@@ -3082,8 +3091,9 @@ internal class FactFlow(internal ck: BodyCk) {
         if st.knows(goal) {
             return true
         }
-        if st.refutes(goal) {
+        if st.refutes(goal) and self.mayRun() {
             if trying == 0 {
+                refused = true
                 neverHolds(c, f, each, start, end)
             }
             return true
