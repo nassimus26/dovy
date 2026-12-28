@@ -412,6 +412,11 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
         origins.add((path.join("."), origin))
     }
 
+    // `origin` gives `key` by its old key `path`.
+    internal fun wasRenamed(origin: String, path: List<String>, key: Key) {
+        warnings.add("$origin: `${path.join(".")}` was renamed `${key.path.map { json.rename(it, NamingStyle.Kebab) }.join(".")}`")
+    }
+
     // The key `path` as the type names it: relaxed, and through `@Renamed`.
     internal fun canonical(path: List<String>, origin: String): List<String> {
         let n = path.map { norm(it) }
@@ -419,7 +424,7 @@ internal class Gathered(internal var tree: JsonValue, internal let keys: List<Ke
             for old in key.renamed {
                 let oldPath = old.split(".").map { norm(it) }
                 if oldPath == n {
-                    warnings.add("$origin: `${path.join(".")}` was renamed `${key.path.map { json.rename(it, NamingStyle.Kebab) }.join(".")}`")
+                    wasRenamed(origin, path, key)
                     return key.path
                 }
             }
@@ -622,24 +627,35 @@ fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<Str
         secrets = envVar(sources, "DOVY_CONFIG_SECRETS") ?? ""
     }
     for key in g.keys {
-        let name = "${prefix}_${key.path.map { json.rename(it, NamingStyle.ScreamingSnake).replace("-", "_") }.join("_")}"
+        // Its name, then those of its old keys: in each source the first
+        // that is there gives the value.
+        var paths = [key.path]
+        paths.addAll(key.renamed.map { it.split(".") })
         var text: String? = null
         var origin = ""
-        for (k, v) in dotEnv {
-            if k == name {
-                text = v
-                origin = "${sources.dotEnv} $name"
+        var used = key.path
+        for path in paths {
+            let name = variable(prefix, path)
+            for (k, v) in dotEnv {
+                if k == name and (origin == "" or used == path) {
+                    text = v
+                    origin = "${sources.dotEnv} $name"
+                    used = path
+                }
             }
         }
+        var found = false
         if secrets != "" {
-            for file in [fs.join(secrets, key.path.map { json.rename(it, NamingStyle.Kebab) }.join(".")), fs.join(secrets, name)] {
-                if text == null or origin.startsWith(sources.dotEnv) {
-                    if fs.exists(file) {
+            for path in paths {
+                for file in [fs.join(secrets, path.map { json.rename(it, NamingStyle.Kebab) }.join(".")), fs.join(secrets, variable(prefix, path))] {
+                    if not found and fs.exists(file) {
                         match secretText(file) {
                             Ok(t) -> {
                                 text = t.trimEnd()
                                 g.read.add("file:$file")
                                 origin = "secret $file"
+                                used = path
+                                found = true
                                 g.secret.add(key.path.join("."))
                             }
                             Err(e) -> g.problems.add("$file: ${e.message}")
@@ -648,23 +664,40 @@ fun gatherKeys(sources: Sources, keys: List<Key>, prefix: String, root: List<Str
                 }
             }
         }
-        let fromEnv = envVar(sources, name, key.holdsHidden)
-        if key.holdsHidden {
-            g.read.add("env:$name")
-        }
-        if fromEnv != null {
-            text = fromEnv
-            origin = "env $name"
-        } else if key.kind == "List" and envVar(sources, "${name}_0", key.holdsHidden) != null {
-            // A list element by element: `APP_HOSTS_0`, `APP_HOSTS_1`.
-            var items: List<JsonValue> = []
-            var n = 0
-            while envVar(sources, "${name}_$n", key.holdsHidden) != null {
-                items.add(convert("Other", envVar(sources, "${name}_$n", key.holdsHidden) ?? "").ok() ?? JsonValue.Null)
-                n += 1
+        found = false
+        var items: List<JsonValue> = []
+        for path in paths {
+            if found {
+                break
             }
+            let name = variable(prefix, path)
+            let fromEnv = envVar(sources, name, key.holdsHidden)
+            if key.holdsHidden {
+                g.read.add("env:$name")
+            }
+            if fromEnv != null {
+                text = fromEnv
+                origin = "env $name"
+                used = path
+                found = true
+            } else if key.kind == "List" and envVar(sources, "${name}_0", key.holdsHidden) != null {
+                // A list element by element: `APP_HOSTS_0`, `APP_HOSTS_1`.
+                var all: List<JsonValue> = []
+                while envVar(sources, "${name}_${all.count}", key.holdsHidden) != null {
+                    all.add(convert("Other", envVar(sources, "${name}_${all.count}", key.holdsHidden) ?? "").ok() ?? JsonValue.Null)
+                }
+                origin = "env ${name}_0..${all.count - 1}"
+                items = all
+                used = path
+                found = true
+            }
+        }
+        if used != key.path {
+            g.wasRenamed(origin, used, key)
+        }
+        if items.count > 0 {
             g.given.add(key.path.join("."))
-            g.put(key.path, JsonValue.Array(items), "env ${name}_0..${n - 1}")
+            g.put(key.path, JsonValue.Array(items), origin)
             continue
         }
         if text != null {
@@ -1191,6 +1224,9 @@ fun rootOf<T>(): List<String> {
         return []
     }
 }
+
+// The environment variable of the setting at `path`.
+fun variable(prefix: String, path: List<String>): String = "${prefix}_${path.map { json.rename(it, NamingStyle.ScreamingSnake).replace("-", "_") }.join("_")}"
 
 fun envVar(sources: Sources, name: String, secret: Bool = false): String? {
     let given = sources.env
