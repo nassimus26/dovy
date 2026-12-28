@@ -34,7 +34,8 @@ pub fn moves(func: &mut Function) {
     let mut lighter: HashMap<(BlockId, String), BlockId> = HashMap::new();
     for bi in 0..func.blocks.len() {
         let mut i = 0;
-        let mut origins = Origins::default();
+        // The statements before `passed` are followed already.
+        let (mut origins, mut passed) = (Origins::default(), 0);
         while i < func.blocks[bi].stmts.len() {
             if let Some((place, release)) = retained(&func.blocks[bi].stmts[i].kind)
                 && let Base::Local(l) = place.base
@@ -47,8 +48,12 @@ pub fn moves(func: &mut Function) {
                     }
                     .or_else(|| among_moves(rest, place, release))
                 }
-                && !(release == RuntimeFn::Release
-                    && origins.stores_in_itself(&func.blocks[bi].stmts[i + 1..i + 1 + j], l))
+                && !(release == RuntimeFn::Release && {
+                    let stmts = &func.blocks[bi].stmts;
+                    stmts[passed..i].iter().for_each(|s| origins.pass(&s.kind));
+                    passed = i;
+                    origins.stores_in_itself(&stmts[i + 1..i + 1 + j], l)
+                })
             {
                 let mut retarget = Vec::new();
                 for k in raising {
@@ -69,7 +74,6 @@ pub fn moves(func: &mut Function) {
                     continue;
                 }
             }
-            origins.pass(&func.blocks[bi].stmts[i].kind);
             i += 1;
         }
     }

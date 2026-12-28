@@ -256,7 +256,7 @@ impl Body {
                 if moved { From::Moved } else { From::Place(*from) }
             };
             let used = match &s.kind {
-                Stmt::Assign(_, rv) => crate::moved::operands(rv),
+                Stmt::Assign(_, rv) => crate::moved::operands(rv).collect(),
                 Stmt::Call { args, .. } => args.iter().collect(),
                 Stmt::Copy { .. } => Vec::new(),
             };

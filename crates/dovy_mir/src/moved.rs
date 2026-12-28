@@ -69,7 +69,7 @@ pub(crate) fn fields_taken(program: &mut Program) {
         }
         // `taken` asks for no owner.
         let seen = Seen::of(func, HashSet::new());
-        if seen.made.is_empty() {
+        if !seen.makes {
             continue;
         }
         for b in 0..program.functions[f].blocks.len() {
@@ -263,7 +263,7 @@ fn moved(program: &Program, func: &mut Function, seen: &Seen, at: (usize, usize)
         return false;
     }
     let held = held(program, func, l);
-    if held.is_empty() || !held.iter().all(|h| seen.owns.contains(&h.at)) {
+    if held.is_empty() || !held.iter().all(|h| seen.owned(&h.at)) {
         return false;
     }
     let whole = if named == l { group(func, &held, at, false) } else { None };
@@ -372,24 +372,26 @@ fn take(func: &mut Function, (b, i): (usize, usize), field: Place) {
     func.blocks[b].stmts.remove(i);
 }
 
-/// The locals given a new object, and those these are copied to.
-fn made(func: &Function) -> HashSet<LocalId> {
-    let mut out = HashSet::new();
+/// Adds to `out` the locals given a new object, and those these are copied
+/// to; whether there are any.
+fn made(func: &Function, out: &mut Locals) -> bool {
+    let mut any = false;
     loop {
-        let before = out.len();
+        let mut more = false;
         for s in func.blocks.iter().flat_map(|b| &b.stmts) {
             match &s.kind {
                 Stmt::Call { dest: Some(d), callee: Callee::Runtime(RuntimeFn::Alloc), .. } => {
-                    out.insert(base(d));
+                    more |= out.insert(base(d));
                 }
                 Stmt::Assign(d, Rvalue::Use(Operand::Copy(Place { base: Base::Local(s), .. }))) if out.contains(s) => {
-                    out.insert(base(d));
+                    more |= out.insert(base(d));
                 }
                 _ => {}
             }
         }
-        if out.len() == before {
-            return out;
+        any |= more;
+        if !more {
+            return any;
         }
     }
 }
@@ -677,19 +679,22 @@ fn released(s: &Stmt) -> Option<Place> {
 
 /// What is known of the locals of a function as a whole.
 struct Seen {
-    /// The places released somewhere: their locals own what they hold.
+    /// The places released somewhere: their locals own what they hold. In
+    /// the order of the locals.
     owns: Vec<Place>,
     /// The locals that owned what they held as lowering left the function.
     owners: HashSet<LocalId>,
     /// The locals whose address is kept in another.
-    addressed: HashSet<LocalId>,
+    addressed: Locals,
     /// The locals that are only ever set and released.
-    dying: HashSet<LocalId>,
+    dying: Locals,
     /// The locals given a part of another local, in one place only, and the
     /// block where they are.
     bound: HashMap<LocalId, (Place, usize)>,
     /// The locals that may name an object made here.
-    made: HashSet<LocalId>,
+    made: Locals,
+    /// Whether there are any of these.
+    makes: bool,
     /// The blocks that go to each block.
     before: Vec<Vec<usize>>,
 }
@@ -699,23 +704,26 @@ impl Seen {
         let mut seen = Seen {
             owns: Vec::new(),
             owners,
-            addressed: HashSet::new(),
-            dying: HashSet::new(),
+            addressed: Locals::of(func),
+            dying: Locals::of(func),
             bound: HashMap::new(),
-            made: made(func),
+            made: Locals::of(func),
+            makes: false,
             before: vec![Vec::new(); func.blocks.len()],
         };
+        seen.makes = made(func, &mut seen.made);
         seen.bind(func);
-        let mut read: HashSet<LocalId> = func.params.iter().copied().chain(func.ret_local).chain(func.exn).collect();
-        let mut let_go = HashSet::new();
+        let mut read = Locals::of(func);
+        for l in func.params.iter().copied().chain(func.ret_local).chain(func.exn) {
+            read.insert(l);
+        }
         for b in &func.blocks {
             for s in &b.stmts {
                 if let Some(p) = released(&s.kind) {
-                    seen.owns.push(p);
                     match p.base {
-                        Base::Local(l) => let_go.insert(l),
-                        Base::Deref(l) => read.insert(l),
-                    };
+                        Base::Local(_) => seen.owns.push(p),
+                        Base::Deref(l) => _ = read.insert(l),
+                    }
                     continue;
                 }
                 if let Stmt::Assign(_, rv) = &s.kind {
@@ -730,11 +738,22 @@ impl Seen {
                 });
             }
             if let Terminator::Branch { cond: o, .. } | Terminator::Fail { message: o, .. } = &b.term {
-                read.extend(local(o));
+                if let Some(l) = local(o) {
+                    read.insert(l);
+                }
             }
         }
-        seen.dying = let_go.difference(&read).copied().collect();
+        for p in seen.owns.iter().map(base).filter(|l| !read.contains(l)) {
+            seen.dying.insert(p);
+        }
+        seen.owns.sort_by_key(base);
         seen
+    }
+
+    /// Whether the place `p` of a local is released somewhere.
+    fn owned(&self, p: &Place) -> bool {
+        let first = self.owns.partition_point(|o| base(o) < base(p));
+        self.owns[first..].iter().take_while(|o| base(o) == base(p)).any(|o| o == p)
     }
 
     /// Find the names a part of a local has, and what precedes each block.
@@ -809,11 +828,33 @@ impl Seen {
     }
 }
 
-pub(crate) fn operands(rv: &Rvalue) -> Vec<&Operand> {
-    match rv {
-        Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => vec![o],
-        Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => vec![a, b],
-        Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => vec![a, b, c],
+pub(crate) fn operands(rv: &Rvalue) -> impl Iterator<Item = &Operand> {
+    let all = match rv {
+        Rvalue::Use(o) | Rvalue::Splat(o) | Rvalue::Un(_, _, o, _) | Rvalue::Cast { value: o, .. } => {
+            [Some(o), None, None]
+        }
+        Rvalue::Bin(_, _, a, b, _) | Rvalue::Offset(a, b, _) => [Some(a), Some(b), None],
+        Rvalue::Fma(_, a, b, c) | Rvalue::Select(_, a, b, c) => [Some(a), Some(b), Some(c)],
+    };
+    all.into_iter().flatten()
+}
+
+/// A set of the locals of one function.
+#[derive(Default)]
+struct Locals(Vec<bool>);
+
+impl Locals {
+    fn of(func: &Function) -> Locals {
+        Locals(vec![false; func.locals.len()])
+    }
+
+    fn contains(&self, l: &LocalId) -> bool {
+        self.0.get(l.0 as usize).is_some_and(|x| *x)
+    }
+
+    /// Whether `l` was not in the set yet.
+    fn insert(&mut self, l: LocalId) -> bool {
+        !std::mem::replace(&mut self.0[l.0 as usize], true)
     }
 }
 
@@ -840,7 +881,7 @@ fn reads(s: &Stmt, f: &mut impl FnMut(LocalId)) {
     match s {
         Stmt::Assign(dst, rv) => {
             set(dst, f);
-            operands(rv).into_iter().filter_map(local).for_each(&mut *f);
+            operands(rv).filter_map(local).for_each(&mut *f);
         }
         Stmt::Copy { dst, src } => {
             set(dst, f);
@@ -920,40 +961,60 @@ fn mentions(s: &Stmt, l: LocalId) -> bool {
 /// The locals that may point to what `l` holds without a reference of
 /// their own: copied from it, or read through it. The copy at `but` is the
 /// new owner.
-fn aliases(func: &Function, l: LocalId, but: (usize, usize)) -> HashSet<LocalId> {
-    let mut edges: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+fn aliases(func: &Function, l: LocalId, but: (usize, usize)) -> Vec<LocalId> {
+    const NONE: usize = usize::MAX;
+    // What is copied from each local: the last of its edges, each with the
+    // local copied to and the edge before it.
+    let mut last = vec![NONE; func.locals.len()];
+    let mut edges: Vec<(LocalId, usize)> = Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
         for (k, s) in block.stmts.iter().enumerate() {
-            let (dst, from): (&Place, Vec<LocalId>) = match &s.kind {
-                Stmt::Assign(dst, rv) if dst.ty == MTy::Ptr || dst.ty.is_agg() => {
-                    (dst, operands(rv).into_iter().filter_map(local).collect())
-                }
-                Stmt::Copy { dst, src } => (dst, vec![base(src)]),
+            let dst = match &s.kind {
+                Stmt::Assign(dst, _) if dst.ty == MTy::Ptr || dst.ty.is_agg() => dst,
+                Stmt::Copy { dst, .. } => dst,
                 _ => continue,
             };
             let Base::Local(d) = dst.base else { continue };
             // A copy counted just before has a reference of its own.
-            let counted = k > 0
-                && matches!((&s.kind, retained(&block.stmts[k - 1].kind)),
-                    (Stmt::Assign(_, Rvalue::Use(Operand::Copy(src))) | Stmt::Copy { src, .. }, Some(p))
-                        if p.base == src.base && p.offset >= src.offset && (src.ty.is_agg() || p.offset == src.offset));
-            if (b, k) == but || counted {
+            let counted = || {
+                k > 0
+                    && matches!((&s.kind, retained(&block.stmts[k - 1].kind)),
+                        (Stmt::Assign(_, Rvalue::Use(Operand::Copy(src))) | Stmt::Copy { src, .. }, Some(p))
+                            if p.base == src.base && p.offset >= src.offset && (src.ty.is_agg() || p.offset == src.offset))
+            };
+            let mut edge = |x: LocalId| {
+                let before = std::mem::replace(&mut last[x.0 as usize], edges.len());
+                edges.push((d, before));
+            };
+            if (b, k) == but || counted() {
                 continue;
             }
-            for x in from {
-                edges.entry(x).or_default().push(d);
+            match &s.kind {
+                Stmt::Assign(_, rv) => operands(rv).filter_map(local).for_each(edge),
+                Stmt::Copy { src, .. } => edge(base(src)),
+                Stmt::Call { .. } => {}
             }
         }
     }
-    let mut out = HashSet::new();
-    let mut queue = vec![l];
-    while let Some(x) = queue.pop() {
-        for d in edges.get(&x).into_iter().flatten() {
-            if *d != l && out.insert(*d) {
-                queue.push(*d);
-            }
-        }
+    if last[l.0 as usize] == NONE {
+        return Vec::new();
     }
+    let mut met = Locals::of(func);
+    met.insert(l);
+    let mut out = vec![l];
+    let mut next = 0;
+    while next < out.len() {
+        let mut e = last[out[next].0 as usize];
+        while e != NONE {
+            let (d, before) = edges[e];
+            if met.insert(d) {
+                out.push(d);
+            }
+            e = before;
+        }
+        next += 1;
+    }
+    out.remove(0);
     out
 }
 
@@ -963,10 +1024,10 @@ fn aliases(func: &Function, l: LocalId, but: (usize, usize)) -> HashSet<LocalId>
 fn read_after(func: &Function, seen: &Seen, at: (usize, usize), l: LocalId, own: &[Held]) -> Option<Loc> {
     let whole = func.locals[l.0 as usize];
     let mut queue = vec![at];
-    let mut entered: HashSet<usize> = HashSet::new();
-    let go = |to: Option<BlockId>, queue: &mut Vec<(usize, usize)>, entered: &mut HashSet<usize>| {
+    let mut entered = vec![false; func.blocks.len()];
+    let go = |to: Option<BlockId>, queue: &mut Vec<(usize, usize)>, entered: &mut Vec<bool>| {
         if let Some(b) = to
-            && entered.insert(b.0 as usize)
+            && !std::mem::replace(&mut entered[b.0 as usize], true)
         {
             queue.push((b.0 as usize, 0));
         }
