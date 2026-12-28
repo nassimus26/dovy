@@ -537,8 +537,9 @@ python cutmulti.py presentation-mobile.mp4 OUT.mp4 24.2=clip-more.mov 39.7=clip-
 `GAPS` are `[[7.3,8.6],[86,87.3],[142.6,143.9],[157.4,158.7],[179.8,181],[70.9,72.2],[232.95,234.25]]`; `ideas` has no
 VOICE and `[43.3,47.45,1]` first. The video is 6 min 3 s.
 
-The site's copies are made from the full ones: `-c:v libx264 -preset slow -tune stillimage -crf 36` for the desktop, 33 for
-the phone, `-c:a aac -b:a 80k -movflags +faststart`.
+The site's copies are made from the full ones: `-c:v libx264 -preset slow -crf 26 -aq-mode 3`,
+`-c:a aac -b:a 80k -movflags +faststart`. Do not go above crf 26 or back to `-tune stillimage`: at crf 36 the highlighted
+lines of code had visible dark patches while they faded in and out.
 
 ## The desktop video under ten minutes (28 December 2026)
 
