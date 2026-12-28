@@ -301,7 +301,7 @@ fn infers_result(cx: &Cx, f: FuncId) -> bool {
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
-     function, of a `let` or `var` that is given its value, or of a field (32.16)";
+     function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,
 /// public lists where any code can write an element (32.2).
