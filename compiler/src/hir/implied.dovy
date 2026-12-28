@@ -107,7 +107,8 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
                 reader.entry = entry
                 let said = reader.condition(first) ?? return null
                 named = reader.named
-                return said
+                // What a sum is divided by is not compared.
+                return if reader.sums.isEmpty then said else null
             }
         }
         return null

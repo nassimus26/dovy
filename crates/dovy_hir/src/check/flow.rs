@@ -29,11 +29,12 @@ use super::known::{Ask, Linear, compared, span, span_text};
 use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
+use crate::contracts::sums::first_sum;
 use crate::contracts::{Asks, Clause, Named};
 use crate::facts_report::{self, Held, Listed};
 use crate::{
-    AdtId, AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId,
-    PatKind, Stmt, Ty, UnOp,
+    AdtId, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind,
+    Stmt, Ty, UnOp,
 };
 
 mod near;
@@ -470,7 +471,7 @@ fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(ExprId, FuncId)> {
 /// given back. Every other one is an error.
 fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
     let mut turns = HashMap::new();
-    let none = ck.cx.hir.param_conds.is_empty() && !ck.cx.hir.field_conds;
+    let none = ck.cx.hir.param_conds.is_empty() && !ck.cx.hir.field_conds && ck.known_of.is_empty();
     if none && !ck.met.iter().any(|m| ck.body.locals[m.0.0 as usize].mutable) {
         return turns;
     }
@@ -485,7 +486,8 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                         continue;
                     }
                     let asked = ck.cx.hir.param_conds.get(&(func, i)).copied();
-                    let held = ck.assigned_cond(a);
+                    // `b.v` of a `Box<Port>` has the condition by its type.
+                    let held = ck.assigned_cond(a).or_else(|| ck.known_of.get(&a).copied());
                     if asked != held {
                         broken.push((e, func, a, held, asked));
                     }
@@ -591,16 +593,11 @@ fn field_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
                 path.reverse();
                 return Some((l, path));
             }
-            ExprKind::Field { base, index } => {
-                let (adt, _) = ck.cx.hir.adt_of(ck.ty(base))?;
-                let def = ck.cx.hir.adt(adt);
-                if def.kind != AdtKind::Value && def.fields.get(index).is_none_or(|f| f.mutable) {
-                    return None;
-                }
+            _ => {
+                let (base, index) = ck.field_read(at)?;
                 path.push(index);
                 at = base;
             }
-            _ => return None,
         }
     }
 }
@@ -941,7 +938,10 @@ impl Flow<'_, '_> {
         if !self.is_followed(l) || !self.is_place(l) {
             return None;
         }
-        let cond = self.ck.assigned_cond(e);
+        let cond = match self.ck.kind(e) {
+            ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
+            _ => self.ck.assigned_cond(e),
+        };
         let key = if count { Key::FieldCount(l, path) } else { Key::Field(l, path) };
         let p = self.place_held(key, ty, cond);
         self.places[p].seen.get_or_insert(e);
@@ -1316,6 +1316,12 @@ impl Flow<'_, '_> {
             ExprKind::Call { func, receiver, args, .. } => {
                 let (func, receiver) = (*func, *receiver);
                 let args: SmallVec<[(usize, ExprId); 4]> = SmallVec::from_slice(args);
+                // A field in the header of a trait is read by its property.
+                if self.ck.field_read(e).is_some()
+                    && let Some(v) = self.read_field(e, ty)
+                {
+                    return Some(v);
+                }
                 return self.call(e, func, receiver, &args);
             }
             ExprKind::Block { stmts, tail } => {
@@ -1503,7 +1509,7 @@ impl Flow<'_, '_> {
         let ty = self.ck.ty(e);
         let parts: SmallVec<[ExprId; 4]> = receiver.into_iter().chain(args.iter().map(|a| a.1)).collect();
         let on_list = receiver.is_some_and(|r| self.is_list(self.ck.ty(r)));
-        let ensures = self.ck.has_clause(func, true);
+        let ensures = self.ck.has_clause(func, true) && !self.ck.ensured_by_caller(func);
         // A clause names the object after the parameters.
         let on = self.ck.cx.hir.funcs[func.0 as usize].params.len();
         let all: SmallVec<[(usize, ExprId); 4]> = if ensures {
@@ -1622,7 +1628,12 @@ impl Flow<'_, '_> {
             return Some(Linear::constant(if op == BinOp::Div { a.k / k } else { a.k % k }));
         }
         let by = i64::try_from(k).ok()?;
-        let stamps = self.stamps_of(&a);
+        let mut stamps = self.stamps_of(&a);
+        // In a clause a sum is as large as it is, and its parts are not kept
+        // within the type a body adds in: they are other places.
+        if ty != Ty::INT && !matches!((a.terms.as_slice(), a.k), (&[(_, 1)], 0)) {
+            stamps.push(u32::MAX);
+        }
         let q = Linear::place(self.place_typed(Key::Quotient(a.clone(), stamps.clone(), by), ty));
         let r = Linear::place(self.place_typed(Key::Remainder(a.clone(), stamps, by), ty));
         let zero = Linear::default();
@@ -2108,7 +2119,7 @@ impl Flow<'_, '_> {
         let ty = self.ck.ty(e);
         match *self.ck.kind(e) {
             ExprKind::Local(l) => self.read(l, ty),
-            ExprKind::Field { .. } => self.read_field(e, ty),
+            ExprKind::Field { .. } | ExprKind::Call { .. } => self.read_field(e, ty),
             _ => None,
         }
     }
@@ -2303,7 +2314,7 @@ impl Flow<'_, '_> {
 
     /// What the clause `c` of `func` names, given what each name holds
     /// before it is divided.
-    fn parted(&mut self, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
+    pub(super) fn parted(&mut self, c: &Clause, each: Vec<Linear>) -> Option<Vec<Linear>> {
         if each.len() != c.named.len() {
             return None;
         }
@@ -2313,6 +2324,15 @@ impl Flow<'_, '_> {
                 None => v,
                 Some((op, by)) => self.divided(v, by.into(), op, n.ty)?,
             });
+        }
+        for s in &c.sums {
+            let first = first_sum(c.named.len());
+            let mut sum = Linear::constant(s.sum.k);
+            for &(p, by) in &s.sum.terms {
+                let at = if p < first { p } else { p - first + c.named.len() };
+                sum = sum.plus(&out[at].times(by.into())?)?;
+            }
+            out.push(self.divided(sum, s.by.into(), s.op, Ty::INT)?);
         }
         Some(out)
     }
@@ -2336,10 +2356,14 @@ impl Flow<'_, '_> {
     /// clauses the callee requires are proved, refused or checked here.
     fn pledged(&mut self, at: ExprId, pledge: &Pledge) {
         let (mut unproved, mut left) = (Vec::new(), Vec::new());
-        for c in self.ck.clauses(pledge.func, false) {
+        for c in self.ck.clauses(pledge.func, pledge.ensures()) {
             let mut each = Vec::new();
             for n in &c.named {
-                let Some(i) = n.param else { return };
+                let Some(i) = n.param else {
+                    let Some(l) = pledge.gave.flatten() else { return };
+                    each.extend(self.part(l, &[], n));
+                    continue;
+                };
                 if let Some(at) = pledge.places[i] {
                     each.push(self.part_or_new(at, n));
                     continue;
@@ -2358,13 +2382,15 @@ impl Flow<'_, '_> {
                 each.extend(self.read(l, ty));
             }
             let each = self.parted(&c, each);
-            if !c.calls.is_empty() {
+            if !c.calls.is_empty() && !c.ensures {
                 self.pledged_opaque(&c, pledge, each);
                 continue;
             }
-            let goal = each.as_ref().and_then(|each| self.said_of_all(&c, each, &[]));
+            let calls = self.calls_of(&c, |f, i| f.pledged_value(pledge, i));
+            let goal = each.as_ref().zip(calls).and_then(|(each, calls)| self.said_of_all(&c, each, &calls));
+            let label = if c.ensures { format!("ensures {}", c.text) } else { String::new() };
             let open = self.left_to_callers(goal.as_ref());
-            if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, "") {
+            if !self.settled(&c, pledge.func, goal, &each.unwrap_or_default(), pledge.call, &label) {
                 unproved.push(c);
                 left.push((open, self.listed));
             }
@@ -2546,7 +2572,11 @@ impl Flow<'_, '_> {
                 });
             }
             let value = |f: &mut Self, i: Option<usize>| match i {
-                Some(i) => args.iter().find(|a| a.0 == i).and_then(|a| f.opaque.given.get(&a.1).copied()),
+                Some(i) => {
+                    let a = args.iter().find(|a| a.0 == i)?.1;
+                    // An `inout` parameter is what its place holds now.
+                    if f.ck.takes_inout(func, i) { f.value_at(a) } else { f.opaque.given.get(&a).copied() }
+                }
                 None => gave,
             };
             if let Some(calls) = self.calls_of(&c, value)

@@ -7,7 +7,7 @@
 // is read from the body.
 
 import types.{Type, TypeKind, STR, intBits}
-import hir.{Program, FuncKind, AdtKind, exact}
+import hir.{Program, FuncKind, AdtKind, exact, typeLeast, typeMost}
 
 // The kinds of cost, in the order the totals name them.
 const COST_ALLOC: Int = 0

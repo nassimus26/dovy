@@ -1,0 +1,29 @@
+error: `Made` cannot be used as a type: its member `make` is a static function, called on a type
+  --> any_in_a_body.dovy:22:16
+   |
+22 |     let e: any Made = s
+   |                ^^^^
+   |
+help: an `any Made` value does not know its type; use a type parameter: `<T: Made>`
+error: `Same` cannot be used as a type: its member `like` takes or gives `Self`
+  --> any_in_a_body.dovy:23:23
+   |
+23 |     var all: List<any Same> = []
+   |                       ^^^^
+   |
+help: an `any Same` value does not know its type; use a type parameter: `<T: Same>`
+error: `Made` cannot be used as a type: its member `make` is a static function, called on a type
+  --> any_in_a_body.dovy:24:22
+   |
+24 |     let f = { x: any Made -> 1 }
+   |                      ^^^^
+   |
+help: an `any Made` value does not know its type; use a type parameter: `<T: Made>`
+error: `id` is private to `Made`
+  --> any_in_a_body.dovy:25:13
+   |
+25 |     print(s.id)
+   |             ^^
+   |
+help: mark it `pub` or `internal` to use it outside `Made`
+error: could not compile `any_in_a_body`: 4 errors

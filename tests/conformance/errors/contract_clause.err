@@ -89,20 +89,6 @@ error: a clause divides by a positive constant only
    |                                   ^^^^^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
-error: a clause divides one name, and this is a sum
-  --> contract_clause.dovy:34:40
-   |
-34 | fun sums(a: Int, b: Int): Int requires (a + b) / 2 > 0 = a
-   |                                        ^^^^^^^^^^^
-   |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
-error: a clause divides a name once
-  --> contract_clause.dovy:36:33
-   |
-36 | fun twice(a: Int): Int requires a / 2 / 2 > 0 = a
-   |                                 ^^^^^^^^^
-   |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: a number of this clause is too large
   --> contract_clause.dovy:38:30
    |
@@ -138,13 +124,6 @@ error: a clause names the function's parameters and the fields of its object, no
    |                                        ^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
-error: `requires` is checked for now only on a function with a body and no annotation
-  --> contract_clause.dovy:53:25
-   |
-53 | fun marked(a: Int): Int requires a > 0 = a
-   |                         ^^^^^^^^^^^^^^
-   |
-help: write `require(...)` in the body (32.16)
 error: a local function cannot have a `requires` or an `ensures`
   --> contract_clause.dovy:56:28
    |
@@ -152,4 +131,4 @@ error: a local function cannot have a `requires` or an `ensures`
    |                            ^^^^^^^^^^^^^^
    |
 help: declare it at the top level of the file
-error: could not compile `contract_clause`: 22 errors
+error: could not compile `contract_clause`: 19 errors

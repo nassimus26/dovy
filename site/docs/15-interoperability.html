@@ -333,6 +333,20 @@ unsafe fun strlen(s: c.Str): c.Size
 
 // A safe wrapper, written once.
 fun length(s: String): Int = unsafe { i64(strlen(s.toC())) }</code></pre></div>
+<p>A C function can say what it needs and what it gives, with the <code>requires</code> and <code>ensures</code> of any function. Dovy cannot prove what C code does, so the <code>ensures</code> is checked right after each call, and is known from there on:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Foreign("abs")
+unsafe fun cAbs(n: c.Int): c.Int
+    requires n &gt; -1000000
+    ensures result &gt;= 0
+
+fun root(n: c.Int): Int requires n &gt;= 0 = Int(f64(n).sqrt())
+
+fun main() {
+    // `root` needs no check: what `cAbs` gives is at least 0.
+    print(root(unsafe { cAbs(-16) }))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+4</div></div>
+<details class="deep"><summary>Read more</summary>
 <p><code>import c "header.h"</code> goes further: clang reads the header, and its functions, enum constants, simple macros and structs become a package of bindings. Here <code>c_import.h</code> is a small header of the program's own, beside system headers:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import c "c_import.h" as local
 import c "stdio.h"
@@ -377,6 +391,7 @@ hi from C
 true
 42
 true</div></div>
+</details>
 <h3 id="structs-function-pointers-and-memory">Structs, function pointers and memory</h3>
 <p><code>@Layout(C)</code> gives a value type the memory layout of the matching C struct, so it is passed and returned by value as C does, nested structs included. <code>@Convention(C)</code> makes a function type callable from C; a Dovy function of that type is a C function pointer. <code>Ptr&lt;T&gt;</code> reads and writes C memory, with <code>offset</code>, <code>cast</code>, <code>read</code> and <code>write</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import c "stdlib.h"

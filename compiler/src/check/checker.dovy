@@ -1152,6 +1152,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var writtenOn: Map<Int, Within> = [:]
     internal var givesWritten: Map<Int, Within> = [:]
     internal var knownOf: Map<Int, Int> = [:]
+    // In the lambda of a typed query, the first local of its own, or -1:
+    // the relations of its rows are read as their rows (24.6).
+    internal var queryRows: Int = -1
     internal var trusted: Set<Int> = Set()
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
@@ -6234,6 +6237,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.items = args
         c.places = places
         var callId = body.exprs.count - 1
+        if self.ensuredByCaller(f) {
+            callId = self.checkedAfter(f, locals, args, callId)
+        }
         if self.hasClause(f, false) {
             callId = self.checkedEntry(f, locals, args, callId)
         }
@@ -8440,7 +8446,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return memberOf(b, name, nameAt, start, end)
     }
 
-    internal fun memberOf(base: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+    internal fun memberOf(of: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+        if name == "value" and queryRows >= 0 and self.isRowsOf(of) {
+            return of
+        }
+        let base = if name == "isLoaded" then self.relationOf(of) else of
         if name == "value" and self.unloadedRelation(base) {
             return errorExpr(start, end)
         }
@@ -8776,8 +8786,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         self.holdArguments(f, written.items, written.places)
-        if callee == f and self.hasClause(f, false) {
+        let isAfter = callee == f and self.ensuredByCaller(f)
+        var held: Pledge? = null
+        if isAfter or (callee == f and self.hasClause(f, false)) {
             written = self.pledge(f, receiver, written, inf, start, end)
+            // The statement that checks what it requires was made last.
+            held = pledges[inoutPre[inoutPre.count - 1].a]
         }
         var defaults: List<Int> = []
         for i in 0..<fd.params.count {
@@ -8792,7 +8806,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.places = written.places
         e.more = defaults
         e.tys = callTargs
-        return body.exprs.count - 1
+        let call = body.exprs.count - 1
+        let given = held
+        return if isAfter and given != null then self.checkedAfter(f, given.locals, given.values, call) else call
     }
 
     // An `inout` argument that is an element of a collection, `xs[i]` or

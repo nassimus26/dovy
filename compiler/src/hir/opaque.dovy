@@ -121,8 +121,13 @@ extend Collector {
     internal fun resolvePredicates() {
         for f in program.contracts.keys.sorted() {
             let def = program.funcs[f]
+            var params = def.params
+            let me = receiverOf(def)
+            if me != null {
+                params.add(me)
+            }
             for c in program.contracts[f] ?? [] {
-                resolveCalls(c, Naming(f, def.params, def.ret))
+                resolveCalls(c, Naming(f, params, def.ret))
             }
         }
         for cond in program.conds {

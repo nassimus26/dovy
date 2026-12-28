@@ -228,16 +228,16 @@ fun main(): Result<Unit> {
     // customers with an order over the limit, and those whose orders all
     // stay under it (no orders at all included).
     let small = 15
-    let big = customers.query().filter { it.orders.value.any { o -> o.total > small } }
+    let big = customers.query().filter { it.orders.any { o -> o.total > small } }
     print(big.text())
     print((big.list()?).map { it.name })
-    let modest = customers.query().filter { it.orders.value.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
+    let modest = customers.query().filter { it.orders.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
     print((modest.list()?).map { it.name })
 
     // Relations named by `load` are read for every row at once.
     let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?
     for c in withOrders {
-        print("${c.name}: ${c.orders.value.map { it.total }}")
+        print("${c.name}: ${c.orders.map { it.total }}")
     }
     return Ok(())
 }

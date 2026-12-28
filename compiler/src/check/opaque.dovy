@@ -166,7 +166,7 @@ extend FactFlow {
             known = PredicateArg(true, literalOf(x.lit))
         } else if x.kind == E_LOCAL and self.isPlace(x.a) {
             known = valueHeld(x.a, [], ValueName(x.a, -1))
-        } else if x.kind == E_FIELD {
+        } else if x.kind == E_FIELD or x.kind == E_CALL {
             let of = self.fieldPath(e)
             if of != null {
                 known = valueHeld(of.local, of.path, ValueName(-1, e))
@@ -238,15 +238,37 @@ extend FactFlow {
         if i < 0 {
             return null
         }
-        let l = ck.ownParams()[i]
-        return if self.isPlace(l) then valueHeld(l, [], ValueName(l, -1)) else null
+        return localValue(ck.namedParams()[i])
+    }
+
+    fun localValue(l: Int): PredicateArg? = if self.isPlace(l) then valueHeld(l, [], ValueName(l, -1)) else null
+
+    // What the variable or the field `e` holds now.
+    internal fun valueAt(e: Int): PredicateArg? {
+        if body.exprs[e].kind == E_LOCAL {
+            return localValue(body.exprs[e].a)
+        }
+        let of = self.fieldPath(e) ?? return null
+        return valueHeld(of.local, of.path, ValueName(-1, e))
+    }
+
+    // What the call of `p` gives its parameter `i`: an `inout` one begins
+    // with what its place holds. Its result with a negative `i`.
+    internal fun pledgedValue(p: Pledge, i: Int): PredicateArg? {
+        if i < 0 {
+            return if p.gave < 0 then null else localValue(p.gave)
+        }
+        if p.locals[i] < 0 {
+            return if p.held[i] < 0 then null else valueAt(p.held[i])
+        }
+        return heldAt(p.locals[i], []) ?? localValue(p.locals[i])
     }
 
     // The clause `c` a call must meet, which has an opaque part: known
     // here, or an error, since the compiler never runs a predicate the
     // program did not write there.
     internal fun pledgedOpaque(c: Clause, p: Pledge, each: List<Linear>?) {
-        let calls = callsOf(c, { i -> if i < 0 or p.locals[i] < 0 then null else heldAt(p.locals[i], []) })
+        let calls = callsOf(c, { i -> pledgedValue(p, i) })
         let goal = if each == null or calls == null then null else self.saidOfAll(c, each, calls)
         let known = not st.live or (goal != null and st.knows(goal))
         if self.trying > 0 {
@@ -272,8 +294,8 @@ extend FactFlow {
             if what != null {
                 each = one.named.map { _ -> what }
             }
-            let isWhole = each.count == one.named.count
-            out.add(if calls == null or not isWhole then null else self.saidOfAll(one, each, calls))
+            let all = self.parted(one, each)
+            out.add(if calls == null or all == null then null else self.saidOfAll(one, all, calls))
         }
         return out
     }
@@ -475,7 +497,7 @@ extend BodyCk {
             }
             else               -> {}
         }
-        let help = if test != null then "test it before the call: `if $test { ... }`, or `require($test)`" else "keep each argument in a `let`, and test `${c.text}` on them before the call"
+        let help = if test != null then "test it before the call: `if $test { ... }`, or `require($test)`" else "keep each argument in a variable, and test `${c.text}` on them before the call"
         error(p.start, "`${self.shortName(p.func)}` requires `${c.text}`, which is not known here", p.end, help)
     }
 
@@ -483,7 +505,11 @@ extend BodyCk {
         if g.param == -2 {
             return "${g.number}"
         }
-        return if g.param < 0 or p.values[g.param] < 0 then null else ownName(p.values[g.param])
+        if g.param < 0 {
+            return null
+        }
+        let e = if p.values[g.param] < 0 then p.held[g.param] else p.values[g.param]
+        return if e < 0 then null else ownName(e)
     }
 }
 
