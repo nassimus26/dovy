@@ -1764,16 +1764,7 @@ fn check_and_lower(
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.
         dovy_hir::effects::complete_report(|asked, paths| dovy_mir::effects::says(&program, asked, paths));
-        let breaches = dovy_mir::effects::check(&mut program, dovy_hir::facts::bare_main());
-        if breaches.is_empty() {
-            // Files, the network and other programs (chapter 23.8).
-            if dovy_hir::facts::os() == "none"
-                && chip_lacks(unit, &program, &sources, dovy_mir::reach::of_a_system(&program))
-            {
-                return Err(Failure::Reported);
-            }
-            return Ok(program);
-        }
+        let mut breaches = dovy_mir::effects::check(&mut program, dovy_hir::facts::bare_main());
         for b in &breaches {
             let f = &program.functions[b.func.0 as usize];
             let file = (f.loc.file as usize).min(sources.len() - 1);
@@ -1791,15 +1782,23 @@ fn check_and_lower(
                 }
                 None => (start, end),
             };
-            eprint!(
-                "{}",
-                diag::render(&diag::Diagnostic {
-                    source: &sources[file],
-                    range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
-                    message: &b.message,
-                    help: Some(&b.help)
-                })
-            );
+            let d = diag::Diagnostic {
+                source: &sources[file],
+                range: dovy_syntax::TextRange::new((start as u32).into(), (end as u32).into()),
+                message: &b.message,
+                help: Some(&b.help),
+            };
+            eprint!("{}", if b.possible { diag::render_warning(&d) } else { diag::render(&d) });
+        }
+        breaches.retain(|b| !b.possible);
+        if breaches.is_empty() {
+            // Files, the network and other programs (chapter 23.8).
+            if dovy_hir::facts::os() == "none"
+                && chip_lacks(unit, &program, &sources, dovy_mir::reach::of_a_system(&program))
+            {
+                return Err(Failure::Reported);
+            }
+            return Ok(program);
         }
         let errors = breaches.len();
         eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });

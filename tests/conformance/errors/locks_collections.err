@@ -5,6 +5,6 @@ error: lock-order cycle: `MapStripe` → `Stats` → `MapStripe`
    |         ^
    |
 help: main holds MapStripe and calls Stats.seen
-Stats.save holds Stats and calls ConcurrentMap.set → MapStripe.put
+Stats.save holds Stats and calls ConcurrentMap.set<Int, Int> → MapStripe.put<Int, Int>
 a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there
 error: could not compile `locks_collections`: 1 error
