@@ -3,13 +3,14 @@
 # call each other with every propagation, drop or pass on errors and fail, on an
 # embedded Dovy-DB; and the rows and the `afterCommit` that 24.6 says must stay,
 # computed here. Settings: DOVY, WORK; DB=postgres or mysql and URL, as
-# postgres://user:password@host:port/name, for a server in place of Dovy-DB.
+# postgres://user:password@host:port/name, for a server in place of Dovy-DB;
+# LEVELS=1: with isolation levels and timeouts too (Dovy-DB and PostgreSQL).
 import random,sys,subprocess,os,shutil
 R=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DOVY=os.path.abspath(os.environ.get('DOVY',R+'/target/release/dovy')); W=os.path.abspath(os.environ.get('WORK','/tmp/transactions')); os.makedirs(W,exist_ok=True)
 env=dict(os.environ,DOVY_VERIFY_MIR='0')
 P=['Required','RequiresNew','Nested','Mandatory','Supports','NotSupported','Never']
-N=9
+N=9; LV=os.environ.get('LEVELS'); NAMES=['ReadUncommitted','ReadCommitted','RepeatableRead','Serializable']
 def gen(r):
     ms=[]
     for i in range(N):
@@ -18,38 +19,51 @@ def gen(r):
             q=r.random()
             if q<.4 or i==0: b.append(('row',))
             elif q<.9: b.append((r.choice(['call','drop','drop']),r.randrange(i)))
-            else: b.append(('hook',))
-        ms.append((prop,b,r.choice(['ok','ok','ok','err','fail'] if r.random()<.6 else ['ok'])))
+            else: b.append(('hook',) if not LV or r.random()<.4 else ('sleep',))
+        ms.append((prop,b,r.choice(['ok','ok','ok','err','fail'] if r.random()<.6 else ['ok']),
+          *((r.choice([None,None,1,2,3]),r.random()<.35) if LV and prop in('Required','RequiresNew','Nested','Mandatory') else (None,False))))
     return ms
 class Tx:
-    def __init__(s): s.rows=[]; s.hooks=[]; s.doom=False
+    def __init__(s,level=1): s.rows=[]; s.hooks=[]; s.doom=False; s.level=level
 class Fail(Exception): pass
+# The time of the outermost method with a `timeout` runs out first.
+class Late(Exception): pass
 class M:
-    def __init__(s,ms): s.ms=ms; s.rows=[]; s.hooks=[]; s.n=0; s.log=[]
+    def __init__(s,ms): s.ms=ms; s.rows=[]; s.hooks=[]; s.n=0; s.log=[]; s.clocks=[]
     # The transaction is a list of parts: the whole, then a savepoint for each `Nested`.
     def call(s,i,tx):
-        p=s.ms[i][0]
+        p,_,_,want,limit=s.ms[i]
         if p is None: return s.body(i,tx)
         if p=='Never' and tx: return False
         if p=='Mandatory' and not tx: return False
         if p in('Never','NotSupported') or p=='Supports' and not tx: return s.body(i,None)
+        if tx and p!='RequiresNew' and want and tx[0].level<want: return False
         if tx and p in('Required','Mandatory','Supports'):
-            try: ok=s.body(i,tx)
-            except Fail: tx[-1].doom=True; raise
+            try: ok=s.timed(i,tx,limit)
+            except (Fail,Late): tx[-1].doom=True; raise
             if not ok: tx[-1].doom=True
             return ok
-        parts=(tx if tx and p=='Nested' else [])+[Tx()]
-        try: ok=s.body(i,parts)
-        except Fail: raise
+        parts=(tx if tx and p=='Nested' else [])+[Tx(want or 1)]
+        ok=s.timed(i,parts,limit)
         t=parts[-1]
         if not ok or t.doom: return False
         if len(parts)>1: parts[-2].rows+=t.rows; parts[-2].hooks+=t.hooks
         else: s.rows+=t.rows; s.hooks+=t.hooks
         return True
+    def timed(s,i,tx,limit):
+        if not limit: return s.body(i,tx)
+        s.clocks.append(i); at=len(s.clocks)
+        try: return s.body(i,tx)
+        except Late:
+            if at>1: raise
+            return False
+        finally: del s.clocks[at-1:]
     def body(s,i,tx):
         for o in s.ms[i][1]:
             if o[0]=='row':
                 s.n+=1; (tx[-1].rows if tx else s.rows).append(s.n)
+            elif o[0]=='sleep':
+                if s.clocks: raise Late()
             elif o[0]=='hook': s.n+=1; (tx[-1].hooks if tx else s.hooks).append(s.n)
             else:
                 ok=s.call(o[1],tx); s.log.append(f'{i}>{o[1]} {str(ok).lower()}')
@@ -83,18 +97,19 @@ class S(db: sql.Database) {
         db.afterCommit { hooks.add(k) }
     }
 '''
-    for i,(p,b,end) in enumerate(ms):
-        if p: o+=f'    @Transactional(propagation = Propagation.{p})\n'
+    for i,(p,b,end,want,limit) in enumerate(ms):
+        if p: o+=f'    @Transactional(propagation = Propagation.{p}'+(f', isolation = Isolation.{NAMES[want]}' if want else '')+(', timeout = 300ms' if limit else '')+')\n'
         o+=f'    pub fun m{i}(): Result<Unit> {{\n'
         for k,x in enumerate(b):
             if x[0]=='row': o+='        row()?\n'
             elif x[0]=='hook': o+='        hook()\n'
+            elif x[0]=='sleep': o+='        sleep(800ms)\n'
             else: o+=f'        let r{k} = m{x[1]}()\n        print("{i}>{x[1]} ${{r{k}.isOk()}}")\n'+(f'        r{k}?\n' if x[0]=='call' else '')
         o+={'ok':'        return Ok(())\n','err':'        return Err(sql.DbError(sql.DbErrorKind.Driver, "stop"))\n','fail':'        return if n >= 0 { fail("bug") } else { Ok(()) }\n'}[end]+'    }\n'
     o+='}\nfun main() {\n    let base = "data-${__wallNanos()}"\n    _ = fs.createDir(base, parents = true)\n    let d = dovydb.Database.open(base).ok() ?? fail("cannot open")\n    let a = Embedded(d).database\n    need(a.execute("create table t (id integer primary key)"))\n    let s = S(a)\n'
     for i in range(N):
         o+=f'    need(a.execute("delete from t"))\n    s.reset()\n    print("= {i} ${{(catchFailure<Result<Unit>> {{ s.m{i}() }}.ok()?.isOk()) ?? false}} in ${{a.inTransaction}}")\n    print(need(a.query("select id from t order by id")).map({{ q -> need(sql.number(q)) }}))\n    print(s.hooks.sorted())\n'.replace('need(a.query("select id from t order by id")).map({ q -> need(sql.number(q)) })','rows(a)')
-    return o+'}\nfun rows(a: sql.Database): List<Int> {\n    var out: List<Int> = []\n    for i in 1..60 {\n        if need(sql.number(a, "select count(*) from t where id = $i", [])) > 0 {\n            out.add(i)\n        }\n    }\n    return out\n}\n'
+    return o+'}\nfun rows(a: sql.Database): List<Int> {\n    var out: List<Int> = []\n    for i in 1..200 {\n        if need(sql.number(a, "select count(*) from t where id = $i", [])) > 0 {\n            out.add(i)\n        }\n    }\n    return out\n}\n'
 DB=os.environ.get('DB'); URL=os.environ.get('URL','')
 def served(o):
     # The same program over a pool of connections to a server.
@@ -108,7 +123,7 @@ def go(seed):
     for i in range(N):
         m=M(ms)
         try: ok=m.call(i,None)
-        except Fail: ok=False
+        except (Fail,Late): ok=False
         want+=m.log+[f'= {i} {str(ok).lower()} in false',str(sorted(m.rows)),str(sorted(m.hooks))]
     try: p=subprocess.run([DOVY,'run'],cwd=d,capture_output=True,text=True,env=env,timeout=110)
     except subprocess.TimeoutExpired: return 'timeout'

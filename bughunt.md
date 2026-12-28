@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest at 22:35), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest at 23:35), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -2141,9 +2141,15 @@ fun main() {
   - 199 damaged recordings given to `dovy replay` (bytes changed, added, taken out, the end cut): each refused or stopped with a message, or replayed the same. No crash.
   - `check-then-act`: 27 functions, each warned of, or not, as the five rules of 33.3 say.
   - New seeds: 30 programs of `fuzz.py` in the four builds, 30 of `copies.py` (351 marks), 30 of `replays.py` (120 recordings).
+- At 23:35, on `63beba8c1` again:
+  - `transactions.py` with isolation levels and timeouts (`LEVELS=1`): 49 programs on PostgreSQL 16 and 8 on Dovy-DB, each as the model of 24.6 says.
+  - `bughunt/tools/stops.py`: the lint `unresponsive-cancellation` against the paths of random loops (11.4). 68 programs, 823 warnings asked, each where it must be and none elsewhere; on 60 of them both compilers said the same.
+  - Recorded runs of a database: two programs that talk to PostgreSQL and two on a Dovy-DB in files, 80,000 to 280,000 operations each: each replay the same.
+  - A type with a condition through 23 generic, `inout`, channel, task and collection operations; private functions that a test calls with values that the program never gives; `@Transactional` beside `@Retry`, `@Timeout`, `@Cached` and `@Timed`.
+  - New seeds: 39 programs of `live.py`, 40 of `predicates.py`, 30 of `edits.py`.
 
 ## Next
 
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
-- `transactions.py` with levels and timeouts.
+- Conditions on what comes from outside: `@Export`, Python and C callbacks.
