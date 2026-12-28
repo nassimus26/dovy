@@ -169,7 +169,8 @@ extend BodyCk {
                         return null
                     }
                     // Copied in and out by check.rs's `inout_copy`.
-                    self.notPorted("a field of a class passed `inout`")
+                    let at = body.exprs[e]
+                    self.error(at.start, "a field of a class passed `inout` is not compiled yet", at.end)
                     return null
                 }
                 path.add(x.b)

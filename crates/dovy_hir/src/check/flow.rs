@@ -29,7 +29,7 @@ use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Asks, Clause, Named};
-use crate::facts_report::{self, Listed};
+use crate::facts_report::{self, Held, Listed};
 use crate::{
     AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind,
     Stmt, Ty, UnOp,
@@ -234,6 +234,8 @@ pub(super) struct Flow<'c, 'a> {
     waiting: callers::Waiting,
     /// Where the last clause stands in the listing.
     listed: Listed,
+    /// What is known of each variable and field read, for an editor.
+    known: Option<Vec<crate::Known>>,
 }
 
 /// Settles every value of the body that must meet a condition.
@@ -288,6 +290,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let floats = keeps_floats(ck);
     let asks_callers = callers::asks_callers(ck.cx, ck.func);
     let parts = parts::Parts::of(ck, flags);
+    let known = (facts_report::keeps_known() && !ck.cx.hir.std_files.contains(&ck.file)).then(Vec::new);
     let mut flow = Flow {
         ck,
         floats,
@@ -313,6 +316,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         asks_callers,
         waiting: callers::Waiting::new(),
         listed: Listed::default(),
+        known,
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -332,6 +336,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let (settled, never_taken) = flow.tests.settled();
     flow.ask_callers();
     let mut proofs = std::mem::take(&mut flow.proofs);
+    let known = flow.known.take().unwrap_or_default();
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
     unread.sort_unstable_by_key(|t| t.0.0);
     // Code kept beside the body, which was not read, is checked as it runs.
@@ -372,6 +377,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     ck.body.tested = tested;
     ck.body.settled = settled;
     ck.body.never_taken = never_taken;
+    ck.body.known = known;
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
@@ -1119,6 +1125,9 @@ impl Flow<'_, '_> {
         }
         let mut v = self.computed(e);
         self.note_value(e);
+        if self.known.is_some() && self.trying == 0 {
+            self.note_known(e, v.as_ref());
+        }
         if self.flags {
             self.note_asked(e);
         }
@@ -2445,7 +2454,30 @@ impl Flow<'_, '_> {
         facts.extend(said.iter().flatten().flat_map(|g| self.said_of(g)));
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
         let entry = self.ck.entry("type", self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
-        self.ck.tell(facts_report::Entry { limit, ..entry })
+        // A test names the arguments of a type that has some.
+        let held = if proved || self.ck.cx.hir.has_params(cond.ty) { Held::Unknown } else { self.held_as(ask.value) };
+        self.ck.tell(facts_report::Entry { limit, held, ..entry })
+    }
+
+    /// How a test of the value `e` is remembered.
+    fn held_as(&self, e: ExprId) -> Held {
+        let Some((l, path)) = field_of(self.ck, e).filter(|f| self.is_place(f.0)) else { return Held::Loose };
+        let body = &self.ck.body;
+        if !path.is_empty() || body.locals[l.0 as usize].mutable {
+            return Held::Place;
+        }
+        if body.params.contains(&l) {
+            let is_free = matches!(self.ck.cx.hir.funcs[self.ck.func.0 as usize].kind, crate::FuncKind::Free);
+            return if is_free { Held::Parameter } else { Held::Place };
+        }
+        let given = body.exprs.iter().find_map(|x| match &x.kind {
+            ExprKind::Block { stmts, .. } => stmts.iter().find_map(|s| match s {
+                Stmt::Let { local, init: Some(v) } if *local == l => Some(*v),
+                _ => None,
+            }),
+            _ => None,
+        });
+        given.map_or(Held::Place, |v| Held::Let(self.ck.range(v).start().into()))
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those
@@ -2464,6 +2496,34 @@ impl Flow<'_, '_> {
             }
             (None, None) => Vec::new(),
         };
+        (proof.is_some(), self.in_words(shown), limit)
+    }
+
+    /// Keeps what is known of the variable or the field `e` where it is
+    /// read, its value being `v`. Code read twice keeps what holds both
+    /// times.
+    fn note_known(&mut self, e: ExprId, v: Option<&Linear>) {
+        if !matches!(self.ck.kind(e), ExprKind::Local(_) | ExprKind::Field { .. }) {
+            return;
+        }
+        let Some(&[(p, 1)]) = v.map(|v| v.terms.as_slice()) else { return };
+        // A float is a rank from above and one from below.
+        let is_float = self.float(self.ck.ty(e)).is_some();
+        let named = |q: &usize| *q == p || is_float && *q == p + 1;
+        let shown = self.st.facts.list.iter().filter(|f| f.places().iter().any(named)).collect();
+        let mut facts = self.in_words(shown);
+        // What has no name is text of the program, which may move.
+        facts.retain(|f| !f.0.contains('\u{1}'));
+        let range = self.ck.range(e);
+        let known = self.known.as_mut().unwrap();
+        match known.iter_mut().find(|k| k.range == range) {
+            Some(k) => k.facts.retain(|f| facts.contains(f)),
+            None => known.push(crate::Known { range, facts }),
+        }
+    }
+
+    /// `shown` in words, each with where it was learned.
+    fn in_words(&self, shown: Vec<&Rc<Fact>>) -> Vec<(String, u32)> {
         let mut said: Vec<(String, u32)> = Vec::new();
         let mut from = shown.into_iter().filter(|f| f.at != BY_TYPE && !self.is_decided(&f.form)).peekable();
         while let Some(f) = from.next() {
@@ -2487,7 +2547,7 @@ impl Flow<'_, '_> {
                 said.push(line);
             }
         }
-        (proof.is_some(), said, limit)
+        said
     }
 
     pub(super) fn shown(&self, f: &Form) -> String {

@@ -38,7 +38,7 @@ internal value PartRead(internal local: Int, internal whole: Bool)
 // The parameters that `said` says are not null, whatever else it says.
 fun filledBy(said: ClauseSaid, named: List<ClauseName>, out: inout List<Int>) {
     match said {
-        ClauseSaid.All(a, b) -> {
+        ClauseSaid.All(a, b)               -> {
             filledBy(a, named, &out)
             filledBy(b, named, &out)
         }
@@ -48,7 +48,7 @@ fun filledBy(said: ClauseSaid, named: List<ClauseName>, out: inout List<Int>) {
                 out.add(n.param)
             }
         }
-        else -> {}
+        else                               -> {}
     }
 }
 
