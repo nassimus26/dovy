@@ -1,0 +1,10 @@
+error: lock-order cycle: `MapStripe` → `Counter` → `MapStripe`
+  --> locks_map_merge.dovy:21:9
+   |
+21 |     _ = m.merge(1, 1) { a, b -> a + b + n.up() }
+   |         ^
+   |
+help: main holds MapStripe and calls Counter.up
+Counter.save holds Counter and calls ConcurrentMap.set → MapStripe.put
+a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there
+error: could not compile `locks_map_merge`: 1 error
