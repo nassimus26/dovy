@@ -143,7 +143,7 @@ impl State {
 impl Flow<'_, '_> {
     /// `l`, or the field of it at `path`, was changed: it holds another
     /// value, and so do its parts and what it is a part of.
-    pub(super) fn forget_values(&mut self, l: LocalId, path: &[usize]) {
+    pub(super) fn forget_said(&mut self, l: LocalId, path: &[usize]) {
         self.st.values.retain(|k, _| k.0 != l || !(k.1.starts_with(path) || path.starts_with(&k.1)));
     }
 

@@ -84,6 +84,15 @@ extend BodyCk {
         return -1
     }
 
+    // The same, or that of an element of a `List<Few>`, of `b.v` of a
+    // `Box<Few>`, which their types say.
+    internal fun heldCond(e: Int): Int {
+        let c = assignedCond(e)
+        // What a call without an argument gives is a value of its own.
+        let own = body.exprs[e].kind == E_CALL and body.exprs[e].items.isEmpty
+        return if c >= 0 or own then c else knownOf[e] ?? -1
+    }
+
     // Whether `e` meets the condition `c` by how it is written: a variable
     // or a field of this type, a call that ensures it.
     internal fun meetsAlready(e: Int, c: Int): Bool {
@@ -174,6 +183,13 @@ extend BodyCk {
         if x.kind == E_LOCAL {
             let name = body.locals[x.a].name
             return if name.startsWith("<") then "" else name
+        }
+        // An element, `rows[0]`.
+        if x.kind == E_CALL and x.b >= 0 and x.items.count == 1 {
+            let of = placeName(x.b)
+            let i = body.exprs[x.items[0]]
+            let at = if i.kind == E_LIT and i.lit.kind == L_INT then "${i.lit.int}" else placeName(x.items[0])
+            return if of == "" or at == "" then "" else "$of[$at]"
         }
         if x.kind != E_FIELD {
             return ""

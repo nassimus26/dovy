@@ -22,7 +22,8 @@ fn arg_text(cx: &Cx, f: Option<crate::FuncId>) -> Option<String> {
 /// whatever its caller does: `Supports`, `NotSupported` and `Never` do not.
 pub(crate) fn has_transaction(cx: &Cx, u: &crate::AnnotationUse) -> bool {
     let ann = &cx.hir.annotation_defs[u.ann.0 as usize];
-    let given = ann.params.iter().position(|p| p.name == "propagation").and_then(|k| arg_text(cx, u.args.get(k).copied()));
+    let given =
+        ann.params.iter().position(|p| p.name == "propagation").and_then(|k| arg_text(cx, u.args.get(k).copied()));
     !given.is_some_and(|p| ["Supports", "NotSupported", "Never"].contains(&p.trim().rsplit('.').next().unwrap_or("")))
 }
 
