@@ -783,6 +783,16 @@ pub(crate) fn inherit(cx: &mut Cx) {
     if cx.hir.contracts.is_empty() {
         return;
     }
+    let stated = stated(cx);
+    let mut done = HashSet::new();
+    for f in stated.keys() {
+        take(cx, &stated, &mut done, *f);
+    }
+}
+
+/// What each function stands for: the members of traits it implements, and
+/// the method of a superclass it replaces.
+pub(crate) fn stated(cx: &Cx) -> BTreeMap<FuncId, Vec<FuncId>> {
     let mut stated: BTreeMap<FuncId, Vec<FuncId>> = BTreeMap::new();
     let mut says = |f: FuncId, of: FuncId| {
         let all = stated.entry(f).or_default();
@@ -804,10 +814,7 @@ pub(crate) fn inherit(cx: &mut Cx) {
             says(*f, m.func);
         }
     }
-    let mut done = HashSet::new();
-    for f in stated.keys() {
-        take(cx, &stated, &mut done, *f);
-    }
+    stated
 }
 
 /// The contract of `f` with what `stated` says it takes, once.

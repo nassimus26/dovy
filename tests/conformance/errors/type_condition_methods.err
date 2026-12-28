@@ -1,0 +1,120 @@
+error: `Asks.listen` takes a `Low` as `port`, and `Listener.listen` does not
+  --> type_condition_methods.dovy:34:13
+   |
+34 |     pub fun listen(port: Low): Port = port
+   |             ^^^^^^
+   |
+help: write `Port`, as `Listener.listen` does
+error: `Asks.wide` takes a `Port` as `low`, and `Listener.wide` does not
+  --> type_condition_methods.dovy:35:13
+   |
+35 |     pub fun wide(low: Port): Int = low
+   |             ^^^^
+   |
+help: take the type without the condition, or write `Port` in `Listener.wide` too
+error: `Asks.change` could leave in `port` what is not a `Port`
+  --> type_condition_methods.dovy:36:13
+   |
+36 |     pub fun change(port: inout Int) {
+   |             ^^^^^^
+   |
+help: write `Port`, as `Listener.change` does
+error: `Listener.at` gives a `Port`, and `Asks.at` does not say that it does
+  --> type_condition_methods.dovy:40:13
+   |
+40 |     pub get at: Int = n
+   |             ^^
+   |
+help: write `Port` as the type it gives
+error: this is never a `Names`: its count is 0
+  --> type_condition_methods.dovy:41:27
+   |
+41 |     pub get many: Names = []
+   |                           ^^
+   |
+help: a `Names` meets `it.count > 0`
+error: `Listener.least` gives a `Low`, and `Asks.least` does not say that it does
+  --> type_condition_methods.dovy:42:20
+   |
+42 |     pub static fun least(p: Low): Port = 2000
+   |                    ^^^^^
+   |
+help: write `Low` as the type it gives
+error: `Base.f` gives a `Low`, and `Sub.f` does not say that it does
+  --> type_condition_methods.dovy:50:22
+   |
+50 |     pub override fun f(p: Low): Port = 5
+   |                      ^
+   |
+help: write `Low` as the type it gives
+error: `Sum.add` takes a `Port` as `o`, and `Add.add` does not
+  --> type_condition_methods.dovy:54:13
+   |
+54 |     pub fun add(o: Port): Sum = Sum(n + o)
+   |             ^^^
+   |
+help: take the type without the condition, or write `Port` in `Add.add` too
+error: this is never a `Port`: it is 0
+  --> type_condition_methods.dovy:59:35
+   |
+59 |     pub static fun port(): Port = 0
+   |                                   ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 70000
+  --> type_condition_methods.dovy:60:28
+   |
+60 |     pub fun late(p: Port = 70000): Int = p
+   |                            ^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_methods.dovy:61:27
+   |
+61 |     pub fun some(ps: List<Port>): Int = ps.count
+   |                           ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let` or `var` that is given its value, or of a field (32.16)
+error: `Port` has a condition, which is not checked here yet
+  --> type_condition_methods.dovy:64:5
+   |
+64 | fun Port.next(): Port = self + 1
+   |     ^^^^
+   |
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let` or `var` that is given its value, or of a field (32.16)
+error: this is never a `Low`: it is 1024
+  --> type_condition_methods.dovy:66:29
+   |
+66 | fun Int.low(by: Low): Low = 1024
+   |                             ^^^^
+   |
+help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
+error: this is not known to be an `Ordered`, which meets `isOrdered(it)`
+  --> type_condition_methods.dovy:70:19
+   |
+70 |     print(s.least([2, 1]))
+   |                   ^^^^^^
+   |
+help: test it: `Ordered(...)` runs the test, and fails where it is not one
+error: this is never a `Port`: it is 0
+  --> type_condition_methods.dovy:71:18
+   |
+71 |     print(s.late(0))
+   |                  ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Low`: it is 2000
+  --> type_condition_methods.dovy:72:17
+   |
+72 |     print(5.low(2000))
+   |                 ^^^^
+   |
+help: a `Low` meets `1 <= it and it <= 65535 and it < 1024`
+error: `change` could leave in `l` what is not a `Port`
+  --> type_condition_methods.dovy:77:5
+   |
+77 |     a.change(&l)
+   |     ^^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: could not compile `type_condition_methods`: 17 errors
