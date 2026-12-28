@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause cannot say of the object a method is called on, and the calls
+// that can never meet one (chapter 32.6).
+
+value Span(lo: Int, hi: Int, name: String) {
+    get size: Int = hi - lo
+
+    pub fun width(): Int
+        requires lo <= hi
+    {
+        return hi - lo
+    }
+
+    // Computed at each read.
+    fun small(): Bool
+        requires size < 10
+    {
+        return true
+    }
+
+    // Not a number.
+    fun named(): Bool
+        requires name > 0
+    {
+        return true
+    }
+
+    // Nothing of that name.
+    fun lost(): Bool
+        requires low > 0
+    {
+        return true
+    }
+
+    // It does not change here.
+    fun same(): Bool
+        ensures hi == old(hi)
+    {
+        return true
+    }
+
+    // Read on entry already.
+    mut fun up()
+        requires old(hi) > 0
+    {
+        hi += 1
+    }
+
+    static fun empty(): Span
+        requires lo > 0
+    {
+        return Span(0, 0, "")
+    }
+}
+
+class Counter(var count: Int, let most: Int) {
+    // Code out of sight can change it.
+    fun bump()
+        requires count < most
+    {
+        count += 1
+    }
+}
+
+trait Sized {
+    fun room(): Int
+        requires self.size > 0
+}
+
+fun isOrdered(xs: List<Int>): Bool = xs.count < 2 or xs[0] <= xs[1]
+
+fun List<Int>.least(): Int
+    requires isOrdered(self)
+{
+    return self[0]
+}
+
+// The parameters come first, and a bound on a float reads a field too.
+value Heat(low: f64, kept: List<Int>) {
+    fun warm(): Bool
+        requires low >= 1 and self.low < 5.0 and low == 2.0
+    {
+        return true
+    }
+
+    fun full(kept: Int): Bool
+        requires kept.count > 0
+    {
+        return true
+    }
+
+    fun one(): Bool
+        requires kept > 0 or self > 1
+    {
+        return true
+    }
+}
+
+fun main() {
+    print(Span(3, 1, "a").width())
+    var s = Span(1, 5, "b")
+    s.lo = 9
+    print(s.width())
+}

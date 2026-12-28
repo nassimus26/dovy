@@ -448,6 +448,9 @@ extend BodyCk {
     // only a test the program writes shows.
     internal fun notMet(target: Int, c: Int) {
         let cond = program.conds[c]
+        if self.repeatsDefault() {
+            return
+        }
         if cond.opaque.any({ o -> o.calls.any { d -> d.func < 0 } }) {
             return
         }

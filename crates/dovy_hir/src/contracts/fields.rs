@@ -8,9 +8,9 @@
 use dovy_syntax::SyntaxKind::{CONTRACT, ENSURES_KW};
 use dovy_syntax::SyntaxNode;
 
-use super::{Clause, read};
+use super::{Clause, NO_SUCH, read};
 use crate::collect::{Cx, Member, Vis};
-use crate::{AdtId, AdtKind, FuncId, Param, Ty};
+use crate::{AdtId, AdtKind, FuncId, FuncKind, Param, Ty};
 
 /// The clauses of a function whose signature was read.
 pub(crate) struct Unread {
@@ -29,12 +29,23 @@ pub(crate) struct Unread {
 /// Reads the clauses that wait for the fields of the types.
 pub(crate) fn read_all(cx: &mut Cx) {
     for u in std::mem::take(&mut cx.unread_clauses) {
-        let params = cx.hir.funcs[u.func.0 as usize].params.clone();
+        let mut params = cx.hir.funcs[u.func.0 as usize].params.clone();
+        params.extend(receiver(cx, &u));
         let clauses = clauses_of(cx, &u, &params);
         if !clauses.is_empty() {
             cx.hir.contracts.insert(u.func, clauses);
         }
     }
+}
+
+/// The object of the method, which a clause names as a parameter: `self`.
+fn receiver(cx: &mut Cx, u: &Unread) -> Option<Param> {
+    let (ty, inout) = match cx.hir.funcs[u.func.0 as usize].kind {
+        FuncKind::Method { adt, mutates } => (cx.hir.self_ty(adt), mutates),
+        FuncKind::Extension { recv, .. } => (recv, false),
+        _ => return None,
+    };
+    Some(Param { name: "self".into(), ty, inout, default: None, lazy: false, variadic: false })
 }
 
 fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
@@ -77,7 +88,7 @@ fn field_of(cx: &Cx, u: &Unread, ty: Ty, name: &str) -> Result<(usize, Ty), (Str
             return refuse("is computed at each read, and a clause reads a field", "name the fields it is made from");
         }
         Some(_) => return refuse("is not a field", ""),
-        None => return refuse(&format!("does not exist: `{}` has no field of that name", def.name), ""),
+        None => return refuse(&format!("{NO_SUCH}: `{}` has no field of that name", def.name), ""),
     };
     if !sees(cx, u, adt, name) {
         let help = format!("mark it `pub` or `internal` to use it outside `{}`", def.name);

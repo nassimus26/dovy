@@ -122,7 +122,7 @@ pub(super) struct State {
     pub said: Facts,
     pub values: BTreeMap<(LocalId, Vec<usize>), Arg>,
     /// For each place, a number that is new each time the place changes.
-    stamps: Vec<u32>,
+    stamps: Rc<Vec<u32>>,
     /// The places whose type's facts are recorded.
     known: usize,
 }
@@ -235,11 +235,18 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let needed = asked || tests.wanted;
     let Some(root) = ck.body.root.filter(|_| needed) else { return };
     let (mut shared, mut order) = (Vec::new(), Vec::new());
-    changed_by_lambdas(ck, root, &mut shared);
+    if ck.body.exprs.iter().any(|e| matches!(e.kind, ExprKind::Lambda { .. })) {
+        changed_by_lambdas(ck, root, &mut shared);
+    }
+    // Few bodies change one, and to look at every expression is fast.
     let mut temps = Vec::new();
-    changed_by(ck, root, &[], &mut temps);
-    temps.retain(|&l| is_temp(ck, l));
-    shared.append(&mut temps);
+    (0..ck.body.exprs.len()).for_each(|e| changed_here(ck, ExprId(e as u32), &mut temps));
+    if temps.iter().any(|&l| is_temp(ck, l)) {
+        temps.clear();
+        changed_by(ck, root, &[], &mut temps);
+        temps.retain(|&l| is_temp(ck, l));
+        shared.append(&mut temps);
+    }
     let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty(), ..Opaque::default() };
     if let Some(near) = &tests.near {
         tests.matters = near.matters(ck, root);
@@ -404,6 +411,9 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                         Stmt::CompoundAssign { target, .. } => (*target, None),
                         _ => continue,
                     };
+                    // What a constraint of the field gives back is its
+                    // argument (24.1).
+                    let value = value.map(|v| ck.constrained(v).unwrap_or(v));
                     if let Some(c) = ck.assigned_cond(target) {
                         let held = |a: &super::known::Ask| Some(a.value) == value && a.cond == c;
                         let never = value.is_some_and(|v| matches!(ck.ty(v), Ty::Error | Ty::Never));
@@ -865,10 +875,11 @@ impl Flow<'_, '_> {
 
     fn new_stamp(&mut self, place: usize) {
         self.stamp += 1;
-        if self.st.stamps.len() <= place {
-            self.st.stamps.resize(place + 1, 0);
+        let stamps = Rc::make_mut(&mut self.st.stamps);
+        if stamps.len() <= place {
+            stamps.resize(place + 1, 0);
         }
-        self.st.stamps[place] = self.stamp;
+        stamps[place] = self.stamp;
     }
 
     /// The variable, or the field of it, `(l, path)` was changed in place:
@@ -906,11 +917,14 @@ impl Flow<'_, '_> {
             ..State::default()
         };
         self.meet_opaque(&a, &b, &mut out);
-        out.stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
-        for p in 0..out.stamps.len() {
-            if a.stamp(p) != b.stamp(p) {
-                self.stamp += 1;
-                out.stamps[p] = self.stamp;
+        if a.stamps != b.stamps {
+            let stamps = Rc::make_mut(&mut out.stamps);
+            stamps.resize(a.stamps.len().max(b.stamps.len()), 0);
+            for (p, stamp) in stamps.iter_mut().enumerate() {
+                if a.stamp(p) != b.stamp(p) {
+                    self.stamp += 1;
+                    *stamp = self.stamp;
+                }
             }
         }
         out
@@ -1138,7 +1152,11 @@ impl Flow<'_, '_> {
                 let parts: Vec<ExprId> = receiver.into_iter().chain(args.iter().map(|a| a.1)).collect();
                 let on_list = receiver.is_some_and(|r| self.is_list(self.ck.ty(r)));
                 let ensures = self.ck.has_clause(func, true);
-                let given = if ensures { self.fields_given(func, &args) } else { Vec::new() };
+                // A clause names the object after the parameters.
+                let on = self.ck.cx.hir.funcs[func.0 as usize].params.len();
+                let all: Vec<_> =
+                    receiver.into_iter().map(|r| (on, self.ck.object_of(r))).chain(args.iter().copied()).collect();
+                let given = if ensures { self.fields_given(func, &all) } else { Vec::new() };
                 let mut v = self.values(&parts);
                 if on_list && v[0].is_none() && matches!(self.member(func), "get" | "set" | "count") {
                     v[0] = self.count_at(parts[0]);
@@ -1148,8 +1166,7 @@ impl Flow<'_, '_> {
                     self.index(e, v[0].clone(), v[1].clone());
                 }
                 self.called(e, func, &args, &v[parts.len() - args.len()..]);
-                let olds =
-                    if ensures { self.before(func, &args, &mut v, parts.len() - args.len()) } else { Vec::new() };
+                let olds = if ensures { self.before(func, &all, &mut v) } else { Vec::new() };
                 let stamps: Vec<_> = v.iter().map(|v| v.as_ref().map(|v| self.stamps_of(v))).collect();
                 let first = usize::from(receiver.is_some());
                 self.after_call(e, &v[first..]);
@@ -1158,7 +1175,7 @@ impl Flow<'_, '_> {
                     // call changed is known no more.
                     let same = |(v, s): (Option<Linear>, Option<Vec<u32>>)| v.zip(s).filter(|(v, s)| self.still(v, s));
                     let v: Vec<_> = v.into_iter().zip(stamps).map(|p| same(p).map(|p| p.0)).collect();
-                    return self.promised(e, func, &args, &v[usize::from(receiver.is_some())..], &olds, &given);
+                    return self.promised(e, func, &all, &v, &olds, &given);
                 }
                 let had = v.iter().zip(&stamps).map(|(v, s)| v.clone().filter(|v| self.still(v, s.as_ref().unwrap())));
                 let had: Vec<_> = had.skip(first).collect();
@@ -1915,7 +1932,7 @@ impl Flow<'_, '_> {
         for c in self.ck.clauses(self.ck.func, true) {
             for n in c.named.iter().filter(|n| n.old) {
                 let Some(i) = n.param.filter(|_| !self.olds.iter().any(|o| o.0.same(n))) else { continue };
-                let l = self.ck.own_params()[i];
+                let l = self.ck.named_params()[i];
                 let now = self.part(l, &[], n);
                 let old = self.kept_as_old(l, if n.count { Ty::Unit } else { n.ty }, now.as_ref());
                 self.here(self.ck.cx.hir.funcs[self.ck.func.0 as usize].span);
@@ -1954,17 +1971,11 @@ impl Flow<'_, '_> {
     /// Before a call of `func`, which has an `ensures`: what each place
     /// given `inout` holds is kept, where a clause or another argument
     /// names it, and the arguments `v` are said of what is kept.
-    fn before(
-        &mut self,
-        func: FuncId,
-        args: &[(usize, ExprId)],
-        v: &mut [Option<Linear>],
-        first: usize,
-    ) -> Vec<(Named, Linear)> {
+    fn before(&mut self, func: FuncId, args: &[(usize, ExprId)], v: &mut [Option<Linear>]) -> Vec<(Named, Linear)> {
         let clauses = self.ck.clauses(func, true);
         let mut out = Vec::new();
         for (k, &(i, a)) in args.iter().enumerate() {
-            if !self.ck.cx.hir.funcs[func.0 as usize].params[i].inout {
+            if !self.ck.takes_inout(func, i) {
                 continue;
             }
             let Some((l, _)) = self.path_at(a) else { continue };
@@ -1992,7 +2003,7 @@ impl Flow<'_, '_> {
                 let Some(now) = self.part_in(a, &n) else { continue };
                 let place = now.terms[0].0;
                 let given = |(j, v): (usize, &Option<Linear>)| {
-                    j != first + k && v.as_ref().is_some_and(|v| v.terms.iter().any(|t| t.0 == place))
+                    j != k && v.as_ref().is_some_and(|v| v.terms.iter().any(|t| t.0 == place))
                 };
                 // Unless a clause names it, only for another argument.
                 if n == whole && !v.iter().enumerate().any(given) {
@@ -2035,7 +2046,7 @@ impl Flow<'_, '_> {
                 None if n.path.is_empty() => result?.clone(),
                 None => self.part_or_new(e?, n),
                 Some(_) if n.old => self.olds.iter().find(|o| o.0.same(n))?.1.clone(),
-                Some(i) => self.part(self.ck.own_params()[i], &[], n)?,
+                Some(i) => self.part(self.ck.named_params()[i], &[], n)?,
             });
         }
         self.parted(c, each)
@@ -2225,7 +2236,7 @@ impl Flow<'_, '_> {
                     Some(_) if n.old => olds.iter().find(|o| o.0.same(n)).map(|o| o.1.clone()),
                     // An `inout` parameter is what its place holds now.
                     Some(i) => args.iter().position(|a| a.0 == i).and_then(|k| {
-                        let inout = self.ck.cx.hir.funcs[func.0 as usize].params[i].inout;
+                        let inout = self.ck.takes_inout(func, i);
                         if inout || !n.path.is_empty() {
                             return self.field_after(args[k].1, n, inout, given);
                         }

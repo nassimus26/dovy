@@ -11,7 +11,7 @@ error: `a` never changes, so `old` says nothing of it
 11 | fun fixed(a: Int): Int ensures result > old(a) = a + 1
    |                                             ^
    |
-help: `old` is for an `inout` parameter: write the name alone
+help: `old` is for an `inout` parameter and what a `mut fun` changes: write the name alone
 error: `result` has no value on entry
   --> contract_old.dovy:13:42
    |

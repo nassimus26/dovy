@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fields that a trait gives, and `lazy let` fields, whose type has a
+// condition (32.2): checked where they are set, known where they are read.
+
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+
+fun use(p: Port): Int = 65535 / p
+
+trait Entity(pub id: Port, pub var version: Port = 1, var tags: NonEmpty = [1]) {
+    init { version = id }
+    mut fun bump() {
+        self.version += 1
+        self.version = 7
+    }
+    pub fun firstTag(): Int = self.tags[0] + use(self.id)
+}
+
+class User(id: Int, pub let name: String) : Entity(id) {
+    pub fun go() { bump() }
+    pub fun wrong(n: Int) { self.version = n }
+}
+
+class Lazy(n: Int) {
+    pub lazy let port: Port = n + 1
+    pub fun half(): Int = use(self.port)
+}
+
+/// What the trait asks is known through any of its types.
+fun half<E: Entity>(e: E): Int = use(e.id)
+
+/// Whether `f` fails.
+fun fails<T>(f: () -> T): Bool {
+    let r = catchFailure { f() }
+    return match r {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+}
+
+fun main() {
+    let one = "1".toInt() ?? 0
+    let u = User(5, "a")
+    u.go()
+    print("${u.version} ${u.firstTag()} ${use(u.version)} ${half(u)}")
+    print(fails { User(one - 1, "b") })
+    print(fails { u.wrong(one - 1) })
+    u.wrong(one)
+    print(u.version)
+    print(Lazy(one).half())
+    print(fails { Lazy(one - 2).half() })
+}

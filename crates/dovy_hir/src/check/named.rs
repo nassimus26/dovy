@@ -83,6 +83,11 @@ fn keeps(hir: &Hir, adt: AdtId) -> bool {
         || !(def.open || def.shared || def.parent.is_some() || def.fields.iter().any(|f| f.mutable))
 }
 
+/// The facts of a task or a function, whose result has the facts `t`.
+fn holding(t: Tags) -> Tags {
+    if t.is_plain() { t } else { Tags { args: vec![t], ..Tags::default() } }
+}
+
 fn mentions(hir: &Hir, ty: Ty, p: ParamId) -> bool {
     if let Some(inner) = hir.inner(ty) {
         return mentions(hir, inner, p);
@@ -163,6 +168,10 @@ impl BodyCk<'_> {
                 v.join(d)
             }
             ExprKind::Await(x) => self.tags_of(x).arg(0),
+            // What a task gives, and what a lambda kept in a variable does.
+            ExprKind::Async(x) => holding(self.lambda_gives(x)),
+            ExprKind::Lambda { .. } => holding(self.lambda_gives(e)),
+            ExprKind::CallValue { callee, .. } => self.lambda_gives(callee),
             ExprKind::NonNull(x) | ExprKind::Lift(x) => self.tags_of(x),
             ExprKind::Block { tail, .. } => of(self, tail),
             ExprKind::SafeAccess { access, .. } => self.tags_of(access),
@@ -316,10 +325,13 @@ impl BodyCk<'_> {
         solved
     }
 
-    /// The facts of what the lambda `e` gives, when it is written there.
+    /// The facts of what the lambda `e` gives, when it is written there or
+    /// in the `let` that `e` names.
     fn lambda_gives(&mut self, e: ExprId) -> Tags {
         match *self.kind(e) {
             ExprKind::Lambda { body, locals, .. } if !self.left_early.contains(&locals.0) => self.tags_of(body),
+            ExprKind::Lambda { .. } => Tags::default(),
+            _ if self.cx.hir.fn_of(self.ty(e)).is_some() => self.tags_of(e).arg(0),
             _ => Tags::default(),
         }
     }
@@ -658,6 +670,9 @@ impl BodyCk<'_> {
             }
             ExprKind::Try(x) | ExprKind::Await(x) | ExprKind::NonNull(x) | ExprKind::Lift(x) => self.given_at(x, f),
             ExprKind::Elvis { value, .. } => self.given_at(value, f),
+            ExprKind::Async(x) | ExprKind::Lambda { body: x, .. } | ExprKind::CallValue { callee: x, .. } => {
+                self.given_at(x, f)
+            }
             ExprKind::Field { base, .. } => self.given_at(base, f),
             ExprKind::Block { tail: Some(t), .. } => self.given_at(t, f),
             ExprKind::Call { receiver, args, .. } => {

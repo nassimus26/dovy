@@ -14,7 +14,7 @@ import hir.{Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, con
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
-// or -1; `held` is the place given to an `inout` parameter, or -1, and
+// or -1, then those of the object of a method; `held` is the place given to an `inout` parameter, or -1, and
 // `now` has a temporary for each number a clause names of those places. It
 // is made with the call, among the variables of the lambda the call stands
 // in.
@@ -110,9 +110,7 @@ extend BodyCk {
         end: Int,
     ): Written {
         pledgedCalls.add((f, start, end))
-        if receiver >= 0 {
-            holdReceiver(f, receiver)
-        }
+        let on = if receiver >= 0 then holdReceiver(f, receiver) else (-1, -1)
         let params = program.funcs[f].params
         var items = written.items
         var places = written.places
@@ -131,18 +129,18 @@ extend BodyCk {
         var values = params.map { _ -> -1 }
         var held = params.map { _ -> -1 }
         var now: List<HeldName> = []
-        let clauses = clausesOf(f, false)
+        locals.add(on.0)
+        values.add(on.1)
+        held.add(-1)
+        if receiver >= 0 and on.0 < 0 {
+            held[params.count] = objectOf(receiver)
+            holdNamed(f, params.count, &now)
+        }
         for k in 0..<items.count {
             let i = places[k]
             if params[i].isInout {
                 held[i] = items[k]
-                for c in clauses {
-                    for n in c.named {
-                        if n.param == i and heldAs(now, n) < 0 {
-                            now.add(HeldName(n, temp(n.ty)))
-                        }
-                    }
-                }
+                holdNamed(f, i, &now)
                 continue
             }
             let t = ty(items[k])
@@ -165,6 +163,18 @@ extend BodyCk {
         inoutPre.add(exprStmt(at))
         pledges[at] = Pledge(f, start, end, locals, values, held, now)
         return Written(items, places)
+    }
+
+    // A temporary for each number the clauses of `f` name of what is given
+    // for the parameter `i`.
+    fun holdNamed(f: Int, i: Int, now: inout List<HeldName>) {
+        for c in clausesOf(f, false) {
+            for n in c.named {
+                if n.param == i and heldAs(now, n) < 0 {
+                    now.add(HeldName(n, temp(n.ty)))
+                }
+            }
+        }
     }
 
     // `call`, of a function with a `requires` that is used as a value: the
@@ -242,12 +252,12 @@ extend BodyCk {
                 if n.param >= 0 and n.old {
                     reads.add(PartRead(oldLocal(n), true))
                 } else if n.param >= 0 {
-                    reads.add(PartRead(ownParams()[n.param], false))
+                    reads.add(PartRead(namedParams()[n.param], false))
                 } else if tmp >= 0 {
                     reads.add(PartRead(tmp, false))
                 }
             }
-            let whole = { i: Int -> if i < 0 then tmp else ownParams()[i] }
+            let whole = { i: Int -> if i < 0 then tmp else namedParams()[i] }
             out.add(clauseCheck(func, c, reads, whole, start, end) ?? continue)
         }
         return out
@@ -350,7 +360,7 @@ extend BodyCk {
         var stmts: List<Stmt> = []
         for o in olds {
             let read = readNamed(
-                NamedRead(ownParams()[o.name.param], o.name.path, o.name.count, o.name.ty),
+                NamedRead(namedParams()[o.name.param], o.name.path, o.name.count, o.name.ty),
                 x.start,
                 x.end,
             )
@@ -382,6 +392,46 @@ extend BodyCk {
     // them.
     internal fun ownParams(): List<Int> =
         body.params.drop(max(body.params.count - program.funcs[func].params.count, 0))
+
+    // The variables a clause names by the position of a parameter: `self` is
+    // after them.
+    internal fun namedParams(): List<Int> {
+        var out = ownParams()
+        if selfLocal >= 0 {
+            out.add(selfLocal)
+        }
+        return out
+    }
+
+    // Whether a call of `f` changes what it is given for the parameter `i`
+    // where it is: the object of a `mut fun` comes after them.
+    internal fun takesInout(f: Int, i: Int): Bool {
+        let params = program.funcs[f].params
+        return if i < params.count then params[i].isInout else self.changesReceiver(f)
+    }
+
+    // What the call `x` is given, each with the position of its parameter:
+    // the object of a method first, as it is computed.
+    internal fun givenTo(x: Expr): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        if x.b >= 0 {
+            out.add((program.funcs[x.a].params.count, objectOf(x.b)))
+        }
+        for k in 0..<x.items.count {
+            out.add((x.places[k], x.items[k]))
+        }
+        return out
+    }
+
+    // The object `receiver` gives, before it is seen as a type above its
+    // own.
+    fun objectOf(receiver: Int): Int {
+        var at = receiver
+        while body.exprs[at].kind == E_UPCAST {
+            at = body.exprs[at].a
+        }
+        return at
+    }
 
     // The clauses of a function expanded for its types are not checked.
     internal fun refuseReflective(f: Int, start: Int, end: Int) {
@@ -415,15 +465,13 @@ extend BodyCk {
     }
 
     // The receiver of the call is computed before the arguments, and so
-    // before the temporaries that hold them.
-    fun holdReceiver(f: Int, receiver: Int) {
-        var at = receiver
-        while body.exprs[at].kind == E_UPCAST {
-            at = body.exprs[at].a
-        }
+    // before the temporaries that hold them. Gives the variable that holds
+    // it and its value, or -1 when the call changes it where it is.
+    fun holdReceiver(f: Int, receiver: Int): (Int, Int) {
+        let at = objectOf(receiver)
         let e = body.exprs[at]
         if e.kind == E_LOCAL and not body.locals[e.a].mutable {
-            return
+            return (e.a, at)
         }
         if self.changesReceiver(f) {
             // It is changed where it is: only what it is reached through
@@ -431,7 +479,7 @@ extend BodyCk {
             for s in self.settleBase(at) {
                 inoutPre.add(s)
             }
-            return
+            return (-1, -1)
         }
         let local = temp(e.ty)
         body.exprs.add(e)
@@ -441,6 +489,7 @@ extend BodyCk {
         let read = Expr(E_LOCAL, e.ty, e.start, e.end)
         read.a = local
         body.exprs[at] = read
+        return (local, init)
     }
 
     // The clause `c` as a test: what it names is read from `reads`, and

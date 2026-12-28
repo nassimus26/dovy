@@ -1536,6 +1536,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let t = fieldTy(selfAdt, source.node) ?? ERROR
             let v = addLocal("value", t, false, false)
             body.params.add(v)
+            // Its callers give what meets the condition (32.2).
+            let asked = program.paramConds[func * 4096] ?? -1
+            if asked >= 0 {
+                self.meets(v, asked)
+            }
             let base = localExpr(selfLocal, 0, 0)
             let target = alloc(E_FIELD, t, 0, 0)
             target.a = base
@@ -2085,7 +2090,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             c.items = [value]
             c.places = [0]
             c.tys = targs
-            return body.exprs.count - 1
+            let call = body.exprs.count - 1
+            self.holdParts(call)
+            return call
         }
         let owner = program.funcs[f].owner
         let rt = ty(recv)
@@ -2270,6 +2277,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let value = if ret != null then expr(init, want(ret ?? ERROR)) else expr(init, INFER)
         finishInferred(value)
+        // Checked once, where it is computed.
+        let kept = program.retConds[func] ?? -1
+        if kept >= 0 {
+            self.hold(value, kept)
+        }
         let t = def.ret
         let list = preludeAdt("List")
         if selfAdt < 0 or selfLocal < 0 or list < 0 {
@@ -2416,6 +2428,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         while i < def.params.count and i < fields.count {
             let p = def.params[i]
             let l = addLocal(p.name, p.ty, fields[i].mutable, false)
+            if fields[i].cond >= 0 {
+                self.meets(l, fields[i].cond)
+            }
             body.params.add(l)
             locals.add(l)
             i += 1
@@ -2441,6 +2456,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         nw.a = state
         nw.items = values
         let newId = body.exprs.count - 1
+        self.holdParts(newId)
         let blk = alloc(E_BLOCK, st, start, end)
         blk.stmts = stmts
         blk.a = newId
@@ -2490,6 +2506,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let field = program.adts[adt].fields[i]
             let named = lookupLocal(field.name) < 0
             let l = addLocal(if named then field.name else "<inherited>", t, named and field.mutable, false)
+            if field.cond >= 0 {
+                self.meets(l, field.cond)
+            }
             stmts.add(Stmt(S_LET, l, vId, -1))
             out.add(l)
             i += 1
@@ -5373,7 +5392,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.b = v
         e.items = written.items
         e.places = written.places
-        return body.exprs.count - 1
+        let made = body.exprs.count - 1
+        self.holdParts(made)
+        return made
     }
 
     // ------------------------------------------- lists and indexing

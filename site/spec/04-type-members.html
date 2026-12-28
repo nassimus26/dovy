@@ -594,6 +594,7 @@ fun main() {
 <p>Growing or shrinking one column on its own, <code>ps.x.add(v)</code>, is not refused by the compiler: <code>count</code> is then the first column's, and reading an element that a shorter column lacks fails as any index out of range does (<a href="09-errors.html#96-bugs-fail-require-assert">9.6</a>).</p>
 </details></li>
 <li>Generic value types work: <code>@Soa value Tagged&lt;T&gt;(tag: T, weight: Int)</code> declares <code>TaggedSoa&lt;T&gt;</code>.</li>
+<li>A field whose type has a condition (<a href="32-facts.html#322-types-with-a-condition">32.2</a>) is an error: a column is a list any code can write to, so nothing would check its elements.</li>
 <li><code>@Soa</code> on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.</li>
 </ul>
 </details>
