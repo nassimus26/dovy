@@ -1,0 +1,29 @@
+a value is computed
+[seen11: 11, a: 1]
+a value is computed
+[seen11: 11, a: 1, seen12: 12, b: 2]
+an argument is computed
+the index is computed
+a value is computed
+[5, 2, 13, 3, 14, 15]
+a value is computed
+the index is computed
+an argument is computed
+[8, 7, 2, 16, 17, 18]
+the index is computed
+an argument is computed
+the index is computed
+the index is computed
+[[7, 10], [2], [19], [20], [21], [22]]
+an argument is computed
+a value is computed
+[14, 2, 23, 13, 24]
+a value is computed
+Info(at=Point(x=16, y=25), note=null, tags=[25])
+a value is computed
+a value is computed
+an argument is computed
+Info(at=Point(x=217, y=28), note=note 17, tags=[28, 18])
+an argument is computed
+stopped: 31 are too many
+30
