@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Text and files from outside the program that ask for too much, or that
+// two readers could take for different things: each gives null or an
+// `Err`, at once (chapter 17). `Decimal.parse` reads exponents up to 6144,
+// `Url.parse` no space, no line break and no doubtful host, dates years of
+// nine digits at most, and a damaged Parquet file is an error.
+
+import http
+import http.{Url}
+import json.{JsonValue}
+import math.{Decimal}
+import parquet
+import time.{Date, Instant}
+import toml
+import yaml
+
+value At(city: String, zip: Int?)
+
+value Row(id: Int, name: String?, at: At?, tags: List<String>, by: Map<String, Int>?)
+
+fun size(v: JsonValue): Int = match v {
+    JsonValue.Object(m) -> m.count
+    JsonValue.Array(m)  -> m.count
+    else                -> -1
+}
+
+fun main() {
+    let zeros = "0".repeat(300000)
+    for d in ["1e90000000", "1e-90000000", "1e6145", "1.${zeros}1"] {
+        print("${d.take(12)}: ${Decimal.parse(d)}")
+    }
+    print("${Decimal.parse("1.$zeros")} ${Decimal.parse("1${zeros}e-6000")?.show()?.byteCount}")
+    for d in ["1e3", "-0.50", "1_0.5_0", "12.50e-1", "100e-2", "-.0", "0.00"] {
+        print("$d: ${Decimal.parse(d)}")
+    }
+
+    let addresses = [
+        "http://h/a b",
+        "http://h/a\r\nX-Evil: 1",
+        "http://good.com\\@evil/",
+        "http://a@b@evil/",
+        "http://[::1]evil/",
+        "http://u:p@h:81/x?q=a@b",
+        "http://[::1]:81/",
+    ]
+    for u in addresses {
+        match Url.parse(u) {
+            Ok(x)  -> print("${x.host}: $x")
+            Err(e) -> print(e.message)
+        }
+    }
+    print(http.get("http://127.0.0.1:1/a b\r\nX-Evil: 1").err()?.message)
+
+    for d in [
+        "99999999999999999999-01-01",
+        "+99999999999999999999-01-01",
+        "+9999999999-01-01",
+        "+999999999-01-01",
+        "2026-12-28",
+    ] {
+        print("$d: ${Date.parse(d)} ${Instant.parse("${d}T00:00:00Z")}")
+    }
+
+    // One table of many keys, and one value over many lines.
+    let n = (0..<40000).toList()
+    print(size(toml.parse(n.map { "k$it = $it" }.join("\n")).orFail("toml")))
+    print(size(yaml.parse(n.map { "k$it: $it" }.join("\n")).orFail("yaml")))
+    print(size(yaml.parse("[\n" + n.map { " $it," }.join("\n") + "\n 1]").orFail("yaml")))
+    print(toml.parse(n.take(20).map { "k$it = $it" }.join("\n") + "\nk3 = 1").err()?.message)
+    print(yaml.parse(n.take(20).map { "k$it: $it" }.join("\n") + "\nk3: 1").err()?.message)
+
+    // A file with one byte changed, every byte in turn.
+    let rows = n.take(6).map { i ->
+        Row(
+            i,
+            if i % 2 == 0 then null else "r$i",
+            if i % 3 == 0 then null else At("c$i", i),
+            ["a", "b"].take(i % 3),
+            ["k": i],
+        )
+    }
+    let whole = parquet.encode(rows, rowGroupRows = 4)
+    var stopped = 0
+    for i in 0..<whole.count {
+        for by in [1, 128, 255] {
+            var bytes = whole.toList()
+            bytes[i] = u8(Int(bytes[i]) ^ by)
+            let read = catchFailure<Bool> { parquet.decode<Row>(
+                Bytes(bytes),
+                limit = 1000000,
+            ).ok() != null }
+            if read.err() != null {
+                stopped += 1
+            }
+        }
+    }
+    print("$stopped damaged files stopped the program")
+    print("${parquet.decode<Row>(whole).orFail("whole")}" == "$rows")
+}

@@ -89,8 +89,13 @@ extend BodyCk {
         w: Within,
         start: Int,
         end: Int,
-    ): List<Stmt> =
-        self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part), start, end)
+    ): List<Stmt> {
+        // Said where the value is made.
+        if self.untested(t, w, []) != null {
+            return []
+        }
+        return self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part), start, end)
+    }
 
     // What is inside `t` that no decoder can test; `around` are the types it
     // is inside of.
@@ -197,7 +202,7 @@ extend BodyCk {
             let keys = self.memberOf(self.localExpr(v, start, end), "keys", start, start, end)
             let all = HeldList(temp(ty(keys)), ty(keys), of[0])
             out.add(Stmt(S_LET, all.local, keys, -1))
-            for s in self.eachElement(all, w.part(0), null, act, start, end) {
+            for s in self.eachElement(all, w.part(0), all, act.inside(PlaceStep(".keys")), start, end) {
                 out.add(s)
             }
             if not w.part(1).isNone {
@@ -208,6 +213,16 @@ extend BodyCk {
                 for s in self.eachElement(held, w.part(1), all, act, start, end) {
                     out.add(s)
                 }
+            }
+            return out
+        }
+        if adt >= 0 and adt == program.collections[2] {
+            let held = self.memberOf(self.localExpr(v, start, end), "map", start, start, end)
+            let elems = self.memberOf(held, "keys", start, start, end)
+            let all = HeldList(temp(ty(elems)), ty(elems), of[0])
+            out.add(Stmt(S_LET, all.local, elems, -1))
+            for s in self.eachElement(all, w.part(0), null, act, start, end) {
+                out.add(s)
             }
             return out
         }
@@ -250,7 +265,7 @@ extend BodyCk {
     }
 
     // `if cond { stmts }`.
-    fun whenDone(cond: Int, stmts: List<Stmt>, start: Int, end: Int): Stmt {
+    internal fun whenDone(cond: Int, stmts: List<Stmt>, start: Int, end: Int): Stmt {
         let block = alloc(E_BLOCK, UNIT, start, end)
         block.stmts = stmts
         block.a = -1

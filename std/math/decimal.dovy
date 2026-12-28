@@ -10,6 +10,12 @@
 // How a result that has too many digits is rounded.
 pub enum Rounding { HalfEven, HalfUp, HalfDown, Up, Down, Ceiling, Floor }
 
+// The largest exponent `Decimal.parse` reads, either way: that of IEEE 754
+// decimal128. A few characters could ask for a number of any size.
+const MAX_EXPONENT: Int = 6144
+// The most digits after the point it reads: as many as PostgreSQL holds.
+const MAX_PLACES: Int = 16383
+
 @EncodedAs(String)
 pub value Decimal(internal coefficient: BigInt, internal scale: Int)
     : Add, Sub, Mul, Div, Neg, Ord, Add<Int, Decimal>, Sub<Int, Decimal>, Mul<Int, Decimal>,
@@ -17,13 +23,17 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
     pub static fun of(n: Int): Decimal = Decimal.make(BigInt.of(n), 0)
 
     // `Decimal.parse("-12.50")`, `"1e-3"`, with `_` between digits; null for
-    // anything else.
+    // anything else, for an exponent beyond -6144 or 6144, and for more than
+    // 16,383 digits after the point.
     pub static fun parse(text: String): Decimal? {
         var t = text
         var exponent = 0
         let e = t.indexOf("e") ?? t.indexOf("E")
         if e != null {
             exponent = t.slice(StrIndex(e.byte + 1)).toInt() ?? return null
+            if exponent < -MAX_EXPONENT or exponent > MAX_EXPONENT {
+                return null
+            }
             t = t.slice(StrIndex(0), e)
         }
         var scale = 0
@@ -36,8 +46,20 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
             scale = fraction.replace("_", "").byteCount
             t = t.slice(StrIndex(0), point) + fraction
         }
-        let c = BigInt.parse(t) ?? return null
-        return Decimal.make(c, scale - exponent)
+        // Zeros at the end are taken off or added in the text, all at once.
+        let places = scale - exponent
+        if places < 0 {
+            return Decimal.make(BigInt.parse(t + "0".repeat(-places)) ?? return null, 0)
+        }
+        var end = t.byteCount
+        while end > 1 and t.byteCount - end < places and t.byteAt(end - 1) == 0x30 and t.byteAt(end - 2) >= 0x30 and t.byteAt(end - 2) <= 0x39 {
+            end -= 1
+        }
+        let left = places - (t.byteCount - end)
+        if left > MAX_PLACES {
+            return null
+        }
+        return Decimal.make(BigInt.parse(t.slice(StrIndex(0), StrIndex(end))) ?? return null, left)
     }
 
     // Trailing zeros removed, and a negative scale made zero.
@@ -48,9 +70,9 @@ pub value Decimal(internal coefficient: BigInt, internal scale: Int)
             return Decimal(coefficient, 0)
         }
         let ten = BigInt.of(10)
-        while scale < 0 {
-            coefficient = coefficient * ten
-            scale += 1
+        if scale < 0 {
+            coefficient = coefficient * ten.pow(-scale)
+            scale = 0
         }
         while scale > 0 {
             let (q, r) = coefficient.divRem(ten)

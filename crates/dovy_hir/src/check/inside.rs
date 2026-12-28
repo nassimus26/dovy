@@ -17,9 +17,11 @@ use std::collections::HashMap;
 use super::BodyCk;
 use super::known::{Ask, article};
 use crate::collect::Source;
+use crate::conds::{RECEIVER, Subject};
 use crate::within::{self, Bindings, Within, fits, fits_whole, only_read, parts_of, with};
 use crate::{
-    Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind, Stmt, Ty,
+    AdtKind, Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind,
+    Stmt, Ty,
 };
 
 /// The members of collections that compare what they are given with what
@@ -71,6 +73,9 @@ pub(super) fn follow(ck: &mut BodyCk) {
         if let (Some(&l), Some(w)) = (ck.body.params.get(before + i), ck.cx.hir.param_parts.get(&(ck.func, i))) {
             locals.insert(l, w.clone());
         }
+    }
+    if let (Some(l), Some(w)) = (ck.self_local, ck.cx.hir.param_parts.get(&(ck.func, RECEIVER))) {
+        locals.insert(l, w.clone());
     }
     let ret = ck.cx.hir.ret_parts.get(&ck.func).cloned().unwrap_or_default();
     let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone(), copies: HashMap::new() };
@@ -171,10 +176,43 @@ impl Walk<'_, '_> {
         {
             self.ask(e, c);
         }
+        let got = self.or_null(e, ty, got, want);
         if !fits(&self.ck.cx.hir, ty, &got, want) {
             self.mismatch(e, ty, &got, want);
         }
         Within { own: want.own.or(got.own), ..filled(want, &got) }
+    }
+
+    /// `let p: Port? = "80".toInt()`: a value that may be null is tested
+    /// where it is one, as any other is, `{ let v = e; if v != null { v };
+    /// v }`. What `e` has then.
+    fn or_null(&mut self, e: ExprId, ty: Ty, got: Within, want: &Within) -> Within {
+        let Some(inner) = self.ck.cx.hir.inner(ty) else { return got };
+        let (had, asked) = (got.part(0), want.part(0));
+        let Some(c) = asked.own.filter(|c| !had.own.is_some_and(|g| self.implied(g, *c))) else { return got };
+        let tested = Within::of(None, vec![Within { own: Some(c), ..had }]);
+        if !fits(&self.ck.cx.hir, ty, &tested, want) {
+            return got;
+        }
+        let (range, v) = (self.ck.range(e), self.ck.temp(ty));
+        if let Some((lambda, _)) = self.around.last() {
+            self.ck.body.late_locals.push((v, *lambda));
+        }
+        let read = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let held = self.ck.alloc(ExprKind::NonNull(read), inner, range);
+        let read = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let some = self.ck.alloc(ExprKind::IsNull { value: read, negated: true }, Ty::Bool, range);
+        let then = self.ck.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(held)], tail: None }, Ty::Unit, range);
+        let test = self.ck.alloc(ExprKind::If { cond: some, then, els: None }, Ty::Unit, range);
+        let tail = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let old = self.ck.body.exprs[e.0 as usize].clone();
+        let moved = ExprId(self.ck.body.exprs.len() as u32);
+        self.ck.body.exprs.push(old);
+        let stmts = vec![Stmt::Let { local: v, init: Some(moved) }, Stmt::Expr(test)];
+        self.ck.body.exprs[e.0 as usize].kind = ExprKind::Block { stmts, tail: Some(tail) };
+        self.ck.moved(e, moved);
+        self.ask(held, c);
+        tested
     }
 
     fn implied(&self, a: u32, b: u32) -> bool {
@@ -296,18 +334,42 @@ impl Walk<'_, '_> {
                 self.infer(close);
             }
             Stmt::Assign { target, value } => {
+                self.changes_part(target);
                 let to = self.infer(target).closed();
                 // That of a variable or a field was asked already.
                 let declared = self.ck.assigned_cond(target).is_some();
                 self.visit(value, &if declared { to.without_own() } else { to });
             }
             Stmt::CompoundAssign { target, value, .. } => {
+                self.changes_part(target);
                 let to = self.infer(target);
                 if let Some(c) = to.own.filter(|_| self.ck.assigned_cond(target).is_none()) {
                     self.ck.not_checked(target, c);
                 }
                 self.infer(value);
             }
+        }
+    }
+
+    /// `place` is changed: an element, `spans[0].lo`, whose type has a
+    /// condition on its fields is not checked.
+    fn changes_part(&mut self, place: ExprId) {
+        if !self.ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Fields) {
+            return;
+        }
+        let mut at = place;
+        while let ExprKind::Field { base, .. } = *self.ck.kind(at) {
+            let adt = self.ck.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
+            if adt.is_none_or(|a| self.ck.cx.hir.adt(a).kind != AdtKind::Value) {
+                return;
+            }
+            if self.ck.assigned_cond(base).is_none()
+                && let Some(c) = self.infer(base).closed().own
+                && self.ck.cx.hir.conds[c as usize].subject == Subject::Fields
+            {
+                return self.ck.not_checked(place, c);
+            }
+            at = base;
         }
     }
 
@@ -550,12 +612,17 @@ impl Walk<'_, '_> {
         let def = self.ck.cx.hir.funcs[func.0 as usize].clone();
         let mut bound: Bindings = Vec::new();
         if let Some(r) = receiver {
-            let (got, t) = (self.infer(r).closed(), self.ty(r));
+            if self.ck.changes_receiver(func) {
+                self.changes_part(r);
+            }
+            // `extend List<Port>` asks what its parameters would.
+            let asked = self.ck.cx.hir.param_parts.get(&(func, RECEIVER)).cloned();
+            let (got, t) = (self.visit(r, &asked.unwrap_or_else(Within::open)).closed(), self.ty(r));
             if let Some(c) = got.own
                 && self.ck.changes_receiver(func)
                 && self.ck.assigned_cond(r).is_none()
-                // What a call without an argument gives is a value of its own.
-                && !matches!(self.ck.kind(r), ExprKind::Call { args, .. } if args.is_empty())
+                // Any other place is known by its type, and is followed.
+                && matches!(self.ck.kind(r), ExprKind::Local(_))
             {
                 self.ck.not_checked(r, c);
             }
@@ -606,6 +673,7 @@ impl Walk<'_, '_> {
             {
                 self.holds(l, c);
             }
+            self.changes_part(*a);
         }
         let bound = self.arguments(&to, args, bound, &free, &inout);
         let hir = &self.ck.cx.hir;

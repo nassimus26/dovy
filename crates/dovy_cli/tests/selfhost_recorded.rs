@@ -149,5 +149,14 @@ fn dovyc_records_and_replays() {
     assert!(text(&other.stderr).contains("was recorded by another build of this program"), "{}", text(&other.stderr));
     let wrong = dovyc(&["run", "t.dovy", "--record-limit", "1K"]);
     assert_eq!(wrong.status.code(), Some(2), "{}", text(&wrong.stderr));
+    // The signal that stops a program is named (18.1).
+    if cfg!(unix) {
+        let program = "@Foreign(\"raise\", writes = false)\nunsafe fun cRaise(n: c.Int): c.Int\n\nfun main() {\n    let _ = unsafe { cRaise(11) }\n}\n";
+        std::fs::write(dir.join("s.dovy"), program).unwrap();
+        let stopped = dovyc(&["run", "s.dovy"]);
+        let err = text(&stopped.stderr);
+        assert!(err.ends_with("error: the program was stopped by SIGSEGV (segmentation fault)\n"), "{err}");
+        assert_eq!(stopped.status.code(), Some(139));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

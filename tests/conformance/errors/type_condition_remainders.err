@@ -1,0 +1,78 @@
+error: this part of the condition of `By` is not read yet
+  --> type_condition_remainders.dovy:12:21
+   |
+12 | type By = Int where 7 % it == 0
+   |                     ^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Mod` is not read yet
+  --> type_condition_remainders.dovy:13:22
+   |
+13 | type Mod = Int where it % 0 == 0
+   |                      ^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Part` is not read yet
+  --> type_condition_remainders.dovy:14:34
+   |
+14 | type Part = Int where it > 0 and it * it % 2 == 0
+   |                                  ^^^^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Real` is not a bound on a float
+  --> type_condition_remainders.dovy:15:23
+   |
+15 | type Real = f64 where it * 2.0 < 1.0
+   |                       ^^^^^^^^
+   |
+help: a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)
+error: no value meets the condition of `None`
+  --> type_condition_remainders.dovy:16:23
+   |
+16 | type None = Int where it % 2 == 0 and it > 1 and it < 1
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a type nothing can have is not useful; check the bounds
+error: this is never an `Even`: it is 7
+  --> type_condition_remainders.dovy:24:16
+   |
+24 |     print(half(7))
+   |                ^
+   |
+help: an `Even` meets `it % 2 == 0`
+error: this is never a `Big`: it is 3
+  --> type_condition_remainders.dovy:25:20
+   |
+25 |     let big: Big = 3
+   |                    ^
+   |
+help: a `Big` meets `it * 2 > 6`
+error: this is never a `Pairs`: its count is 3
+  --> type_condition_remainders.dovy:26:22
+   |
+26 |     let odd: Pairs = [1, 2, 3]
+   |                      ^^^^^^^^^
+   |
+help: a `Pairs` meets `it.count % 2 == 0`
+error: this is never an `Even`: what is known here about it rules it out
+  --> type_condition_remainders.dovy:31:20
+   |
+31 |         print(half(n))
+   |                    ^
+   |
+help: an `Even` meets `it % 2 == 0`
+error: `add` could leave in `ps` what is not a `Pairs`
+  --> type_condition_remainders.dovy:34:5
+   |
+34 |     ps.add(3)
+   |     ^^^^^^^^^
+   |
+help: a `Pairs` meets `it.count % 2 == 0`: test first that it still will, or change a copy and assign it back
+error: `Even` has a condition, which is not checked here yet
+  --> type_condition_remainders.dovy:37:9
+   |
+37 |         Even -> 1
+   |         ^^^^
+   |
+help: for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+error: could not compile `type_condition_remainders`: 11 errors

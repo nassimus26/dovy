@@ -8,7 +8,7 @@
 // crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, UNIT, BOOL, STR, NEVER}
-import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, Within, paramWhole, partsOf}
+import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, Within, paramWhole, partsOf}
 
 // An argument of a constructor held in a temporary: its position, the
 // local, and its type.
@@ -22,7 +22,7 @@ internal value FieldPart(internal owner: String, internal name: String, internal
 // of the constraints of 24.1.
 fun must(cond: TypeCond): String {
     let other = "must meet `${cond.text}`"
-    if cond.bounds != null or not cond.opaque.isEmpty or cond.set.spans.count != 1 {
+    if cond.bounds != null or cond.subject == OF_FIELDS or not cond.opaque.isEmpty or not cond.sums.isEmpty or cond.set.spans.count != 1 {
         return other
     }
     let what = match cond.subject {
@@ -819,8 +819,8 @@ extend BodyCk {
     }
 
     // `f.__told(v)`: tells the decoder whether `v` breaks the condition of
-    // the type of the field `f` (32.2).
-    internal fun reflectTold(part: FieldPart, cond: Int, args: List<Int>, start: Int, end: Int): Int {
+    // the type of the field `f`, or a value inside it that of its own (32.2).
+    internal fun reflectTold(part: FieldPart, asks: Within, args: List<Int>, start: Int, end: Int): Int {
         let written = if args.count > 0 then argExpr(args[0]) else -1
         if written < 0 {
             return errorExpr(start, end)
@@ -829,12 +829,17 @@ extend BodyCk {
         let t = ty(target)
         let local = temp(t)
         var stmts = [Stmt(S_LET, local, target, -1)]
-        if cond >= 0 and t.kind != TypeKind.Error {
-            let asked = program.conds[cond]
+        if asks.own >= 0 and t.kind != TypeKind.Error {
+            let asked = program.conds[asks.own]
             let test = self.testOf(local, t, asked, start, end)
             let note = self.noteUnmet(part, local, t, test, asked, start, end)
             if note != null {
                 stmts.add(note)
+            }
+        }
+        if asks.parts.count > 0 and t.kind != TypeKind.Error {
+            for s in self.eachNoted(part, local, t, asks.withoutOwn(), start, end) {
+                stmts.add(s)
             }
         }
         let whole = alloc(E_BLOCK, UNIT, start, end)

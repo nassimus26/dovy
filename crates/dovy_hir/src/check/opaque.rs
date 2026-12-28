@@ -143,7 +143,7 @@ impl State {
 impl Flow<'_, '_> {
     /// `l`, or the field of it at `path`, was changed: it holds another
     /// value, and so do its parts and what it is a part of.
-    pub(super) fn forget_values(&mut self, l: LocalId, path: &[usize]) {
+    pub(super) fn forget_said(&mut self, l: LocalId, path: &[usize]) {
         self.st.values.retain(|k, _| k.0 != l || !(k.1.starts_with(path) || path.starts_with(&k.1)));
     }
 
@@ -397,6 +397,7 @@ impl Flow<'_, '_> {
         let mut out = Vec::new();
         for c in &clauses {
             let each = c.named.iter().map(|_| what.cloned()).collect::<Option<Vec<_>>>();
+            let each = each.and_then(|each| self.parted(c, each));
             let calls = self.calls_of(c, |_, _| v);
             let each = each.and_then(|each| self.parted(c, each));
             out.push(each.zip(calls).and_then(|(each, calls)| self.said_of_all(c, &each, &calls)));
@@ -743,6 +744,7 @@ fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
     }
     if Some(func) == whole.func
         || cx.hir.contracts.contains_key(&func)
+        || cx.hir.param_conds.contains_key(&(func, crate::conds::RECEIVER))
         || (0..def.params.len()).any(|i| cx.hir.param_conds.contains_key(&(func, i)))
     {
         let what = format!("`{name}` asks something of its arguments, so a clause cannot call it yet");

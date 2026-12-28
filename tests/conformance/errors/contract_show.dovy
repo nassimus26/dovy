@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `show()` is called by `print`, `"${x}"`, lists and formats, where nothing
+// names it, so no test could stand before it: it has no `requires` (32.6).
+
+value Id(n: Int) {
+    pub fun show(): String
+        requires n >= 10
+    {
+        return "id $n"
+    }
+}
+
+open class Named(n: Int) {
+    open fun show(): String requires n > 0 = "named $n"
+}
+
+trait Labelled(pub n: Int) {
+    fun show(): String requires n > 0 = "label $n"
+}
+
+enum Level {
+    Low
+    High
+
+    fun show(): String requires self is High = "high"
+}
+
+class Box<T>(n: Int, held: T) {
+    fun show(): String requires n > 0 = "box $n"
+}
+
+// What it gives is checked when it returns.
+value Plain(n: Int) {
+    pub fun show(): String ensures result.byteCount > 0 = "$n"
+}
+
+// Not the one that `print` calls.
+value Other(n: Int) {
+    pub fun show(width: Int): String requires width > 0 = "$n"
+}
+
+fun Id.shown(): String requires self.n > 0 = "id"
+
+fun main() {
+    print(Id(3))
+    print("${Level.Low} ${[Named(0)]} ${Plain(1)}")
+    print(Other(1).show(0))
+}

@@ -63,7 +63,7 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
         let key = base64Encode(crypto.random(16))
         let standard = (not secure and u.port == 80) or (secure and u.port == 443)
         let hostHeader = if standard { u.host } else { "${u.host}:${u.port}" }
-        let offered = if protocols.isEmpty { "" } else { "Sec-WebSocket-Protocol: ${protocols.join(", ")}\r\n" }
+        let offered = if protocols.isEmpty { "" } else { "Sec-WebSocket-Protocol: ${oneLine(protocols.join(", "))}\r\n" }
         var extra = ""
         for h in headers.entries {
             extra = "$extra${oneLine(h.name)}: ${oneLine(h.value)}\r\n"

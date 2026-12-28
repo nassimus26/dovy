@@ -201,7 +201,7 @@ fun all(db: sql.Database) {
     print("drops: ${s.drops("call restarts")}")
     print("drops: ${s.drops("call plain")}")
     print("drops: ${s.drops("begin not atomic work; end")}")
-    for text in ["# a\nbegin", "/*!50000 commit */", "/*M!100100 begin */", "/* a /* b */ commit", "rollback and chain"] {
+    for text in ["# a\nbegin", "/*!50000 commit */", "/*M!100100 begin */", "/*!99999 x */ commit", "/* a /* b */ commit", "rollback and chain"] {
         print("drops: ${s.drops(text)}")
     }
     print("slow: ${s.slow()}")

@@ -1621,11 +1621,11 @@ extend BodyCk {
             }
             if meta.kind == META_FIELD and name == "__told" {
                 let field = program.adts[meta.adt].fields[meta.index]
-                return self.reflectTold(self.fieldPart(meta.adt, field.name), field.cond, args, start, end)
+                return self.reflectTold(self.fieldPart(meta.adt, field.name), field.whole(), args, start, end)
             }
             if meta.kind == META_VARIANT_FIELD and name == "__told" {
                 let field = program.adts[meta.adt].variants[meta.variant].fields[meta.index]
-                return self.reflectTold(self.variantPart(meta.adt, field.name), field.cond, args, start, end)
+                return self.reflectTold(self.variantPart(meta.adt, field.name), field.whole(), args, start, end)
             }
             if meta.kind == META_FIELD and name == "skips" {
                 return self.reflectSkips(meta, args, start, end)

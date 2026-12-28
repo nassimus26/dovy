@@ -177,7 +177,7 @@ extend Collector {
         if def.params.any({ p -> p.isInout or p.isLazy or p.variadic }) {
             return refused(call, "`$name` has an `inout`, `lazy` or variadic parameter, so a clause cannot call it", PURE_HELP)
         }
-        var asks = func == whole.func or program.contracts[func] != null
+        var asks = func == whole.func or program.contracts[func] != null or program.paramConds[func * 4096 + RECEIVER_AT] != null
         for i in 0..<def.params.count {
             asks = asks or program.paramConds[func * 4096 + i] != null
         }

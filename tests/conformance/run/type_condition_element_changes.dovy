@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An element whose type has a condition is changed in its place (chapter
+// 32.2): what a test says of `rows[0].count` or of `rows[i].count` proves
+// that the element still meets it.
+
+type Few = List<Int> where it.count <= 3
+type Some = List<Int> where it.count >= 1
+
+value Table(rows: List<Few>, name: String)
+
+fun fill(rows: inout List<Few>) {
+    for i in 0..<rows.count {
+        if rows[i].count < 3 {
+            rows[i].add(i)
+        }
+        rows[i].sortDescending()
+    }
+}
+
+fun twice(rows: inout List<Few>, i: Int) {
+    if rows[i].count < 2 {
+        rows[i].add(7)
+        rows[i].add(8)
+    }
+}
+
+fun into(t: inout Table) {
+    if t.rows[1].count <= 2 {
+        t.rows[1].insert(0, 9)
+    }
+}
+
+fun main() {
+    var rows: List<Few> = [[1], [2, 3], [4, 5, 6]]
+    fill(&rows)
+    print(rows)
+    rows[2].clear()
+    rows[2].add(1)
+    twice(&rows, 2)
+    print(rows)
+    twice(&rows, 0)
+    rows[0][0] = 5
+    // The element at 1 is another one.
+    if rows[0].count == 2 {
+        rows[1].clear()
+        rows[0].add(6)
+    }
+    print(rows)
+    var t = Table(rows, "t")
+    into(&t)
+    print(t.rows)
+    var some: List<Some> = [[1], [2, 3]]
+    if some[1].count > 1 {
+        some[1].removeLast()
+    }
+    print(some)
+}

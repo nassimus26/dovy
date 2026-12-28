@@ -242,8 +242,11 @@ fun pastComments(b: Bytes, from: Int, semis: Bool, dialect: () -> String): Int {
         let c = byte(at)
         if c <= 32 or semis and c == 59 {
             at += 1
+        } else if at == 0 and c == 0xEF and byte(1) == 0xBB and byte(2) == 0xBF {
+            // A byte order mark, a space to SQLite.
+            at = 3
         } else if c == 45 and byte(at + 1) == 45 or c == 35 and dialect() == "mysql" {
-            while at < b.count and byte(at) != 10 {
+            while at < b.count and byte(at) != 10 and not (byte(at) == 13 and endsAtReturn(dialect())) {
                 at += 1
             }
         } else if c == 42 and byte(at + 1) == 47 {
@@ -264,7 +267,7 @@ fun pastComments(b: Bytes, from: Int, semis: Bool, dialect: () -> String): Int {
                 if byte(at) == 42 and byte(at + 1) == 47 {
                     open -= 1
                     at += 2
-                } else if byte(at) == 47 and byte(at + 1) == 42 and dialect() != "mysql" {
+                } else if byte(at) == 47 and byte(at + 1) == 42 and dialect() != "mysql" and dialect() != "sqlite" {
                     open += 1
                     at += 2
                 } else {
@@ -277,6 +280,9 @@ fun pastComments(b: Bytes, from: Int, semis: Bool, dialect: () -> String): Int {
     }
     return at
 }
+
+// Whether a carriage return ends a `--` comment, as in PostgreSQL.
+fun endsAtReturn(dialect: String): Bool = dialect == "postgres" or dialect == "dovydb"
 
 // `text` from its first word on, in lower case.
 fun bare(text: String): String {
@@ -584,7 +590,15 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if depth == 0 {
             return Ok(())
         }
-        let words = leadingWords(text, 6) { driver.dialect() }
+        refuseWords(text, leadingWords(text, 6) { driver.dialect() })?
+        // A `/*!99999 x */` is a comment to a server older than it says.
+        if text.contains("/*") {
+            refuseWords(text, leadingWords(text, 6) { "" })?
+        }
+        return Ok(())
+    }
+
+    fun refuseWords(text: String, words: List<String>): Result<Unit, DbError> {
         let first = words.first ?? return Ok(())
         // `begin not atomic` is a block of statements of MariaDB.
         if first == "begin" and not (words.count > 1 and words[1] == "not") or first == "start" and words.count > 1 and words[1] == "transaction" {
@@ -1395,7 +1409,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     fun applying(m: Migration): Result<Unit, DbError> {
-        for statement in statements(upSection(m.text)) {
+        for statement in statements(upSection(m.text), driver.dialect()) {
             driver.execute(statement, [])?
         }
         driver.execute("insert into dovy_migrations (name) values (?)", [SqlValue.Text(m.name)])?
@@ -1488,7 +1502,7 @@ lazy let filtersOffKey: ContextKey<List<String>> = ContextKey<List<String>>()
 // and the `migrate` package read it.
 pub fun upSection(text: String): String {
     var at = 0
-    for line in text.split("\n") {
+    for line in text.replace("\r", "\n").split("\n") {
         if line.trim().lower() == "-- down" {
             return text.__slice(0, at)
         }
@@ -1527,93 +1541,222 @@ fun text(v: SqlValue): String = match v {
     else -> v.show()
 }
 
-// The statements of a migration's SQL: split at `;` outside quotes
-// (`'...'`, `"..."`), PostgreSQL's dollar quotes (`$$...$$`, `$f$...$f$`)
-// and comments, which are left out.
-pub fun statements(text: String): List<String> {
-    var out: List<String> = []
+// The statements of a migration's SQL, split at each `;` that ends one: not
+// in quotes, in PostgreSQL's dollar quotes (`$$...$$`, `$f$...$f$`), nor in
+// the body of a trigger or a procedure (`begin ... end`). Comments are left
+// out, except those a database reads: hints (`/*+ */`), and MySQL's
+// `/*! */`. `dialect` (`Driver.dialect`) says what databases read
+// differently; a line of a file ends at `\n`, `\r` or both.
+pub fun statements(text: String, dialect: String = ""): List<String> {
+    let cut = Splitter(text.chars().toList(), dialect)
+    cut.run()
+    return cut.out
+}
+
+class Splitter(cs: List<Char>, dialect: String) {
+    internal var out: List<String> = []
     let current = StringBuilder()
-    let cs = text.chars().toList()
     var i = 0
-    let n = cs.count
-    while i < n {
-        let c = cs[i]
-        let next = if i + 1 < n then cs[i + 1] else ' '
-        if c == '-' and next == '-' {
-            while i < n and cs[i] != '\n' {
-                i += 1
-            }
-            continue
-        }
-        if c == '/' and next == '*' {
-            i += 2
-            while i + 1 < n and not (cs[i] == '*' and cs[i + 1] == '/') {
-                i += 1
-            }
-            i += 2
-            continue
-        }
-        if c == '\'' or c == '"' or c == '`' {
-            current.appendChar(c)
-            i += 1
-            while i < n {
+    // The word being read, those the statement begins with, and the one
+    // before the last.
+    let word = StringBuilder()
+    var words: List<String> = []
+    var before = ""
+    // How many `begin` and `case` are open in a body.
+    var depth = 0
+    // Inside a `/*! */`, which is sent as it is.
+    var special = false
+
+    let mysql: Bool = dialect == "mysql"
+    let nests: Bool = dialect == "postgres" or dialect == "dovydb"
+    let dollars: Bool = dialect != "mysql" and dialect != "sqlite"
+
+    fun at(k: Int): Char = if k >= 0 and k < cs.count { cs[k] } else { '\0' }
+
+    fun isWord(c: Char): Bool = c.isAlphanumeric or c == '_'
+
+    // Copy the next `n` characters.
+    fun copy(n: Int) {
+        for k in 0..<n {
+            if i < cs.count {
                 current.appendChar(cs[i])
-                if cs[i] == c {
-                    if i + 1 < n and cs[i + 1] == c {
-                        current.appendChar(c)
-                        i += 2
-                        continue
-                    }
-                    break
-                }
                 i += 1
             }
-            i += 1
-            continue
         }
-        if c == '$' {
-            // A dollar quote: `$tag$` up to the same `$tag$`.
-            var j = i + 1
-            while j < n and (cs[j].isAlphanumeric or cs[j] == '_') {
-                j += 1
-            }
-            if j < n and cs[j] == '$' and not (j > i + 1 and cs[i + 1].isDigit) {
-                let tag = cs.slice(i, j + 1)
-                for t in tag {
-                    current.appendChar(t)
-                }
-                i = j + 1
-                while i < n {
-                    if cs[i] == '$' and i + tag.count <= n and cs.slice(i, i + tag.count) == tag {
-                        for t in tag {
-                            current.appendChar(t)
-                        }
-                        i += tag.count
-                        break
-                    }
-                    current.appendChar(cs[i])
-                    i += 1
-                }
+    }
+
+    internal fun run() {
+        // A byte order mark is not of the SQL.
+        if at(0) == '\u{FEFF}' {
+            i = 1
+        }
+        while i < cs.count {
+            let c = cs[i]
+            if isWord(c) {
+                word.appendChar(c)
+                copy(1)
                 continue
             }
-        }
-        if c == ';' {
-            let s = current.build().trim()
-            if s != "" {
-                out.add(s)
+            wordEnds()
+            let next = at(i + 1)
+            if c == '-' and next == '-' and (not mysql or i + 2 >= cs.count or at(i + 2) <= ' ') or c == '#' and mysql {
+                while i < cs.count and cs[i] != '\n' and cs[i] != '\r' {
+                    i += 1
+                }
+            } else if c == '/' and next == '*' {
+                comment()
+            } else if special and c == '*' and next == '/' {
+                special = false
+                copy(2)
+            } else if c == '\'' or c == '"' or c == '`' {
+                quoted(c)
+            } else if c == '[' and dialect == "sqlite" {
+                while i < cs.count and cs[i] != ']' {
+                    copy(1)
+                }
+                copy(1)
+            } else if c == '$' and dollars and not isWord(at(i - 1)) and at(i - 1) != '$' and tagEnd() > 0 {
+                let tag = cs.slice(i, tagEnd())
+                copy(tag.count)
+                while i < cs.count and not (cs[i] == '$' and i + tag.count <= cs.count and cs.slice(i, i + tag.count) == tag) {
+                    copy(1)
+                }
+                copy(tag.count)
+            } else if c == ';' and depth == 0 and not special {
+                i += 1
+                ends()
+            } else {
+                if c > ' ' {
+                    // `end; if` is not the end of an `if`.
+                    before = ""
+                }
+                copy(1)
             }
-            current.clear()
-            i += 1
-            continue
         }
-        current.appendChar(c)
-        i += 1
+        wordEnds()
+        ends()
     }
-    let last = current.build().trim()
-    if last != "" {
-        out.add(last)
+
+    // The statement read so far is over.
+    fun ends() {
+        let s = current.build().trim()
+        if s != "" {
+            out.add(s)
+        }
+        current.clear()
+        words = []
+        before = ""
+        depth = 0
     }
-    return out
+
+    // A comment is a space, so that it parts two words. One that does not
+    // end is left for the database to refuse.
+    fun comment() {
+        let mark = if at(i + 2) == 'M' { at(i + 3) } else { at(i + 2) }
+        if mysql and mark == '!' {
+            special = true
+            copy(if at(i + 2) == 'M' { 4 } else { 3 })
+            while at(i).isDigit {
+                copy(1)
+            }
+            return
+        }
+        var open = 1
+        var k = i + 2
+        while k < cs.count and open > 0 {
+            if cs[k] == '*' and at(k + 1) == '/' {
+                open -= 1
+                k += 2
+            } else if nests and cs[k] == '/' and at(k + 1) == '*' {
+                open += 1
+                k += 2
+            } else {
+                k += 1
+            }
+        }
+        if open > 0 or at(i + 2) == '+' {
+            copy(k - i)
+        } else {
+            i = k
+            current.append(" ")
+        }
+    }
+
+    // Up to the end of what `q` quotes; `qq` is one inside. A backslash
+    // takes the next character with it in MySQL, and in an `E'...'`.
+    fun quoted(q: Char) {
+        let escapes = q != '`' and mysql or q == '\'' and dollars and (at(i - 1) == 'E' or at(i - 1) == 'e') and not isWord(at(i - 2))
+        copy(1)
+        while i < cs.count {
+            if escapes and cs[i] == '\\' {
+                copy(2)
+            } else if cs[i] == q {
+                if at(i + 1) != q {
+                    break
+                }
+                copy(2)
+            } else {
+                copy(1)
+            }
+        }
+        copy(1)
+    }
+
+    // Where the `$tag$` at `i` ends, or 0 when there is none.
+    fun tagEnd(): Int {
+        var j = i + 1
+        while isWord(at(j)) {
+            j += 1
+        }
+        return if at(j) == '$' and not at(i + 1).isDigit { j + 1 } else { 0 }
+    }
+
+    fun wordEnds() {
+        let w = word.build().lower()
+        if w == "" {
+            return
+        }
+        word.clear()
+        let last = before
+        before = w
+        if words.count < 12 {
+            words.add(w)
+        }
+        // MariaDB's block of statements, whose `begin` came before `not`.
+        if words.count == 2 and w == "not" and words[0] == "begin" {
+            depth = 1
+            return
+        }
+        if not hasBody() {
+            return
+        }
+        if w == "begin" and not nests or w == "atomic" and last == "begin" or w == "case" and last != "end" {
+            depth += 1
+        } else if last == "end" and ["if", "loop", "while", "repeat", "for"].contains(w) {
+            // The `end` was of one of these, which are not counted.
+            depth += 1
+        } else if w == "end" and depth > 0 {
+            depth -= 1
+        }
+    }
+
+    // Whether the statement makes what has a body of statements, or is one.
+    fun hasBody(): Bool {
+        if words.count > 1 and words[0] == "begin" and words[1] == "not" {
+            return true
+        }
+        if words[0] != "create" and words[0] != "alter" {
+            return false
+        }
+        for w in words {
+            match w {
+                "trigger" | "procedure" | "function" | "event" | "package" -> return true
+                "table" | "view" | "index" | "schema" | "database" | "type" | "sequence" -> return false
+                else -> {}
+            }
+        }
+        return false
+    }
 }
 
 // ------------------------------------------------------------- mapping
@@ -2034,7 +2177,9 @@ fun keepsLoaded<V>(given: List<V>, got: List<V>, but: String): Bool {
         return true
     }
     if given.isEmpty {
-        return false
+        // Nothing says which relations a row had: all of them, since what
+        // holds of every row of an empty list is anything.
+        return allLoaded(got)
     }
     comptime if V.kind == Nullable {
         var before: List<V.inner> = []
@@ -2062,6 +2207,33 @@ fun keepsLoaded<V>(given: List<V>, got: List<V>, but: String): Bool {
                     if not keepsLoaded(given.map { x -> x.get(f).value }, got.map { x -> x.get(f).value }, "") {
                         return false
                     }
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
+
+// Whether every relation of the rows of `v` is loaded, and of the rows below.
+fun allLoaded<V>(v: V): Bool {
+    comptime if V.kind == Nullable {
+        let x = v ?? return true
+        return allLoaded(x)
+    } else if V.name == "List" {
+        for x in v {
+            if not allLoaded(x) {
+                return false
+            }
+        }
+        return true
+    } else if V.fields.count > 0 {
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                let rel = v.get(f)
+                if not rel.isLoaded or not allLoaded(rel.value) {
+                    return false
                 }
             }
         }

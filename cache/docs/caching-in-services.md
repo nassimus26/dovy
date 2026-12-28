@@ -61,7 +61,7 @@ fun main() {
 - The key is the function's qualified name, its generation in the store and its arguments in Dovy's binary encoding, under the client's `prefix`; the value is the result in the same encoding, sent with `SET ... PX` when `ttl` is given. The arguments and the result must be able to cross machines (values, enums, collections and the like).
 - Of a function returning `Result`, only `Ok` values are kept.
 - Until a store is registered under the name, and after `cache.dropStore(name)`, the function keeps its results in the process, as without `store`.
-- `CacheClient` sends each command to the node that owns the key's slot, learned from `MOVED` answers, waits out `TRYAGAIN`, and keeps its connections for the next call. It speaks RESP2, so it works against a Redis server or cluster too.
+- `CacheClient` sends each command to the node that owns the key's slot, learned from `MOVED` answers, waits out `TRYAGAIN`, and keeps its connections for the next call. It speaks RESP2, so it works against a Redis server or cluster too. It waits for a connection and for each answer up to `patience` (10 seconds; `null` for no limit). A command whose connection is lost before the answer is sent again only when running it twice changes nothing: a read, or a `SET` without conditions. Any other gives an error that starts with `UNKNOWN`, since it may have run.
 - A store is a `cache.CacheStore`: three functions, `get`, `put` and `remove`, safe to share between fibers, so any client can be one.
 
 Tested by `cache/core/src/cluster_test.dovy` (a three-node cluster shared by two clients) and the conformance program `tests/conformance/run/cache_store.dovy`.

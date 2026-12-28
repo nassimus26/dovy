@@ -96,6 +96,9 @@ pub fun boundOf(bound: List<WithinBind>, param: Int): Within {
 // through an object that others hold too.
 const USE_READ: Int = 0
 pub const USE_GIVEN: Int = 1
+
+// The place, among the parameters of an extension, of what it is called on.
+pub const RECEIVER_AT: Int = 4095
 const USE_BOTH: Int = 2
 
 // What the parameter `place` of a function asks.
@@ -169,7 +172,8 @@ extend Program {
         let x = conds[a]
         let y = conds[b]
         let has = { c: Clause -> x.opaque.any { o -> o.text == c.text and o.calls[0].func == c.calls[0].func } }
-        return a == b or (x.subject == y.subject and x.set.within(y.set) and y.opaque.all(has))
+        let says = { c: Clause -> x.sums.any { o -> o.text == c.text } }
+        return a == b or (x.subject == y.subject and x.set.within(y.set) and y.sums.all(says) and y.opaque.all(has))
     }
 
     // Whether what has the conditions `got` can be used where those of

@@ -1,0 +1,14 @@
+2 7
+3 14 11
+14
+[Span(lo=1, hi=2), Span(lo=3, hi=7)] true
+0 8 b
+[true, false, true, true]
+[true, false, false, false]
+7 true
+false
+false false
+Ok((Doc(span=Span(lo=1, hi=2)), []))
+Err($.span: must meet `it.lo <= it.hi`)
+true
+11

@@ -186,7 +186,7 @@ impl BodyCk<'_> {
     /// The type `base` and the field's own type, for the checks of the field
     /// `index` of a `base`: `None` when it has no constraint, or when its
     /// type is a type parameter's, known only where the program runs.
-    fn constrained_field(&mut self, base: Ty, index: usize) -> Option<(Ty, Ty)> {
+    pub(super) fn constrained_field(&mut self, base: Ty, index: usize) -> Option<(Ty, Ty)> {
         let (adt, args) = self.cx.hir.adt_of(base).map(|(a, x)| (a, x.to_vec()))?;
         if self.cx.hir.adts[adt.0 as usize].kind == AdtKind::Enum || !constrained(self.cx, adt, index) {
             return None;

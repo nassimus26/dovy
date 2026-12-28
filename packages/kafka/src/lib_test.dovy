@@ -150,6 +150,45 @@ test "settings librdkafka does not know are refused by name" {
     assert refused.contains("no.such.setting")
 }
 
+fun Result<T, KafkaError>.why<T>(): String = match self {
+    Ok(_) -> "ok"
+    Err(e) -> e.name
+}
+
+test "a name with a zero byte is refused, not cut there" {
+    let cluster = MockCluster.start().mustOk()
+    cluster.createTopic("orders", 1).mustOk()
+    let p = Producer.open(settings(cluster)).mustOk()
+    assert p.send("orders\0x", "tea").why() == "_INVALID_ARG"
+    // One refused record of several leaves nothing behind for the next.
+    assert p.sendAll([Outgoing("orders", "a".bytes()), Outgoing("orders\0x", "b".bytes())]).why() == "_INVALID_ARG"
+    assert p.send("orders", "c").mustOk().offset == 1
+    var s = settings(cluster)
+    s["client.id"] = "a\0b"
+    assert Producer.open(s).why() == "_INVALID_ARG"
+    p.close()
+    assert p.send("orders", "d").why() == "_INVALID_ARG"
+    assert p.flush().why() == "_INVALID_ARG"
+    cluster.close()
+}
+
+test "a record nobody stores is waited for no longer than asked" {
+    var s: Map<String, String> = Map()
+    // Nothing listens there: the client reports it again and again.
+    s["bootstrap.servers"] = "127.0.0.1:1"
+    s["message.timeout.ms"] = "20000"
+    s["log_level"] = "0"
+    let p = Producer.open(s).mustOk()
+    let started = __monotonicNanos()
+    assert p.send("orders", "tea", timeout = 1s).why() == "_TIMED_OUT"
+    assert __monotonicNanos() - started < 5_000_000_000
+    let admin = Admin.open(s).mustOk()
+    assert admin.createTopic("a", timeout = 200ms).why() == "_TIMED_OUT"
+    assert admin.deleteTopic("a", timeout = 200ms).why() == "_TIMED_OUT"
+    admin.close()
+    assert admin.topics().why() == "_INVALID_ARG"
+}
+
 // Against a real broker, when `KAFKA_BOOTSTRAP` names one (for example a
 // single-node Apache Kafka in KRaft mode on localhost:9092): the mock
 // cluster answers no CreateTopics or DeleteTopics requests, so admin
