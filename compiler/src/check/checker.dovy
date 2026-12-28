@@ -615,10 +615,11 @@ pub class Checker(pub cx: Collected) {
         // Generated code has the position of what asked for it.
         let at = self.generatedAt(f)
         if at >= 0 {
+            let end = cx.generatedAt(f, true)
             var i = errorsBefore
             while i < errors.count {
                 let d = errors[i]
-                errors[i] = BodyError(d.file, at, d.message, -1, d.help)
+                errors[i] = BodyError(d.file, at, d.message, end, d.help)
                 i += 1
             }
             for d in held {
@@ -1192,6 +1193,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // Type arguments written on the call being checked, with where.
     internal var explicitTargs: List<Type>? = null
     internal var explicitAt: Int = -1
+    internal var explicitEnd: Int = -1
     // The locals `parentPart` made, holding the superclass's fields.
     internal var partLocals: List<Int> = []
     // The method `remoteMethodWhy` found.
@@ -2427,6 +2429,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         explicitTargs = types.argsOf(ptype)
         explicitAt = tree.starts[list]
+        explicitEnd = tree.ends[list]
         let call = finishCall(init, -1, args, tree.starts[list], tree.ends[list], INFER)
         let sty = ty(call)
         if sty.kind == TypeKind.Error {
@@ -2536,6 +2539,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         explicitTargs = ck.cx.traitStateArgs(adt)
         explicitAt = tree.starts[list]
+        explicitEnd = tree.ends[list]
         let call = finishCall(init, -1, args, tree.starts[list], tree.ends[list], INFER)
         let sty = ty(call)
         if sty.kind == TypeKind.Error {
@@ -3294,7 +3298,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let both = operands(ends[0], ends[1], INFER)
         let start = both[0]
         let end = both[1]
-        let t = sameType(start, end, "..", tree.starts[head])
+        let t = sameType(start, end, "..", tree.starts[head], tree.ends[head])
         if t.kind != TypeKind.Int and t.kind != TypeKind.Error {
             notYetSaid(tree.starts[head], tree.ends[head], "`for` over a range of `${show(t)}`")
         }
@@ -4848,8 +4852,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let value = both[0]
         let lo = both[1]
         let hi = expr(ends[1], hintOf(ty(value)))
-        let t = sameType(value, lo, "in", start)
-        let t2 = sameType(value, hi, "in", start)
+        let t = sameType(value, lo, "in", start, end)
+        let t2 = sameType(value, hi, "in", start, end)
         if t.kind == TypeKind.Error or t2.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -4898,7 +4902,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let both = operands(lhs, bound, INFER)
         let value = both[0]
         let b = both[1]
-        let t = sameType(value, b, "in", start)
+        let t = sameType(value, b, "in", start, end)
         if t.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -6082,7 +6086,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             params.add(addLocal(itName, t, false, false))
         } else {
             if wp != null and wp.count != written.count {
-                error(start, "this lambda takes ${written.count} parameter${if written.count == 1 then "" else "s"}, and ${wp.count} ${if wp.count == 1 then "is" else "are"} expected")
+                error(start, "this lambda takes ${written.count} parameter${if written.count == 1 then "" else "s"}, and ${wp.count} ${if wp.count == 1 then "is" else "are"} expected", end)
                 ok = false
             }
             var i = 0
@@ -6223,7 +6227,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if (marks & SHARED) != 0 {
-            self.checkSharedCaptures(captures, start)
+            self.checkSharedCaptures(captures, start, end)
         }
         let e = alloc(E_LAMBDA, types.marked(ptys, r, marks), start, end)
         e.items = params
@@ -6661,6 +6665,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let outerTargs = explicitTargs
         let outerAt = explicitAt
+        let outerEnd = explicitEnd
         explicitTargs = null
         let ta = tree.child(node, Kind.TYPE_ARGS)
         var wholes: List<Within> = []
@@ -6674,6 +6679,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             explicitTargs = tys
             written = tys
             explicitAt = tree.starts[ta]
+            explicitEnd = tree.ends[ta]
         }
         let outerExtra = extraArg
         extraArg = trailing
@@ -6683,7 +6689,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         extraArg = outerExtra
         if explicitTargs != null {
-            error(explicitAt, "type arguments are given only to a generic function or type")
+            error(explicitAt, "type arguments are given only to a generic function or type", explicitEnd)
         } else if wholes.any({ w -> not w.isNone }) and not self.aroundWrapped() and ty(e).kind != TypeKind.Error {
             let x = body.exprs[e]
             let made = if x.kind == E_CALL then ck.expansions[x.a] else null
@@ -6695,6 +6701,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         explicitTargs = outerTargs
         explicitAt = outerAt
+        explicitEnd = outerEnd
         return e
     }
 
@@ -7242,7 +7249,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let e = expr(exprs[0], want(STR))
             let text = self.knownText(e)
             if text != null {
-                error(start, text)
+                error(start, text, end)
             } else {
                 error(start, "`compileError` takes text the compiler knows", end, "write a string, with reflection such as `\${T.name}` inside")
             }
@@ -7718,7 +7725,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let ta = tree.child(base, Kind.TYPE_ARGS)
         let tat = if ta >= 0 then tree.starts[ta] else tree.starts[base]
         if targs.count != wanted {
-            error(tat, "`$adtName` takes $wanted type argument${if wanted == 1 then "" else "s"}, and ${targs.count} ${if targs.count == 1 then "is" else "are"} given")
+            error(tat, "`$adtName` takes $wanted type argument${if wanted == 1 then "" else "s"}, and ${targs.count} ${if targs.count == 1 then "is" else "are"} given", if ta >= 0 then tree.ends[ta] else tree.ends[base])
             return errorExpr(start, end)
         }
         return self.staticCallAt(adt, targs, tat, name, nameAt, args, start, end, expect)
@@ -7765,6 +7772,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if name == "checked" and self.hasChecked(adt) {
                 explicitTargs = targs
                 explicitAt = tat
+                explicitEnd = -1
                 let made = itemCall(ItemRef(ITEM_ADT, adt), adtName, nameAt, args, start, end, INFER)
                 explicitTargs = null
                 return self.checkedCall(made, start, end)
@@ -8688,6 +8696,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun finishCallArgs(f: Int, receiver: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
         let explicit = explicitTargs
         let explicitWhere = explicitAt
+        let explicitTo = explicitEnd
         explicitTargs = null
         let fd = program.funcs[f]
         // The receiver of a method a class inherits, seen as an instance
@@ -8755,7 +8764,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if own.count != explicit.count {
                 let n = own.count
-                error(explicitWhere, "`${fd.name}` takes $n type argument${if n == 1 then "" else "s"}, and ${explicit.count} ${if explicit.count == 1 then "is" else "are"} given")
+                error(explicitWhere, "`${fd.name}` takes $n type argument${if n == 1 then "" else "s"}, and ${explicit.count} ${if explicit.count == 1 then "is" else "are"} given", explicitTo)
             }
             var i = 0
             while i < own.count and i < explicit.count {
@@ -8766,7 +8775,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     let pd = program.params[p]
                     let want = if pd.size then "a compile-time integer" else "a type"
                     let got = if pd.size then "a type" else "a compile-time integer"
-                    error(explicitWhere, "`${pd.name}` of `${fd.name}` is $want, and `${show(t)}` is $got")
+                    error(explicitWhere, "`${pd.name}` of `${fd.name}` is $want, and `${show(t)}` is $got", explicitTo)
                 } else {
                     inf.set(p, t)
                 }
@@ -8850,7 +8859,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let t = inf.apply(types, r)
         let targs = inf.solution()
         self.checkBounds(fd.name, generics, targs, start, end)
-        self.checkPtrElem(f, targs, start)
+        self.checkPtrElem(f, targs, start, end)
         written = self.dependentDefaults(f, written, inf, start, end)
         self.holdObject(f, receiver)
         // A reflective member found by the type of a value: the call names
@@ -9601,7 +9610,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var placeStart: List<Int> = []
         var placeRoot: List<Int> = []
         var placePath: List<List<Int>> = []
-        var placeAt: List<Int> = []
+        var placeArg: List<Int> = []
         var deferredIndex: List<Int> = []
         var deferredExpr: List<Int> = []
         var deferredNode: List<Int> = []
@@ -9671,7 +9680,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 if positional > params.count and cVar and not amps[here] {
                     let v = expr(e, INFER)
-                    if not self.cVararg(v, tree.starts[a]) {
+                    if not self.cVararg(v, tree.starts[a], tree.ends[a]) {
                         ok = false
                     }
                     items.add(v)
@@ -9725,7 +9734,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 placeStart.add(firstExpr)
                 placeRoot.add(if place.count > 0 then place[0] else -1)
                 placePath.add(if place.count > 0 then place.drop(1) else [])
-                placeAt.add(tree.starts[a])
+                placeArg.add(a)
                 if given[index] >= 0 {
                     errorAt(a, "`$pname` is given twice")
                     ok = false
@@ -9746,7 +9755,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 placeStart.add(firstExpr)
                 placeRoot.add(-1)
                 placePath.add([])
-                placeAt.add(tree.starts[a])
+                placeArg.add(a)
                 given[index] = v
                 items.add(v)
                 places.add(index)
@@ -9780,13 +9789,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             placeStart.add(firstExpr)
             placeRoot.add(-1)
             placePath.add([])
-            placeAt.add(tree.starts[a])
+            placeArg.add(a)
             given[index] = v
             items.add(v)
             places.add(index)
         }
         if ok {
-            self.checkExclusive(placeStart, placeRoot, placePath, placeAt)
+            self.checkExclusive(placeStart, placeRoot, placePath, placeArg)
         }
         var d = 0
         while d < deferredIndex.count {
@@ -10079,7 +10088,7 @@ extend BodyCk {
             return self.errorExpr(start, end)
         }
         if got.startsWith("-") {
-            self.error(x.start, "cannot embed `$path`: ${got.drop(1)}")
+            self.error(x.start, "cannot embed `$path`: ${got.drop(1)}", x.end)
             return self.errorExpr(start, end)
         }
         let hex = got.drop(1)

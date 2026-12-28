@@ -38,9 +38,10 @@
 //!
 //! The compiler written in Dovy has the same pass (`compiler/src/mir/effects.dovy`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Loc;
+use crate::fast::{HashMap, HashSet};
 use crate::letgo::LetGo;
 use crate::{
     Base, BinOp, Callee, Const, FuncId, LocalId, Num, Operand, Place, Program, RuntimeFn, Rvalue, Stmt, Terminator,
@@ -266,7 +267,66 @@ pub(crate) enum From {
     Any,
 }
 
-pub(crate) type Froms = BTreeSet<From>;
+/// Some of these, sorted: most often one, which takes no memory apart.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Froms {
+    #[default]
+    None,
+    One(From),
+    Many(Vec<From>),
+}
+
+impl Froms {
+    fn all(&self) -> &[From] {
+        match self {
+            Froms::None => &[],
+            Froms::One(one) => std::slice::from_ref(one),
+            Froms::Many(all) => all,
+        }
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, From> {
+        self.all().iter()
+    }
+
+    fn insert(&mut self, from: From) {
+        let Err(at) = self.all().binary_search(&from) else { return };
+        match self {
+            Froms::None => *self = Froms::One(from),
+            Froms::One(one) => *self = Froms::Many(if at == 0 { vec![from, *one] } else { vec![*one, from] }),
+            Froms::Many(all) => all.insert(at, from),
+        }
+    }
+
+    fn remove(&mut self, from: From) {
+        match self {
+            Froms::One(one) if *one == from => *self = Froms::None,
+            Froms::Many(all) => all.retain(|f| *f != from),
+            _ => {}
+        }
+    }
+}
+
+impl std::convert::From<[From; 1]> for Froms {
+    fn from([one]: [From; 1]) -> Froms {
+        Froms::One(one)
+    }
+}
+
+impl Extend<From> for Froms {
+    fn extend<I: IntoIterator<Item = From>>(&mut self, more: I) {
+        more.into_iter().for_each(|f| self.insert(f));
+    }
+}
+
+impl<'a> IntoIterator for &'a Froms {
+    type Item = &'a From;
+    type IntoIter = std::slice::Iter<'a, From>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
 
 /// The function values a function may call that are given to it: the
 /// parameters, its own or those of the function whose lambda it is, each
@@ -340,10 +400,17 @@ fn proved(program: &Program, bare: bool) -> (Vec<Breach>, crate::lockorder::Firs
         // What a `@NoCopy` function runs copies no buffer, so there making a
         // list's block unshared counts nothing.
         let once = (effect == Effect::Count).then(|| solve(program, &ends, effect, false, None, None));
-        let all = solve(program, &ends, effect, true, once.as_ref(), None);
-        if effect == Effect::Park && locks {
-            out.extend(under_locks(program, &ends, &all, &mut firsts));
-        }
+        let all = if effect == Effect::Park && locks {
+            // One reading for what parks at all and for what parks under a
+            // lock of its own object.
+            let (steps, found, waiting) = read(program, &ends, effect, true, None, false);
+            let strict = Found { why: waiting, open: found.open.clone(), types: found.types.clone() };
+            let all = settle(program, effect, &steps, found, None);
+            out.extend(under_locks(program, &ends, &all, &mut firsts, steps, strict));
+            all
+        } else {
+            solve(program, &ends, effect, true, once.as_ref(), None)
+        };
         out.extend(marked.into_iter().filter_map(|f| {
             let found = once.as_ref().filter(|_| program.functions[f.0 as usize].marks.no_copy).unwrap_or(&all);
             breach(program, found, effect, f)
@@ -351,7 +418,7 @@ fn proved(program: &Program, bare: bool) -> (Vec<Breach>, crate::lockorder::Firs
     }
     out.sort_by_key(|b| (b.func.0, b.effect));
     // Instances of one generic function: one breach for each place.
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::default();
     out.retain(|b| {
         let loc = program.functions[b.func.0 as usize].loc;
         seen.insert((loc.file, loc.line, loc.col, b.effect, b.at.is_some()))
@@ -468,7 +535,7 @@ fn path(program: &Program, found: &Found, f: FuncId) -> Option<String> {
     let mut parts = Vec::new();
     let mut at = f;
     let mut given = !found.why.contains_key(&f);
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     loop {
         let name = &program.functions[at.0 as usize].name;
         // Nor have the functions the compiler makes for what is let go of,
@@ -500,7 +567,7 @@ fn path(program: &Program, found: &Found, f: FuncId) -> Option<String> {
 type Returned = HashMap<FuncId, Froms>;
 
 fn returned(program: &Program, effect: Effect) -> Returned {
-    let mut out = Returned::new();
+    let mut out = Returned::default();
     let mut more = effect == Effect::Lock;
     while more {
         more = false;
@@ -510,7 +577,7 @@ fn returned(program: &Program, effect: Effect) -> Returned {
             if out.contains_key(&me) {
                 continue;
             }
-            let Some(all) = held(program, me, effect, &out).remove(&r) else { continue };
+            let all = std::mem::take(&mut held(program, me, effect, &out)[r.0 as usize]);
             let seen = |x: &From| matches!(x, From::Func(_) | From::Free) || matches!(x, From::Param(o, _) if *o == me);
             if all.iter().all(seen) && all.iter().any(|x| *x != From::Free) {
                 out.insert(me, all);
@@ -522,34 +589,37 @@ fn returned(program: &Program, effect: Effect) -> Returned {
 }
 
 /// Where what `f` holds in each local whose first word is the address of a
-/// function comes from.
-fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> HashMap<LocalId, Froms> {
+/// function comes from: nothing for one that is not known.
+fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> Vec<Froms> {
     let f = &program.functions[me.0 as usize];
-    let mut out: HashMap<LocalId, Froms> = HashMap::new();
+    // What a list holds is as a local of its own, after those of `f`.
+    let lists = if effect == Effect::Lock { crate::listed::lists(f) } else { Vec::new() };
+    let mut out = vec![Froms::None; f.locals.len() + lists.len()];
     // Copies between locals, and from one to the other.
     let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
     for (i, p) in f.params.iter().enumerate() {
-        out.entry(*p).or_default().insert(if f.by_ref.contains_key(p) { From::Any } else { From::Param(me, i) });
+        out[p.0 as usize].insert(if f.by_ref.contains_key(p) { From::Any } else { From::Param(me, i) });
     }
     for l in &f.marks.vars {
-        out.entry(*l).or_default().insert(From::Any);
+        out[l.0 as usize].insert(From::Any);
     }
-    // What a list holds is as a local of its own.
-    let lists = if effect == Effect::Lock { crate::listed::lists(f) } else { Vec::new() };
-    let mut listed: HashMap<LocalId, LocalId> = HashMap::new();
+    let mut listed: HashMap<LocalId, LocalId> = HashMap::default();
     for (i, list) in lists.iter().enumerate() {
         let l = LocalId((f.locals.len() + i) as u32);
-        out.entry(l).or_default();
+        // Of a list that stays empty nothing is called.
+        if list.stored.is_empty() {
+            out[l.0 as usize].insert(From::Free);
+        }
         listed.extend(list.elements.iter().map(|e| (*e, l)));
         copies.extend(list.stored.iter().map(|s| (l, *s)));
     }
     let mut put = |p: &Place, from: From| {
         if let Base::Local(l) = p.base {
-            out.entry(l).or_default().insert(from);
+            out[l.0 as usize].insert(from);
         }
     };
     // Read from a place or given back by a call, in one place only.
-    let mut once: HashSet<LocalId> = HashSet::new();
+    let mut once: HashSet<LocalId> = HashSet::default();
     let mut got = |p: &Place| match p.base {
         Base::Local(l) if effect == Effect::Lock && p.offset == 0 && once.insert(l) => From::Local(me, l),
         _ => From::Any,
@@ -630,15 +700,27 @@ fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> H
     loop {
         let mut changed = false;
         for (to, from) in &copies {
-            let all = out.get(from).cloned().unwrap_or_else(|| [From::Any].into());
-            let to = out.entry(*to).or_default();
-            let before = to.len();
-            to.extend(all);
-            changed |= to.len() != before;
+            // What a list holds is not known yet: later, in another turn.
+            if from.0 as usize >= f.locals.len() && out[from.0 as usize].iter().len() == 0 {
+                continue;
+            }
+            let all = known(&out, *from);
+            let to = &mut out[to.0 as usize];
+            let before = to.iter().len();
+            to.extend(all.iter().copied());
+            changed |= to.iter().len() != before;
         }
         if !changed {
             return out;
         }
+    }
+}
+
+/// Where what `l` holds comes from, as [`held`] found.
+fn known(held: &[Froms], l: LocalId) -> Froms {
+    match &held[l.0 as usize] {
+        Froms::None => Froms::One(From::Any),
+        all => all.clone(),
     }
 }
 
@@ -680,14 +762,21 @@ fn solve(
     once: Option<&Found>,
     any: Option<&Found>,
 ) -> Found {
-    let (steps, found) = read(program, ends, effect, copies, once, any.is_some());
+    let (steps, found, _) = read(program, ends, effect, copies, once, any.is_some());
     settle(program, effect, &steps, found, any)
 }
 
 /// What each function does, in the order it is written, each with where.
 pub(crate) type Steps = Vec<Vec<(Step, Loc)>>;
 
-/// The steps of every function, and what each does by itself.
+/// What reading one function gives: its steps, what it does by itself,
+/// the same when a wait on its own object counts, and what the lambdas it
+/// makes captured.
+type Read = (Vec<(Step, Loc)>, Option<Why>, Option<Why>, Vec<((FuncId, u32), Froms)>);
+
+/// The steps of every function, and what each does by itself. For
+/// [`Effect::Park`] without `own_waits`, also what each does by itself
+/// with it: the steps are the same.
 fn read(
     program: &Program,
     ends: &LetGo,
@@ -695,40 +784,35 @@ fn read(
     copies: bool,
     once: Option<&Found>,
     own_waits: bool,
-) -> (Steps, Found) {
+) -> (Steps, Found, HashMap<FuncId, Why>) {
     let count = program.functions.len();
     // What letting go of a value runs when it may be of several types.
     let several: HashSet<FuncId> = match effect {
         Effect::Lock => program.let_go_several.iter().copied().collect(),
-        _ => HashSet::new(),
+        _ => HashSet::default(),
     };
     let returned = returned(program, effect);
-    let mut why: HashMap<FuncId, Why> = HashMap::new();
-    let mut open: Open = HashMap::new();
-    let mut steps: Steps = Vec::with_capacity(count);
-    // What each lambda captured, by its offset, over the places that make it.
-    let mut captured: HashMap<(FuncId, u32), Froms> = HashMap::new();
-    for (i, f) in program.functions.iter().enumerate() {
+    // Each function is read by itself, so they are read on several
+    // threads, and what was read is put together in their order.
+    let one = |i: usize| -> Read {
+        let f = &program.functions[i];
         let me = FuncId(i as u32);
-        if f.marks.no_copy
-            && let Some(once) = once
-        {
-            why.extend(once.why.get(&me).map(|w| (me, w.clone())));
-            open.extend(once.open.get(&me).map(|o| (me, o.clone())));
-            steps.push(Vec::new());
-            continue;
+        // What each lambda captured, by its offset.
+        let mut captured: Vec<((FuncId, u32), Froms)> = Vec::new();
+        if f.marks.no_copy && once.is_some() {
+            return (Vec::new(), None, None, captured);
         }
         let held = held(program, me, effect, &returned);
         let from = |p: &Place| match source(f, me, p, effect) {
             Ok(from) => Froms::from([from]),
-            Err(l) => held.get(&l).cloned().unwrap_or_else(|| [From::Any].into()),
+            Err(l) => known(&held, l),
         };
         for (lambda, env) in closures(f) {
             for s in f.blocks.iter().flat_map(|b| &b.stmts) {
                 if let Stmt::Copy { dst: Place { base: Base::Deref(e), offset, .. }, src } = &s.kind
                     && *e == env
                 {
-                    captured.entry((lambda, *offset)).or_default().extend(from(src));
+                    captured.push(((lambda, *offset), from(src)));
                 }
                 // A reference, for whose lock is taken.
                 if effect == Effect::Lock
@@ -739,7 +823,7 @@ fn read(
                         Rvalue::Use(Operand::Copy(src)) => from(src),
                         _ => [From::Any].into(),
                     };
-                    captured.entry((lambda, *offset)).or_default().extend(held);
+                    captured.push(((lambda, *offset), held));
                 }
             }
         }
@@ -765,16 +849,17 @@ fn read(
             runs
         };
         let mut here: Option<String> = None;
+        // With `own_waits`, when it was not asked for.
+        let mut waits: Option<String> = None;
         // What parks by itself is known by its name, not by what it does.
         if effect == Effect::Park
             && let Some(name) = &f.marks.parks
         {
-            why.insert(me, Why::Here(format!("`{name}`")));
-            steps.push(mine);
-            continue;
+            let why = Why::Here(format!("`{name}`"));
+            return (mine, Some(why.clone()), Some(why), captured);
         }
         let doomed = if effect == Effect::Alloc { failing_blocks(f, ends.bare) } else { Vec::new() };
-        let counted = if effect == Effect::Fail { counted_steps(f) } else { HashSet::new() };
+        let counted = if effect == Effect::Fail { counted_steps(f) } else { HashSet::default() };
         for (b, block) in f.blocks.iter().enumerate() {
             // The text of a failure is made once the function has failed,
             // so it says nothing of what the function does. A program with
@@ -823,6 +908,13 @@ fn read(
                                 && let Some(Operand::Const(Const::FuncAddr(g))) = args.get(3)
                             {
                                 mine.push((Step::LetGo(*g, true), s.loc));
+                            }
+                            if effect == Effect::Park
+                                && !own_waits
+                                && waits.is_none()
+                                && let Some(what) = parking(*rt, f.marks.object.is_some())
+                            {
+                                waits = Some(what.to_string());
                             }
                             if here.is_none()
                                 && let Some(what) = match effect {
@@ -897,12 +989,30 @@ fn read(
                 }
             }
         }
-        if let Some(w) = here {
-            why.insert(me, Why::Here(w));
+        (mine, here.map(Why::Here), waits.map(Why::Here), captured)
+    };
+    let mut why: HashMap<FuncId, Why> = HashMap::default();
+    let mut open: Open = HashMap::default();
+    let mut steps: Steps = Vec::with_capacity(count);
+    // What each lambda captured, by its offset, over the places that make it.
+    let mut captured: HashMap<(FuncId, u32), Froms> = HashMap::default();
+    let mut waiting: HashMap<FuncId, Why> = HashMap::default();
+    for (i, (mine, here, waits, caught)) in crate::each::in_order(count, one).into_iter().enumerate() {
+        let me = FuncId(i as u32);
+        if program.functions[i].marks.no_copy
+            && let Some(once) = once
+        {
+            why.extend(once.why.get(&me).map(|w| (me, w.clone())));
+            open.extend(once.open.get(&me).map(|o| (me, o.clone())));
+        }
+        why.extend(here.map(|w| (me, w)));
+        waiting.extend(waits.map(|w| (me, w)));
+        for (k, froms) in caught {
+            captured.entry(k).or_default().extend(froms.iter().copied());
         }
         steps.push(mine);
     }
-    let mut types: HashMap<(FuncId, usize), u32> = HashMap::new();
+    let mut types: HashMap<(FuncId, usize), u32> = HashMap::default();
     for (s, _) in steps.iter_mut().flatten() {
         let (Step::Call(_, args, _) | Step::Value(_, args, ..)) = s else { continue };
         args.iter_mut().for_each(|a| uncapture(&captured, a));
@@ -917,11 +1027,11 @@ fn read(
             }
         }
     }
-    (steps, Found { why, open, types })
+    (steps, Found { why, open, types }, waiting)
 }
 /// The lambdas of the program, by the number of their type.
 fn lambdas(program: &Program) -> HashMap<u32, Vec<FuncId>> {
-    let mut out: HashMap<u32, Vec<FuncId>> = HashMap::new();
+    let mut out: HashMap<u32, Vec<FuncId>> = HashMap::default();
     for (i, f) in program.functions.iter().enumerate() {
         if let Some(ty) = f.marks.lambda {
             out.entry(ty).or_default().push(FuncId(i as u32));
@@ -932,7 +1042,7 @@ fn lambdas(program: &Program) -> HashMap<u32, Vec<FuncId>> {
 
 /// What the steps make each function do, to a fixed point.
 fn settle(program: &Program, effect: Effect, steps: &Steps, mut found: Found, any: Option<&Found>) -> Found {
-    let lambdas = if effect == Effect::Park { lambdas(program) } else { HashMap::new() };
+    let lambdas = if effect == Effect::Park { lambdas(program) } else { HashMap::default() };
     loop {
         let mut opened: Vec<(FuncId, (FuncId, usize), Why)> = Vec::new();
         let mut typed: Vec<((FuncId, usize), u32)> = Vec::new();
@@ -1101,7 +1211,7 @@ impl<'a> Run<'a> {
 /// The lambdas `f` makes, each with the local that points to the block of
 /// what it captures.
 pub(crate) fn closures(f: &crate::Function) -> Vec<(FuncId, LocalId)> {
-    let mut code: HashMap<LocalId, FuncId> = HashMap::new();
+    let mut code: HashMap<LocalId, FuncId> = HashMap::default();
     let mut out = Vec::new();
     for s in f.blocks.iter().flat_map(|b| &b.stmts) {
         match &s.kind {
@@ -1125,13 +1235,13 @@ pub(crate) fn closures(f: &crate::Function) -> Vec<(FuncId, LocalId)> {
 fn uncapture(captured: &HashMap<(FuncId, u32), Froms>, froms: &mut Froms) {
     let mut seen: BTreeSet<From> = BTreeSet::new();
     while let Some(c) = froms.iter().find(|x| matches!(x, From::Capture(..))).copied() {
-        froms.remove(&c);
+        froms.remove(c);
         let From::Capture(f, at) = c else { continue };
         if !seen.insert(c) {
             continue;
         }
         match captured.get(&(f, at)) {
-            Some(all) => froms.extend(all.iter().filter(|x| !seen.contains(x))),
+            Some(all) => froms.extend(all.iter().filter(|x| !seen.contains(x)).copied()),
             None => {
                 froms.insert(From::Any);
             }
@@ -1220,7 +1330,7 @@ fn counts(
 /// takes lists made here, whose address nothing but the runtime is given.
 /// A second holder would have been counted, and is found where it is.
 fn made_here(f: &crate::Function, l: LocalId) -> bool {
-    let mut seen = HashSet::from([l]);
+    let mut seen = HashSet::from_iter([l]);
     let mut queue = vec![l];
     while let Some(l) = queue.pop() {
         if f.params.contains(&l) || f.locals[l.0 as usize] != crate::MTy::Ptr {
@@ -1428,7 +1538,7 @@ fn run_under_locks(
     any: &Found,
     pairs: &HashSet<FuncId>,
 ) -> HashMap<FuncId, BTreeMap<usize, String>> {
-    let mut under: HashMap<FuncId, BTreeMap<usize, String>> = HashMap::new();
+    let mut under: HashMap<FuncId, BTreeMap<usize, String>> = HashMap::default();
     for (i, f) in program.functions.iter().enumerate() {
         let me = FuncId(i as u32);
         if f.marks.no_suspend.is_some() {
@@ -1484,8 +1594,14 @@ fn run_under_locks(
 
 /// The errors of what may park while it holds the lock of an object
 /// (chapter 11.6), in calls that are not written: one for each function.
-fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate::lockorder::Firsts) -> Vec<Breach> {
-    let (steps, found) = read(program, ends, Effect::Park, true, None, true);
+fn under_locks(
+    program: &Program,
+    ends: &LetGo,
+    any: &Found,
+    firsts: &mut crate::lockorder::Firsts,
+    steps: Steps,
+    found: Found,
+) -> Vec<Breach> {
     let strict = settle(program, Effect::Park, &steps, found, Some(any));
     let lambdas = lambdas(program);
     // `locked(a, b) { ... }`.
@@ -1542,7 +1658,7 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate:
         out.push(Breach { func: me, effect: Effect::Park, message: what, help, at: Some(at), possible: false });
     }
     if !program.locks.names.is_empty() {
-        let (steps, found) = read(program, ends, Effect::Lock, true, None, false);
+        let (steps, found, _) = read(program, ends, Effect::Lock, true, None, false);
         let calls = settle(program, Effect::Lock, &steps, found, None);
         let (cycles, order) = crate::lockorder::cycles(program, &steps, &calls, &lambdas);
         out.extend(cycles);
@@ -1566,7 +1682,7 @@ fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
         Base::Local(l) if p.offset == 0 => Some(l),
         _ => None,
     };
-    let mut taken: HashSet<LocalId> = HashSet::new();
+    let mut taken: HashSet<LocalId> = HashSet::default();
     let mut note = |o: &Operand| {
         if let Operand::Addr(p) = o
             && let Base::Local(l) = p.base
@@ -1574,7 +1690,7 @@ fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
             taken.insert(l);
         }
     };
-    let mut handlers: HashSet<usize> = HashSet::new();
+    let mut handlers: HashSet<usize> = HashSet::default();
     for block in &f.blocks {
         handlers.extend(block.unwind.map(|b| b.0 as usize));
         for s in &block.stmts {
@@ -1687,7 +1803,7 @@ fn counted_steps(f: &crate::Function) -> HashSet<(usize, usize)> {
             }
         }
     }
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for (b, facts) in at_start.into_iter().enumerate() {
         let Some(facts) = facts else { continue };
         let mut proven = Vec::new();

@@ -15,7 +15,9 @@
 //! plus a byte offset.
 
 pub mod counts;
+mod each;
 pub mod effects;
+mod fast;
 mod held;
 mod lambdas;
 mod lent;
@@ -735,14 +737,14 @@ pub struct Statement {
     pub unwind: Option<BlockId>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Base {
     Local(LocalId),
     /// The memory a pointer local points to.
     Deref(LocalId),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Place {
     pub base: Base,
     pub offset: u32,

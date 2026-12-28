@@ -41,6 +41,10 @@ fun writable(a: Analysis, f: Action): Bool =
 fun fixesOf(a: Analysis, problems: List<LspProblem>, i: Int): List<Action> {
     let p = problems[i]
     var out: List<Action> = []
+    // What an annotation made stands after the text of the file.
+    if p.end > a.files[p.file].text.byteCount {
+        return out
+    }
     for x in actionsAt(a, problems, p.file, p.start, p.end) {
         if x.problem == i and x.fixClass != "" {
             out.add(x)

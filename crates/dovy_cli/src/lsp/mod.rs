@@ -603,6 +603,7 @@ impl Server {
         });
         p.session.set_tests(view);
         p.session.library = p.unit.library || p.unit.package_only;
+        dovy_hir::embed::set_embeds(crate::project::embeds_in(&p.unit, texts.iter().map(String::as_str)));
         let (hir, diags) = p.run(&texts);
         let parses = p.session.parses();
         let mut files = Vec::new();

@@ -4111,6 +4111,15 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         }
         assert_eq!(same(&[file, "--costs", name]).0, Some(0), "{file}");
     }
+    for (file, text, name) in [
+        ("made.dovy", include_str!("costs/made.dovy"), "all"),
+        ("fused.dovy", include_str!("../../../tests/conformance/run/fused_kernels.dovy"), "main"),
+    ] {
+        for who in ["rust", "dovyc"] {
+            write(&base.join(format!("by-{who}")), file, text);
+        }
+        assert_eq!(same(&[file, "--costs", name, "--deep"]).0, Some(0), "{file}");
+    }
     // And which conditions are proved, and by what (32.12).
     let listing = include_str!("facts/listing.dovy");
     for who in ["rust", "dovyc"] {

@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The code that annotations make: its costs are where it is written, and
+// otherwise at what asked for it (chapter 33.1).
+
+import math.diff.valueAndGrad
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("> ${target.name}")
+        call.proceed()
+    }
+}
+
+annotation Made on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.addMethod(quote {
+            fun label(): String = "a ${target.name}".upper() + "!"
+        })
+    }
+}
+
+@Logged
+fun twice(n: Int): Int = n * 2
+
+@Made
+@Data
+class Person(pub let id: Int, pub let name: String)
+
+@Made
+value Plain(pub id: Int)
+
+@Builder
+class Sent<T>(pub item: T, pub count: Int = 1)
+
+@Differentiable
+fun cube(x: f64): f64 = x * x * x
+
+fun sent(): Result<Sent<Int>, BuildError> {
+    let b: SentBuilder<Int> = Sent.builder()
+    return b.item(1).build()
+}
+
+fun all() {
+    print(twice(2))
+    print(Person(1, "Ada"))
+    print(Plain(1).label())
+    print(sent())
+    print(valueAndGrad(cube)(3.0))
+}
+
+fun main() {
+    all()
+}

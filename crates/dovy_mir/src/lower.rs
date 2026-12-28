@@ -1659,6 +1659,13 @@ impl<'a> Lower<'a> {
     }
 }
 
+/// What a handler releases first: a variable, or a temporary.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Owner {
+    Var(LocalId, Ty),
+    Temp(Place, Ty),
+}
+
 /// A loop being lowered: where `continue` and `break` go, and the depths
 /// of the ownership scopes they leave.
 #[derive(Debug, Clone, Copy)]
@@ -1748,7 +1755,7 @@ struct FnLower<'l, 'a> {
     cell_locals: HashSet<LocalId>,
     /// The failure handlers made so far, by the ownership state they
     /// release (see `unwind`).
-    handlers: HashMap<String, BlockId>,
+    handlers: crate::fast::HashMap<Option<(BlockId, Owner)>, BlockId>,
     /// Lowering a handler, whose own code raises nothing.
     in_handler: bool,
     /// The `use` variables, with the `close()` call each runs.
@@ -1943,7 +1950,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             reading: false,
             holding: None,
             cell_locals: HashSet::new(),
-            handlers: HashMap::new(),
+            handlers: Default::default(),
             in_handler: false,
             uses: HashMap::new(),
             forced_unwind: None,

@@ -352,7 +352,7 @@ class CostReport(internal c: CostPass) {
             }
             n += 1
         }
-        return out.items
+        return out.items.sortedBy { i -> i.line }
     }
 
     // Whether the buffer is copied for certain: a `let` holds it, and is

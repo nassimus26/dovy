@@ -13,9 +13,10 @@
 //! The compiler written in Dovy has the same
 //! (`compiler/src/mir/lambdas.dovy`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::effects::{What, closures, methods};
+use crate::fast::{HashMap, HashSet};
 use crate::letgo::LetGo;
 use crate::{Base, Callee, Const, FuncId, LocalId, Operand, Place, Program, RuntimeFn, Rvalue, Stmt};
 
@@ -110,8 +111,9 @@ enum Ask {
 
 struct Flow<'a> {
     program: &'a Program,
-    /// What is written to each local of each function.
-    locals: Vec<HashMap<LocalId, Vec<Write<'a>>>>,
+    /// What is written to each local of each function, in the order of the
+    /// locals.
+    locals: Vec<Vec<(LocalId, Write<'a>)>>,
     /// And to the block of each lambda, and to the fields of each class,
     /// with the function that does.
     captured: HashMap<FuncId, Vec<(FuncId, Write<'a>)>>,
@@ -151,12 +153,12 @@ struct Block {
 /// What the block of each lambda holds, for those that hold something that
 /// may come to one of `closes`, or a function value.
 fn blocks(program: &Program, flow: &Flow, closes: &HashSet<FuncId>) -> BTreeMap<FuncId, Block> {
-    let mut known: HashMap<FuncId, bool> = HashMap::new();
+    let mut known: HashMap<FuncId, bool> = HashMap::default();
     let mut runs = |k: u32| -> Vec<FuncId> {
         let all = program.let_go.get(k as usize).into_iter().flatten().copied();
         all.filter(|g| *known.entry(*g).or_insert_with(|| comes_to(program, *g, closes))).collect()
     };
-    let mut has: HashMap<FuncId, bool> = HashMap::new();
+    let mut has: HashMap<FuncId, bool> = HashMap::default();
     let mut holds = |k: u32| {
         let all = program.let_go.get(k as usize).into_iter().flatten();
         all.fold(false, |any, g| any | *has.entry(*g).or_insert_with(|| has_values(program, *g)))
@@ -197,7 +199,7 @@ fn blocks(program: &Program, flow: &Flow, closes: &HashSet<FuncId>) -> BTreeMap<
 
 /// Whether `f`, or what it lets go of, lets go of a function value.
 fn has_values(program: &Program, f: FuncId) -> bool {
-    let mut seen = HashSet::from([f]);
+    let mut seen = HashSet::from_iter([f]);
     let mut todo = vec![f];
     while let Some(g) = todo.pop() {
         let marks = &program.functions[g.0 as usize].marks;
@@ -212,7 +214,7 @@ fn has_values(program: &Program, f: FuncId) -> bool {
 
 /// Whether what `f` lets go of may come to one of `closes`.
 fn comes_to(program: &Program, f: FuncId, closes: &HashSet<FuncId>) -> bool {
-    let mut seen = HashSet::from([f]);
+    let mut seen = HashSet::from_iter([f]);
     let mut todo = vec![f];
     while let Some(g) = todo.pop() {
         if closes.contains(&g) {
@@ -253,23 +255,23 @@ impl<'a> Flow<'a> {
         let mut out = Flow {
             program,
             locals: Vec::with_capacity(program.functions.len()),
-            captured: HashMap::new(),
-            fields: HashMap::new(),
-            drops: HashMap::new(),
-            calls: HashMap::new(),
-            known: HashMap::new(),
+            captured: HashMap::default(),
+            fields: HashMap::default(),
+            drops: HashMap::default(),
+            calls: HashMap::default(),
+            known: HashMap::default(),
             open: Vec::new(),
-            reached: HashMap::new(),
+            reached: HashMap::default(),
             envs: Vec::with_capacity(program.functions.len()),
-            by_type: HashMap::new(),
+            by_type: HashMap::default(),
             sites: Vec::new(),
-            stores: HashMap::new(),
-            users: HashMap::new(),
+            stores: HashMap::default(),
+            users: HashMap::default(),
         };
         for (i, f) in program.functions.iter().enumerate() {
             let me = FuncId(i as u32);
             let envs: HashMap<LocalId, FuncId> = closures(f).into_iter().map(|(l, env)| (env, l)).collect();
-            let mut locals: HashMap<LocalId, Vec<Write>> = HashMap::new();
+            let mut locals: Vec<(LocalId, Write)> = Vec::new();
             for (_, _, class) in &f.marks.objects {
                 let users = out.users.entry(*class).or_default();
                 if users.last() != Some(&me) {
@@ -309,8 +311,8 @@ impl<'a> Flow<'a> {
                         let Some(to) = dest else { continue };
                         if let (Base::Local(l), [first, more @ ..]) = (to.base, &all[..]) {
                             let size = program.size_of(to.ty);
-                            let more = more.iter().map(|g| (to.offset, size, From::Call(*g, args)));
-                            locals.entry(l).or_default().extend(more);
+                            let more = more.iter().map(|g| (l, (to.offset, size, From::Call(*g, args))));
+                            locals.extend(more);
                             (to, From::Call(*first, args))
                         } else if let Callee::Indirect(_) = callee {
                             (to, From::Made(out.sites.len() as u32 - 1))
@@ -322,7 +324,7 @@ impl<'a> Flow<'a> {
                 };
                 let write = (to.offset, program.size_of(to.ty), from);
                 match to.base {
-                    Base::Local(l) => locals.entry(l).or_default().push(write),
+                    Base::Local(l) => locals.push((l, write)),
                     Base::Deref(l) => {
                         if let Some(lambda) = envs.get(&l) {
                             out.captured.entry(*lambda).or_default().push((me, write));
@@ -332,10 +334,19 @@ impl<'a> Flow<'a> {
                     }
                 }
             }
+            // Those to one local stay in their order.
+            locals.sort_by_key(|(l, _)| *l);
             out.locals.push(locals);
             out.envs.push(envs);
         }
         out
+    }
+
+    /// Where what is written to `l` is in [`Flow::locals`].
+    fn writes(&self, f: FuncId, l: LocalId) -> std::ops::Range<usize> {
+        let all = &self.locals[f.0 as usize];
+        let start = all.partition_point(|w| w.0 < l);
+        start..start + all[start..].iter().take_while(|w| w.0 == l).count()
     }
 
     /// Where a function has the block of `l` from, other than from an
@@ -441,7 +452,7 @@ impl<'a> Flow<'a> {
 
     fn look(&mut self, f: FuncId, from: Slot) -> Origins {
         let mut out = Origins::new();
-        let mut seen = HashSet::from([from]);
+        let mut seen = HashSet::from_iter([from]);
         let mut todo = vec![from];
         while let Some((base, offset, len)) = todo.pop() {
             let l = match base {
@@ -466,7 +477,8 @@ impl<'a> Flow<'a> {
             }
             let end = offset + len.max(1);
             let mut next: Vec<Slot> = Vec::new();
-            for (at, size, from) in self.locals[f.0 as usize].get(&l).cloned().unwrap_or_default() {
+            for w in self.writes(f, l) {
+                let (at, size, from) = self.locals[f.0 as usize][w].1;
                 if end <= at || offset >= at + size {
                     continue;
                 }
@@ -602,7 +614,7 @@ impl<'a> Flow<'a> {
     fn store(&self, f: FuncId, to: Place, put: Put<'a>, out: &mut Vec<Store<'a>>) {
         let first = (to.base, to.offset, self.program.size_of(to.ty));
         let mut store = Store { slots: Vec::new(), given: Origins::new(), put };
-        let mut seen = HashSet::from([first]);
+        let mut seen = HashSet::from_iter([first]);
         let mut todo = vec![first];
         while let Some((base, offset, len)) = todo.pop() {
             let l = match base {
@@ -619,7 +631,7 @@ impl<'a> Flow<'a> {
             if let Some(k) = self.program.functions[f.0 as usize].params.iter().position(|p| *p == l) {
                 store.given.insert(Origin::Param(f, k, offset, len));
             }
-            for (at, size, from) in self.locals[f.0 as usize].get(&l).into_iter().flatten() {
+            for (_, (at, size, from)) in &self.locals[f.0 as usize][self.writes(f, l)] {
                 let (From::Place(p) | From::Inside(p)) = from else { continue };
                 if offset + len <= *at || offset >= at + size {
                     continue;
@@ -640,14 +652,14 @@ impl<'a> Flow<'a> {
             return known.clone();
         }
         let mut all = vec![from];
-        let mut ids = HashMap::from([(from, 0)]);
+        let mut ids = HashMap::from_iter([(from, 0)]);
         // The lambdas of each, and those whose lambdas are also theirs.
         let mut sets: Vec<BTreeSet<FuncId>> = Vec::new();
         let mut into: Vec<BTreeSet<usize>> = vec![BTreeSet::new()];
         // The calls of a function value that each depends on, with one place
         // the function value comes from.
         let mut calls: Vec<(usize, usize, u32)> = Vec::new();
-        let mut asked: HashSet<(usize, FuncId, u32)> = HashSet::new();
+        let mut asked: HashSet<(usize, FuncId, u32)> = HashSet::default();
         let mut node = |o: Origin, all: &mut Vec<Origin>, into: &mut Vec<BTreeSet<usize>>| {
             *ids.entry(o).or_insert_with(|| {
                 all.push(o);
@@ -887,7 +899,7 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Found {
         }
     };
     let word = program.ptr_bytes;
-    let mut out: Ends = vec![HashMap::new(); program.functions.len()];
+    let mut out: Ends = vec![HashMap::default(); program.functions.len()];
     // The parameters each function lets go of, by the offset of the value.
     let mut given: Vec<BTreeSet<Given>> = vec![BTreeSet::new(); program.functions.len()];
     // Where each does.
@@ -957,8 +969,8 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Found {
         }
     }
     // What the callers give those that promise something.
-    let mut promised: Ends = vec![HashMap::new(); program.functions.len()];
-    let mut callers: HashMap<FuncId, Vec<(FuncId, (usize, usize), &[Operand])>> = HashMap::new();
+    let mut promised: Ends = vec![HashMap::default(); program.functions.len()];
+    let mut callers: HashMap<FuncId, Vec<(FuncId, (usize, usize), &[Operand])>> = HashMap::default();
     if program.functions.iter().zip(&given).any(|(f, given)| promises(f) && !given.is_empty()) {
         for (i, f) in program.functions.iter().enumerate() {
             for (b, block) in f.blocks.iter().enumerate() {
@@ -977,7 +989,7 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Found {
         for one in &given[i] {
             let mut all: BTreeSet<FuncId> = BTreeSet::new();
             let first = (FuncId(i as u32), *one);
-            let mut seen = HashSet::from([first]);
+            let mut seen = HashSet::from_iter([first]);
             let mut todo = vec![first];
             while let Some((g, (n, inside, len))) = todo.pop() {
                 for (me, at, args) in callers.get(&g).into_iter().flatten() {

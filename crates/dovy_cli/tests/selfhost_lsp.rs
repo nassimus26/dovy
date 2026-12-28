@@ -1308,6 +1308,38 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         serde_json::from_slice::<Value>(&out.stdout).expect("JSON")
     };
     assert_eq!(json(false), json(true));
+    // Where each problem starts and ends, for problems of many kinds.
+    for name in [
+        "arrays",
+        "build_facts",
+        "c_calls",
+        "c_variadic",
+        "call_mistakes",
+        "composed_routes",
+        "cpp_callbacks",
+        "distributed",
+        "generics",
+        "inout",
+        "lambdas",
+        "locks",
+        "locks_subclass",
+        "must_consume",
+        "range_values",
+        "reflection_construct",
+        "remote_tasks",
+        "shared",
+        "simd",
+        "type_condition_computed_constant",
+        "wrapping",
+        "wrapping_refused",
+    ] {
+        let of = |rust| {
+            let out =
+                run(rust, &root().join("tests/conformance/errors"), &["check", "--json", &format!("{name}.dovy")]);
+            serde_json::from_slice::<Value>(&out.stdout).expect("JSON")
+        };
+        assert_eq!(of(false), of(true), "{name}");
+    }
     for args in [&["fix", "--dry-run", "main.dovy"][..], &["fix", "main.dovy"], &["fix", "--compiles", "main.dovy"]] {
         let rust = run(true, dirs[0].path(), args);
         let dovy = run(false, dirs[1].path(), args);

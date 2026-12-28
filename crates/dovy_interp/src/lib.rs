@@ -182,10 +182,14 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         while m.release_once(true)? {}
         m.epoch_depth = 0;
         m.adopt_ended();
+        let mut rounds = 0;
         loop {
             m.flush_retired()?;
             m.collect(true)?;
-            if !m.release_onces()? {
+            let onces = m.release_onces()?;
+            rounds += 1;
+            // As the runtime's `LAST_ROUNDS`.
+            if !onces && (m.cycles.roots.is_empty() || rounds >= 100) {
                 break;
             }
         }

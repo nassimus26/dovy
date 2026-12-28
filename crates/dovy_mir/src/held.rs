@@ -22,9 +22,8 @@
 //!
 //! The compiler written in Dovy has the same (`compiler/src/mir/held.dovy`).
 
-use std::collections::{HashMap, HashSet};
-
 use crate::effects::ListOp;
+use crate::fast::{HashMap, HashSet};
 use crate::{
     Base, BinOp, Callee, Const, Function, LocalId, MTy, Operand, Place, Program, RcKind, RuntimeFn, Rvalue, Stmt,
     Terminator,
@@ -110,7 +109,7 @@ pub(crate) fn safe(program: &Program, f: &Function, failing: &[bool]) -> Safe {
     let (cached, shown) = whole(f);
     let from = crate::letgo::came_from(f, failing);
     // How the blocks end that another goes on from alone.
-    let mut ended: HashMap<usize, State> = HashMap::new();
+    let mut ended: HashMap<usize, State> = HashMap::default();
     let mut todo: Vec<usize> = (0..f.blocks.len()).rev().filter(|b| !failing[*b] && from[*b].len() != 1).collect();
     while let Some(b) = todo.pop() {
         let mut state = match from[b][..] {
@@ -151,8 +150,8 @@ pub(crate) fn safe(program: &Program, f: &Function, failing: &[bool]) -> Safe {
 /// The locals that hold the list at a place for a whole loop, which made it
 /// its block's only user first; and those whose address is kept.
 fn whole(f: &Function) -> (Vec<(LocalId, Place)>, HashSet<u32>) {
-    let mut written: HashMap<LocalId, u32> = HashMap::new();
-    let mut shown = HashSet::new();
+    let mut written: HashMap<LocalId, u32> = HashMap::default();
+    let mut shown = HashSet::default();
     let mut cached = Vec::new();
     for block in &f.blocks {
         let mut unique: Option<Place> = None;

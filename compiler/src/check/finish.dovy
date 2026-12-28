@@ -298,7 +298,7 @@ fun factsAtCompileTime(ck: Checker): List<BodyError> {
         if body != null and src.kind != SOURCE_CONST and src.kind != SOURCE_DEFAULT and not cx.isPrelude(src.file) {
             for e in body.exprs {
                 if e.kind == E_CALL and facts[e.a] != null and not insideComptime(body, e.start, e.end) {
-                    out.add(BodyError(src.file, e.start, "`${program.funcs[e.a].name}` describes the build, so it is known only at compile time", help = "use it in a `const`, an annotation's argument such as `@Component(when = ...)`, a `comptime` block or the condition of a `comptime if`"))
+                    out.add(BodyError(src.file, e.start, "`${program.funcs[e.a].name}` describes the build, so it is known only at compile time", e.end, help = "use it in a `const`, an annotation's argument such as `@Component(when = ...)`, a `comptime` block or the condition of a `comptime if`"))
                 }
             }
         }

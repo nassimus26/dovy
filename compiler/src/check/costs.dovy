@@ -396,12 +396,17 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     internal fun nameOf(f: Int): String = program.funcs[f].name
 
     // The text the lines of `f` are those of.
-    internal fun textAt(f: Int): String = if cx.writtenFor(f) >= 0 then cx.fileText(cx.source(f).file) else cx.source(f).tree.text
+    internal fun textAt(f: Int): String = if cx.writtenFor(f) >= 0 or cx.placedOf(f) >= 0 or cx.inItsFile(f) then cx.writtenText(cx.source(f).file) else cx.source(f).tree.text
 
     // The line of a place in the file of `f`, from 1. What the compiler
     // wrote for a type costs where the type is.
     internal fun lineIn(f: Int, start: Int): Int {
         let made = cx.writtenFor(f)
+        // The code of a quote is where the quote writes it.
+        let q = cx.quotedAt(f)
+        if q != null and q.file == cx.source(f).file and start < q.origin.count {
+            return lineAt(textAt(f), q.origin[start])
+        }
         return lineAt(textAt(f), if made >= 0 then made else start)
     }
 
@@ -409,7 +414,7 @@ internal class CostPass(internal ck: Checker, internal marked: Set<Int>) {
     // is, though its code is at the annotation.
     internal fun lineNamed(f: Int): Int {
         let named = cx.wrapName(f)
-        return if named >= 0 and cx.writtenFor(f) >= 0 then lineAt(textAt(f), named) else self.lineIn(f, self.nameStart(f))
+        return if named >= 0 and (cx.writtenFor(f) >= 0 or cx.placedOf(f) >= 0) then lineAt(textAt(f), named) else if cx.quotedAt(f) != null then lineAt(textAt(f), cx.writtenFor(f)) else self.lineIn(f, self.nameStart(f))
     }
 
     // A member is marked only where a call through the trait knows it.
@@ -2044,6 +2049,10 @@ internal class CostBuild(internal c: CostPass, internal body: Body) {
             }
             return none()
         }
+        // `List<Int>()`, empty: nothing else holds any of it.
+        if fields.isEmpty {
+            return newGiven(FRESH_ALL)
+        }
         var carry: List<CostPlace> = []
         var at: List<Int> = []
         var parts: List<CostFresh> = []
@@ -2127,6 +2136,10 @@ internal class CostBuild(internal c: CostPass, internal body: Body) {
                 }
             }
             return built(def.owner, fields, start)
+        }
+        // The same value under another type.
+        if def.name == "__as" and x.items.count == 1 and c.cx.isPrelude(c.cx.source(x.a).file) {
+            return expr(x.items[0])
         }
         let receiver: Type? = if x.b >= 0 then body.exprs[x.b].ty else null
         let targets = c.targets(x.a, receiver, body.direct.contains(e))
