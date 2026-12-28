@@ -366,19 +366,6 @@ fn opposite(a: &Ineq, b: &Ineq) -> bool {
         && a.k.number().zip(b.k.number()).is_some_and(|(x, y)| x == -y)
 }
 
-/// The operations of a list that say what its count is after them, and
-/// call no code of the program.
-const COUNTED: [&str; 8] = [
-    "List.add",
-    "List.set",
-    "List.swap",
-    "List.insert",
-    "List.reserve",
-    "List.removeLast",
-    "List.removeAt",
-    "List.clear",
-];
-
 /// What a call is made on, and the function called.
 fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(ExprId, FuncId)> {
     match *ck.kind(e) {
@@ -389,8 +376,8 @@ fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(ExprId, FuncId)> {
 
 /// The changes in place of the variables and fields whose types have a condition
 /// (32.2). An `inout` parameter of the same type checks each write itself.
-/// An operation of a list is to be proved, and is given back. Every other
-/// one is an error.
+/// An operation that says what the count is after it is to be proved, and is
+/// given back. Every other one is an error.
 fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
     let mut turns = HashMap::new();
     let none = ck.cx.hir.param_conds.is_empty() && !ck.cx.hir.field_conds;
@@ -417,9 +404,7 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                     && let Some(c) = ck.assigned_cond(r)
                     && changes_receiver(ck, func)
                 {
-                    if ck.cx.hir.conds[c as usize].opaque.is_empty()
-                        && COUNTED.contains(&ck.cx.hir.funcs[func.0 as usize].name.as_str())
-                    {
+                    if ck.cx.hir.conds[c as usize].opaque.is_empty() && stated::counted_after(ck, func).is_some() {
                         turns.insert(e, c);
                     } else {
                         broken.push((e, func, r, Some(c), None));
@@ -1546,8 +1531,7 @@ impl Flow<'_, '_> {
         };
         let turn = if self.trying == 0 { self.turns.remove(&e) } else { None };
         if let Some(c) = turn {
-            let moved = if let Some(Counted::By(n)) = how { Some(n) } else { None };
-            self.keeps(e, c, moved, matches!(how, Some(Counted::Zero)));
+            self.keeps(e, c, how.as_ref(), v.first().and_then(Option::as_ref));
         }
         for x in changed {
             let Some((l, path)) = part_of(self.ck, x) else { continue };
@@ -1967,17 +1951,14 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// The call `e` changes a list whose type has the condition `c`, whose
-    /// count moves by `moved` or becomes 0: it still meets it, or this is
-    /// an error, since a check would come after the change.
-    fn keeps(&mut self, e: ExprId, c: u32, moved: Option<i128>, cleared: bool) {
+    /// The call `e` changes a collection whose type has the condition `c`,
+    /// and whose count moves as `how` says, `more` being the count of the
+    /// argument: it still meets it, or this is an error, since a check
+    /// would come after the change.
+    fn keeps(&mut self, e: ExprId, c: u32, how: Option<&Counted>, more: Option<&Linear>) {
         let Some((r, func)) = receiver_of(self.ck, e) else { return };
-        let after = match moved {
-            _ if cleared => Some(Linear::constant(0)),
-            Some(by) => self.count_at(r).and_then(|at| at.plus(&Linear::constant(by))),
-            None => None,
-        };
-        let goal = after.and_then(|a| self.asked(c, &a));
+        let before = matches!(how, Some(Counted::NoMore)).then(|| self.st.clone());
+        let goal = how.and_then(|how| self.kept_after(r, c, how, more));
         let proved = !self.st.live || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         if self.ck.reports() {
             let (_, facts, limit) = self.reasons(goal.as_ref());
@@ -1985,8 +1966,46 @@ impl Flow<'_, '_> {
             let entry = self.ck.entry("type", self.ck.range(e), &cond.name, cond.text.clone(), proved, facts);
             self.ck.tell(facts_report::Entry { limit, ..entry });
         }
+        if let Some(before) = before {
+            self.st = before;
+        }
         if !proved {
             self.ck.may_break(e, func, r, c, true);
+        }
+    }
+
+    /// What is to prove for the collection `r` to meet `c` after an
+    /// operation that moves its count as `how` says.
+    fn kept_after(&mut self, r: ExprId, c: u32, how: &Counted, more: Option<&Linear>) -> Option<Form> {
+        let none = Linear::default();
+        if let Counted::Zero = how {
+            return self.asked(c, &none);
+        }
+        let at = self.count_at(r)?;
+        let moved = |n: i128| at.plus(&Linear::constant(n));
+        match how {
+            Counted::By(n) => self.asked(c, &moved(*n)?),
+            Counted::Within(lo, hi) => {
+                let each: Option<Vec<_>> = (*lo..=*hi).map(|n| self.asked(c, &moved(n)?)).collect();
+                each.map(Form::All)
+            }
+            // An empty list stays as it is.
+            Counted::LastGone => Some(Form::Any(vec![at.at_most(&none, 0)?, self.asked(c, &moved(-1)?)?])),
+            Counted::Plus => {
+                // At least none are added.
+                let more = more
+                    .cloned()
+                    .unwrap_or_else(|| Linear::place(self.place_typed(Key::Value(Unnamed::At(r)), self.ck.ty(r))));
+                self.asked(c, &at.plus(&more)?)
+            }
+            Counted::NoMore => {
+                let new = self.place_typed(Key::Value(Unnamed::At(r)), self.ck.ty(r));
+                self.places[new].named = "the new count".into();
+                let new = Linear::place(new);
+                self.st.facts.add(&new.at_most(&at, 0)?);
+                self.asked(c, &new)
+            }
+            Counted::Zero => None,
         }
     }
 

@@ -282,19 +282,6 @@ fun spanOfFact(f: Form, place: Int): NumSet? {
     }
 }
 
-// The operations of a list that say what its count is after them, and call
-// no code of the program.
-const COUNTED: List<String> = [
-    "List.add",
-    "List.set",
-    "List.swap",
-    "List.insert",
-    "List.reserve",
-    "List.removeLast",
-    "List.removeAt",
-    "List.clear",
-]
-
 // A change in place that a condition does not allow: the call, the function,
 // the place it changes, the condition of that and the one the
 // parameter asks for.
@@ -405,8 +392,8 @@ extend BodyCk {
 
     // The changes in place of the variables and fields whose types have a
     // condition (32.2). An `inout` parameter of the same type checks each write
-    // itself. An operation of a list is to be proved, and is given back with
-    // the condition. Every other one is an error.
+    // itself. An operation that says what the count is after it is to be proved,
+    // and is given back with the condition. Every other one is an error.
     fun changesInPlace(): Map<Int, Int> {
         var turns: Map<Int, Int> = [:]
         let none = program.paramConds.count == 0 and not program.fieldConds
@@ -432,9 +419,7 @@ extend BodyCk {
                 let c = if x.b >= 0 then self.assignedCond(x.b) else -1
                 if c >= 0 and self.changesReceiver(x.a) {
                     let isDecided = program.conds[c].opaque.isEmpty
-                    if isDecided and COUNTED.contains(
-                        program.funcs[x.a].name,
-                    ) {
+                    if isDecided and self.countedCall(x.a) != null {
                         turns[e] = c
                     } else {
                         broken.add(Broken(e, x.a, x.b, c, -1))
@@ -1941,28 +1926,62 @@ internal class FactFlow(internal ck: BodyCk) {
         return if x.kind == E_LOCAL then read(x.a, x.ty) else if x.kind == E_FIELD then readField(e, x.ty) else null
     }
 
-    // The call `e` changes a list whose type has the condition `c`, whose
-    // count moves by `moved` or becomes 0: it still meets it, or this is an
-    // error, since a check would come after the change.
-    fun keeps(e: Int, c: Int, moved: Exact?, cleared: Bool) {
+    // The call `e` changes a collection whose type has the condition `c`,
+    // and whose count moves as `how` says, `more` being the count of the
+    // argument: it still meets it, or this is an error, since a check would
+    // come after the change.
+    fun keeps(e: Int, c: Int, how: Counted?, more: Linear?) {
         let x = body.exprs[e]
-        var after: Linear? = null
-        if cleared {
-            after = constantSum(exact(0))
-        } else if moved != null {
-            let at = countAt(x.b)
-            after = if at == null then null else at.plus(constantSum(moved))
-        }
-        let counted = after
-        let goal = if counted == null then null else asked(c, counted)
+        let before = if how is Counted.NoMore then st else null
+        let goal = if how == null then null else keptAfter(x.b, c, how, more)
         let proved = not st.live or (goal != null and st.facts.prove(goal).proved)
         if ck.reports() {
             let (_, facts, limit) = reasons(goal)
             let cond = ck.program.conds[c]
             let _ = ck.listed("type", x, cond.name, cond.text, proved, facts, limit)
         }
+        if before != null {
+            st = before
+        }
         if not proved {
             ck.mayBreak(e, x.a, x.b, c, true)
+        }
+    }
+
+    // What is to prove for the collection `r` to meet `c` after an operation
+    // that moves its count as `how` says.
+    fun keptAfter(r: Int, c: Int, how: Counted, more: Linear?): Form? {
+        let none = constantSum(exact(0))
+        if how is Counted.Zero {
+            return asked(c, none)
+        }
+        let at = countAt(r) ?? return null
+        return match how {
+            By(n)          -> asked(c, at.plus(constantSum(exact(n))) ?? return null)
+            Within(lo, hi) -> {
+                var each: List<Form> = []
+                for n in lo..hi {
+                    each.add(asked(c, at.plus(constantSum(exact(n))) ?? return null) ?? return null)
+                }
+                Form.All(each)
+            }
+            // An empty list stays as it is.
+            LastGone       -> {
+                let less = asked(c, at.plus(constantSum(exact(-1))) ?? return null) ?? return null
+                Form.Any([at.atMost(none, 0) ?? return null, less])
+            }
+            // At least none are added.
+            Plus           -> {
+                let added = more ?? placeSum(placeTyped(PlaceKey(K_VALUE, r), body.exprs[r].ty))
+                asked(c, at.plus(added) ?? return null)
+            }
+            NoMore         -> {
+                let new = placeTyped(PlaceKey(K_VALUE, r), body.exprs[r].ty)
+                places[new].named = "the new count"
+                learn(placeSum(new).atMost(at, 0) ?? return null)
+                asked(c, placeSum(new))
+            }
+            Zero           -> null
         }
     }
 
@@ -1973,18 +1992,14 @@ internal class FactFlow(internal ck: BodyCk) {
             return
         }
         let x = body.exprs[e]
-        // The operations of a collection say what its count is after them:
-        // its own members, and no extension of the same name.
-        let def = ck.program.funcs[x.a]
-        let isMember = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
-        let name = memberName(x.a)
-        let said = if x.b >= 0 and isMember and isCollection(def.owner) then countedAfter(name, def.owner == ck.preludeAdt("List")) else null
+        // The operations of a collection say what its count is after them.
+        let said = if x.b >= 0 then ck.countedCall(x.a) else null
         // `removeLast` leaves an empty list as it is.
-        let how = if said != null and name == "removeLast" and hasOne(x.b) then Counted.By(-1) else said
+        let how = if said is Counted.LastGone and hasOne(x.b) then Counted.By(-1) else said
         let turn = if trying == 0 then inPlace[e] else null
         if turn != null {
             inPlace.remove(e)
-            keeps(e, turn, if how == null then null else countedBy(how), how != null and name == "clear")
+            keeps(e, turn, how, if v.isEmpty then null else v[0])
         }
         for part in parts {
             let of = partOf(part) ?? continue

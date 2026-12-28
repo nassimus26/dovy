@@ -30,6 +30,9 @@ fun main(): Result<Unit> {
     show { assertThat(doc).member("total") }
 
     let dir = fs.join(os.tempDir(), "dovy-assertions-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(dir)
     fs.createDir(dir)?
     let path = "$dir/a.txt"
     show { assertThat(path).doesNotExist() }
