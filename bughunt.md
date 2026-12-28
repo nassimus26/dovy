@@ -11,7 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of every program: 2026-12-28, 11:58 Paris time, on `2ed0fec9f` (main), with both compilers. The commits named are those on which each bug was seen.
+Last run of the open bugs: 2026-12-28, 13:13 Paris time, on `12e2526d6` (main), with both compilers; of every other program: 11:58, on `2ed0fec9f`. The commits named are those on which each bug was seen.
+
+The random programs are made by `bughunt/tools/fuzz.py`, which says at its top how to run it.
 
 # Still there
 
@@ -56,7 +58,7 @@ Also fixed: `@NoCount` refused a function that makes a map and returns it, `[:]`
 
 ## 1. A function that parks runs under an object lock when it is handed on
 
-**How serious:** High. The proof that rules out this kind of deadlock at compile time has a hole. **Commit:** `2ed0fec9f`. **Compilers:** both, dev and release.
+**How serious:** High. The proof that rules out this kind of deadlock at compile time has a hole. **Commit:** `2ed0fec9f` and `12e2526d6`. **Compilers:** both, dev and release.
 
 [bughunt/lock_given_through.dovy](bughunt/lock_given_through.dovy):
 
@@ -88,11 +90,11 @@ fun main() {
 
 **Expected:** the error that `Store().change(nap)` gives when it is written directly: ``` `Store.change` holds the lock of `Store` while it runs this lambda, and `nap` may park (nap → `sleep`) ```.
 
-**Real:** accepted; it prints `slept under the lock`. The same with a lambda. The lock-order proof (`handA(a) { -> b.up() }` in one fiber, the reverse in another) and `@NoSuspend` do follow a function that is handed on.
+**Real:** accepted; it prints `slept under the lock`. The same with a lambda, through a method, a generic function or two functions, with a nullable function (`let g = f ?? return`), and with `locked(s, s) { f() }`. The lock-order proof (`handA(a) { -> b.up() }` in one fiber, the reverse in another) and `@NoSuspend` do follow a function that is handed on.
 
 ## 2. A type with a condition is refused in a value that has both `@Builder` and `@Derive(Reflect)`
 
-**How serious:** Medium. A valid program is refused, and the error is placed on the first line of the file. **Commit:** `2ed0fec9f`. **Compilers:** both, dev and release.
+**How serious:** Medium. A valid program is refused, and the error is placed on the first line of the file. **Commit:** `2ed0fec9f` and `12e2526d6`. **Compilers:** both, dev and release.
 
 [bughunt/builder_reflect_condition.dovy](bughunt/builder_reflect_condition.dovy):
 
@@ -1143,6 +1145,8 @@ fun main() {
 
 - Facts: about 1,400 programs of 14 random functions each (loops, labels, `match`, divisions, `inout`, lambdas, lists, on `Int` and on `i8`), about 250 of them with `requires`, `ensures` and `old(...)` in loops too, where each value of a type with a condition and each `requires` was tested again at run time. No false proof besides the ones above; on about 60 of them `dovy` and `dovyc` were compared, and gave the same listing and the same output.
 - Checks and tests that a proof removes (32.10), on `2ed0fec9f`: about 650 random programs, on `Int` and on `i8`, where each index, division, sum and test was compared with one the compiler cannot reason about; and 45 programs by hand that lose what was known (a list cleared by an argument, a trait, a lambda, another name of an object, a swap). No check was removed that was needed.
+- The same on `12e2526d6`, with values and objects whose methods have contracts, maps and strings, changed and asked again: about 250 programs, and about 130 on `i8`. Ten of them in the four builds, with the same output.
+- `@NoCopy` and `--costs` of lists, maps, sets and strings (18 cases), a `close()` that changes the object it is read from (18, with the leak check), contracts of static functions, operators, extensions and traits (16).
 - `@Live`, named facts, predicates, and conditions inside generic classes, traits, channels, tasks, JSON and builders: about 85 cases by hand, each accepted, refused or warned of as the chapters say.
 - Contracts over the fields of a value or an object, enums, maps, strings, floats and `Bool` results: 20 cases by hand. Tests that `known-condition` removes: 15 cases. `RequiresNew` on Dovy-DB: what it sees, keeps and gives up, and a row the caller holds.
 - `@NoFail`: about 45 functions that can fail, each in another way. All refused, but for a stack overflow, which 11.6 does not count.
@@ -1152,5 +1156,6 @@ fun main() {
 
 ## Next
 
-- Random programs with contracts of methods, strings, maps and fields.
-- `--costs` and `@NoCopy` of maps and strings; transactions with `RequiresNew` on PostgreSQL and MySQL.
+- The lock proof with functions kept in fields, lists and other fibers, once the open bug is gone.
+- `RequiresNew` and the levels on PostgreSQL and MySQL.
+- `unproved-condition`, the quick fixes and `--facts --json`, compared between the two compilers.
