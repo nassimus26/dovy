@@ -82,7 +82,6 @@ struct Signature {
 
 impl Signature {
     fn of(node: &SyntaxNode, inferred: impl FnOnce() -> String) -> Signature {
-        let part = |k| child(node, k).map(|n| n.text().to_string());
         let mut params = Vec::new();
         let mut args = Vec::new();
         let mut opaque = false;
@@ -102,13 +101,20 @@ impl Signature {
             .filter(|n| n.kind() == TYPE_PARAM)
             .filter_map(|n| name_of(&n).map(|n| n.0))
             .collect();
+        // One on a type parameter of the class is in force already.
+        let bounds: Vec<String> = child(node, WHERE_CLAUSE)
+            .iter()
+            .flat_map(|w| w.children())
+            .filter(|p| p.kind() == WHERE_PRED && name_of(p).is_some_and(|(n, _)| names.contains(&n)))
+            .map(|p| p.text().to_string().trim().to_string())
+            .collect();
         Signature {
-            generics: part(TYPE_PARAMS).unwrap_or_default(),
+            generics: child(node, TYPE_PARAMS).map(|n| n.text().to_string()).unwrap_or_default(),
             params: params.join(", "),
             ret: child(node, RET_TYPE)
                 .and_then(|r| r.children().find(|n| is_type_node(n.kind())))
                 .map_or_else(inferred, |t| t.text().to_string()),
-            bounds: part(WHERE_CLAUSE).map(|w| format!(" {w}")).unwrap_or_default(),
+            bounds: if bounds.is_empty() { String::new() } else { format!(" where {}", bounds.join(", ")) },
             given: if names.is_empty() || opaque { String::new() } else { format!("<{}>", names.join(", ")) },
             args: args.join(", "),
         }
@@ -203,6 +209,8 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
         written.generics, written.params, written.ret, written.bounds, written.given, written.args,
     );
     let span = func.span;
-    crate::derive::add_member(cx, id, span.file, span.range, name, &text, false);
+    if let Some(made) = crate::derive::add_member(cx, id, span.file, span.range, name, &text, false) {
+        cx.reflect.carried.push((made, f));
+    }
     Ok(())
 }
