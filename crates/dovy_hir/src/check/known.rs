@@ -309,20 +309,57 @@ impl BodyCk<'_> {
     /// fields, `s.lo = 9` is `s = Span(9, s.hi)`, which is proved or checked
     /// before the write (32.2).
     pub(super) fn assign_held(&mut self, target: ExprId, value: ExprId) -> Stmt {
-        let constrained = match *self.kind(target) {
-            ExprKind::Field { base, index } => self.constrained_field(self.ty(base), index).is_some(),
-            _ => false,
-        };
-        let whole = self.whole_held(target).filter(|_| !constrained);
-        let Some((base, c)) = whole.filter(|w| self.reread(w.0).is_some()) else {
-            self.hold_assigned(target, value);
-            return Stmt::Assign { target, value };
-        };
+        self.hold_assigned(target, value);
+        let Some((base, c)) = self.whole_held(target) else { return Stmt::Assign { target, value } };
         // The new value is made without `init`, whose rules are not read.
         if self.refuse_ruled(target, Some(base)) {
             return Stmt::Expr(value);
         }
-        self.hold_assigned(target, value);
+        let mut stmts = Vec::new();
+        if !self.settle_instance(target, &mut stmts) {
+            return Stmt::Assign { target, value };
+        }
+        let whole = self.with_part(target, value, base);
+        self.hold(whole, c);
+        // The part is checked against its constraints first.
+        if let ExprKind::Field { base, index } = *self.kind(target)
+            && self.constrained_field(self.ty(base), index).is_some()
+        {
+            self.kept_parts.push((whole, target));
+        }
+        let changed = self.assign_held(base, whole);
+        self.after(stmts, changed, self.range(target))
+    }
+
+    /// Makes the place `field` one that can be read twice, with what
+    /// `stmts` then does before; false where it is in a copy.
+    pub(super) fn settle_instance(&mut self, field: ExprId, stmts: &mut Vec<Stmt>) -> bool {
+        if self.reread(field).is_some() {
+            return true;
+        }
+        let mut at = field;
+        while let ExprKind::Field { base, .. } = *self.kind(at) {
+            at = base;
+        }
+        let adt = self.cx.hir.adt_of(self.ty(at)).map(|(a, _)| a);
+        if adt.is_none_or(|a| self.cx.hir.adt(a).kind != AdtKind::Class) {
+            return false;
+        }
+        self.settle_base(field, stmts);
+        true
+    }
+
+    /// `stmts`, then `last`.
+    pub(super) fn after(&mut self, mut stmts: Vec<Stmt>, last: Stmt, range: TextRange) -> Stmt {
+        if stmts.is_empty() {
+            return last;
+        }
+        stmts.push(last);
+        Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range))
+    }
+
+    /// The value of `base` where its part `target` is `value`.
+    pub(super) fn with_part(&mut self, target: ExprId, value: ExprId, base: ExprId) -> ExprId {
         let (ty, range) = (self.ty(value), self.range(target).cover(self.range(value)));
         // It is computed before what stays as it is.
         let local = self.temp(ty);
@@ -348,9 +385,7 @@ impl BodyCk<'_> {
             at = of;
         }
         let stmts = vec![Stmt::Let { local, init: Some(value) }];
-        let whole = self.alloc(ExprKind::Block { stmts, tail: Some(made) }, self.ty(base), range);
-        self.hold(whole, c);
-        self.assign_held(base, whole)
+        self.alloc(ExprKind::Block { stmts, tail: Some(made) }, self.ty(base), range)
     }
 
     /// `value` is about to be assigned to `target`.

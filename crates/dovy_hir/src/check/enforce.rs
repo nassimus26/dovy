@@ -464,6 +464,20 @@ impl BodyCk<'_> {
                 }
             }
         }
+        for (block, target) in std::mem::take(&mut self.kept_parts) {
+            let ExprKind::Field { base, index } = *self.kind(target) else { continue };
+            let Some(at) = self.constrained_field(self.ty(base), index) else { continue };
+            let ExprKind::Block { stmts, .. } = self.kind(block) else { continue };
+            let Some(&Stmt::Let { local, init: Some(value) }) = stmts.first() else { continue };
+            if self.ty(value) == Ty::Error {
+                continue;
+            }
+            let range = self.range(value);
+            let Some(kept) = self.field_check("__kept", at, index, vec![value], range) else { continue };
+            if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[block.0 as usize].kind {
+                stmts[0] = Stmt::Let { local, init: Some(kept) };
+            }
+        }
     }
 
     /// The value that `e` checks against the constraints of a field, which
@@ -525,12 +539,8 @@ impl BodyCk<'_> {
         let read = self.reread(target)?;
         let ty = self.ty(target);
         let value = self.alloc(ExprKind::Binary(op, read, value), ty, range);
-        self.hold_assigned(target, value);
-        if stmts.is_empty() {
-            return Some(Stmt::Assign { target, value });
-        }
-        stmts.push(Stmt::Assign { target, value });
-        Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)))
+        let changed = self.assign_held(target, value);
+        Some(self.after(stmts, changed, range))
     }
 
     /// Make the place `field` one that can be read twice: the instance it
@@ -547,6 +557,7 @@ impl BodyCk<'_> {
         let held = self.temp(ty);
         let kind = self.kind(at).clone();
         let init = self.alloc(kind, ty, range);
+        self.moved(at, init);
         stmts.push(Stmt::Let { local: held, init: Some(init) });
         let read = self.alloc(ExprKind::Local(held), ty, range);
         self.body.exprs[at.0 as usize].kind = self.kind(read).clone();
@@ -556,7 +567,9 @@ impl BodyCk<'_> {
     /// or inside one: the call changes a copy of the field instead, which
     /// is checked and stored when the call returns (`inout_copies`).
     pub(super) fn copy_constrained(&mut self, e: ExprId) {
-        self.refuse_ruled(e, None);
+        if self.refuse_ruled(e, None) {
+            return;
+        }
         let mut at = e;
         let (field, base, index) = loop {
             match *self.kind(at) {
@@ -590,9 +603,9 @@ impl BodyCk<'_> {
         pre.push(Stmt::Let { local: copy, init: Some(read) });
         let changed = self.alloc(ExprKind::Local(copy), ty, range);
         self.body.exprs[field.0 as usize].kind = self.kind(changed).clone();
-        self.hold_assigned(target, changed);
+        let back = self.assign_held(target, changed);
         self.inout_copies.0.extend(pre);
-        self.inout_copies.1.push(Stmt::Assign { target, value: changed });
+        self.inout_copies.1.push(back);
     }
 
     /// The call `check(cond, message)` of a rule, as `if cond {} else {

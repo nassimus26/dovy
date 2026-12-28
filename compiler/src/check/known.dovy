@@ -196,16 +196,53 @@ extend BodyCk {
     // the write (32.2).
     internal fun assignHeld(target: Int, value: Int): Stmt {
         holdAssigned(target, value)
-        let x = body.exprs[target]
         let plain = Stmt(S_ASSIGN, target, value, -1)
         let whole = wholeHeld(target) ?? return plain
-        if self.constrainedField(ty(x.a), x.b) != null or self.reread(whole.local) < 0 {
-            return plain
-        }
         // The new value is made without `init`, whose rules are not read.
         if self.refuseRuled(target, whole.local) {
             return Stmt(S_EXPR, value, -1, -1)
         }
+        let before = settleInstance(target) ?? return plain
+        let changed = withPart(target, value, whole.local)
+        hold(changed, whole.cond)
+        // The part is checked against its constraints first.
+        let x = body.exprs[target]
+        if x.kind == E_FIELD and self.constrainedField(ty(x.a), x.b) != null {
+            keptParts.add((changed, target))
+        }
+        return after(before, assignHeld(whole.local, changed), x.start, x.end)
+    }
+
+    // Makes the place `field` one that can be read twice: what is done
+    // before then, or null where it is in a copy.
+    internal fun settleInstance(field: Int): List<Stmt>? {
+        if self.reread(field) >= 0 {
+            return []
+        }
+        var at = field
+        while body.exprs[at].kind == E_FIELD {
+            at = body.exprs[at].a
+        }
+        let adt = types.adtOf(ty(at))
+        if adt < 0 or program.adts[adt].kind != AdtKind.Class {
+            return null
+        }
+        return self.settleBase(field)
+    }
+
+    // `stmts`, then `last`.
+    internal fun after(stmts: List<Stmt>, last: Stmt, start: Int, end: Int): Stmt {
+        if stmts.isEmpty {
+            return last
+        }
+        let block = alloc(E_BLOCK, UNIT, start, end)
+        block.stmts = stmts + [last]
+        block.a = -1
+        return Stmt(S_EXPR, body.exprs.count - 1, -1, -1)
+    }
+
+    // The value of `whole` where its part `target` is `value`.
+    internal fun withPart(target: Int, value: Int, whole: Int): Int {
         let start = body.exprs[target].start
         let end = max(body.exprs[target].end, body.exprs[value].end)
         // It is computed before what stays as it is.
@@ -214,7 +251,7 @@ extend BodyCk {
         read.a = local
         var made = body.exprs.count - 1
         var at = target
-        while at != whole.local {
+        while at != whole {
             let of = body.exprs[at].a
             let index = body.exprs[at].b
             let t = ty(of)
@@ -237,12 +274,10 @@ extend BodyCk {
             made = body.exprs.count - 1
             at = of
         }
-        let block = alloc(E_BLOCK, ty(whole.local), start, end)
+        let block = alloc(E_BLOCK, ty(whole), start, end)
         block.stmts = [Stmt(S_LET, local, value, -1)]
         block.a = made
-        let changed = body.exprs.count - 1
-        hold(changed, whole.cond)
-        return assignHeld(whole.local, changed)
+        return body.exprs.count - 1
     }
 
     // `value` is about to be assigned to `target`.

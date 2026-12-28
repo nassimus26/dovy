@@ -1216,6 +1216,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // elements and fields of classes stored back (3.4).
     internal var inoutPre: List<Stmt> = []
     internal var inoutPost: List<Stmt> = []
+    // The blocks that `assignHeld` made for a field with constraints, and
+    // the field: `keepConstraints` checks what their first statement
+    // computes.
+    internal var keptParts: List<(Int, Int)> = []
     // The call being matched is of a C function with C's `...`.
     internal var cVarargs = false
     // Calling `next()` on the iterator a `for` made, which nothing else
@@ -3050,7 +3054,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 self.notYet(tree.starts[op], "`**=` on an element")
                 return null
             }
-            return Stmt(S_ASSIGN, target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]), -1)
+            return self.assignHeld(target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]))
         }
         let kept = self.keptCompound(target, bin, value, tree.starts[op], tree.ends[op])
         if kept != null {
@@ -3058,14 +3062,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         // `p += 1` is `p = p + 1`, whose value is checked first.
         if self.assignedCond(target) >= 0 or self.wholeHeld(target) != null {
-            let readId = self.reread(target)
-            if readId >= 0 {
-                let sum = alloc(E_BINARY, targetTy, body.exprs[target].start, body.exprs[value].end)
+            let before = self.settleInstance(target)
+            if before != null {
+                let readId = self.reread(target)
+                let (from, to) = (body.exprs[target].start, body.exprs[value].end)
+                let sum = alloc(E_BINARY, targetTy, from, to)
                 sum.c = bin
                 sum.a = readId
                 sum.b = value
                 let sumId = body.exprs.count - 1
-                return self.assignHeld(target, sumId)
+                return self.after(before, self.assignHeld(target, sumId), from, to)
             }
         }
         return Stmt(S_COMPOUND, target, value, bin)

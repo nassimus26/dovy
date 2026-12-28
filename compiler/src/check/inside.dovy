@@ -130,7 +130,12 @@ class InsideWalk(ck: BodyCk) {
             if made >= 0 and not want.open {
                 locals[made] = want.withoutOwn()
             }
-            for s in x.stmts {
+            for k in 0..<x.stmts.count {
+                var s = x.stmts[k]
+                while true {
+                    s = self.ofWhole(s) ?? break
+                    ck.body.exprs[e].stmts[k] = s
+                }
                 self.statement(s, made)
             }
             if x.a >= 0 {
@@ -688,28 +693,65 @@ class InsideWalk(ck: BodyCk) {
         return got.closed().owning(program.retConds[func] ?? got.own)
     }
 
-    // `place` is changed: an element, `spans[0].lo`, whose type has a
-    // condition on its fields is not checked.
+    // `box.v.lo = 9` on a `Box<Ordered>`, as `box.v = Span(9, box.v.hi)`,
+    // which is proved or checked before the write (32.2).
+    fun ofWhole(s: Stmt): Stmt? {
+        if s.kind != S_ASSIGN and s.kind != S_COMPOUND {
+            return null
+        }
+        let whole = wholePart(s.a) ?? return null
+        let before = ck.settleInstance(s.a) ?? return null
+        let target = ck.body.exprs[s.a]
+        let end = max(target.end, ck.body.exprs[s.b].end)
+        var value = s.b
+        if s.kind == S_COMPOUND {
+            let read = ck.reread(s.a)
+            let sum = ck.alloc(E_BINARY, target.ty, target.start, end)
+            sum.a = read
+            sum.b = s.b
+            sum.c = s.c
+            value = ck.body.exprs.count - 1
+        }
+        let changed = ck.withPart(s.a, value, whole.local)
+        // Their variables are of the lambda they are in.
+        let last = around.last
+        if last != null {
+            for made in ck.body.exprs[changed].stmts + before {
+                ck.body.lateLocals[made.a] = last.e
+            }
+        }
+        return ck.after(before, Stmt(S_ASSIGN, whole.local, changed, -1), target.start, end)
+    }
+
+    // `place` is about to be changed: not where it is a part of a value
+    // that a call gives, whose type has a condition on its fields.
     fun changesPart(place: Int) {
+        let whole = wholePart(place) ?? return
+        ck.notChecked(place, whole.cond)
+    }
+
+    // The value that `place` is a part of and its condition on its fields,
+    // which a type argument gives it.
+    fun wholePart(place: Int): Met? {
         if not ck.program.conds.any({ c -> c.subject == OF_FIELDS }) {
-            return
+            return null
         }
         var at = place
         while ck.body.exprs[at].kind == E_FIELD {
             let base = ck.body.exprs[at].a
             let adt = ck.types.adtOf(ck.body.exprs[base].ty)
             if adt < 0 or ck.program.adts[adt].kind != AdtKind.Value {
-                return
+                return null
             }
             if ck.assignedCond(base) < 0 {
                 let c = self.infer(base).closed().own
                 if c >= 0 and ck.program.conds[c].subject == OF_FIELDS {
-                    ck.notChecked(place, c)
-                    return
+                    return Met(base, c)
                 }
             }
             at = base
         }
+        return null
     }
 
     // Whether the member `def` of the prelude compares what it is given
