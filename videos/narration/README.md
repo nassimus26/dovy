@@ -448,10 +448,14 @@ The owner asked for the latest strong features in two or three screens, and for 
 compiler and keeps every earlier idea. Desktop first; the mobile video waits for the owner's word on this one.
 
 - "Meet Dovy" keeps its lines, code card, bars and chips, and gains "And its compiler does more than check types:
-  it proves what your code already says." (the owner's choice; "its compiler is smart" was refused) with a card under "All three." (18.2 s, 545 frames, in place of 13.400-27.100). The three
+  it proves what your code already says." (the owner's choice; "its compiler is smart" was refused),
+  then "Then it removes the useless checks, so your program runs faster." (the owner: the slide must show how smart
+  the compiler is and that it avoids useless checks), with a card under "All three." (22.2 s, 667 frames, in place of 13.400-27.100). The three
   opening slides are not touched.
-- Three scenes after the safety scene (at 83.033 of the old file, 87.500 of the new one, 45.8 s): "A simple test is a
-  proof." (405 frames), "The rule is in the code." (435), "Proved once. Check gone." (533), which ends on
+- Three scenes after the safety scene (91.567 of the new file, 50.4 s), in place of the savings slide and its two
+  questions (83.033-88.767 of the old file), which the owner had removed: "A simple test is a
+  proof." (405 frames), "The rule is in the code." (574; the owner missed something after "no
+  proof to write by hand": it now ends on "the compiler finds the proof by itself, in every build"), "Proved once. Check gone." (533), which ends on
   "Fewer tests at run time means faster execution." at the owner's request.
 - Checked on main 3de50711: every program on screen compiles, and every message is what `dovy check`,
   `dovy check --facts` and `dovy fix` print (long ones broken over two lines). "None is left in the program" was
@@ -466,15 +470,17 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   python plate_smart.py Dovy-Presentation.mp4 WORK/plate_smart.png
   node film_smart.mjs WORK meet          # then proof, needs, gone
   python clip_smart.py WORK/meet clip-meet.mov Dovy-Presentation.mp4 GAPS WORK/smart-meet.wav 0.5
-  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333=clip-smart.mov
+  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333-88.766667=clip-smart.mov
   ```
 
   `GAPS` are the music-only stretches of the published file: `[[447.1,448.4],[193.15,194.2],[448.4,449.8],
   [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is the three clips joined with ffmpeg's concat.
 - The scenes are cut into the published file, already at its final speed, so the voice is played 1.0837 times faster
-  and the pictures are drawn at that pace. The video is 10 min 50 s.
+  and the pictures are drawn at that pace. The video is 10 min 53 s.
 - The model picks its tone by the length of the text: "Meet Dovy." voiced alone was brighter, higher and 2 dB louder
   than the narration, and the owner heard "not the same voice". `make_smart.py` voices such short lines inside a longer
   text and cuts them out (`greeting`, `pair`). Compared with a speaker-recognition model (sherpa-onnx, wespeaker
   ResNet34), the new take is as close to the narrator as the narrator's own clips of that length (0.71 against 0.70;
   0.64 before). Voice every short line this way.
+- Cut a take only at a silence of 0.1 s or more (`pair` refuses a shorter one): a cut at 0.06 s fell inside
+  "developers" and the owner heard "AI devlo ... pers". A transcript does not show such a cut.

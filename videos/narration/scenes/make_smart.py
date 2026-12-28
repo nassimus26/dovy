@@ -24,6 +24,7 @@ def pair(first, second):
         if q and a is None: a = i
         if not q and a is not None: runs.append((a, i)); a = None
     a, b = max((x for x in runs if x[0] > 10 and abs((x[0] + x[1]) / 2 - guess) < n * 0.15), key=lambda x: x[1] - x[0])
+    assert b - a >= 10, "no silence of 0.1 s to cut at: a shorter one can be inside a word"
     f = np.linspace(0, 1, 240, dtype="float32")
     one, two = s[:(a + 3) * 240].copy(), s[max(a, b - 3) * 240:].copy()
     one[-240:] *= f[::-1]; two[:240] *= f
@@ -50,9 +51,11 @@ scenes = {
  "meet": (0.5, 0.9, [
   ("meet", "Meet Dovy.", 0.6, 1.0),
   ("what", "Simple to write and easy to read, with the full power of a systems language, and the speed of C.", 0.6, 1.0),
-  ("smart", "And its compiler does more than check types: it proves what your code already says.", 0.7, 1.0),
-  ("who", "Built for mathematicians, data scientists, AI developers,", 0.26, 1.0),
-  ("many", "and many others.", 0, 1.0)]),
+  ("smart", "And its compiler does more than check types: it proves what your code already says.", 0.45, 1.0),
+  ("then", "Then it removes the useless checks, so your program runs faster.", 0.7, 1.0),
+  # One take, with no cut: the dots give the pause before the last words (the owner: "it says AI devlo ... pers",
+  # when they were cut apart in the middle of a word).
+  ("who", "Built for mathematicians, data scientists, AI developers... and many others.", 0, 1.0)]),
  "proof": (0.5, 1.1, [
   ("ask", "What if one simple test was proof enough?", 0.5, 1.0),
   ("type", "Give a type its rule: what a port can be.", 0.45, 1.0),
@@ -62,7 +65,8 @@ scenes = {
   ("say", "A function can say what it needs, in plain Dovy.", 0.45, 1.0),
   ("paid", "This one ships an order only if it is paid.", 0.5, 1.0),
   ("draft", "Ship a draft, and the compiler refuses, before anything runs.", 0.55, 1.0),
-  ("plain", "No second language to learn, and no proof to write by hand.", 0, 1.0)]),
+  ("plain", "No second language to learn, and no proof to write by hand.", 0.5, 1.0),
+  ("finds", "You write the rule, and the compiler finds the proof by itself, in every build.", 0, 1.0)]),
  "gone": (0.5, 1.2, [
   ("once", "And what is proved is not checked again.", 0.45, 1.0),
   ("team", "A team is never empty, so reading its first name needs no check, and none is left in the program.", 0.55, 1.0),
@@ -75,9 +79,9 @@ for scene, (before, after, lines) in scenes.items():
     parts, t, at = [], before, {}
     made = {}
     if scene == "meet":
-        _, t2, _, t4, t5 = [l[1] for l in lines]
+        _, t2, t3, t4, _ = [l[1] for l in lines]
         made["meet"], made["what"], r = greeting(t2)
-        made["who"], made["many"], r = pair(t4, t5)
+        made["smart"], made["then"], r = pair(t3, t4)
     if scene == "gone":
         made["never"], made["fix"], r = pair(lines[2][1], lines[3][1])
     for name, text, pause, speed in lines:
