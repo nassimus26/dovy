@@ -307,7 +307,7 @@ fun paramName(f: Function, k: Int): String {
 // its place among them (`FROM_PARAM`), what a lambda captured by its offset
 // in the block (`FROM_CAPTURE`), a value whose type has the mark or null
 // (`FROM_FREE`), or anything.
-const FROM_AT: Int = 16777216
+internal const FROM_AT: Int = 16777216
 const FROM_KIND: Int = 1125899906842624
 internal const FROM_FUNC: Int = 0
 internal const FROM_PARAM: Int = 1
@@ -961,7 +961,7 @@ fun underLocks(program: Program, ends: LetGo, any: EffectsFound): List<Breach> {
         }
         me += 1
     }
-    out.addAll(lockCycles(program, strict))
+    out.addAll(lockCycles(program, strict, any))
     return out
 }
 

@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-ND-4.0
+// From the tutorial "Your own types" (tutorials/05-your-own-types.md), licensed like the documentation (LICENSE-DOCS).
+
+type Percent = Int where it in 0..100
+
+fun bar(done: Percent): String = "#".repeat(done / 10) + ".".repeat(10 - done / 10)
+
+fun main() {
+    print(bar(70))
+    for n in [40, 250] {
+        if n is Percent {
+            print(bar(n))
+        } else {
+            print("$n is not a percentage")
+        }
+    }
+}

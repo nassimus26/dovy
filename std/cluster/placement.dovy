@@ -171,13 +171,15 @@ shared class JoinedNode() {
 
     internal fun get(): Cluster? = node
 
-    // It may wait for the tasks of the node it lets go of.
-    @ParksLocked
-    internal fun forget(id: String) {
-        let n = node ?? return
-        if n.node.id == id {
-            node = null
+    // Gives back the node it no longer keeps: the last to hold a node waits
+    // for its tasks, which must not happen under this lock.
+    internal fun forget(id: String): Cluster? {
+        if node?.node?.id != id {
+            return null
         }
+        let n = node
+        node = null
+        return n
     }
 }
 

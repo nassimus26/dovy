@@ -3,7 +3,9 @@
 
 // Forms (30.11, Forms): a form is a value of the program's own type, built
 // from state, and checked by the constraints written on its fields
-// (`@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` of 24.1).
+// (`@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` of 24.1)
+// and by the conditions of their types (`port: Port`, 32.2). What was
+// typed stays in the state; the value exists only when it is right.
 // Each `FormField` shows the error of its field under it, once the field
 // was changed or a submission was tried; `submit` runs its action only on
 // a valid value, and otherwise moves focus to the first field in error.
@@ -16,63 +18,62 @@ import validation.{Violation}
 /// state each time it is read.
 pub class FormModel<T>(
     internal var window: Window,
-    internal var build: () -> T,
-    internal var initial: T,
-    // The constraint check and the field comparison, made where `T` is known.
-    internal var check: (T) -> List<Violation>,
+    // What the state gives now, and the field comparison, made where `T` is known.
+    internal var read: () -> FormReading<T>,
+    internal var initial: FormReading<T>,
     internal var differs: (T, T, String) -> Bool,
 ) {
     internal let attempted: State<Bool> = State<Bool>(false, window.tracker, { a, b -> a == b })
     // The field paths shown by a `FormField`, with the identity of its element.
     internal var places: Map<String, u64> = [:]
+    // For a form that started with no value: the first one it had, and the
+    // paths of the fields found changed.
+    internal var first: FormReading<T>? = null
+    internal var touched: Set<String> = []
 
-    /// The value the form holds now.
-    pub get value: T = build()
-
-    /// Every constraint broken by the value now, shown or not.
-    pub get errors: List<Violation> {
-        let c = check
-        return c(build())
+    /// The value, once it meets every constraint and the condition of the
+    /// type of each field; null until then.
+    pub get value: T? {
+        let now = reading()
+        return if now.found.isEmpty then now.value else null
     }
 
-    /// Whether the value meets every constraint.
+    /// Everything broken now, shown or not: the constraints, and the
+    /// conditions of the types of the fields.
+    pub get errors: List<Violation> = reading().found
+
+    /// Whether nothing is broken.
     pub get valid: Bool = errors.isEmpty
 
     /// Whether a submission was tried.
     pub get submitted: Bool = attempted.value
 
     /// The error shown under the field `path` (`"email"`, `"tags[2]"`):
-    /// its first broken constraint, once the field was changed or a
+    /// the first thing it breaks, once the field was changed or a
     /// submission was tried; null otherwise.
     pub fun error(path: String): String? {
-        let now = build()
-        let c = check
-        let d = differs
-        for v in c(now) {
+        let now = reading()
+        for v in now.found {
             if v.path == path or v.path.startsWith("$path.") or v.path.startsWith("$path[") {
-                if attempted.value or d(now, initial, topOf(path)) {
-                    return v.message
-                }
-                return null
+                return if attempted.value or isChanged(now, v, path) then v.message else null
             }
         }
         return null
     }
 
-    /// Runs `action` with the value when it meets every constraint, and
-    /// returns true. Otherwise shows every error, moves focus to the
-    /// first field in error and returns false.
+    /// Runs `action` with the value when nothing is broken, and returns
+    /// true. Otherwise shows every error, moves focus to the first field in
+    /// error and returns false.
     pub fun submit(action: (T) -> Unit): Bool {
         attempted.value = true
-        let now = build()
-        let c = check
-        let found = c(now)
-        if found.isEmpty {
-            action(now)
+        let now = reading()
+        let made = now.value
+        if now.found.isEmpty and made != null {
+            action(made)
             return true
         }
-        for v in found {
-            let id = places[topOf(v.path)] ?? places[v.path]
+        for v in now.found {
+            let id = places[v.path] ?? places[topOf(v.path)]
             if id != null {
                 window.focusFirstInside(id)
                 return false
@@ -81,12 +82,61 @@ pub class FormModel<T>(
         return false
     }
 
-    /// Forgets the submission tried and takes the value now as the
-    /// starting one, so no error shows until a field changes again.
+    /// Forgets the submission tried and takes what the form holds now as
+    /// its start, so no error shows until a field changes again.
     pub fun reset() {
         attempted.value = false
-        initial = build()
+        first = null
+        touched = []
+        let r = read
+        initial = r()
     }
+
+    fun reading(): FormReading<T> {
+        let r = read
+        let now = r()
+        if initial.value == null and first == null and now.value != null {
+            first = now
+        }
+        return now
+    }
+
+    // Whether the field `path`, which breaks `v`, is no longer as the form
+    // started. Where there is no value to compare, since a field breaks the
+    // condition of its type, what the field breaks is compared.
+    fun isChanged(now: FormReading<T>, v: Violation, path: String): Bool {
+        let started = initial.value != null
+        let start =
+            if started or brokenAt(initial, v.path) != null then initial else first ?? initial
+        let was = start.value
+        let made = now.value
+        if was != null and made != null {
+            let d = differs
+            return touched.contains(path) or d(made, was, topOf(path))
+        }
+        let before = brokenAt(start, v.path)
+        if touched.contains(path) or before == null or before.rejected != v.rejected or before.message != v.message {
+            // Known from here on: the first value may come after the change.
+            if not started {
+                touched.add(path)
+            }
+            return true
+        }
+        return false
+    }
+}
+
+// What a form holds: the value, null while a field breaks the condition of
+// its type, and everything broken.
+internal value FormReading<T>(internal value: T?, internal found: List<Violation>)
+
+fun brokenAt<T>(r: FormReading<T>, path: String): Violation? {
+    for v in r.found {
+        if v.path == path {
+            return v
+        }
+    }
+    return null
 }
 
 // The first segment of a path: `addresses` of `addresses[0].city`.
@@ -123,17 +173,20 @@ pub fun form<T>(build: () -> T): FormModel<T> {
         fail("a type without a name")
     }
     let w = currentWindow.get() ?? fail("`form` is called outside a component")
-    // While it is edited, the value may break its constraints: `check` says how.
-    let making: () -> T = { validation.collecting(build) }
+    // While it is edited the value may break its constraints, or not exist
+    // since a field breaks the condition of its type.
+    let read: () -> FormReading<T> = {
+        let (made, found) = validation.attempted(build)
+        FormReading(made, found)
+    }
     let held = state<FormModel<T>?>(null)
     let f = held.peek()
     if f != null {
-        f.build = making
+        f.read = read
         return f
     }
-    let check: (T) -> List<Violation> = { validation.violations(it) }
     let differs: (T, T, String) -> Bool = { a, b, top -> changed(a, b, top) }
-    let made = FormModel<T>(w, making, making(), check, differs)
+    let made = FormModel<T>(w, read, read(), differs)
     held.provideValue(made)
     return made
 }

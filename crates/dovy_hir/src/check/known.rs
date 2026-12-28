@@ -207,13 +207,27 @@ impl BodyCk<'_> {
             }
             _ => return Vec::new(),
         };
-        parts.into_iter().filter(|&(e, c)| !self.meets_already(e, c)).collect()
+        parts.into_iter().filter(|&(e, c)| !self.settled.contains(&e) && !self.meets_already(e, c)).collect()
     }
 
     /// `e` is made by the compiler: its parts meet their conditions.
     pub(super) fn hold_parts(&mut self, e: ExprId) {
-        for (part, c) in self.asked_parts(self.kind(e)) {
-            self.hold(part, c);
+        self.ask_parts(e, false);
+    }
+
+    /// The same for `T.construct`, which a decoder makes a value with: a
+    /// predicate runs there (32.2).
+    pub(super) fn hold_constructed(&mut self, e: ExprId) {
+        self.ask_parts(e, true);
+    }
+
+    fn ask_parts(&mut self, e: ExprId, written: bool) {
+        let asked = self.asked_parts(self.kind(e));
+        if !asked.is_empty() {
+            self.name_parts(e);
+        }
+        for (part, c) in asked {
+            self.ask(part, c, written);
         }
     }
 
@@ -401,12 +415,18 @@ impl BodyCk<'_> {
         let Ask { value, cond, tmp, .. } = ask;
         let (ty, range) = (self.ty(value), self.range(value));
         let cond = self.cx.hir.conds[cond as usize].clone();
+        // A decoder that makes the value is told, then nothing is made.
+        let noted = self.parts.remove(&value).and_then(|field| {
+            let test = self.test_of(tmp, ty, &cond, range);
+            let test = self.told_only(test, &cond, range)?;
+            self.note_unmet(&field, (tmp, ty), test, &cond, range)
+        });
+        let test = self.test_of(tmp, ty, &cond, range);
         let what = match cond.subject {
             Subject::It | Subject::Float => "it",
             Subject::Count => "its count",
             Subject::Bytes => "its byteCount",
         };
-        let test = self.test_of(tmp, ty, &cond, range);
         let text = format!("this is not {} `{}`, which meets `{}`", article(&cond.name), cond.name, cond.text);
         let parts = if cond.numeric() {
             let read = self.read_subject(tmp, ty, cond.subject, range);
@@ -418,7 +438,9 @@ impl BodyCk<'_> {
         let check = self.alloc(ExprKind::Builtin(Builtin::Require, vec![test, message]), Ty::Unit, range);
         let tail = self.alloc(ExprKind::Local(tmp), ty, range);
         let moved = ExprId(self.body.exprs.len() as u32);
-        let stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }, Stmt::Expr(check)];
+        let mut stmts = vec![Stmt::Let { local: tmp, init: Some(moved) }];
+        stmts.extend(noted);
+        stmts.push(Stmt::Expr(check));
         let whole = Expr { kind: ExprKind::Block { stmts, tail: Some(tail) }, ty, span: self.body.expr(value).span };
         let old = std::mem::replace(&mut self.body.exprs[value.0 as usize], whole);
         self.body.exprs.push(old);
@@ -436,7 +458,7 @@ impl BodyCk<'_> {
     }
 
     /// Whether `tmp` meets `cond`: its numbers first, then its predicates.
-    fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
+    pub(super) fn test_of(&mut self, tmp: LocalId, ty: Ty, cond: &Cond, range: TextRange) -> ExprId {
         let mut test = cond.numeric().then(|| self.numbers_test(tmp, ty, cond, range));
         for c in &cond.opaque {
             let reads: Vec<_> = c.named.iter().map(|_| (tmp, false)).collect();
@@ -514,6 +536,7 @@ impl BodyCk<'_> {
             // A variable passed `inout` keeps its own condition.
             let inout = self.cx.hir.funcs[func.0 as usize].params[i].inout;
             if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)).filter(|_| !inout) {
+                self.part_of_call(func, i, arg);
                 self.hold(arg, c);
             }
         }

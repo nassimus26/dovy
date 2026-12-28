@@ -3356,6 +3356,11 @@ pub value __Broken(
 pub class __Collected() {
     pub var constraints: List<__Broken> = []
     pub var rules: List<__Broken> = []
+    // Whether a value was not made, since a field broke the condition of
+    // its type (32.2).
+    pub var unmade: Bool = false
+    // The type of that value.
+    pub var unmadeType: String = ""
     pub get any: Bool = constraints.count > 0 or rules.count > 0
 }
 
@@ -3372,6 +3377,28 @@ pub fun __noteBroken(found: List<__Broken>, rule: Bool): Bool {
     }
     return true
 }
+
+// Whether what is made here is told what it breaks.
+pub fun __collecting_(): Bool = __collecting.get() != null
+
+// A field breaks the condition of its type (32.2): noted for the decoder
+// that makes the value, which is then not made. The failure that follows
+// is the caller's.
+pub fun __noteUnmet(b: __Broken) {
+    let c = __collecting.get() ?? return
+    c.constraints.add(b)
+    c.unmade = true
+}
+
+// The value of a `type` is not made, since fields break the conditions of
+// their types.
+pub fun __noteUnmade(type: String) {
+    let c = __collecting.get() ?? return
+    c.unmadeType = type
+}
+
+// Raises again a failure that `catchFailure` gave, with its own trace.
+pub fun __raise(f: Failure) { raise(f) }
 
 // Runs `body` with what it breaks told to `into`.
 pub fun __collect<R>(into: __Collected, body: () -> R): R = __collecting.with(into, body)

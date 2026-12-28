@@ -30,6 +30,34 @@ fun Counter(start: Int = 0) {
 fun main() = ui.run(Window("Counter") { Counter() })
 ```
 
+## Forms
+
+A form is a value of your own type. What each field asks is written once, on the type:
+
+```kotlin dovy preview
+type Port = Int where 1 <= it and it <= 65535
+
+value Server(@NotBlank host: String, port: Port)
+
+@View
+fun ServerForm(save: (Server) -> Unit) {
+    let host = state("")
+    let port = state("")
+    let f = form { Server(host.value, port.value.toInt() ?? 0) }
+    Column(gap = 8.dp) {
+        FormField(f, "host") { TextField(host, label = "Host") }
+        FormField(f, "port") { TextField(port, label = "Port") }
+        Button("Save") { f.submit { server -> save(server) } }
+    }
+}
+```
+
+- **What was typed stays.** With `70000` in the port, the field keeps `70000` and shows *must be between 1 and 65535* under it.
+- **An error shows once its field was changed**, or once a submission was tried.
+- **`f.value` is a `Server?`**: null until nothing is broken. `f.errors` lists everything broken now.
+- **`submit` gives the value only when it is right.** Otherwise it shows every error and moves the focus to the first field in error.
+- **A value inside the value** has its path: `FormField(f, "server.port")`. When two fields have the same type, give each a form of its own.
+
 ## Data from other fibers
 
 Components run on one fiber pinned to the platform's UI thread. Loading and saving happen on other fibers, which change what the interface shows through a `shared class` model or a channel. The compiler's shareability checks apply: a plain object cannot be reached from another fiber, so a race with the interface does not compile.

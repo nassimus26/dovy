@@ -75,7 +75,8 @@ pub value ValidationErrors(pub violations: List<Violation> = []) : Error {
     }
 
     // What is wrong with the field `path`, in the locale in context.
-    pub fun of(path: String): List<String> = violations.filter { it.path == path }.map { it.messageIn(i18n.currentLocale()) }
+    pub fun of(path: String): List<String> =
+        violations.filter { it.path == path }.map { it.messageIn(i18n.currentLocale()) }
 
     // The messages of each path that has some, as a form shows them.
     pub fun byField(): Map<String, List<String>> {
@@ -198,7 +199,15 @@ pub fun violations<T>(
     var found: List<Violation> = []
     // A type with no constraint anywhere in it is not walked at all.
     if constrained<T>(0) {
-        walk(x, if only.count > 0 { Checking(false, only, failFast) } else { Checking(true, groups, failFast) }, &found)
+        walk(
+            x,
+            if only.count > 0 { Checking(false, only, failFast) } else { Checking(
+                true,
+                groups,
+                failFast,
+            ) },
+            &found,
+        )
         for g in sequence {
             if found.count > 0 {
                 break
@@ -218,7 +227,8 @@ pub fun violations<T>(
 //     validation.checked([OnCreate]) { UserForm(id, name, password) }
 pub fun checked<T>(groups: List<Group>, body: () -> T): Result<T, ValidationErrors> {
     let broken = __Collected()
-    let x = __collect(broken, body)
+    let of = made<T, T>(broken, body) ?? return Err(ValidationErrors(notedIn(broken)))
+    let x = of[0]
     var found = if broken.any { brokenBy(x, broken) } else { [] }
     if groups.count > 0 and constrained<T>(0) {
         walk(x, Checking(false, groups), &found)
@@ -243,7 +253,11 @@ pub fun __ruled<T, V, N: Int>(v: V, found: List<Violation>): List<Violation> {
 // compiler.
 pub fun __noArgs(): List<(String, String)> = []
 
-pub fun __withArg(args: List<(String, String)>, name: String, text: String): List<(String, String)> {
+pub fun __withArg(
+    args: List<(String, String)>,
+    name: String,
+    text: String,
+): List<(String, String)> {
     var out = args
     out.add((name, text))
     return out
@@ -269,6 +283,32 @@ pub fun __noGroups(): List<Group> = []
 
 pub fun __none(): List<Violation> = []
 
+// Whether a decoder, or `T.checked`, makes the value being made.
+pub fun __collects(): Bool = __collecting_()
+
+// `field` breaks the condition of its type `type` (32.2) with the value
+// `refused`, which may be told when `tells`.
+pub fun __unmet(field: String, message: String, type: String, refused: String, tells: Bool) {
+    __noteUnmet(
+        __Broken(
+            field,
+            message,
+            "condition",
+            [("type", type)],
+            if tells { refused } else { null },
+            null,
+        ),
+    )
+}
+
+// The value of a `type` is not made, since fields break the conditions of
+// their types: ends the constructor's call, for `made` to give what they
+// break.
+pub fun __unmade(type: String) {
+    __noteUnmade(type)
+    fail("a `$type` is not made with fields that break the conditions of their types")
+}
+
 // Whether the arguments of a function that returns its errors break some
 // of its constraints.
 pub fun __some(found: List<Violation>): Bool = found.count > 0
@@ -276,14 +316,18 @@ pub fun __some(found: List<Violation>): Bool = found.count > 0
 // Fails when `found` is not empty, as `require` does, unless the value is
 // made inside `collecting`, which is told.
 pub fun __refuse(type: String, found: List<Violation>) {
-    if found.count > 0 and not __noteBroken(found.map { __Broken(it.path, it.message, it.code, it.args, it.rejected, it.key) }, false) {
+    if found.count > 0 and not __noteBroken(
+        found.map { __Broken(it.path, it.message, it.code, it.args, it.rejected, it.key) },
+        false,
+    ) {
         fail("$type: ${found.map { plain(it.path, it.message) }.join("; ")}")
     }
 }
 
 // A failure is for whoever wrote the program, and is read at compile time
 // too: it is said in English, whatever the locale in context.
-fun plain(path: String, message: String): String = if path == "" { message } else { "$path: $message" }
+fun plain(path: String, message: String): String =
+    if path == "" { message } else { "$path: $message" }
 
 // `v`, once it meets the constraints of field `N` of a `T`.
 pub fun __kept<T, V, N: Int>(v: V): V {
@@ -291,23 +335,129 @@ pub fun __kept<T, V, N: Int>(v: V): V {
     return v
 }
 
+// The value `body` makes, though it may break its constraints, and what it
+// breaks: for a form, which holds a value while it is edited. There is no
+// value, but null, while a field breaks the condition of its type (32.2).
+//
+//     let (server, broken) = validation.attempted { Server(host, port) }
+pub fun attempted<T>(body: () -> T): (T?, List<Violation>) {
+    let broken = __Collected()
+    let read = made<T, T>(broken, body)
+    if read == null {
+        let found = notedIn(broken)
+        // A value inside a `T` was not made: its fields are told from the `T`.
+        let type = broken.unmadeType
+        return (
+            null,
+            if type == "" or type == T.name then inOrder<T>(found) else within<T>(found, type)
+        )
+    }
+    let x = read[0]
+    return (x, brokenBy(x, broken))
+}
+
+// `found`, in the order of the fields of a `T`.
+fun inOrder<T>(found: List<Violation>): List<Violation> {
+    var out: List<Violation> = []
+    var names: List<String> = []
+    comptime if T.kind == Value or T.kind == Class {
+        comptime for f in T.fields {
+            names.add(f.name)
+            out.addAll(found.filter { firstOf(it.path) == f.name })
+        }
+    } else {
+    }
+    out.addAll(found.filter { not names.contains(firstOf(it.path)) })
+    return out
+}
+
+// `a` of the path `a.b` or `a[0]`.
+fun firstOf(path: String): String = path.split(".")[0].split("[")[0]
+
+// `found`, of a value of the type called `type` inside a `T`: under the
+// name of the field that holds it, when a single one has that type.
+fun within<T>(found: List<Violation>, type: String): List<Violation> {
+    var out = found
+    var fields = 0
+    comptime if T.kind == Value or T.kind == Class {
+        comptime for f in T.fields {
+            if f.type.name == type {
+                fields += 1
+                out = inOrder<f.type>(found)
+                under(&out, 0, f.name)
+            }
+        }
+    } else {
+    }
+    return if fields == 1 then out else found
+}
+
 // Runs `body`, which may make values that break their constraints: they
 // are made all the same, for `violations` to say what is wrong with them.
-// For decoders, and for forms, which hold a value while it is edited.
+// For decoders.
 pub fun collecting<R>(body: () -> R): R = __collect(__Collected(), body)
 
 // `T.checked(...)`: the value `body` makes, or everything it breaks.
 pub fun __checked<T>(body: () -> T): Result<T, ValidationErrors> {
     let broken = __Collected()
-    let x = __collect(broken, body)
+    let x = made<T, T>(broken, body) ?? return Err(ValidationErrors(notedIn(broken)))
     if not broken.any {
-        return Ok(x)
+        return Ok(x[0])
     }
-    return Err(ValidationErrors(brokenBy(x, broken)))
+    return Err(ValidationErrors(brokenBy(x[0], broken)))
 }
 
+// What `body` gives, alone in a list, or null when a field broke the
+// condition of its type (32.2): what was being made then does not exist,
+// and `broken` tells why. Any other failure goes on as it was.
+fun made<T, R>(broken: __Collected, body: () -> R): List<R>? {
+    comptime if T.hasConditions {
+        let run: Result<R, Failure> = catchFailure { __collect(broken, body) }
+        return match run {
+            Ok(x)  -> [x]
+            Err(e) -> {
+                if not broken.unmade {
+                    __raise(e)
+                }
+                null
+            }
+        }
+    } else {
+        return [__collect(broken, body)]
+    }
+}
+
+// For a decoder that looks for all that a document breaks: what `body`
+// gives, alone in a list, or null when it could not be made, and what was
+// noted.
+pub fun __tried<R>(body: () -> R): (List<R>?, List<Violation>) {
+    let broken = __Collected()
+    let read = made<R, R>(broken, body)
+    return (read, notedIn(broken))
+}
+
+// What `body` notes.
+pub fun __told(body: () -> Unit): List<Violation> {
+    let broken = __Collected()
+    __collect(broken, body)
+    return notedIn(broken)
+}
+
+// Adds `found`, of the field `name` of the value at `path`.
+pub fun __place(to: inout List<Violation>, path: String, name: String, found: List<Violation>) {
+    for v in found {
+        to.add(
+            Violation(join(join(path, name), v.path), v.message, v.code, v.args, v.rejected, v.key),
+        )
+    }
+}
+
+pub fun __join(path: String, name: String): String = join(path, name)
+
 // What `body` reads for a decoder, with every constraint broken by the
-// values it made: none of them fails.
+// values it made: none of them fails. A field that breaks the condition
+// of its type (32.2) leaves no value to give, and does fail: a type that
+// may have one is read with `validation.decode`.
 pub fun decoded<T, E>(body: () -> Result<T, E>): Result<(T, List<Violation>), E> {
     if not constrained<T>(0) {
         return Ok((body()?, []))
@@ -317,13 +467,43 @@ pub fun decoded<T, E>(body: () -> Result<T, E>): Result<(T, List<Violation>), E>
     return Ok((x, if broken.any { brokenBy(x, broken) } else { [] }))
 }
 
+// What `body` reads for a decoder, or the error that `refused` makes of
+// everything it breaks: the constraints of 24.1 and the conditions of
+// types (32.2). A field that breaks the condition of its type is reported
+// with the others, and its value is never built.
+//
+//     validation.decode<T, ReadError>({ found -> ReadError(found) }) { read(input) }
+pub fun decode<T, E>(refused: (List<Violation>) -> E, body: () -> Result<T, E>): Result<T, E> {
+    if not constrained<T>(0) and not conditions<T>() {
+        return body()
+    }
+    let (read, found) = __decoded<T, E>(body)?
+    let x = read ?? return Err(refused(found))
+    return if found.count > 0 { Err(refused(found)) } else { Ok(x[0]) }
+}
+
+// What `body` reads, alone in a list, with what it breaks; null in its
+// place when it could not be made.
+pub fun __decoded<T, E>(body: () -> Result<T, E>): Result<(List<T>?, List<Violation>), E> {
+    let broken = __Collected()
+    let read = made<T, Result<T, E>>(broken, body) ?? return Ok((null, notedIn(broken)))
+    let x = read[0]?
+    return Ok(([x], if broken.any { brokenBy(x, broken) } else { [] }))
+}
+
+// Whether a field of a type of the program has a condition: the private
+// ones count, and those of what a constructor makes for itself.
+fun conditions<T>(): Bool = T.hasConditions
+
 // The violations in `x`, with their paths; else, for a value `x` no
 // longer holds or that `walk` does not reach, those noted when it was made.
 fun brokenBy<T>(x: T, broken: __Collected): List<Violation> {
     let found = violations(x)
-    if found.count > 0 {
-        return found
-    }
+    return if found.count > 0 { found } else { notedIn(broken) }
+}
+
+// The violations noted while values were made.
+fun notedIn(broken: __Collected): List<Violation> {
     var out: List<Violation> = []
     for b in broken.constraints {
         out.add(violationOf(b))
@@ -334,7 +514,8 @@ fun brokenBy<T>(x: T, broken: __Collected): List<Violation> {
     return out
 }
 
-fun violationOf(b: __Broken): Violation = Violation(b.path, b.message, b.code, b.args, b.rejected, b.key)
+fun violationOf(b: __Broken): Violation =
+    Violation(b.path, b.message, b.code, b.args, b.rejected, b.key)
 
 // The path and the reason a decoder reports for `found`, under the path
 // `root` of the decoded value: the violation itself when there is one,
@@ -343,7 +524,17 @@ pub fun located(found: List<Violation>, root: String): (String, String) {
     if found.count == 1 {
         return (join(root, found[0].path), found[0].messageIn(i18n.currentLocale()))
     }
-    return ("", found.map { Violation(join(root, it.path), it.message, it.code, it.args, it.rejected, it.key).show() }.join("; "))
+    return (
+        "",
+        found.map { Violation(
+            join(root, it.path),
+            it.message,
+            it.code,
+            it.args,
+            it.rejected,
+            it.key,
+        ).show() }.join("; ")
+    )
 }
 
 internal fun join(root: String, path: String): String {
@@ -356,7 +547,12 @@ internal fun join(root: String, path: String): String {
     return if path.startsWith("[") { "$root$path" } else { "$root.$path" }
 }
 
-fun broken(r: inout List<Violation>, code: String, message: String, args: List<(String, String)> = []) {
+fun broken(
+    r: inout List<Violation>,
+    code: String,
+    message: String,
+    args: List<(String, String)> = [],
+) {
     r.add(Violation("", message, code, args))
 }
 
@@ -463,7 +659,8 @@ fun walk<T>(x: T, how: Checking, r: inout List<Violation>) {
             }
         } else {
             comptime for c in T.constraints {
-                let on = comptime if c.groups().count == 0 { how.defaults } else { how.groups.count > 0 and how.among(c.groups()) }
+                let on =
+                    comptime if c.groups().count == 0 { how.defaults } else { how.groups.count > 0 and how.among(c.groups()) }
                 if on and not c.isValid(x) {
                     r.add(Violation(c.field(), c.message(), c.code(), c.args()))
                 }

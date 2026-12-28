@@ -8,7 +8,7 @@
 // written in Rust.
 
 import types.{Type, TypeKind, NEVER, UNIT, BOOL, STR, INT}
-import hir.{Bounds, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, leastOf, mostOf, article}
+import hir.{Bounds, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, leastOf, mostOf, article}
 import syntax.{Kind}
 
 // `5`, `from 1 to 9`, `at most 9`, `at least 1`.
@@ -102,14 +102,14 @@ extend BodyCk {
         if x.kind == E_CALL and program.paramConds.count > 0 {
             for k in 0..<x.items.count {
                 let c = program.paramConds[x.a * 4096 + x.places[k]]
-                if c != null and not program.funcs[x.a].params[x.places[k]].isInout and not meetsAlready(x.items[k], c) {
+                if c != null and not program.funcs[x.a].params[x.places[k]].isInout and not settled.contains(x.items[k]) and not meetsAlready(x.items[k], c) {
                     out.add(Met(x.items[k], c))
                 }
             }
         } else if x.kind == E_NEW and program.fieldConds {
             let of = program.adts[x.a].fields
             for k in 0..<x.items.count {
-                if k < of.count and of[k].cond >= 0 and not meetsAlready(x.items[k], of[k].cond) {
+                if k < of.count and of[k].cond >= 0 and not settled.contains(x.items[k]) and not meetsAlready(x.items[k], of[k].cond) {
                     out.add(Met(x.items[k], of[k].cond))
                 }
             }
@@ -118,9 +118,15 @@ extend BodyCk {
     }
 
     // `e` is made by the compiler: its parts meet their conditions.
-    internal fun holdParts(e: Int) {
-        for p in askedParts(e) {
-            hold(p.local, p.cond)
+    // `isWritten`: `T.construct`, which a decoder makes a value with, runs
+    // a predicate there (32.2).
+    internal fun holdParts(e: Int, isWritten: Bool = false) {
+        let asked = askedParts(e)
+        if asked.count > 0 {
+            self.nameParts(e)
+        }
+        for p in asked {
+            hold(p.local, p.cond, isWritten)
         }
     }
 
@@ -238,7 +244,7 @@ extend BodyCk {
     }
 
     // Whether `tmp` meets `cond`: its numbers first, then its predicates.
-    fun testOf(tmp: Int, t: Type, cond: TypeCond, start: Int, end: Int): Int {
+    internal fun testOf(tmp: Int, t: Type, cond: TypeCond, start: Int, end: Int): Int {
         var test = -1
         if cond.isNumeric() {
             test = numbersTest(tmp, t, cond, start, end)
@@ -300,6 +306,16 @@ extend BodyCk {
         let end = old.end
         let cond = program.conds[ask.cond]
         let what = subjectName(cond.subject)
+        // A decoder that makes the value is told, then nothing is made.
+        var stmts = [Stmt(S_LET, ask.tmp, -1, -1)]
+        let part = parts.remove(ask.target)
+        if part != null {
+            let told = self.toldOnly(testOf(ask.tmp, t, cond, start, end), cond, start, end)
+            let noted = self.noteUnmet(part, ask.tmp, t, told, cond, start, end)
+            if noted != null {
+                stmts.add(noted)
+            }
+        }
         let test = testOf(ask.tmp, t, cond, start, end)
         let text = "this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`"
         var items = [-1]
@@ -320,7 +336,9 @@ extend BodyCk {
         tail.a = ask.tmp
         let tailId = body.exprs.count - 1
         let whole = Expr(E_BLOCK, t, start, end)
-        whole.stmts = [Stmt(S_LET, ask.tmp, body.exprs.count, -1), exprStmt(checkId)]
+        stmts[0] = Stmt(S_LET, ask.tmp, body.exprs.count, -1)
+        stmts.add(exprStmt(checkId))
+        whole.stmts = stmts
         whole.a = tailId
         body.exprs[ask.target] = whole
         body.exprs.add(old)
@@ -463,6 +481,7 @@ extend BodyCk {
             let c = program.paramConds[f * 4096 + places[k]]
             // A variable passed `inout` keeps its own condition.
             if c != null and not program.funcs[f].params[places[k]].isInout {
+                self.partOfCall(f, places[k], items[k])
                 hold(items[k], c)
             }
         }

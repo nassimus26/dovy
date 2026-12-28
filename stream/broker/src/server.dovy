@@ -98,10 +98,12 @@ internal shared class LinkCell() {
 
     internal fun get(): Replication? = link
 
-    // It may wait for the tasks of a link it replaces.
-    @ParksLocked
-    internal fun set(r: Replication) {
+    // Gives back the link it replaces: the last to hold one waits for its
+    // tasks, which must not happen under this lock.
+    internal fun set(r: Replication): Replication? {
+        let old = link
         link = r
+        return old
     }
 }
 
@@ -189,7 +191,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
                 return Err(e)
             }
         }
-        server.broker.links.set(link)
+        let _ = server.broker.links.set(link)
         let watched = server.broker
         server.scope.spawn { watchMembers(watched, link, options.reassignAfter) }
         server.run()

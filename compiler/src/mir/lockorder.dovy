@@ -8,7 +8,8 @@
 // locked, one of another class is. This one adds what the lowered program
 // calls besides, and refuses a cycle that goes through it.
 //
-// As there, a function given to a call runs where it is given. Two objects
+// A function given to a call runs where it is given, unless what is called
+// never calls it: one that is only kept runs later, elsewhere. Two objects
 // of one class are not told apart here, so a class that takes its own lock
 // again adds nothing. The same as crates/dovy_mir/src/lockorder.rs.
 
@@ -17,9 +18,16 @@
 value LockTake(internal text: String, internal via: Int)
 
 // What a lock is taken after, in a call that is not written.
-value LockEdge(internal from: Int, internal to: Int, internal func: Int, internal at: Loc, internal text: String, internal through: List<Int>)
+value LockEdge(
+    internal from: Int,
+    internal to: Int,
+    internal func: Int,
+    internal at: Loc,
+    internal text: String,
+    internal through: List<Int>,
+)
 
-class LockOrder(program: Program, found: EffectsFound) {
+class LockOrder(program: Program, found: EffectsFound, any: EffectsFound) {
     // What each step of each function may run.
     var runs: List<List<List<Int>>> = []
     // The locks each function may take, to a fixed point over the calls.
@@ -35,18 +43,30 @@ class LockOrder(program: Program, found: EffectsFound) {
         }
     }
 
+    // The functions `s` gives to what it calls, which may call them.
+    fun given(s: EffectStep, out: inout List<Int>) {
+        // What a `@NoSuspend` function calls is not followed.
+        let all = s.to < 0 or program.functions[s.to].noSuspend != null
+        let calls = any.open[s.to] ?? [:]
+        for k in 0..<s.args.count {
+            if all or calls[s.to * FROM_AT + k] != null {
+                self.addFunctions(s.args[k], &out)
+            }
+        }
+    }
+
     fun runBy(s: EffectStep): List<Int> {
         var out: List<Int> = []
         if s.to >= 0 {
             out.add(s.to)
         }
         self.addFunctions(s.froms, &out)
-        if s.froms.any({ fromKind(it) != FROM_FUNC and fromKind(it) != FROM_PARAM and it != FROM_FREE }) {
+        if s.froms.any(
+            { fromKind(it) != FROM_FUNC and fromKind(it) != FROM_PARAM and it != FROM_FREE },
+        ) {
             out.addAll(found.lambdas[s.ty] ?? [])
         }
-        for a in s.args {
-            self.addFunctions(a, &out)
-        }
+        self.given(s, &out)
         return out
     }
 
@@ -147,11 +167,9 @@ class LockOrder(program: Program, found: EffectsFound) {
                 }
                 // A lambda given to what holds a lock runs under it.
                 if s.to >= 0 and program.functions[s.to].lockOf != "" {
-                    var given: List<Int> = []
-                    for a in s.args {
-                        self.addFunctions(a, &given)
-                    }
-                    for l in given {
+                    var ran: List<Int> = []
+                    self.given(s, &ran)
+                    for l in ran {
                         self.add(program.functions[s.to].object, l, me, s)
                     }
                 }
@@ -240,4 +258,4 @@ class LockOrder(program: Program, found: EffectsFound) {
 }
 
 // The errors of the cycles that go through a call that is not written.
-internal fun lockCycles(program: Program, found: EffectsFound): List<Breach> = if program.lockNames.count < 2 then [] else LockOrder(program, found).cycles()
+internal fun lockCycles(program: Program, found: EffectsFound, any: EffectsFound): List<Breach> = if program.lockNames.count < 2 then [] else LockOrder(program, found, any).cycles()

@@ -1073,6 +1073,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The values that must meet a type's condition, and the locals that
     // do (32.8): `flow.dovy` settles them once the body is checked.
     internal var asks: List<Ask> = []
+    // The field that a part of a value being made is for, by the part, and
+    // the arguments that `T.checked` tests before it makes the value.
+    internal var parts: Map<Int, FieldPart> = [:]
+    internal var settled: Set<Int> = Set()
     internal var met: List<Met> = []
     // The statements that check what a callee requires, and the values
     // that must meet what the function ensures (32.6), each with the
@@ -1896,6 +1900,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if old.cond >= 0 {
                         self.meets(l, old.cond)
                         if init >= 0 {
+                            self.partOf(init, adt, old.name)
                             self.hold(init, old.cond)
                         }
                     }
@@ -6102,6 +6107,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             whole.stmts = parts
             whole.a = b
             b = body.exprs.count - 1
+        }
+        if params.isEmpty {
+            self.tellAll(b)
         }
         lambdaStarts.removeLast()
         let captures = lambdaCaptures.removeLast() ?? []
