@@ -1,5 +1,5 @@
 import AppKit
-CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: "/private/tmp/claude-501/s/710323530167/scratchpad/fonts/RedHatDisplay.ttf") as CFURL, .process, nil)
+CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: "fonts/RedHatDisplay.ttf") as CFURL, .process, nil)
 let a = CommandLine.arguments
 let patch = NSImage(contentsOfFile: a[1])!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
 let W = patch.width, H = patch.height
