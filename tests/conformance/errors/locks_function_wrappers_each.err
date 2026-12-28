@@ -1,10 +1,10 @@
-error: lock-order cycle: `Shelf` → `Store` → `Shelf`
-  --> locks_function_wrappers_each.dovy:36:17
+error: lock-order cycle: `Store` → `Shelf` → `Store`
+  --> locks_function_wrappers_each.dovy:28:14
    |
-36 |     all.forEach({ f -> shelf.with(f) })
-   |                 ^
+28 |         m += s.hit()
+   |              ^
    |
-help: main.<lambda:36> holds Shelf and calls Store.hit
-Store.fill holds Store and calls Shelf.hit
+help: Store.fill holds Store and calls Shelf.hit
+main.<lambda:36> holds Shelf and calls Store.hit
 take the locks in one order everywhere, or together with `locked(a, b) { ... }`
 error: could not compile `locks_function_wrappers_each`: 1 error
