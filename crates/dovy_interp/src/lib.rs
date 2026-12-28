@@ -333,7 +333,8 @@ struct Machine<'p> {
     stdin: Vec<u8>,
     stdin_at: usize,
     /// Operations of lock-free collections under way, over all fibers,
-    /// and the words retired meanwhile: released once none is (28.4).
+    /// and the words retired meanwhile: released once none is, and the
+    /// fiber holds no lock (28.4).
     epoch_depth: usize,
     retired: Vec<u64>,
     /// Read the process's standard input as the program asks.
@@ -673,10 +674,12 @@ impl<'p> Machine<'p> {
         self.set_count(b, c)
     }
 
-    /// Release the retired words: no operation of a lock-free collection
-    /// is under way.
-    fn flush_retired(&mut self) -> Result<(), Raise> {
-        while let Some(b) = self.retired.pop() {
+    /// Release the retired words, once no operation of a lock-free
+    /// collection is under way and the fiber holds no lock: what they hold
+    /// may take any in its `close()`.
+    pub(crate) fn flush_retired(&mut self) -> Result<(), Raise> {
+        while self.epoch_depth == 0 && self.sched.fibers[self.sched.cur].locks == 0 {
+            let Some(b) = self.retired.pop() else { break };
             self.release(b)?;
         }
         Ok(())
@@ -2158,10 +2161,13 @@ impl<'p> Machine<'p> {
                 None
             }
             R::WordRetire => {
-                if self.epoch_depth == 0 {
-                    self.release(arg(0)?)?;
+                let w = (arg(0)? as i64).unsigned_abs();
+                let f = &mut self.sched.fibers[self.sched.cur];
+                if f.locks > 0 {
+                    f.later.push(w);
                 } else {
-                    self.retired.push(arg(0)?);
+                    self.retired.push(w);
+                    self.flush_retired()?;
                 }
                 None
             }
@@ -2171,9 +2177,7 @@ impl<'p> Machine<'p> {
             }
             R::EpochLeave => {
                 self.epoch_depth -= 1;
-                if self.epoch_depth == 0 {
-                    self.flush_retired()?;
-                }
+                self.flush_retired()?;
                 None
             }
             R::Stripe => Some(0),
@@ -2320,14 +2324,14 @@ impl<'p> Machine<'p> {
                 let (cell, v) = (arg(0)?, arg(1)?);
                 self.store(cell, MTy::I64, 2)?;
                 self.store(cell + 8, MTy::Ptr, v)?;
-                self.once_finish(cell);
+                self.once_finish(cell)?;
                 None
             }
             R::OnceFail => {
                 let (cell, v) = (arg(0)?, arg(1)?);
                 self.store(cell, MTy::I64, 3)?;
                 self.store(cell + 8, MTy::Ptr, v)?;
-                self.once_finish(cell);
+                self.once_finish(cell)?;
                 None
             }
             R::OnceFailed => Some(u64::from(self.load(arg(0)?, MTy::I64)? == 3)),

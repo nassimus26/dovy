@@ -5547,6 +5547,15 @@ pub fun __fsNow(op: Int, a: String, b: String): String = intrinsic()
 /// The status of this fiber's last `__fs`: 0, or kind * 10000 + errno.
 pub fun __fsStatus(): Int = intrinsic()
 
+// A channel is about to clear `items`, all received. The last one is still
+// held by the `receive` that returns it; the program may have let go of the
+// others.
+fun __emptied<T>(items: List<T>) {
+    if items.count > 1 {
+        __letGo(items)
+    }
+}
+
 pub shared class Channel<T>(pub let capacity: Int = 0) {
     var items: List<T> = []
     // Items before `head` have been received.
@@ -5598,9 +5607,11 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         head += 1
         received += 1
         if head == items.count {
+            __emptied(items)
             items.clear()
             head = 0
         } else if head >= 32 and head * 2 >= items.count {
+            __letGo(items)
             items = items.drop(head)
             head = 0
         }
@@ -5617,9 +5628,11 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         received += 1
         if head == items.count {
             // Empty: start again at the front, keeping the buffer.
+            __emptied(items)
             items.clear()
             head = 0
         } else if head >= 32 and head * 2 >= items.count {
+            __letGo(items)
             items = items.drop(head)
             head = 0
         }
@@ -5662,9 +5675,11 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
         head += 1
         received += 1
         if head == items.count {
+            __emptied(items)
             items.clear()
             head = 0
         } else if head >= 32 and head * 2 >= items.count {
+            __letGo(items)
             items = items.drop(head)
             head = 0
         }
@@ -12311,8 +12326,10 @@ pub fun __f32FromBits(bits: Int): f32 = intrinsic()
 /// retains an object and gives its address, `__wordRef` retains the object
 /// a word names, inside `__epochEnter()` / `__epochLeave()`, and a word
 /// unlinked from the collection is given up by `__wordRetire`, which waits
-/// until no operation can still hold it. `__wordRelease` of a negated
-/// word also counts a retry of an `Atomic`'s loop.
+/// until no operation can still hold it, and until the fiber holds no
+/// lock; of a negated word, which no operation can hold, it waits only for
+/// the locks. `__wordRelease` of a negated word also counts a retry of an
+/// `Atomic`'s loop.
 pub fun __atomicLoad(list: Int, index: Int): Int = intrinsic()
 pub fun __atomicStore(list: Int, index: Int, value: Int): Unit = intrinsic()
 pub fun __atomicSwap(list: Int, index: Int, value: Int): Int = intrinsic()
@@ -12322,6 +12339,20 @@ pub fun __wordOf<T>(object: T): Int = intrinsic()
 pub fun __wordRef<T>(word: Int): T = intrinsic()
 pub fun __wordRelease(word: Int): Unit = intrinsic()
 pub fun __wordRetire(word: Int): Unit = intrinsic()
+/// Whether letting go of a `T` may run code of the program, such as a
+/// `close()`: a constant of each instance.
+pub fun __mayClose<T>(): Bool = intrinsic()
+
+/// Keeps `x` until the fiber holds no lock. A collection with a lock calls
+/// it before it lets go of what it was given: a `close()` may take any lock,
+/// also one whose holder waits for the collection.
+pub fun __letGo<T>(x: T) {
+    if __mayClose<T>() {
+        let kept = [x]
+        __wordRetire(-__wordOf(kept))
+    }
+}
+
 pub fun __epochEnter(): Unit = intrinsic()
 pub fun __epochLeave(): Unit = intrinsic()
 pub fun __stripe(): Int = intrinsic()
