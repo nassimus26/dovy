@@ -301,7 +301,7 @@ extend BodyCk {
     }
 
     // The type of the field of a `t` that `path` leads to.
-    fun partTy(t: Type, path: List<Int>): Type {
+    internal fun partTy(t: Type, path: List<Int>): Type {
         var ty = t
         for index in path {
             let adt = types.adtOf(ty)
@@ -671,22 +671,31 @@ extend BodyCk {
         let test = clauseTest(c, reads, whole, start, end) ?? return null
         let divided = namedReads(reads, c)
         let word = if c.ensures then "ensures" else "requires"
+        let messageId = shownNames("`${shortName(f)}` $word `${c.text}`", c.named, divided, start, end)
+        let check = alloc(E_BUILTIN, UNIT, start, end)
+        check.a = BI_REQUIRE
+        check.items = [test, messageId]
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // `text`, then what each name holds: `: a is 3, b is 1`.
+    fun shownNames(text: String, named: List<ClauseName>, reads: List<NamedRead>, start: Int, end: Int): Int {
         var texts: List<String> = []
         var items: List<Int> = []
-        var before = "`${shortName(f)}` $word `${c.text}`"
-        for k in 0..<c.named.count {
+        var before = text
+        for (k, n) in named.indexed() {
             // What is divided is shown, and not what the division gives.
-            if c.named[k].by > 0 {
+            if n.by > 0 {
                 continue
             }
             before += if k == 0 then ": " else ", "
-            before += "${c.named[k].name} is "
+            before += "${n.name} is "
             texts.add(before)
             items.add(-1)
             before = ""
             texts.add("")
-            let read = readNamed(divided, k, start, end)
-            items.add(self.kindText(read, c.named[k].asks, start, end))
+            let read = readNamed(reads, k, start, end)
+            items.add(self.kindText(read, n.asks, start, end))
         }
         if before != "" {
             texts.add(before)
@@ -695,11 +704,21 @@ extend BodyCk {
         let message = alloc(E_INTERP, STR, start, end)
         message.items = items
         message.texts = texts
-        let messageId = body.exprs.count - 1
-        let check = alloc(E_BUILTIN, UNIT, start, end)
-        check.a = BI_REQUIRE
-        check.items = [test, messageId]
-        return exprStmt(body.exprs.count - 1)
+        return body.exprs.count - 1
+    }
+
+    // The same for what the conditions `sums` name of the fields of `tmp`,
+    // each once.
+    internal fun shownParts(text: String, tmp: Int, sums: List<Clause>, start: Int, end: Int): Int {
+        var names: List<ClauseName> = []
+        for c in sums {
+            for n in c.named {
+                if n.by == 0 and not names.contains(n) {
+                    names.add(n)
+                }
+            }
+        }
+        return shownNames(text, names, names.map { n -> NamedRead(tmp, n.path, n.asks, n.ty) }, start, end)
     }
 
     internal fun shortName(f: Int): String {

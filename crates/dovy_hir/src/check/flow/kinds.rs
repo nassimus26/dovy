@@ -249,7 +249,8 @@ pub(super) fn tested_for(hir: &crate::Hir) -> Vec<Ty> {
     let mut funcs: Vec<_> = hir.contracts.iter().collect();
     funcs.sort_unstable_by_key(|f| f.0.0);
     let mut out = Vec::new();
-    for n in funcs.into_iter().flat_map(|f| f.1).flat_map(|c| &c.named) {
+    let of_types = hir.conds.iter().flat_map(|c| &c.sums);
+    for n in funcs.into_iter().flat_map(|f| f.1).chain(of_types).flat_map(|c| &c.named) {
         if let Asks::Is(t) = n.asks
             && !out.contains(&t)
         {

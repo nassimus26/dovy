@@ -1,0 +1,15 @@
+4 -3 42 0
+7
+10
+true
+[false, true, false]
+[false, true, true, false, false]
+[true, false, false, true]
+9 false
+9 [true, false]
+3
+false false null
+5 false
+false false 1
+Ok((Box(size=4), []))
+Err($.size: must meet `it % 2 == 0`)

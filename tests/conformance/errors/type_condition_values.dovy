@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition on the fields of a value (32.2): what it cannot name, values
+// that never meet it, and changes that could break it.
+
+value Span(lo: Int, hi: Int) {
+    pub mut fun shift(by: Int) { lo += by }
+    pub get size: Int = hi - lo
+}
+
+class Cell<T>(pub var v: T)
+class Box(n: Int, pub var m: Int)
+value Holds(box: Box)
+
+type Ordered = Span where it.lo <= it.hi
+type Missing = Span where it.low <= it.hi
+type Changed = Holds where it.box.m == 0
+type Computed = Span where it.size > 0
+type Deep = Holds where it.box.n > 0
+type Whole = Span where it == it
+type Product = Span where it.lo * it.hi > 0
+type Boxed = Box where it.n > 0
+type Nothing = Span where 1 <= 2
+
+fun zero(n: inout Int) { n = 0 }
+
+fun size(s: Ordered): Int = s.hi - s.lo
+
+fun main() {
+    print(size(Span(3, 1)))
+    var s: Ordered = Span(1, 4)
+    s.lo = 9
+    zero(&s.hi)
+    s.shift(3)
+    let held: Cell<Ordered> = Cell(Span(1, 2))
+    held.v.lo = 5
+    print("${size(s)} ${held.v}")
+}
