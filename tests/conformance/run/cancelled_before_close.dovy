@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task cancelled while it computes then runs a `close()` that starts a
+// task of its own and waits for it: that cleanup is not cut short (11.4).
+
+import sync.Atomic
+
+lazy let started: Atomic<Int> = Atomic(0)
+lazy let cancelled: Atomic<Bool> = Atomic(false)
+
+shared class Cleaner(name: String) : Closeable {
+    pub fun close() {
+        let n = name
+        async {
+            sleep(5ms)
+            print("$n cleaned")
+        }
+    }
+}
+
+fun wait() {
+    started.store(1)
+    while not cancelled.load() {}
+}
+
+fun usedToEnd() {
+    use c = Cleaner("use, normal end")
+    wait()
+}
+
+fun usedFailing() {
+    use c = Cleaner("use, failing")
+    wait()
+    checkCancelled()
+}
+
+fun dying() {
+    let c = Cleaner("dying, normal end")
+    wait()
+}
+
+fun dyingFailing() {
+    let c = Cleaner("dying, failing")
+    wait()
+    checkCancelled()
+}
+
+fun main() {
+    let all: List<shared () -> Unit> = [usedToEnd, usedFailing, dying, dyingFailing]
+    for f in all {
+        cancelled.store(false)
+        started.store(0)
+        let scope = TaskScope()
+        scope.spawn { f() }
+        while started.load() < 1 {
+            sleep(1ms)
+        }
+        let later = async {
+            sleep(20ms)
+            cancelled.store(true)
+        }
+        scope.close()
+        await later
+        print("-")
+    }
+}

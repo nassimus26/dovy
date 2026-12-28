@@ -4187,6 +4187,11 @@ pub fn task_end_wait(f: usize) -> *mut u8 {
                 (*me).parked = Park::Join(f);
             }
             wunlock(at);
+            // Cancelled before it came here: the task that ran then is
+            // cancelled too, as it is when that happens during the wait.
+            if parks && before != 0 && !(*f).in_cleanup {
+                cancel_locked(f, CANCELLED);
+            }
         }
         if replayed {
             // The task's end comes before this fiber's turn, which wakes
