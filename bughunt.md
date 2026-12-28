@@ -2194,7 +2194,7 @@ fun main() {
   - A type with a condition through 23 generic, `inout`, channel, task and collection operations; private functions that a test calls with values that the program never gives; `@Transactional` beside `@Retry`, `@Timeout`, `@Cached` and `@Timed`.
   - New seeds: 39 programs of `live.py`, 40 of `predicates.py`, 30 of `edits.py`.
 - On 29 December at 00:42, on `63beba8c1` again:
-  - `bughunt/tools/objects.py`: objects with a `close()` kept in fields, lists, maps, values, variants and lambdas, taken out and given back, run with the leak check. 68 programs without cycles, about 27,000 objects, each closed once, the same output from the four builds; with cycles, 12 programs from `dovy` and 90 from the four builds, where only the bug "A cycle that is closed by the last use" was found.
+  - `bughunt/tools/objects.py`: objects with a `close()` kept in fields, lists, maps, values, variants and lambdas, taken out and given back, run with the leak check. 68 programs without cycles, about 27,000 objects, each closed once, the same output from the four builds; with cycles, 12 programs from `dovy` and 100 from the four builds, where only the bug "A cycle that is closed by the last use" was found.
   - What comes from outside: a C program that calls `@Export` functions with values the program never gives, the routes of a controller, the rows of a repository, the arguments of GraphQL. Each condition is tested, or refused as not built.
 
 ## Next
