@@ -382,10 +382,14 @@ impl Walk<'_, '_> {
                 ExprKind::Block { stmts, .. } => stmts.first(),
                 _ => None,
             };
-            let made: Vec<LocalId> = made.into_iter().chain(&stmts).filter_map(|s| match s {
-                Stmt::Let { local, .. } => Some(*local),
-                _ => None,
-            }).collect();
+            let made: Vec<LocalId> = made
+                .into_iter()
+                .chain(&stmts)
+                .filter_map(|s| match s {
+                    Stmt::Let { local, .. } => Some(*local),
+                    _ => None,
+                })
+                .collect();
             self.ck.body.late_locals.extend(made.into_iter().map(|l| (l, *lambda)));
         }
         Some(self.ck.after(stmts, Stmt::Assign { target: base, value: whole }, range))

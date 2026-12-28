@@ -22,6 +22,11 @@ inout, 95: refused
 inout, 15: written
 inout, 4: written
 Rated(low=26, high=29)
+call, 9: refused
+call, 1: written
+call, 200: refused
+call, += 1: written
+Span(lo=2, hi=5) Rated(low=10, high=21) 6
 power: written
 power: refused
 Point(x=9, y=10)

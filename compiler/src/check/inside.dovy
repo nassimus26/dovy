@@ -716,8 +716,9 @@ class InsideWalk(ck: BodyCk) {
         // Their variables are of the lambda they are in.
         let last = around.last
         if last != null {
-            for made in ck.body.exprs[changed].stmts + before {
-                ck.body.lateLocals[made.a] = last.e
+            ck.body.lateLocals[ck.body.exprs[changed].stmts[0].a] = last.e
+            for s in before {
+                ck.body.lateLocals[s.a] = last.e
             }
         }
         return ck.after(before, Stmt(S_ASSIGN, whole.local, changed, -1), target.start, end)

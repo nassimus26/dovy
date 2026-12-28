@@ -230,13 +230,15 @@ extend BodyCk {
         return self.settleBase(field)
     }
 
-    // `stmts`, then `last`.
-    internal fun after(stmts: List<Stmt>, last: Stmt, start: Int, end: Int): Stmt {
-        if stmts.isEmpty {
+    // `before`, then `last`.
+    internal fun after(before: List<Stmt>, last: Stmt, start: Int, end: Int): Stmt {
+        if before.isEmpty {
             return last
         }
+        var stmts = before
+        stmts.add(last)
         let block = alloc(E_BLOCK, UNIT, start, end)
-        block.stmts = stmts + [last]
+        block.stmts = stmts
         block.a = -1
         return Stmt(S_EXPR, body.exprs.count - 1, -1, -1)
     }
