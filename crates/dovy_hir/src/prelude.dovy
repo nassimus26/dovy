@@ -3384,7 +3384,7 @@ pub value __Scope(
 )
 
 // What is noted from here on is of the field `name` of an `owner`, when it
-// is wrong with an `of`.
+// is wrong with an `of`, or with anything when `of` is `*`.
 pub fun __enterField(name: String, of: String, owner: String) {
     let c = __collecting.get() ?? return
     c.scopes.add(__Scope(name, of, owner, c.constraints.count, c.rules.count, c.marks?.count ?? 0))
@@ -3418,7 +3418,7 @@ fun __underField(s: __Scope, found: List<__Broken>, from: Int): List<__Broken> {
         out.add(
             if i < from or b.isApart {
                 b
-            } else if b.owner != "" and b.owner != s.of {
+            } else if b.owner != "" and s.of != "*" and b.owner != s.of {
                 __apart(b)
             } else {
                 __Broken(__pathUnder(s.name, b.path), b.message, b.code, b.args, b.rejected, b.key, s.owner)
