@@ -376,11 +376,34 @@ extend FactFlow {
     }
 
     // The place that says whether the local `l` is null, or true.
-    fun yesOrNoOf(l: Int, kind: Int): Linear? {
+    fun yesOrNoOf(l: Int, kind: Int): Linear? = yesOrNoAt(PlaceKey(kind, l))
+
+    fun yesOrNoAt(key: PlaceKey): Linear? {
+        let l = key.local
         if not self.isNear(l) or isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
             return null
         }
-        return sumOf(place(PlaceKey(kind, l), exact(0), exact(1)))
+        return sumOf(place(key, exact(0), exact(1)))
+    }
+
+    // Evaluates `e`, a test like `m.containsKey(k)`: its answer stays the
+    // same while `m` does, and a yes says that `m` is not empty. Only where
+    // the facts are read for the tests alone.
+    internal fun heldTest(e: Int, held: HeldTest): TestSplit {
+        let x = body.exprs[e]
+        valueOf(e)
+        let count = valueOf(held.receiver)
+        let at = yesOrNoAt(PlaceKey(K_SAID, held.of, by = held.func, arg = held.arg))
+        if at != null and places[at.places[0]].named == "" {
+            places[at.places[0]].named = textBetween(x.start, x.end)
+        }
+        here(x.start)
+        let yes = if at == null then null else constantSum(exact(1)).atMost(at, 0)
+        let filled = if count == null or held.least == 0 then null else constantSum(exact(held.least)).atMost(count, 0)
+        let holds = if yes == null or filled == null then yes else Form.All([yes, filled])
+        let fails = if yes == null then null else contraryOf(yes)
+        let now = leave()
+        return TestSplit(now.knowing(holds), now.knowing(fails), holds, fails)
     }
 
     // What the condition `e` says when it is a null test of a local, or a

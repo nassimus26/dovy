@@ -66,6 +66,32 @@ fun lists(xs: List<Int>, names: Names) {
     if ys.count >= 1 { print("one") }
 }
 
+// A yes of `contains` or `startsWith` stays one while nothing changes.
+fun members(m: Map<String, Int>, xs: List<Int>, s: String, k: String, x: Int) {
+    if m.containsKey(k) {
+        if m.containsKey(k) { print("again") } // warned
+        if m.isEmpty { print("never") } // warned
+        if m.containsKey("b") { print("another") }
+    }
+    if xs.contains(x) and not xs.isEmpty { print("one") } // warned
+    if not xs.contains(3) {
+        if xs.contains(3) { print("never") } // warned
+        if xs.isEmpty { print("maybe") }
+    }
+    if s.startsWith("ab") and s.byteCount >= 2 { print("two") } // warned
+    if s.contains(k) and not s.isEmpty { print("maybe") }
+    var seen = Set<Int>()
+    if not seen.contains(x) {
+        seen.add(x)
+        if seen.contains(x) { print("now") }
+    }
+    var y = x
+    if xs.contains(y) {
+        y += 1
+        if xs.contains(y) { print("the next") }
+    }
+}
+
 fun numbers(port: Port, n: Int, u: u32) {
     if port > 0 { print("yes") } // warned
     if port is Port { print("yes") } // warned
@@ -275,6 +301,7 @@ class Server(@Range(1..65535) port: Int, let name: String) {
 }
 
 fun main() {
+    members([:], [1], "a", "b", 1)
     print(nulls(1, 2))
     print(needed(4))
     variables("Bob")

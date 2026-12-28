@@ -314,6 +314,30 @@ impl Flow<'_, '_> {
         if yes { Linear::constant(1).at_most(&at, 0) } else { at.at_most(&Linear::default(), 0) }
     }
 
+    /// Evaluates `e`, a test like `m.containsKey(k)`: its answer stays the
+    /// same while `m` does, and a yes says that `m` is not empty. Only
+    /// where the facts are read for the tests alone.
+    pub(super) fn held_test(&mut self, e: ExprId, held: near::Held) -> Test {
+        self.value(e);
+        let count = self.computed(held.receiver);
+        let at = self.yes_or_no_of(held.of, Key::Said(held.of, held.func, held.arg));
+        if let Some([(p, _)]) = at.as_ref().map(|at| at.terms.as_slice())
+            && self.places[*p].named.is_empty()
+        {
+            self.places[*p].named = facts_report::text_at(self.ck.range(e));
+        }
+        self.here(self.ck.body.expr(e).span);
+        let yes = at.and_then(|at| Linear::constant(1).at_most(&at, 0));
+        let filled = count.filter(|_| held.least > 0).and_then(|c| Linear::constant(held.least).at_most(&c, 0));
+        let holds = yes.clone().map(|yes| match filled {
+            Some(f) => Form::All(vec![yes, f]),
+            None => yes,
+        });
+        let fails = yes.as_ref().map(Form::contrary);
+        let st = std::mem::take(&mut self.st);
+        Test { yes: st.clone().with(&holds), no: st.with(&fails), holds, fails }
+    }
+
     /// Whether `e` is made of comparisons.
     pub(super) fn decides(&self, e: ExprId) -> bool {
         match self.ck.kind(e) {
@@ -423,8 +447,11 @@ impl Flow<'_, '_> {
     /// `l` holds another value: what a test said of it is gone.
     pub(super) fn forget(&mut self, l: LocalId) {
         for p in 0..self.places.len() {
-            if matches!(self.places[p].key, Key::Null(x, _) | Key::Flag(x, _) | Key::Variant(x, _) | Key::Is(x, ..) if x == l)
-            {
+            let of = match self.places[p].key {
+                Key::Null(x, _) | Key::Flag(x, _) | Key::Variant(x, _) | Key::Is(x, ..) | Key::Said(x, ..) => Some(x),
+                _ => None,
+            };
+            if of == Some(l) {
                 self.change(p, None);
             }
         }

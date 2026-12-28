@@ -100,6 +100,17 @@ internal class Near(count: Int) {
     }
 }
 
+// A test whose answer stays the same while the local `of`, read at
+// `receiver`, does. `arg`: the argument, a value written there or a local
+// nothing changes. `least`: the count that a yes says `of` has at least.
+internal value HeldTest(
+    internal of: Int,
+    internal receiver: Int,
+    internal func: Int,
+    internal arg: String,
+    internal least: Int,
+)
+
 extend BodyCk {
     // The groups of the body, or null where a call says something of its
     // result, which is then followed whole.
@@ -201,7 +212,9 @@ extend BodyCk {
     // Whether facts are kept of floats: without a condition on one, what is
     // known of floats serves nothing else.
     internal fun keepsFloats(): Bool =
-        program.conds.any({ t -> t.subject == OF_FLOAT or t.sums.any { c -> c.named.any { n -> n.float >= 0 } } }) or program.contracts.values.any({ all ->
+        program.conds.any(
+            { t -> t.subject == OF_FLOAT or t.sums.any { c -> c.named.any { n -> n.float >= 0 } } },
+        ) or program.contracts.values.any({ all ->
             all.any { c -> c.named.any { n -> n.float >= 0 } }
         })
 
@@ -327,7 +340,7 @@ extend BodyCk {
     // that can be null, of a comparison that a `Bool` keeps, or of the
     // variant of an enum with fields, which the groups say nothing of: two
     // things are asked or said of the same.
-    internal fun asksParts(): Bool {
+    internal fun repeatsTests(): Bool {
         var nulls: List<PlacePath> = []
         var given: List<PlacePath> = []
         var kinds: List<PlacePath> = []
@@ -408,8 +421,9 @@ extend BodyCk {
             return true
         }
         for (l, value) in stored {
-            var own: List<Int> = []
-            self.askedLocals(value, &own)
+            var found: List<Int> = []
+            self.askedLocals(value, &found)
+            let own = found
             if flags.contains(l) and own.any({ m -> asked[m] > own.filter({ o -> o == m }).count }) {
                 return true
             }
@@ -498,6 +512,8 @@ extend BodyCk {
         let member = parts[parts.count - 1]
         if member == "isEmpty" {
             near.test(of, self.tells(x.b), false)
+        } else if self.heldCall(x) != null {
+            near.test(of, false, false)
         } else if (
             member == "get" or member == "set"
         ) and not x.items.isEmpty and self.isListOf(body.exprs[x.b].ty) {
@@ -523,6 +539,40 @@ extend BodyCk {
                 else  -> near.say(of, false)
             }
         }
+    }
+
+    // `e` as a test whose answer stays the same while the local it asks
+    // does: `m.containsKey(k)`, `s.startsWith("ab")`.
+    internal fun heldTest(e: Int): HeldTest? = self.heldCall(body.exprs[e])
+
+    fun heldCall(x: Expr): HeldTest? {
+        if x.kind != E_CALL or x.b < 0 or x.items.count != 1 or body.exprs[x.b].kind != E_LOCAL {
+            return null
+        }
+        let arg = body.exprs[x.items[0]]
+        // Of these types two equal values are the same.
+        let plain = arg.ty.kind == TypeKind.Int or arg.ty == STR or arg.ty.kind == TypeKind.Char or arg.ty == BOOL
+        if not plain or not ck.cx.isPrelude(ck.cx.source(x.a).file) {
+            return null
+        }
+        let isText = body.exprs[x.b].ty == STR
+        let parts = program.funcs[x.a].name.split(".")
+        let member = parts[parts.count - 1]
+        let asks = match {
+            isText -> arg.ty == STR and (member == "contains" or member == "startsWith" or member == "endsWith")
+            else   -> self.hasCountType(body.exprs[x.b].ty) and (member == "contains" or member == "containsKey")
+        }
+        if not asks {
+            return null
+        }
+        let of = body.exprs[x.b].a
+        if arg.kind == E_LOCAL {
+            return if body.locals[arg.a].mutable then null else HeldTest(of, x.b, x.a, "local ${arg.a}", if isText then 0 else 1)
+        }
+        if arg.kind != E_LIT {
+            return null
+        }
+        return HeldTest(of, x.b, x.a, "${arg.lit}", if isText then arg.lit.text.byteCount else 1)
     }
 
     // Whether `f` is `min`, `max` or `clamp` of the prelude.

@@ -63,6 +63,9 @@ enum Key {
     /// type (`kinds.rs`).
     Variant(LocalId, Vec<usize>),
     Is(LocalId, Vec<usize>, Ty),
+    /// Whether a member of what a local holds said yes of an argument that
+    /// does not change, as `near::Held` writes it: `m.containsKey(k)`.
+    Said(LocalId, FuncId, String),
     /// A field of a local, or of a field of it, by the numbers of the
     /// fields; or the count of the list it holds.
     Field(LocalId, Vec<usize>),
@@ -118,7 +121,7 @@ impl Key {
     /// it.
     fn path(&self) -> Option<(LocalId, &[usize])> {
         match self {
-            Key::Local(l) | Key::Count(l) => Some((*l, &[])),
+            Key::Local(l) | Key::Count(l) | Key::Said(l, ..) => Some((*l, &[])),
             Key::Field(l, path)
             | Key::FieldCount(l, path)
             | Key::Low(l, path)
@@ -847,7 +850,7 @@ impl Flow<'_, '_> {
         let fixed = match &key {
             Key::Null(l, _) | Key::Flag(l, _) | Key::Variant(l, _) | Key::Is(l, ..) => !mutable(l),
             Key::Local(l) | Key::Count(l) | Key::Field(l, _) | Key::FieldCount(l, _) | Key::Low(l, _) => !mutable(l),
-            Key::Element(l, ..) => !mutable(l),
+            Key::Element(l, ..) | Key::Said(l, ..) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
             Key::Value(_) | Key::Old(..) => true,
         };
@@ -880,7 +883,7 @@ impl Flow<'_, '_> {
         }
         let asks = match key {
             Key::Null(..) => Asks::Null,
-            Key::Flag(..) => Asks::Flag,
+            Key::Flag(..) | Key::Said(..) => Asks::Flag,
             Key::Variant(..) => Asks::Variant,
             Key::Is(_, _, t) => Asks::Is(t),
             _ => Asks::Itself,
@@ -1251,6 +1254,11 @@ impl Flow<'_, '_> {
                     holds: whole,
                 };
                 if op == BinOp::Eq { t } else { Test { yes: t.no, no: t.yes, holds: t.fails, fails: t.holds } }
+            }
+            _ if self.tests.near.is_some()
+                && let Some(held) = near::held(self.ck, e) =>
+            {
+                self.held_test(e, held)
             }
             _ => {
                 let holds = self.comparison(e);
@@ -2983,7 +2991,9 @@ impl Flow<'_, '_> {
             {
                 self.ck.body.locals[l.0 as usize].name.clone()
             }
-            Key::Null(..) | Key::Flag(..) | Key::Variant(..) | Key::Is(..) => self.places[p].named.clone(),
+            Key::Null(..) | Key::Flag(..) | Key::Variant(..) | Key::Is(..) | Key::Said(..) => {
+                self.places[p].named.clone()
+            }
             Key::Low(..) => self.shown_place(p - 1),
             Key::Count(l) => {
                 let local = &self.ck.body.locals[l.0 as usize];

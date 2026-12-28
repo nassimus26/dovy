@@ -122,6 +122,7 @@ impl Near {
                     }
                     match (ck.cx.hir.func(*func).name.rsplit('.').next().unwrap_or_default(), args.first()) {
                         ("isEmpty", _) => near.test(&of, tells(ck, *r), false),
+                        _ if held(ck, ExprId(at as u32)).is_some() => near.test(&of, false, false),
                         ("get" | "set", Some(i)) if is_list(ck, ck.ty(*r)) => near.say_of(ck, i.1, of),
                         (_, first) => match counted_after(ck, *func) {
                             None | Some(Counted::By(0)) => {}
@@ -722,6 +723,41 @@ fn asks(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
         }
         _ => {}
     }
+}
+
+/// A test whose answer stays the same while the local it asks does:
+/// `m.containsKey(k)`, `s.startsWith("ab")`.
+pub(super) struct Held {
+    pub of: LocalId,
+    pub receiver: ExprId,
+    pub func: FuncId,
+    /// The argument: a value written there, or a local nothing changes.
+    pub arg: String,
+    /// The count that a yes says `of` has at least.
+    pub least: i128,
+}
+
+pub(super) fn held(ck: &BodyCk, e: ExprId) -> Option<Held> {
+    let ExprKind::Call { func, receiver: Some(receiver), args, .. } = ck.kind(e) else { return None };
+    let (&ExprKind::Local(of), [(_, arg)]) = (ck.kind(*receiver), args.as_slice()) else { return None };
+    let def = ck.cx.hir.func(*func);
+    // Of these types two equal values are the same.
+    if def.span.file != ck.cx.hir.prelude_file || !matches!(ck.ty(*arg), Ty::Int(_) | Ty::Str | Ty::Char | Ty::Bool) {
+        return None;
+    }
+    let text = ck.ty(*receiver) == Ty::Str;
+    match def.name.rsplit('.').next().unwrap_or_default() {
+        "contains" | "startsWith" | "endsWith" if text && ck.ty(*arg) == Ty::Str => {}
+        "contains" | "containsKey" if is_counted(ck, ck.ty(*receiver)) => {}
+        _ => return None,
+    }
+    let (arg, least) = match ck.kind(*arg) {
+        ExprKind::Lit(Lit::Str(s)) if text => (format!("{s:?}"), s.len() as i128),
+        ExprKind::Lit(x) => (format!("{x:?}"), 1),
+        ExprKind::Local(l) if !ck.body.locals[l.0 as usize].mutable => (format!("local {}", l.0), i128::from(!text)),
+        _ => return None,
+    };
+    Some(Held { of, receiver: *receiver, func: *func, arg, least })
 }
 
 /// Whether what is known of a value of this type is its count.
