@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tests whose answer changes between two questions (chapter 32.13): the
+// variable is given another value, by the code, a loop or a lambda. None is
+// removed for what the first one said.
+
+class Bag() {
+    pub var xs: List<Int> = [1, 2]
+    pub fun drain(): Bool {
+        xs = []
+        return true
+    }
+}
+
+fun changed(k: Int) {
+    var m: Map<Int, Int> = [1: 1]
+    if m.containsKey(k) {
+        m.remove(k)
+        print(
+            "a ${if m.containsKey(k) then "in" else "out"} ${if m.isEmpty then "empty" else "some"}",
+        )
+    }
+    var s = "abc"
+    if s.startsWith("ab") {
+        s = "x"
+        print("b ${if s.startsWith("ab") then "yes" else "no"}")
+    }
+    var xs = [1, 2, 3]
+    if not xs.contains(k + 8) {
+        xs.add(k + 8)
+        print("c ${if xs.contains(9) then "yes" else "no"}")
+    }
+    let add = { n: Int -> xs.add(n) }
+    if not xs.contains(50) {
+        add(50)
+        print("d ${if xs.contains(50) then "yes" else "no"}")
+    }
+}
+
+fun loops() {
+    var xs = [1, 2]
+    for x in xs {
+        xs = []
+        print("e ${if xs.isEmpty then "empty" else "some"}")
+    }
+    var ys = [1, 2, 3]
+    for y in ys {
+        if ys.isEmpty { print("f empty at $y") }
+        ys = ys.drop(2)
+    }
+    for i in 0..<2 {
+        var zs = [i]
+        for z in zs {
+            for w in zs {
+                zs = zs.filter { it > 5 }
+                print("g ${if zs.isEmpty then "empty" else "some"}")
+            }
+        }
+    }
+}
+
+fun sizes(xs: List<Int>, n: Int) {
+    let t = xs.take(n)
+    print("h ${if t.count > n then "more" else "less"} ${if t.isEmpty then "empty" else "some"}")
+    var ys = xs
+    let f = ys.filter { it > 0 }
+    ys = []
+    print("i ${if f.count > ys.count then "more" else "less"}")
+    let d = xs.drop(1)
+    print("j ${if d.count == xs.count then "same" else "less"}")
+    var left = 3
+    let u = xs.take(left)
+    left = 1
+    print("k ${if u.count > left then "more" else "less"}")
+    var zs = xs
+    if zs.any({ v ->
+        zs = []
+        v > 0
+    }) {
+        print("l ${if zs.isEmpty then "empty" else "some"}")
+    }
+}
+
+fun nulls(a: Int?) {
+    var n = a
+    let m = n ?? 7
+    print("m ${if n == null then "null" else "given"} $m")
+    n = null
+    print("n ${if n == null then "null" else "given"}")
+    var k = a
+    let j = k ?? if m > 0 { k = 4
+        5 } else { 6 }
+    print("o ${if k == null then "null" else "given"} $j")
+}
+
+fun texts(s: String, n: Int) {
+    var t = s
+    let u = "$t!"
+    t = "longer"
+    print("p ${if u.byteCount > t.byteCount then "more" else "less"}")
+    let v = "$s$n"
+    print("q ${if v.byteCount > 1 then "more" else "less"}")
+    let w = "é$s"
+    print("r ${if w.byteCount == 1 then "one" else "two"} ${w.byteCount}")
+}
+
+fun other(b: Bag) {
+    if b.xs.contains(1) {
+        _ = b.drain()
+        print("s ${if b.xs.contains(1) then "yes" else "no"} ${if b.xs.isEmpty then "empty" else "some"}")
+    }
+}
+
+fun main() {
+    changed(1)
+    loops()
+    sizes([1, 2], -1)
+    sizes([1, 2], 1)
+    sizes([], 0)
+    nulls(null)
+    nulls(3)
+    texts("", 1)
+    texts("ab", 12)
+    other(Bag())
+}

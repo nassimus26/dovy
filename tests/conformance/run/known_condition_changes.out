@@ -1,0 +1,36 @@
+a out empty
+b no
+c yes
+d yes
+e empty
+e empty
+f empty at 3
+g empty
+g empty
+h more empty
+i more
+j less
+k more
+l empty
+h less some
+i more
+j less
+k more
+l empty
+h less empty
+i less
+j same
+k less
+m null 7
+n null
+o given 5
+m given 3
+n null
+o given 3
+p less
+q less
+r two 2
+p less
+q more
+r two 4
+s no empty
