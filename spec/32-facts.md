@@ -443,6 +443,7 @@ help: nothing is known of it here; it gets its value on line 16: test it after t
 - "Known" lists the facts about the places of the condition, each with the line that gave it.
 - What to write depends on the value. A parameter can take the type itself: ``take it as `port: Port` ``. A `let` is tested after the line that gives it its value. A field that other code can change, an element of a list or a computed value is first put in a `let`, since a test says nothing of it later.
 - The editors offer the same as quick fixes: *Declare it `port: Port`*, and *Test it first with `require`*, which writes `require(port is Port)` before the statement, and the `let` where one is needed. `dovy fix --compiles` applies the second. `dovy check --json` gives the warning the code `unproved-condition`.
+- On hover, the editors show what is known of a variable or a field where it is read, with the lines: ``Known here: `1 <= port` (line 12), `port <= 65535` (line 12)``.
 - The value of a `@Hidden` field ([24.3](24-conveniences.md)) is never printed: the message gives the condition and the field's name.
 - A check that fails at run time prints the condition, the values and the call: `` `slice` requires `to <= xs.count`: to is 12, xs.count is 9 (main.dovy:40) ``.
 

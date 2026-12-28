@@ -15,6 +15,20 @@ value Many(port: Port, all: List<Address>)
 value Two(a: Address, b: Address?)
 value Box<T>(port: Port, held: T)
 
+value Pair(a: Address?, b: List<Address>)
+value Route(n: Port, to: Address)
+value Net(r: Route, a: Address)
+class Node(n: Port, left: Node?, right: Node?)
+enum Shape {
+    Dot(size: Port)
+    At(place: Address)
+}
+value Drawing(shape: Shape, also: Address)
+
+fun route(n: Int): Route = Route(1, Address("h", n))
+fun leaf(n: Int): Node = Node(1, Node(n, null, null), null)
+fun first(xs: List<Route>): Address = xs[0].to
+
 fun text(s: String): String = s + ""
 fun number(s: String): Int = s.toInt() ?? 1
 fun of(n: Int): Address = Address("h", n)
@@ -55,5 +69,34 @@ fun main() {
     show(validation.attempted { Two(of(ok), of(bad)) }.1)
     show(validation.attempted { if ok == 1 { Link(bad, null) } else { Link(1, null) } }.1)
     show(validation.attempted { if ok == 1 { Box(bad, 1) } else { Box(1, 2) } }.1)
+    print("no field of the outer type has a condition")
+    let good = of(ok)
+    show(validation.attempted { Pair(null, [Address("h", bad)]) }.1)
+    show(validation.attempted { Pair(of(bad), []) }.1)
+    show(validation.attempted {
+        let r = Route(ok, Address("h", bad))
+        Net(r, good)
+    }.1)
+    show(validation.attempted {
+        let r = Route(bad, Address("h", bad))
+        Net(r, good)
+    }.1)
+    show(validation.attempted { Net(Route(ok, Address("h", bad)), Address(text(""), bad)) }.1)
+    show(validation.attempted { Net(Route(ok, of(bad)), good) }.1)
+    show(validation.attempted { Drawing(Shape.Dot(bad), good) }.1)
+    print("a value inside one that a function makes")
+    show(validation.attempted { Net(route(bad), good) }.1)
+    show(validation.attempted {
+        let r = route(bad)
+        Net(r, good)
+    }.1)
+    show(validation.attempted { Net(Route(ok, first([route(bad)])), good) }.1)
+    show(validation.attempted { Net(Route(ok, Address(text(""), ok)), of(bad)) }.1)
+    show(validation.attempted { Drawing(Shape.At(Address("h", bad)), good) }.1)
+    show(validation.attempted { route(bad) }.1)
+    print("a type that holds itself")
+    show(validation.attempted { Node(1, Node(bad, null, null), null) }.1)
+    show(validation.attempted { Node(1, Node(1, null, Node(bad, null, null)), Node(bad, null, null)) }.1)
+    show(validation.attempted { Node(1, null, leaf(bad)) }.1)
     print(validation.attempted { Link(ok, Address("h", ok)) })
 }
