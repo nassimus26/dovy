@@ -78,7 +78,9 @@ fn read_conds(cx: &mut Cx) {
             Ok(c) => sums.push(c),
             Err((range, message, help)) => {
                 let help = if help == super::HELP { FIELDS_UNREAD.to_string() } else { help };
-                cx.error(u.file, range, message, Some(help));
+                if !message.is_empty() {
+                    cx.error(u.file, range, message, Some(help));
+                }
                 // Said once, not again by each clause that asks for it.
                 cx.cond_parts.insert(u.at, Vec::new());
             }
@@ -193,6 +195,7 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
         let kind = |p: Option<&Part>, ty: Ty, node: &SyntaxNode| kind_of(cx, u, &types, p, ty, node);
         match read(&cx.hir, (&field, &kind), &counted, &node, params, u.ret) {
             Ok(c) => out.push(c),
+            Err((_, message, _)) if message.is_empty() => {}
             Err((range, message, help)) => cx.error(u.file, range, message, Some(help)),
         }
     }

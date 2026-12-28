@@ -4211,6 +4211,7 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         write(&base.join(format!("by-{who}")), "limits.dovy", include_str!("facts/limits.dovy"));
         write(&base.join(format!("by-{who}")), "callers.dovy", include_str!("facts/callers.dovy"));
         write(&base.join(format!("by-{who}")), "given.dovy", include_str!("facts/given.dovy"));
+        write(&base.join(format!("by-{who}")), "assigned.dovy", include_str!("facts/assigned.dovy"));
     }
     for args in [
         &["data.dovy", "--facts", "--json"][..],
@@ -4219,6 +4220,7 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         &["callers.dovy", "--facts"],
         &["given.dovy", "--facts"],
         &["given.dovy", "--facts", "--json"],
+        &["assigned.dovy", "--facts"],
     ] {
         assert_eq!(same(args).0, Some(0), "{args:?}");
     }

@@ -859,7 +859,10 @@ fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
                     });
                     walk.skip_subtree();
                 }
-                NodeOrToken::Node(n) => n.kind().hash(&mut shape),
+                NodeOrToken::Node(n) => {
+                    n.kind().hash(&mut shape);
+                    said_text(&n).hash(&mut shape);
+                }
                 NodeOrToken::Token(t) if t.kind().is_trivia() => {}
                 NodeOrToken::Token(t) => {
                     t.kind().hash(&mut shape);
@@ -880,6 +883,12 @@ fn body_shape(n: &SyntaxNode) -> (bool, Option<bool>) {
     (eq, first)
 }
 
+/// The text of a clause as the messages of its callers show it, spaces
+/// included: a call that is held to it follows more than its tokens.
+fn said_text(n: &SyntaxNode) -> Option<String> {
+    (n.kind() == CONTRACT).then(|| crate::conds::one_line(&n.text().to_string()))
+}
+
 /// Hash a free function's header: everything into `head`, and into
 /// `shape` everything but the names inside its parameter and result types.
 fn header(n: &SyntaxNode, in_type: bool, shape: &mut impl Hasher, head: &mut impl Hasher) {
@@ -898,6 +907,7 @@ fn header(n: &SyntaxNode, in_type: bool, shape: &mut impl Hasher, head: &mut imp
                 let typed = in_type || (is_type(c.kind()) && matches!(n.kind(), PARAM | RET_TYPE | FIELD | BODY_FIELD));
                 c.kind().hash(shape);
                 c.kind().hash(head);
+                said_text(&c).hash(head);
                 header(&c, typed, shape, head);
             }
             NodeOrToken::Token(t) if t.kind().is_trivia() => {}
@@ -977,7 +987,10 @@ fn items_fingerprint(files: &[Parse]) -> u64 {
                 }
                 // The tree's shape too: the same tokens can parse into other
                 // declarations when a line break between them goes.
-                NodeOrToken::Node(n) => n.kind().hash(&mut h),
+                NodeOrToken::Node(n) => {
+                    n.kind().hash(&mut h);
+                    said_text(&n).hash(&mut h);
+                }
                 NodeOrToken::Token(t) if t.kind().is_trivia() => {}
                 NodeOrToken::Token(t) => {
                     t.kind().hash(&mut h);

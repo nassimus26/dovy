@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// In code that cannot run no condition is disproved (32.8), also when what
+// contradicts itself is about another variable than the condition: a value,
+// a constant, a clause and the fields of a value.
+
+type Big = Int where it >= 5
+
+value Span(lo: Int, hi: Int)
+
+type Ordered = Span where it.lo <= it.hi
+
+fun big(n: Big): Int = n
+
+fun apart(a: Int, b: Int): Int
+    requires a < b
+{
+    return b - a
+}
+
+fun width(s: Ordered): Int = s.hi - s.lo
+
+fun pick(x: Int, y: Int): Int {
+    if y == 0 {
+        if x > 3 and x < 2 {
+            return big(y) + big(0) + apart(y, y) + apart(2, 1) + width(Span(4, y))
+        }
+    }
+    return 1
+}
+
+fun after(x: Int, y: Int): Int {
+    if x > 3 {
+        return 2
+    }
+    if x > 5 {
+        return big(y - y)
+    }
+    return 3
+}
+
+fun main() {
+    print(pick(4, 0))
+    print(after(4, 0))
+    print(after(1, 0))
+}

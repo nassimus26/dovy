@@ -1013,6 +1013,11 @@ impl Cx {
             return self.opaque_cond(name, file, &expr, t, inherited);
         }
         let is_counted = self.hir.adt_of(t).is_some_and(|(a, _)| self.counted().contains(&Some(a)));
+        if !is_counted && self.hir.adt_of(t).is_some_and(|(a, _)| self.hir.adt(a).kind == AdtKind::Class) {
+            let what = format!("a class takes no condition, and `{name}` gives one to a class");
+            self.error(file, expr.text_range(), what, Some(crate::conds::ON_CLASS.into()));
+            return inherited;
+        }
         if !is_counted && self.hir.adt_of(t).is_some_and(|(a, _)| self.hir.adt(a).kind == AdtKind::Value) {
             return Some(self.fields_cond(name, file, &expr, t, inherited));
         }

@@ -557,7 +557,7 @@ internal class ClauseReader(
             refuse(what, found.why, if found.help == "" then CLAUSE_HELP else found.help)
             return null
         }
-        if not found.parts.isEmpty {
+        if found.cond >= 0 {
             return self.meets(of, what, found)
         }
         if found.variant < 0 {
@@ -1102,7 +1102,9 @@ extend Collector {
             } else if clause != null {
                 cond.sums.add(clause)
             } else {
-                problem(u.file, u.tree, reader.at, reader.why, if reader.help == CLAUSE_HELP then FIELDS_UNREAD else reader.help)
+                if reader.why != "" {
+                    problem(u.file, u.tree, reader.at, reader.why, if reader.help == CLAUSE_HELP then FIELDS_UNREAD else reader.help)
+                }
                 // Said once, not again by each clause that asks for it.
                 condParts[u.at] = []
             }
@@ -1336,7 +1338,9 @@ extend Collector {
                 }
                 out.add(clause)
             } else {
-                problem(file, tree, reader.at, reader.why, reader.help)
+                if reader.why != "" {
+                    problem(file, tree, reader.at, reader.why, reader.help)
+                }
             }
         }
         return out

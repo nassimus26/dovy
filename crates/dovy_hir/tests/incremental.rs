@@ -252,6 +252,34 @@ fn a_clause_that_comes_or_goes_reads_every_body_again() {
     }
 }
 
+/// A failure shows a clause and a condition as they are written: a space
+/// less in one changes what the bodies that show it say, and no other body.
+#[test]
+fn a_space_in_a_clause_checks_the_bodies_that_show_it_again() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/run");
+    let mut edits = 0;
+    for name in ["contract_condition_parameters", "no_alloc_condition"] {
+        let before = std::fs::read_to_string(root.join(name).with_extension("dovy")).unwrap();
+        let mut s = Session::new();
+        s.check(&[&before]);
+        let said = |line: &str| ["requires ", "ensures ", "type "].iter().any(|w| line.trim_start().starts_with(w));
+        let mut at = 0;
+        for line in before.split_inclusive('\n') {
+            let spaces = line.match_indices(" <").chain(line.match_indices(" >")).map(|(i, _)| i);
+            for i in spaces.filter(|_| said(line)).take(1) {
+                let after = format!("{}{}", &before[..at + i], &before[at + i + 1..]);
+                let (hir, diags) = s.check(&[&after]);
+                let got = summary(&hir, &diags);
+                let (hir, diags) = s.check_from_scratch(&[&after]);
+                assert!(got == summary(&hir, &diags), "{name}: a space less in `{}`", line.trim());
+                edits += 1;
+            }
+            at += line.len();
+        }
+    }
+    assert!(edits > 10, "{edits}");
+}
+
 /// The bodies every check makes afresh, whatever changed: the expansions
 /// of the prelude's reflective functions (`TypeInfo.all`, 13.5) and the
 /// members that call them, whose ids no check keeps.
