@@ -136,6 +136,13 @@ fun asks(client: Client, what: String, within: Duration = 2s): String {
     }
 }
 
+fun dropped(client: Client): Result<Unit, MongoError> {
+    let session = client.startSession()?
+    session.startTransaction()
+    session.database().collection("left").insert(Document().with("n", 1))?
+    return Ok(Unit)
+}
+
 fun main(): Result<Unit> {
     let listener = TcpListener.bind("127.0.0.1", 0)?
     let port = (listener.localAddress()?).port
@@ -190,6 +197,11 @@ fun main(): Result<Unit> {
         }
     }
     print("given up: ${seen.take()}, then: ${asks(client, "next")}")
+
+    // Nobody closes this session: it ends with the last use of it.
+    _ = seen.take()
+    dropped(client)?
+    print("dropped: ${seen.take()}")
     print("open: ${pool.open}, idle: ${pool.idle}")
     listener.close()
     scope.close()
