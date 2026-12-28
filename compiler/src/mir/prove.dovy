@@ -686,7 +686,7 @@ fun isProgramCall(s: Stmt): Bool = match s {
 // The blocks from which every path ends in an `unreachable` that no call
 // leads to: code lowering knows never runs, such as what follows the
 // binding of a `Never` value.
-fun doomed(func: Function): List<Bool> {
+internal fun doomed(func: Function): List<Bool> {
     let n = func.blocks.count
     var out: List<Bool> = []
     var i = 0

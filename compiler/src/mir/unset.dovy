@@ -1,0 +1,244 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A part of the MIR verifier (chapter 21.4), as
+// crates/dovy_mir/src/unset.rs: no local is read where no path from the
+// entry has set it. What it would read is whatever the memory held before.
+//
+// One path that sets it is enough: whether the others may lead to the read
+// is a matter of values, such as a flag set with the local, that this does
+// not follow. A write of a part counts as one of the local, and so does
+// taking its address.
+
+// What a statement reads, and what it sets once it has read.
+class Uses {
+    pub var reads: List<Int> = []
+    pub var sets: List<Int> = []
+
+    pub fun read(p: Place) {
+        reads.add(p.local)
+    }
+
+    pub fun operand(o: Operand) {
+        match o {
+            Operand.Copy(p)  -> read(p)
+            Operand.Addr(p)  -> write(p)
+            Operand.Const(_) -> {}
+        }
+    }
+
+    pub fun write(p: Place) {
+        if p.deref {
+            read(p)
+        } else {
+            sets.add(p.local)
+        }
+    }
+
+    pub fun value(v: Rvalue) {
+        match v {
+            Rvalue.Use(o)             -> operand(o)
+            Rvalue.Splat(o)           -> operand(o)
+            Rvalue.Un(_, _, o, _)     -> operand(o)
+            Rvalue.Cast(_, _, o, _)   -> operand(o)
+            Rvalue.Bin(_, _, a, b, _) -> {
+                operand(a)
+                operand(b)
+            }
+            Rvalue.Offset(a, b, _)    -> {
+                operand(a)
+                operand(b)
+            }
+            Rvalue.Fma(_, a, b, c)    -> {
+                operand(a)
+                operand(b)
+                operand(c)
+            }
+            Rvalue.Select(_, a, b, c) -> {
+                operand(a)
+                operand(b)
+                operand(c)
+            }
+        }
+    }
+
+    pub fun callee(c: Callee) {
+        match c {
+            Callee.Indirect(p)      -> read(p)
+            Callee.IndirectC(p)     -> read(p)
+            Callee.ForeignPtr(_, p) -> read(p)
+            else                    -> {}
+        }
+    }
+
+    pub fun unsetRead(set: List<Bool>): Int? {
+        for l in reads {
+            if not set[l] {
+                return l
+            }
+        }
+        return null
+    }
+}
+
+fun usesOf(s: Stmt): Uses {
+    let u = Uses()
+    match s {
+        Stmt.Assign(dst, v)           -> {
+            u.value(v)
+            u.write(dst)
+        }
+        Stmt.Copy(dst, src)           -> {
+            u.read(src)
+            u.write(dst)
+        }
+        Stmt.Call(dest, callee, args) -> {
+            for a in args {
+                u.operand(a)
+            }
+            u.callee(callee)
+            if dest != null {
+                u.write(dest)
+            }
+        }
+    }
+    return u
+}
+
+// What is set where the function begins.
+fun setAtEntry(program: Program, func: Function): List<Bool> {
+    // A type without bytes has nothing to set.
+    var out = func.locals.map { t -> program.sizeOf(t) == 0 }
+    for p in func.params {
+        out[p] = true
+    }
+    let ret = func.retLocal
+    if ret != null {
+        out[ret] = true
+    }
+    let exn = func.exn
+    if exn != null {
+        out[exn] = true
+    }
+    return out
+}
+
+fun leadsTo(b: Block): List<Int> {
+    var out: List<Int> = []
+    match b.term {
+        Terminator.Goto(t)            -> out.add(t)
+        Terminator.Branch(_, yes, no) -> {
+            out.add(yes)
+            out.add(no)
+        }
+        else                          -> {}
+    }
+    for s in b.stmts {
+        let h = s.unwind
+        if h != null and not out.contains(h) {
+            out.add(h)
+        }
+    }
+    let h = b.unwind
+    if h != null {
+        out.add(h)
+    }
+    return out
+}
+
+// Reports the first read of each block that no path leads to with the
+// local set, but in the blocks of `skipped`.
+internal fun checkUnset(
+    program: Program,
+    func: Function,
+    pass: String,
+    report: Report,
+    skipped: List<Bool>,
+) {
+    let uses = func.blocks.map { b -> b.stmts.map { s -> usesOf(s.kind) } }
+    // What is set where each block begins; empty for a block not reached.
+    var at: List<List<Bool>> = func.blocks.map { _ -> [] }
+    var reached: List<Bool> = func.blocks.map { _ -> false }
+    at[0] = setAtEntry(program, func)
+    reached[0] = true
+    var todo = [0]
+    while todo.count > 0 {
+        let b = todo.removeLast() ?? break
+        var set = at[b]
+        for u in uses[b] {
+            for l in u.sets {
+                set[l] = true
+            }
+        }
+        for t in leadsTo(func.blocks[b]) {
+            if not reached[t] {
+                reached[t] = true
+                at[t] = set
+                todo.add(t)
+                continue
+            }
+            var more = false
+            for (l, known) in set.indexed() {
+                if known and not at[t][l] {
+                    at[t][l] = true
+                    more = true
+                }
+            }
+            if more {
+                todo.add(t)
+            }
+        }
+    }
+    for (b, block) in func.blocks.indexed() {
+        if not reached[b] or skipped[b] {
+            continue
+        }
+        var set = at[b]
+        var found = false
+        for (i, u) in uses[b].indexed() {
+            let l = u.unsetRead(set)
+            if l != null {
+                addUnset(func, pass, report, b, i, l)
+                found = true
+                break
+            }
+            for s in u.sets {
+                set[s] = true
+            }
+        }
+        if found {
+            continue
+        }
+        let u = Uses()
+        match block.term {
+            Terminator.Branch(o, _, _) -> u.operand(o)
+            Terminator.Fail(o, _)      -> u.operand(o)
+            else                       -> {}
+        }
+        let l = u.unsetRead(set)
+        if l != null {
+            addUnset(func, pass, report, b, null, l)
+        }
+    }
+}
+
+fun addUnset(func: Function, pass: String, report: Report, block: Int, stmt: Int?, local: Int) {
+    var name = ""
+    for v in func.vars {
+        if v.local == local {
+            name = " (`${textOf(v.name)}`)"
+            break
+        }
+    }
+    let none: List<Int> = []
+    report.errors.add(
+        VerifyError(
+            pass,
+            textOf(func.name),
+            block,
+            stmt,
+            none,
+            "reads _$local$name, which nothing has set",
+        ),
+    )
+}

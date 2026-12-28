@@ -12,10 +12,13 @@
 //! - [`Function::ret_refs`]: the references a result gives its caller;
 //! - [`Function::local_refs`]: which scalar locals hold counted references.
 //!
-//! There are two parts. The *contract check* makes sure every function is
+//! There are three parts. The *contract check* makes sure every function is
 //! well formed for any backend: places inside their locals, operands of
 //! the type their operation reads, calls that match their callee, branch
 //! targets that exist, results where results are declared.
+//!
+//! The second part finds a read of a local that nothing has set
+//! ([`crate::unset`]).
 //!
 //! The *ownership proof* executes each function symbolically, on every
 //! path, including every unwinding edge and every failure that leaves the
@@ -120,6 +123,24 @@ pub fn verify_function(program: &Program, func: &Function, pass: &str, report: &
     Contract { program, func, pass, errors: &mut report.errors }.check();
     if report.errors.len() > before {
         // The proof assumes a well-formed function.
+        return;
+    }
+    let never_runs = doomed(func);
+    for u in crate::unset::reads(program, func) {
+        if never_runs[u.block] {
+            continue;
+        }
+        let name = func.vars.iter().find(|v| v.local.0 == u.local).map(|v| format!(" (`{}`)", v.name));
+        report.errors.push(VerifyError {
+            pass: pass.into(),
+            func: func.name.clone(),
+            block: u.block as u32,
+            stmt: u.stmt,
+            path: Vec::new(),
+            message: format!("reads _{}{}, which nothing has set", u.local, name.unwrap_or_default()),
+        });
+    }
+    if report.errors.len() > before {
         return;
     }
     let mut prover = Prover::new(program, func, pass);
@@ -2677,6 +2698,22 @@ mod tests {
         let r = verify(&p, "test");
         assert!(r.is_ok(), "{:?}", r.errors);
         assert!(r.incomplete.is_empty(), "{:?}", r.incomplete);
+    }
+
+    #[test]
+    fn a_read_of_what_nothing_has_set_is_reported() {
+        let p = lower(
+            "fun twice(n: Int): Int {\n    let m = n + 1\n    return m * 2\n}\nfun main() {\n    print(twice(3))\n}\n",
+        );
+        let mut f = func(&p, "twice").clone();
+        assert!(check(&p, &f).is_ok());
+        let m = f.vars.iter().find(|v| v.name == "m").expect("the variable").local;
+        for b in &mut f.blocks {
+            b.stmts.retain(|s| !matches!(&s.kind, Stmt::Assign(d, _) if d.base == Base::Local(m)));
+        }
+        let r = check(&p, &f);
+        let e = r.errors.first().expect("a read of `m`");
+        assert!(e.message.contains("(`m`), which nothing has set"), "{e}");
     }
 
     #[test]

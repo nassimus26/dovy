@@ -25,6 +25,7 @@ pub mod lower;
 pub mod moved;
 pub mod opt;
 pub mod reach;
+mod unset;
 pub mod vector;
 pub mod verify;
 

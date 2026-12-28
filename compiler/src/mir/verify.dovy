@@ -13,8 +13,9 @@
 // This file is the *contract check*: every function is well formed for
 // any backend, with places inside their locals, operands of the type
 // their operation reads, calls that match their callee, branch targets
-// that exist and results where results are declared. The *ownership
-// proof* is in prove.dovy.
+// that exist and results where results are declared. unset.dovy finds a
+// read of a local that nothing has set, and the *ownership proof* is in
+// prove.dovy.
 
 // A broken invariant: a compiler bug, found before code generation.
 pub class VerifyError(
@@ -673,6 +674,10 @@ pub fun verifyFunction(program: Program, func: Function, pass: String, report: R
     checkContract(program, func, pass, report)
     if report.errors.count > before {
         // The proof assumes a well-formed function.
+        return
+    }
+    checkUnset(program, func, pass, report, doomed(func))
+    if report.errors.count > before {
         return
     }
     proveFunction(program, func, pass, report)
