@@ -1,0 +1,15 @@
+error: `lines` needs `Loaded("orders.lines")` on `c`, which is not known here
+  --> relations_read_again.dovy:36:17
+   |
+36 |     print(lines(read))
+   |                 ^^^^
+   |
+help: add `@Load("orders.lines")` to the repository method that read it, call `repo.load(x, "orders.lines")`, or mark the parameter `@Loaded("orders.lines")`
+error: `lines` needs `Loaded("orders.lines")` on `c`, which is not known here
+  --> relations_read_again.dovy:38:17
+   |
+38 |     print(lines(other))
+   |                 ^^^^^
+   |
+help: add `@Load("orders.lines")` to the repository method that read it, call `repo.load(x, "orders.lines")`, or mark the parameter `@Loaded("orders.lines")`
+error: could not compile `relations_read_again`: 2 errors
