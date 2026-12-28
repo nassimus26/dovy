@@ -49,6 +49,7 @@ shared class Handlers<T>() {
 
     internal fun remove(id: Int): Bool {
         let before = list.count
+        __letGo(list)
         list.removeWhere { it.0 == id }
         phases.removeWhere { it.0 == id }
         return list.count < before
@@ -81,6 +82,7 @@ shared class Handlers<T>() {
     internal fun failures(): Int = failed
 
     internal fun clear() {
+        __letGo(list)
         list = []
         phases = []
     }

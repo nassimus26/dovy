@@ -1,0 +1,43 @@
+// What a `ConcurrentMap` held, and what a function given to it made, is let go
+// of exactly once, also when that function fails (chapters 11.6 and 28.4).
+import sync.ConcurrentMap
+
+shared class Log {
+    var ids: List<Int> = []
+
+    pub fun add(id: Int) {
+        ids.add(id)
+    }
+
+    pub get sorted: List<Int> = ids.filter({ it > 0 }).sorted()
+}
+
+shared class Conn(log: Log, pub let id: Int) : Closeable {
+    pub fun close() {
+        log.add(id)
+    }
+}
+
+fun failing(log: Log, id: Int): Conn {
+    let c = Conn(log, id)
+    require(id == 0, "no connection")
+    return c
+}
+
+fun main() {
+    let log = Log()
+    let m: ConcurrentMap<Int, Conn> = ConcurrentMap()
+    m.set(1, Conn(log, 1))
+    m.set(2, Conn(log, 2))
+    _ = catchFailure({ _ = m.compute(1, { old -> failing(log, 10) }) })
+    _ = m.compute(2, { old -> Conn(log, 20) })
+    _ = catchFailure({ _ = m.getOrPut(3, { failing(log, 30) }) })
+    _ = catchFailure({ _ = m.removeIf({ k, v -> failing(log, 40).id == 1 }) })
+    _ = catchFailure({ _ = m.merge(1, Conn(log, 50), { a, b -> failing(log, 51) }) })
+    print(m.count)
+    m.clear()
+    // What is taken out of the map waits until no fiber can still read it: a
+    // few hundred other changes are enough.
+    for _ in 0..<1000 { m.set(9, Conn(log, 0)) }
+    print(log.sorted)
+}

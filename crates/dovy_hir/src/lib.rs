@@ -1076,6 +1076,38 @@ impl Hir {
         }
     }
 
+    /// Whether letting go of a value of `ty`, a type in `tys`, may run code of
+    /// the program: it holds an object, a function or an `any Trait`. Numbers,
+    /// text, and values and collections of them run none.
+    pub fn may_close(&self, tys: &mut TyTable, ty: Ty) -> bool {
+        self.may_close_in(tys, ty, &mut Vec::new())
+    }
+
+    fn may_close_in(&self, tys: &mut TyTable, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::Nullable(_) => {
+                let inner = tys.inner(ty).unwrap();
+                self.may_close_in(tys, inner, seen)
+            }
+            Ty::Dyn(_) | Ty::Fn(_) => true,
+            Ty::Adt(_) | Ty::App(_) => {
+                if seen.contains(&ty) {
+                    return false;
+                }
+                seen.push(ty);
+                let (id, _) = tys.adt_of(ty).unwrap();
+                if self.adt(id).kind == AdtKind::Class {
+                    return true;
+                }
+                match self.shared_parts(tys, ty) {
+                    Some(parts) => parts.into_iter().any(|t| self.may_close_in(tys, t, seen)),
+                    None => true,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// The types that decide whether the generic type `ty` is safe to share:
     /// what a value or a `shared class` holds, and what a value is given.
     /// `None` when its type arguments do not decide it.

@@ -124,6 +124,55 @@ extend Lower {
         return true
     }
 
+    // Whether letting go of a value of `t` may run code of the program: it
+    // holds an object, a function or an `any Trait`. Numbers, text, and
+    // values and collections of them run none.
+    internal fun mayClose(t: Type): Bool {
+        var seen: List<Type> = []
+        return mayCloseIn(t, &seen)
+    }
+
+    fun mayCloseIn(t: Type, seen: inout List<Type>): Bool {
+        if t.kind == TypeKind.Nullable {
+            let inner = tys.inner(t) ?? return false
+            return mayCloseIn(inner, &seen)
+        }
+        if t.kind == TypeKind.Dyn or t.kind == TypeKind.Fn {
+            return true
+        }
+        if (t.kind != TypeKind.Adt and t.kind != TypeKind.App) or seen.contains(t) {
+            return false
+        }
+        seen.add(t)
+        let id = tys.adtOf(t)
+        if id < 0 {
+            return false
+        }
+        let def = hir.adts[id]
+        if def.kind == AdtKind.Class or id == task or id == cx.preludeAdt("Provider") or id == cx.preludeAdt("CFunction") {
+            return true
+        }
+        let subst = adtSubst(t)
+        for a in tys.argsOf(t) {
+            if mayCloseIn(a, &seen) {
+                return true
+            }
+        }
+        for f in def.fields {
+            if mayCloseIn(tys.subst(f.ty, subst), &seen) {
+                return true
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if mayCloseIn(tys.subst(f.ty, subst), &seen) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // Whether `def` is the member `name` of `List` that the compiler
     // writes itself.
     internal fun listMember(def: FuncDef, name: String): Bool {

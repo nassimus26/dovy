@@ -894,11 +894,11 @@ pub extern "C" fn dovy_rt_word_release(w: i64) {
     rc::dovy_rt_release(w.unsigned_abs() as W)
 }
 
-/// No other operation is in the middle of reading the word: a fiber gives
-/// way in none of them ([`dovy_rt_epoch_enter`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_word_retire(w: i64) {
-    rc::dovy_rt_release(w as W)
+    if w != 0 {
+        fiber::retire(w.unsigned_abs() as W)
+    }
 }
 
 #[unsafe(no_mangle)]

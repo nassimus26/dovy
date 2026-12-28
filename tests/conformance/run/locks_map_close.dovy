@@ -1,0 +1,59 @@
+// A `ConcurrentMap` lets go of what was taken out of it once no lock is held
+// (chapter 11.6): a `close()` may take any lock, also one that a method of
+// the program holds while it changes the map.
+import sync.ConcurrentMap
+
+shared class Pool {
+    var made: Int = 0
+    var closed: Int = 0
+
+    pub fun open(): Conn {
+        made += 1
+        return Conn(self)
+    }
+
+    pub fun back() {
+        closed += 1
+    }
+
+    pub fun empty(m: ConcurrentMap<Int, Conn>) {
+        m.clear()
+    }
+
+    pub get left: Int = made - closed
+}
+
+shared class Conn(pool: Pool) : Closeable {
+    pub fun close() {
+        pool.back()
+    }
+}
+
+fun main() {
+    let pool = Pool()
+    fill(pool)
+    print("every fiber came to its end")
+}
+
+fun fill(pool: Pool) {
+    let m: ConcurrentMap<Int, Conn> = ConcurrentMap()
+    let a = async {
+        for i in 0..<20000 { m.set(i % 5, pool.open()) }
+    }
+    let b = async {
+        for i in 0..<20000 { m.set(i % 7, pool.open()) }
+    }
+    let c = async {
+        for i in 0..<20000 {
+            if i % 3 == 0 {
+                pool.empty(m)
+            } else {
+                _ = m.remove(i % 5)
+            }
+        }
+    }
+    await a
+    await b
+    await c
+    print(pool.left >= 0)
+}

@@ -80,6 +80,11 @@ pub(crate) struct Fiber {
     held_cancel: u64,
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
+    /// How many locks it holds, each counted once, with the `lazy let`s it
+    /// computes.
+    pub locks: u64,
+    /// The words it retired while it held one.
+    pub later: Vec<u64>,
     /// Its state while another fiber runs.
     stack: Vec<Frame>,
     dying: Vec<u64>,
@@ -804,7 +809,10 @@ impl Machine<'_> {
                 m.owner = Some(me);
                 m.depth = 1;
             }
-            Some(o) if o == me => m.depth += 1,
+            Some(o) if o == me => {
+                m.depth += 1;
+                return Ok(());
+            }
             Some(_) => {
                 m.queue.push_back(me);
                 self.sched.fibers[me].depth = 1;
@@ -813,6 +821,7 @@ impl Machine<'_> {
                 self.park()?;
             }
         }
+        self.sched.fibers[me].locks += 1;
         Ok(())
     }
 
@@ -827,6 +836,7 @@ impl Machine<'_> {
             let waiting = std::mem::take(&mut m.waiting);
             m.queue.extend(waiting);
             self.hand_over(obj);
+            self.unlocked()?;
         }
         Ok(())
     }
@@ -880,6 +890,8 @@ impl Machine<'_> {
                     self.store(cell, MTy::I64, 1)?;
                     self.sched.onces.insert(cell, (self.sched.cur, Vec::new()));
                     self.onces.push(cell);
+                    let me = self.sched.cur;
+                    self.sched.fibers[me].locks += 1;
                     return Ok(true);
                 }
                 1 => {
@@ -911,12 +923,25 @@ impl Machine<'_> {
         }
     }
 
-    pub(crate) fn once_finish(&mut self, cell: u64) {
+    pub(crate) fn once_finish(&mut self, cell: u64) -> Result<(), Raise> {
         if let Some((_, waiting)) = self.sched.onces.remove(&cell) {
             for f in waiting {
                 self.make_ready(f);
             }
         }
+        self.unlocked()
+    }
+
+    /// The fiber has given back a lock.
+    fn unlocked(&mut self) -> Result<(), Raise> {
+        let f = &mut self.sched.fibers[self.sched.cur];
+        f.locks -= 1;
+        if f.locks > 0 {
+            return Ok(());
+        }
+        let later = std::mem::take(&mut f.later);
+        self.retired.extend(later);
+        self.flush_retired()
     }
 
     /// Join the threads of done fibers that have finished, so that their
