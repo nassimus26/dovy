@@ -75,31 +75,45 @@ fn listed(name: &str, all: &[&[&str]]) {
 }
 
 /// An index that is proved is read and written without a check, in a dev
-/// build too (32.10): the program holds no `List.get` or `List.set`.
+/// build too (32.10): the program calls no `List.get` or `List.set`. The
+/// functions are read in what `dovy mir` prints, since a program holds their
+/// names on some systems only: Windows keeps them in a file of its own.
 #[test]
 fn a_proved_index_has_no_check() {
     let dir = std::env::temp_dir().join(format!("dovy-proved-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let symbols = |body: &str| -> [bool; 4] {
-        let main = "fun main() { print(turned([1, 2, 3])) }";
+    let dovy = |command: &str, list: &str, body: &str| {
+        let main = format!("fun main() {{ print(turned({list})) }}");
         std::fs::write(
             dir.join("turned.dovy"),
             format!("fun turned(p: List<Int>): Int {{\n    var xs = p\n{body}\n    return xs.count\n}}\n\n{main}\n"),
         )
         .unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-            .args(["build", "turned.dovy", "-o", "turned.bin"])
-            .current_dir(&dir)
-            .output()
-            .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args([command, "turned.dovy"]).current_dir(&dir).output().unwrap()
+    };
+    let calls = |body: &str| -> [bool; 4] {
+        let out = dovy("mir", "[1, 2, 3]", body);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let binary = std::fs::read(dir.join("turned.bin")).unwrap();
-        ["4List8get$$Int", "4List8set$$Int", "4List17getUnchecked$$Int", "4List19__setUnchecked$$Int"]
-            .map(|name| binary.windows(name.len()).any(|w| w == name.as_bytes()))
+        let mir = String::from_utf8(out.stdout).unwrap();
+        ["List.get<Int>(", "List.set<Int>(", "List.getUnchecked<Int>(", "List.__setUnchecked<Int>("]
+            .map(|name| mir.lines().any(|l| l.starts_with("fn ") && l.contains(name)))
     };
     let ends = "    let first = xs[0]\n    xs[0] = xs[xs.count - 1]\n    xs[xs.count - 1] = first";
-    assert_eq!(symbols(&format!("    if xs.count < 2 {{ return 0 }}\n{ends}")), [false, false, true, true]);
-    assert_eq!(symbols("    let first = xs[0]\n    xs[2] = first"), [true, true, false, false]);
+    let proved = format!("    if xs.count < 2 {{ return 0 }}\n{ends}");
+    let checked = "    let first = xs[0]\n    xs[2] = first";
+    assert_eq!(calls(&proved), [false, false, true, true]);
+    assert_eq!(calls(checked), [true, true, false, false]);
+    // The program that is built does the same: the check stops it.
+    for (list, body, expected) in
+        [("[1, 2, 3]", proved.as_str(), Some("3")), ("[1, 2, 3]", checked, Some("3")), ("[1]", checked, None)]
+    {
+        let out = dovy("run", list, body);
+        let (said, why) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        match expected {
+            Some(n) => assert!(out.status.success() && said.trim() == n, "{said}{why}"),
+            None => assert!(!out.status.success() && why.contains("index out of range"), "{said}{why}"),
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
