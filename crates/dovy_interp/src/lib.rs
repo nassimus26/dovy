@@ -1042,7 +1042,9 @@ impl<'p> Machine<'p> {
             if info != 0 {
                 let close = self.load(info + 24, MTy::Ptr)?;
                 if close != 0 {
+                    self.shield(true);
                     self.call_addr_c(close, &[b])?;
+                    self.shield(false);
                 }
             }
         }

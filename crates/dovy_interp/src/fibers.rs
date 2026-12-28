@@ -98,6 +98,9 @@ pub(crate) struct Fiber {
     owner_region: u64,
     region: u64,
     regions: u64,
+    /// Its owner started it inside a `close()`: its failure is that
+    /// cleanup's own, as in the runtime.
+    in_cleanup: bool,
     /// A handler lets go of a value that may hold tasks.
     failing: bool,
     pub task_failure: u64,
@@ -320,6 +323,14 @@ impl Machine<'_> {
     }
 
     fn cancel_fiber(&mut self, f: usize, reason: u64) {
+        let outside = reason == CANCELLED
+            || reason == SIBLING_FAILED
+            || reason < self.sched.fibers[f].shield_from;
+        self.cancel_from(f, reason, outside);
+    }
+
+    /// Cancel `f`; from `outside` it waits while `f` is shielded.
+    fn cancel_from(&mut self, f: usize, reason: u64, outside: bool) {
         // As in the runtime: a scope's or a task's cancellation goes further
         // than a timeout's, and an outer timeout's (a smaller number) than
         // an inner one's.
@@ -339,7 +350,7 @@ impl Machine<'_> {
         if fb.done {
             return;
         }
-        if fb.shield > 0 && (reason == CANCELLED || reason < fb.shield_from) {
+        if fb.shield > 0 && outside {
             if fb.held_cancel == 0 {
                 fb.held_cancel = reason;
             } else if fb.held_cancel < TASK_FAILED
@@ -498,7 +509,8 @@ impl Machine<'_> {
         let context = self.sched.fibers[me].context;
         self.retain(context)?;
         let (owner, owner_region) = if owned { (Some(me), self.sched.fibers[me].region) } else { (None, 0) };
-        self.sched.fibers.push(Fiber { context, owner, owner_region, ..Fiber::default() });
+        let in_cleanup = self.sched.fibers[me].shield > 0;
+        self.sched.fibers.push(Fiber { context, owner, owner_region, in_cleanup, ..Fiber::default() });
         let shared = Shared((self as *mut Machine<'_>).cast::<Machine<'static>>());
         let thread = std::thread::Builder::new()
             .name(format!("dovy-fiber-{id}"))
@@ -683,7 +695,8 @@ impl Machine<'_> {
                 self.cancel_fiber(t, SIBLING_FAILED);
             }
         }
-        self.cancel_fiber(o, TASK_FAILED);
+        let outside = !self.sched.fibers[me].in_cleanup;
+        self.cancel_from(o, TASK_FAILED, outside);
         Ok(())
     }
 

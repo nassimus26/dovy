@@ -496,7 +496,9 @@ fn free_white(white: &Blocks, kids: &mut Blocks) {
             if !info.is_null()
                 && let Some(close) = (*info).close
             {
+                crate::fiber::shield(1);
                 close(header(b));
+                crate::fiber::shield(-1);
                 crate::effect_gone();
             }
         }

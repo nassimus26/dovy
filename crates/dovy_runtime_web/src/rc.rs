@@ -468,7 +468,9 @@ fn free_white(white: &[W], kids: &mut Vec<W>) {
     }
     for &b in white {
         if let Some(close) = info(b).and_then(|i| i.close) {
+            fiber::shield(true);
             close(b);
+            fiber::shield(false);
         }
     }
     for &b in white {

@@ -99,6 +99,8 @@ pub struct Fiber {
     /// region, and the tasks it started itself.
     owner: *mut Fiber,
     owner_region: u64,
+    /// As in the native runtime: started by a `close()` its owner was in.
+    in_cleanup: bool,
     tasks: Vec<*mut Fiber>,
     task_failure: W,
     task_failure_region: u64,
@@ -134,6 +136,7 @@ impl Fiber {
             failing: 0,
             owner: null_mut(),
             owner_region: 0,
+            in_cleanup: false,
             tasks: Vec::new(),
             task_failure: 0,
             task_failure_region: 0,
@@ -395,11 +398,18 @@ fn outranks(a: u64, b: u64) -> bool {
 
 fn cancel(at: *mut Fiber, reason: u64) {
     // SAFETY: a live fiber.
+    let from = unsafe { (*at).shield_from };
+    cancel_from(at, reason, reason == CANCELLED || reason == SIBLING_FAILED || reason < from);
+}
+
+/// Cancel a fiber; from `outside` it waits while the fiber is shielded.
+fn cancel_from(at: *mut Fiber, reason: u64, outside: bool) {
+    // SAFETY: a live fiber.
     let f = unsafe { &mut *at };
     if f.done {
         return;
     }
-    if f.shield > 0 && (reason == CANCELLED || reason < f.shield_from) {
+    if f.shield > 0 && outside {
         if f.held == 0 {
             f.held = reason;
         } else if f.held < TASK_FAILED && outranks(reason, f.held) && outranks(reason, f.queued) {
@@ -746,6 +756,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
     let f = if owned != 0 {
         f.owner = me();
         f.owner_region = current().region;
+        f.in_cleanup = current().shield > 0;
         let f = Box::into_raw(f);
         current().tasks.push(f);
         f
@@ -886,7 +897,7 @@ pub extern "C" fn dovy_rt_task_failed(failure: W) {
             cancel(t, SIBLING_FAILED);
         }
     }
-    cancel(f.owner, TASK_FAILED);
+    cancel_from(f.owner, TASK_FAILED, !f.in_cleanup);
 }
 
 /// What an owner sees when it awaits a task that failed with `failure`

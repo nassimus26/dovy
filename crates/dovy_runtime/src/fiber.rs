@@ -451,6 +451,9 @@ pub struct Fiber {
     /// among the owner's tasks that are not joined yet.
     owner: *mut Fiber,
     owner_region: u64,
+    /// Started by a `close()` its owner was inside ([`shield`]): its
+    /// failure is that cleanup's own.
+    in_cleanup: bool,
     sibling_next: *mut Fiber,
     sibling_prev: *mut Fiber,
     /// Its own tasks that are not joined yet, newest first.
@@ -1034,6 +1037,7 @@ const fn thread_fiber() -> Fiber {
         held_until: AtomicU64::new(0),
         owner: null_mut(),
         owner_region: 0,
+        in_cleanup: false,
         sibling_next: null_mut(),
         sibling_prev: null_mut(),
         tasks: null_mut(),
@@ -3013,11 +3017,19 @@ fn outranks(a: u64, b: u64) -> bool {
 
 fn cancel_locked(f: *mut Fiber, reason: u64) {
     // SAFETY: `LOCK` is held; `f` is a live fiber.
+    let from = unsafe { (*f).shield_from };
+    cancel_from(f, reason, reason == CANCELLED || reason == SIBLING_FAILED || reason < from);
+}
+
+/// [`cancel_locked`], where `outside` says whether the reason comes from
+/// outside the `close()` that `f` may be in.
+fn cancel_from(f: *mut Fiber, reason: u64, outside: bool) {
+    // SAFETY: `LOCK` is held; `f` is a live fiber.
     unsafe {
         if (*f).done {
             return;
         }
-        if (*f).shield > 0 && (reason == CANCELLED || reason < (*f).shield_from) {
+        if (*f).shield > 0 && outside {
             // From outside the cleanup it is in: it fails at its first
             // parking point after.
             if (*f).held_cancel == 0 {
@@ -4041,6 +4053,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             // others started in the same catch region (chapter 11.3).
             (*f).owner = me;
             (*f).owner_region = (*me).region;
+            (*f).in_cleanup = (*me).shield > 0;
             short_lock(&TASKS_BUSY);
             (*f).sibling_next = (*me).tasks;
             if !(*me).tasks.is_null() {
@@ -4986,7 +4999,7 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
                 t = (*t).sibling_next;
             }
             TASKS_BUSY.store(false, Ordering::Release);
-            cancel_locked(o, TASK_FAILED);
+            cancel_from(o, TASK_FAILED, !(*me).in_cleanup);
         }
     }
     unlock();

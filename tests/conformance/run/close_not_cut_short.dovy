@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `close()` that waits runs to its end when another task of the group
+// fails, or a task of the function that lets the value go (chapter 10.12:
+// cancellation does not interrupt it), also in a collected cycle.
+
+import sync.*
+
+lazy let made = Counter()
+lazy let closed = Counter()
+
+shared class Item() : Closeable {
+    init { made.increment() }
+    pub fun close() {
+        sleep(3ms)
+        closed.increment()
+    }
+}
+
+class Node() : Closeable {
+    pub var next: Node? = null
+    init { made.increment() }
+    pub fun close() {
+        sleep(20us)
+        closed.increment()
+    }
+}
+
+fun report(what: String) {
+    print("$what: ${made.sum() - closed.sum()} left open")
+}
+
+fun siblings() {
+    _ = catchFailure {
+        let holder = async {
+            var items = [Item(), Item(), Item()]
+            items.clear()
+            items.count
+        }
+        let failing = async {
+            sleep(1ms)
+            if true { fail("stop") }
+            0
+        }
+        await holder + await failing
+    }
+}
+
+fun owner() {
+    _ = catchFailure {
+        let failing = async {
+            sleep(1ms)
+            if true { fail("stop") }
+            0
+        }
+        var items = [Item(), Item(), Item()]
+        items.clear()
+        await failing
+    }
+}
+
+fun cycles() {
+    _ = timeout(20ms) {
+        for _ in 0..<20000 {
+            let a = Node()
+            let b = Node()
+            a.next = b
+            b.next = a
+        }
+    }
+}
+
+fun main() {
+    siblings()
+    report("a sibling failed")
+    owner()
+    report("a task failed")
+    let task = async { cycles() }
+    await task
+    report("cycles, cancelled")
+}
