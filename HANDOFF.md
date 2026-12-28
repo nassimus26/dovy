@@ -134,6 +134,9 @@ call it (`Pass::called`, `LockPass.called`); `Step::Value` opens what is given t
 a function value not known. One gap is left: a parameter put in a list whose
 elements the method gives to another function value (`[f].forEach(h)`) is not
 followed, since a rule by type would refuse the methods that only keep it.
+Spec 11.6 says so. A check at run time would cost each locked call a count, in both
+runtimes, and need to know which methods may wait (`@ParksLocked`, the generic
+classes of `std`): not worth it for a lock held longer, which breaks nothing.
 Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
 go of) are found on the lowered program: `Effect::Park` in both `effects`
 files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
@@ -2283,7 +2286,9 @@ that compares their dumps.
      DOVY_RUNTIME_CARGO=<a rustup cargo with that target>; Homebrew's
      has no wasm std. wasm-ld: `brew install lld` or DOVY_WASM_LD.
      Test: `cargo test --release -p dovy_cli --test web` (skips, saying
-     why, without the runtime, wasm-ld, Node 22 or Chrome; Node 26 for
+     why, without the runtime, wasm-ld, Node 22 or Chrome; on a Mac it
+     uses WebKit too, by `tests/web/webkit.swift`, a window with no
+     Promise Integration, which Safari 27 has; Node 26 for
      the programs that wait; DOVY_WEB_REQUIRED=1 makes a skip a failure).
      CI runs it in the "cross builds from linux-x64" job (main and runs
      started by hand). Releases after 0.5.0 carry the runtime

@@ -205,7 +205,7 @@ fn timers() -> &'static mut Vec<(*mut Fiber, u64, u64)> {
 // ----------------------------------------------------------------- parking
 
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
-const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or later)";
+const NO_PARK: &[u8] = b"this browser cannot wait inside a WebAssembly program: it needs JavaScript Promise Integration (Chrome 137 or Safari 27, or later)";
 #[cfg(target_os = "wasi")]
 const NO_PARK: &[u8] = b"tasks that take turns waiting for each other cannot run on WebAssembly without a browser: a task here runs until it is done, on top of the one that waits";
 #[cfg(not(target_arch = "wasm32"))]
