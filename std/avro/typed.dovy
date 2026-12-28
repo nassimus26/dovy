@@ -192,6 +192,13 @@ fun datumOf(v: AvroValue): codec.Datum = match v {
     AvroValue.Dict(entries) -> codec.Datum.Record(entries.map { codec.DatumField(it.name, 0, datumOf(it.value)) })
 }
 
+// What was read of a field. The reason of an error may quote the value,
+// which that of a `@Hidden` one does not show.
+fun readOf<T>(r: Result<T, AvroError>, of: String, name: String, hidden: Bool): Result<T, AvroError> = match r {
+    Ok(x)  -> Ok(x)
+    Err(e) -> Err(if hidden then AvroError("`$of.$name` cannot be read") else e)
+}
+
 fun coded<T>(r: Result<T, codec.CodecError>): Result<T, AvroError> = match r {
     Ok(x) -> Ok(x)
     Err(e) -> Err(AvroError(e.reason))
@@ -429,13 +436,16 @@ fun take<T>(r: Reader): Result<T, AvroError> {
             } else if f.skips(Format.Avro, Direction.Decode) {
                 // It is in the bytes, and passed over.
                 comptime if f.hasCodec(Format.Avro) {
-                    _ = takeShaped(r, f.codecShape(Format.Avro))?
+                    _ = readOf(takeShaped(r, f.codecShape(Format.Avro)), T.name, f.name, f.annotation<Hidden>() != null)?
                 } else {
-                    _ = take<f.type>(r)?
+                    _ = readOf(take<f.type>(r), T.name, f.name, f.annotation<Hidden>() != null)?
                 }
                 f.default
             } else if f.hasCodec(Format.Avro) {
-                coded(f.readWith(Format.Avro, codec.Reader(Format.Avro, takeShaped(r, f.codecShape(Format.Avro))?)))?
+                let raw = readOf(takeShaped(r, f.codecShape(Format.Avro)), T.name, f.name, f.annotation<Hidden>() != null)?
+                readOf(coded(f.readWith(Format.Avro, codec.Reader(Format.Avro, raw))), T.name, f.name, f.annotation<Hidden>() != null)?
+            } else if f.annotation<Hidden>() != null {
+                readOf(take(r), T.name, f.name, true)?
             } else {
                 take(r)?
             }
@@ -613,9 +623,9 @@ pub fun fromValue<T>(v: AvroValue): Result<T, AvroError> {
                     }
                 } else {
                     comptime if f.hasCodec(Format.Avro) {
-                        coded(f.readWith(Format.Avro, codec.Reader(Format.Avro, datumOf(m))))?
+                        readOf(coded(f.readWith(Format.Avro, codec.Reader(Format.Avro, datumOf(m)))), T.name, f.name, f.annotation<Hidden>() != null)?
                     } else {
-                        fromValue<f.type>(m)?
+                        readOf(fromValue<f.type>(m), T.name, f.name, f.annotation<Hidden>() != null)?
                     }
                 }
             }

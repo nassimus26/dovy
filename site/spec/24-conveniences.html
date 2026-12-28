@@ -846,7 +846,9 @@ idle-timeout = "90s"</code></pre></div>
 <p>Mark a secret with <code>@Hidden</code>: it is shown as <code>****</code> everywhere, and never written to the logs. Kubernetes and Docker secrets are read directly.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>@Hidden</code> marks a setting as a secret: masked as <code>****</code> by <code>show()</code>, <code>config.explain</code> and the observability endpoints (24.8), and never written to logs. A recorded run holds a digest of it only (<a href="33-costs-states-compatibility.html#334-recorded-runs">33.4</a>).</li>
+<li><code>@Hidden</code> marks a setting as a secret: masked as <code>****</code> by <code>show()</code>, <code>config.explain</code> and the observability endpoints (24.8), and never written to logs.<details class="more"><summary>Read more</summary>
+<p>When one is not of its type, in a configuration, a request, a row or a file of any format, the error names the field and does not quote what it held, nor the keys of its map. A recorded run holds a digest of it only (<a href="33-costs-states-compatibility.html#334-recorded-runs">33.4</a>).</p>
+</details></li>
 <li><code>Sources(secrets = "/run/secrets")</code> or <code>DOVY_CONFIG_SECRETS</code> reads a directory of one file per setting, named by its key (<code>database-url</code>, <code>pool.max-size</code>) or by its environment variable name: the layout of Kubernetes secrets and Docker secrets. Every value read from it is hidden as well.</li>
 <li>Writing a <code>@Hidden</code> setting in plain text in a configuration file kept in the repository is a warning in the build and the editor, which suggests <code>${env:...}</code> or <code>${file:...}</code>.</li>
 </ul>

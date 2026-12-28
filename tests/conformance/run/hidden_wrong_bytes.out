@@ -1,0 +1,14 @@
+Err(BinaryError(reason=`Coded.pin` cannot be read))
+Err(AvroError(reason=`Coded.pin` cannot be read))
+Err(ProtoError(reason=`Coded.pin` cannot be read))
+Err(AvroError(reason=`Narrow.pin` cannot be read))
+Err(ProtoError(reason=`Narrow.pin` cannot be read))
+Err(AvroError(reason=777 is out of range))
+Err(ProtoError(reason=777 is out of range))
+Err($.keys: the value cannot be read)
+Err($.owners: the value cannot be read)
+Err($.owner.pin: missing)
+Err($.owner.pin: the value cannot be read)
+Err($.tree: the value cannot be read)
+`pin`: the value cannot be read
+`page`: `sesame` is not a whole number

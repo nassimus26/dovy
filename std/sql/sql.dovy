@@ -1853,7 +1853,7 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
     } else if T.kind == Value and T.fields.count == 1 {
         return validation.decode<T, DbError>({ found ->
             DbError(DbErrorKind.Mapping, "`$column`: ${found.map { it.message }.join("; ")}")
-        }) { Ok(T.construct { f -> fromValue(v, column)? }) }
+        }) { Ok(T.construct { f -> readOf(fromValue(v, column), column, f.annotation<Hidden>() != null)? }) }
     } else {
         compileError("a column is read as a number, `Bool`, `String`, an enum or a one-field value, not a `${T.name}`")
     }
