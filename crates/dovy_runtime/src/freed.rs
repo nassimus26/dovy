@@ -59,6 +59,33 @@ pub(crate) unsafe fn keep(block: *mut u8) -> *mut u8 {
     }
 }
 
+/// Move the block of a list to one of `size` bytes, more than it has, and
+/// keep the old one back: what still points into it is found too. Null if
+/// there is no memory.
+///
+/// # Safety
+/// `old` came from the pool, and nothing else uses it.
+#[cold]
+pub(crate) unsafe fn grow(old: *mut u8, size: usize) -> *mut u8 {
+    // SAFETY: guaranteed by the caller; `new` holds what `old` holds.
+    unsafe {
+        let room = pool::room(old);
+        if room > LARGEST {
+            return pool::realloc(old, size);
+        }
+        let new = pool::alloc(size);
+        if new.is_null() {
+            return new;
+        }
+        if crate::watch::sees_allocations() {
+            crate::watch::allocated(new, size);
+        }
+        core::ptr::copy_nonoverlapping(old, new, room.min(size));
+        crate::free_later(old);
+        new
+    }
+}
+
 /// Check every block still kept back: the program ends.
 pub(crate) fn check_all() {
     while BUSY.swap(true, Ordering::Acquire) {
@@ -67,8 +94,9 @@ pub(crate) fn check_all() {
     for i in 0..KEPT {
         // SAFETY: `BUSY` is held; the ring holds blocks of the pool.
         unsafe {
-            if !RING[i].is_null() {
-                check(RING[i]);
+            let block = (&raw const RING).cast::<*mut u8>().add(i).read();
+            if !block.is_null() {
+                check(block);
             }
         }
     }

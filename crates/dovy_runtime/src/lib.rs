@@ -1074,7 +1074,8 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
         }
         let cap = if need > cap { need.max(cap + cap / 2).max(4) } else { cap };
         if unique {
-            let new = pool::realloc(old, LIST_HEAD + cap * size);
+            let bytes = LIST_HEAD + cap * size;
+            let new = if counts_live() { freed::grow(old, bytes) } else { pool::realloc(old, bytes) };
             if new.is_null() {
                 out_of_memory();
             }
