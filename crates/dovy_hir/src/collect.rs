@@ -11,6 +11,7 @@ use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange};
 
 use crate::annotations;
 use crate::contracts::fields::Unread;
+use crate::within::Within;
 use crate::{
     AdtDef, AdtId, AdtKind, Diagnostic, FieldDef, FuncDef, FuncId, FuncKind, GenericParam, Hir, Impl, Param, ParamId,
     Span, TraitDef, TraitId, TraitMember, TraitRef, Ty, VariantDef,
@@ -50,6 +51,8 @@ pub(crate) struct Alias {
     pub busy: bool,
     /// Its condition (32.2), among [`Hir::conds`].
     pub cond: Option<u32>,
+    /// The conditions of the parts of the type named.
+    pub parts: Within,
 }
 
 /// A name inside a type.
@@ -286,6 +289,9 @@ pub(crate) struct Cx {
     pub(crate) fact_gives: Vec<crate::named::Gives>,
     /// The condition of the alias that type named.
     pub cond_found: Option<u32>,
+    /// The aliases met in a written type whose parts may have conditions:
+    /// where each is written.
+    pub noted: Option<Vec<(TextRange, usize)>>,
     /// Packages already warned about `dyn` (chapter 2.15).
     pub(crate) dyn_warned: std::collections::HashSet<usize>,
     /// Traits used as types, with where: checked once members are known.
@@ -905,10 +911,11 @@ impl Cx {
         // The aliased type sees the alias's own type parameters only.
         let outer = std::mem::replace(&mut self.scope, self.aliases[id].generics.clone());
         let (t, inherited) = match node.children().find(|n| is_type_node(n.kind())) {
-            Some(target) => self.resolve_with_cond(file, &target, None),
-            None => (Ty::Error, None),
+            Some(target) => self.resolve_whole(file, &target, None),
+            None => (Ty::Error, Within::default()),
         };
-        self.aliases[id].cond = self.alias_cond(id, t, inherited);
+        self.aliases[id].cond = self.alias_cond(id, t, inherited.own);
+        self.aliases[id].parts = inherited.without_own();
         self.scope = outer;
         self.aliases[id].busy = false;
         let t = self.aliases[id].ty.unwrap_or(t);
@@ -926,10 +933,27 @@ impl Cx {
     /// and give that condition.
     pub fn resolve_with_cond(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> (Ty, Option<u32>) {
         let outer = (self.cond_at.replace((file, node.text_range())), self.cond_found.take());
+        let noted = self.noted.take();
         let t = self.resolve_type(file, node, self_adt);
+        self.noted = noted;
         let found = self.cond_found.take();
         (self.cond_at, self.cond_found) = outer;
         (t, found)
+    }
+
+    /// Resolve a written type, and give its condition and those of its
+    /// parts: `List<Port>`, `Port?`, `(Port) -> Int` (32.2).
+    pub fn resolve_whole(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> (Ty, Within) {
+        let outer = self.noted.replace(Vec::new());
+        let t = self.resolve_type(file, node, self_adt);
+        let noted = std::mem::replace(&mut self.noted, outer).unwrap_or_default();
+        let has = |a: &Alias| a.cond.is_some() || !a.parts.is_none();
+        if t == Ty::Error || !noted.iter().any(|(_, id)| has(&self.aliases[*id])) {
+            return (t, Within::default());
+        }
+        let whole = crate::within::written(self, file, node, &noted);
+        self.hir.parts |= !whole.parts.is_empty();
+        (t, whole)
     }
 
     /// The condition of the alias `id` of the type `t`: what it writes
@@ -1237,8 +1261,14 @@ impl Cx {
                     Some(Item::Alias(id)) => {
                         let id = *id;
                         let t = self.alias_type(id);
-                        if let Some(c) = self.aliases[id].cond {
-                            if self.cond_at == Some((file, node.text_range())) {
+                        if let Some(notes) = &mut self.noted {
+                            notes.push((node.text_range(), id));
+                        } else if self.aliases[id].cond.is_some() || !self.aliases[id].parts.is_none() {
+                            let whole = self.aliases[id].parts.is_none();
+                            if let Some(c) = self.aliases[id].cond
+                                && whole
+                                && self.cond_at == Some((file, node.text_range()))
+                            {
                                 self.cond_found = Some(c);
                             } else if !self.repeats_types {
                                 self.error(
@@ -2104,6 +2134,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         fact_uses: Vec::new(),
         fact_gives: Vec::new(),
         cond_found: None,
+        noted: None,
         dyn_warned: Default::default(),
         pending_dyn: Vec::new(),
         extensions: HashMap::new(),
@@ -2363,6 +2394,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 ty: None,
                 busy: false,
                 cond: None,
+                parts: Within::default(),
             });
             cx.insert_item(file, name, Item::Alias(id));
         }
@@ -2430,10 +2462,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     if !declare(&mut cx, file, &name, range) {
                         continue;
                     }
-                    let mut cond = None;
+                    let mut cond = Within::default();
                     let (ret, state) = match written_type(&decl) {
                         Some(t) => {
-                            let (t, c) = cx.resolve_with_cond(file, &t, None);
+                            let (t, c) = cx.resolve_whole(file, &t, None);
                             cond = c;
                             (t, RetState::Known)
                         }
@@ -2459,7 +2491,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         generics: Vec::new(),
                     };
                     let id = cx.add_func(def, Source::Const { file, node: decl.clone() }, state);
-                    keep_cond(&mut cx, id, cond, false);
+                    keep_cond(&mut cx, id, &cond, false);
                     annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Constant);
                     cx.insert_item(file, name, Item::Const(id));
                 }
@@ -2909,7 +2941,14 @@ fn builtin_result(cx: &mut Cx) {
     }
     let variant = |name: &str, field: &str, p: ParamId| VariantDef {
         name: name.into(),
-        fields: vec![FieldDef { name: field.into(), ty: Ty::Param(p), mutable: true, weak: false, cond: None }],
+        fields: vec![FieldDef {
+            name: field.into(),
+            ty: Ty::Param(p),
+            mutable: true,
+            weak: false,
+            cond: None,
+            parts: Within::default(),
+        }],
         named: true,
     };
     cx.hir.adts.push(AdtDef {
@@ -3594,10 +3633,10 @@ pub(crate) fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     if !declare(cx, file, &name, range) {
         return;
     }
-    let mut cond = None;
+    let mut cond = Within::default();
     let (ret, state) = match written_type(decl) {
         Some(t) => {
-            let (t, c) = cx.resolve_with_cond(file, &t, None);
+            let (t, c) = cx.resolve_whole(file, &t, None);
             cond = c;
             (t, RetState::Known)
         }
@@ -3629,8 +3668,8 @@ pub(crate) fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     };
     let init = cx.add_func(def(format!("{name}.init")), Source::Lazy { file, node: decl.clone() }, state);
     let getter = cx.add_func(def(name.clone()), Source::LazyGetter { file, node: decl.clone(), init }, state);
-    keep_cond(cx, init, cond, false);
-    keep_cond(cx, getter, cond, false);
+    keep_cond(cx, init, &cond, false);
+    keep_cond(cx, getter, &cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     cx.insert_item(file, name, Item::Const(getter));
 }
@@ -4186,7 +4225,7 @@ pub(crate) fn fun_signature(
     };
     let mut generics = cx.scope.clone();
     let mut params = Vec::new();
-    let (mut param_conds, mut ret_cond) = (Vec::new(), None);
+    let (mut param_conds, mut ret_cond) = (Vec::<(usize, Within)>::new(), Within::default());
     // A condition is checked at the calls: of a function with a body, or
     // of a member of a trait, whatever stands for it. `main`, a `@Foreign`
     // function and one with an annotation are called by the compiler or
@@ -4279,11 +4318,14 @@ pub(crate) fn fun_signature(
         }
         cx.facts_at = written.as_ref().map(|t| (file, t.text_range()));
         let ty = match written.clone() {
-            Some(t) if lazy || variadic || !conditioned => cx.resolve_type(file, &t, self_adt),
+            Some(t) if lazy || !conditioned => cx.resolve_type(file, &t, self_adt),
             Some(t) => {
-                let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
-                if let Some(c) = cond {
-                    param_conds.push((params.len(), c));
+                let (ty, cond) = cx.resolve_whole(file, &t, self_adt);
+                if !cond.is_none() {
+                    // `ports: Port...` is a list of them.
+                    let whole = if variadic { Within::of(None, vec![cond]) } else { cond };
+                    cx.hir.parts |= variadic;
+                    param_conds.push((params.len(), whole));
                 }
                 ty
             }
@@ -4327,8 +4369,8 @@ pub(crate) fn fun_signature(
                     // The default of a parameter whose type has a condition
                     // gives a value that meets it (32.2): proved, refused or
                     // checked where the default is computed.
-                    if let Some(&(_, c)) = param_conds.last().filter(|(i, _)| *i == params.len()) {
-                        cx.hir.ret_conds.insert(id, c);
+                    if let Some((_, c)) = param_conds.last().filter(|(i, _)| *i == params.len()) {
+                        keep_ret(cx, id, c);
                     }
                     if let Some((_, t)) = param_facts.last().filter(|(i, t)| *i == params.len() && !t.is_plain()) {
                         cx.hir.ret_facts.insert(id, t.clone());
@@ -4348,7 +4390,7 @@ pub(crate) fn fun_signature(
     let (ret, state) = match ret_node.clone() {
         Some(t) if !conditioned => (cx.resolve_type(file, &t, self_adt), RetState::Known),
         Some(t) => {
-            let (ty, cond) = cx.resolve_with_cond(file, &t, self_adt);
+            let (ty, cond) = cx.resolve_whole(file, &t, self_adt);
             ret_cond = cond;
             (ty, RetState::Known)
         }
@@ -4384,11 +4426,9 @@ pub(crate) fn fun_signature(
     let def = FuncDef { name, kind, params, ret, body: None, span: Span { file, range }, generics };
     let id = cx.add_func(def, Source::Fun { file, node: decl.clone() }, state);
     for (i, c) in param_conds {
-        cx.hir.param_conds.insert((id, i), c);
+        keep_param(cx, id, i, &c);
     }
-    if let Some(c) = ret_cond {
-        cx.hir.ret_conds.insert(id, c);
-    }
+    keep_ret(cx, id, &ret_cond);
     if !cx.hir.named_facts.is_empty() {
         crate::named::note(cx, id, decl, param_facts, ret_facts);
     }
@@ -4519,13 +4559,15 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
         }
     }
     let columns = crate::conds::columns(node);
-    let mut param_conds: Vec<(usize, u32)> = Vec::new();
+    let mut param_conds: Vec<(usize, Within)> = Vec::new();
     // A default gives a value that meets the condition (32.2).
-    let keep = |cx: &mut Cx, i: usize, cond: Option<u32>, default: Option<FuncId>, to: &mut Vec<(usize, u32)>| {
-        let Some(c) = cond else { return };
-        to.push((i, c));
+    let keep = |cx: &mut Cx, i: usize, cond: &Within, default: Option<FuncId>, to: &mut Vec<(usize, Within)>| {
+        if cond.is_none() {
+            return;
+        }
+        to.push((i, cond.clone()));
         if let Some(d) = default {
-            cx.hir.ret_conds.insert(d, c);
+            keep_ret(cx, d, cond);
         }
     };
     if let Some(header) = child(node, HEADER) {
@@ -4541,13 +4583,13 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 );
             }
             let (ty, cond) = match written_type(&f) {
-                Some(t) => cx.resolve_with_cond(file, &t, Some(id)),
+                Some(t) => cx.resolve_whole(file, &t, Some(id)),
                 None => {
                     cx.error(file, frange, format!("the field `{fname}` needs a type: `{fname}: Type`"), None);
-                    (Ty::Error, None)
+                    (Ty::Error, Within::default())
                 }
             };
-            if let Some(c) = cond.filter(|_| columns) {
+            if let Some(c) = cond.any_cond().filter(|_| columns) {
                 let alias = cx.hir.conds[c as usize].name.clone();
                 cx.error(
                     file,
@@ -4577,14 +4619,14 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     );
                 }
                 let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
-                keep(cx, params.len(), cond, default, &mut param_conds);
+                keep(cx, params.len(), &cond, default, &mut param_conds);
                 params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
                 continue;
             }
             field_ranges.insert(fname.clone(), frange);
             let default = initializer(&f).map(|expr| add_default(cx, file, &adt_name, &fname, ty, expr));
-            keep(cx, params.len(), cond, default, &mut param_conds);
-            cx.hir.field_conds |= cond.is_some();
+            keep(cx, params.len(), &cond, default, &mut param_conds);
+            cx.hir.field_conds |= !cond.is_none();
             if kind == AdtKind::Class {
                 restrict(&mut vis, &fname, &f);
             }
@@ -4595,7 +4637,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                 ty,
                 mutable: kind == AdtKind::Value || var.is_some(),
                 weak: false,
-                cond,
+                cond: cond.own,
+                parts: cond.without_own(),
             });
             params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
         }
@@ -4633,11 +4676,19 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                                 None => i.to_string(),
                             };
                             let (ty, cond) = match f.children().find(|n| is_type_node(n.kind())) {
-                                Some(t) => cx.resolve_with_cond(file, &t, Some(id)),
-                                None => (Ty::Error, None),
+                                Some(t) => cx.resolve_whole(file, &t, Some(id)),
+                                None => (Ty::Error, Within::default()),
                             };
-                            cx.hir.field_conds |= cond.is_some();
-                            vfields.push(FieldDef { name: fname, ty, mutable: true, weak: false, cond });
+                            cx.hir.field_conds |= !cond.is_none();
+                            let parts = cond.without_own();
+                            vfields.push(FieldDef {
+                                name: fname,
+                                ty,
+                                mutable: true,
+                                weak: false,
+                                cond: cond.own,
+                                parts,
+                            });
                         }
                         annotations::note(cx, file, &v, Annotated::Variant(id, variants.len()), Target::Variant);
                         names.insert(vname.clone(), Member::Variant(variants.len()));
@@ -4828,12 +4879,12 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                         cx.error(file, frange, format!("the field `{fname}` needs an initial value"), None);
                     }
                     let (ty, cond) = match written_type(&m) {
-                        Some(t) if weak => (cx.resolve_type(file, &t, Some(id)), None),
-                        Some(t) => cx.resolve_with_cond(file, &t, Some(id)),
+                        Some(t) if weak => (cx.resolve_type(file, &t, Some(id)), Within::default()),
+                        Some(t) => cx.resolve_whole(file, &t, Some(id)),
                         // Found when the constructor is checked.
-                        None => (Ty::Error, None),
+                        None => (Ty::Error, Within::default()),
                     };
-                    cx.hir.field_conds |= cond.is_some();
+                    cx.hir.field_conds |= !cond.is_none();
                     let mutable = token(&m, VAR_KW).is_some();
                     if weak && !weak_field_ok(cx, ty, mutable) {
                         cx.error(
@@ -4846,7 +4897,8 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                     restrict(&mut vis, &fname, &m);
                     annotations::note(cx, file, &m, Annotated::Field(id, fields.len()), Target::Field);
                     names.insert(fname.clone(), Member::Field(fields.len()));
-                    fields.push(FieldDef { name: fname, ty, mutable, weak, cond });
+                    let parts = cond.without_own();
+                    fields.push(FieldDef { name: fname, ty, mutable, weak, cond: cond.own, parts });
                 }
                 INIT_BLOCK | SETTER => {}
                 // Declared with the types (4.6).
@@ -4919,7 +4971,7 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
     };
     let ctor = cx.add_func(ctor, Source::Ctor { file, node: node.clone() }, RetState::Known);
     for (i, c) in param_conds {
-        cx.hir.param_conds.insert((ctor, i), c);
+        keep_param(cx, ctor, i, &c);
     }
     cx.hir.adts[id.0 as usize].ctor = ctor;
     cx.members[id.0 as usize] = names;
@@ -4950,10 +5002,10 @@ fn lazy_field(
     if initializer(m).is_none() {
         cx.error(file, frange, format!("the field `{fname}` needs an initial value"), None);
     }
-    let mut cond = None;
+    let mut cond = Within::default();
     let (ret, state) = match written_type(m) {
         Some(t) => {
-            let (t, c) = cx.resolve_with_cond(file, &t, Some(id));
+            let (t, c) = cx.resolve_whole(file, &t, Some(id));
             cond = c;
             (t, RetState::Known)
         }
@@ -4976,7 +5028,14 @@ fn lazy_field(
         (t, Some(list)) => cx.hir.app(list, vec![t]),
     };
     let field = fields.len();
-    fields.push(FieldDef { name: format!("{fname}$lazy"), ty: slot, mutable: true, weak: false, cond: None });
+    fields.push(FieldDef {
+        name: format!("{fname}$lazy"),
+        ty: slot,
+        mutable: true,
+        weak: false,
+        cond: None,
+        parts: Within::default(),
+    });
     let def = FuncDef {
         name: format!("{adt_name}.{fname}"),
         kind: FuncKind::Method { adt: id, mutates: false },
@@ -4987,8 +5046,8 @@ fn lazy_field(
         generics: cx.scope.clone(),
     };
     let func = cx.add_func(def, Source::LazyField { file, node: m.clone(), field }, state);
-    cx.hir.field_conds |= cond.is_some();
-    keep_cond(cx, func, cond, false);
+    cx.hir.field_conds |= !cond.is_none();
+    keep_cond(cx, func, &cond, false);
 }
 
 /// `set name(v) { ... }` in a type body (chapter 4.4): the setter of the
@@ -5094,10 +5153,10 @@ fn setter(
 /// one is; a lazy value once, on first use, as a top-level `lazy let`.
 fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: &str, lazy: bool) -> FuncId {
     let (name, range) = name_of(m).expect("checked by the caller");
-    let mut cond = None;
+    let mut cond = Within::default();
     let (ret, state) = match written_type(m) {
         Some(t) => {
-            let (t, c) = cx.resolve_with_cond(file, &t, Some(adt));
+            let (t, c) = cx.resolve_whole(file, &t, Some(adt));
             cond = c;
             (t, RetState::Known)
         }
@@ -5127,14 +5186,14 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
     let full = format!("{adt_name}.{name}");
     if !lazy {
         let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
-        keep_cond(cx, id, cond, false);
+        keep_cond(cx, id, &cond, false);
         annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
         return id;
     }
     let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
     let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
-    keep_cond(cx, init, cond, false);
-    keep_cond(cx, getter, cond, false);
+    keep_cond(cx, init, &cond, false);
+    keep_cond(cx, getter, &cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     getter
 }
@@ -5145,10 +5204,10 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
 fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: bool) -> FuncId {
     let (name, range) = name_of(m).expect("checked by the caller");
     let scope = std::mem::take(&mut cx.scope);
-    let mut cond = None;
+    let mut cond = Within::default();
     let (ret, state) = match written_type(m) {
         Some(t) => {
-            let (t, c) = cx.resolve_with_cond(file, &t, None);
+            let (t, c) = cx.resolve_whole(file, &t, None);
             cond = c;
             (t, RetState::Known)
         }
@@ -5179,14 +5238,14 @@ fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: boo
     let full = format!("{tname}.{name}");
     if !lazy {
         let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
-        keep_cond(cx, id, cond, false);
+        keep_cond(cx, id, &cond, false);
         annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
         return id;
     }
     let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
     let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
-    keep_cond(cx, init, cond, false);
-    keep_cond(cx, getter, cond, false);
+    keep_cond(cx, init, &cond, false);
+    keep_cond(cx, getter, &cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     getter
 }
@@ -5234,13 +5293,13 @@ pub(crate) fn property_signature(
     let (pname, prange) = name_of(m).unwrap();
     let body = child(m, FUN_BODY);
     let expression_body = body.as_ref().is_some_and(|b| token(b, EQ).is_some());
-    let mut cond = None;
+    let mut cond = Within::default();
     let (ret, state) = match written_type(m) {
         Some(t) if m.children().any(|n| n.kind() == ANNOTATION) => {
             (cx.resolve_type(file, &t, self_adt), RetState::Known)
         }
         Some(t) => {
-            let (ty, c) = cx.resolve_with_cond(file, &t, self_adt);
+            let (ty, c) = cx.resolve_whole(file, &t, self_adt);
             cond = c;
             (ty, RetState::Known)
         }
@@ -5273,7 +5332,7 @@ pub(crate) fn property_signature(
         generics: cx.scope.clone(),
     };
     let func = cx.add_func(def, Source::Fun { file, node: m.clone() }, state);
-    keep_cond(cx, func, cond, false);
+    keep_cond(cx, func, &cond, false);
     func
 }
 
@@ -5561,23 +5620,24 @@ fn trait_header(
     for f in header.children().filter(|n| n.kind() == FIELD) {
         let Some((fname, frange)) = name_of(&f) else { continue };
         let (ty, cond) = match written_type(&f) {
-            Some(t) => cx.resolve_with_cond(file, &t, None),
+            Some(t) => cx.resolve_whole(file, &t, None),
             None => {
                 cx.error(file, frange, format!("the field `{fname}` needs a type: `{fname}: Type`"), None);
-                (Ty::Error, None)
+                (Ty::Error, Within::default())
             }
         };
-        cx.hir.field_conds |= cond.is_some();
+        cx.hir.field_conds |= !cond.is_none();
         if fields.iter().any(|x| x.name == fname) {
             cx.error(file, frange, format!("`{fname}` is declared twice in `{tname}`"), None);
             continue;
         }
         let default = initializer(&f).map(|expr| add_default(cx, file, &tname, &fname, ty, expr));
-        if let (Some(c), Some(d)) = (cond, default) {
-            cx.hir.ret_conds.insert(d, c);
+        if let Some(d) = default {
+            keep_ret(cx, d, &cond);
         }
         cx.trait_field_vis.insert((id, fname.clone()), vis_of(&f));
-        fields.push(FieldDef { name: fname.clone(), ty, mutable: token(&f, VAR_KW).is_some(), weak: false, cond });
+        let (mutable, parts) = (token(&f, VAR_KW).is_some(), cond.without_own());
+        fields.push(FieldDef { name: fname.clone(), ty, mutable, weak: false, cond: cond.own, parts });
         params.push(Param { name: fname, ty, default, inout: false, lazy: false, variadic: false });
         nodes.push(f);
     }
@@ -5610,7 +5670,7 @@ fn trait_header(
                 generics: cx.scope.clone(),
             };
             let func = cx.add_func(def, Source::TraitField { file, node: n.clone() }, RetState::Known);
-            keep_cond(cx, func, f.cond, setter);
+            keep_cond(cx, func, &f.whole(), setter);
             members.push(TraitMember {
                 name,
                 func,
@@ -5661,8 +5721,8 @@ fn trait_header(
         generics,
     };
     let f = cx.add_func(init, Source::TraitInit { file, node: node.clone(), trait_: id }, RetState::Known);
-    for (i, c) in fields.iter().enumerate().filter_map(|(i, f)| Some((i, f.cond?))) {
-        cx.hir.param_conds.insert((f, i), c);
+    for (i, field) in fields.iter().enumerate() {
+        keep_param(cx, f, i, &field.whole());
     }
     cx.hir.trait_inits.insert(id, (f, state));
     cx.hir.traits[id.0 as usize].fields = fields;
@@ -6308,9 +6368,9 @@ fn field_setter(cx: &mut Cx, adt: AdtId, file: usize, index: usize, range: TextR
         span: Span { file, range },
         generics: cx.scope.clone(),
     };
-    let cond = f.cond;
+    let cond = f.whole();
     let func = cx.add_func(def, Source::FieldSetter { file, adt, index }, RetState::Known);
-    keep_cond(cx, func, cond, true);
+    keep_cond(cx, func, &cond, true);
     func
 }
 
@@ -6329,20 +6389,35 @@ fn field_getter(cx: &mut Cx, adt: AdtId, file: usize, index: usize, range: TextR
         generics: cx.scope.clone(),
     };
     let state = if ty == Ty::Error { RetState::Infer } else { RetState::Known };
-    let cond = f.cond;
+    let cond = f.whole();
     let func = cx.add_func(def, Source::FieldGetter { file, adt, index }, state);
-    keep_cond(cx, func, cond, false);
+    keep_cond(cx, func, &cond, false);
     func
 }
 
 /// The getter of a field of a type with the condition `cond` gives what
 /// meets it, and its setter asks for it (32.2).
-fn keep_cond(cx: &mut Cx, func: FuncId, cond: Option<u32>, setter: bool) {
-    let Some(c) = cond else { return };
-    if setter {
-        cx.hir.param_conds.insert((func, 0), c);
-    } else {
+fn keep_cond(cx: &mut Cx, func: FuncId, cond: &Within, setter: bool) {
+    if setter { keep_param(cx, func, 0, cond) } else { keep_ret(cx, func, cond) }
+}
+
+/// The parameter `i` of `func` meets the conditions of its written type,
+/// and so do its parts.
+fn keep_param(cx: &mut Cx, func: FuncId, i: usize, cond: &Within) {
+    if let Some(c) = cond.own {
+        cx.hir.param_conds.insert((func, i), c);
+    }
+    if !cond.parts.is_empty() {
+        cx.hir.param_parts.insert((func, i), cond.without_own());
+    }
+}
+
+fn keep_ret(cx: &mut Cx, func: FuncId, cond: &Within) {
+    if let Some(c) = cond.own {
         cx.hir.ret_conds.insert(func, c);
+    }
+    if !cond.parts.is_empty() {
+        cx.hir.ret_parts.insert(func, cond.without_own());
     }
 }
 

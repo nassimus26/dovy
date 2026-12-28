@@ -1,0 +1,9 @@
+Ok(Server(name=a, ports=[80], main=1, by=[:], pair=null))
+Err($.ports[1]: must be between 1 and 65535; $.main: must be between 1 and 65535)
+Err($.by[k]: must be between 1 and 65535; $.pair.a: must be between 1 and 65535)
+Err($.ports[2]: must be between 1 and 65535)
+Err($.p: must be between 1 and 65535)
+Ok(Two(p=5))
+Err(ports[0]: must be between 1 and 65535; main: must be between 1 and 65535)
+Ok(Server(name=a, ports=[1], main=1, by=[:], pair=null))
+{"name":"a","ports":[1],"main":null,"by":{},"pair":null}

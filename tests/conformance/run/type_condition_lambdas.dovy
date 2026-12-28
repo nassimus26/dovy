@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions on what lambdas and local functions take and give (chapter
+// 32.2), and a value of a type written without the condition, which is
+// checked where it goes in.
+
+type Port = Int where it >= 1 and it <= 65535
+
+fun number(p: Port): Int = p
+
+class Box<T>(pub var value: T)
+
+fun apply(f: (Port) -> Int, p: Port): Int = f(p)
+fun make(f: () -> Port): Port = f()
+
+fun total(ports: List<Port>): Int {
+    var sum = 0
+    for p in ports {
+        sum += number(p)
+    }
+    return sum
+}
+
+fun first(ports: List<Port>): Port? = ports.first
+
+fun main() {
+    print(apply({ it + 1 }, 80))
+    print(apply({ p -> number(p) }, 81))
+    print(make({ 443 }))
+    let ports: List<Port> = [80, 443]
+    print(total(ports))
+    let doubled = ports.map { number(it) * 2 }
+    print(doubled)
+    let p: Port? = first(ports)
+    if p != null {
+        print(number(p))
+    }
+    let f = { q: Port -> q + 1 }
+    print(f(7))
+    fun next(q: Port): Port = if q < 65535 { q + 1 } else { 1 }
+    print(next(80))
+    let b: Box<Port> = Box(22)
+    b.value = 23
+    print(b.value)
+    let pair: (Port, Int) = (80, 0)
+    print(number(pair.0))
+}

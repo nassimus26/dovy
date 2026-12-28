@@ -141,7 +141,10 @@ extend Collector {
         condFile = file
         condNode = node
         condFound = -1
+        let outerNoted = notedAliases
+        notedAliases = null
         let t = resolveType(file, tree, node, selfAdt)
+        notedAliases = outerNoted
         condFile = outerFile
         condNode = outerNode
         return t
@@ -641,14 +644,14 @@ extend Collector {
         scope = a.generics
         let target = typeNode(a.tree, a.node)
         var t = ERROR
-        var inherited = -1
         if target >= 0 {
-            t = resolveWithCond(a.file, a.tree, target, -1)
-            inherited = condFound
-            // Not the condition of the type that named this alias.
-            condFound = -1
+            t = self.resolveWhole(a.file, a.tree, target, -1)
         }
-        a.cond = aliasCond(id, t, inherited)
+        // Not the condition of the type that named this alias.
+        let inherited = if target >= 0 then wholeFound else Within()
+        wholeFound = Within()
+        a.cond = aliasCond(id, t, inherited.own)
+        a.parts = inherited.parts
         scope = outer
         a.busy = false
         let done = a.ty ?? t
@@ -659,8 +662,13 @@ extend Collector {
     // A written use of the alias `id`, with its type arguments.
     fun aliasOf(file: Int, tree: Tree, node: Int, name: String, id: Int, given: TypeArgs, selfAdt: Int): Type {
         let t = aliasType(id)
-        if aliases[id].cond >= 0 {
-            if condFile == file and condNode == node {
+        let notes = notedAliases
+        if notes != null {
+            var more = notes
+            more.add(NotedAlias(node, id))
+            notedAliases = more
+        } else if aliases[id].asks() {
+            if condFile == file and condNode == node and aliases[id].parts.count == 0 {
                 condFound = aliases[id].cond
             } else if not repeatsTypes {
                 problem(file, tree, node, "`$name` has a condition, which is not checked here yet", UNCHECKED)

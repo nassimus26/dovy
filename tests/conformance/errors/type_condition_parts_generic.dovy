@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions inside types (chapter 32.2), through generic types and
+// functions, `match`, `?` and function types.
+
+type Port = Int where it >= 1 and it <= 65535
+type Low = Int where it >= 1 and it <= 1023
+class Box<T>(pub var value: T) {
+    fun swap(other: T): T {
+        let old = value
+        value = other
+        return old
+    }
+    fun map<U>(f: (T) -> U): Box<U> = Box(f(value))
+}
+class PortBox() : Holder<Int> { fun hold(x: Int): Int = x }
+trait Holder<T> { fun hold(x: T): T }
+fun number(p: Port): Int = p
+fun bad(): Int = 0
+fun wrap<T>(x: T): Box<T> = Box(x)
+fun later(f: () -> Unit) { f() }
+fun id<T>(x: T): T = x
+fun choose(b: Bool, xs: List<Port>, ys: List<Int>): List<Port> = if b { xs } else { ys }
+fun choose2(b: Bool, xs: List<Port>, ys: List<Int>): Int {
+    let zs = if b { xs } else { ys }
+    let ws: List<Port> = zs
+    return ws.count
+}
+fun viaMatch(r: Result<Port, String>): Port = match r {
+    Ok(p) -> p
+    Err(_) -> 0
+}
+fun mapErr(r: Result<Int, String>): Result<Port, String> = r
+fun tr(r: Result<Int, Port>): Result<Int, Port> {
+    let x = r?
+    return Ok(x)
+}
+fun tr2(r: Result<Int, Int>): Result<Int, Port> {
+    let x = r?
+    return Ok(x)
+}
+fun conv(f: (Low) -> Int): (Port) -> Int = f
+fun conv2(f: (Port) -> Int): (Low) -> Int = f
+fun conv3(f: () -> Low): () -> Port = f
+fun conv4(f: () -> Port): () -> Low = f
+fun main() {
+    let b: Box<Port> = Box(5)
+    b.swap(0)
+    let c = b.map { it * 2 }
+    c.value = 0
+    let d: Box<Port> = b.map { it * 0 }
+    let w: Box<Port> = wrap(0)
+    var p: Port? = 3
+    p = 0
+    p = null
+    later { p = 0 }
+    let q: Port = id(0)
+    let xs: List<Port> = List.filled(3, 0)
+    let ys: List<Port> = [1, 2, 3].map { it }
+    let zs: List<Port> = [1, 2, 3].filter { it > 0 }
+    let f = { a: Port, g: (Port) -> Port -> g(a) }
+    f(3, { 0 })
+    let bs: List<Box<Port>> = [Box(1), Box(0)]
+    bs[0].value = 0
+    let anys: List<Box<Int>> = bs
+    let nn: List<Port?> = [1, null, 0]
+    let (m, n) = (number(3), 4)
+    let t: (Port, List<Port>) = (1, [0])
+    let s = t.1
+    for x in s { let y: Low = x }
+    let fs: List<(Port) -> Int> = [{ it }, number]
+    fs[0](0)
+    if p != null { p = 0 }
+}
