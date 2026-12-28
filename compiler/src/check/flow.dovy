@@ -1187,7 +1187,7 @@ internal class FactFlow(internal ck: BodyCk) {
     internal fun isKindKey(key: PlaceKey): Bool = key.kind == K_NULL or key.kind == K_FLAG or key.kind == K_VARIANT or key.kind == K_IS
 
     // Whether one of two parts of a variable is the other, or a part of it.
-    fun overlap(a: List<Int>, b: List<Int>): Bool {
+    internal fun overlap(a: List<Int>, b: List<Int>): Bool {
         for i in 0..<a.count {
             if i < b.count and a[i] != b[i] {
                 return false

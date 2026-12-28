@@ -8,6 +8,7 @@
 // crates/dovy_hir/src/check/flow/elements.rs.
 
 import types.{Type}
+import hir.{Exact, Linear, placeSum}
 
 // An index is one number, twice it, or what a local that never changes
 // holds, twice its number and one more.
