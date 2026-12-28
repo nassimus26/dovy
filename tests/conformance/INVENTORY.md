@@ -42,7 +42,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.1 Fields | run/setters_lazy_fields.dovy, errors/declaration_mistakes.dovy, errors/member_mistakes.dovy, errors/setters_lazy_fields.dovy |
 | 4.2 Construction | run/inheritance.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy |
 | 4.3 Methods | run/element_lists.dovy, errors/declaration_mistakes.dovy, errors/element_lists.dovy, errors/report_ranges.dovy |
-| 4.4 Properties | run/guards_count_in_place.dovy, run/guards_every_write.dovy, run/guards_value_first.dovy, run/setters_lazy_fields.dovy, run/type_condition_guards.dovy, errors/declaration_mistakes.dovy, errors/report_ranges.dovy, errors/setters_lazy_fields.dovy |
+| 4.4 Properties | run/guards_count_in_place.dovy, run/guards_every_write.dovy, run/guards_value_first.dovy, run/guards_var_object.dovy, run/setters_lazy_fields.dovy, run/type_condition_guards.dovy, errors/declaration_mistakes.dovy, errors/report_ranges.dovy, errors/setters_lazy_fields.dovy |
 | 4.5 Static members | run/static_members.dovy, errors/call_mistakes.dovy, errors/member_mistakes.dovy, errors/static_members.dovy |
 | 4.6 Nested types | run/nested_traits.dovy, run/nested_types.dovy |
 | 4.7 Extending a type | run/builtin_traits.dovy, run/extend_blocks.dovy, run/operator_overloads.dovy, run/simd_scalar.dovy, errors/builtin_traits.dovy, errors/extend_blocks.dovy, errors/operator_overloads.dovy |
