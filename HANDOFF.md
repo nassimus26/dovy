@@ -214,6 +214,8 @@ an element, `rows[0].add(2)` on a `List<Few>`. Conditions inside a type (`List<P
 `(Port) -> Int`) are beside it, in `Within` (`within.rs`, `hir/within.dovy`), and followed
 over the checked body by `check/inside.rs` (`check/inside.dovy`), only in a program that
 writes one; `check/each.rs` (`check/each.dovy`) makes the tests of a decoder.
+What no message shows, the values of `@Hidden` fields and parameters, is found by
+`check/secret.rs` (`check/secret.dovy`), once a body has a check left to run.
 A member of the library that keeps what it is given (`send`, `emit`, `store`) asks for the
 condition; the few that only compare it are listed in `LOOKS`. A route's parameters are tested
 by the constructor of a type made for them (`given` in `web.rs`, `givenOf` in `web.dovy`), and

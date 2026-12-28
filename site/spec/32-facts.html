@@ -713,7 +713,11 @@ help: nothing is known of it here; it gets its value on line 16: test it after t
 <li>What to write depends on the value. A parameter can take the type itself: <code></code>take it as <code>port: Port</code> <code></code>. A <code>let</code> is tested after the line that gives it its value. A field that other code can change, an element of a list or a computed value is first put in a <code>let</code>, since a test says nothing of it later.</li>
 <li>The editors offer the same as quick fixes: <em>Declare it <code>port: Port</code></em>, and <em>Test it first with <code>require</code></em>, which writes <code>require(port is Port)</code> before the statement, and the <code>let</code> where one is needed. <code>dovy fix --compiles</code> applies the second. <code>dovy check --json</code> gives the warning the code <code>unproved-condition</code>.</li>
 <li>On hover, the editors show what is known of a variable or a field where it is read, with the lines: <code></code>Known here: <code>1 &lt;= port</code> (line 12), <code>port &lt;= 65535</code> (line 12)<code></code>.</li>
-<li>The value of a <code>@Hidden</code> field (<a href="24-conveniences.html">24.3</a>) is never printed: the message gives the condition and the field's name.</li>
+<li>The value of a <code>@Hidden</code> field (<a href="24-conveniences.html">24.3</a>) or parameter is never printed: the message gives the condition and the field's name, <code></code>this is not a <code>Pin</code>, which meets <code>it in 1000..9999</code>: <code>pin</code> is <code>@Hidden</code> <code></code>.<details class="more"><summary>Read more</summary>
+<p>That holds for a value given to it, first through a variable too, for one read from it, and for what a clause names: <code></code> <code>half</code> requires <code>n &gt;= by</code>: n is <code>@Hidden</code>, by is 9 <code></code>.</p>
+<p>Where a function does not show whether a value is a secret, but a <code>@Hidden</code> field has the same type, the value is left out too, unless it is being given to a field that is not <code>@Hidden</code>.</p>
+<p>A plain <code>Int</code> given to a function whose parameter is not <code>@Hidden</code> is an <code>Int</code> like another there: write <code>@Hidden</code> on that parameter.</p>
+</details></li>
 <li>A check that fails at run time prints the condition, the values and the call: <code></code> <code>slice</code> requires <code>to &lt;= xs.count</code>: to is 12, xs.count is 9 (main.dovy:40) <code></code>.</li>
 </ul>
 </details>
