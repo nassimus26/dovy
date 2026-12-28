@@ -33,3 +33,6 @@ sent: []
 given up: [insert kept, abortTransaction], then: ok, for `next`
 dropped: [insert left, abortTransaction]
 open: 1, idle: 1
+pool: open on the server: 0, first [insert late, abortTransaction]
+one connection: open on the server: 0, first [insert late, abortTransaction]
+open: 1, idle: 1, then: ok, for `next`

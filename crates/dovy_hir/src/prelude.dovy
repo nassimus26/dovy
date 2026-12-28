@@ -3184,20 +3184,28 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
                 return null
             }
             rank = r
-            // Kept below 2^62 in magnitude, so nothing overflows.
-            if whole >= 4611686018427387904 / unitNanos {
+            // Below zero, where there is room for one more, and no sum
+            // leaves an `Int`.
+            if whole > 9223372036854775807 / unitNanos or whole * unitNanos - 1 > 9223372036854775807 - fraction {
                 return null
             }
-            total += sign * (whole * unitNanos + fraction)
-            if total >= 4611686018427387904 or total <= -4611686018427387904 {
+            var part = -(whole * unitNanos) - fraction
+            if (sign < 0) == negate {
+                if part == -9223372036854775807 - 1 {
+                    return null
+                }
+                part = -part
+            }
+            if (part > 0 and total > 9223372036854775807 - part) or (part < 0 and total < -9223372036854775807 - 1 - part) {
                 return null
             }
+            total += part
             any = true
         }
         if not any {
             return null
         }
-        return Duration(if negate { -total } else { total })
+        return Duration(total)
     }
 
     /// ISO 8601: `PT1H30M`, `PT0.25S`, `-PT5S`, `PT0S`.
@@ -5602,9 +5610,9 @@ pub shared class Channel<T>(pub let capacity: Int = 0) {
 }
 
 /// Runs `body` holding the locks of `a` and `b`, two instances of `shared
-/// class`es (chapter 11.6). They are taken in a fixed order, by identity, so
-/// no two fibers take them in opposite orders; the compiler accepts it where
-/// it would reject taking one lock while holding the other.
+/// class`es (chapter 11.6). They are taken in one order in the whole program,
+/// so no two fibers take them in opposite orders; the compiler accepts it
+/// where it would reject taking one lock while holding the other.
 pub fun locked<A, B, R>(a: A, b: B, body: () -> R): R {
     var out = List<R>()
     lockBoth(a, b)

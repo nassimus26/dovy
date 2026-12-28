@@ -645,6 +645,17 @@ pub value Router(
         return null
     }
 
+    // The route that answers `method` on `path`, as `GET /todos/{id}`, or "".
+    internal fun routeOf(method: String, path: String): String {
+        let parts = segmentsOf(path)
+        for r in routes {
+            if (r.method == method or r.method == "*" or (method == "HEAD" and r.method == "GET")) and matchSegments(r.segments, parts) != null {
+                return "${r.method} ${r.pattern}"
+            }
+        }
+        return ""
+    }
+
     // The event handler for a `GET` of `request`, with its parameters.
     internal fun eventsFor(request: Request): (shared (EventSink) -> Unit, Route, Map<String, String>)? {
         if request.method != "GET" {
@@ -1014,6 +1025,8 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
 
 // The connections a server serves, each idle (waiting for a request) or
 // answering one.
+internal const LARGE_ANSWER: Int = 65536
+
 internal shared class OpenConnections(patience: Int = 0) {
     // When each connection whose client is to send something is given up,
     // on the clock that only goes forward.
@@ -1022,6 +1035,8 @@ internal shared class OpenConnections(patience: Int = 0) {
     // client to open its HTTP/2 window.
     var stuck = Map<Int, Int>()
     var next = 0
+    // The routes with large answers, and about how large they are.
+    var large = Map<String, Int>()
     var conns = Map<Int, TcpStream>()
     var busy = Map<Int, Bool>()
     var closing = false
@@ -1035,6 +1050,25 @@ internal shared class OpenConnections(patience: Int = 0) {
         conns[next] = conn
         awaiting(next)
         return next
+    }
+
+    // Whether a route is known for large answers.
+    internal get hasLarge: Bool = not large.isEmpty
+
+    // How large an answer of `route` may be: 0 when it is not known for
+    // large ones.
+    internal fun sizeOf(route: String): Int = large[route] ?? 0
+
+    // `route` gave an answer of `n` bytes. The size it is known for goes
+    // down slowly.
+    internal fun noteAnswer(route: String, n: Int) {
+        let known = large[route] ?? 0
+        let size = max(n, known - known / 8)
+        if size >= LARGE_ANSWER {
+            large[route] = size
+        } else if known > 0 {
+            _ = large.remove(route)
+        }
     }
 
     // The client of connection `id` has its time from now.
