@@ -293,10 +293,10 @@ fn settle() {
                 return;
             }
             let depth = fiber::depth(fiber::RECLAIMS, 0) + 1;
-            if let Some(first) = record::reclaim_turn(depth, Some(true)) {
+            if let Some(first) = record::reclaim_turn(depth, true) {
                 fiber::depth(fiber::RECLAIMS, 1);
                 release_kept(first);
-                while let Some(next) = record::reclaim_turn(depth, Some(false)) {
+                while let Some(next) = record::reclaim_turn(depth, false) {
                     release_kept(next);
                 }
                 fiber::depth(fiber::RECLAIMS, -1);
@@ -434,6 +434,8 @@ unsafe fn reclaim(now: u64) {
                 }
             }
             (*l).len = keep;
+            // Said here: a `close()` may leave this thread for another.
+            (*l).left = keep;
         }
         if n == 0 {
             break;
@@ -571,7 +573,8 @@ unsafe fn flush_recorded() -> bool {
     // SAFETY: guaranteed by the caller.
     unsafe {
         fiber::depth(fiber::RECLAIMS, 1);
-        while let Some(number) = record::reclaim_turn(1, None) {
+        // This round only: the next one is of the next call.
+        while let Some(number) = record::reclaim_turn(1, !any) {
             release_kept(number);
             any = true;
         }

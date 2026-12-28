@@ -806,3 +806,53 @@ fn the_end_of_a_program_replays() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// What a `close()` at the end removes from a collection is released in a
+/// round of its own, after the values of `lazy let`.
+const ROUNDS: &str = "import sync.{ConcurrentMap}
+
+lazy let kept: ConcurrentMap<Int, Item> = ConcurrentMap()
+lazy let first: Last = Last(\"first\")
+lazy let last: Last = Last(\"last\")
+
+shared class Item(left: Int) : Closeable {
+    pub fun close() {
+        print(\"closed $left\")
+        if left > 0 {
+            let next = left - 1
+            await async { swap(next) }
+        }
+    }
+}
+
+fun swap(left: Int) {
+    let items = ConcurrentMap<Int, Item>()
+    items[0] = Item(left)
+    _ = items.remove(0)
+}
+
+shared class Last(name: String) : Closeable {
+    pub fun hello(): String = \"hello from $name\"
+
+    pub fun close() {
+        print(\"$name closed\")
+    }
+}
+
+fun main() {
+    print(first.hello())
+    print(last.hello())
+    kept[0] = Item(3)
+    _ = kept.remove(0)
+    print(\"end\")
+}
+";
+
+#[test]
+fn each_round_of_releases_at_the_end_replays_in_its_place() {
+    let dir = project("rounds", ROUNDS);
+    let lines = replays(&dir, 0);
+    let at = |line: &str| lines.lines().position(|l| l == line).unwrap_or_else(|| panic!("no `{line}`: {lines}"));
+    assert!(at("closed 3") < at("first closed") && at("first closed") < at("closed 2"), "{lines}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

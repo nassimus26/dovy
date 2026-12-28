@@ -1550,9 +1550,9 @@ pub(crate) fn reclaimed(number: u64, depth: u32, first: bool) {
 
 /// Replaying: whether the running fiber's next operation in the recording
 /// is the release of a retired block at `depth`, the first of a round or
-/// not as `first` says (either when `None`); then the fiber waits for its
-/// turn, takes it and gets the block's number. Called with no lock held.
-pub(crate) fn reclaim_turn(depth: u32, first: Option<bool>) -> Option<u64> {
+/// not as `first` says; then the fiber waits for its turn, takes it and
+/// gets the block's number. Called with no lock held.
+pub(crate) fn reclaim_turn(depth: u32, first: bool) -> Option<u64> {
     loop {
         let waits = fiber::can_wait();
         if waits {
@@ -1583,7 +1583,7 @@ pub(crate) fn reclaim_turn(depth: u32, first: Option<bool>) -> Option<u64> {
         let Some(mine) = mine else { return done(None) };
         let fits = mine.kind == RECLAIM
             && mine.value >> 1 & 127 == u64::from(depth.min(127))
-            && first.is_none_or(|first| mine.value & 1 == u64::from(first));
+            && mine.value & 1 == u64::from(first);
         if !fits {
             return done(None);
         }

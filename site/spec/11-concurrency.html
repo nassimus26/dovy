@@ -488,6 +488,7 @@ too late</div></div>
 </details></li>
 <li>A cancelled fiber unwinds like a failure, running <code>use</code> cleanups.<details class="more"><summary>Read more</summary>
 <p><strong>Cleanup is not interrupted</strong>: a <code>close()</code> that runs while its fiber unwinds holds a cancellation from outside back until it returns, so a cleanup that waits (for its tasks, a connection's goodbye) finishes.</p>
+<p>The same holds for every <code>close()</code> that the language runs, also at the normal end of a block with a <code>use</code> and when a last reference goes: the cancellation is seen at the fiber's next cancellation point after it.</p>
 <p>A timeout armed inside the cleanup still asks it to stop, and cleanup code that must answer follows the same cooperative rule as any other.</p>
 </details></li>
 <li><code>task.cancel()</code> asks one task to stop.<details class="more"><summary>Read more</summary>
