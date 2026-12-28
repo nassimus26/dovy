@@ -58,13 +58,17 @@ fun main() {
 
 class Node(pub let v: Int) {
     pub weak var up: Node? = null
+    pub var below: Node? = null
 
-    pub fun twice(): Int = v * 2
+    pub fun cut(): Int {
+        below = null
+        return v
+    }
 }
 
-// A method called on it could let go of the object: counted meanwhile.
+// What the method lets go of could hold the object: counted meanwhile.
 @NoCount
-fun parent(n: Node): Int = n.up?.twice() ?? 0
+fun parent(n: Node): Int = n.up?.cut() ?? 0
 
 class Box(pub let node: Node)
 

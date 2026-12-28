@@ -18,18 +18,15 @@ import validation.{Violation}
 /// state each time it is read.
 pub class FormModel<T>(
     internal var window: Window,
-    // What the state gives now, and the field comparison, made where `T` is known.
+    // What the state gives now, and the text of a field by its path, made
+    // where `T` is known.
     internal var read: () -> FormReading<T>,
     internal var initial: FormReading<T>,
-    internal var differs: (T, T, String) -> Bool,
+    internal var textOf: (T, String) -> String,
 ) {
     internal let attempted: State<Bool> = State<Bool>(false, window.tracker, { a, b -> a == b })
     // The field paths shown by a `FormField`, with the identity of its element.
     internal var places: Map<String, u64> = [:]
-    // For a form that started with no value: the first one it had, and the
-    // paths of the fields found changed.
-    internal var first: FormReading<T>? = null
-    internal var touched: Set<String> = []
 
     /// The value, once it meets every constraint and the condition of the
     /// type of each field; null until then.
@@ -55,7 +52,7 @@ pub class FormModel<T>(
         let now = reading()
         for v in now.found {
             if v.path == path or v.path.startsWith("$path.") or v.path.startsWith("$path[") {
-                return if attempted.value or isChanged(now, v, path) then v.message else null
+                return if attempted.value or isChanged(now, v) then v.message else null
             }
         }
         return null
@@ -86,49 +83,56 @@ pub class FormModel<T>(
     /// its start, so no error shows until a field changes again.
     pub fun reset() {
         attempted.value = false
-        first = null
-        touched = []
         let r = read
         initial = r()
     }
 
     fun reading(): FormReading<T> {
         let r = read
-        let now = r()
-        if initial.value == null and first == null and now.value != null {
-            first = now
-        }
-        return now
+        return r()
     }
 
-    // Whether the field `path`, which breaks `v`, is no longer as the form
-    // started. Where there is no value to compare, since a field breaks the
-    // condition of its type, what the field breaks is compared.
-    fun isChanged(now: FormReading<T>, v: Violation, path: String): Bool {
-        let started = initial.value != null
-        let start =
-            if started or brokenAt(initial, v.path) != null then initial else first ?? initial
-        let was = start.value
+    // Whether the field that breaks `v` is no longer as the form started.
+    fun isChanged(now: FormReading<T>, v: Violation): Bool {
+        let path = plainPath(v.path)
+        let was = initial.value
         let made = now.value
         if was != null and made != null {
-            let d = differs
-            return touched.contains(path) or d(made, was, topOf(path))
+            let text = textOf
+            return text(made, path) != text(was, path)
         }
-        let before = brokenAt(start, v.path)
-        if touched.contains(path) or before == null or before.rejected != v.rejected or before.message != v.message {
-            // Known from here on: the first value may come after the change.
-            if not started {
-                touched.add(path)
-            }
-            return true
+        // While a value cannot be made, what its fields were given.
+        let before = markAt(initial, path)
+        let after = markAt(now, path)
+        if before != null and after != null {
+            return before != after
         }
-        return false
+        // Made by a function of the program: what the field breaks.
+        let broken = brokenAt(initial, v.path)
+        return broken == null or broken.rejected != v.rejected or broken.message != v.message
     }
 }
 
 // What a form holds: the value, null while a field breaks the condition of
-// its type, and everything broken.
-internal value FormReading<T>(internal value: T?, internal found: List<Violation>)
+// its type, everything broken, and what each field was given, hashed.
+internal value FormReading<T>(
+    internal value: T?,
+    internal found: List<Violation>,
+    internal marks: List<(String, Int)>,
+)
+
+// `tags` of `tags[2]`: a list changes as a whole.
+fun plainPath(path: String): String = path.split("[")[0]
+
+// What the field `path`, or the one it is inside, was given.
+fun markAt<T>(r: FormReading<T>, path: String): Int? {
+    for (name, mark) in r.marks {
+        if path == name or path.startsWith("$name.") {
+            return mark
+        }
+    }
+    return null
+}
 
 fun brokenAt<T>(r: FormReading<T>, path: String): Violation? {
     for v in r.found {
@@ -151,20 +155,24 @@ internal fun topOf(path: String): String {
     return out
 }
 
-// Whether the field `top` of `a` and of `b` differ.
-internal fun changed<T>(a: T, b: T, top: String): Bool = fieldText(a, top) != fieldText(b, top)
+// `path` without `start`, which it begins with.
+fun after(path: String, start: String): String = path.split(start).drop(1).join(start)
 
-// The text of the field `top` of `x`.
-internal fun fieldText<T>(x: T, top: String): String {
+// The text of the field `path` of `x`; of `x` for "".
+internal fun fieldText<T>(x: T, path: String): String {
     comptime if T.kind == Value or T.kind == Class {
+        let top = topOf(path)
         comptime for f in T.fields {
             if f.name == top {
-                return "${x.get(f)}"
+                return if path == top then "${x.get(f)}" else fieldText<f.type>(
+                    x.get(f),
+                    after(path, "$top."),
+                )
             }
         }
     } else {
     }
-    return ""
+    return "$x"
 }
 
 /// A form kept at this place in the tree, its value made by `build`.
@@ -176,8 +184,8 @@ pub fun form<T>(build: () -> T): FormModel<T> {
     // While it is edited the value may break its constraints, or not exist
     // since a field breaks the condition of its type.
     let read: () -> FormReading<T> = {
-        let (made, found) = validation.attempted(build)
-        FormReading(made, found)
+        let (made, found, marks) = validation.__held(build)
+        FormReading(made, found, marks)
     }
     let held = state<FormModel<T>?>(null)
     let f = held.peek()
@@ -185,8 +193,8 @@ pub fun form<T>(build: () -> T): FormModel<T> {
         f.read = read
         return f
     }
-    let differs: (T, T, String) -> Bool = { a, b, top -> changed(a, b, top) }
-    let made = FormModel<T>(w, read, read(), differs)
+    let textOf: (T, String) -> String = { x, path -> fieldText(x, path) }
+    let made = FormModel<T>(w, read, read(), textOf)
     held.provideValue(made)
     return made
 }

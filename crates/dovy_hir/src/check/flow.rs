@@ -394,7 +394,7 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
             ExprKind::Call { func, receiver, args, .. } => {
                 let func = *func;
                 for &(i, a) in args {
-                    if !ck.cx.hir.funcs[func.0 as usize].params[i].inout {
+                    if !ck.cx.hir.funcs[func.0 as usize].params.get(i).is_some_and(|p| p.inout) {
                         continue;
                     }
                     let asked = ck.cx.hir.param_conds.get(&(func, i)).copied();

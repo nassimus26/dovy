@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Types with a condition (32.2), first stage: where such a type is not
-// checked yet (32.16), default values that never meet it, functions used
-// as values, and tests that prove a value is never of the type.
+// checked yet (32.16), default values that never meet it, and
+// tests that prove a value is never of the type.
 
 type Port = Int where 1 <= it and it <= 65535
 type Low = Port where it < 1024
@@ -15,16 +15,16 @@ type Other = Int where 1 <= 2
 type Mixed = Int where it > 0 or it.count > 0
 
 trait Listener {
-    fun listen(port: Port)
+    fun listen(port: Port?)
 }
 
 class Server(let name: String) {
-    fun bind(port: Port) {}
+    fun bind(ports: List<Port>) {}
     fun port(): Port = 80
-    static fun standard(port: Port): Server = Server("s")
+    static fun standard(port: (Port, Int)): Server = Server("s")
 }
 
-fun Int.asPort(): Port = self
+fun Port.next(): Int = self + 1
 
 fun listen(port: Port = 0): Int = port
 

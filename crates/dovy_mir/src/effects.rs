@@ -124,6 +124,9 @@ pub struct Marks {
     /// In a program with a `@NoCount` function: what the references that
     /// are counted are in the source, for its error.
     pub kept: BTreeMap<LocalId, Kept>,
+    /// The locals that hold an object read without a count, and counted
+    /// for the call of a method on it ([`crate::lent`]).
+    pub peeked: Vec<LocalId>,
     /// Its number in the checked program, for one written there.
     pub of: Option<u32>,
     /// By the place that holds the address called, or the function value.
@@ -270,7 +273,8 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     ends.bare = bare;
     ends.lambdas = crate::lambdas::ends(program, &ends);
     for effect in held {
-        if raw && effect == Effect::Count {
+        // What such a program counts, and lets go of, is not what it will.
+        if raw && matches!(effect, Effect::Count | Effect::Park) {
             continue;
         }
         let bare_main = |f: FuncId| matches!(effect, Effect::Alloc | Effect::Park) && bare && program.entry == Some(f);

@@ -202,7 +202,7 @@ impl BodyCk<'_> {
         let parts: Vec<(ExprId, u32)> = match kind {
             ExprKind::Call { func, args, .. } if !hir.param_conds.is_empty() => args
                 .iter()
-                .filter(|(i, _)| !hir.funcs[func.0 as usize].params[*i].inout)
+                .filter(|(i, _)| !hir.funcs[func.0 as usize].params.get(*i).is_some_and(|p| p.inout))
                 .filter_map(|&(i, a)| Some((a, *hir.param_conds.get(&(*func, i))?)))
                 .collect(),
             ExprKind::New { adt, fields } if hir.field_conds => {
@@ -552,7 +552,8 @@ impl BodyCk<'_> {
         }
         for &(i, arg) in written {
             // A variable passed `inout` keeps its own condition.
-            let inout = self.cx.hir.funcs[func.0 as usize].params[i].inout;
+            // A C function takes more than it lists (`printf`).
+            let Some(inout) = self.cx.hir.funcs[func.0 as usize].params.get(i).map(|p| p.inout) else { continue };
             if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)).filter(|_| !inout) {
                 self.part_of_call(func, i, arg);
                 self.hold(arg, c);
@@ -598,7 +599,7 @@ impl BodyCk<'_> {
 }
 
 /// `a` or `an`, before the name of a type.
-pub(super) fn article(name: &str) -> &'static str {
+pub(crate) fn article(name: &str) -> &'static str {
     if name.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" }
 }
 

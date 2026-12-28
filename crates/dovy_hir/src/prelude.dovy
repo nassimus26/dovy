@@ -2462,7 +2462,7 @@ extend<N: Int> Simd<i32, N> {
 }
 
 extend<T, N: Int> T : Add<Simd<T, N>, Simd<T, N>>, Sub<Simd<T, N>, Simd<T, N>>, Mul<Simd<T, N>, Simd<T, N>>,
-        Div<Simd<T, N>, Simd<T, N>> {
+Div<Simd<T, N>, Simd<T, N>> {
     fun add(lanes: Simd<T, N>): Simd<T, N> = Simd.splat(self) + lanes
 
     fun sub(lanes: Simd<T, N>): Simd<T, N> = Simd.splat(self) - lanes
@@ -2794,7 +2794,6 @@ pub value Map<K: Hash, V>(
         }
     }
 
-
     // Drops the removed entries and makes an index with room to grow.
     mut fun rebuild() {
         let holes = live < pairs.count
@@ -2905,7 +2904,6 @@ pub value Set<T: Hash>(map: Map<T, __Member> = Map()) : MutableDistinct<T>, Buil
         }
         return out
     }
-
 
     /// The number of elements, in O(1).
     pub get count: Int = map.count
@@ -3294,9 +3292,9 @@ pub fun sleep(duration: Duration) {
                 null -> __sleepFor(duration)
                 // The node's clock counts `duration` in less true time when
                 // it runs fast.
-                d -> __sleepFor(Duration(__undrifted(duration.nanos, d.ppm)))
+                d    -> __sleepFor(Duration(__undrifted(duration.nanos, d.ppm)))
             }
-            c -> c.sleepUntil(c.now + duration.nanos)
+            c    -> c.sleepUntil(c.now + duration.nanos)
         }
     }
 }
@@ -3361,7 +3359,78 @@ pub class __Collected() {
     pub var unmade: Bool = false
     // The type of that value.
     pub var unmadeType: String = ""
+    // The fields whose values are being made, the innermost last.
+    pub var scopes: List<__Scope> = []
+    // For a form, what each argument was, hashed, by its path: enough to
+    // know whether it changed, for a `@Hidden` one too.
+    pub var marks: List<(String, Int)>? = null
     pub get any: Bool = constraints.count > 0 or rules.count > 0
+}
+
+// A field whose value is being made, and how much was noted before it.
+pub value __Scope(
+    pub name: String,
+    pub constraints: Int,
+    pub rules: Int,
+    pub marks: Int,
+)
+
+// What is noted from here on is of the field `name`.
+pub fun __enterField(name: String) {
+    let c = __collecting.get() ?? return
+    c.scopes.add(__Scope(name, c.constraints.count, c.rules.count, c.marks?.count ?? 0))
+}
+
+// The value of the field entered last is made, or given up.
+pub fun __leaveField() {
+    let c = __collecting.get() ?? return
+    __closeScope(c)
+}
+
+pub fun __closeScope(c: __Collected) {
+    let s = c.scopes.removeLast() ?? return
+    c.constraints = __underField(s.name, c.constraints, s.constraints)
+    c.rules = __underField(s.name, c.rules, s.rules)
+    let marks = c.marks ?? return
+    var out: List<(String, Int)> = []
+    for i in 0..<marks.count {
+        out.add(if i < s.marks then marks[i] else (__pathUnder(s.name, marks[i].0), marks[i].1))
+    }
+    c.marks = out
+}
+
+fun __underField(name: String, found: List<__Broken>, from: Int): List<__Broken> {
+    if from == found.count {
+        return found
+    }
+    var out: List<__Broken> = []
+    for i in 0..<found.count {
+        let b = found[i]
+        out.add(
+            if i < from {
+                b
+            } else {
+                __Broken(__pathUnder(name, b.path), b.message, b.code, b.args, b.rejected, b.key)
+            },
+        )
+    }
+    return out
+}
+
+fun __pathUnder(name: String, path: String): String =
+    if path == "" { name } else if path.startsWith("[") { "$name$path" } else { "$name.$path" }
+
+// Whether what is made here is for a form.
+pub fun __marking(): Bool {
+    let c = __collecting.get() ?? return false
+    return c.marks != null
+}
+
+pub fun __noteMark(name: String, mark: Int) {
+    let c = __collecting.get() ?? return
+    var marks = c.marks ?? return
+    marks.add((name, mark))
+    c.marks = marks
 }
 
 lazy let __collecting: ContextKey<__Collected> = ContextKey()
@@ -4256,9 +4325,9 @@ pub fun __monotonicNanos(): Int {
 fun __monotonicInContext(): Int = match __clockInPlace() {
     null -> match __clockDrift.get() {
         null -> nowNanos()
-        d -> d.anchor + __drifted(nowNanos() - d.anchor, d.ppm)
+        d    -> d.anchor + __drifted(nowNanos() - d.anchor, d.ppm)
     }
-    c -> c.now
+    c    -> c.now
 }
 
 // The clock of one node of a simulated cluster, running `ppm` parts per
@@ -4295,7 +4364,7 @@ pub fun __clockWallNanos(): Int = if __contextGet() == null { __wallNanos() } el
 
 fun __wallInContext(): Int = match __clockInPlace() {
     null -> __wallNanos()
-    c -> c.wallBase + c.now
+    c    -> c.wallBase + c.now
 }
 
 /// Runs `body` as a deterministic simulation (19.9): on a carrier of its
@@ -4338,7 +4407,6 @@ shared class ParCursor() {
         return next - 1
     }
 }
-
 
 fun __parMap<T, R>(items: List<T>, limit: Int, transform: shared (T) -> R): List<R> {
     // Runs as `tryParMap` with an error that never comes, so a failure in
@@ -4430,7 +4498,7 @@ fun __tryParMap<T, R, E>(items: List<T>, limit: Int, transform: shared (T) -> Re
                 var i = cursor.take()
                 while i < n {
                     match transform(items[i]) {
-                        Ok(v) -> {
+                        Ok(v)  -> {
                             indexes.add(i)
                             values.add(v)
                             i = cursor.take()
@@ -4503,7 +4571,7 @@ pub fun raceOk<T, E: Error>(bodies: List<shared () -> Result<T, E>>): Result<T, 
             var errors = List<E>()
             let failure = runCaught {
                 match body() {
-                    Ok(v) -> values.add(v)
+                    Ok(v)  -> values.add(v)
                     Err(e) -> errors.add(e)
                 }
             }
@@ -4569,7 +4637,7 @@ pub fun List<Result<T, E>>.allOk<T, E: Error>(): Result<List<T>, Errors<E>> {
     var indexes: List<Int> = []
     for i in 0..<count {
         match self[i] {
-            Ok(v) -> values.add(v)
+            Ok(v)  -> values.add(v)
             Err(e) -> {
                 errors.add(e)
                 indexes.add(i)
@@ -4591,7 +4659,7 @@ pub trait From<T> {
 /// What `r?` returns where the function's error type `F` implements
 /// `From<E>`: the error converted.
 pub fun __errFrom<T, E, F: From<E>>(r: Result<T, E>): Result<T, F> = match r {
-    Ok(v) -> Ok(v)
+    Ok(v)  -> Ok(v)
     Err(e) -> Err(F.from(e))
 }
 
@@ -4599,19 +4667,19 @@ pub fun __errFrom<T, E, F: From<E>>(r: Result<T, E>): Result<T, F> = match r {
 /// the value, or a failure whose message is `message`, then the error's
 /// message and each of its causes.
 pub fun __orFailError<T, E: Error>(r: Result<T, E>, message: String): T = match r {
-    Ok(v) -> v
+    Ok(v)  -> v
     Err(e) -> fail("$message: ${__errorChain(e)}")
 }
 
 /// `r.orElse { e -> ... }`: the value, or the one computed from the error.
 pub fun __orElseWith<T, E>(r: Result<T, E>, compute: (E) -> T): T = match r {
-    Ok(v) -> v
+    Ok(v)  -> v
     Err(e) -> compute(e)
 }
 
 /// `r.orFail(message)` for any other error: its text follows the message.
 pub fun __orFailShown<T, E>(r: Result<T, E>, message: String): T = match r {
-    Ok(v) -> v
+    Ok(v)  -> v
     Err(e) -> fail("$message: $e")
 }
 
@@ -4631,32 +4699,32 @@ pub fun __errorChain(e: any Error): String {
 
 /// The result with its value transformed; an error stays as it is (9.3).
 pub fun Result<T, E>.map<T, E, U>(transform: (T) -> U): Result<U, E> = match self {
-    Ok(v) -> Result.Ok(transform(v))
+    Ok(v)  -> Result.Ok(transform(v))
     Err(e) -> Result.Err(e)
 }
 
 /// The result with its error transformed; a value stays as it is.
 pub fun Result<T, E>.mapErr<T, E, F>(transform: (E) -> F): Result<T, F> = match self {
-    Ok(v) -> Result.Ok(v)
+    Ok(v)  -> Result.Ok(v)
     Err(e) -> Result.Err(transform(e))
 }
 
 /// The result of `next` on the value; an error stays as it is.
 pub fun Result<T, E>.andThen<T, E, U>(next: (T) -> Result<U, E>): Result<U, E> = match self {
-    Ok(v) -> next(v)
+    Ok(v)  -> next(v)
     Err(e) -> Result.Err(e)
 }
 
 /// The error, or null for a value.
 pub fun Result<T, E>.err<T, E>(): E? = match self {
-    Ok(_) -> null
+    Ok(_)  -> null
     Err(e) -> e
 }
 
 /// The same result, its error wrapped in one whose message is `message`
 /// and whose cause is the original (9.3, 9.5).
 pub fun Result<T, E>.context<T, E: Error>(message: String): Result<T, any Error> = match self {
-    Ok(v) -> Result.Ok(v)
+    Ok(v)  -> Result.Ok(v)
     Err(e) -> Result.Err(ContextError(message, e))
 }
 
@@ -4673,7 +4741,7 @@ pub fun List<Result<T, E>>.oks<T, E>(): List<T> {
     var out: List<T> = []
     for r in self {
         match r {
-            Ok(v) -> out.add(v)
+            Ok(v)  -> out.add(v)
             Err(_) -> {}
         }
     }
@@ -4685,7 +4753,7 @@ pub fun List<Result<T, E>>.errs<T, E>(): List<E> {
     var out: List<E> = []
     for r in self {
         match r {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> out.add(e)
         }
     }
@@ -6098,7 +6166,6 @@ extend u64 {
         return if over { 18446744073709551615 } else { r }
     }
 }
-
 
 extend f64 {
     /// e raised to this power.
@@ -7668,26 +7735,26 @@ fun __dynNumber(v: any Anything, text: String): Dynamic {
 }
 
 fun __dynIntOp(op: String, x: Int, y: Int): Int = match op {
-    "+" -> x + y
-    "-" -> x - y
-    "*" -> x * y
-    "/" -> x / y
-    "%" -> x % y
+    "+"  -> x + y
+    "-"  -> x - y
+    "*"  -> x * y
+    "/"  -> x / y
+    "%"  -> x % y
     "**" -> x ** y
-    "&" -> x & y
-    "|" -> x | y
-    "^" -> x ^ y
+    "&"  -> x & y
+    "|"  -> x | y
+    "^"  -> x ^ y
     "<<" -> x << y
     ">>" -> x >> y
     else -> fail("`$op` does not apply to numbers")
 }
 
 fun __dynFloatOp(op: String, x: f64, y: f64): f64 = match op {
-    "+" -> x + y
-    "-" -> x - y
-    "*" -> x * y
-    "/" -> x / y
-    "%" -> x % y
+    "+"  -> x + y
+    "-"  -> x - y
+    "*"  -> x * y
+    "/"  -> x / y
+    "%"  -> x % y
     else -> fail("`$op` does not apply to floating-point numbers")
 }
 
@@ -7715,9 +7782,9 @@ fun __dynTest(op: String, a: Dynamic, b: Dynamic): Bool {
     }
     let c = __dynCompare(op, a, b)
     return match op {
-        "<" -> c < 0
+        "<"  -> c < 0
         "<=" -> c <= 0
-        ">" -> c > 0
+        ">"  -> c > 0
         else -> c >= 0
     }
 }
@@ -7768,9 +7835,9 @@ fun __dynCompare(op: String, a: Dynamic, b: Dynamic): Int {
         // The comparison asked for, as the order `__dynTest` reads.
         let yes = foreign
         return match op {
-            "<" -> if yes { -1 } else { 0 }
+            "<"  -> if yes { -1 } else { 0 }
             "<=" -> if yes { 0 } else { 1 }
-            ">" -> if yes { 1 } else { 0 }
+            ">"  -> if yes { 1 } else { 0 }
             else -> if yes { 0 } else { -1 }
         }
     }
@@ -8105,7 +8172,7 @@ fun __dynFillList<E>(items: List<Dynamic>, out: List<E>): Dynamic? {
     var list = out
     for item in items {
         match __dynElement<E>(item) {
-            Ok(x) -> list.add(x)
+            Ok(x)  -> list.add(x)
             Err(_) -> return null
         }
     }
@@ -8116,7 +8183,7 @@ fun __dynFillSet<E>(items: List<Dynamic>, out: Set<E>): Dynamic? {
     var set = out
     for item in items {
         match __dynElement<E>(item) {
-            Ok(x) -> set.add(x)
+            Ok(x)  -> set.add(x)
             Err(_) -> return null
         }
     }
@@ -8131,8 +8198,8 @@ fun __dynFillMap<K, V>(pairs: List<Dynamic>, out: Map<K, V>): Dynamic? {
             return null
         }
         match __dynElement<K>(kv[0]) {
-            Ok(k) -> match __dynElement<V>(kv[1]) {
-                Ok(x) -> map.set(k, x)
+            Ok(k)  -> match __dynElement<V>(kv[1]) {
+                Ok(x)  -> map.set(k, x)
                 Err(_) -> return null
             }
             Err(_) -> return null
@@ -8162,7 +8229,7 @@ fun __listItem<E>(l: List<E>, key: Dynamic): Dynamic? {
 fun __mapItem<K, V>(m: Map<K, V>, key: Dynamic): Dynamic? {
     comptime if K.kind == Nullable {
         return match __dynElement<K>(key) {
-            Ok(k) -> __mapValue(m, k)
+            Ok(k)  -> __mapValue(m, k)
             Err(_) -> null
         }
     } else {
@@ -8466,8 +8533,8 @@ fun __validUtf8(bytes: List<u8>): Bool {
         let second = Int(bytes[i + 1])
         if (b == 0xE0 and second < 0xA0) or (b == 0xED and second >= 0xA0) or (b == 0xF0 and second < 0x90) or
             (b == 0xF4 and second >= 0x90) {
-            return false
-        }
+                return false
+            }
         i += width
     }
     return true
@@ -8476,7 +8543,7 @@ fun __validUtf8(bytes: List<u8>): Bool {
 // Whitespace in the Unicode `White_Space` property.
 fun __isSpace(c: Int): Bool =
     c == 0x20 or (c >= 0x09 and c <= 0x0D) or c == 0x85 or c == 0xA0 or c == 0x1680 or (c >= 0x2000 and c <= 0x200A) or
-        c == 0x2028 or c == 0x2029 or c == 0x202F or c == 0x205F or c == 0x3000
+    c == 0x2028 or c == 0x2029 or c == 0x202F or c == 0x205F or c == 0x3000
 
 // Reading the generated tables of `unicode.dovy`.
 
@@ -9653,8 +9720,10 @@ pub class StringBuilder(capacity: Int = 0) {
     /// the compiler writes that call so (17.4).
     pub fun __appendSlice(text: String, from: StrIndex, until: StrIndex?): StringBuilder {
         let end = until?.byte ?? text.byteCount
-        require(__onBoundary(text, from.byte) and __onBoundary(text, end) and from.byte <= end,
-            "slice ${from.byte}..<$end is not on character boundaries of a ${text.byteCount}-byte string")
+        require(
+            __onBoundary(text, from.byte) and __onBoundary(text, end) and from.byte <= end,
+            "slice ${from.byte}..<$end is not on character boundaries of a ${text.byteCount}-byte string",
+        )
         if bytes.count == 0 and capacity > 0 {
             bytes.reserve(capacity)
         }
@@ -9800,8 +9869,10 @@ extend String {
     /// in 2.3. Fails unless both are on character boundaries, in order.
     pub fun slice(from: StrIndex, until: StrIndex? = null): String {
         let end = until?.byte ?? byteCount
-        require(__onBoundary(self, from.byte) and __onBoundary(self, end) and from.byte <= end,
-            "slice ${from.byte}..<$end is not on character boundaries of a ${byteCount}-byte string")
+        require(
+            __onBoundary(self, from.byte) and __onBoundary(self, end) and from.byte <= end,
+            "slice ${from.byte}..<$end is not on character boundaries of a ${byteCount}-byte string",
+        )
         return __slice(from.byte, end)
     }
 
@@ -9890,8 +9961,8 @@ extend String {
     /// The text in a normalization form (UAX #15), NFC unless told
     /// otherwise.
     pub fun normalized(form: NormalForm = NormalForm.NFC): String = match form {
-        NormalForm.NFC -> __normalize(self, true, false)
-        NormalForm.NFD -> __normalize(self, false, false)
+        NormalForm.NFC  -> __normalize(self, true, false)
+        NormalForm.NFD  -> __normalize(self, false, false)
         NormalForm.NFKC -> __normalize(self, true, true)
         NormalForm.NFKD -> __normalize(self, false, true)
     }
@@ -11089,21 +11160,21 @@ fun __regexCaseless(ranges: List<Int>): List<Int> {
 
 // The ASCII classes of `[[:name:]]`, or null.
 fun __posixClass(name: String): List<Int>? = match name {
-    "alpha" -> [0x41, 0x5A, 0x61, 0x7A]
-    "digit" -> [0x30, 0x39]
-    "alnum" -> [0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A]
-    "word" -> [0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A]
-    "space" -> [0x09, 0x0D, 0x20, 0x20]
-    "blank" -> [0x09, 0x09, 0x20, 0x20]
-    "upper" -> [0x41, 0x5A]
-    "lower" -> [0x61, 0x7A]
-    "punct" -> [0x21, 0x2F, 0x3A, 0x40, 0x5B, 0x60, 0x7B, 0x7E]
+    "alpha"  -> [0x41, 0x5A, 0x61, 0x7A]
+    "digit"  -> [0x30, 0x39]
+    "alnum"  -> [0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A]
+    "word"   -> [0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A]
+    "space"  -> [0x09, 0x0D, 0x20, 0x20]
+    "blank"  -> [0x09, 0x09, 0x20, 0x20]
+    "upper"  -> [0x41, 0x5A]
+    "lower"  -> [0x61, 0x7A]
+    "punct"  -> [0x21, 0x2F, 0x3A, 0x40, 0x5B, 0x60, 0x7B, 0x7E]
     "xdigit" -> [0x30, 0x39, 0x41, 0x46, 0x61, 0x66]
-    "cntrl" -> [0x00, 0x1F, 0x7F, 0x7F]
-    "print" -> [0x20, 0x7E]
-    "graph" -> [0x21, 0x7E]
-    "ascii" -> [0x00, 0x7F]
-    else -> null
+    "cntrl"  -> [0x00, 0x1F, 0x7F, 0x7F]
+    "print"  -> [0x20, 0x7E]
+    "graph"  -> [0x21, 0x7E]
+    "ascii"  -> [0x00, 0x7F]
+    else     -> null
 }
 
 // A pattern compiled, or why it is not valid.
