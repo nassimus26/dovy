@@ -661,6 +661,9 @@ operation(0)                     // fails in `half`: requires `x &gt; 0`, x is 0
 <li><strong><code>shared class</code>.</strong> The same rule, for the same reason, with nothing added: no fact depends on which fiber runs.</li>
 <li><strong><code>@Kernel</code>.</strong> A kernel's conditions are proved or checked like any function's. Proofs matter more there, since a check inside a kernel is a branch on every thread (<a href="27-performance.html#277-gpu-programming">27.7</a>); <code>@Hot</code> and the lint <code>unproved-condition</code> make the remaining ones visible.</li>
 <li><strong><code>dyn</code>.</strong> A <code>dyn</code> value has no facts until a test gives it some.</li>
+<li><strong>Names found while the program runs.</strong> What <code>invoke</code>, <code>set</code> and a method of a <code>dyn</code> are given meets the conditions of the parameter or of the field, and so does each value inside it: <code>[80, 0]</code> given for a <code>List&lt;Port&gt;</code> fails there.<details class="more"><summary>Read more</summary>
+<p>What is inside a value that a decoder cannot test, such as a <code>Result&lt;Port, E&gt;</code>, fails too, and the program calls that method as usual.</p>
+</details></li>
 <li><strong>Compile-time code.</strong> A <code>const</code> and a <code>comptime</code> function are evaluated, so their conditions are simply computed.</li>
 </ul>
 </details>

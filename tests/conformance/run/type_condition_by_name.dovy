@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Values given by a name found while the program runs, through `reflect`
+// and `dyn`, meet the conditions of what they are given to (chapter 32.2),
+// what is inside them too, and a guard runs on the field it sets.
+
+type Port = Int where it >= 1 and it <= 65535
+type Few = List<Port> where it.count <= 2
+value Span(pub lo: Int, pub hi: Int)
+type Ordered = Span where it.lo <= it.hi
+
+@Builder
+@Derive(Reflect)
+value Server(pub port: Port, pub other: Port? = null, pub all: List<Port> = [])
+
+@Derive(Reflect)
+class Host(pub var port: Port, pub var maybe: Port? = null, pub var all: List<Port> = []) {
+    pub var few: Few = []
+    pub var maybeFew: Few? = null
+    pub var rows: List<List<Port>> = []
+    pub var seen: Set<Port> = Set.of([1])
+    pub var pair: (Port, Int) = (1, 1)
+    pub var span: Ordered = Span(1, 2)
+    pub var level: Int = 0
+    set level(v) {
+        require(v < 5, "a level is below 5")
+        field = v
+    }
+    pub fun one(p: Port): Int = p
+    pub fun maybeOne(p: Port?): Int = p ?? -1
+    pub fun many(ps: List<Port>): Int = ps.count
+    pub fun some(ps: Few): Int = ps.count
+    pub fun named(ps: Map<String, Port>): Int = ps.count
+    pub fun either(r: Result<Port, String>): Bool = r.isOk()
+    pub fun half(n: Int): Int requires n >= 0 = n / 2
+    pub static fun next(p: Port): Int = p + 1
+    pub static fun total(ps: List<Port>): Int = ps.sum()
+}
+
+fun attempt(name: String, f: () -> String) {
+    let r = catchFailure<String> { f() }
+    match r {
+        Ok(said) -> print("$name: $said"),
+        Err(e) -> print("$name: refused, ${e.message}"),
+    }
+}
+
+fun called(h: Host, name: String, arg: dyn): String = match reflect(h).invoke(name, [arg]) {
+    Ok(v) -> "gives $v",
+    Err(e) -> "error, ${e.message}",
+}
+
+fun put(h: Host, name: String, value: dyn): String = match reflect(h).set(name, value) {
+    Ok(_) -> "set",
+    Err(e) -> "error, ${e.message}",
+}
+
+// The methods with one `Int`, called with what the block gives.
+fun each<T>(x: T, n: Int): String {
+    var out: List<String> = []
+    comptime for m in T.methods {
+        comptime if m.name == "one" or m.name == "half" or m.name == "next" {
+            out.add("${m.name} ${x.call(m) { p -> n }}")
+        }
+    }
+    return out.join(", ")
+}
+
+fun fill<T>(x: T, n: Int) {
+    comptime for f in T.fields {
+        comptime if f.name == "level" or f.name == "port" {
+            x.set(f, n)
+        }
+    }
+}
+
+fun main() {
+    let h = Host(80)
+    for n in [7, 0] {
+        attempt("one $n") { called(h, "one", n) }
+        attempt("maybeOne $n") { called(h, "maybeOne", n) }
+        attempt("many $n") { called(h, "many", [1, n]) }
+        attempt("some $n") { called(h, "some", [n]) }
+        attempt("named $n") { called(h, "named", ["a": n]) }
+        attempt("port $n") { put(h, "port", n) }
+        attempt("maybe $n") { put(h, "maybe", n) }
+        attempt("all $n") { put(h, "all", [1, n]) }
+        attempt("few $n") { put(h, "few", [n]) }
+        attempt("rows $n") { put(h, "rows", [[1], [n]]) }
+        attempt("seen $n") { put(h, "seen", Set.of([n])) }
+        attempt("pair $n") { put(h, "pair", (n, 0)) }
+        attempt("total $n") { called(h, "total", [n]) }
+    }
+    attempt("some of three") { called(h, "some", [1, 2, 3]) }
+    attempt("maybeFew") { put(h, "maybeFew", [1, 2, 3]) }
+    attempt("maybeOne null") { called(h, "maybeOne", null) }
+    let ok: Result<Int, String> = Ok(0)
+    attempt("either") { called(h, "either", ok) }
+    attempt("half 8") { called(h, "half", 8) }
+    attempt("half -1") { called(h, "half", -1) }
+    attempt("level 4") { put(h, "level", 4) }
+    attempt("level 9") { put(h, "level", 9) }
+    attempt("span") { put(h, "span", Span(3, 1)) }
+    print("${h.port} ${h.maybe} ${h.all} ${h.few} ${h.maybeFew} ${h.rows} ${h.seen} ${h.pair} ${h.span} ${h.level}")
+
+    attempt("each 6") { each(h, 6) }
+    attempt("each 0") { each(h, 0) }
+    attempt("each -1") { each(h, -1) }
+    attempt("fill 3") {
+        fill(h, 3)
+        "${h.port} ${h.level}"
+    }
+    attempt("fill 30") {
+        fill(h, 30)
+        "${h.port} ${h.level}"
+    }
+    print("${h.port} ${h.level}")
+
+    let d: dyn = h
+    for n in [7, 0] {
+        attempt("dyn one $n") { "${d.one(n)}" }
+        attempt("dyn many $n") { "${d.many([1, n])}" }
+        attempt("dyn named $n") { "${d.named(["a": n])}" }
+    }
+    attempt("dyn half -1") { "${d.half(-1)}" }
+
+    print(Server.builder().port(7).other(8).all([9]).build())
+    let t = reflect(Server(1)).type
+    attempt("construct") { "${t.construct(["port": 7, "all": [1]])}" }
+    attempt("construct 0") { "${t.construct(["port": 7, "all": [0]])}" }
+    attempt("construct other") { "${t.construct(["port": 7, "other": 0])}" }
+}
