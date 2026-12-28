@@ -143,8 +143,10 @@ checked program would count every type's method. The checked program's
 lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
 `lockorder.rs` / `lockorder.dovy` add the edges of these calls and report the
 cycles that need one. A failing `close()` on release never fails the function, so
-`@NoFail` rightly ignores it. Left: what a lambda holds. Taking every lambda of
-the same type refused 49 correct programs of `run/`; it has to follow the value.
+`@NoFail` rightly ignores it. What a lambda holds is followed by value in
+`lambdas.rs` / `lambdas.dovy` (taking every lambda of the same type refused 49
+correct programs of `run/`; this refuses none). Left: lambdas in a collection, or
+given back by a call of a function value.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
