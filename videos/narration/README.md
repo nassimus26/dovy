@@ -548,5 +548,7 @@ other sentence is left out:
 
 `shorten.py LONG.mp4 LONG.srt SHORT.mp4 SHORT.srt 599.4 0.57 60.9333-67.2 636.8333-648.7`
 
+A complete version, 10 min 15.6 s, leaves out only that sentence and plays 2.2% faster: `615.6333 0.6 60.9333-67.2`.
+
 Each stretch to skip starts and ends on a change of picture. `shorten.py` cuts sound, picture and subtitles together. Change
 the long video (11 min 5 s) first, then run it again; with `-` for both outputs it only prints the figures.
