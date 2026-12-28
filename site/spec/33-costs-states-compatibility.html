@@ -617,9 +617,9 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <p>Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.</p>
 </details></li>
 </ul>
-<p><strong>What is built.</strong> All of the above, in both compilers, and the condition of a <code>pub</code> type, for the conditions that <a href="32-facts.html#3216-what-is-built">32.16</a> reads today: comparisons of <code>it</code> or <code>it.count</code> with constants.</p>
-<p>So are the <code>requires</code> and <code>ensures</code> of a function, for the clauses 32.16 reads: sums of integers and of the counts of lists. A clause it does not read, a predicate among them, is not decided when it changed.</p>
-<p>The row on trait and <code>open</code> methods is built too, and waits for the compilers to accept clauses there.</p>
+<p><strong>What is built.</strong> All of the above, in both compilers, and the condition of a <code>pub</code> type, for the conditions that <a href="32-facts.html#3216-what-is-built">32.16</a> reads: comparisons of <code>it</code> or <code>it.count</code> with constants, a flag, a value that may be null, a predicate.</p>
+<p>So are the <code>requires</code> and <code>ensures</code> of a function, a method, a trait method and an <code>open</code> method, for the clauses 32.16 reads, wherever the type with the condition is written: on a parameter, a result or a field, inside <code>List&lt;Port&gt;</code>, or in a function type.</p>
+<p>A type alias or a predicate that is not public is compared when something public names it.</p>
 <p>Of the row of notes, a function that newly may allocate, fail or copy a buffer is told; what newly happens to a parameter or a result is told only where it makes the function itself copy.</p>
 <p>Allocating and failing are known of a function the lowered program holds code of: a generic one that nothing in the package calls is left out.</p>
 <p><strong>Conditions and contracts.</strong> With chapter 32 a signature also carries conditions, and a changed one is not always breaking:</p>
@@ -631,7 +631,9 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <p><strong>Disproved needs a witness, found by a fixed search.</strong> 32.9 proves; it does not produce a value when it fails. So when "<em>a</em> implies <em>b</em>" is not proved, the tool looks for values of the places that meet the assumptions and <em>a</em>, and not <em>b</em>.</p>
 <p>The search is fixed in every detail, so that every compiler reaches the same verdict:</p>
 <ol>
-<li>It applies only when the assumptions and both conditions are built from comparisons of integers and counts. For floats, flags, null, enum cases, type tests and opaque conditions there is no search: a proof gives compatible, and anything else is not decided.</li>
+<li>It applies only when the assumptions and both conditions are built from comparisons of integers and counts, from flags, and from tests for null.<details class="more"><summary>Read more</summary>
+<p>A flag, and whether a place holds null, is a place with the values 0 and 1. For floats, enum cases, type tests and opaque conditions there is no search: a proof gives compatible, and anything else is not decided.</p>
+</details></li>
 <li>The places are numbered once for the two versions together, by 32.9's rule, reading in this order, and a place keeps the first number it gets: the old condition; the new condition…<details class="more"><summary>Read more</summary>
 <p>…then the standing assumptions, which are the old <code>requires</code> clauses in the order they are declared, the type conditions of the parameters in the order of the parameters and then of the result, and last the other assumptions (<code>count &gt;= 0</code>, the relations of 32.6), parameter by parameter in the same order and then the result.</p>
 </details></li>
@@ -645,7 +647,10 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <p>With no proof and no witness the outcome is not decided.</p>
 <ul>
 <li>All the <code>requires</code> of a function are compared as one condition, their conjunction, and so are its <code>ensures</code>. What counts is the meaning, not the number of clauses: a clause that is added and already follows from the others, or a redundant one that is removed, is compatible when that is proved.</li>
-<li>A predicate is the same when it has the same full name and is applied to the same arguments. The metadata holds a digest of each predicate's body and of the functions it calls; when one differs, the outcome is not decided.</li>
+<li>A clause joined by <code>and</code> is read as its parts, so that one part that cannot be decided does not hide what the others say.</li>
+<li>A predicate is the same when it has the same full name and is applied to the same arguments.<details class="more"><summary>Read more</summary>
+<p>The metadata holds a digest of each predicate's body and of the functions it calls; when one differs, the outcome is not decided. The report says so once, under the name of the predicate, and not at each condition that calls it.</p>
+</details></li>
 </ul>
 <div class="table"><table>
 <tr><th>Change</th><th>Verdict</th></tr>

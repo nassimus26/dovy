@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: a function that only reads or moves the lambdas its caller
+// holds lets go of none, so it can promise that it does not park.
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("close $n")
+    }
+}
+
+fun mk(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+value Pair(a: () -> Int, b: () -> Int)
+
+@NoSuspend
+fun insertFirst(xs: inout List<() -> Int>, f: () -> Int) {
+    xs.insert(0, f)
+}
+
+@NoSuspend
+fun swapFirst(xs: inout List<() -> Int>) {
+    let t = xs[0]
+    xs[0] = xs[1]
+    xs[1] = t
+}
+
+@NoSuspend
+fun swapAt(xs: inout List<() -> Int>, i: Int, j: Int) {
+    let t = xs[i]
+    xs[i] = xs[j]
+    xs[j] = t
+}
+
+@NoSuspend
+fun bubble(xs: inout List<() -> Int>, keys: List<Int>) {
+    for i in 1..<xs.count {
+        if keys[i - 1] > keys[i] {
+            let t = xs[i - 1]
+            xs[i - 1] = xs[i]
+            xs[i] = t
+        }
+    }
+}
+
+@NoSuspend
+fun swapFields(p: inout Pair) {
+    let t = p.a
+    p.a = p.b
+    p.b = t
+}
+
+@NoSuspend
+fun order(xs: inout List<() -> Int>) {
+    xs.sortWith { a, b -> 0 }
+}
+
+@NoSuspend
+fun parts(xs: List<() -> Int>): Int {
+    let (yes, no) = xs.partition { f -> true }
+    return xs.slice(0, 1).count + yes.count * 10 + no.count
+}
+
+@NoSuspend
+fun zipped(xs: List<() -> Int>, names: List<String>): Int = xs.zip(names).count
+
+@NoSuspend
+fun walk(xs: List<() -> Int>): Int {
+    var n = 0
+    for (i, f) in xs.indexed() {
+        n += i
+    }
+    return n
+}
+
+@NoSuspend
+fun walkMap(all: Map<String, () -> Int>): Int {
+    var n = 0
+    for (k, f) in all {
+        n += k.byteCount
+    }
+    return n
+}
+
+class Holder {
+    var a: () -> Int = mk(8)
+    var b: () -> Int = mk(9)
+    var all: List<() -> Int> = [mk(6), mk(7)]
+
+    @NoSuspend
+    pub fun flip() {
+        let t = a
+        a = b
+        b = t
+    }
+
+    @NoSuspend
+    pub fun flipList() {
+        let t = all[0]
+        all[0] = all[1]
+        all[1] = t
+    }
+
+    pub fun show(): List<Int> = [a(), b(), all[0](), all[1]()]
+}
+
+fun main() {
+    var xs = [mk(1), mk(2)]
+    insertFirst(&xs, mk(3))
+    swapFirst(&xs)
+    swapAt(&xs, 1, 2)
+    print(xs.map { f -> f() })
+    bubble(&xs, [3, 2, 1])
+    order(&xs)
+    print(xs.map { f -> f() })
+    print(parts(xs) + zipped(xs, ["a", "b", "c"]) + walk(xs) + walkMap(["ab": xs[0]]))
+    var p = Pair(mk(4), mk(5))
+    swapFields(&p)
+    print([p.a(), p.b()])
+    let holder = Holder()
+    holder.flip()
+    holder.flipList()
+    print(holder.show())
+}

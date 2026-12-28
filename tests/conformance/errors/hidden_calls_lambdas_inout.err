@@ -1,0 +1,106 @@
+error: `byEnum` is `@NoSuspend`, but may park: byEnum → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:35:5
+   |
+35 | fun byEnum(v: inout Job) {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `byResult` is `@NoSuspend`, but may park: byResult → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:40:5
+   |
+40 | fun byResult(v: inout Result<() -> Int, Int>) {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `byGeneric` is `@NoSuspend`, but may park: byGeneric → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:45:5
+   |
+45 | fun byGeneric(v: inout Maybe<() -> Int>) {
+   |     ^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `byField` is `@NoSuspend`, but may park: byField → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:50:5
+   |
+50 | fun byField(v: inout Slot) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `byTuple` is `@NoSuspend`, but may park: byTuple → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:55:5
+   |
+55 | fun byTuple(v: inout (Job, Int)) {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `readLambda` is `@NoSuspend`, but may park: readLambda → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:60:5
+   |
+60 | fun readLambda(p: inout Pair): Int {
+   |     ^^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `readObject` is `@NoSuspend`, but may park: readObject → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:69:5
+   |
+69 | fun readObject(p: inout Open): Int {
+   |     ^^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `replaceSecond` is `@NoSuspend`, but may park: replaceSecond → Line.close → `sleep`
+   --> hidden_calls_lambdas_inout.dovy:106:5
+    |
+106 | fun replaceSecond(xs: inout List<() -> Int>, i: Int, j: Int) {
+    |     ^^^^^^^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `readAndReplace` is `@NoSuspend`, but may park: readAndReplace → Line.close → `sleep`
+   --> hidden_calls_lambdas_inout.dovy:112:5
+    |
+112 | fun readAndReplace(xs: inout List<() -> Int>, i: Int, j: Int) {
+    |     ^^^^^^^^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `readAndClear` is `@NoSuspend`, but may park: readAndClear → Line.close → `sleep`
+   --> hidden_calls_lambdas_inout.dovy:120:5
+    |
+120 | fun readAndClear(xs: inout List<() -> Int>) {
+    |     ^^^^^^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `replaceElement` is `@NoSuspend`, but may park: replaceElement → Line.close → `sleep`
+   --> hidden_calls_lambdas_inout.dovy:133:5
+    |
+133 | fun replaceElement(xs: inout List<() -> Int>) {
+    |     ^^^^^^^^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `ownElement` is `@NoSuspend`, but may park: ownElement → Line.close → `sleep`
+   --> hidden_calls_lambdas_inout.dovy:138:5
+    |
+138 | fun ownElement(): Int {
+    |     ^^^^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Holder.takeObject` is `@NoSuspend`, but may park: Holder.takeObject → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:81:13
+   |
+81 |     pub fun takeObject(): Int {
+   |             ^^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Holder.takeLambda` is `@NoSuspend`, but may park: Holder.takeLambda → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:88:13
+   |
+88 |     pub fun takeLambda(): Int {
+   |             ^^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Holder.takeElement` is `@NoSuspend`, but may park: Holder.takeElement → Line.close → `sleep`
+  --> hidden_calls_lambdas_inout.dovy:96:13
+   |
+96 |     pub fun takeElement(): Int {
+   |             ^^^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: could not compile `hidden_calls_lambdas_inout`: 15 errors

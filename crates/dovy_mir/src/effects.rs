@@ -134,6 +134,21 @@ pub struct Marks {
     /// The variables that may be assigned again: what one holds is not
     /// known where it is called.
     pub vars: Vec<LocalId>,
+    /// What an operation of the prelude's `List` does with the elements.
+    pub list: Option<ListOp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListOp {
+    /// Gives the element at an index, which the list keeps.
+    Get,
+    /// Puts one at an index, in place of another.
+    Set,
+    /// Adds some: the list holds all it held, and those.
+    Moves,
+    /// Changes their order only. What it is given to compare them with is
+    /// not one of them.
+    Sorts,
 }
 
 /// The lock of its object that a method of a `shared class` holds.

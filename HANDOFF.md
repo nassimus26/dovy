@@ -139,7 +139,10 @@ go of) are found on the lowered program: `Effect::Park` in both `effects`
 files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
 checked program, which keeps its messages. `letgo.rs` and `letgo.dovy` say
 which releases may end an object: not one of a reference something else holds,
-nor of what a method takes out of a field and gives back. Locks of the
+nor of what a method takes out of a field and gives back. `held.rs`
+and `held.dovy` find those that are safe because the function holds another
+reference still, as in a swap by hand, and name the local that then ends the
+object instead. Locks of the
 prelude's own classes and of the generic classes of `std` are not reported on.
 A real wait under a lock is marked `@ParksLocked`; closing a socket is
 `__fsNow`, which never counts as waiting. A trait's method called on a type

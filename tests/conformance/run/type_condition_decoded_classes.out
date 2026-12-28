@@ -1,0 +1,6 @@
+80 [] null
+$.box.value: must be between 1 and 65535
+$.all[1].value: must be between 1 and 65535
+1 [2] 3
+$.both.second.value: must be between 1 and 65535
+true

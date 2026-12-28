@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: what an enum, a `Result` or a value written with `inout`
+// held is let go of when it is replaced, and what was read from a place that
+// is then written is let go of by who read it.
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+fun mk(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+enum Job {
+    Run(f: () -> Int)
+    Stop
+}
+
+enum Maybe<T> {
+    Some(v: T)
+    None
+}
+
+value Slot(job: Job, n: Int)
+
+value Pair(f: () -> Int, n: Int)
+
+value Open(line: Line?, n: Int)
+
+@NoSuspend
+fun byEnum(v: inout Job) {
+    v = Job.Stop
+}
+
+@NoSuspend
+fun byResult(v: inout Result<() -> Int, Int>) {
+    v = Err(1)
+}
+
+@NoSuspend
+fun byGeneric(v: inout Maybe<() -> Int>) {
+    v = Maybe.None
+}
+
+@NoSuspend
+fun byField(v: inout Slot) {
+    v.job = Job.Stop
+}
+
+@NoSuspend
+fun byTuple(v: inout (Job, Int)) {
+    v = (Job.Stop, 1)
+}
+
+@NoSuspend
+fun readLambda(p: inout Pair): Int {
+    let old = p.f
+    p.f = { 1 }
+    p.n = 2
+    let _ = old
+    return p.n
+}
+
+@NoSuspend
+fun readObject(p: inout Open): Int {
+    let old = p.line
+    p.line = null
+    return if old == null then 1 else 0
+}
+
+class Holder {
+    var line: Line? = Line(1)
+    var f: () -> Int = mk(1)
+    var all: List<() -> Int> = [mk(1)]
+
+    @NoSuspend
+    pub fun takeObject(): Int {
+        let old = line
+        line = null
+        return if old == null then 1 else 0
+    }
+
+    @NoSuspend
+    pub fun takeLambda(): Int {
+        let old = f
+        f = { 1 }
+        let _ = old
+        return 1
+    }
+
+    @NoSuspend
+    pub fun takeElement(): Int {
+        let old = all[0]
+        all[0] = { 1 }
+        let _ = old
+        return 1
+    }
+}
+
+// The two may be the same element.
+@NoSuspend
+fun replaceSecond(xs: inout List<() -> Int>, i: Int, j: Int) {
+    xs[i] = xs[j]
+    xs[j] = { 1 }
+}
+
+@NoSuspend
+fun readAndReplace(xs: inout List<() -> Int>, i: Int, j: Int) {
+    let t = xs[i]
+    xs[i] = xs[j]
+    xs[j] = { 1 }
+    let _ = t
+}
+
+@NoSuspend
+fun readAndClear(xs: inout List<() -> Int>) {
+    let t = xs[0]
+    xs.clear()
+    let _ = t
+}
+
+// Who called holds the element until it has the new one.
+@NoSuspend
+fun replace(f: inout () -> Int) {
+    f = { 1 }
+}
+
+@NoSuspend
+fun replaceElement(xs: inout List<() -> Int>) {
+    replace(&xs[0])
+}
+
+@NoSuspend
+fun ownElement(): Int {
+    var xs = [mk(1)]
+    replace(&xs[0])
+    return xs.count
+}
+
+@NoSuspend
+fun cleanElement(): Int {
+    var xs: List<() -> Int> = [{ 3 }]
+    replace(&xs[0])
+    return xs.count
+}
+
+fun main() {
+    var job = Job.Run(mk(1))
+    byEnum(&job)
+    var result: Result<() -> Int, Int> = Ok(mk(2))
+    byResult(&result)
+    var maybe = Maybe.Some(mk(3))
+    byGeneric(&maybe)
+    var slot = Slot(Job.Run(mk(4)), 1)
+    byField(&slot)
+    var two = (Job.Run(mk(5)), 1)
+    byTuple(&two)
+    var pair = Pair(mk(6), 1)
+    var open = Open(Line(7), 1)
+    let holder = Holder()
+    print(
+        readLambda(&pair) + readObject(&open) + holder.takeObject() + holder.takeLambda() + holder.takeElement(),
+    )
+    var xs = [mk(8), mk(9)]
+    replaceSecond(&xs, 0, 1)
+    readAndReplace(&xs, 0, 1)
+    readAndClear(&xs)
+    replaceElement(&xs)
+    print(ownElement() + cleanElement())
+}
