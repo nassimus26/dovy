@@ -754,6 +754,10 @@ struct BodyCk<'a> {
     /// copy each into a `var` before the call, and those that store it
     /// back after.
     inout_copies: (Vec<Stmt>, Vec<Stmt>),
+    /// The blocks that `assign_held` made for a field with constraints, and
+    /// the field: `keep_constraints` checks what their first statement
+    /// computes.
+    kept_parts: Vec<(ExprId, ExprId)>,
     /// Statements a statement adds after itself: the bindings of a
     /// destructuring `let` and the assignments of `(a, b) = ...`.
     pending: Vec<Stmt>,
@@ -880,6 +884,7 @@ impl<'a> BodyCk<'a> {
             given: None,
             given_locals: Vec::new(),
             inout_copies: (Vec::new(), Vec::new()),
+            kept_parts: Vec::new(),
             pending: Vec::new(),
             for_pat: None,
             for_name: None,
@@ -4316,18 +4321,21 @@ impl<'a> BodyCk<'a> {
                         return None;
                     };
                     let call = self.float_pow(read, value, ty, op.text_range());
-                    return Some(Stmt::Assign { target, value: call });
+                    return Some(self.assign_held(target, call));
                 }
                 if let Some(kept) = self.kept_compound(target, op_kind, value, op.text_range()) {
                     return Some(kept);
                 }
                 // `p += 1` is `p = p + 1`, whose value is checked first.
+                let mut stmts = Vec::new();
                 if (self.assigned_cond(target).is_some() || self.whole_held(target).is_some())
+                    && self.settle_instance(target, &mut stmts)
                     && let Some(read) = self.reread(target)
                 {
                     let range = self.range(target).cover(self.range(value));
                     let sum = self.alloc(ExprKind::Binary(op_kind, read, value), target_ty, range);
-                    return Some(self.assign_held(target, sum));
+                    let changed = self.assign_held(target, sum);
+                    return Some(self.after(stmts, changed, range));
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }

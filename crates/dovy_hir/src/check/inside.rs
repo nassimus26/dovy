@@ -148,8 +148,15 @@ impl Walk<'_, '_> {
                 if let Some(l) = made.filter(|_| !want.open) {
                     self.locals.insert(l, want.without_own());
                 }
-                for s in stmts {
-                    self.statement(s, made);
+                for (k, s) in stmts.iter().enumerate() {
+                    let mut s = s.clone();
+                    while let Some(whole) = self.of_whole(&s) {
+                        s = whole;
+                        if let ExprKind::Block { stmts, .. } = &mut self.ck.body.exprs[e.0 as usize].kind {
+                            stmts[k] = s.clone();
+                        }
+                    }
+                    self.statement(&s, made);
                 }
                 return match tail {
                     Some(t) => self.visit(*t, want),
@@ -370,26 +377,72 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// `place` is changed: an element, `spans[0].lo`, whose type has a
-    /// condition on its fields is not checked.
+    /// `box.v.lo = 9` on a `Box<Ordered>`, as `box.v = Span(9, box.v.hi)`,
+    /// which is proved or checked before the write (32.2).
+    fn of_whole(&mut self, s: &Stmt) -> Option<Stmt> {
+        let (Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. }) = *s else { return None };
+        let (base, _) = self.whole_part(target)?;
+        let mut stmts = Vec::new();
+        if !self.ck.settle_instance(target, &mut stmts) {
+            return None;
+        }
+        let range = self.ck.range(target).cover(self.ck.range(value));
+        let value = match *s {
+            Stmt::CompoundAssign { op, .. } => {
+                let read = self.ck.reread(target)?;
+                self.ck.alloc(ExprKind::Binary(op, read, value), self.ty(target), range)
+            }
+            _ => value,
+        };
+        let whole = self.ck.with_part(target, value, base);
+        // Their variables are of the lambda they are in.
+        if let Some((lambda, _)) = self.around.last() {
+            let made = match self.ck.kind(whole) {
+                ExprKind::Block { stmts, .. } => stmts.first(),
+                _ => None,
+            };
+            let made: Vec<LocalId> = made
+                .into_iter()
+                .chain(&stmts)
+                .filter_map(|s| match s {
+                    Stmt::Let { local, .. } => Some(*local),
+                    _ => None,
+                })
+                .collect();
+            self.ck.body.late_locals.extend(made.into_iter().map(|l| (l, *lambda)));
+        }
+        Some(self.ck.after(stmts, Stmt::Assign { target: base, value: whole }, range))
+    }
+
+    /// `place` is about to be changed: not where it is a part of a value
+    /// that a call gives, whose type has a condition on its fields.
     fn changes_part(&mut self, place: ExprId) {
+        if let Some((_, c)) = self.whole_part(place) {
+            self.ck.not_checked(place, c);
+        }
+    }
+
+    /// The value that `place` is a part of and its condition on its fields,
+    /// which a type argument gives it.
+    fn whole_part(&mut self, place: ExprId) -> Option<(ExprId, u32)> {
         if !self.ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Fields) {
-            return;
+            return None;
         }
         let mut at = place;
         while let ExprKind::Field { base, .. } = *self.ck.kind(at) {
-            let adt = self.ck.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
-            if adt.is_none_or(|a| self.ck.cx.hir.adt(a).kind != AdtKind::Value) {
-                return;
+            let (adt, _) = self.ck.cx.hir.adt_of(self.ty(base))?;
+            if self.ck.cx.hir.adt(adt).kind != AdtKind::Value {
+                return None;
             }
             if self.ck.assigned_cond(base).is_none()
                 && let Some(c) = self.infer(base).closed().own
                 && self.ck.cx.hir.conds[c as usize].subject == Subject::Fields
             {
-                return self.ck.not_checked(place, c);
+                return Some((base, c));
             }
             at = base;
         }
+        None
     }
 
     /// `local` meets `c` for as long as it is in scope.

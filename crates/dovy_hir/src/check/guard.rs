@@ -71,15 +71,34 @@ impl BodyCk<'_> {
         }
         let range = self.range(target);
         let (mut stmts, after) = self.copy_guarded(field, f);
+        let plain = op.text() == "=";
         let write = match self.assign_to(target, op, rhs)? {
             // The value first: computing it may change the field.
-            Stmt::Assign { target, value } => {
-                let ty = self.ty(value);
+            Stmt::Assign { target: to, value } if plain => {
+                // The one written, in what `assign_held` made around it.
+                let (mut written, mut around, mut part) = (value, None, target);
+                while let Some((base, _)) = self.whole_held(part)
+                    && let ExprKind::Block { stmts, .. } = self.kind(written)
+                    && let Some(&Stmt::Let { init: Some(init), .. }) = stmts.first()
+                {
+                    (written, around, part) = (init, Some(written), base);
+                }
+                let ty = self.ty(written);
                 let local = self.temp(ty);
                 let at = stmts.len() - 1;
-                stmts.insert(at, Stmt::Let { local, init: Some(value) });
-                let value = self.alloc(ExprKind::Local(local), ty, range);
-                Stmt::Assign { target, value }
+                stmts.insert(at, Stmt::Let { local, init: Some(written) });
+                let read = self.alloc(ExprKind::Local(local), ty, range);
+                match around {
+                    None => Stmt::Assign { target: to, value: read },
+                    Some(block) => {
+                        if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[block.0 as usize].kind
+                            && let Some(Stmt::Let { init, .. }) = stmts.first_mut()
+                        {
+                            *init = Some(read);
+                        }
+                        Stmt::Assign { target: to, value }
+                    }
+                }
             }
             write => write,
         };

@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An assignment to one field of a value whose type has a condition on its
+// fields (32.2), where a type argument gives the condition, `Box<Ordered>`,
+// and where the field has a constraint of its own (24.1): the whole new
+// value is checked first, and nothing is written when it is refused.
+
+value Span(pub lo: Int, pub hi: Int)
+type Ordered = Span where it.lo <= it.hi
+
+value Pair<T>(pub a: T, pub b: T)
+class Box<T>(pub var v: T)
+
+value Rated(@Range(0..100) pub low: Int, @Range(0..100) pub high: Int)
+type Rising = Rated where it.low <= it.high
+class Shelf(pub var rated: Rising)
+
+value Point(pub x: f64, pub y: f64)
+type Under = Point where it.x <= 50.0
+
+fun raise(n: inout Int, by: Int) { n += by }
+
+// Counts how many times each is asked for: once for a change.
+class Store(let box: Box<Ordered>, let shelf: Shelf) {
+    pub var asked: Int = 0
+
+    pub fun boxed(): Box<Ordered> {
+        asked += 1
+        return box
+    }
+    pub fun shelved(): Shelf {
+        asked += 1
+        return shelf
+    }
+}
+
+fun two(): (Int, Int) = (9, 1)
+
+fun attempt(name: String, f: () -> Unit) {
+    let r = catchFailure<Unit>(f)
+    print("$name: ${if r.isOk() then "written" else "refused"}")
+}
+
+fun main() {
+    let box: Box<Ordered> = Box(Span(1, 5))
+    attempt("box, 9") { box.v.lo = two().0 }
+    attempt("box, 1") { box.v.lo = two().1 }
+    attempt("box, += 9") { box.v.lo += two().0 }
+    attempt("box, += 1") { box.v.lo += two().1 }
+    print(box.v)
+
+    let pairs: Box<Pair<Ordered>> = Box(Pair(Span(1, 5), Span(2, 6)))
+    attempt("pair, 9") { pairs.v.b.lo = two().0 }
+    attempt("pair, 1") { pairs.v.b.lo = two().1 }
+    print(pairs.v)
+
+    var r: Rising = Rated(10, 20)
+    attempt("range, 200") { r.high = two().0 * 100 }
+    attempt("range, 9") { r.high = two().0 }
+    attempt("range, += 9") { r.high += two().0 }
+    print(r)
+    r.low = 7
+    print(r)
+
+    let shelf = Shelf(Rated(10, 20))
+    attempt("shelf, 9") { shelf.rated.high = two().0 }
+    attempt("shelf, -= 1") { shelf.rated.high -= two().1 }
+    print(shelf.rated)
+
+    let rated: Box<Rising> = Box(Rated(10, 20))
+    attempt("both, 900") { rated.v.high = two().0 * 100 }
+    attempt("both, 9") { rated.v.high = two().0 }
+    attempt("both, 90") { rated.v.high = two().0 * 10 }
+    print(rated.v)
+
+    attempt("inout, 95") { raise(&r.low, 95) }
+    attempt("inout, 15") { raise(&r.low, 15) }
+    attempt("inout, 4") { raise(&r.low, 4) }
+    print(r)
+
+    let store = Store(Box(Span(1, 5)), Shelf(Rated(10, 20)))
+    attempt("call, 9") { store.boxed().v.lo = two().0 }
+    attempt("call, 1") { store.boxed().v.lo += two().1 }
+    attempt("call, 200") { store.shelved().rated.high = two().0 * 200 }
+    attempt("call, += 1") { store.shelved().rated.high += two().1 }
+    print("${store.boxed().v} ${store.shelved().rated} ${store.asked}")
+
+    var p: Under = Point(3.0, 10.0)
+    attempt("power") { p.x **= 2.0 }
+    attempt("power") { p.x **= 2.0 }
+    print(p)
+}

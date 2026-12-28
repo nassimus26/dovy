@@ -1302,14 +1302,14 @@ extend Collector {
         let file = u.file
         let tree = u.tree
         var out: List<Clause> = []
+        let a = if isForeignDecl(tree, u.decl) then -1 else self.changesCalls(file, tree, u.decl)
         for node in tree.nodes(u.decl) {
             if tree.kinds[node] != Kind.CONTRACT {
                 continue
             }
             let ensures = tree.token(node, Kind.ENSURES_KW) >= 0
-            if not u.checked {
+            if not u.checked or a >= 0 {
                 let word = if ensures then "ensures" else "requires"
-                let a = changesCalls(tree, u.decl)
                 let what = if a >= 0 then "`$word` is not checked yet on a function with `@${annotationName(tree, a)}`" else "`$word` is checked for now only on a function with a body that the program calls"
                 problem(file, tree, node, what, "write `require(...)` in the body (32.16)")
                 return []

@@ -723,7 +723,8 @@ extend BodyCk {
 
     internal fun shortName(f: Int): String {
         let parts = program.funcs[f].name.split(".")
-        return parts[parts.count - 1]
+        // `half$body`, the body of a function an annotation wraps, is `half`.
+        return parts[parts.count - 1].split("\$")[0]
     }
 
     fun readNamed(reads: List<NamedRead>, at: Int, start: Int, end: Int): Int {
