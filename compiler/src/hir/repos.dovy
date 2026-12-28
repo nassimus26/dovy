@@ -1108,8 +1108,10 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): G
                 g.inheritedNames.add(name)
                 g.inheritedTexts.add(sigs)
             } else {
+                // A row type that no file declares is reported below, once.
+                let title = if rowType(files, p.row) != null then "Inherited" else "Unknown"
                 g.inheritedNames.add(name)
-                g.inheritedTexts.add("trait Inherited {\n}\n")
+                g.inheritedTexts.add("trait $title {\n}\n")
             }
         }
         let w = RepoWriter()
