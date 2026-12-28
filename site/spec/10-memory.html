@@ -238,7 +238,9 @@ root</div></div>
 <details class="deep"><summary>Read more</summary>
 <p>Reference counting alone leaks cycles.</p>
 <ul>
-<li><strong><code>weak var</code></strong> breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.</li>
+<li><strong><code>weak var</code></strong> breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.<details class="more"><summary>Read more</summary>
+<p>That can be before the end of the block: a variable that is not read again may let go of its object there. <code>use</code> keeps the object to the end of its block.</p>
+</details></li>
 <li><strong>Acyclic by type.</strong> From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more.<details class="more"><summary>Read more</summary>
 <p>An object cannot be passed anywhere until its construction ends (4.2), so a reference stored by a constructor always points to an older object, and a cycle needs at least one reference stored later: in a <code>var</code> field, a list element, or something the compiler cannot see into (a trait value, a closure, an instance of an open class's subclass).</p>
 <p>A class reaches itself in a cycle only along a path through one of those, so a tree node whose children are <code>let</code> fields is acyclic even though its type refers to itself. <em>Status: implemented; open classes count as unknown.</em></p>
@@ -532,8 +534,9 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <p>So does a method called on it, by the rule below.</p>
 </details></li>
 <li><strong>An entry of a map</strong> is read as a counted reference too. The same two reads need none, <code>m[k] == null</code> and <code>m[k]?.v</code>, when the values are objects, the map is a local or a field, and the key is a number or text. So does a method called on it, by the rule below.</li>
-<li><strong>A method called on either</strong>, <code>n.up?.hit()</code> or <code>m[k]?.hit()</code>, needs no count when nothing it runs lets go of an object: it assigns no field that holds a reference, changes no collection, gives up no object of its own, and calls only functions that are known and do the same.<details class="more"><summary>Read more</summary>
-<p>Whatever held the object before the call then holds it after. The object is of a class no other fiber can reach, and the arguments change nothing.</p>
+<li><strong>A method called on either</strong>, <code>n.up?.hit()</code> or <code>m[k]?.hit()</code>, or an extension function, needs no count when nothing it runs lets go of an object…<details class="more"><summary>Read more</summary>
+<p>…it assigns no field that holds a reference, changes no collection, gives up no object of its own, and calls only functions that are known and do the same, itself included. The same holds for what computes the arguments.</p>
+<p>Whatever held the object before the call then holds it after. The object is of a class no other fiber can reach. The order in which functions are declared changes nothing.</p>
 <p>Any other method could let go of the very object it is called on, so the object is counted for the length of the call.</p>
 </details></li>
 <li><strong>A copy of a buffer counts its elements</strong>, when they are references. <code>@NoCopy</code> (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>) refuses that copy where it is not written, and <code>xs.copy()</code> counts them.</li>
