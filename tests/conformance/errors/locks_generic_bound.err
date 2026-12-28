@@ -1,0 +1,10 @@
+error: lock-order cycle: `Low` → `High` → `Low`
+  --> locks_generic_bound.dovy:18:9
+   |
+18 |         go(high)
+   |         ^
+   |
+help: Low.under holds Low and calls go<High> → High.strike
+High.over holds High and calls Box.go<Low> → Low.strike
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `locks_generic_bound`: 1 error
