@@ -1059,17 +1059,8 @@ fun underLocks(program: Program, ends: LetGo, any: EffectsFound, looks: inout Ma
     strict.like = any
     strict.again = program.functions.map { f -> f.object >= 0 and waitsItself(f) }
     strict.solve()
-    let pair = runtimeSymbol(RuntimeFn.MonitorEnterPair)
-    let pairs = program.functions.map { f ->
-        f.blocks.any { block ->
-            block.stmts.any { s ->
-                match s.kind {
-                    Stmt.Call(_, Callee.Runtime(symbol), _) -> symbol == pair
-                    else                                    -> false
-                }
-            }
-        }
-    }
+    // `locked(a, b) { ... }`.
+    let pairs = program.functions.map { it.both.count == 2 and textOf(it.name).startsWith("locked") }
     let under = runUnderLocks(program, strict, any, pairs)
     var out: List<Breach> = []
     var me = 0
@@ -1175,15 +1166,16 @@ fun runUnderLocks(program: Program, strict: EffectsFound, any: EffectsFound, pai
                         continue
                     }
                     for from in s.args[k] {
-                        if fromKind(from) != FROM_PARAM or fromFunc(from) != me {
-                            continue
-                        }
-                        let j = from % FROM_AT
-                        var mine = under[me] ?? [:]
-                        if mine[j] == null {
-                            mine[j] = runs[k] ?? ""
-                            under[me] = mine
-                            more = true
+                        // A lambda calls what the function that wrote it
+                        // was given.
+                        let given: List<Int> = if fromKind(from) == FROM_PARAM then [fromKey(from)] else if fromKind(from) == FROM_FUNC then (any.open[fromFunc(from)] ?? [:]).keys.sorted().filter { it / FROM_AT != fromFunc(from) } else []
+                        for key in given {
+                            var mine = under[key / FROM_AT] ?? [:]
+                            if mine[key % FROM_AT] == null {
+                                mine[key % FROM_AT] = runs[k] ?? ""
+                                under[key / FROM_AT] = mine
+                                more = true
+                            }
                         }
                     }
                 }

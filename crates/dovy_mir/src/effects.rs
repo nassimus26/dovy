@@ -1389,7 +1389,6 @@ fn run_under_locks(
     while more {
         more = false;
         for (i, f) in program.functions.iter().enumerate() {
-            let me = FuncId(i as u32);
             if f.marks.no_suspend.is_some() {
                 continue;
             }
@@ -1398,10 +1397,22 @@ fn run_under_locks(
                 let Some(runs) = under.get(g).cloned() else { continue };
                 for (k, who) in runs {
                     for from in args.get(k).into_iter().flatten() {
-                        let From::Param(owner, j) = from else { continue };
-                        if *owner == me && !under.get(&me).is_some_and(|mine| mine.contains_key(j)) {
-                            under.entry(me).or_default().insert(*j, who.clone());
-                            more = true;
+                        // A lambda calls what the function that wrote it
+                        // was given.
+                        let given: Vec<(FuncId, usize)> = match from {
+                            From::Param(owner, j) => vec![(*owner, *j)],
+                            From::Func(l) => {
+                                let calls = any.open.get(l).into_iter().flat_map(|o| o.keys());
+                                calls.filter(|(owner, _)| owner != l).copied().collect()
+                            }
+                            _ => continue,
+                        };
+                        for (owner, j) in given {
+                            let mine = under.entry(owner).or_default();
+                            if let std::collections::btree_map::Entry::Vacant(v) = mine.entry(j) {
+                                v.insert(who.clone());
+                                more = true;
+                            }
                         }
                     }
                 }
@@ -1417,10 +1428,8 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate:
     let (steps, found) = read(program, ends, Effect::Park, true, None, true);
     let strict = settle(program, Effect::Park, &steps, found, Some(any));
     let lambdas = lambdas(program);
-    let both = |f: &crate::Function| {
-        let mut all = f.blocks.iter().flat_map(|b| &b.stmts);
-        all.any(|s| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::MonitorEnterPair), .. }))
-    };
+    // `locked(a, b) { ... }`.
+    let both = |f: &crate::Function| f.marks.both.len() == 2 && f.name.starts_with("locked");
     let pairs: HashSet<FuncId> =
         program.functions.iter().enumerate().filter(|(_, f)| both(f)).map(|(i, _)| FuncId(i as u32)).collect();
     let under = run_under_locks(program, &steps, any, &pairs);
