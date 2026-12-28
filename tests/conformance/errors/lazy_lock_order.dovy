@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A `lazy let` computed with the lock of an object, and read by a method that
 // holds that lock: each fiber would wait for the other (chapter 11.6).
 shared class Prices {

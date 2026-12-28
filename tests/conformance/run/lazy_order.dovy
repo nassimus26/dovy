@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `lazy let`s read from several fibers, each needing the next, and objects
 // with a lock that read them or are used to compute them, in one order
 // (chapter 11.6).
