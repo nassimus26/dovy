@@ -44,8 +44,8 @@ fun main() {
     let main = sim.at(0) ?? fail("main")
     let x = randn<f32>([12, 3], seed = 7)
     let y = x.sum(1, keep = true).map({ v -> v * f32(0.5) })
-    let tpPath = "${os.tempDir()}/tp-checkpoint.safetensors"
-    let ppPath = "${os.tempDir()}/pp-checkpoint.safetensors"
+    let tpPath = "${os.tempDir()}/tp-checkpoint-${__wallNanos()}.safetensors"
+    let ppPath = "${os.tempDir()}/pp-checkpoint-${__wallNanos()}.safetensors"
 
     let tp = TensorParallel(main, 2, adam(rate = f32(0.05)))
     for _ in 0..<4 {
