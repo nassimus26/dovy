@@ -49,6 +49,8 @@ commit` inside a transaction: it commits when its method returns `Ok`)
   ROLLBACK WORK AND /* a */ CHAIN: Err(Driver: `ROLLBACK WORK
 AND /* a */ CHAIN` inside a transaction, which it would replace by another: it rolls back when its method returns `Err`)
   abort and chain: Err(Driver: `abort and chain` inside a transaction, which it would replace by another: it rolls back when its method returns `Err`)
+  ﻿commit: Err(Driver: `﻿commit` inside a transaction: it commits when its method returns `Ok`)
+  /*!99999 x */ commit: Err(Driver: `/*!99999 x */ commit` inside a transaction: it commits when its method returns `Ok`)
   together: Driver: `begin` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`
 controls: Err(refused by the method), rows [], events [], open: false
   dropped: Err(deadlock found [1213 40001]), open: true
