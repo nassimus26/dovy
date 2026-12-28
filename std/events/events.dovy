@@ -305,6 +305,10 @@ lazy let heldKey: ContextKey<Held> = ContextKey<Held>()
 // fiber and the tasks it starts, kept in `held`.
 pub fun holding<R>(held: Held, body: () -> R): R = heldKey.with(held, body)
 
+// Runs `body` outside the transaction around it: `publish` delivers at
+// once.
+pub fun notHolding<R>(body: () -> R): R = __unbound(heldKey, body)
+
 // Publishes what `held` kept, in the order it was published, outside any
 // lock: the transaction committed.
 pub fun deliverHeld(held: Held) {

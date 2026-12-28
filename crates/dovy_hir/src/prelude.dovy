@@ -3733,6 +3733,13 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null, fixed: Int = 0,
         return if __shareable<T>() { ContextRestore(saved) } else { ContextRestore(saved, frame, forget) }
     }
 
+    // Sets this key to nothing until the result closes: the innermost frame
+    // answers, and it holds no value.
+    internal fun enterNone(): ContextRestore {
+        let forget: shared (FrameForgotten) -> Unit = { _ -> }
+        return ContextRestore(__contextSwap(ContextFrame(id, __contextIds.next(), __contextGet(), null, forget)))
+    }
+
     /// The value of the innermost `with` around the caller, or null.
     pub fun get(): T? {
         let arrived = if travel == null { id } else { __ARRIVED_KEY }
@@ -3859,6 +3866,13 @@ pub value ArrivedValue(pub data: Bytes)
 
 // What a travelling key's `current` is asked with, for the same reason.
 value TravelAsk()
+
+// Runs `body` with `key` not bound, whatever `with` stands around it: a
+// method that runs outside the transaction of its caller (24.6).
+pub fun __unbound<T, R>(key: ContextKey<T>, body: () -> R): R {
+    use _restore = key.enterNone()
+    return body()
+}
 
 // A context key whose value goes with remote tasks to the node they run
 // on, under `name`, the same on every node of a build.
