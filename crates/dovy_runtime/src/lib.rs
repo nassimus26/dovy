@@ -83,11 +83,16 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
         // sees only real leaks; then the `lazy let`s. Cycles go first: a
         // `close()` of an object in one may use a `lazy let` (a timeout
         // uses the deadline's context key). What a release computes or
-        // leaves in a cycle again is released on the next round.
+        // leaves in a cycle again is released on the next round, as is a
+        // cycle that a `close()` made: a `close()` that always makes
+        // another object to close does not keep the program from ending.
+        let mut rounds = 0;
         loop {
             epoch::flush();
             cycles::collect_if_linked();
-            if !fiber::release_onces() {
+            let onces = fiber::release_onces();
+            rounds += 1;
+            if !onces && (!cycles::left() || rounds >= cycles::LAST_ROUNDS) {
                 break;
             }
         }

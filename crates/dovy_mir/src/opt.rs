@@ -47,7 +47,8 @@ pub fn moves(func: &mut Function) {
                     }
                     .or_else(|| among_moves(rest, place, release))
                 }
-                && !(release == RuntimeFn::Release && origins.into_itself(&func.blocks[bi].stmts[i + 1..i + 1 + j], l))
+                && !(release == RuntimeFn::Release
+                    && origins.stores_in_itself(&func.blocks[bi].stmts[i + 1..i + 1 + j], l))
             {
                 let mut retarget = Vec::new();
                 for k in raising {
@@ -118,7 +119,7 @@ impl Origins {
 
     /// Whether `stmts`, which move the value of `l` to a new owner, write
     /// to what that value holds, or give a part of it to a call.
-    fn into_itself(&mut self, stmts: &[Statement], l: LocalId) -> bool {
+    fn stores_in_itself(&mut self, stmts: &[Statement], l: LocalId) -> bool {
         let of = self.value(l);
         let of = self.first(of);
         // What the locals written in `stmts` were before.
