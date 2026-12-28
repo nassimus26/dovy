@@ -66,6 +66,32 @@ fun boxed(b: Box): String = match b {
     Box(_, name)         -> "not sorted: $name"
 }
 
+// An arm that names the value itself.
+fun named(xs: List<Int>): String = match xs {
+    ys is Sorted -> "sorted $ys from ${least(ys)}"
+    ys is Full<Int> -> "${ys.count} from ${first(ys)}"
+    else -> "empty"
+}
+
+// What it names stays as it is where the variable changes.
+fun kept(given: List<Int>): String {
+    var xs = given
+    let grow = { n: Int -> xs.add(n) }
+    let said = match xs {
+        ys is Sorted -> {
+            grow(0)
+            "${least(ys)} of $ys"
+        }
+        else -> "not sorted"
+    }
+    return "$said, then $xs"
+}
+
+fun numbered(n: Int): String = match n {
+    p is Port -> "port $p"
+    else      -> "no port"
+}
+
 fun door(n: Int): String = match n {
     is Port -> "port"
     else    -> "no port"
@@ -112,4 +138,8 @@ fun main() {
     print("${parity(4)}, ${parity(5)}, ${span(Pair(2, 9))}, ${span(Pair(9, 2))}")
     print("${warmth(Color.Red)}, ${warmth(Color.Blue)}")
     print("${changed([1, 2])}, ${changed([9])}")
+    print("${named([1, 2, 3])}, ${named([2, 1])}, ${named([])}")
+    print(kept([4, 5]))
+    print(kept([5, 4]))
+    print("${numbered(80)}, ${numbered(0)}")
 }

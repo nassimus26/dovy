@@ -12,8 +12,9 @@ import syntax.{Kind}
 import hir.{ITEM_ALIAS}
 
 // A test that a pattern leaves to the guard of its arm: `local` holds the
-// value.
-internal value ArmTest(internal local: Int, internal cond: Int, internal start: Int, internal end: Int)
+// value, and `named` says that the arm names it, `ys is Sorted ->`, for its
+// body to read.
+internal value ArmTest(internal local: Int, internal named: Bool, internal cond: Int, internal start: Int, internal end: Int)
 
 extend BodyCk {
     // The pattern of `node`, a value of the type `t` that meets the
@@ -27,7 +28,7 @@ extend BodyCk {
             return self.simplePat(P_WILD, t, node)
         }
         let local = if bound >= 0 then bound else self.temp(t)
-        armTests.add(ArmTest(local, c, start, end))
+        armTests.add(ArmTest(local, bound >= 0, c, start, end))
         let p = self.allocPat(P_BIND, t, tree.starts[node], tree.ends[node])
         p.a = local
         return self.patId()
@@ -75,12 +76,13 @@ extend BodyCk {
 
     // The guard of the arm whose pattern is `p`: its `tests`, then the one
     // `written`, or -1. A test of the whole subject reads the variable
-    // `subject`, so that the body knows it of that variable.
+    // `subject`, so that the body knows it of that variable, unless the arm
+    // names it.
     internal fun armGuard(tests: List<ArmTest>, p: Int, subject: Int, written: Int): Int {
         var guard = -1
         for t in tests {
             var from = t.local
-            if subject >= 0 and body.pats[p].kind == P_BIND and body.pats[p].a == t.local {
+            if subject >= 0 and not t.named and body.pats[p].kind == P_BIND and body.pats[p].a == t.local {
                 let all = body.pats[p]
                 all.kind = P_WILD
                 all.a = -1
