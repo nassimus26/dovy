@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task is cancelled while it computes, before the end of the block that
+// waits for its own task: that one is cancelled too, and nobody waits for
+// its hour (11.3, 11.4).
+
+import sync.Atomic
+
+lazy let started: Atomic<Bool> = Atomic(false)
+lazy let cancelled: Atomic<Bool> = Atomic(false)
+
+class Ended(name: String) : Closeable {
+    pub fun close() {
+        print("$name ended")
+    }
+}
+
+fun inner() {
+    use end = Ended("the inner task")
+    sleep(1h)
+    print("it slept an hour")
+}
+
+fun work() {
+    use end = Ended("the task")
+    async { inner() }
+    started.store(true)
+    while not cancelled.load() {}
+}
+
+fun main() {
+    let scope = TaskScope()
+    scope.spawn { work() }
+    while not started.load() {
+        sleep(1ms)
+    }
+    async {
+        sleep(20ms)
+        cancelled.store(true)
+    }
+    scope.close()
+    print("closed")
+}

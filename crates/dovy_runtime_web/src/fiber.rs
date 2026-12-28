@@ -90,6 +90,8 @@ pub struct Fiber {
     cancel: u64,
     queued: u64,
     held: u64,
+    /// As in the native runtime: started by a fiber cancelled already.
+    late: bool,
     shield: u32,
     shield_from: u64,
     /// As in the native runtime: `shield` plus 1 while a handler lets go
@@ -129,6 +131,7 @@ impl Fiber {
             cancel: 0,
             queued: 0,
             held: 0,
+            late: false,
             shield: 0,
             shield_from: 0,
             failing: 0,
@@ -741,6 +744,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: W, arg: W, owned: W) -> W {
     f.entry = Some(unsafe { core::mem::transmute::<usize, extern "C" fn(W)>(entry as usize) });
     f.arg = arg;
     f.started = false;
+    f.late = current().cancel != 0;
     f.context = current().context;
     rc::dovy_rt_retain(f.context);
     let f = if owned != 0 {
@@ -813,6 +817,12 @@ pub extern "C" fn dovy_rt_task_wait_value(task: W, fiber_at: W) -> W {
     if task != 0 && rc::head(task).count & rc::STRONG <= 1 {
         let f = task_fiber(task, fiber_at);
         if !f.is_null() {
+            // Cancelled before it came here: the task that ran then is
+            // cancelled too, as it is when that happens during the wait.
+            // SAFETY: a task not joined yet.
+            if before != 0 && unsafe { !(*f).late } {
+                cancel(f, CANCELLED);
+            }
             wait(f, true);
         }
     }
