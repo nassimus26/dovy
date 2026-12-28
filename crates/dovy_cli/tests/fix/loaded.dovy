@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `.value` on a relation that is loaded (24.6): it gives the rows, with a
+// warning.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, total: Int)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    @Load("orders")
+    fun findByName(name: String): Result<List<Customer>>
+}
+
+@Repository
+trait OrderRepo : Crud<Order, Int> {}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    let customers = "create table customers (id integer primary key, name text not null)"
+    let orders = "create table orders (id integer primary key, customerId integer not null, total integer not null)"
+    db.apply([Migration("0001.sql", customers), Migration("0002.sql", orders)])?
+    let people: any CustomerRepo = CustomerRepoImpl(db)
+    let sales: any OrderRepo = OrderRepoImpl(db)
+    let ann = people.insert(Customer(0, "Ann"))?
+    sales.insertAll([Order(1, ann.id, 5), Order(2, ann.id, 7)])?
+    for c in people.findByName("Ann")? {
+        print(c.orders.value.count)
+        print("${c.name}: ${c.orders.value.map { it.total }}")
+        print(c.orders.value[1].total)
+    }
+    return Ok(())
+}

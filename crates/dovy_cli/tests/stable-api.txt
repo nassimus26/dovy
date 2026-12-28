@@ -3617,10 +3617,10 @@ otel/Exporter.exportSpans	pub fun exportSpans ( spans : List < SpanRecord > ) : 
 otel/OtlpError	pub value OtlpError ( pub signal : String , pub detail : String ) : Error
 otel/OtlpError.message	pub get message : String
 otel/OtlpError.show	pub fun show ( ) : String
-otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , exportProfiles : Bool , limit : Int , )
+otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , limit : Int , exportProfiles : Bool = false , )
 otel/Pipeline.dropped	pub get dropped : Int
 otel/Pipeline.flush	pub fun flush ( ) : Result < Unit , OtlpError >
-otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , profiles : Bool = false , limit : Int = 10000 , scope : TaskScope = TaskScope . current , ) : Pipeline
+otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , limit : Int = 10000 , scope : TaskScope = TaskScope . current , profiles : Bool = false , ) : Pipeline
 otel/logsJson	pub fun logsJson ( records : List < Record > , resource : List < ( String , String ) > ) : String
 otel/metricsJson	pub fun metricsJson ( points : List < MetricSnapshot > , resource : List < ( String , String ) > , start : Int , now : Int ) : String
 otel/tracesJson	pub fun tracesJson ( spans : List < SpanRecord > , resource : List < ( String , String ) > ) : String
