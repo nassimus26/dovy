@@ -50,7 +50,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `events` | In-process events with `@On`; [chapter 24](24-conveniences.md#249-events) |
 | `grpc` | gRPC clients and servers, generated from `import proto`; [chapter 24](24-conveniences.md#grpc) |
 | `graphql` | GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; [chapter 24](24-conveniences.md#graphql) |
-| `mail` | SMTP sending, MIME messages |
+| `mail` | SMTP sending, MIME messages. An address with a line break, `<` or `>` is an error; a line break in a header becomes a space; each answer of the server has a time limit (`Smtp.timeout`, 5 minutes) |
 | `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
 | `parquet` | Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
 | `avro` | Apache Avro: the schema of any type by reflection (`avro.schemaOf<T>`), its values written and read directly (`avro.encode`, `avro.decode<T>`), schemas read from JSON, data of any shape as `AvroValue`, a reader's schema resolved against the writer's (`avro.decodeAs<T>`: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding; messages framed with a schema id for Kafka (`avro.serialize`, `avro.deserialize<T>`) through `avro.registry.SchemaRegistry`, a client of the Confluent Schema Registry API. Not yet: logical types (read as the types under them), object container files |
@@ -211,7 +211,7 @@ Server:
 Client:
 
 - `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`. `Url.parse` refuses a space, a control character and a host that can be read in two ways (`http://a@b@c/`). Tested by `run/outside_input.dovy`.
-- `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection.
+- `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection. When a kept connection had been closed, only a request that may be sent twice is sent again: a `POST` gives the error.
 - `http.Pool` shares HTTP/1.1 connections between fibers: `send` for whole messages, `open` for streamed ones. A request that may be sent twice is sent again when a kept connection had been closed.
 - `http.tunnel` passes a WebSocket on to another server. Tested by `run/http_shared_pool.dovy` and `run/http_shared_pool_tls.dovy`. Not yet: HTTP/2 in a `Pool`, and a tunnel over TLS 1.2.
 - `WebSocket.connect`, `EventSource.open` and `Client.stream`.
