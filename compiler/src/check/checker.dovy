@@ -15,7 +15,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, 
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS, ITEM_FACT, Tags}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM, CHECKS, namesSwapped}
-import hir.{article, Within, within}
+import hir.{article, Within, within, RECEIVER_AT}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -1513,6 +1513,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let l = addLocal("self", me, mutates, true)
             selfLocal = l
             body.params.add(l)
+            // What an extension of `Port` is called on is one (32.3).
+            let asked = program.paramConds[func * 4096 + RECEIVER_AT]
+            if asked != null {
+                self.meets(l, asked)
+            }
         }
         if source.kind == SOURCE_FUN or source.kind == SOURCE_GENERATED {
             funBody(source.node)
@@ -8784,6 +8789,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         self.checkBounds(fd.name, generics, targs, start, end)
         self.checkPtrElem(f, targs, start)
         written = self.dependentDefaults(f, written, inf, start, end)
+        self.holdObject(f, receiver)
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known. A
         // reflective function: its expansion for these types.
