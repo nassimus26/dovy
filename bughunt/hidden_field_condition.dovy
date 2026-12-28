@@ -1,0 +1,26 @@
+// 32.13: the value of a `@Hidden` field is never printed when it breaks a
+// condition. Here it is, in a program's own message and in its log.
+type Pin = Int where it in 1000..9999
+
+class Account(pub let name: String, @Hidden pub var pin: Pin)
+
+value Limits(pub low: Int, @Hidden pub high: Int)
+type Ordered = Limits where it.low <= it.high
+
+fun read(text: String): Int = text.toInt() ?? 0
+
+fun attempt(f: () -> Unit) {
+    let e = catchFailure(f).err()
+    print(e?.message ?? "accepted")
+}
+
+fun main() {
+    let account = Account("Ada", 1234)
+    print(account.name)
+    attempt { account.pin = read("77001") }
+    attempt { print(Account("Bob", read("77002")).name) }
+    attempt {
+        let l: Ordered = Limits(90000, read("77003"))
+        print(l.low)
+    }
+}

@@ -1,0 +1,19 @@
+// 32.13: what is said of `require(not ...)` when the answer is known.
+fun first(xs: List<Int>): Int {
+    require(xs.count >= 1)
+    require(not xs.isEmpty)     // always holds
+    return xs[0]
+}
+
+fun small(n: Int): Int {
+    if n < 2 {
+        return 0
+    }
+    require(not (n > 1))        // always fails
+    return 1
+}
+
+fun main() {
+    print(first([4]))
+    print(catchFailure<Int> { small(5) }.isOk())
+}
