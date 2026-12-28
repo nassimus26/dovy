@@ -727,6 +727,7 @@ fun listen(port: Port, names: List&lt;String&gt;) {
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li>A test that hides an error is kept: where the compiler refuses the program once the test is gone, because the code after it always breaks a condition, no fix is offered and <code>dovy fix</code> says so.</li>
+<li>Tests that can each go alone may not go together: in <code>f() or (a and b)</code>, <code>f()</code> has to run, so one test stays; in <code>if a and b { return x }</code>, removing the last one leaves the code after it unreached, so that one is a choice.</li>
 <li>Each warning has a quick fix, <em>Remove this test</em>: the code that always runs stays and the code that never runs goes.<details class="more"><summary>Read more</summary>
 <p><em>Remove Useless Tests</em> does it for the whole file, at each save too if the editor is set so (<code>source.fixAll.dovy</code>), and <code>dovy fix</code> for a project. A test that calls a function is left as it is, since the call may do something.</p>
 </details></li>
