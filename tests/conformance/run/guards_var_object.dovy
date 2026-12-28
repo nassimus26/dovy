@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The object that holds a guarded field is found first (4.4): an argument
+// that gives its variable another object changes neither where the element
+// goes nor what the guard sees. Arguments are computed as they are written.
+
+class Box(pub var l: List<Int> = [], pub var m: Map<String, Int> = [:], pub var s: Set<Int> = [], pub var odd: List<Int> = []) {
+    set l(x) {
+        require(x.count < 3, "l is full")
+        field = x
+    }
+    set m(x) {
+        require(x.count < 2, "m is full")
+        field = x
+    }
+    set s(x) {
+        require(x.count < 2, "s is full")
+        field = x
+    }
+    set odd(x) {
+        require(not x.contains(2), "2 is not odd")
+        field = x
+    }
+}
+
+fun other(b: inout Box, n: Int): Int {
+    b = Box()
+    return n
+}
+
+fun say(what: String, n: Int): Int {
+    print("$what is computed")
+    return n
+}
+
+fun attempt(f: () -> Unit) {
+    print(catchFailure(f).err()?.message ?? "done")
+}
+
+fun show(b: Box): String = "${b.l} ${b.m} ${b.s} ${b.odd}"
+
+fun main() {
+    let first = Box([1, 2], ["a": 1], [1], [1])
+    attempt {
+        var v = first
+        v.l.add(other(&v, 7))
+    }
+    attempt {
+        var v = first
+        v.m["b"] = other(&v, 7)
+    }
+    attempt {
+        var v = first
+        v.s.add(other(&v, 7))
+    }
+    attempt {
+        var v = first
+        v.odd.add(other(&v, 2))
+    }
+    print(show(first))
+    var v = first
+    v.odd.add(other(&v, 3))
+    v.m["a"] = other(&v, 5)
+    print("${show(first)} / ${show(v)}")
+
+    let b = Box()
+    b.m.set(value = say("the value", 1), key = "k${say("the key", 2)}")
+    attempt { b.m.set(value = say("the value", 1), key = "k${say("the key", 3)}") }
+    print(b.m)
+}
