@@ -402,8 +402,13 @@ impl FnLower<'_, '_> {
     /// changes it: each list on the way is checked and made its block's
     /// only user, as a write to it does. Nothing else may run between
     /// this and the call.
-    pub(super) fn path_slot(&mut self, path: &[(ExprId, ExprId)], indices: &[Operand]) -> Option<Operand> {
-        let mut p = self.place(path[0].0)?;
+    pub(super) fn path_slot(
+        &mut self,
+        path: &[(ExprId, ExprId)],
+        indices: &[Operand],
+        holding: Option<bool>,
+    ) -> Option<Operand> {
+        let mut p = self.held_place(path[0].0, holding)?;
         for (&(list, _), &index) in path.iter().zip(indices) {
             let lt = self.ty(list);
             let elem = self.l.list_elem(lt)?;

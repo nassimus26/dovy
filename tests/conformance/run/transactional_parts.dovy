@@ -139,6 +139,7 @@ class Shop(db: sql.Database) {
             "begin", "Start Transaction;", "commit", "end", "/* a */ commit", "-- a\ncommit", "commit-- a", "commit\r\n",
             "/* a /* b */ c */ begin", "start /* a */ transaction", ";\t;begin work", "rollback and chain",
             "ROLLBACK WORK\nAND /* a */ CHAIN", "abort and chain",
+            "\u{FEFF}commit", "/*!99999 x */ commit",
         ] {
             print("  ${text.replace("\r", "").replace("\n", " ")}: ${db.execute(text)}")
         }

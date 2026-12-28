@@ -952,8 +952,8 @@ extend FnLower {
     // changes it: each list on the way is checked and made its block's
     // only user, as a write to it does. Nothing else may run between
     // this and the call.
-    internal fun pathSlot(path: List<Step>, indices: List<Operand>): Operand? {
-        var p = place(path[0].list) ?? return null
+    internal fun pathSlot(path: List<Step>, indices: List<Operand>, how: Holding): Operand? {
+        var p = heldPlace(path[0].list, how) ?? return null
         var i = 0
         while i < path.count {
             let lt = ty(path[i].list)
