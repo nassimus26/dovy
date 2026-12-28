@@ -17,6 +17,7 @@
 //                    kernels on the CPU, for a check, not for speed)
 //     BENCH_STEPS    steps in a run (20), after a warm-up of as many
 //     BENCH_RUNS     runs (5)
+//     BENCH_MIXED=1  in mixed precision, on a GPU that has it
 //
 // On Metal, DOVY_METAL_PROFILE=1 (`run.sh --profile`) also says what each
 // kernel of a step cost. Each launch then runs alone, so the steps are slower.
@@ -130,6 +131,8 @@ fun onCpu(job: Job, steps: Int, runs: Int) {
 
 fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> {
     let net = onDevice(modelOf(job.name), dev)?
+    let mixed = (os.env("BENCH_MIXED") ?? "") == "1"
+    dev.useMixedPrecision(mixed)
     let optimizer = DeviceAdam(net.parameters(), rate = 0.0003, weightDecay = 0.01, maxNorm = job.clip)
     // The batches go to the device at every step, as from a loader.
     let batches = List.generate(4) { i -> batchOf(job, i) }
@@ -162,7 +165,7 @@ fun onGpu(job: Job, dev: Device, steps: Int, runs: Int): Result<Unit, GpuError> 
         times.add(ms(at) / f64(steps))
     }
     let kind = if dev.backend == Backend.Cpu then "kernels on the cpu" else "${dev.backend}".lower()
-    report(job, "dovy $kind (${dev.name})", first, times, loss)
+    report(job, "dovy $kind (${dev.name})${if mixed then ", mixed" else ""}", first, times, loss)
     let after = dev.counts
     let all = steps * runs
     printError("${job.name} ran on ${dev.backend} (${dev.name}), products on ${productsOn(dev)}; "

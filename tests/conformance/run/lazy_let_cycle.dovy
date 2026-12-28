@@ -1,11 +1,14 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A `lazy let` whose initializer reads itself fails at run time.
+// A `lazy let` that is read while it is computed fails at run time. Two that
+// need each other are an error (`errors/lazy_order.dovy`).
 
-lazy let a: Int = b + 1
-lazy let b: Int = a + 1
+lazy let a: Int = above(1)
+
+fun above(k: Int): Int = if k > 0 then a + k else k
 
 fun main() {
+    print(above(0))
     print(a)
 }

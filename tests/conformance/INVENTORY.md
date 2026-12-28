@@ -106,13 +106,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/context_plain_values.dovy, run/cycle_closed_while_used.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
-| 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/field_moved_out.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/looked_at_any_order.dovy, run/method_looked_at.dovy, run/moved_out.dovy, run/moved_together.dovy, run/moved_twice.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
+| 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/field_moved_after_calls.dovy, run/field_moved_out.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/looked_at_any_order.dovy, run/method_looked_at.dovy, run/moved_out.dovy, run/moved_together.dovy, run/moved_twice.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |
 | 11.1 Fibers | run/parallel_loop.dovy, run/preemption.dovy, run/read_line.dovy, run/sleep_beside_work.dovy, run/task_turns.dovy, run/threads.dovy |
 | 11.2 `async` and `await` | run/await_end.dovy, run/par_map_race.dovy |
 | 11.3 Structured concurrency | run/failing_holder_cancels.dovy, run/http_failing_owner.dovy, run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/await_end.dovy, run/cancellation.dovy, run/late_cancellation.dovy, run/timeout_cancelled_from_outside.dovy, run/use_close_cancelled.dovy, run/wait_cancel.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy, errors/memory_safety.dovy, errors/shared_channel.dovy, errors/shared_handed.dovy |
-| 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/dyn_shared_class.dovy, run/function_effects.dovy, run/function_types_apart.dovy, run/lock_order_kept_function.dovy, run/lock_queue.dovy, run/locked.dovy, run/locked_classes.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/lock_given_function.dovy, errors/lock_given_in_let.dovy, errors/lock_given_result.dovy, errors/lock_given_to_function.dovy, errors/locked_no_order.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/locks_subclass.dovy, errors/no_alloc_fail.dovy, errors/no_alloc_given.dovy, errors/no_suspend.dovy, errors/shared_generic.dovy, errors/shared_inferred.dovy |
+| 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/dyn_shared_class.dovy, run/function_effects.dovy, run/function_types_apart.dovy, run/lazy_order.dovy, run/lock_order_kept_function.dovy, run/lock_queue.dovy, run/locked.dovy, run/locked_classes.dovy, run/locks_collections.dovy, run/locks_function_wrappers.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/lazy_lock_order.dovy, errors/lazy_order.dovy, errors/lock_given_function.dovy, errors/lock_given_in_let.dovy, errors/lock_given_result.dovy, errors/lock_given_to_function.dovy, errors/locked_no_order.dovy, errors/locks.dovy, errors/locks_cache_through.dovy, errors/locks_collections.dovy, errors/locks_function_values.dovy, errors/locks_function_wrappers.dovy, errors/locks_map_merge.dovy, errors/locks_map_remove_if.dovy, errors/locks_map_two_keys.dovy, errors/locks_subclass.dovy, errors/no_alloc_fail.dovy, errors/no_alloc_given.dovy, errors/no_suspend.dovy, errors/shared_generic.dovy, errors/shared_inferred.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy, run/wait_condition_values.dovy |
 | 11.9 Context values | run/context_full.dovy, run/context_own_fiber.dovy, run/context_plain_values.dovy, run/context_transaction.dovy, run/scopes.dovy, errors/context_requires.dovy, errors/transactional_requires.dovy |
@@ -269,7 +269,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 25.2 Names and scopes | none |
 | 25.3 Types and subtyping | none |
 | 25.4 Inference | none |
-| 25.5 Order of evaluation and initialization | run/closed_while_used.dovy, run/condition_temporaries.dovy, run/held_while_used.dovy, run/looked_at_any_order.dovy, run/weak_last_use.dovy |
+| 25.5 Order of evaluation and initialization | run/closed_while_used.dovy, run/condition_temporaries.dovy, run/element_before_index.dovy, run/held_while_used.dovy, run/looked_at_any_order.dovy, run/weak_last_use.dovy |
 | 25.6 Memory model for concurrent code | none |
 | 25.7 What `unsafe` code must not do | none |
 | 25.8 Layout at the C boundary | run/c_structs.dovy, errors/c_structs.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-195 of 379 sections named; 206 programs name no section.
+195 of 379 sections named; 203 programs name no section.

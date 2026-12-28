@@ -396,7 +396,8 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
     /// read as `bf16` and its sums made in `f32`, as automatic mixed
     /// precision does in other frameworks. Tensors, weights and their
     /// gradients stay `f32`; what goes faster is the arithmetic and the
-    /// copies made for it. For now that is the convolutions on the matrix
+    /// copies made for it. For now that is the convolutions, and the products
+    /// of matrices large enough to pay for their copies, on the matrix
     /// hardware of an Apple GPU's cores, once they have given the `f32`
     /// kernels' results to `bf16`'s precision. Off by default; a queued
     /// view shares it.

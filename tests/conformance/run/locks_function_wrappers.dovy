@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Functions that are given a function and run it under a lock, called through
+// a value (chapter 11.6), when what they run takes no lock that comes first.
+shared class Shelf {
+    var n: Int = 0
+
+    pub fun hit(): Int {
+        n += 1
+        return n
+    }
+
+    pub fun with(f: () -> Unit) {
+        n += 1
+        f()
+    }
+}
+
+shared class Store {
+    var m: Int = 0
+
+    pub fun hit(): Int {
+        m += 1
+        return m
+    }
+}
+
+fun app(g: (() -> Unit) -> Unit, f: () -> Unit) {
+    g(f)
+}
+
+fun main() {
+    let shelf = Shelf()
+    let store = Store()
+    let g: (() -> Unit) -> Unit = { f -> shelf.with(f) }
+    g({ _ = store.hit() })
+    // The fiber that has the lock takes it again.
+    g({ _ = shelf.hit() })
+    app(g, { print("under the lock") })
+    let all: List<() -> Unit> = [{ _ = store.hit() }, { print("last") }]
+    all.forEach(g)
+    // Under no lock: the order of these two is free.
+    app({ f -> f() }, { print(store.hit() + shelf.hit()) })
+}
