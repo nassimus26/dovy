@@ -8,8 +8,9 @@
 # Metal API validation layer for two seconds: it fails unless Metal drew it
 # within one level of the reference rasterizer. Then `check/`, once on the
 # CPU and once on Metal: input, clipboard, input methods, menus, dialogs,
-# drag and drop, accessibility, the safe area and embedding. The windows
-# take no focus, the clipboard is one of the checks' own, the dialogs open
+# drag and drop, accessibility, the safe area, embedding, and the window on
+# each screen, drawn and shown at its density. The windows stay under the
+# others and take no focus, the clipboard is one of the checks' own, the dialogs open
 # in a temporary folder and close by themselves, and no privacy permission
 # is needed. DOVY_CHECK_ONLY=menus,drag runs some of them.
 set -e
@@ -17,7 +18,7 @@ cd "$(dirname "$0")/../examples/hello-mac"
 DOVY=${DOVY:-dovy}
 DOVY_UI_ACTIVATE=0
 export DOVY_UI_ACTIVATE
-out=$(DOVY_UI_RENDERER=metal MTL_DEBUG_LAYER=1 DOVY_UI_EXIT_AFTER=2 "$DOVY" run 2>&1 | grep -v 'MIR verifier')
+out=$(env -u DOVY_UI_RENDERER MTL_DEBUG_LAYER=1 DOVY_UI_EXIT_AFTER=2 "$DOVY" run 2>&1 | grep -v 'MIR verifier')
 echo "$out" | tail -3
 echo "$out" | grep -q '^renderer metal, [1-9]' || { echo "check.sh: the window was not drawn by Metal"; exit 1; }
 echo "$out" | grep -Eq 'by at most [01]$' || { echo "check.sh: Metal's frame is more than one level off"; exit 1; }

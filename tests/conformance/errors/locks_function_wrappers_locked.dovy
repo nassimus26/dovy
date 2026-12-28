@@ -1,0 +1,35 @@
+// As `locks_function_wrappers.dovy`, when it takes the lock with `locked`.
+shared class Shelf {
+    var n: Int = 0
+
+    pub fun hit(): Int {
+        n += 1
+        return n
+    }
+
+    pub fun with(f: () -> Unit) {
+        n += 1
+        f()
+    }
+}
+
+shared class Store {
+    var m: Int = 0
+
+    pub fun hit(): Int {
+        m += 1
+        return m
+    }
+
+    pub fun fill(s: Shelf) {
+        m += s.hit()
+    }
+}
+
+fun main() {
+    let shelf = Shelf()
+    let store = Store()
+    let g: (() -> Unit) -> Unit = { f -> locked(shelf, shelf) { f() } }
+    g({ _ = store.hit() })
+    store.fill(shelf)
+}

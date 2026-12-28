@@ -1,0 +1,37 @@
+// `lazy let`s read from several fibers, each needing the next, and objects
+// with a lock that read them or are used to compute them, in one order
+// (chapter 11.6).
+shared class Prices {
+    var n: Int = 0
+
+    pub fun load(): Int {
+        n += 1
+        return n
+    }
+}
+
+shared class Total {
+    var n: Int = 0
+
+    pub fun add(): Int {
+        n += base
+        return n
+    }
+}
+
+lazy let prices: Prices = Prices()
+lazy let total: Total = Total()
+lazy let base: Int = prices.load() * 10
+lazy let double: Int = base * 2
+// Its own function reads it, and not while it is computed.
+lazy let limit: Int = atMost(3)
+
+fun atMost(k: Int): Int = if k > 5 then limit else k
+
+fun main() {
+    let tasks = [1, 2, 3, 4].map { k -> async { if k % 2 == 0 then double else base } }
+    print(tasks.map { await it })
+    print(total.add())
+    print(prices.load())
+    print(atMost(9))
+}
