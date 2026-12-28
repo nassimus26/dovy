@@ -8619,12 +8619,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let outerPost = inoutPost
         inoutPre = []
         inoutPost = []
-        if receiver >= 0 and self.changesReceiver(f) {
+        let changed = receiver >= 0 and self.changesReceiver(f)
+        let kept = if changed then self.inPlace(f, receiver) else null
+        if kept != null {
+            self.beforeInPlace(kept)
+        } else if changed {
             self.copyConstrained(receiver)
         }
         let copies = inoutPre.count
         let call = self.finishCallArgs(f, receiver, args, start, end, expect)
-        if copies > 0 {
+        if kept != null {
+            self.afterInPlace(kept, call)
+        } else if copies > 0 {
             self.copyLast(receiver, f, call, copies)
         }
         return self.withCopies(call, outerPre, outerPost, start, end)

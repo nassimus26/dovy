@@ -12,6 +12,7 @@ mod contract;
 mod dynamic;
 mod each;
 mod guard;
+mod guard_count;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 pub(crate) mod flow;
@@ -9062,14 +9063,18 @@ impl<'a> BodyCk<'a> {
         make: impl FnOnce(&mut Self) -> ExprId,
     ) -> ExprId {
         let outer = std::mem::take(&mut self.inout_copies);
-        if let Some(r) = receiver
-            && self.changes_receiver(func)
-        {
-            self.copy_constrained(r);
+        let changed = receiver.filter(|_| self.changes_receiver(func));
+        let in_place = changed.and_then(|r| self.in_place(func, r));
+        match (in_place, changed) {
+            (Some(c), _) => self.before_in_place(c),
+            (None, Some(r)) => self.copy_constrained(r),
+            _ => {}
         }
         let copies = self.inout_copies.0.len();
         let call = make(self);
-        if let Some(r) = receiver.filter(|_| copies > 0) {
+        if let Some(c) = in_place {
+            self.after_in_place(c, call);
+        } else if let Some(r) = receiver.filter(|_| copies > 0) {
             self.copy_last(r, func, call, copies);
         }
         let (mut stmts, post) = std::mem::replace(&mut self.inout_copies, outer);

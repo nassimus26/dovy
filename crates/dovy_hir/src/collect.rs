@@ -3217,7 +3217,7 @@ fn where_bounds(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
 }
 
 /// `T: Shape + Show`: each bound names a trait.
-fn resolve_bounds(cx: &mut Cx) {
+pub(crate) fn resolve_bounds(cx: &mut Cx) {
     let saved = std::mem::take(&mut cx.scope);
     for (id, file, bound, scope) in std::mem::take(&mut cx.pending_bounds) {
         cx.scope = scope;
@@ -5270,7 +5270,9 @@ fn setter(
         );
         return;
     }
-    let (ty, guard) = match names.get(&name) {
+    // The new value meets the conditions of the parts of the type: a
+    // `List<Port>` holds ports.
+    let (ty, guard, parts) = match names.get(&name) {
         Some(Member::Getter(g)) => {
             if cx.ret_state[g.0 as usize] != RetState::Known {
                 cx.error(
@@ -5285,7 +5287,7 @@ fn setter(
                 cx.error(file, range, format!("`{name}` is `lazy`, so it is computed once and never set"), None);
                 return;
             }
-            (cx.hir.funcs[g.0 as usize].ret, None)
+            (cx.hir.funcs[g.0 as usize].ret, None, cx.hir.ret_parts.get(g).cloned().unwrap_or_default())
         }
         Some(Member::Field(i)) => {
             let f = &fields[*i];
@@ -5307,7 +5309,7 @@ fn setter(
                 );
                 return;
             }
-            (f.ty, Some(*i))
+            (f.ty, Some(*i), f.parts.clone())
         }
         _ => {
             cx.error(
@@ -5333,6 +5335,7 @@ fn setter(
         generics: cx.scope.clone(),
     };
     let f = cx.add_func(def, Source::Setter { file, node: m.clone(), guard }, RetState::Known);
+    keep_param(cx, f, 0, &parts);
     cx.setters.insert((id, name), f);
 }
 

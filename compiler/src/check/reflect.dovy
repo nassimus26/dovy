@@ -1960,12 +1960,18 @@ extend BodyCk {
         let outerPost = inoutPost
         inoutPre = []
         inoutPost = []
-        if receiver >= 0 and self.changesReceiver(m.adt) {
+        let changed = receiver >= 0 and self.changesReceiver(m.adt)
+        let kept = if changed then self.inPlace(m.adt, receiver) else null
+        if kept != null {
+            self.beforeInPlace(kept)
+        } else if changed {
             self.copyConstrained(receiver)
         }
         let copies = inoutPre.count
         let call = self.blockCall(m, receiver, start, end, lambda, name)
-        if copies > 0 {
+        if kept != null {
+            self.afterInPlace(kept, call)
+        } else if copies > 0 {
             self.copyLast(receiver, m.adt, call, copies)
         }
         return self.withCopies(call, outerPre, outerPost, start, end)

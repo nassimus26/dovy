@@ -299,7 +299,16 @@ p.age = 37                // runs the guard</code></pre></div>
 <p>A write is an assignment, alone or in one that takes a tuple apart (<code>(p.age, n) = (38, 1)</code>), a change by a function that takes the field <code>inout</code> (<code>birthday(&amp;p.age)</code>), a write by reflection (<code>x.set(field, 37)</code>, <code>reflect(p).set("age", 37)</code>), and a change of a part of the field: <code>c.pair.0 = 9</code>, <code>c.point.x += 1</code>, <code>c.list.add(1)</code>, <code>c.map["a"] = 1</code>.</p>
 <p>For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole.</p>
 <p>The copy is made last, after the index, the arguments and the right side are computed: in <code>c.map["a"] = c.next()</code>, what <code>next()</code> changes in <code>c.map</code> is kept. A guard that fails leaves the field as it was.</p>
-<p>This has a cost for a collection: each change of a guarded <code>List</code>, <code>Map</code> or <code>Set</code> copies it, and <code>dovy check --costs</code> (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>) names the copy. To make many changes, make them in a <code>var</code> and assign it once:</p>
+<p>A guard that only tests the count of a <code>List</code>, a <code>Map</code> or a <code>Set</code>, and then stores it, costs no copy for <code>add</code>, <code>list[i] = x</code> and <code>map[k] = x</code>: the element is added in place, and taken back where the guard refuses it.</p>
+<p>Its body is <code>require</code> calls that compare <code>x.count</code> with numbers, joined by <code>and</code>, or say <code>not x.isEmpty</code>, then <code>field = x</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">class Team(pub var names: List&lt;String&gt;) {
+    set names(x) {
+        require(x.count &lt;= 1000, "a team of ${x.count} is too large")
+        field = x
+    }
+}</code></pre></div>
+<p>Any other guard has a cost for a collection: each change copies it, and <code>dovy check --costs</code> (<a href="33-costs-states-compatibility.html#331-costs-made-visible">33.1</a>) names the copy. So does the guard of an <code>open class</code>, which a subclass may replace, that of a <code>shared class</code>, and that of a field with a constraint or a condition.</p>
+<p>To make many changes, make them in a <code>var</code> and assign it once:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">var names = team.names
 for n in arrived {
     names.add(n)
@@ -310,7 +319,8 @@ team.names = names        // the guard runs once</code></pre></div>
 <p><strong>Status:</strong> setters and guards are implemented in classes. A setter is a method <code>Type.name$set</code> taking the new value, with the type of its property or field, which must be written.</p>
 <p><code>x.name = v</code> calls it, and <code>x.name op= v</code> reads the property once, on <code>x</code> evaluated once, then calls it.</p>
 <p>Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (<code>field</code>, or the field by name on <code>self</code>); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order.</p>
-<p><code>x.name ??= v</code> evaluates <code>x</code> once and calls the setter only when the property is null. Not yet: modifiers (<code>override</code>, <code>open</code>) on a setter.</p>
+<p>A guard that only tests a count is run without a copy (<code>check/guard_count.rs</code>, <code>run/guards_count_in_place.dovy</code>). <code>x.name ??= v</code> evaluates <code>x</code> once and calls the setter only when the property is null.</p>
+<p>Not yet: modifiers (<code>override</code>, <code>open</code>) on a setter.</p>
 <p>A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.</p>
 </details>
 <h2 id="45-static-members">4.5 Static members</h2>

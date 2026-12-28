@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A guard that only tests the count of a collection and stores it (4.4):
+// the collection is changed in place, and one element too many is refused
+// with the message of the guard and leaves the field as it was.
+
+class Box(pub var l: List<String> = [], pub var m: Map<String, Int> = [:], pub var s: Set<Int> = [], pub var any: List<Int> = []) {
+    set l(x) {
+        require(x.count < 3, "l would have ${x.count}: $x")
+        field = x
+    }
+    set m(new) {
+        require(3 > new.count, "m would have ${new.count}: $new")
+        field = new
+    }
+    set s(x) {
+        require(2 >= x.count, "s would have ${x.count}")
+        field = x
+    }
+    set any(x) {
+        field = x
+    }
+
+    pub fun fill() {
+        l.add("inside")
+        any.add(l.count)
+    }
+}
+
+// Its guard says more, so that each change is seen by it.
+class Seen(pub var l: List<Int> = []) {
+    set l(x) {
+        print("sees $x")
+        field = x
+    }
+}
+
+class Outer(pub let box: Box, pub var made: Int = 0)
+
+fun attempt(f: () -> Unit) {
+    let e = catchFailure(f).err()
+    if e != null {
+        print("stopped: ${e.message}")
+    }
+}
+
+fun next(o: Outer): Outer {
+    o.made += 1
+    return o
+}
+
+fun main() {
+    let o = Outer(Box())
+    let b = o.box
+    b.l.add("a")
+    let before = b.l
+    next(o).box.l.add("b")
+    attempt { next(o).box.l.add("c") }
+    attempt { b.fill() }
+    b.l[0] = "z"
+    print("${b.l} $before ${o.made}")
+    b.m["x"] = 1
+    b.m["y"] = 2
+    b.m["x"] = 3
+    attempt { b.m["w"] = 4 }
+    next(o).box.m["y"] = 7
+    print("${b.m} ${o.made}")
+    print(b.s.add(1))
+    print(b.s.add(2))
+    print(b.s.add(2))
+    attempt { print(b.s.add(3)) }
+    print(b.s)
+    b.l = []
+    b.fill()
+    for i in 0..<1000 {
+        b.any.add(i)
+    }
+    print("${b.l} ${b.any.count}")
+    let seen = Seen()
+    seen.l.add(1)
+    seen.l.add(2)
+}
