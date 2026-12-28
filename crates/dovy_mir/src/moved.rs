@@ -17,8 +17,7 @@
 //! of, and so does a field of an object made here, when nothing else of
 //! the object is read again.
 
-use std::collections::{HashMap, HashSet};
-
+use crate::fast::{Before, HashMap, HashSet};
 use crate::{
     Base, BinOp, Block, BlockId, Callee, Const, FuncId, Function, Loc, LocalId, MTy, Operand, Place, Program, RcKind,
     RuntimeFn, Rvalue, Statement, Stmt, Terminator,
@@ -28,14 +27,14 @@ use crate::{
 /// before [`crate::opt::moves`], which cancels releases: after it, a local
 /// whose reference went to a new owner would look like a mere name of the
 /// local it was copied from.
-pub fn owners(func: &Function) -> HashSet<LocalId> {
+pub(crate) fn owners(func: &Function) -> HashSet<LocalId> {
     let places = func.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| released(&s.kind));
     places.filter(|p| matches!(p.base, Base::Local(_))).map(|p| base(&p)).collect()
 }
 
 /// `owners` are the locals that owned what they held before any release
 /// was cancelled.
-pub fn last_uses(program: &Program, func: &mut Function, owners: HashSet<LocalId>) {
+pub(crate) fn last_uses(program: &Program, func: &mut Function, owners: HashSet<LocalId>) {
     nulls(func);
     let retains = |b: &Block| b.stmts.iter().any(|s| retained(&s.kind).is_some());
     if !func.blocks.iter().any(retains) {
@@ -60,7 +59,7 @@ pub fn last_uses(program: &Program, func: &mut Function, owners: HashSet<LocalId
 /// The same for the fields of objects that were given to calls: once every
 /// function is lowered, what each does with what it is given is known.
 pub(crate) fn fields_taken(program: &mut Program) {
-    let mut looks = HashMap::new();
+    let mut looks = HashMap::default();
     for f in 0..program.functions.len() {
         let func = &program.functions[f];
         let read = |s: &Statement| matches!(retained(&s.kind), Some(Place { base: Base::Deref(_), .. }));
@@ -68,7 +67,7 @@ pub(crate) fn fields_taken(program: &mut Program) {
             continue;
         }
         // `taken` asks for no owner.
-        let seen = Seen::of(func, HashSet::new());
+        let seen = Seen::of(func, HashSet::default());
         if !seen.makes {
             continue;
         }
@@ -92,7 +91,7 @@ fn only_looks(program: &Program, g: FuncId, k: usize, known: &mut HashMap<(FuncI
     if let Some(r) = known.get(&(g, k)) {
         return *r;
     }
-    let mut met = HashSet::from([(g, k)]);
+    let mut met = HashSet::from_iter([(g, k)]);
     let mut queue = vec![(g, k)];
     while let Some(at) = queue.pop() {
         let next = match known.get(&at) {
@@ -400,7 +399,7 @@ fn made(func: &Function, out: &mut Locals) -> bool {
 /// from.
 fn names_of(func: &Function, x: LocalId) -> HashSet<LocalId> {
     let word = |p: &Place| matches!(p, Place { base: Base::Local(_), offset: 0, ty: MTy::Ptr });
-    let mut names = HashSet::from([x]);
+    let mut names = HashSet::from_iter([x]);
     loop {
         let before = names.len();
         for s in func.blocks.iter().flat_map(|b| &b.stmts) {
@@ -689,14 +688,14 @@ struct Seen {
     /// The locals that are only ever set and released.
     dying: Locals,
     /// The locals given a part of another local, in one place only, and the
-    /// block where they are.
-    bound: HashMap<LocalId, (Place, usize)>,
+    /// block where they are. In the order of the locals.
+    bound: Vec<(LocalId, Place, usize)>,
     /// The locals that may name an object made here.
     made: Locals,
     /// Whether there are any of these.
     makes: bool,
     /// The blocks that go to each block.
-    before: Vec<Vec<usize>>,
+    before: Before,
 }
 
 impl Seen {
@@ -706,10 +705,10 @@ impl Seen {
             owners,
             addressed: Locals::of(func),
             dying: Locals::of(func),
-            bound: HashMap::new(),
+            bound: Vec::new(),
             made: Locals::of(func),
             makes: false,
-            before: vec![Vec::new(); func.blocks.len()],
+            before: Before::of(func, |_| true),
         };
         seen.makes = made(func, &mut seen.made);
         seen.bind(func);
@@ -756,9 +755,9 @@ impl Seen {
         self.owns[first..].iter().take_while(|o| base(o) == base(p)).any(|o| o == p)
     }
 
-    /// Find the names a part of a local has, and what precedes each block.
+    /// Find the names a part of a local has.
     fn bind(&mut self, func: &Function) {
-        let mut set: HashMap<LocalId, usize> = HashMap::new();
+        let mut set = vec![0usize; func.locals.len()];
         for (b, block) in func.blocks.iter().enumerate() {
             for s in &block.stmts {
                 let (dst, src) = match &s.kind {
@@ -771,25 +770,18 @@ impl Seen {
                     Stmt::Call { dest, .. } => (*dest, None),
                 };
                 let Some(Place { base: Base::Local(x), offset, ty }) = dst else { continue };
-                *set.entry(x).or_default() += 1;
+                set[x.0 as usize] += 1;
                 if let Some(src) = src
                     && offset == 0
                     && ty == func.locals[x.0 as usize]
                     && matches!(src.base, Base::Local(l) if l != x)
                 {
-                    self.bound.insert(x, (src, b));
+                    self.bound.push((x, src, b));
                 }
-            }
-            match block.term {
-                Terminator::Goto(t) => self.before[t.0 as usize].push(b),
-                Terminator::Branch { then, els, .. } => {
-                    self.before[then.0 as usize].push(b);
-                    self.before[els.0 as usize].push(b);
-                }
-                _ => {}
             }
         }
-        self.bound.retain(|x, _| set.get(x) == Some(&1) && !func.params.contains(x));
+        self.bound.retain(|(x, ..)| set[x.0 as usize] == 1 && !func.params.contains(x));
+        self.bound.sort_unstable_by_key(|(x, ..)| *x);
     }
 
     /// Where the references that `x` names are owned: in the local it was
@@ -799,7 +791,8 @@ impl Seen {
         if self.owners.contains(&x) {
             return own;
         }
-        let Some(&(from, block)) = self.bound.get(&x) else { return own };
+        let Ok(k) = self.bound.binary_search_by_key(&x, |(x, ..)| *x) else { return own };
+        let (_, from, block) = self.bound[k];
         let sets = |s: &Statement, l: LocalId| {
             let dst = match &s.kind {
                 Stmt::Assign(d, _) | Stmt::Copy { dst: d, .. } => Some(d),

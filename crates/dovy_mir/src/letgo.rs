@@ -16,8 +16,8 @@
 //! The compiler written in Dovy has the same (`compiler/src/mir/letgo.dovy`).
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
 
+use crate::fast::{Before, HashSet};
 use crate::held::Safe;
 use crate::{
     Base, BinOp, Callee, Const, FuncId, Function, LocalId, Operand, Place, Program, RuntimeFn, Rvalue, Stmt, Terminator,
@@ -38,25 +38,28 @@ enum From {
     New,
 }
 
+/// The fiber was given the object of the local to hold.
+const HELD: u8 = 1;
+/// Null is written to the local, as a `T?` made from `null`.
+const EMPTIED: u8 = 2;
+/// The address of the local is given away: something else may write to it.
+const SHOWN: u8 = 4;
+/// The caller keeps the reference of this parameter.
+const LENT: u8 = 8;
+
 /// One function, as far as references are concerned.
 struct Body {
     /// The blocks reached only when something failed.
     failing: Vec<bool>,
     /// The blocks each block comes from, found when first asked for.
-    from: OnceCell<Vec<Vec<usize>>>,
-    /// The places a reference was added to.
-    kept: HashSet<(Base, u32)>,
+    from: OnceCell<Before>,
+    /// The places a reference was added to, sorted.
+    kept: Vec<(Base, u32)>,
     /// What is written to each local, with the offset, and whether that is
-    /// all of it that is written.
-    given: HashMap<LocalId, Vec<(u32, bool, From)>>,
-    /// The locals whose object the fiber was given to hold.
-    held: HashSet<LocalId>,
-    /// The locals null is written to, as a `T?` made from `null`, and those
-    /// whose address is given away: something else may write to them.
-    emptied: HashSet<LocalId>,
-    shown: HashSet<LocalId>,
-    /// The parameters whose references the caller keeps.
-    lent: HashSet<LocalId>,
+    /// all of it that is written: in the order of the locals.
+    given: Vec<(LocalId, u32, bool, From)>,
+    /// What is known of each local: [`HELD`] and those after it.
+    marks: Vec<u8>,
     /// The releases that end nothing ([`crate::held`]), once asked for.
     safe: OnceCell<Safe>,
 }
@@ -140,7 +143,7 @@ impl<'a> LetGo<'a> {
     /// that one's end that may end an object.
     pub(crate) fn borrowed(&self, f: FuncId, p: &Place) -> bool {
         let i = f.0 as usize;
-        self.bodies[i].kept.contains(&(p.base, p.offset))
+        self.bodies[i].keeps(p.base, p.offset)
             || matches!(p.base, Base::Local(l) if self.local(i, l, p.offset, &mut Vec::new()))
     }
 
@@ -152,17 +155,15 @@ impl<'a> LetGo<'a> {
         }
         seen.push((l, offset));
         let body = &self.bodies[f];
-        let kept = |base: Base, offset: u32| body.kept.contains(&(base, offset));
-        if body.held.contains(&l) {
+        if body.is(l, HELD) {
             return true;
         }
         // The place it was read from holds something else since.
         if self.safe(f).owners.contains(&(l, offset)) {
             return false;
         }
-        let writes = body.given.get(&l).into_iter().flatten();
-        let mut any = body.lent.contains(&l);
-        for (at, whole, from) in writes {
+        let mut any = body.is(l, LENT);
+        for (_, at, whole, from) in body.writes(l) {
             if *at > offset || *whole && *at != offset {
                 continue;
             }
@@ -173,10 +174,10 @@ impl<'a> LetGo<'a> {
                 From::Call(g) => self.gives[g.0 as usize],
                 From::Place(q) => {
                     let inside = q.offset + offset - at;
-                    kept(q.base, inside)
+                    body.keeps(q.base, inside)
                         || match q.base {
                             Base::Local(m) => self.local(f, m, inside, seen),
-                            Base::Deref(_) => kept(Base::Local(l), offset),
+                            Base::Deref(_) => body.keeps(Base::Local(l), offset),
                         }
                 }
             };
@@ -185,16 +186,30 @@ impl<'a> LetGo<'a> {
             }
         }
         // Nothing but null was ever written there.
-        any || body.emptied.contains(&l) && !body.shown.contains(&l)
+        any || body.is(l, EMPTIED) && !body.is(l, SHOWN)
     }
 }
 
 impl Body {
+    fn is(&self, l: LocalId, mark: u8) -> bool {
+        self.marks[l.0 as usize] & mark != 0
+    }
+
+    /// Whether a reference was added to what is there.
+    fn keeps(&self, base: Base, offset: u32) -> bool {
+        self.kept.binary_search(&(base, offset)).is_ok()
+    }
+
+    /// What is written to `l`.
+    fn writes(&self, l: LocalId) -> &[(LocalId, u32, bool, From)] {
+        written(&self.given, l)
+    }
+
     /// The local `l` is a copy of, or `l`.
     fn root(&self, mut l: LocalId) -> LocalId {
         for _ in 0..self.given.len() {
-            match self.given.get(&l).map(Vec::as_slice) {
-                Some([(0, true, From::Place(Place { base: Base::Local(m), offset: 0, .. }))]) => l = *m,
+            match self.writes(l) {
+                [(_, 0, true, From::Place(Place { base: Base::Local(m), offset: 0, .. }))] => l = *m,
                 _ => break,
             }
         }
@@ -203,13 +218,13 @@ impl Body {
 
     /// Whether the reference `l` holds is given to something else in the
     /// end: neither it nor a local it is copied to lets go of one.
-    fn goes_on(&self, f: &Function, from: &[Vec<usize>], l: LocalId) -> bool {
+    fn goes_on(&self, f: &Function, from: &Before, l: LocalId) -> bool {
         let mut all = vec![l];
         let mut i = 0;
         while i < all.len() {
-            for (to, writes) in &self.given {
-                let copied = |w: &(u32, bool, From)| matches!(&w.2, From::Place(p) if p.base == Base::Local(all[i]));
-                if !all.contains(to) && writes.iter().any(copied) {
+            for (to, _, _, from) in &self.given {
+                let copied = matches!(from, From::Place(p) if p.base == Base::Local(all[i]));
+                if copied && !all.contains(to) {
                     all.push(*to);
                 }
             }
@@ -239,15 +254,14 @@ impl Body {
                 _ => {}
             }
         }
-        let mut kept = HashSet::new();
-        let mut held: HashSet<LocalId> = HashSet::new();
-        let mut given: HashMap<LocalId, Vec<(u32, bool, From)>> = HashMap::new();
+        let mut kept = Vec::new();
+        let mut given: Vec<(LocalId, u32, bool, From)> = Vec::new();
+        let mut marks = vec![0u8; f.locals.len()];
         let mut put = |to: &Place, whole: bool, from: From| {
             if let Base::Local(l) = to.base {
-                given.entry(l).or_default().push((to.offset, whole, from));
+                given.push((l, to.offset, whole, from));
             }
         };
-        let (mut emptied, mut shown) = (HashSet::new(), HashSet::new());
         for (s, next) in
             f.blocks.iter().flat_map(|b| b.stmts.iter().zip(b.stmts.iter().skip(1).map(Some).chain([None])))
         {
@@ -255,20 +269,21 @@ impl Body {
                 let moved = matches!(from.base, Base::Deref(_)) && next.is_some_and(|n| replaces(&n.kind, from));
                 if moved { From::Moved } else { From::Place(*from) }
             };
-            let used = match &s.kind {
-                Stmt::Assign(_, rv) => crate::moved::operands(rv).collect(),
-                Stmt::Call { args, .. } => args.iter().collect(),
-                Stmt::Copy { .. } => Vec::new(),
+            let mut show = |o: &Operand| {
+                if let Operand::Addr(Place { base: Base::Local(l), .. }) = o {
+                    marks[l.0 as usize] |= SHOWN;
+                }
             };
-            shown.extend(used.into_iter().filter_map(|o| match o {
-                Operand::Addr(Place { base: Base::Local(l), .. }) => Some(*l),
-                _ => None,
-            }));
+            match &s.kind {
+                Stmt::Assign(_, rv) => crate::moved::operands(rv).for_each(&mut show),
+                Stmt::Call { args, .. } => args.iter().for_each(&mut show),
+                Stmt::Copy { .. } => {}
+            }
             match &s.kind {
                 // Null holds nothing.
                 Stmt::Assign(to, Rvalue::Use(Operand::Const(Const::Int(0, _)))) => {
                     if let Base::Local(l) = to.base {
-                        emptied.insert(l);
+                        marks[l.0 as usize] |= EMPTIED;
                     }
                 }
                 Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) => put(to, true, loaded(from)),
@@ -279,7 +294,7 @@ impl Body {
                         && keeps.contains(g)
                         && let Some(Operand::Copy(Place { base: Base::Local(l), .. })) = args.first()
                     {
-                        held.insert(*l);
+                        marks[l.0 as usize] |= HELD;
                     }
                     let from = match callee {
                         Callee::Func(g) => From::Call(*g),
@@ -299,25 +314,40 @@ impl Body {
                     if let Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainDyn) = callee
                         && let Some(Operand::Copy(p)) = args.first()
                     {
-                        kept.insert((p.base, p.offset));
+                        kept.push((p.base, p.offset));
                     }
                 }
             }
         }
+        kept.sort_unstable();
+        kept.dedup();
+        // The writes to one local stay in their order.
+        given.sort_by_key(|(l, ..)| *l);
         // And what those were copied from.
-        let mut todo: Vec<LocalId> = held.iter().copied().collect();
+        let mut todo: Vec<LocalId> =
+            (0..f.locals.len()).filter(|l| marks[*l] & HELD != 0).map(|l| LocalId(l as u32)).collect();
         while let Some(l) = todo.pop() {
-            for (_, _, from) in given.get(&l).into_iter().flatten() {
+            for (.., from) in written(&given, l) {
                 if let From::Place(Place { base: Base::Local(m), .. }) = from
-                    && held.insert(*m)
+                    && marks[m.0 as usize] & HELD == 0
                 {
+                    marks[m.0 as usize] |= HELD;
                     todo.push(*m);
                 }
             }
         }
-        let lent = f.params.iter().filter(|p| !f.given.contains(p)).copied().collect();
-        Body { from: OnceCell::new(), safe: OnceCell::new(), failing, kept, given, held, emptied, shown, lent }
+        for p in f.params.iter().filter(|p| !f.given.contains(p)) {
+            marks[p.0 as usize] |= LENT;
+        }
+        Body { from: OnceCell::new(), safe: OnceCell::new(), failing, kept, given, marks }
     }
+}
+
+/// Those of `given`, in the order of the locals, that write to `l`.
+fn written(given: &[(LocalId, u32, bool, From)], l: LocalId) -> &[(LocalId, u32, bool, From)] {
+    let start = given.partition_point(|w| w.0 < l);
+    let len = given[start..].iter().take_while(|w| w.0 == l).count();
+    &given[start..start + len]
 }
 
 /// Whether `s` writes all of `at`.
@@ -328,19 +358,8 @@ pub(crate) fn replaces(s: &Stmt, at: &Place) -> bool {
 
 /// The blocks that go on to each block of `f`, among those reached when
 /// nothing failed.
-pub(crate) fn came_from(f: &Function, failing: &[bool]) -> Vec<Vec<usize>> {
-    let mut out = vec![Vec::new(); f.blocks.len()];
-    for (b, block) in f.blocks.iter().enumerate().filter(|(b, _)| !failing[*b]) {
-        match &block.term {
-            Terminator::Goto(to) => out[to.0 as usize].push(b),
-            Terminator::Branch { then, els, .. } => {
-                out[then.0 as usize].push(b);
-                out[els.0 as usize].push(b);
-            }
-            _ => {}
-        }
-    }
-    out
+pub(crate) fn came_from(f: &Function, failing: &[bool]) -> Before {
+    Before::of(f, |b| !failing[b])
 }
 
 /// What a statement does to a slot of a local.
@@ -376,8 +395,9 @@ fn done_to(s: &Stmt, slot: (LocalId, u32)) -> Done {
 
 /// Whether `slot` holds null at statement `at` of the block `block`: on
 /// every path there it was written null, or its reference was moved.
-fn is_null_at(f: &Function, from: &[Vec<usize>], block: usize, at: usize, slot: (LocalId, u32)) -> bool {
-    let mut seen = HashSet::new();
+fn is_null_at(f: &Function, from: &Before, block: usize, at: usize, slot: (LocalId, u32)) -> bool {
+    // The blocks looked at for each slot: seldom more than one.
+    let mut seen: Vec<((LocalId, u32), Vec<bool>)> = Vec::new();
     let mut todo = vec![(block, at, slot)];
     'paths: while let Some((b, end, mut want)) = todo.pop() {
         for s in f.blocks[b].stmts[..end].iter().rev() {
@@ -391,8 +411,12 @@ fn is_null_at(f: &Function, from: &[Vec<usize>], block: usize, at: usize, slot: 
         if b == 0 {
             return false;
         }
+        let k = seen.iter().position(|(slot, _)| *slot == want).unwrap_or_else(|| {
+            seen.push((want, vec![false; f.blocks.len()]));
+            seen.len() - 1
+        });
         for p in &from[b] {
-            if seen.insert((*p, want)) {
+            if !std::mem::replace(&mut seen[k].1[*p], true) {
                 todo.push((*p, f.blocks[*p].stmts.len(), want));
             }
         }
@@ -413,7 +437,7 @@ fn is_null_at(f: &Function, from: &[Vec<usize>], block: usize, at: usize, slot: 
 /// Looks back along the blocks that lead only here, while nothing may have
 /// changed the field. What was loaded may be larger than the reference: a
 /// function value, or a `T?` that holds one.
-fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: usize, slot: (LocalId, u32)) -> bool {
+fn given_back(f: &Function, body: &Body, from: &Before, block: usize, at: usize, slot: (LocalId, u32)) -> bool {
     let (mut b, mut end) = (block, at);
     let k = loop {
         let before = &f.blocks[b].stmts[..end];
@@ -471,8 +495,7 @@ fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: 
             if let Some((to, p)) = loaded(&s.kind)
                 && same(&p)
             {
-                let counted = body.kept.contains(&(p.base, p.offset + inside))
-                    || body.kept.contains(&(Base::Local(to.0), to.1 + inside));
+                let counted = body.keeps(p.base, p.offset + inside) || body.keeps(Base::Local(to.0), to.1 + inside);
                 if null == Some(to) || counted && body.goes_on(f, from, to.0) {
                     return true;
                 }
@@ -501,7 +524,7 @@ fn given_back(f: &Function, body: &Body, from: &[Vec<usize>], block: usize, at: 
 /// The block every path to `b` goes through last, and whether it leads
 /// here directly: between the two may be one that only adds a reference to
 /// what a `T?` holds, when it holds something.
-fn block_before(f: &Function, from: &[Vec<usize>], b: usize) -> Option<(usize, bool)> {
+fn block_before(f: &Function, from: &Before, b: usize) -> Option<(usize, bool)> {
     if let [p] = from[b][..] {
         return Some((p, true));
     }

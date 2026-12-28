@@ -448,18 +448,13 @@ impl FnLower<'_, '_> {
         if !field.mutable {
             return true;
         }
-        let written = match &self.written {
-            Some(w) => w.clone(),
-            None => {
-                let subst = self.subst.clone();
-                let body = self.body;
-                let own = self.l.changes_in(body, &subst);
-                let w = self.l.written_by(own);
-                self.written = Some(w.clone());
-                w
-            }
-        };
-        written.is_some_and(|w| !w.contains(&(self.l.top_of(adt), index)))
+        if self.written.is_none() {
+            let subst = self.subst.clone();
+            let own = self.l.changes_in(self.body, &subst);
+            self.written = Some(self.l.written_by(own));
+        }
+        let top = self.l.top_of(adt);
+        self.written.iter().flatten().any(|w| !w.contains(&(top, index)))
     }
 
     /// Whether `e` is a local that nothing reassigns, or an `inout` one, or
