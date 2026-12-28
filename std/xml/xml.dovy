@@ -588,7 +588,7 @@ fun scalarFrom<T>(text: String, path: String): Result<T, DecodeError> {
 // or the element `name`.
 fun under<T>(name: lazy String, read: () -> Result<T, DecodeError>): Result<T, DecodeError> {
     comptime if T.hasConditions {
-        validation.__enter(name, "", "")
+        validation.__enter(name, "*", "")
         let made = read()
         validation.__leave()
         return made
