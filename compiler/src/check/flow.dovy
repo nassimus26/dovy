@@ -316,13 +316,20 @@ extend BodyCk {
         // is followed.
         var near: Near? = null
         let asked = not settled or reports() or provesChecks()
-        let parts = wanted and self.repeatsTests()
-        if wanted and not parts and not asked and not hasClause(func, false) and not hasClause(func, true) {
+        let clauses = hasClause(func, false) or hasClause(func, true)
+        let alone = not asked and not clauses
+        let parts = alone and wanted and self.repeatsTests()
+        if alone and wanted and not parts {
             let groups = self.nearTests()
             near = groups
             wanted = groups == null or groups.hasAny()
         }
-        if forWord and not parts and not hasClause(func, false) and not hasClause(func, true) {
+        // What a function says of its result is made of the facts of 32.4
+        // alone: its tests are read once more, with all that settles one.
+        let isWordOnly =
+            asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty and not gives.isEmpty and not reports() and not provesChecks()
+        let again = isWordOnly and wanted and not clauses and self.asksMore()
+        if forWord and not clauses {
             // What it says of its result is said by the names of its ends.
             near = self.nearTests(true)
         }
@@ -332,6 +339,7 @@ extend BodyCk {
         let flow = FactFlow(self)
         flow.tests.wanted = wanted
         flow.tests.parts = parts
+        flow.tests.more = alone
         flow.tests.near = near
         flow.tests.alone = near != null and not forWord
         flow.tests.groups = near
@@ -354,18 +362,7 @@ extend BodyCk {
             here.add(a)
             flow.asks[a.target] = here
         }
-        flow.changedByLambdas(body.root)
-        flow.changedTemps(body.root)
-        flow.findMatters(body.root)
-        // What the parameters' types say is said at the signature.
-        flow.here(signatureAt())
-        for p in body.params {
-            flow.declare(p, null)
-            flow.begun(p)
-        }
-        flow.required()
-        flow.onEntry(signatureAt())
-        flow.valueOf(body.root)
+        self.readBody(flow)
         flow.keepWord()
         // Code kept beside the body, which was not read, is checked as it
         // runs.
@@ -407,6 +404,57 @@ extend BodyCk {
         }
         body.tested = flow.tests.found
         flow.keepAnswers()
+        if again {
+            self.readTests()
+        }
+    }
+
+    // Reads the body, which has nothing left to prove, for its tests alone:
+    // nothing else is kept of this reading.
+    fun readTests() {
+        let parts = self.repeatsTests()
+        let near = if parts then null else self.nearTests()
+        if near != null and not near.hasAny() {
+            return
+        }
+        let held = gives
+        gives = Set()
+        let flow = FactFlow(self)
+        flow.tests.wanted = true
+        flow.tests.parts = parts
+        flow.tests.more = true
+        flow.tests.near = near
+        flow.tests.alone = near != null
+        flow.tests.groups = near
+        flow.opaque = OpaqueCalls((near?.hasSame() ?? self.asksTwoSame()) or not program.predicates.isEmpty)
+        if near == null and (parts or keepsFlags()) {
+            flow.flags = true
+            flow.kinds = testedFor(program)
+            flow.parts = partsRead(true)
+        }
+        if near == null and not flow.flags and body.exprs.any({ x -> isLoop(x) }) {
+            flow.tests.groups = self.nearTests()
+        }
+        flow.readsCalls = false
+        self.readBody(flow)
+        gives = held
+        flow.joinAnswers()
+    }
+
+    // Reads the whole body, from what is known on entry.
+    fun readBody(flow: FactFlow) {
+        flow.changedByLambdas(body.root)
+        flow.changedTemps(body.root)
+        flow.findMatters(body.root)
+        // What the parameters' types say is said at the signature.
+        flow.here(signatureAt())
+        for p in body.params {
+            flow.declare(p, null)
+            flow.begun(p)
+        }
+        flow.required()
+        flow.onEntry(signatureAt())
+        flow.valueOf(body.root)
     }
 
     // The changes in place of the variables and fields whose types have a
@@ -671,6 +719,8 @@ internal class FactFlow(internal ck: BodyCk) {
     // checks that wait for that.
     let asksCallers: Bool = ck.ck.asksCallers(ck.func)
     pub var waiting: Map<Int, WaitingCheck> = [:]
+    // Whether the calls of such functions are noted.
+    internal var readsCalls = true
     // Whether the count of an element of a list is a place.
     internal var hasElements = false
     // Where the last condition stands in the listing.
@@ -1389,7 +1439,7 @@ internal class FactFlow(internal ck: BodyCk) {
             let t = TestSplit(at.knowing(whole), at.knowing(other), whole, fails)
             return if x.c == B_EQ then t else t.turned()
         }
-        if tests.wanted {
+        if tests.wanted and tests.more {
             let held = ck.heldTest(e)
             if held != null {
                 return self.heldTest(e, held)
@@ -1658,7 +1708,7 @@ internal class FactFlow(internal ck: BodyCk) {
             }
             return called(e, x)
         }
-        if k == E_INTERP and tests.wanted {
+        if k == E_INTERP and tests.wanted and tests.more {
             return self.interpolated(e, x)
         }
         if k == E_LIST_LIT {
@@ -1714,7 +1764,7 @@ internal class FactFlow(internal ck: BodyCk) {
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1])
         }
-        if trying == 0 and st.live and ck.ck.asksCallers(x.a) {
+        if trying == 0 and st.live and readsCalls and ck.ck.asksCallers(x.a) {
             calledWith(e, x, v.drop(first))
         }
         let olds = if ensures then before(x, &v) else []
@@ -1746,7 +1796,7 @@ internal class FactFlow(internal ck: BodyCk) {
         if onList and ck.keepsCount(x.a) {
             return kept[0]
         }
-        if onList and tests.wanted and ck.keepsSome(x.a) {
+        if onList and tests.wanted and tests.more and ck.keepsSome(x.a) {
             return self.keptSome(e, x, kept)
         }
         let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
@@ -1799,7 +1849,7 @@ internal class FactFlow(internal ck: BodyCk) {
             valueOf(x.a)
             var without = st
             // The other value of `n ?? other` is computed for a null `n`.
-            if tests.wanted and k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL {
+            if tests.wanted and tests.more and k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL {
                 let at = self.yesOrNoAt(PlaceKey(K_NULL, body.exprs[x.a].a))
                 if at != null {
                     here(x.start)
@@ -1816,7 +1866,7 @@ internal class FactFlow(internal ck: BodyCk) {
             goTo(turns(e, x, [x.a, x.b], []))
         } else if k == E_FOR_EACH {
             let over = valueOf(x.a)
-            goTo(turns(e, x, [x.b], [], if over != null and tests.wanted then stamped(over) else null))
+            goTo(turns(e, x, [x.b], [], if over != null and tests.wanted and tests.more then stamped(over) else null))
         } else if k == E_FOR_RANGE {
             let ends = values([x.a, x.b])
             // The ends are places of their own: the body may change what

@@ -61,6 +61,9 @@ internal class TestsSeen {
     // They ask twice of a part of a value, or of what a `Bool` keeps: the
     // whole body is followed, with what is known of these.
     internal var parts = false
+    // Nothing else is asked of the body: what is learned beside the facts
+    // of 32.4 can settle a test, and proves nothing.
+    internal var more = false
     internal var found: List<KnownTest> = []
     // What each condition, and each pattern of an arm, was found to give
     // wherever it was read.
@@ -222,6 +225,21 @@ extend FactFlow {
         for (p, v) in tests.arms {
             if v == NEVER_SO {
                 body.neverTaken.add(p)
+            }
+        }
+    }
+
+    // Adds the answers of this reading to those of one before it.
+    internal fun joinAnswers() {
+        keepAnswers()
+        for i in 0..<body.tested.count {
+            let was = body.tested[i]
+            if was.verdict != OPEN {
+                continue
+            }
+            let same = tests.found.filter { t -> t.start == was.start and t.end == was.end }
+            if not same.isEmpty and same.all({ t -> t.verdict == same[0].verdict }) {
+                body.tested[i] = same[0]
             }
         }
     }

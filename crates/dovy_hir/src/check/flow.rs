@@ -292,12 +292,22 @@ pub(super) fn settle(ck: &mut BodyCk) {
         || ck.reports()
         || !turns.is_empty()
         || (facts_report::of_checks() && can_fail(ck));
-    // With nothing else to prove, only what a test could be settled by is
-    // followed.
-    tests.parts = tests.wanted && near::asks_parts(ck);
-    if tests.wanted && !tests.parts && !asked && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true) {
-        tests.near = near::Near::of(ck);
-        tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
+    let clauses = ck.has_clause(ck.func, false) || ck.has_clause(ck.func, true);
+    // What a function says of its result is made of the facts of 32.4 alone:
+    // its tests are read once more, with all that settles one.
+    let again = tests.wanted
+        && !ck.gives.is_empty()
+        && ck.asks.is_empty()
+        && ck.pledges.is_empty()
+        && ck.ends.is_empty()
+        && ck.tries.is_empty()
+        && turns.is_empty()
+        && !ck.reports()
+        && !facts_report::of_checks()
+        && !clauses
+        && near::asks_more(ck);
+    if !asked && !clauses {
+        tests.alone(ck);
     }
     let quiet = !ck.reports() && !facts_report::keeps_known();
     // The groups also tell what a loop that is tried has to read. Every
@@ -335,15 +345,17 @@ pub(super) fn settle(ck: &mut BodyCk) {
     }
     flow.whole(root);
     flow.keep_word();
-    let tested = std::mem::take(&mut flow.tests.found);
-    let (settled, never_taken) = flow.tests.settled();
+    let mut tested = flow.tests.tested();
     flow.ask_callers();
     let mut proofs = std::mem::take(&mut flow.proofs);
     let known = flow.known.take().unwrap_or_default();
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
     unread.sort_unstable_by_key(|t| t.0.0);
-    // Code kept beside the body, which was not read, is checked as it runs.
     let mut left = flow.asks;
+    if again {
+        tested.join(read_tests(ck, root));
+    }
+    // Code kept beside the body, which was not read, is checked as it runs.
     for value in order {
         for a in left.remove(&value).unwrap_or_default() {
             if ck.reports() {
@@ -377,10 +389,29 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let mut proved: Vec<ExprId> = proofs.into_iter().filter(|i| i.1).map(|i| i.0).collect();
     proved.sort_unstable_by_key(|e| e.0);
     ck.body.proved = proved;
-    ck.body.tested = tested;
-    ck.body.settled = settled;
-    ck.body.never_taken = never_taken;
+    ck.body.tested = tested.found;
+    ck.body.settled = tested.settled;
+    ck.body.never_taken = tested.never_taken;
     ck.body.known = known;
+}
+
+/// Reads the body `root`, which has nothing left to prove, for its tests
+/// alone: nothing else is kept of this reading.
+fn read_tests(ck: &mut BodyCk, root: ExprId) -> tested::Answers {
+    let gives = std::mem::take(&mut ck.gives);
+    let mut tests = tested::Tests::of(ck);
+    tests.alone(ck);
+    let mut found = tested::Answers::default();
+    if tests.wanted {
+        let mut flow = begin(ck, root, tests, None, false, HashMap::new());
+        flow.plain = !facts_report::keeps_known();
+        flow.reads_calls = false;
+        flow.known = None;
+        flow.whole(root);
+        found = flow.tests.tested();
+    }
+    ck.gives = gives;
+    found
 }
 
 /// Reads what is known at the calls of the functions `asking`, and nothing
@@ -1274,7 +1305,7 @@ impl Flow<'_, '_> {
                 };
                 if op == BinOp::Eq { t } else { Test { yes: t.no, no: t.yes, holds: t.fails, fails: t.holds } }
             }
-            _ if self.tests.wanted
+            _ if self.tests.more()
                 && let Some(held) = near::held(self.ck, e) =>
             {
                 self.held_test(e, held)
@@ -1484,7 +1515,7 @@ impl Flow<'_, '_> {
                 }
                 self.arithmetic(e, op, a, b, ty)
             }
-            ExprKind::Interp(parts) if self.tests.wanted => self.interpolated(e, &parts),
+            ExprKind::Interp(parts) if self.tests.more() => self.interpolated(e, &parts),
             ExprKind::ListLit(items) => {
                 self.values(&items);
                 self.is_list(ty).then(|| Linear::constant(items.len() as i128))
@@ -1515,7 +1546,7 @@ impl Flow<'_, '_> {
                 let mut without = self.st.clone();
                 // The other value of `n ?? other` is computed for a null `n`.
                 if let ExprKind::Local(l) = *self.ck.kind(a)
-                    && self.tests.wanted
+                    && self.tests.more()
                     && matches!(self.ck.kind(e), ExprKind::Elvis { .. })
                     && let Some(at) = self.yes_or_no_of(l, Key::Null(l, Vec::new()))
                 {
@@ -1544,7 +1575,7 @@ impl Flow<'_, '_> {
                 None
             }
             ExprKind::ForEach { var, list, body } => {
-                let over = self.value(list).filter(|_| self.tests.wanted);
+                let over = self.value(list).filter(|_| self.tests.more());
                 let stamps = over.as_ref().map(|v| self.stamps_of(v));
                 let from = self.ck.body.expr(list).span;
                 let exit = self.turns(&[body], |f| {
@@ -1691,7 +1722,7 @@ impl Flow<'_, '_> {
             let at = stamps[0].as_ref();
             return v.swap_remove(0).filter(|v| at.is_some_and(|s| self.still(v, s)));
         }
-        if on_list && self.tests.wanted && stated::keeps_some(self.ck, func) {
+        if on_list && self.tests.more() && stated::keeps_some(self.ck, func) {
             return self.kept_some(e, func, &v, &stamps);
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));

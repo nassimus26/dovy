@@ -30,7 +30,10 @@ pub(super) struct Tests {
     /// They ask twice of a part of a value, or of what a `Bool` keeps: the
     /// whole body is followed, with what is known of these.
     pub parts: bool,
-    pub found: Vec<Tested>,
+    /// Nothing else is asked of the body: what is learned beside the facts
+    /// of 32.4 can settle a test, and proves nothing.
+    alone: bool,
+    found: Vec<Tested>,
     /// What each condition, and each pattern of an arm, was found to give
     /// wherever it was read.
     answers: HashMap<ExprId, Verdict>,
@@ -63,7 +66,52 @@ pub(super) struct Found {
     arms: HashMap<PatId, Verdict>,
 }
 
+/// What the tests of a body give: the conditions with one answer, and the
+/// patterns that never match.
+#[derive(Default)]
+pub(super) struct Answers {
+    pub found: Vec<Tested>,
+    pub settled: Vec<(ExprId, bool)>,
+    pub never_taken: Vec<PatId>,
+}
+
+impl Answers {
+    /// Adds the answers of a second reading of the same body.
+    pub fn join(&mut self, other: Answers) {
+        for t in self.found.iter_mut().filter(|t| t.verdict == Verdict::Open) {
+            let mut same = other.found.iter().filter(|o| o.range == t.range);
+            if let Some(first) = same.next()
+                && same.all(|o| o.verdict == first.verdict)
+            {
+                *t = first.clone();
+            }
+        }
+        self.settled.extend(other.settled);
+        self.settled.sort_unstable_by_key(|t| t.0.0);
+        self.settled.dedup_by_key(|t| t.0);
+        self.never_taken.extend(other.never_taken);
+        self.never_taken.sort_unstable_by_key(|p| p.0);
+        self.never_taken.dedup();
+    }
+}
+
 impl Tests {
+    /// The body has nothing but its tests to be read for: only what one
+    /// could be settled by is followed.
+    pub fn alone(&mut self, ck: &BodyCk) {
+        self.alone = true;
+        self.parts = self.wanted && near::asks_parts(ck);
+        if self.wanted && !self.parts {
+            self.near = Near::of(ck);
+            self.wanted = self.near.as_ref().is_none_or(Near::has_any);
+        }
+    }
+
+    /// Whether what is learned beside the facts of 32.4 is of use.
+    pub fn more(&self) -> bool {
+        self.wanted && self.alone
+    }
+
     /// Gives what was found so far, and starts again without it.
     pub fn set_aside(&mut self) -> Found {
         Found {
@@ -108,14 +156,14 @@ impl Tests {
         Tests { wanted, ..Tests::default() }
     }
 
-    /// The conditions with one answer, and the patterns that never match.
-    pub fn settled(&self) -> (Vec<(ExprId, bool)>, Vec<PatId>) {
+    /// What was found, once the body is read.
+    pub fn tested(&mut self) -> Answers {
         let of = |(e, v): (&ExprId, &Verdict)| (*v != Verdict::Open).then_some((*e, *v == Verdict::Always));
         let mut tests: Vec<(ExprId, bool)> = self.answers.iter().filter_map(of).collect();
         tests.sort_unstable_by_key(|t| t.0.0);
         let mut arms: Vec<PatId> = self.arms.iter().filter(|a| *a.1 == Verdict::Never).map(|a| *a.0).collect();
         arms.sort_unstable_by_key(|p| p.0);
-        (tests, arms)
+        Answers { found: std::mem::take(&mut self.found), settled: tests, never_taken: arms }
     }
 
     /// Whether what `l` holds is of use here.

@@ -215,7 +215,7 @@ extend FactFlow {
         if not flags or (op != B_EQ and op != B_NE) {
             return null
         }
-        if body.exprs[a].ty == BOOL {
+        if tests.wanted and tests.more and body.exprs[a].ty == BOOL {
             let x = self.askedOrNew(a, Asks.Flag)
             return self.compared(op, x, self.askedOrNew(b, Asks.Flag))
         }

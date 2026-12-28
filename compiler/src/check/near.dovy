@@ -553,6 +553,19 @@ extend BodyCk {
         }
     }
 
+    // Whether something of the body is learned for its tests alone.
+    internal fun asksMore(): Bool {
+        for x in body.exprs {
+            let k = x.kind
+            let some =
+                k == E_FOR_EACH or k == E_INTERP or (k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL) or (k == E_BINARY and (x.c == B_EQ or x.c == B_NE) and body.exprs[x.a].ty == BOOL) or (k == E_CALL and (self.keepsSome(x.a) or self.heldCall(x) != null))
+            if some {
+                return true
+            }
+        }
+        return self.repeatsTests()
+    }
+
     // `e` as a test whose answer stays the same while the local it asks
     // does: `m.containsKey(k)`, `s.startsWith("ab")`.
     internal fun heldTest(e: Int): HeldTest? = self.heldCall(body.exprs[e])

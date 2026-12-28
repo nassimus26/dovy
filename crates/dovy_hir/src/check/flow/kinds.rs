@@ -86,7 +86,7 @@ impl Flow<'_, '_> {
         if !self.flags || !matches!(op, BinOp::Eq | BinOp::Ne) {
             return None;
         }
-        if self.ck.ty(a) == Ty::Bool {
+        if self.tests.more() && self.ck.ty(a) == Ty::Bool {
             let (a, b) = (self.asked_or_new(a, Asks::Flag), self.asked_or_new(b, Asks::Flag));
             return compared(op, &a, &b);
         }

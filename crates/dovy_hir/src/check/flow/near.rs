@@ -747,6 +747,18 @@ pub(super) struct Held {
     pub least: i128,
 }
 
+/// Whether something of the body is learned for its tests alone.
+pub(super) fn asks_more(ck: &BodyCk) -> bool {
+    let some = |i: usize| match &ck.body.exprs[i].kind {
+        ExprKind::ForEach { .. } | ExprKind::Interp(_) => true,
+        ExprKind::Elvis { value, .. } => matches!(ck.kind(*value), ExprKind::Local(_)),
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, _) => ck.ty(*a) == Ty::Bool,
+        ExprKind::Call { func, .. } => keeps_some(ck, *func) || held(ck, ExprId(i as u32)).is_some(),
+        _ => false,
+    };
+    (0..ck.body.exprs.len()).any(some) || asks_parts(ck)
+}
+
 pub(super) fn held(ck: &BodyCk, e: ExprId) -> Option<Held> {
     let ExprKind::Call { func, receiver: Some(receiver), args, .. } = ck.kind(e) else { return None };
     let (&ExprKind::Local(of), [(_, arg)]) = (ck.kind(*receiver), args.as_slice()) else { return None };
