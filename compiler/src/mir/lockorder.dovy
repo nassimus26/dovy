@@ -86,7 +86,10 @@ value LockRun(
 value LockUnder(internal param: Int, internal locks: List<Int>)
 
 // What a step gives to a function that runs it under `locks`.
-value GivenUnder(internal ty: Int, internal froms: List<Int>, internal locks: List<Int>)
+// What a function that runs a parameter under locks is given: the type of the
+// parameter, and in `by` the function when only its type says that it is the
+// one called, or -1.
+value GivenUnder(internal ty: Int, internal froms: List<Int>, internal locks: List<Int>, internal by: Int)
 
 fun holds(locks: List<Int>, class_: Int, whose: Int): Bool {
     for i in 0..<locks.count / 2 {
@@ -349,22 +352,34 @@ class LockOrder(program: Program, found: EffectsFound) {
     }
 
     // What `me`, which holds `own`, gives to a function that runs it under
-    // locks.
+    // locks. One called through a function value is any of those the value may
+    // be, by its type when `me` was given it.
     fun givenUnder(me: Int, s: EffectStep, own: List<Int>): List<GivenUnder> {
         var out: List<GivenUnder> = []
-        if s.to < 0 or s.letGo or under[s.to].isEmpty {
+        if s.letGo {
             return out
         }
-        let run = LockRun(s.to, s.args, true, true, false)
-        for u in under[s.to] {
-            if u.param >= s.args.count {
-                continue
+        var called: List<LockRun> = []
+        if s.to >= 0 {
+            called.add(LockRun(s.to, s.args, true, true, false))
+        } else {
+            called = self.functionsOf(s.froms, s.ty)
+            if s.froms.any({ fromKind(it) == FROM_PARAM }) {
+                called.addAll(self.functionsOf([FROM_ANY], s.ty))
             }
-            var locks = own
-            for i in 0..<u.locks.count / 2 {
-                locks = withLock(locks, u.locks[2 * i], self.seenFrom(me, run, u.locks[2 * i + 1]))
+        }
+        for c in called {
+            let run = LockRun(c.to, s.args, true, c.known, false)
+            for u in under[c.to] {
+                if u.param >= s.args.count {
+                    continue
+                }
+                var locks = own
+                for i in 0..<u.locks.count / 2 {
+                    locks = withLock(locks, u.locks[2 * i], self.seenFrom(me, run, u.locks[2 * i + 1]))
+                }
+                out.add(GivenUnder(found.types[c.to * FROM_AT + u.param] ?? -1, s.args[u.param], locks, if c.known then -1 else c.to))
             }
-            out.add(GivenUnder(found.types[s.to * FROM_AT + u.param] ?? -1, s.args[u.param], locks))
         }
         return out
     }
@@ -575,10 +590,13 @@ class LockOrder(program: Program, found: EffectsFound) {
     }
 
     // `run` in `me` while `locks` are held.
-    fun add(locks: List<Int>, run: LockRun, me: Int, s: EffectStep) {
+    fun add(locks: List<Int>, run: LockRun, me: Int, s: EffectStep, by: Int) {
         if locks.isEmpty {
             return
         }
+        // Who holds the locks, and where that is said.
+        let who = if by >= 0 then by else me
+        let place = if by >= 0 then program.functions[by].loc else s.at
         for t in takes[run.to] {
             // One read while it is computed fails at once: no fiber waits.
             if t.class_ >= LAZY and self.holdsClass(locks, t.class_) {
@@ -603,7 +621,11 @@ class LockOrder(program: Program, found: EffectsFound) {
             }
             for i in 0..<locks.count / 2 {
                 let from = locks[2 * i]
-                if (self.alike(from, t.class_) and not another) or not seen.add((from, t.class_)) {
+                // A lock known by a type says nothing of two objects of one
+                // class either.
+                let of = locks[2 * i + 1]
+                let two = another and not isMaybe(of) and of != A_GUESS
+                if (self.alike(from, t.class_) and not two) or not seen.add((from, t.class_)) {
                     continue
                 }
                 let (path, way) = self.path(run.to, t.class_, t.whose)
@@ -611,13 +633,13 @@ class LockOrder(program: Program, found: EffectsFound) {
                 var through = [me]
                 through.addAll(way)
                 let name = program.lockNames[from] ?? ""
-                let text = if from >= LAZY then "`$name` is computed once, and $how ${afterInit(name, path)}" else "${textOf(program.functions[me].name)} holds $name and $how $path"
+                let text = if from >= LAZY then "`$name` is computed once, and $how ${afterInit(name, path)}" else "${textOf(program.functions[who].name)} holds $name and $how $path"
                 for to in self.kin(t.class_) {
                     if seen.add((from, to)) {
-                        edges.add(LockEdge(from, to, me, s.at, text, through))
+                        edges.add(LockEdge(from, to, who, place, text, through))
                     }
                 }
-                edges.add(LockEdge(from, t.class_, me, s.at, text, through))
+                edges.add(LockEdge(from, t.class_, who, place, text, through))
             }
         }
     }
@@ -636,12 +658,12 @@ class LockOrder(program: Program, found: EffectsFound) {
             var k = 0
             for s in steps {
                 for run in runs[me][k] {
-                    self.add(own, run, me, s)
+                    self.add(own, run, me, s, -1)
                 }
                 // A lambda given to what holds a lock runs under it.
                 for g in self.givenUnder(me, s, own) {
                     for l in self.functionsOf(g.froms, g.ty) {
-                        self.add(g.locks, l, me, s)
+                        self.add(g.locks, l, me, s, g.by)
                     }
                 }
                 k += 1
