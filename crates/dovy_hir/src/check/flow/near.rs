@@ -235,19 +235,35 @@ impl Near {
         self.test(&of, tells(ck, s), true);
     }
 
+    /// The group of `l`, by a number.
+    pub fn group(&self, l: LocalId) -> usize {
+        let mut at = l.0 as usize;
+        while self.leads[at] != at {
+            at = self.leads[at];
+        }
+        at
+    }
+
     /// The expressions of `root` that name a local of a group with a test
     /// to settle, or end the code around them: the others change nothing.
     pub fn matters(&self, ck: &BodyCk, root: ExprId) -> Vec<bool> {
         let mut found = vec![false; ck.body.exprs.len()];
+        self.name(ck, root, &|l| self.has(l), &mut found);
+        found
+    }
+
+    /// Notes in `found` the expressions of `root` that name a local `is`
+    /// accepts, or end the code around them.
+    pub fn name(&self, ck: &BodyCk, root: ExprId, is: &dyn Fn(LocalId) -> bool, found: &mut [bool]) {
         // Each expression, then what holds it, once its parts are read.
         let mut todo = vec![(root, None, false)];
         while let Some((e, parent, read)) = todo.pop() {
             if !read {
                 let own = match ck.kind(e) {
                     ExprKind::Break(_) | ExprKind::Continue(_) => true,
-                    ExprKind::Local(l) | ExprKind::ForRange { var: l, .. } => self.has(*l),
+                    ExprKind::Local(l) | ExprKind::ForRange { var: l, .. } => is(*l),
                     ExprKind::Block { stmts, .. } => {
-                        stmts.iter().any(|s| matches!(s, Stmt::Let { local, .. } if self.has(*local)))
+                        stmts.iter().any(|s| matches!(s, Stmt::Let { local, .. } if is(*local)))
                     }
                     _ => false,
                 };
@@ -258,7 +274,6 @@ impl Near {
                 found[p.0 as usize] = true;
             }
         }
-        found
     }
 }
 
