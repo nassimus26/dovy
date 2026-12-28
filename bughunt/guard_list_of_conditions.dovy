@@ -1,0 +1,16 @@
+// 4.4, 32.2: a guard stores the value it is given in a field whose type holds
+// a type with a condition.
+type Port = Int where it in 1..65535
+
+class Server(pub var ports: List<Port> = []) {
+    set ports(x) {
+        require(x.count < 4, "too many ports")
+        field = x
+    }
+}
+
+fun main() {
+    let server = Server()
+    server.ports = [80, 443]
+    print(server.ports)
+}
