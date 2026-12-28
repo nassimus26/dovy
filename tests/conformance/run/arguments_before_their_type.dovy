@@ -26,7 +26,7 @@ class Holder<T>(pub let r: any Keep<T>, pub let x: T) {
     pub fun by<U>(k: any Keep<U>, u: U): U = k.keep(u)
 }
 enum Step<T> {
-    Go(r: any Keep<T>, x: T)
+    Go(from: T?, x: T)
     Stop
 }
 
@@ -42,8 +42,8 @@ fun main() {
     print(orElse(null, 8))
     let h = Holder(Twice(), 9)
     print("${h.kept()} ${h.by(Same(), 10)}")
-    match Step.Go(Twice(), 11) {
-        Go(r, x) -> print(r.keep(x)),
+    match Step.Go(null, 11) {
+        Go(from, x) -> print("$from $x"),
         Stop -> print("stop"),
     }
     print(first(Twice(), first(Same(), 12)))

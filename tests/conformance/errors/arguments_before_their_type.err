@@ -1,0 +1,40 @@
+error: expected `any Keep<Int>`, found `Other`
+  --> arguments_before_their_type.dovy:26:17
+   |
+26 |     print(first(Other(), 1))
+   |                 ^^^^^^^
+   |
+help: `Other` does not implement `Keep<Int>`; list it after `:` where `Other` is declared
+error: expected `any Keep<String>`, found `Same`
+  --> arguments_before_their_type.dovy:27:17
+   |
+27 |     print(first(Same(), "a"))
+   |                 ^^^^^^
+   |
+help: `Same` does not implement `Keep<String>`; list it after `:` where `Same` is declared
+error: expected `List<Int>`, found `String`
+  --> arguments_before_their_type.dovy:28:16
+   |
+28 |     print(size("abc", 1))
+   |                ^^^^^
+error: expected `List<Int>?`, found `Int`
+  --> arguments_before_their_type.dovy:29:17
+   |
+29 |     print(maybe(3, 1))
+   |                 ^
+error: expected `(Int) -> Int`, found `Int`
+  --> arguments_before_their_type.dovy:30:17
+   |
+30 |     print(apply(4, 1))
+   |                 ^
+error: expected `List<Int>`, found `String`
+  --> arguments_before_their_type.dovy:31:15
+   |
+31 |     print(Row("abc", 1))
+   |               ^^^^^
+error: expected `List<Int>`, found `String`
+  --> arguments_before_their_type.dovy:32:19
+   |
+32 |     print(Step.Go("abc", 1))
+   |                   ^^^^^
+error: could not compile `arguments_before_their_type`: 7 errors
