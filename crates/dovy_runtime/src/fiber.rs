@@ -2357,11 +2357,14 @@ pub(crate) fn holds_lock() -> bool {
 /// Whether the running fiber holds a lock; then it retires the word `w`
 /// once it holds none.
 pub(crate) fn retire_later(w: i64) -> bool {
-    if !holds_lock() {
-        return false;
+    let on = worker();
+    // SAFETY: as in `holds_lock`; the running fiber changes its own field.
+    unsafe {
+        if on.is_null() || (*on).current.is_null() || (*(*on).current).held == 0 {
+            return false;
+        }
+        (*(&raw mut (*(*on).current).later)).push(w as usize as *mut u8);
     }
-    // SAFETY: the running fiber changes its own field.
-    unsafe { (*(&raw mut (*current()).later)).push(w as usize as *mut u8) };
     true
 }
 
@@ -2369,14 +2372,13 @@ pub(crate) fn retire_later(w: i64) -> bool {
 ///
 /// # Safety
 /// `me` is the running fiber.
-#[cold]
 #[inline(never)]
 unsafe fn retire_kept(me: *mut Fiber) {
     // SAFETY: guaranteed by the caller. A release may run code that retires
     // more under a lock, onto the same list, and empties it.
     unsafe {
         while let Some(w) = (*(&raw mut (*me).later)).pop() {
-            crate::epoch::dovy_rt_word_retire(w as usize as i64);
+            crate::epoch::retire(w as usize as i64);
         }
     }
 }

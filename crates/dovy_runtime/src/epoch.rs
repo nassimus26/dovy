@@ -340,9 +340,17 @@ pub(crate) fn inside() -> bool {
 /// collection.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_word_retire(w: i64) {
-    if w == 0 || fiber::retire_later(w) {
-        return;
+    if w != 0 && !fiber::retire_later(w) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { retire(w) };
     }
+}
+
+/// Retire the word `w`, which is not 0; the fiber holds no lock.
+///
+/// # Safety
+/// As for [`dovy_rt_word_retire`].
+pub(crate) unsafe fn retire(w: i64) {
     if w < 0 {
         // Nothing reads it: it waited for the locks only.
         // SAFETY: guaranteed by the caller.
