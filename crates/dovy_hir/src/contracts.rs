@@ -25,7 +25,7 @@ use crate::check::opaque::{CALLED, said_true};
 use crate::check::prove::{Form, MOST_PLACES};
 use crate::collect::{Cx, Source};
 use crate::conds::{at_least, at_most, float, number, one_line, rank, turned};
-use crate::contracts::kinds::{Kind, KindOf, enum_of, no_kind, own_eq};
+use crate::contracts::kinds::{Kind, KindOf, Of, enum_of, no_kind, own_eq};
 use crate::contracts::sums::{Divided, placed};
 use crate::{AdtId, BinOp, FloatTy, FuncId, Hir, Param, Ty};
 
@@ -120,7 +120,11 @@ pub(crate) enum Given {
 pub(crate) struct Called {
     /// Its name as written, `isOrdered` or `lists.isOrdered`, and where.
     pub name: String,
-    pub file: usize,
+    /// The file it is written in, when that is not the function's: a type
+    /// is asked for, `xs is Sorted`, whose condition calls it.
+    pub file: Option<usize>,
+    /// That type.
+    pub of: Option<String>,
     pub range: TextRange,
     pub args: Vec<Given>,
     /// The function, once every declaration is known.
@@ -182,6 +186,7 @@ pub(crate) fn no_field(_: Ty, _: &str) -> Result<(usize, Ty), (String, String)> 
 }
 
 /// A name of a clause, or a field reached from one.
+#[derive(Clone)]
 struct Reached {
     param: Option<usize>,
     path: Vec<usize>,
@@ -205,6 +210,8 @@ struct Reader<'a> {
     named: Vec<Named>,
     sums: Vec<Divided>,
     calls: Vec<Called>,
+    /// While the condition of a type is read, what it is asked of.
+    it: Option<Of>,
 }
 
 impl<'a> Reader<'a> {
@@ -218,7 +225,7 @@ impl<'a> Reader<'a> {
     ) -> Self {
         let (named, sums, calls) = (Vec::new(), Vec::new(), Vec::new());
         let (kind, old, entry): (KindOf, _, _) = (&no_kind, false, false);
-        Reader { hir, field, kind, counted, params, result, ensures, old, entry, named, sums, calls }
+        Reader { hir, field, kind, counted, params, result, ensures, old, entry, named, sums, calls, it: None }
     }
 }
 
@@ -414,7 +421,7 @@ impl Reader<'_> {
                 };
                 let said = self.kind_asked(&it, &pattern, false)?;
                 let not = node.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == NOT_KW);
-                Ok(if not { Said::Not(Box::new(said)) } else { said })
+                if not { contrary(node, said) } else { Ok(said) }
             }
             _ if self.type_of(node) == Some(Ty::Bool) => Ok(Said::Yes(self.yes_or_no(node, Asks::Flag)?)),
             CALL_EXPR => self.call(node),
@@ -447,7 +454,10 @@ impl Reader<'_> {
                 format!("`{}` is not a call of a function by its name", one_line(&node.text().to_string())),
             );
         }
-        if words.len() == 2 && (words[0] == "result" || self.params.iter().any(|p| p.name == words[0])) {
+        if words.len() == 2
+            && self.it.is_none()
+            && (words[0] == "result" || self.params.iter().any(|p| p.name == words[0]))
+        {
             return refuse(node, format!("`{name}` is a member of a value, and a clause calls a function"));
         }
         let mut given = Vec::new();
@@ -460,6 +470,10 @@ impl Reader<'_> {
                 continue;
             }
             let word = e.text().to_string();
+            if let Some(of) = &self.it {
+                given.push(self.given_it(of, &e)?);
+                continue;
+            }
             given.push(match self.params.iter().position(|p| p.name == word) {
                 Some(i) if self.params[i].lazy => {
                     return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
@@ -478,7 +492,8 @@ impl Reader<'_> {
                 }
             });
         }
-        self.calls.push(Called { name, file: 0, range: node.text_range(), args: given, func: None });
+        let (file, of) = self.from_type();
+        self.calls.push(Called { name, file, of, range: node.text_range(), args: given, func: None });
         Ok(Said::Call(self.calls.len() - 1))
     }
 
@@ -540,6 +555,7 @@ impl Reader<'_> {
             Err(why) => refuse(what, why),
             Ok(Kind::Type(Ty::Error)) => Ok(Said::Yes(self.yes_or_no(it, Asks::Flag)?)),
             Ok(Kind::Type(t)) => Ok(Said::Yes(self.yes_or_no(it, Asks::Is(t))?)),
+            Ok(Kind::Meets(of)) => self.meets(it, what, &of),
             Ok(Kind::Variant(adt, n)) => {
                 let def = self.hir.adt(adt);
                 let v = &def.variants[n];
@@ -875,6 +891,9 @@ impl Reader<'_> {
             };
         }
         let name = node.text().to_string();
+        if let Some(of) = &self.it {
+            return if name == "it" { Ok(of.at.clone()) } else { refuse(format!("`{name}` is not `it`"), HELP) };
+        }
         let (param, ty) = match self.params.iter().position(|p| p.name == name) {
             Some(i) => {
                 let p = &self.params[i];

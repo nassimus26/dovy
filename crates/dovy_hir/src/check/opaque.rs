@@ -606,7 +606,11 @@ impl BodyCk<'_> {
         let test = match (&c.said, c.calls.as_slice()) {
             (Said::Call(_), [call]) => {
                 let args = call.args.iter().map(named).collect::<Option<Vec<_>>>();
-                args.map(|a| format!("{}({})", call.name, a.join(", ")))
+                let it = call.args.iter().find(|a| !matches!(a, Given::Number(_)));
+                match &call.of {
+                    Some(of) => it.and_then(named).map(|it| format!("{it} is {of}")),
+                    None => args.map(|a| format!("{}({})", call.name, a.join(", "))),
+                }
             }
             _ => None,
         };
@@ -676,22 +680,6 @@ pub(crate) fn lasting(hir: &mut Hir, plain: &[AdtId], ty: Ty) -> bool {
 /// Finds the functions the clauses call, once every declaration is known,
 /// and refuses a call that could never be a fact.
 pub(crate) fn resolve(cx: &mut Cx) {
-    let mut funcs: Vec<FuncId> = cx.hir.contracts.keys().copied().collect();
-    funcs.sort_by_key(|f| f.0);
-    for f in funcs {
-        let mut clauses = cx.hir.contracts.remove(&f).unwrap_or_default();
-        let def = &cx.hir.funcs[f.0 as usize];
-        let (file, ret) = (def.span.file, def.ret);
-        let mut own: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
-        own.extend(crate::contracts::fields::object_of(cx, f).map(|p| (p.name, p.ty)));
-        let whole = Named { func: Some(f), params: own, ret };
-        for call in clauses.iter_mut().flat_map(|c| &mut c.calls) {
-            call.file = file;
-            call.func = predicate_of(cx, &whole, call);
-            cx.hir.predicates.extend(call.func);
-        }
-        cx.hir.contracts.insert(f, clauses);
-    }
     for i in 0..cx.hir.conds.len() {
         let mut clauses = std::mem::take(&mut cx.hir.conds[i].opaque);
         let whole = Named { func: None, params: vec![("it".into(), cx.hir.conds[i].ty)], ret: Ty::Unit };
@@ -704,6 +692,25 @@ pub(crate) fn resolve(cx: &mut Cx) {
         }
         cx.hir.conds[i].opaque = clauses;
     }
+    let mut funcs: Vec<FuncId> = cx.hir.contracts.keys().copied().collect();
+    funcs.sort_by_key(|f| f.0);
+    for f in funcs {
+        let mut clauses = cx.hir.contracts.remove(&f).unwrap_or_default();
+        let def = &cx.hir.funcs[f.0 as usize];
+        let (file, ret) = (def.span.file, def.ret);
+        let mut own: Vec<(String, Ty)> = def.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        own.extend(crate::contracts::fields::object_of(cx, f).map(|p| (p.name, p.ty)));
+        let whole = Named { func: Some(f), params: own, ret };
+        for call in clauses.iter_mut().flat_map(|c| &mut c.calls) {
+            // One of the condition of a type was found with it.
+            let of = |c: &&Called| call.of.is_some() && (c.file, c.range) == (call.file, call.range);
+            let known = cx.hir.conds.iter().flat_map(|c| &c.opaque).flat_map(|c| &c.calls).find(of).map(|c| c.func);
+            call.file.get_or_insert(file);
+            call.func = known.unwrap_or_else(|| predicate_of(cx, &whole, call));
+            cx.hir.predicates.extend(call.func);
+        }
+        cx.hir.contracts.insert(f, clauses);
+    }
 }
 
 /// What the arguments of a call in a clause name.
@@ -715,7 +722,7 @@ struct Named {
 }
 
 fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
-    let file = call.file;
+    let Some(file) = call.file else { return None };
     let name = &call.name;
     let found = match name.split_once('.') {
         None => cx.lookup(file, name),
@@ -817,7 +824,8 @@ pub(crate) fn check_pure(hir: &Hir, diags: &mut Vec<Diagnostic>) {
         for call in all.iter().flat_map(|c| &c.calls) {
             let Some(func) = call.func.filter(|_| seen.insert((call.file, call.range))) else { continue };
             let mut error = |message: String| {
-                diags.push(Diagnostic { file: call.file, range: call.range, message, help: Some(PURE.into()) });
+                let file = call.file.unwrap_or_default();
+                diags.push(Diagnostic { file, range: call.range, message, help: Some(PURE.into()) });
             };
             let ret = hir.funcs[func.0 as usize].ret;
             if ret == Ty::Error {

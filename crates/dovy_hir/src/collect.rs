@@ -309,6 +309,10 @@ pub(crate) struct Cx {
     /// The clauses to read once every type has its fields, and whether
     /// each has.
     pub(crate) unread_clauses: Vec<Unread>,
+    /// What each condition of [`Hir::conds`] is made of: what its alias
+    /// writes after `where`, after those of the alias it names, each with
+    /// its file.
+    pub(crate) cond_parts: HashMap<u32, Vec<(usize, SyntaxNode)>>,
     pub(crate) fields_known: bool,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
@@ -1042,8 +1046,17 @@ impl Cx {
                 Some("a type nothing can have is not useful; check the bounds".into()),
             );
         }
+        Some(self.keep_cond(cond, file, &expr, inherited))
+    }
+
+    /// Adds `cond`, which `expr` writes over the condition `inherited`.
+    fn keep_cond(&mut self, cond: crate::conds::Cond, file: usize, expr: &SyntaxNode, inherited: Option<u32>) -> u32 {
+        let id = self.hir.conds.len() as u32;
         self.hir.conds.push(cond);
-        Some(self.hir.conds.len() as u32 - 1)
+        let mut parts = inherited.and_then(|i| self.cond_parts.get(&i).cloned()).unwrap_or_default();
+        parts.push((file, expr.clone()));
+        self.cond_parts.insert(id, parts);
+        id
     }
 
     /// The condition of an alias that calls a predicate (32.7).
@@ -1077,7 +1090,7 @@ impl Cx {
                     return inherited;
                 }
             };
-        clause.calls.iter_mut().for_each(|c| c.file = file);
+        clause.calls.iter_mut().for_each(|c| c.file = Some(file));
         let subject = match t {
             Ty::Int(_) => Subject::It,
             Ty::Float(_) => Subject::Float,
@@ -1093,8 +1106,7 @@ impl Cx {
             (cond.set, cond.form, cond.bounds, cond.opaque) = (first.set, first.form, first.bounds, first.opaque);
         }
         cond.opaque.push(clause);
-        self.hir.conds.push(cond);
-        Some(self.hir.conds.len() as u32 - 1)
+        Some(self.keep_cond(cond, file, expr, inherited))
     }
 
     /// The facts of a type written where it names none (13.6).
@@ -2119,6 +2131,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         unproved: Vec::new(),
         callers: Default::default(),
         unread_clauses: Vec::new(),
+        cond_parts: HashMap::new(),
         fields_known: false,
         diags: Vec::new(),
         pkgs: crate::packages::Packages::with_scopes(layout),

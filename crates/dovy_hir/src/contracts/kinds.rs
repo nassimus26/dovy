@@ -2,26 +2,46 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! What a clause asks of the kind of a value (chapter 32.1): the variant of
-//! an enum, `c == Color.Red` or `result is Ok`, and the type of an object,
-//! `s is Circle`.
+//! an enum, `c == Color.Red` or `result is Ok`, the type of an object,
+//! `s is Circle`, and the condition of a type, `xs is Sorted` (32.7).
 
 use std::collections::HashMap;
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
-use super::Reader;
 use super::fields::Unread;
+use super::{Given, Reached, Reader, Refused, Said, old_of};
 use crate::check::typetest::a;
 use crate::collect::{Cx, Item, Member, is_type_node};
+use crate::conds::one_line;
+use crate::within::Within;
 use crate::{AdtId, AdtKind, Hir, Param, Ty};
 
 /// What stands after `is`, or on the other side of `==`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     /// A variant of an enum, by its number.
     Variant(AdtId, usize),
     Type(Ty),
+    /// A type with a condition.
+    Meets(Meets),
+}
+
+/// The condition of a type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Meets {
+    /// The type, as it is written after `is`.
+    name: String,
+    /// What the condition is made of, over `it`, each part with its file.
+    parts: Vec<(usize, SyntaxNode)>,
+}
+
+/// What `it` stands for in the condition of a type that a clause asks for.
+pub(super) struct Of {
+    pub at: Reached,
+    file: usize,
+    name: String,
 }
 
 /// Why a clause cannot ask it, and a help.
@@ -86,7 +106,7 @@ pub(super) fn variant_of(cx: &Cx, u: &Unread, adt: AdtId, node: &SyntaxNode) -> 
 }
 
 /// The types that the `is` of a clause name, by where they are written.
-pub(super) type Types = HashMap<TextRange, Result<Ty, Why>>;
+pub(super) type Types = HashMap<TextRange, Result<Kind, Why>>;
 
 /// Reads those of `clause`, and whether a value there can be one.
 pub(super) fn types_of(cx: &mut Cx, u: &Unread, clause: &SyntaxNode, params: &[Param]) -> Types {
@@ -99,19 +119,43 @@ pub(super) fn types_of(cx: &mut Cx, u: &Unread, clause: &SyntaxNode, params: &[P
             let field = |ty: Ty, name: &str| super::fields::field_of(cx, u, ty, name);
             Reader::new(&cx.hir, &field, &counted, params, u.ret, true).type_of(&subject)
         };
-        let Some(from) = from.filter(|t| *t != Ty::Error && enum_of(&cx.hir, *t).is_none()) else { continue };
-        if let Some(to) = type_named(cx, u, &pattern) {
-            out.insert(pattern.text_range(), to.and_then(|to| can_be(cx, from, to)));
-        }
+        let Some(from) = from.filter(|t| *t != Ty::Error) else { continue };
+        let is_enum = enum_of(&cx.hir, from).is_some();
+        // A type with a condition comes first, as in a body.
+        let found = match type_named(cx, u, &pattern) {
+            Some(Ok((to, Some(c)))) => meets(cx, from, to, c, &pattern),
+            Some(Ok((to, None))) if !is_enum => can_be(cx, from, to).map(Kind::Type),
+            Some(Err(why)) if !is_enum => Err(why),
+            _ => continue,
+        };
+        out.insert(pattern.text_range(), found);
     }
     out
 }
 
-/// The type `node` names, if it does.
-fn type_named(cx: &mut Cx, u: &Unread, node: &SyntaxNode) -> Option<Result<Ty, Why>> {
+/// The condition `c` of the type `to`, asked of a value of the type `from`.
+fn meets(cx: &Cx, from: Ty, to: Ty, c: u32, node: &SyntaxNode) -> Result<Kind, Why> {
+    let name = one_line(&node.text().to_string());
+    if from != to {
+        let (from, to) = (cx.hir.show(from), cx.hir.show(to));
+        let what = format!("`{name}` is a condition on `{to}`, and this is {} `{from}`", a(&from));
+        return Err((what, format!("test a value of the type `{to}`")));
+    }
+    Ok(Kind::Meets(Meets { name, parts: cx.cond_parts.get(&c).cloned().unwrap_or_default() }))
+}
+
+/// The type `node` names, if it does, and its condition.
+fn type_named(cx: &mut Cx, u: &Unread, node: &SyntaxNode) -> Option<Result<(Ty, Option<u32>), Why>> {
+    let whole = |(ty, within): (Ty, Within)| {
+        if within.parts.is_empty() {
+            return Ok((ty, within.own));
+        }
+        let name = one_line(&node.text().to_string());
+        let what = format!("whether each part of `{name}` meets its condition takes a pass over the value");
+        Err((what, "a clause makes no pass of its own: ask it of a predicate, `allPorts(xs)` (32.8)".into()))
+    };
     if let Some(t) = node.children().find(|n| is_type_node(n.kind())) {
-        let (ty, cond) = cx.resolve_with_cond(u.file, &t, u.within);
-        return Some(if cond.is_some() { Err(conditional(&t.text().to_string())) } else { Ok(ty) });
+        return Some(whole(cx.resolve_whole(u.file, &t, u.within)));
     }
     let words = names(node)?;
     let (first, rest) = words.split_first()?;
@@ -120,19 +164,22 @@ fn type_named(cx: &mut Cx, u: &Unread, node: &SyntaxNode) -> Option<Result<Ty, W
         at = at.and_then(|a| cx.nested_of(a, n));
     }
     Some(match at {
-        Some(Item::Adt(id)) if cx.hir.adt(id).generics.is_empty() => Ok(cx.hir.app(id, Vec::new())),
+        Some(Item::Adt(id)) if cx.hir.adt(id).generics.is_empty() => Ok((cx.hir.app(id, Vec::new()), None)),
         Some(Item::Adt(_)) => Err((
             format!("`{first}` takes type arguments, so the test names them"),
             format!("write `x is {first}<...>`"),
         )),
-        Some(Item::Alias(_)) => Err(conditional(first)),
+        Some(Item::Alias(id)) if cx.aliases[id].generics.is_empty() => {
+            let ty = cx.alias_type(id);
+            whole((ty, Within { own: cx.aliases[id].cond, ..cx.aliases[id].parts.clone() }))
+        }
+        Some(Item::Alias(_)) => Err((
+            format!("`{first}` takes type arguments, so the test names them"),
+            format!("write `x is {first}<...>`"),
+        )),
         Some(_) => Err((format!("`{first}` is not a type a value can be tested for"), String::new())),
-        None => Ok(Ty::primitive(first).filter(|_| rest.is_empty())?),
+        None => Ok((Ty::primitive(first).filter(|_| rest.is_empty())?, None)),
     })
-}
-
-fn conditional(name: &str) -> Why {
-    (format!("a clause does not test for `{name}`, a type with a condition or another name of one, yet"), String::new())
 }
 
 /// `to`, when a value of the type `from` can be one.
@@ -167,4 +214,45 @@ fn can_be(cx: &mut Cx, from: Ty, to: Ty) -> Result<Ty, Why> {
     let (f, t) = (show(hir, inner), show(hir, to));
     let what = format!("{} `{f}` is never {} `{t}`", a(&f), a(&t));
     Err((what, "types are tested on classes that have subclasses and on `any` values".into()))
+}
+
+impl Reader<'_> {
+    /// Whether `node`, which `what` asks about, meets a condition.
+    pub(super) fn meets(&mut self, node: &SyntaxNode, what: &SyntaxNode, of: &Meets) -> Result<Said, Refused> {
+        match (node.kind(), node.children().next(), old_of(node)) {
+            (PAREN_EXPR, Some(inner), _) => return self.meets(&inner, what, of),
+            (CALL_EXPR, _, Some(inner)) => return self.on_entry(node, &inner, |r, n| r.meets(n, what, of)),
+            _ => {}
+        }
+        let at = self.reached(node, node)?;
+        let mut said = Vec::new();
+        for (file, part) in &of.parts {
+            let outer = self.it.replace(Of { at: at.clone(), file: *file, name: of.name.clone() });
+            let one = self.condition(part);
+            self.it = outer;
+            // The condition itself was read where it is written.
+            said.push(one.map_err(|(_, why, help)| (what.text_range(), why, help))?);
+        }
+        Ok(if said.len() == 1 { said.remove(0) } else { Said::All(said) })
+    }
+
+    /// What `it` is, given to a predicate of the condition of a type.
+    pub(super) fn given_it(&self, of: &Of, node: &SyntaxNode) -> Result<Given, Refused> {
+        let refuse = |what: String, help: &str| Err((node.text_range(), what, help.to_string()));
+        let name = &of.name;
+        if self.old {
+            let what = format!("`{name}` calls a predicate, which is not asked of a value on entry");
+            return refuse(what, "ask it of the value the function leaves, without `old`");
+        }
+        if !of.at.path.is_empty() {
+            let what = format!("`{name}` calls a predicate, and `{}` is not a parameter", of.at.name);
+            return refuse(what, "ask it of a parameter, of the object or of `result`");
+        }
+        Ok(of.at.param.map_or(Given::Result, Given::Param))
+    }
+
+    /// The file and the name of the type whose condition is being read.
+    pub(super) fn from_type(&self) -> (Option<usize>, Option<String>) {
+        self.it.as_ref().map_or((None, None), |of| (Some(of.file), Some(of.name.clone())))
+    }
 }

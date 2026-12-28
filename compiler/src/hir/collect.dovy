@@ -348,6 +348,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var memberVis: Map<Int, Map<String, Vis>> = [:]
     // The clauses to read once every type has its fields, and whether each
     // has.
+    // What each condition of the program is made of: what its alias writes
+    // after `where`, after those of the alias it names.
+    internal var condParts: Map<Int, List<CondPart>> = [:]
     internal var unreadClauses: List<UnreadClauses> = []
     var fieldsKnown: Bool = false
     var replaced: List<String> = []

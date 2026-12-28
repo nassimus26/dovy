@@ -8,7 +8,7 @@
 use dovy_syntax::SyntaxKind::{CONTRACT, ENSURES_KW};
 use dovy_syntax::SyntaxNode;
 
-use super::kinds::{Kind, enum_of, types_of, variant_of};
+use super::kinds::{enum_of, types_of, variant_of};
 use super::state::state_of;
 use super::{Clause, NO_SUCH, read};
 use crate::collect::{Cx, Member, Vis};
@@ -35,7 +35,11 @@ pub(crate) fn read_all(cx: &mut Cx) {
     for u in std::mem::take(&mut cx.unread_clauses) {
         let mut params = cx.hir.funcs[u.func.0 as usize].params.clone();
         params.extend(object_of(cx, u.func));
+        // A type a clause names sees the type parameters of the function.
+        let own = cx.hir.funcs[u.func.0 as usize].generics.clone();
+        let outer = std::mem::replace(&mut cx.scope, own);
         let clauses = clauses_of(cx, &u, &params);
+        cx.scope = outer;
         if !clauses.is_empty() {
             cx.hir.contracts.insert(u.func, clauses);
         }
@@ -93,12 +97,13 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
         }
         let types = types_of(cx, u, &node, params);
         let field = |ty: Ty, name: &str| field_of(cx, u, ty, name);
-        let kind = |ty: Ty, node: &SyntaxNode| match enum_of(&cx.hir, ty) {
-            Some(adt) => variant_of(cx, u, adt, node),
-            None => types.get(&node.text_range()).cloned().map(|t| t.map(Kind::Type)).unwrap_or_else(|| {
+        let kind = |ty: Ty, node: &SyntaxNode| match (types.get(&node.text_range()), enum_of(&cx.hir, ty)) {
+            (Some(found), _) => found.clone(),
+            (None, Some(adt)) => variant_of(cx, u, adt, node),
+            (None, None) => {
                 let what = one_line(&node.text().to_string());
                 Err((format!("`{what}` is not a type a clause can test for"), String::new()))
-            }),
+            }
         };
         match read(&cx.hir, (&field, &kind), &counted, &node, params, u.ret) {
             Ok(c) => out.push(c),

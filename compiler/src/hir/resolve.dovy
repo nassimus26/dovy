@@ -233,8 +233,17 @@ extend Collector {
         if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(TypeCond(a.name, text, subject, set, form, t, bounds, opaque))
-        return program.conds.count - 1
+        return addCond(TypeCond(a.name, text, subject, set, form, t, bounds, opaque), a, expr, inherited)
+    }
+
+    // Adds `cond`, which `expr` writes over the condition `inherited`.
+    fun addCond(cond: TypeCond, a: AliasDecl, expr: Int, inherited: Int): Int {
+        let id = program.conds.count
+        program.conds.add(cond)
+        var parts = condParts[inherited] ?? []
+        parts.add(CondPart(a.file, a.tree, expr))
+        condParts[id] = parts
+        return id
     }
 
     // The condition `expr` of the alias `a` of the type `t`, which calls a
@@ -275,8 +284,7 @@ extend Collector {
             TypeKind.Str   -> OF_BYTES
             else           -> OF_COUNT
         }
-        program.conds.add(TypeCond(a.name, text, subject, set, form, t, bounds, opaque))
-        return program.conds.count - 1
+        return addCond(TypeCond(a.name, text, subject, set, form, t, bounds, opaque), a, expr, inherited)
     }
 
     // The type written at `node`. `selfAdt` is what `Self` means, or -1.

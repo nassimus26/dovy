@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `xs is Sorted` in a clause (32.7): the condition of the type, asked of a
+// parameter, a field, the object or the result.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+type Full<T> = List<T> where it.count > 0
+type Sorted = List<Int> where isOrdered(it)
+type Ranked = Sorted where it.count > 1
+type Ratio = f64 where 0.0 <= it and it <= 1.0
+type Name = String where it.byteCount > 0
+type Warm = Color where isWarm(it)
+
+enum Color {
+    Red
+    Blue
+}
+
+value Server(pub port: Int, name: String) {
+    pub fun low(): Int requires port is Low = port
+}
+
+class Bag<T>(xs: List<T>) {
+    pub fun head(): T requires xs is Full<T> = xs[0]
+}
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun isWarm(c: Color): Bool = c == Color.Red
+
+fun open(n: Int): Int
+    requires n is Port
+{
+    return given(n)
+}
+
+fun given(p: Port): Int = p
+
+fun first<T>(xs: List<T>): T
+    requires xs is Full<T>
+{
+    return xs[0]
+}
+
+fun least(xs: List<Int>): Int
+    requires xs is Sorted
+    requires xs is Full<Int>
+{
+    return smallest(xs) + xs[0]
+}
+
+fun smallest(xs: Sorted): Int = if xs.isEmpty then 0 else xs[0]
+
+fun spread(xs: List<Int>): Int
+    requires xs is Ranked
+{
+    return xs[xs.count - 1] - xs[0]
+}
+
+fun sorted(xs: List<Int>, breaks: Bool): List<Int>
+    ensures result is Sorted
+{
+    return if breaks then xs else xs.sorted()
+}
+
+fun grow(xs: inout List<Int>, by: Int)
+    ensures xs is Full<Int> or old(xs) is not Full<Int>
+    ensures xs is Sorted
+{
+    xs.add(by)
+}
+
+fun part(x: f64, of: Name): String
+    requires x is Ratio
+    requires of is Name
+{
+    return "$x of $of"
+}
+
+fun heat(c: Color): Int
+    requires c is Warm
+{
+    return 1
+}
+
+extend List<Int> {
+    fun few(): Int
+        requires self is Sorted
+        requires self is not Full<Int> or count < 9
+    {
+        return count
+    }
+}
+
+fun closed(n: Int): Int
+    requires n is not Port
+{
+    return n
+}
+
+fun shown(what: String, f: () -> Int) {
+    match catchFailure({ f() }) {
+        Ok(n)  -> print("$what $n")
+        Err(e) -> print("$what: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "80".toInt() ?? 0
+    shown("open") { open(n) }
+    shown("open") { open(n - 80) }
+    shown("closed") { closed(n - 80) }
+    shown("closed") { closed(n) }
+    shown("low") { Server(n, "a").low() }
+    shown("low") { Server(n * 100, "a").low() }
+    let xs = List.generate(n / 20) { i -> i + 2 }
+    shown("first") { first(xs) }
+    shown("first") { first(xs.take(n - 80)) }
+    if xs is Sorted {
+        shown("least") { least(xs) }
+        if xs.count > 1 {
+            shown("spread") { spread(xs) }
+        }
+    }
+    let ys: Ranked = Ranked(xs)
+    shown("spread") { spread(ys) }
+    let zs = sorted([3, 1, 2], false)
+    print(smallest(zs))
+    shown("sorted") { sorted([3, 1, 2], true).count }
+    var grown = [n]
+    grow(&grown, 90)
+    print(smallest(grown))
+    shown("grow") {
+        var other = [n]
+        grow(&other, 1)
+        return other.count
+    }
+    shown("part") { part(f64(n) / 100.0, "all").byteCount }
+    shown("part") { part(f64(n), "all").byteCount }
+    let c = if n > 3 then Color.Red else Color.Blue
+    let last = grown
+    shown("few") { last.few() }
+    shown("head") { Bag(xs).head() }
+    shown("head") { Bag(xs.take(n - 80)).head() }
+    if c is Warm {
+        shown("heat") { heat(c) }
+    }
+}

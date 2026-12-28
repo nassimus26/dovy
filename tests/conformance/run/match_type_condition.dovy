@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An arm of a `match` that names a type with a condition (32.8): the arm is
+// taken where the value meets it, and the body knows it.
+
+type Port = Int where 1 <= it and it <= 65535
+type Full<T> = List<T> where it.count > 0
+type Sorted = List<Int> where isOrdered(it)
+type Ratio = f64 where 0.0 <= it and it <= 1.0
+type Name = String where it.byteCount > 0
+type Warm = Color where isWarm(it)
+
+enum Color {
+    Red
+    Blue
+}
+
+value Box(items: List<Int>, name: String)
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun isWarm(c: Color): Bool = c == Color.Red
+
+fun least(xs: Sorted): Int = if xs.isEmpty then 0 else xs[0]
+
+fun first<T>(xs: Full<T>): T = xs[0]
+
+fun greet(name: Name): String = "hello $name"
+
+fun heat(c: Warm): Int = 1
+
+fun kind(xs: List<Int>): String = match xs {
+    is Full<Int> if xs[0] > 90 -> "starts high: ${first(xs)}"
+    Sorted                     -> "sorted from ${least(xs)}"
+    is Full<Int>               -> "starts at ${first(xs)}"
+    else                       -> "empty"
+}
+
+fun share(x: f64): String = match x {
+    Ratio -> "a ratio"
+    else  -> "not one"
+}
+
+fun called(name: String?): String = match name {
+    null         -> "nobody"
+    is Name text -> greet(text)
+    else         -> "no name"
+}
+
+fun boxed(b: Box): String = match b {
+    Box(Sorted, Name)     -> "sorted, named"
+    Box(is Sorted xs, _)  -> "sorted, ${least(xs)}"
+    Box(_, name)          -> "not sorted: $name"
+}
+
+fun door(n: Int): String = match n {
+    is Port -> "port"
+    else    -> "no port"
+}
+
+fun warmth(c: Color): String = match c {
+    Warm -> "warm ${heat(c)}"
+    Blue -> "blue"
+    Red  -> "red"
+}
+
+fun changed(from: List<Int>): String {
+    var xs = from
+    xs.add(5)
+    return match xs {
+        Sorted -> "still sorted: ${least(xs)}"
+        else   -> "not any more"
+    }
+}
+
+fun main() {
+    print(kind([3, 1]))
+    print(kind([1, 3]))
+    print(kind([91, 1]))
+    print(kind([]))
+    print("${share(0.5)}, ${share(1.5)}, ${share(0.0 / 0.0)}")
+    print("${called(null)}, ${called("Ada")}, ${called("")}")
+    print(boxed(Box([1, 2], "a")))
+    print(boxed(Box([1, 2], "")))
+    print(boxed(Box([2, 1], "b")))
+    print("${door(80)}, ${door(0)}")
+    print("${warmth(Color.Red)}, ${warmth(Color.Blue)}")
+    print("${changed([1, 2])}, ${changed([9])}")
+}

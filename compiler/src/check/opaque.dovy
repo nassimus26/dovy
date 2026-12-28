@@ -612,7 +612,15 @@ extend BodyCk {
         match c.said {
             ClauseSaid.Call(k) -> {
                 let args = c.calls[k].args.map { g -> argumentName(g, p) }
-                if args.all({ a -> a != null }) {
+                let of = c.calls[k].of
+                if of != "" {
+                    for (i, g) in c.calls[k].args.indexed() {
+                        let it = args[i]
+                        if g.param != -2 and it != null and test == null {
+                            test = "$it is $of"
+                        }
+                    }
+                } else if args.all({ a -> a != null }) {
                     test = "${c.calls[k].name}(${args.map({ a -> a ?? "" }).join(", ")})"
                 }
             }
