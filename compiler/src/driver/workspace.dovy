@@ -312,6 +312,10 @@ pub fun workspaceMembers(path: String, group: String?, package: String?): Result
         }
         return Ok(null)
     }
+    // A name that is no folder would stand for the whole workspace above it.
+    if not fs.exists(path) {
+        return Err("cannot open $path: ${notFound(path)}")
+    }
     let dir = absolute(path)
     var virtualRoot = false
     var at = dir

@@ -1973,6 +1973,8 @@ pub(crate) fn workspace_members(
         }
         return Ok(None);
     }
+    // A name that is no folder would stand for the whole workspace above it.
+    std::fs::metadata(&dir).map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
     let dir = std::path::absolute(&dir).map_err(|e| e.to_string())?;
     let nearest = dir.ancestors().find(|d| d.join("dovy.toml").is_file());
     let virtual_root = nearest.is_some_and(dovy_pkg::workspace::is_virtual);
