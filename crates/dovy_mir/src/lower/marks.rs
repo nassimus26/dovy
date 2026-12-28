@@ -12,7 +12,7 @@ use dovy_hir::{ExprId, ExprKind, FnMarks, Ty};
 use super::closure::Slot;
 use super::{FnLower, Lower};
 use crate::effects::{Held, Known, ListOp, Lock, Marks, What};
-use crate::lockorder::LAZY;
+use crate::lockorder::{INSTANCE, LAZY};
 use crate::{FuncId, Function, LocalId, MTy, Operand, Place, TypeInfoId};
 
 /// What a reference let go of was to.
@@ -88,11 +88,35 @@ impl Lower<'_> {
         {
             return Vec::new();
         }
-        let of = |p: &hir::Param| {
+        let mut of = |p: &hir::Param| {
             let ty = self.tys.subst(p.ty, subst);
-            self.tys.adt_of(ty).map(|(a, _)| a.0)
+            let (a, args) = self.tys.adt_of(ty)?;
+            let args = args.to_vec();
+            Some(self.lock_class(a, args))
         };
-        def.params.iter().take(2).map(of).collect()
+        def.params.iter().take(2).map(&mut of).collect()
+    }
+
+    /// The number of a class with a lock, for the order of the locks: one
+    /// for each set of type arguments, as a `Store<Int>` is no
+    /// `Store<String>`. One with subclasses or a superclass has one for all.
+    fn lock_class(&mut self, adt: hir::AdtId, args: Vec<Ty>) -> u32 {
+        if args.is_empty() || self.hir.locks.kin.contains_key(&adt.0) {
+            return adt.0;
+        }
+        match self.tys.app(adt, args) {
+            Ty::App(id) => INSTANCE + id.0,
+            _ => adt.0,
+        }
+    }
+
+    /// The class whose lock the instance `f` with the types `subst` takes,
+    /// as [`Lower::lock_class`] has it.
+    pub(super) fn locked_of(&mut self, f: hir::FuncId, subst: &[(hir::ParamId, Ty)]) -> Option<u32> {
+        let a = hir::effects::lock_of(self.hir, f)?;
+        let given = |p: &hir::ParamId| subst.iter().find(|(q, _)| q == p).map(|(_, t)| *t);
+        let args: Option<Vec<Ty>> = self.hir.adt(a).generics.iter().map(given).collect();
+        Some(args.map_or(a.0, |args| self.lock_class(a, args)))
     }
 
     /// The class with a lock whose method `f` is.
@@ -175,6 +199,7 @@ impl Lower<'_> {
                     }
                 }
             };
+            let several = blocks.len() > 1;
             let mut runs: Vec<FuncId> = Vec::new();
             for i in blocks {
                 let info = &self.program.type_infos[i.0 as usize];
@@ -182,6 +207,9 @@ impl Lower<'_> {
             }
             runs.sort_by_key(|f| f.0);
             runs.dedup();
+            if several {
+                self.program.let_go_several.extend(&runs);
+            }
             self.program.let_go.push(runs);
         }
     }
