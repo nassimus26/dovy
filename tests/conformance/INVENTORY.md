@@ -17,7 +17,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.2 Primitive types | run/bigint.dovy, run/char_conversions.dovy, run/decimal.dovy, run/explicit_overflow.dovy, run/integer_wrapping.dovy, errors/integer_literals_too_large.dovy |
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
-| 2.5 Classes *(Locked)* | run/map_key_by_identity.dovy |
+| 2.5 Classes *(Locked)* | none |
 | 2.6 Enums | run/enum_backing.dovy, run/enum_payload_word_or_reference.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
 | 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
@@ -112,7 +112,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.3 Structured concurrency | run/failing_holder_cancels.dovy, run/http_failing_owner.dovy, run/par_errors.dovy, run/scopes.dovy, run/structured_concurrency.dovy, run/task_drop_moves.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/await_end.dovy, run/cancellation.dovy, run/late_cancellation.dovy, run/timeout_cancelled_from_outside.dovy, run/use_close_cancelled.dovy, run/wait_cancel.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy, errors/memory_safety.dovy, errors/shared_channel.dovy, errors/shared_handed.dovy |
-| 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/dyn_shared_class.dovy, run/function_effects.dovy, run/lock_order_kept_function.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/lock_given_function.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_alloc_fail.dovy, errors/no_alloc_given.dovy, errors/no_suspend.dovy, errors/shared_generic.dovy, errors/shared_inferred.dovy |
+| 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/dyn_shared_class.dovy, run/function_effects.dovy, run/function_types_apart.dovy, run/lock_order_kept_function.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/lock_given_function.dovy, errors/lock_given_to_function.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_alloc_fail.dovy, errors/no_alloc_given.dovy, errors/no_suspend.dovy, errors/shared_generic.dovy, errors/shared_inferred.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy, run/wait_condition_values.dovy |
 | 11.9 Context values | run/context_full.dovy, run/context_own_fiber.dovy, run/context_plain_values.dovy, run/context_transaction.dovy, run/scopes.dovy, errors/context_requires.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 85% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-194 of 379 sections named; 187 programs name no section.
+193 of 379 sections named; 188 programs name no section.
