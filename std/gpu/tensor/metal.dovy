@@ -285,12 +285,31 @@ lazy let TENSOR_CODES: List<KernelCode> = List.generate(16) { i ->
     tensorCode(i & 2 != 0, i & 1 != 0, if i & 4 != 0 then SMALL_PIECE else PIECE, i & 8 != 0)
 }
 
-// Whether a product is worth its inputs' copies in `bf16`: each costs a read
-// and a write of an input, against a product that takes about half the time
-// in `bf16`, so the result must be large next to its inputs and the sums
-// long. A guess to be measured, not a measurement.
-fun lowWorth(s: Product, blocks: Int): Bool =
-    s.k >= 64 and s.m * s.n >= 64 * (s.m + s.n) and blocks * s.m * s.n * s.k >= 1 << 23
+// Whether a product of `results` elements, sums of `k` terms, is worth
+// copies of its inputs, `copied` elements, in `bf16`. The product itself then
+// takes 0.35 to 0.5 of its time. That pays for queueing two copies from some
+// ten million multiply-adds, and for the copies where each element is used
+// about 64 times. Matrices too large for the GPU's cache go at the memory's
+// speed: a copy costs twice as much, and writing an element of the result
+// takes as long as some 48 terms, which `bf16` does not make shorter.
+// Measured on an M5 Pro (`bench/ai/gpu/mixed.dovy`).
+fun lowWorth(results: Int, k: Int, copied: Int): Bool = if results + copied < CACHED {
+    results * k >= (10 << 20) + 64 * copied
+} else {
+    results * (k - 48) >= (10 << 20) + 128 * copied
+}
+
+// The elements of a product's three matrices that the cache still holds.
+const CACHED: Int = 6 << 20
+
+// `DOVY_METAL_MIXED=always` takes `bf16` for every product, to time it.
+lazy let lowAlways: Bool = (os.env("DOVY_METAL_MIXED") ?? "") == "always"
+
+/// Whether a product for the matrix hardware, of `results` elements that are
+/// sums of `k` terms, reads `a` and `b` through copies in `bf16`: in mixed
+/// precision, where it pays.
+internal fun readsLow(a: GpuSlice<f32>, b: GpuSlice<f32>, results: Int, k: Int, on: Device): Bool =
+    on.mixedPrecision and (lowAlways or lowWorth(results, k, a.count + b.count)) and mixedRefusal(on) == ""
 
 // How a product is shared out on the matrix hardware: the side of a block's
 // piece of the result, and the SIMD groups that each sum a part of its terms.
@@ -437,9 +456,7 @@ internal fun attentionByProducts(on: Device): Bool = matrixUnits(on) and not fus
 
 lazy let fusedAsked: Bool = (os.env("DOVY_METAL_FUSED_ATTENTION") ?? "") == "1"
 
-/// Launches it.
-internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device) {
-    let tensors = fitsTensors(s, on)
-    let low = tensors and on.mixedPrecision and lowWorth(s, blocks) and mixedRefusal(on) == ""
-    done(launchSimd(tensors, a, b, c, bias, held, raw, s, blocks, on, low))
+/// Launches it, with `low` reading `a` and `b` through copies in `bf16`.
+internal fun simdProduct(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias: GpuSlice<f32>, held: GpuSlice<f32>, raw: GpuSlice<f32>, s: Product, blocks: Int, on: Device, low: Bool) {
+    done(launchSimd(fitsTensors(s, on), a, b, c, bias, held, raw, s, blocks, on, low))
 }

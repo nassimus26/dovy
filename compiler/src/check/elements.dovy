@@ -119,7 +119,10 @@ extend BodyCk {
     // `ps[i].x = v` on an element that is a value: the element is taken
     // out, changed and stored again. Its index is computed once.
     internal fun elementAssign(node: Int, lhs: Int, rhs: Int, op: Int): Stmt? {
-        let element = elementNode(lhs)
+        var element = elementNode(lhs)
+        if element >= 0 and objectElement(element) {
+            element = -1
+        }
         let start = ck.errors.count
         let mark = givenLocals.count
         var stmts: List<Stmt> = []
@@ -191,6 +194,41 @@ extend BodyCk {
         read.a = local
         body.exprs[inner].a = body.exprs.count - 1
         return Taken(element, local, Stmt(S_LET, local, at, -1))
+    }
+
+    // Whether `element` (`xs[f()]`) is an object of a list: it is not
+    // stored again, so its index is computed once where it stands, after
+    // the list is read (25.5).
+    fun objectElement(element: Int): Bool {
+        let kids = tree.nodes(element)
+        if kids.count == 0 or not quiet(kids[0]) {
+            return false
+        }
+        var computed = false
+        for i in 1..<kids.count {
+            if tree.kinds[kids[i]] == Kind.ARG {
+                for n in tree.nodes(kids[i]) {
+                    if tree.kinds[n] != Kind.LITERAL and not replayable(n) {
+                        computed = true
+                    }
+                }
+            }
+        }
+        if not computed {
+            return false
+        }
+        let probe = ck.errors.count
+        let held = ty(expr(kids[0], INFER))
+        while ck.errors.count > probe {
+            ck.errors.removeLast()
+        }
+        let list = preludeAdt("List")
+        if types.adtOf(held) < 0 or types.adtOf(held) != list {
+            return false
+        }
+        let args = types.argsOf(held)
+        let of = if args.count > 0 then types.adtOf(args[0]) else -1
+        return of >= 0 and of != list and program.adts[of].kind == AdtKind.Class
     }
 
     // The index expressions of `element` (`xs[f()]`) that cannot be

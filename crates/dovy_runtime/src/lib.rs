@@ -27,6 +27,7 @@ mod ffi;
 mod fiber;
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 mod flight;
+mod freed;
 mod fs;
 mod half;
 mod io;
@@ -497,6 +498,9 @@ fn load(h: *mut Header) -> u64 {
 /// With `DOVY_CHECK_LEAKS` set, a program that ends with blocks still
 /// allocated fails: the conformance suite runs this way.
 fn check_leaks() {
+    if counts_live() {
+        freed::check_all();
+    }
     let live = LIVE.load(Ordering::Acquire);
     if live != 0 && sys::env_set(b"DOVY_CHECK_LEAKS\0") {
         let mut buf = [0u8; 64];
@@ -541,7 +545,7 @@ pub unsafe extern "C" fn dovy_rt_retain(block: *mut u8) {
     }
     if atomic(c) {
         if count_of(h).fetch_add(1, Ordering::Relaxed) & STRONG == 0 {
-            retained_dying();
+            retained_dying(h);
         }
         if leaks::listing() {
             leaks::retained(block);
@@ -549,7 +553,7 @@ pub unsafe extern "C" fn dovy_rt_retain(block: *mut u8) {
         return;
     }
     if c & STRONG == 0 {
-        retained_dying();
+        retained_dying(h);
     }
     // SAFETY: guaranteed by the caller; only this thread uses the block.
     // In use again: no longer a candidate for a garbage cycle.
@@ -560,7 +564,11 @@ pub unsafe extern "C" fn dovy_rt_retain(block: *mut u8) {
 /// fields stored a reference to it, which would outlive it (chapter
 /// 10.12). Nothing can bring a dying object back.
 #[cold]
-fn retained_dying() -> ! {
+fn retained_dying(h: *mut Header) -> ! {
+    // SAFETY: the header that was read to find that the object dies.
+    if unsafe { freed::is_kept(h) } {
+        freed::used();
+    }
     sys::write_stderr(b"failure: an object being destroyed was stored: its `close()` kept a reference to `self`\n");
     sys::exit(FAILURE_STATUS)
 }
@@ -677,6 +685,22 @@ pub unsafe extern "C" fn dovy_rt_release_exact(
     unsafe { release(block, list.cast()) }
 }
 
+/// Free a block in a run that checks for leaks: another one, freed
+/// earlier, is given back in its place ([`freed`]).
+///
+/// # Safety
+/// As for `dovy_rt_free_dead`.
+#[cold]
+unsafe fn free_later(block: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let out = freed::keep(block);
+        if !out.is_null() {
+            pool::dealloc(out);
+        }
+    }
+}
+
 /// Free a block whose only reference, a plain strong one, was given up
 /// and whose contents were released: what a drop function of the release
 /// backend does for a field's instance it destroyed in place.
@@ -694,6 +718,8 @@ pub unsafe extern "C" fn dovy_rt_free_dead(block: *mut u8) {
         if leaks::listing() {
             leaks::remove(block);
         }
+        // SAFETY: guaranteed by the caller.
+        return unsafe { free_later(block) };
     }
     // SAFETY: guaranteed by the caller.
     unsafe { pool::dealloc(block) };
@@ -715,6 +741,8 @@ pub unsafe extern "C" fn dovy_rt_free_class(block: *mut u8, class: usize) {
         if leaks::listing() {
             leaks::remove(block);
         }
+        // SAFETY: guaranteed by the caller.
+        return unsafe { free_later(block) };
     }
     // SAFETY: guaranteed by the caller; a block of a size class came from
     // the pool.
@@ -748,6 +776,8 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
                 if leaks::listing() {
                     leaks::remove(block);
                 }
+                // SAFETY: no reference to the block is left.
+                return unsafe { free_later(block) };
             }
             // SAFETY: no reference to the block is left.
             unsafe { pool::dealloc(block) };
@@ -868,6 +898,8 @@ unsafe fn weak_release(block: *mut u8) {
             if leaks::listing() {
                 leaks::remove(block);
             }
+            // SAFETY: no reference to the block is left.
+            return unsafe { free_later(block) };
         }
         // SAFETY: no reference to the block is left.
         unsafe { pool::dealloc(block) };
@@ -1048,7 +1080,8 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
         }
         let cap = if need > cap { need.max(cap + cap / 2).max(4) } else { cap };
         if unique {
-            let new = pool::realloc(old, LIST_HEAD + cap * size);
+            let bytes = LIST_HEAD + cap * size;
+            let new = if counts_live() { freed::grow(old, bytes) } else { pool::realloc(old, bytes) };
             if new.is_null() {
                 out_of_memory();
             }

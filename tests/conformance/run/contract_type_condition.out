@@ -1,0 +1,34 @@
+open 80
+open: `open` requires `n is Port`: n is 0
+closed 0
+closed: `closed` requires `n is not Port`: n is 80
+low 80
+low: `low` requires `port is Low`: port is 8000
+first 2
+first: `first` requires `xs is Full<T>`: xs.count is 0
+least 4
+spread 3
+spread 3
+1
+sorted: `sorted` ensures `result is Sorted`
+80
+grow: `grow` ensures `xs is Sorted`
+part 10
+part: `part` requires `x is Ratio`: x is 80
+width 2
+width: `width` requires `p is Span`: p.low is 80, p.high is 78
+inside 7
+inside: `inside` requires `p is Wide`: p.low is 80, p.high is 82
+dot 81
+dot: `dot` requires `d is Red`: d.color is Red, d.at.low is 80, d.at.high is 81, d.port is 0
+dot: `dot` requires `d is Red`: d.color is Blue, d.at.low is 80, d.at.high is 81, d.port is 80
+size 80
+size: `size` requires `s is Round`: s.kind is not a `Circle`
+80
+2
+half 40
+half: `half` requires `n is Even`: n is 81
+few 2
+head 2
+head: `head` requires `xs is Full<T>`: xs.count is 0
+heat 1

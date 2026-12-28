@@ -134,6 +134,9 @@ call it (`Pass::called`, `LockPass.called`); `Step::Value` opens what is given t
 a function value not known. One gap is left: a parameter put in a list whose
 elements the method gives to another function value (`[f].forEach(h)`) is not
 followed, since a rule by type would refuse the methods that only keep it.
+Spec 11.6 says so. A check at run time would cost each locked call a count, in both
+runtimes, and need to know which methods may wait (`@ParksLocked`, the generic
+classes of `std`): not worth it for a lock held longer, which breaks nothing.
 Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
 go of) are found on the lowered program: `Effect::Park` in both `effects`
 files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
@@ -220,7 +223,9 @@ calls as they are. A change in place is proved from what the operation says of t
 properties, extensions and members of traits are built: `conds::inherit` (`conds.rs`,
 `inheritConds` in `hir/conds.dovy`) holds an implementation or an override to what it
 stands for, and gives what the compiler writes for `by` the same conditions; a function
-wrapped by an annotation is refused there. A broken condition of a field in a decoder or in `T.checked` is noted
+wrapped by an annotation hands its plain conditions to its `$body` (`asks_too`), and the
+others are refused. `check/guard.rs` (`check/guard.dovy`) runs the guard of a field for the
+writes that are not `=`: a tuple, `inout`, a change of a part. A broken condition of a field in a decoder or in `T.checked` is noted
 by `__unmet` (`check/unmet.rs`, `check/unmet.dovy`) and the constructor ends by
 `__unmade`; `made` in `std/validation` catches it, and `std/json/broken.dovy` reads the
 document again for the other violations. A field of
@@ -2302,7 +2307,9 @@ that compares their dumps.
      DOVY_RUNTIME_CARGO=<a rustup cargo with that target>; Homebrew's
      has no wasm std. wasm-ld: `brew install lld` or DOVY_WASM_LD.
      Test: `cargo test --release -p dovy_cli --test web` (skips, saying
-     why, without the runtime, wasm-ld, Node 22 or Chrome; Node 26 for
+     why, without the runtime, wasm-ld, Node 22 or Chrome; on a Mac it
+     uses WebKit too, by `tests/web/webkit.swift`, a window with no
+     Promise Integration, which Safari 27 has; Node 26 for
      the programs that wait; DOVY_WEB_REQUIRED=1 makes a skip a failure).
      CI runs it in the "cross builds from linux-x64" job (main and runs
      started by hand). Releases after 0.5.0 carry the runtime
@@ -2398,6 +2405,16 @@ that compares their dumps.
    tests in metal_test.dovy, which also pass in the iOS Simulator
    (`ui/metal/sim-test.sh`; the Simulator's Metal asserts on binary
    archives, so `openArchive` skips them when SIMULATOR_UDID is set).
+
+   The macOS shell draws with Metal by default (28 December);
+   `DOVY_UI_RENDERER=cpu` keeps the CPU for a run, and a Mac where Metal
+   does not start falls back to it. `AppWindow` paces at the screen's
+   `maximumFramesPerSecond` with Metal, at 60 on the CPU. Memory, hello-mac
+   (release, 520x320, 1x): about 35 MB settled against 24 on the CPU, and
+   about 124 MB for the first second. That start is the system's Metal
+   driver: a Swift window that only clears a CAMetalLayer has the same
+   85 MB of "owned unmapped (graphics)" (107 MB in all, then 21), and a
+   command queue of 2 buffers instead of 64 does not change it.
 
    iOS (21 Dec). Targets `ios-arm64` (aarch64-apple-ios) and
    `ios-arm64-sim` (aarch64-apple-ios-sim), `os == "ios"` in `@When`

@@ -1375,6 +1375,8 @@ annotation Audited on Function {
 
 The block also reads `call.args`, calls the original with others (`call.proceedWith(args)`), and knows the object it is called on (`call.receiver`) and its type (`target.declaringType`). It wraps methods, static functions, extensions and generic functions alike.
 
+The types of the function still hold. When `fun open(p: Port)` asks for a `Port` (`type Port = Int where 1 <= it and it <= 65535`), the arguments given to `proceedWith` and the value the block gives back are tested against the types written on the function, so an annotation cannot pass a 0 where a `Port` is asked.
+
 An annotation marked `@Switchable` can be turned off by the program's configuration, by profile. `@Cached` is one, so a developer sees fresh results while production keeps its cache:
 
 ```toml

@@ -1,0 +1,29 @@
+error: `even` is wrapped by an annotation, and its `requires` or `ensures` calls a predicate, which is not checked yet
+  --> contract_wrapped.dovy:21:5
+   |
+21 | fun even(n: Int): Int
+   |     ^^^^
+   |
+help: write `require(...)` in the body (32.16)
+error: `requires` is not checked yet on a function with `@Get`
+  --> contract_wrapped.dovy:37:5
+   |
+37 |     requires n > 0
+   |     ^^^^^^^^^^^^^^
+   |
+help: write `require(...)` in the body (32.16)
+error: `half` requires `n > 0`, which never holds here: `n` is 0
+  --> contract_wrapped.dovy:43:11
+   |
+43 |     print(half(0))
+   |           ^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `first` reads its types while compiling, and its `requires` or `ensures` is not checked yet
+  --> contract_wrapped.dovy:44:11
+   |
+44 |     print(first([1]))
+   |           ^^^^^^^^^^
+   |
+help: leave the clauses out, and write `require(...)` in the body (32.16)
+error: could not compile `contract_wrapped`: 4 errors

@@ -231,8 +231,9 @@ pub fn lower_for(
             unoptimized.push(func.clone());
         }
         if !raw {
+            let owners = crate::moved::owners(&func);
             crate::opt::moves(&mut func);
-            crate::moved::last_uses(&l.program, &mut func);
+            crate::moved::last_uses(&l.program, &mut func, owners);
         }
         l.program.functions.push(func);
     }
@@ -249,10 +250,16 @@ pub fn lower_for(
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     if !raw {
+        crate::moved::fields_taken(&mut l.program);
         crate::lent::uncounted(&mut l.program);
     }
     l.find_let_go();
     l.program.locks = l.hir.locks.clone();
+    for f in &l.program.functions {
+        if let Some(a) = f.marks.object.filter(|a| *a >= crate::lockorder::LAZY && f.marks.of.is_some()) {
+            l.program.locks.names.insert(a, f.name.clone());
+        }
+    }
     if crate::recorded_build() {
         l.mark_seen();
     }

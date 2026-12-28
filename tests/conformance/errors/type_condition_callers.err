@@ -18,7 +18,7 @@ error: `Port` has a condition, which is not checked here yet
 15 | fun bind(port: Port): Int = port
    |                ^^^^
    |
-help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)
 error: `main` takes no parameters, or one: the command-line arguments
   --> type_condition_callers.dovy:25:5
    |
@@ -32,5 +32,5 @@ error: `Port` has a condition, which is not checked here yet
 25 | fun main(port: Port) {
    |                ^^^^
    |
-help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)
 error: could not compile `type_condition_callers`: 5 errors

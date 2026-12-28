@@ -7,9 +7,9 @@
 // calls through function values and method tables, what their types say.
 
 import check.{E_LOCAL, E_FIELD, PARKS}
-import hir.{AdtKind, FuncKind}
+import hir.{AdtKind, FuncKind, SOURCE_LAZY_GETTER}
 import mir.Held as HeldMark
-import mir.{Function, Known, ListOp, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
+import mir.{Function, LAZY, Known, ListOp, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
 import types.{Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
 
 lazy let CONTEXT_CELL: String = hexOf("ContextCell.")
@@ -39,6 +39,14 @@ extend Lower {
         if func.object >= 0 and not ownLock(func.object) {
             func.lockOf = hir.adts[func.object].name
             func.parksLocked = hir.parksLocked.contains(f)
+        }
+        // A `lazy let` is computed by the first fiber that reads it, while
+        // the others wait: a lock held while that is done. Those of the
+        // prelude are computed from nothing of the program's.
+        if cx.source(f).kind == SOURCE_LAZY_GETTER and cx.source(f).file != preludeFile {
+            func.object = LAZY + f
+            func.lockOf = name
+            func.parksLocked = true
         }
     }
 

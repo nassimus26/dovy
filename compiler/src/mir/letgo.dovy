@@ -202,6 +202,7 @@ internal class LetGo(program: Program) {
         }
         let f = program.functions[i]
         moveIn(program, f)
+        takeFields(program, f)
         let body = letGoBody(f, keeps)
         bodies[i] = body
         return body

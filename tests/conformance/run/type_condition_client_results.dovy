@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types with a condition in what the functions of an `@HttpClient` give
+// (32.2, 24.5): an answer that does not meet it is an `Err` that tells
+// where, and what comes out of an `Ok` is known to meet it.
+
+import http.{Server, HttpError}
+import web
+
+type Port = Int where 1 <= it and it <= 65535
+type Few = List<Port> where it.count in 1..3
+type Name = String where it.byteCount > 0
+type Ports = List<Port>
+
+@Controller("/x")
+shared class Api() {
+    @Get("/port")
+    fun port(@Query n: Int): Int = n
+
+    @Get("/none")
+    fun none(@Query n: Int): Int? = if n > 0 { n } else { null }
+
+    @Get("/list")
+    fun list(@Query n: Int): List<Int> = [80, n]
+
+    @Get("/name")
+    fun name(@Query n: String): String = n
+}
+
+@HttpClient
+trait Remote {
+    @Get("/x/port")
+    fun port(@Query n: Int): Result<Port>
+
+    @Get("/x/none")
+    fun none(@Query n: Int): Result<Port?>
+
+    @Get("/x/list")
+    fun list(@Query n: Int): Result<Ports>
+
+    @Get("/x/list")
+    fun few(@Query n: Int): Result<Few>
+
+    @Get("/x/name")
+    fun name(@Query n: String): Result<Name>
+
+    @Get("/x/port")
+    fun plain(@Query n: Int): Result<Int>
+}
+
+fun low(p: Port): Bool = p < 1024
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let router = Api().router()
+    let serving = async { server.serve(router, connections = 13) }
+    let client = RemoteClient("http://127.0.0.1:${server.port}")
+    print(client.port(80))
+    print(client.port(0))
+    print(client.none(80))
+    print(client.none(0))
+    print(client.none(70000))
+    print(client.list(1))
+    print(client.list(0))
+    print(client.few(1))
+    print(client.few(0))
+    print(client.name("a \"b\""))
+    print(client.name(""))
+    print(client.plain(0))
+    match client.port(80) {
+        Ok(p) -> print(low(p))
+        Err(e) -> print(e)
+    }
+    let _ = await serving
+    return Ok(())
+}

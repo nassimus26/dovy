@@ -913,6 +913,9 @@ pub struct TraitDef {
     /// The traits it extends (`trait Collection<T> : Iterable<T>`), in
     /// terms of its own type parameters (chapter 5.2).
     pub supers: Vec<TraitRef>,
+    /// What the type arguments of each of `supers` meet, as written:
+    /// `Port` in `trait Ports : Source<Port>` (32.2).
+    pub super_conds: Vec<Vec<within::Within>>,
     /// The fields in its header (chapter 5.3): each implementing type
     /// holds them first, in this order.
     pub fields: Vec<FieldDef>,

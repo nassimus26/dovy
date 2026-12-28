@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The function a `Cache` runs under its lock is under it too when another
 // function gives it on (chapter 11.6).
 import collections.Cache
