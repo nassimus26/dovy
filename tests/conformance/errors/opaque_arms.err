@@ -1,0 +1,43 @@
+error: `need` requires `x is Sorted`, which is not known here
+  --> opaque_arms.dovy:24:13
+   |
+24 |             need(k) + need(m)
+   |             ^^^^^^^
+   |
+help: test it before the call: `if k is Sorted { ... }`, or `require(k is Sorted)`
+error: `need` requires `x is Sorted`, which is not known here
+  --> opaque_arms.dovy:30:20
+   |
+30 |     m is Sorted -> need(o)
+   |                    ^^^^^^^
+   |
+help: test it before the call: `if o is Sorted { ... }`, or `require(o is Sorted)`
+error: `need` requires `x is Sorted`, which is not known here
+  --> opaque_arms.dovy:38:13
+   |
+38 |             need(k)
+   |             ^^^^^^^
+   |
+help: test it before the call: `if k is Sorted { ... }`, or `require(k is Sorted)`
+error: `need` requires `x is Sorted`, which is not known here
+  --> opaque_arms.dovy:40:17
+   |
+40 |         else -> need(l)
+   |                 ^^^^^^^
+   |
+help: test it before the call: `if l is Sorted { ... }`, or `require(l is Sorted)`
+error: `need` requires `x is Sorted`, which is not known here
+  --> opaque_arms.dovy:45:10
+   |
+45 |     n -> need(n) + need(l)
+   |          ^^^^^^^
+   |
+help: test it before the call: `if n is Sorted { ... }`, or `require(n is Sorted)`
+error: `need` requires `x is Sorted`, which is not known here
+  --> opaque_arms.dovy:45:20
+   |
+45 |     n -> need(n) + need(l)
+   |                    ^^^^^^^
+   |
+help: test it before the call: `if l is Sorted { ... }`, or `require(l is Sorted)`
+error: could not compile `opaque_arms`: 6 errors
