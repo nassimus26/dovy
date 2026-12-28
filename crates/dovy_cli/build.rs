@@ -146,6 +146,15 @@ fn build_runtime_with(
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER");
     }
+    // The outer build's flags (coverage, sanitizers) are not meant for the
+    // runtime that ships inside every Dovy program.
+    command.env_remove("CARGO_ENCODED_RUSTFLAGS").env_remove("RUSTFLAGS").env_remove("CARGO_BUILD_RUSTFLAGS");
+    if target.contains("linux") {
+        // The profiler finds the Dovy function that called the runtime by
+        // its frame record. Rust writes none on Linux unless told to, and
+        // an allocation would then count for that function's caller.
+        command.env("RUSTFLAGS", "-C force-frame-pointers=yes");
+    }
     let status = command
         .arg("build")
         .arg("--release")
@@ -156,11 +165,6 @@ fn build_runtime_with(
         .arg(target)
         .arg("--target-dir")
         .arg(target_dir)
-        // The outer build's flags (coverage, sanitizers) are not meant for
-        // the runtime that ships inside every Dovy program.
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_BUILD_RUSTFLAGS")
         .env_remove("CARGO_TARGET_DIR")
         .status()
         .expect("could not run cargo to build the Dovy runtime");
