@@ -9,11 +9,13 @@
 //! costs far more than this look, and most bodies have no such group. The
 //! compiler written in Dovy does the same (`compiler/src/check/near.dovy`).
 
+use std::collections::HashSet;
+
 use super::inferred::infers;
 use super::stated::{Counted, counted_after, is_bound, is_counted};
 use super::{BodyCk, field_of, is_list, keeps_floats};
 use crate::effects::children;
-use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
+use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
 
 pub(super) struct Near {
     /// The groups: a local leads to another one of its group, or is itself.
@@ -23,6 +25,8 @@ pub(super) struct Near {
     /// A test names no local, and what a function says of its result could
     /// settle it.
     whole: bool,
+    /// With the operations, those that are read whatever they name.
+    read: Vec<ExprId>,
 }
 
 impl Near {
@@ -67,8 +71,13 @@ impl Near {
     /// result, which is then followed whole.
     pub fn of(ck: &BodyCk) -> Option<Near> {
         let count = ck.body.locals.len();
-        let mut near =
-            Near { leads: (0..count).collect(), said: vec![0; count], asked: vec![false; count], whole: false };
+        let mut near = Near {
+            leads: (0..count).collect(),
+            said: vec![0; count],
+            asked: vec![false; count],
+            whole: false,
+            read: Vec::new(),
+        };
         for m in &ck.met {
             near.say(&[m.0], false, 1);
         }
@@ -248,8 +257,111 @@ impl Near {
     /// to settle, or end the code around them: the others change nothing.
     pub fn matters(&self, ck: &BodyCk, root: ExprId) -> Vec<bool> {
         let mut found = vec![false; ck.body.exprs.len()];
+        for e in &self.read {
+            found[e.0 as usize] = true;
+        }
         self.name(ck, root, &|l| self.has(l), &mut found);
         found
+    }
+
+    /// Whether an operation could be proved not to fail, or a test settled.
+    pub fn has_work(&self) -> bool {
+        !self.read.is_empty() || self.has_any()
+    }
+
+    /// The tests are not to be settled, and only say what they say.
+    pub fn leave_tests(&mut self) {
+        self.asked.fill(false);
+    }
+
+    /// Asks the same of the calls of `asking`.
+    pub fn ask_calls(&mut self, ck: &BodyCk, asking: &HashSet<FuncId>) {
+        for (at, x) in ck.body.exprs.iter().enumerate() {
+            let ExprKind::Call { func, args, .. } = &x.kind else { continue };
+            if asking.contains(func) {
+                self.read.push(ExprId(at as u32));
+                for a in args {
+                    let mut of = Vec::new();
+                    if reads(ck, a.1, &mut of) {
+                        self.say(&of, true, 2);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Asks the same of the operations of the body that can fail: one is
+    /// proved by its own numbers, by the type of what it names, or by what
+    /// else is said of that.
+    pub fn ask_operations(&mut self, ck: &BodyCk) {
+        let own = super::callers::asks_callers(ck.cx, ck.func);
+        for (at, x) in ck.body.exprs.iter().enumerate() {
+            let e = ExprId(at as u32);
+            let int = matches!(x.ty, Ty::Int(_));
+            match &x.kind {
+                ExprKind::Call { func, receiver: Some(r), args, .. }
+                    if matches!(ck.cx.hir.func(*func).name.as_str(), "List.get" | "List.set") && !args.is_empty() =>
+                {
+                    // It says one thing itself, once it is done.
+                    self.operation(ck, e, &[*r, args[0].1], (0, matches!(ck.kind(*r), ExprKind::ListLit(_))), own);
+                }
+                ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) if int => {
+                    self.operation(ck, e, &[*a, *b], (1, small(ck, *a) || small(ck, *b)), own);
+                }
+                ExprKind::Binary(BinOp::Div | BinOp::Rem, a, b) if int => self.division(ck, e, *a, *b, own),
+                ExprKind::Unary(UnOp::Neg, a) if int => self.operation(ck, e, &[*a], (1, small(ck, *a)), own),
+                ExprKind::Builtin(Builtin::Convert, args) if int && args.len() == 1 => {
+                    self.operation(ck, e, &[args[0]], (0, small(ck, args[0])), own);
+                }
+                ExprKind::Block { stmts, .. } => {
+                    for s in stmts {
+                        let Stmt::CompoundAssign { target, op, value } = *s else { continue };
+                        if !matches!(ck.ty(target), Ty::Int(_)) {
+                            continue;
+                        }
+                        match op {
+                            BinOp::Div | BinOp::Rem => self.division(ck, e, target, value, own),
+                            _ => self.operation(ck, e, &[target, value], (1, small(ck, value)), own),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The operation `e` on `parts` can be proved when each is a sum: with
+    /// something else said of what they name, or by the types when that can
+    /// be `enough`. It says nothing itself but `times` things.
+    fn operation(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId], (times, enough): (u32, bool), own: bool) {
+        let mut of = Vec::new();
+        if !parts.iter().all(|p| reads(ck, *p, &mut of)) {
+            return;
+        }
+        let twice = (1..of.len()).any(|i| of[..i].contains(&of[i]));
+        let by_type = |l: &LocalId| match ck.body.locals[l.0 as usize].ty {
+            Ty::Int(t) => i128::from(i64::MIN) != t.min() || own && ck.body.params.contains(l),
+            _ => true,
+        };
+        let enough = enough || twice || of.iter().any(by_type) || parts.iter().any(|p| tells(ck, *p));
+        if of.is_empty() || enough {
+            self.read.push(e);
+        }
+        self.say(&of, true, if enough { 2 } else { times });
+    }
+
+    /// The same of a division of `a` by `b`, which only `b` can make fail,
+    /// but for the least number by `-1`.
+    fn division(&mut self, ck: &BodyCk, e: ExprId, a: ExprId, b: ExprId, own: bool) {
+        let mut of = Vec::new();
+        if reads(ck, b, &mut of) {
+            reads(ck, a, &mut of);
+            let enough = of.is_empty() || matches!(ck.kind(b), ExprKind::Lit(_)) || own || tells(ck, b);
+            if enough {
+                self.read.push(e);
+            }
+            self.say(&of, true, if enough { 2 } else { 1 });
+        }
     }
 
     /// Notes in `found` the expressions of `root` that name a local `is`
@@ -267,13 +379,25 @@ impl Near {
                     }
                     _ => false,
                 };
-                found[e.0 as usize] = own || ck.ty(e) == Ty::Never;
+                found[e.0 as usize] |= own || ck.ty(e) == Ty::Never;
                 todo.push((e, parent, true));
                 todo.extend(children(&ck.body, e).into_iter().map(|c| (c, Some(e), false)));
             } else if let Some(p) = parent.filter(|_| found[e.0 as usize]) {
                 found[p.0 as usize] = true;
             }
         }
+    }
+}
+
+/// Whether the sum `e` may be a small number by itself: a literal that
+/// changes nothing, a sum of its own, or the result of an operation that
+/// says something of it.
+fn small(ck: &BodyCk, e: ExprId) -> bool {
+    match ck.kind(e) {
+        ExprKind::Lit(Lit::Int(n)) => (-1..=0).contains(n),
+        ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::NonNull(_) => false,
+        ExprKind::Binary(BinOp::Add | BinOp::Sub, a, b) => small(ck, *a) || small(ck, *b),
+        _ => true,
     }
 }
 

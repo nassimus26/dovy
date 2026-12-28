@@ -804,66 +804,19 @@ struct BodyCk<'a> {
 }
 
 impl<'a> BodyCk<'a> {
-    fn run(cx: &'a mut Cx, func: FuncId) -> Body {
-        let def = &cx.hir.funcs[func.0 as usize];
-        let (self_adt, is_method, mutates) = match def.kind {
-            FuncKind::Free => (None, false, false),
-            FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
-            FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
-            FuncKind::Trait { trait_, index } => {
-                let m = cx.hir.trait_def(trait_).members.get(index);
-                (None, !m.is_some_and(|m| m.is_static), m.is_some_and(|m| m.mutates))
-            }
-            FuncKind::Extension { .. } => (None, true, false),
-        };
-        let ext_recv = match def.kind {
-            FuncKind::Extension { recv, .. } => Some(recv),
-            _ => None,
-        };
-        let self_trait = match def.kind {
-            FuncKind::Trait { trait_, .. } => Some(trait_),
-            _ => None,
-        };
-        let in_ctor = matches!(def.kind, FuncKind::Ctor { .. });
-        let ret = (cx.ret_state[func.0 as usize] == RetState::Known).then_some(def.ret);
-        let source = cx.sources[func.0 as usize].clone();
-        let file = match &source {
-            Source::Fun { file, .. }
-            | Source::Script { file, .. }
-            | Source::Const { file, .. }
-            | Source::Ctor { file, .. }
-            | Source::ParentInit { file, .. }
-            | Source::Lazy { file, .. }
-            | Source::LazyGetter { file, .. }
-            | Source::Default { file, .. }
-            | Source::Test { file, .. }
-            | Source::Generated { file, .. }
-            | Source::Setter { file, .. }
-            | Source::LazyField { file, .. }
-            | Source::FieldGetter { file, .. }
-            | Source::FieldSetter { file, .. }
-            | Source::TraitField { file, .. }
-            | Source::TraitInit { file, .. } => *file,
-        };
-        let generated_at = match &source {
-            Source::Generated { at, .. } => Some(*at),
-            _ => cx.synthetic.get(&func).copied(),
-        };
-        let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
-        let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
-        let outer_code = std::mem::replace(&mut cx.in_generated_code, generated_at.is_some());
-        let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
-        let mut ck = BodyCk {
+    /// With nothing read yet.
+    fn new(cx: &'a mut Cx, file: usize, func: FuncId) -> BodyCk<'a> {
+        BodyCk {
             cx,
             file,
             func,
-            self_adt,
-            self_trait,
+            self_adt: None,
+            self_trait: None,
             self_local: None,
-            in_extension: ext_recv.is_some(),
-            mutates,
-            in_ctor,
-            ret,
+            in_extension: false,
+            mutates: false,
+            in_ctor: false,
+            ret: None,
             body: Body::default(),
             scopes: Scopes::new(),
             kept: Vec::new(),
@@ -927,7 +880,65 @@ impl<'a> BodyCk<'a> {
             calling: None,
             unwrapped: std::collections::HashMap::new(),
             guard: None,
+        }
+    }
+
+    fn run(cx: &'a mut Cx, func: FuncId) -> Body {
+        let def = &cx.hir.funcs[func.0 as usize];
+        let (self_adt, is_method, mutates) = match def.kind {
+            FuncKind::Free => (None, false, false),
+            FuncKind::Method { adt, mutates } => (Some(adt), true, mutates),
+            FuncKind::Static { adt } | FuncKind::Ctor { adt } => (Some(adt), false, false),
+            FuncKind::Trait { trait_, index } => {
+                let m = cx.hir.trait_def(trait_).members.get(index);
+                (None, !m.is_some_and(|m| m.is_static), m.is_some_and(|m| m.mutates))
+            }
+            FuncKind::Extension { .. } => (None, true, false),
         };
+        let ext_recv = match def.kind {
+            FuncKind::Extension { recv, .. } => Some(recv),
+            _ => None,
+        };
+        let self_trait = match def.kind {
+            FuncKind::Trait { trait_, .. } => Some(trait_),
+            _ => None,
+        };
+        let in_ctor = matches!(def.kind, FuncKind::Ctor { .. });
+        let ret = (cx.ret_state[func.0 as usize] == RetState::Known).then_some(def.ret);
+        let source = cx.sources[func.0 as usize].clone();
+        let file = match &source {
+            Source::Fun { file, .. }
+            | Source::Script { file, .. }
+            | Source::Const { file, .. }
+            | Source::Ctor { file, .. }
+            | Source::ParentInit { file, .. }
+            | Source::Lazy { file, .. }
+            | Source::LazyGetter { file, .. }
+            | Source::Default { file, .. }
+            | Source::Test { file, .. }
+            | Source::Generated { file, .. }
+            | Source::Setter { file, .. }
+            | Source::LazyField { file, .. }
+            | Source::FieldGetter { file, .. }
+            | Source::FieldSetter { file, .. }
+            | Source::TraitField { file, .. }
+            | Source::TraitInit { file, .. } => *file,
+        };
+        let generated_at = match &source {
+            Source::Generated { at, .. } => Some(*at),
+            _ => cx.synthetic.get(&func).copied(),
+        };
+        let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
+        let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
+        let outer_code = std::mem::replace(&mut cx.in_generated_code, generated_at.is_some());
+        let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
+        let mut ck = BodyCk::new(cx, file, func);
+        ck.self_adt = self_adt;
+        ck.self_trait = self_trait;
+        ck.in_extension = ext_recv.is_some();
+        ck.mutates = mutates;
+        ck.in_ctor = in_ctor;
+        ck.ret = ret;
         if is_method {
             let self_ty = match (self_adt, self_trait, ext_recv) {
                 // In an expansion, the type with its parameters filled in.
