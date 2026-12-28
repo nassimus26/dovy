@@ -1,0 +1,49 @@
+error: lock-order cycle: `Box` → `Box`
+  --> hidden_calls_lock_pairs.dovy:82:11
+   |
+82 |     print(x.update { "with $y" })
+   |           ^
+   |
+help: main holds Box and calls Box.show
+two instances of one class: take both with `locked(a, b) { ... }`, which orders them
+error: lock-order cycle: `Account` → `Account`
+  --> hidden_calls_lock_pairs.dovy:12:16
+   |
+12 |         return "paid to $to"
+   |                ^
+   |
+help: Account.pay holds Account and calls Account.show
+two instances of one class: take both with `locked(a, b) { ... }`, which orders them
+error: lock-order cycle: `Node` → `Node`
+  --> hidden_calls_lock_pairs.dovy:23:16
+   |
+23 |         return quoted(n)
+   |                ^
+   |
+help: Node.after holds Node and calls quoted → Node.show
+two instances of one class: take both with `locked(a, b) { ... }`, which orders them
+error: lock-order cycle: `Row` → `Row`
+  --> hidden_calls_lock_pairs.dovy:35:16
+   |
+35 |         return "$rows"
+   |                ^
+   |
+help: Row.all holds Row and calls List.show<Row> → Row.show
+two instances of one class: take both with `locked(a, b) { ... }`, which orders them
+error: lock-order cycle: `Hub` → `Hub`
+  --> hidden_calls_lock_pairs.dovy:42:16
+   |
+42 |         size = TOTAL
+   |                ^
+   |
+help: Hub.fill holds Hub and calls TOTAL → TOTAL.init → Hub.count
+two instances of one class: take both with `locked(a, b) { ... }`, which orders them
+error: lock-order cycle: `Part` → `Part`
+  --> hidden_calls_lock_pairs.dovy:56:9
+   |
+56 |         last = p
+   |         ^
+   |
+help: Part.keep holds Part and lets go of an object, which calls Part.close → Part.show
+two instances of one class: take both with `locked(a, b) { ... }`, which orders them
+error: could not compile `hidden_calls_lock_pairs`: 6 errors

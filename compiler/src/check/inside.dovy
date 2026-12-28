@@ -196,9 +196,10 @@ class InsideWalk(ck: BodyCk) {
         if last != null {
             ck.body.lateLocals[v] = last.e
         }
+        let value = ck.localExpr(v, start, end)
         let held = ck.alloc(E_NON_NULL, inner, start, end)
         let heldId = ck.body.exprs.count - 1
-        held.a = ck.localExpr(v, start, end)
+        held.a = value
         let read = ck.localExpr(v, start, end)
         let some = ck.alloc(E_IS_NULL, BOOL, start, end)
         let someId = ck.body.exprs.count - 1

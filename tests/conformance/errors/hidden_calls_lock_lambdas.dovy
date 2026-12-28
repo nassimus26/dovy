@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: a lambda runs under the lock of what calls it, however it
+// gets there: handed on by a function in between, under `locked(a, b)`, or
+// of a type that promises not to park. Taking a lock is not parking.
+shared class A(var n: Int = 0) {
+    pub fun update<R>(run: () -> R): R {
+        n += 1
+        return run()
+    }
+
+    pub fun get(): Int = n
+}
+
+shared class B(var n: Int = 0) {
+    pub fun get(): Int = n
+
+    pub fun back(a: A): Int = n + a.get()
+}
+
+fun handed<R>(a: A, run: () -> R): R = a.update(run)
+
+shared class C(var n: Int = 0) {
+    pub fun get(): Int = n
+}
+
+shared class D(var n: Int = 0) : Show {
+    override fun show(): String = "$n"
+
+    pub fun back(c: C): Int = n + c.get()
+}
+
+shared class E(var n: Int = 0) {
+    pub fun update(run: @NoSuspend () -> Int): Int {
+        n += 1
+        return run()
+    }
+
+    pub fun get(): Int = n
+}
+
+shared class F(var n: Int = 0) : Show {
+    override fun show(): String = "$n"
+
+    pub fun back(e: E): Int = n + e.get()
+}
+
+fun first() {
+    let (a, b) = (A(), B())
+    print(handed(a) { b.get() })
+    print(b.back(a))
+}
+
+fun second() {
+    let (c, d) = (C(), D())
+    locked(c, C()) { print("$d") }
+    print(d.back(c))
+}
+
+fun third() {
+    let (e, f) = (E(), F())
+    print(e.update { "$f".byteCount })
+    print(f.back(e))
+}
+
+fun main() {
+    first()
+    second()
+    third()
+}

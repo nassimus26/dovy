@@ -117,12 +117,18 @@ internal fun wellFormed(headers: List<Header>): Bool {
     return true
 }
 
+// The path of a request's target, without its query.
+internal fun pathOf(target: String): String = percentDecode(target.split("?")[0])
+
 // The most streams a client has open at once, and the most requests of a
 // connection that are answered at once.
 const MAX_STREAMS: Int = 100
 // The most requests that wait for their turn: past them the client opens
 // and resets streams faster than they are answered.
 const MAX_WAITING: Int = 1000
+// The most bytes of large answers a connection prepares ahead of the
+// client, which takes them one after the other.
+const MAX_AHEAD: Int = 16777216
 
 // One side of an HTTP/2 connection.
 internal class H2Conn(internal conn: Connection, internal wire: Wire, internal isServer: Bool, internal limit: Int, served: OpenConnections? = null, id: Int = 0) {
@@ -151,6 +157,10 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     var bodies = Map<Int, Int>()
     var held = 0
     var owing = false
+    // Server: the large answers being prepared or sent, by stream, with the
+    // size their route is known for, and their sum.
+    var expected = Map<Int, Int>()
+    var ahead = 0
 
     internal fun send(kind: Int, flags: Int, stream: Int, payload: Bytes): Result<Unit, H2Failure> {
         return match conn.write(frameBytes(kind, flags, stream, payload)) {
@@ -739,9 +749,17 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                     running += 1
                 }
             }
-            while ready.count > 0 and running < MAX_STREAMS {
-                if begin(ready.removeAt(0), router, handlers, done)? {
+            var next = 0
+            while next < ready.count and running < MAX_STREAMS {
+                if not mayPrepare(ready[next], router) {
+                    next += 1
+                    continue
+                }
+                let stream = ready.removeAt(next)
+                if begin(stream, router, handlers, done)? {
                     running += 1
+                } else {
+                    prepared(stream)
                 }
             }
             while true {
@@ -754,10 +772,17 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 served?.rest(id)
                 idle = false
                 sendPart(d)?
+                if d.part == PART_WHOLE {
+                    prepared(d.stream)
+                }
             }
             flushAll()?
             if goingAway and streams.isEmpty and running == 0 {
                 break
+            }
+            if running == 0 and not ready.isEmpty {
+                // Those that waited for the answers just sent.
+                continue
             }
             if idle != (running == 0) {
                 idle = running == 0
@@ -777,6 +802,41 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
         }
         return Ok(Unit)
+    }
+
+    // Whether the answer of stream `id` may be prepared now: always, unless
+    // its route is known for large ones and the client has yet to take
+    // enough of them. It is counted from then on.
+    fun mayPrepare(id: Int, router: Router): Bool {
+        let known = served ?? return true
+        let s = streams.get(id)
+        if s == null or not known.hasLarge {
+            return true
+        }
+        var method = ""
+        var target = ""
+        for h in s.headers {
+            if h.name == ":method" {
+                method = h.value
+            } else if h.name == ":path" {
+                target = h.value
+            }
+        }
+        let size = known.sizeOf(router.routeOf(method, pathOf(target)))
+        if size == 0 {
+            return true
+        }
+        if ahead > 0 and ahead + size > MAX_AHEAD {
+            return false
+        }
+        expected[id] = size
+        ahead += size
+        return true
+    }
+
+    // The answer of stream `id` was sent, or is not wanted any more.
+    fun prepared(id: Int) {
+        ahead -= expected.remove(id) ?? 0
     }
 
     // Start answering stream `id`: a handler on a fiber of its own, which
@@ -883,8 +943,13 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             return Ok(false)
         }
         let verb = method
+        let known = served
         handlers.spawn {
-            done.send(H2Done(id, verb, router.handle(request)))
+            let answer = router.handle(request)
+            if known != null and (known.hasLarge or answer.body.count >= LARGE_ANSWER) {
+                known.noteAnswer(router.routeOf(verb, request.path), answer.body.count)
+            }
+            done.send(H2Done(id, verb, answer))
         }
         return Ok(true)
     }

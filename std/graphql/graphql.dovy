@@ -1466,7 +1466,12 @@ internal value SdlField(name: String, args: List<SdlArg>, type: String)
 internal fun typeText(p: Parser): Result<String, GraphQLFailure> {
     var text = ""
     if p.eat("[") {
+        if p.depth >= DEEPEST {
+            return Err(GraphQLFailure("nested more than $DEEPEST deep"))
+        }
+        p.depth += 1
         text = "[${typeText(p)?}]"
+        p.depth -= 1
         p.expect("]")?
     } else {
         text = p.name()?

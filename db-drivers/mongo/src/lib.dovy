@@ -12,8 +12,8 @@
 
 import crypto
 import crypto.{Hash}
-import net.{TcpStream}
 import net.tls.{TlsStream, TlsConfig}
+import net.{TcpStream}
 
 pub value Config(
     pub host: String = "127.0.0.1",
@@ -109,6 +109,9 @@ const MAX_MESSAGE = 48_000_000
 // to abort, a cursor to close.
 const SETTLE = 5s
 
+// How long a transaction to abort waits for the command that starts it.
+const STARTING = 500ms
+
 // One connection to a server: commands in, replies out. It belongs to the
 // fiber that opened it.
 pub class Connection(internal tcp: TcpStream) : Closeable {
@@ -123,7 +126,9 @@ pub class Connection(internal tcp: TcpStream) : Closeable {
 
     pub static fun open(config: Config): Result<Connection, MongoError> =
         timeout(config.connectTimeout) { opened(config) } ?? Err(
-            driverError("no connection to ${config.host}:${config.port} within ${config.connectTimeout}"),
+            driverError(
+                "no connection to ${config.host}:${config.port} within ${config.connectTimeout}",
+            ),
         )
 
     static fun opened(config: Config): Result<Connection, MongoError> {
@@ -556,6 +561,51 @@ class Pin(runner: any Runner) : Closeable {
     }
 }
 
+// A command whose answer changes nothing for the caller, such as the one
+// that ends a session. Not a method: a `close()` that runs because nothing
+// holds its object any more cannot give the object to a function.
+fun lastWord(runner: any Runner, db: String, command: Document) {
+    _ = timeout(SETTLE) { runner.run(db, command) }
+}
+
+// Abort a transaction whose caller gave up. `starting` says that the answer
+// to the command that starts it did not come: that command may reach the
+// server after this one, which would then find nothing to abort. A pool
+// sends the abort after it, on the same connection. When that one does not
+// answer, or is closed, the abort goes on a new one, and again a little
+// later while the server knows of no such transaction.
+fun abandoned(runner: any Runner, config: Config, command: Document, starting: Bool) {
+    let said = timeout(if starting { STARTING } else { SETTLE }) { runner.run("admin", command) }
+    if said != null and answered(said) {
+        return
+    }
+    _ = timeout(SETTLE) {
+        let c = Connection.open(config).ok()
+        if c != null {
+            use fresh = c
+            for pause in [0ms, 50ms, 200ms, 700ms] {
+                sleep(pause)
+                match fresh.command("admin", command) {
+                    Ok(_)  -> break
+                    Err(e) -> {
+                        if not starting or e.code != NO_SUCH_TRANSACTION {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const NO_SUCH_TRANSACTION = 251
+
+// Whether the server answered, with an error or not.
+fun answered(r: Result<Document, MongoError>): Bool = match r {
+    Ok(_)  -> true
+    Err(e) -> e.code != 0
+}
+
 // A transaction at work: aborted when it was neither committed nor aborted,
 // as when its caller is cancelled.
 class Unfinished(session: Session) : Closeable {
@@ -577,6 +627,8 @@ pub class Session(
     var txnNumber = 0
     var inTransaction = false
     var first = false
+    // The command that starts the transaction was sent, and not answered.
+    var starting = false
     var ended = false
 
     pub fun database(name: String = ""): MongoDatabase =
@@ -589,6 +641,10 @@ pub class Session(
             if first {
                 c = c.with("startTransaction", true)
                 first = false
+                starting = true
+                let out = runner.run(db, c)
+                starting = not answered(out)
+                return out
             }
         }
         return runner.run(db, c)
@@ -596,7 +652,9 @@ pub class Session(
 
     internal fun giveUp() {
         if inTransaction {
-            _ = timeout(SETTLE) { abort() }
+            if not first {
+                abandoned(runner, client.config, ending("abortTransaction"), starting)
+            }
             inTransaction = false
         }
     }
@@ -605,11 +663,15 @@ pub class Session(
         txnNumber += 1
         inTransaction = true
         first = true
+        starting = false
     }
 
     pub fun commit(): Result<Unit, MongoError> = finish("commitTransaction")
 
     pub fun abort(): Result<Unit, MongoError> = finish("abortTransaction")
+
+    fun ending(word: String): Document =
+        Document().with(word, 1).with("lsid", id).with("txnNumber", Bson.Int64(txnNumber)).with("autocommit", false)
 
     fun finish(word: String): Result<Unit, MongoError> {
         if not inTransaction {
@@ -617,16 +679,7 @@ pub class Session(
         }
         let started = not first
         let reply = if started {
-            runner.run(
-                "admin",
-                Document().with(word, 1).with("lsid", id).with(
-                    "txnNumber",
-                    Bson.Int64(txnNumber),
-                ).with(
-                    "autocommit",
-                    false,
-                ),
-            )
+            runner.run("admin", ending(word))
         } else {
             Ok(Document())
         }
@@ -637,7 +690,19 @@ pub class Session(
     }
 
     // Run `body` in a transaction: committed if it returns `Ok`, aborted
-    // if it returns an error.
+    // if it returns an error. When two transactions write the same document,
+    // the server refuses the second with a write conflict, code 112, which
+    // is returned like any other error: `body` is run once. To try again,
+    // run the whole transaction again, if doing what `body` does outside the
+    // database twice is right:
+    //
+    //     var out = session.transaction(move)
+    //     var tries = 1
+    //     while tries < 5 and out.err()?.isWriteConflict == true {
+    //         sleep(10ms * tries)
+    //         out = session.transaction(move)
+    //         tries += 1
+    //     }
     pub fun transaction<R>(body: (Session) -> Result<R, MongoError>): Result<R, MongoError> {
         startTransaction()
         use unfinished = Unfinished(self)
@@ -660,7 +725,7 @@ pub class Session(
             ended = true
             use pin = Pin(runner)
             giveUp()
-            _ = timeout(SETTLE) { runner.run("admin", Document().with("endSessions", Bson.Array([Bson.Doc(id)]))) }
+            lastWord(runner, "admin", Document().with("endSessions", Bson.Array([Bson.Doc(id)])))
         }
     }
 }
@@ -899,7 +964,7 @@ pub class Collection(pub database: MongoDatabase, pub name: String) {
 pub fun toDocument<T>(x: T): Document {
     let b = toBson(x)
     let d = b.asDocument ?? Document().with("value", b)
-    comptime if T.name == "Document" or T.name == "Bson" {
+    comptime if isOurs<T>("Document") or isOurs<T>("Bson") {
         return d
     } else {
         let id = idField<T>()
@@ -967,7 +1032,7 @@ fun idField<T>(): String {
 
 // A document as a `T`, its `_id` read into the `@Id` field.
 pub fun fromDocument<T>(d: Document): Result<T, MongoError> {
-    comptime if T.name == "Document" {
+    comptime if isOurs<T>("Document") {
         return Ok(d)
     } else {
         let id = idField<T>()
@@ -1079,7 +1144,7 @@ pub class Cursor(internal database: MongoDatabase, internal runner: any Runner, 
         if id != 0 {
             let open = id
             id = 0
-            _ = timeout(SETTLE) { runner.run(database.name, Document().with("killCursors", collection).with("cursors", Bson.Array([Bson.Int64(open)]))) }
+            lastWord(runner, database.name, Document().with("killCursors", collection).with("cursors", Bson.Array([Bson.Int64(open)])))
         }
         free()
     }
@@ -1248,6 +1313,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
                         }
                     }
                     c.close()
+                    // What was sent after a command whose caller gave up.
+                    while true {
+                        let job = line.receive() ?? break
+                        job.reply.send(Answer(Err(driverError("the connection was lost at a command before this one")), false))
+                    }
                 }
                 Err(e) -> ready.send(Err(e))
             }
@@ -1260,16 +1330,18 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
     }
 
     // Run `command` on connection `n`, which is lost when the caller gives
-    // up before the answer.
-    internal fun send(n: Int, db: String, command: Document): Result<Document, MongoError> {
+    // up before the answer. With `keep` it is not: the next command on it
+    // waits for this one's answer.
+    internal fun send(n: Int, db: String, command: Document, keep: Bool = false): Result<Document, MongoError> {
         let line = lines.get(n) ?? return Err(driverError("the connection was lost at a command before this one"))
         let reply = Channel<Answer>(capacity = 1)
-        use waiting = Waiting(self, n)
+        use waiting = Waiting(self, n, keep)
         line.send(Job(db, command, reply))
         let answer = reply.receive() ?? Answer(Err(driverError("the pool's connection stopped")), false)
         if answer.alive {
             waiting.over = true
         } else {
+            waiting.keep = false
             slots.broken()
         }
         return answer.out
@@ -1309,11 +1381,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 }
 
 // The wait for a pooled connection's answer.
-class Waiting(pool: Pool, n: Int) : Closeable {
+class Waiting(pool: Pool, n: Int, internal var keep: Bool) : Closeable {
     internal var over = false
 
     pub fun close() {
-        if not over {
+        if not over and not keep {
             pool.lose(n)
         }
     }
@@ -1345,7 +1417,7 @@ class Pooled(pool: Pool, var pinned: Int?) : Runner {
     pub fun run(db: String, command: Document): Result<Document, MongoError> {
         let p = pinned
         if p != null and not pool.isLost(p) {
-            return pool.send(p, db, command)
+            return pool.send(p, db, command, keep = command.has("startTransaction"))
         }
         if p != null {
             // Sessions and cursors are the server's, not the connection's:

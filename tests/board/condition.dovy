@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition checked when the program runs, with no heap and no tasks
+// (chapters 23.8 and 32.8): the failure shows the values all the same.
+
+import board.{SharedInt}
+
+const LEFT: SharedInt = SharedInt(0)
+
+fun half(n: Int, x: f64, on: Bool): Int
+    requires on and n > 0 and x < 1.0
+{
+    return n / 2
+}
+
+fun main() {
+    print("on")
+    LEFT.store(-70)
+    let n = LEFT.load()
+    print(if half(n, 0.5, LEFT.load() < 0) > 3 then "big" else "small")
+}
