@@ -39,12 +39,172 @@ pub fun lastUses(program: Program, f: Function) {
         let block = f.blocks[b]
         var i = 0
         while i <= block.stmts.count {
-            if movesAt(program, f, seen, b, i) or takenAt(program, f, seen, b, i) {
+            if movesAt(program, f, seen, b, i) or takenAt(program, f, seen, b, i, false) {
                 continue
             }
             i += 1
         }
         b += 1
+    }
+}
+
+// The same for the fields of the objects that `f` gave to calls, once: what
+// each function does with what it is given is known when all are lowered.
+internal fun takeFields(program: Program, f: Function) {
+    if f.fieldsTaken {
+        return
+    }
+    f.fieldsTaken = true
+    let counts = f.blocks.any { b -> b.stmts.any { retainedBy(it.kind)?.deref ?? false } }
+    if not counts {
+        return
+    }
+    let seen = seenIn(f)
+    if seen.made.isEmpty {
+        return
+    }
+    for (b, block) in f.blocks.indexed() {
+        var i = 0
+        while i < block.stmts.count {
+            if not takenAt(program, f, seen, b, i, true) {
+                i += 1
+            }
+        }
+    }
+}
+
+// Whether the function `g` only looks at the object given as its argument
+// `k`, and so does every function it gives it to: when it returns, nothing
+// new refers to the object.
+fun onlyLooks(program: Program, g: Int, k: Int): Bool {
+    let said = program.looks[(g, k)]
+    if said != null {
+        return said
+    }
+    var met: Set<(Int, Int)> = Set()
+    met.add((g, k))
+    var queue = [(g, k)]
+    while true {
+        let at = queue.removeLast() ?? break
+        let known = program.looks[at]
+        if known == true {
+            continue
+        }
+        let func = program.functions[at.0]
+        moveIn(program, func)
+        let next = if known == null then givenOn(func, at.1) else null
+        if next == null {
+            program.looks[(g, k)] = false
+            return false
+        }
+        for to in next {
+            if met.add(to) {
+                queue.add(to)
+            }
+        }
+    }
+    for at in met {
+        program.looks[at] = true
+    }
+    return true
+}
+
+// The calls that `f` gives its argument `k` to, when it keeps that object in
+// its own locals only; null when it may keep it elsewhere. The counts of
+// those locals end with the function.
+fun givenOn(f: Function, k: Int): List<(Int, Int)>? {
+    if k >= f.params.count {
+        return null
+    }
+    let names = namesOf(f, f.params[k])
+    let ret = f.retLocal
+    let exn = f.exn
+    if (ret != null and names.contains(ret)) or (exn != null and names.contains(exn)) {
+        return null
+    }
+    var out: List<(Int, Int)> = []
+    let reached = reachedIn(f)
+    for (b, block) in f.blocks.indexed() {
+        if not reached.contains(b) {
+            continue
+        }
+        for s in block.stmts {
+            match s.kind {
+                Stmt.Assign(d, rv)         -> {
+                    let copied = match rv {
+                        Rvalue.Use(Operand.Copy(p)) -> namesIt(names, p)
+                        else                        -> false
+                    }
+                    if copied and not namesIt(names, d) {
+                        return null
+                    }
+                    if not copied and operandsOf(rv).any({ keepsName(names, rv, it) }) {
+                        return null
+                    }
+                }
+                Stmt.Copy(d, p)            -> {
+                    if namesIt(names, d) or namesIt(names, p) {
+                        return null
+                    }
+                }
+                Stmt.Call(_, callee, args) -> {
+                    let through = match callee {
+                        Callee.Indirect(p)      -> namesIt(names, p)
+                        Callee.IndirectC(p)     -> namesIt(names, p)
+                        Callee.ForeignPtr(_, p) -> namesIt(names, p)
+                        else                    -> false
+                    }
+                    if through {
+                        return null
+                    }
+                    for (i, o) in args.indexed() {
+                        match o {
+                            Operand.Copy(p) if namesIt(names, p)       -> match callee {
+                                Callee.Func(h)                               -> out.add((h, i))
+                                Callee.Runtime(name) if LOOKS.contains(name) -> {}
+                                else                                         -> return null
+                            }
+                            Operand.Addr(p) if names.contains(p.local) -> {
+                                // The address of a field is lent for the call.
+                                let lent = match callee {
+                                    Callee.Func(_)    -> p.deref
+                                    Callee.Runtime(_) -> p.deref
+                                    else              -> false
+                                }
+                                if not lent {
+                                    return null
+                                }
+                            }
+                            else                                       -> {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The functions of the runtime that keep nothing of the object they are
+// given, or only for the local that it is in.
+lazy let LOOKS: Set<String> = Set.of([
+    RETAIN_ONE,
+    RELEASE_ONE,
+    runtimeSymbol(RuntimeFn.IsA),
+    runtimeSymbol(RuntimeFn.Identity),
+])
+
+// Whether the operand `o` of `rv` lets an object that `names` name be kept
+// or changed: not when it is only compared.
+fun keepsName(names: Set<Int>, rv: Rvalue, o: Operand): Bool {
+    let tested = match rv {
+        Rvalue.Bin(op, _, _, _, _) -> op == BinOp.Eq or op == BinOp.Ne
+        else                       -> false
+    }
+    return match o {
+        Operand.Copy(p) -> namesIt(names, p) and not tested
+        Operand.Addr(p) -> names.contains(p.local)
+        else            -> false
     }
 }
 
@@ -67,11 +227,11 @@ fun nulls(f: Function) {
 fun countsNull(block: Block, i: Int): Bool {
     let o = match block.stmts[i].kind {
         Stmt.Call(dest, Callee.Runtime(symbol), args) if dest == null and args.count == 1 and (symbol == RETAIN_ONE or symbol == RETAIN_TEXT or symbol == RETAIN_WEAK) -> args[0]
-        else -> return false
+        else                                                                                                                                                           -> return false
     }
     let p = match o {
         Operand.Copy(p) -> p
-        else -> return isNull(o)
+        else            -> return isNull(o)
     }
     if p.deref {
         return false
@@ -85,13 +245,13 @@ fun countsNull(block: Block, i: Int): Bool {
     }
     return match block.stmts[k].kind {
         Stmt.Assign(d, Rvalue.Use(v)) -> d == p and isNull(v)
-        else -> false
+        else                          -> false
     }
 }
 
 fun isNull(o: Operand): Bool = match o {
     Operand.Const(Const.Int(v, _)) -> v == 0
-    else -> false
+    else                           -> false
 }
 
 // Settle each test of a flag that its own block wrote, as in a `T?` made
@@ -116,16 +276,28 @@ fun settle(f: Function) {
                         block.term = Terminator.Goto(if v == 0 then no else yes)
                         settled = true
                     }
-                    else -> {}
+                    else                                                                    -> {}
                 }
             }
-            else -> {}
+            else                                           -> {}
         }
     }
     if not settled {
         return
     }
     // What only the other answer led to counts nothing.
+    let reached = reachedIn(f)
+    for (b, block) in f.blocks.indexed() {
+        if not reached.contains(b) {
+            block.stmts = []
+            block.term = Terminator.Unreachable
+        }
+    }
+}
+
+// The blocks that some path from the start of the function goes through.
+// What follows a `return` is in none.
+internal fun reachedIn(f: Function): Set<Int> {
     var reached: Set<Int> = Set()
     var queue = [0]
     while true {
@@ -145,20 +317,15 @@ fun settle(f: Function) {
             }
         }
         match block.term {
-            Terminator.Goto(t) -> queue.add(t)
+            Terminator.Goto(t)            -> queue.add(t)
             Terminator.Branch(_, yes, no) -> {
                 queue.add(yes)
                 queue.add(no)
             }
-            else -> {}
+            else                          -> {}
         }
     }
-    for (b, block) in f.blocks.indexed() {
-        if not reached.contains(b) {
-            block.stmts = []
-            block.term = Terminator.Unreachable
-        }
-    }
+    return reached
 }
 
 // Whether a statement reads or sets the local `l`.
@@ -254,7 +421,8 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
 // of an object: a field of one that was made here, that nothing but locals
 // ever held, and of which nothing is read any more, as in `return Box(t).t`.
 // The field is emptied, and the object lets go of nothing there when it ends.
-fun takenAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bool {
+// With `calls`, the object may have been given to calls that only look at it.
+fun takenAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int, calls: Bool): Bool {
     let stmts = f.blocks[b].stmts
     if i + 1 >= stmts.count {
         return false
@@ -266,8 +434,8 @@ fun takenAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
     }
     let (dst, src) = match stmts[i + 1].kind {
         Stmt.Assign(d, Rvalue.Use(Operand.Copy(s))) -> (d, s)
-        Stmt.Copy(d, s) -> (d, s)
-        else -> return false
+        Stmt.Copy(d, s)                             -> (d, s)
+        else                                        -> return false
     }
     let one = match src.ty {
         MTy.Agg(l) -> program.layouts[l].refs.count == 1
@@ -277,7 +445,7 @@ fun takenAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
     if not src.deref or src.local != at.local or not one or not inside {
         return false
     }
-    let names = ownObject(program, f, at.local) ?? return false
+    let names = ownObject(program, f, at.local, calls) ?? return false
     if names.contains(dst.local) {
         return false
     }
@@ -313,13 +481,13 @@ fun madeIn(f: Function): Set<Int> {
         for block in f.blocks {
             for s in block.stmts {
                 match s.kind {
-                    Stmt.Call(d, callee, _) -> {
+                    Stmt.Call(d, callee, _)                                                              -> {
                         if d != null and runs(callee, ALLOC_ONE) {
                             out.add(d.local)
                         }
                     }
                     Stmt.Assign(d, Rvalue.Use(Operand.Copy(p))) if not p.deref and out.contains(p.local) -> out.add(d.local)
-                    else -> {}
+                    else                                                                                 -> {}
                 }
             }
         }
@@ -327,10 +495,9 @@ fun madeIn(f: Function): Set<Int> {
     return out
 }
 
-// The locals that name the object in `x`, when it was made in this
-// function, runs no `close()`, and nothing but these locals ever held it:
-// its end is where they let go of it.
-fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
+// The locals that may name the object in `x`: those it is copied to or
+// from.
+fun namesOf(f: Function, x: Int): Set<Int> {
     var names: Set<Int> = Set()
     names.add(x)
     var before = 0
@@ -343,11 +510,19 @@ fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
                         names.add(d.local)
                         names.add(p.local)
                     }
-                    else -> {}
+                    else                                                                                                                            -> {}
                 }
             }
         }
     }
+    return names
+}
+
+// The locals that name the object in `x`, when it was made in this
+// function, runs no `close()`, and nothing but these locals ever held it:
+// its end is where they let go of it.
+fun ownObject(program: Program, f: Function, x: Int, calls: Bool): Set<Int>? {
+    let names = namesOf(f, x)
     let ret = f.retLocal
     let exn = f.exn
     if f.params.any({ names.contains(it) }) or (ret != null and names.contains(ret)) or (exn != null and names.contains(exn)) {
@@ -358,7 +533,7 @@ fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
     for block in f.blocks {
         for s in block.stmts {
             match s.kind {
-                Stmt.Assign(d, rv) -> {
+                Stmt.Assign(d, rv)            -> {
                     let empty = match rv {
                         Rvalue.Use(o) -> isNull(o)
                         else          -> false
@@ -371,19 +546,8 @@ fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
                     if (namesIt(names, d) and not empty and not copied) or (copied and not namesIt(names, d)) {
                         return null
                     }
-                    let tested = match rv {
-                        Rvalue.Bin(op, _, _, _, _) -> op == BinOp.Eq or op == BinOp.Ne
-                        else                       -> false
-                    }
-                    for o in operandsOf(rv) {
-                        let kept = match o {
-                            Operand.Copy(p) -> namesIt(names, p) and not copied and not tested
-                            Operand.Addr(p) -> names.contains(p.local)
-                            else            -> false
-                        }
-                        if kept {
-                            return null
-                        }
+                    if not copied and operandsOf(rv).any({ keepsName(names, rv, it) }) {
+                        return null
                     }
                     if d.deref and names.contains(d.local) and d.offset == TYPE_INFO {
                         match rv {
@@ -393,11 +557,11 @@ fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
                                 }
                                 typed = true
                             }
-                            else -> {}
+                            else                                         -> {}
                         }
                     }
                 }
-                Stmt.Copy(d, p) -> {
+                Stmt.Copy(d, p)               -> {
                     if namesIt(names, d) or namesIt(names, p) {
                         return null
                     }
@@ -410,13 +574,17 @@ fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
                         made += 1
                     }
                     let ends = runs(callee, RELEASE_ONE)
-                    for o in args {
-                        let given = match o {
-                            Operand.Copy(p) -> namesIt(names, p) and not ends
+                    let g = match callee {
+                        Callee.Func(g) if calls -> g
+                        else                    -> -1
+                    }
+                    for (k, o) in args.indexed() {
+                        let kept = match o {
+                            Operand.Copy(p) -> namesIt(names, p) and not ends and (g < 0 or not onlyLooks(program, g, k))
                             Operand.Addr(p) -> namesIt(names, p)
                             else            -> false
                         }
-                        if given {
+                        if kept {
                             return null
                         }
                     }
@@ -434,7 +602,7 @@ fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
         }
         match block.term {
             Terminator.Branch(Operand.Copy(p), _, _) if namesIt(names, p) -> return null
-            else -> {}
+            else                                                          -> {}
         }
     }
     return if made == 1 and typed then names else null
@@ -500,11 +668,11 @@ fun partAt(program: Program, f: Function, held: List<HeldRef>, named: Int, from:
                 to = dst.local
                 read = src
             }
-            Stmt.Copy(dst, src) -> {
+            Stmt.Copy(dst, src)                             -> {
                 to = dst.local
                 read = src
             }
-            else -> {}
+            else                                            -> {}
         }
         let src = read
         if src != null and not src.deref and src.local == named and to != named and to != from.local {
@@ -696,14 +864,14 @@ fun bindIn(seen: SeenLocals, f: Function) {
             var read: Place? = null
             match s.kind {
                 // Emptied, as before it is first given a value.
-                Stmt.Assign(_, Rvalue.Use(Operand.Const(_))) -> continue
+                Stmt.Assign(_, Rvalue.Use(Operand.Const(_)))  -> continue
                 Stmt.Assign(_, Rvalue.Use(Operand.Copy(src))) -> {
                     read = src
                 }
-                Stmt.Copy(_, src) -> {
+                Stmt.Copy(_, src)                             -> {
                     read = src
                 }
-                else -> {}
+                else                                          -> {}
             }
             let dst = setBy(s.kind) ?? continue
             if dst.deref {
@@ -717,12 +885,12 @@ fun bindIn(seen: SeenLocals, f: Function) {
             }
         }
         match block.term {
-            Terminator.Goto(t) -> before[t].add(b)
+            Terminator.Goto(t)            -> before[t].add(b)
             Terminator.Branch(_, yes, no) -> {
                 before[yes].add(b)
                 before[no].add(b)
             }
-            else -> {}
+            else                          -> {}
         }
     }
     for (x, n) in sets {

@@ -4028,7 +4028,7 @@ impl<'a> BodyCk<'a> {
         }
         // `ps[i].x = v` on an element that is a value: the element is
         // taken out, changed and stored again. Its index is computed once.
-        let element = element_of(&lhs);
+        let element = element_of(&lhs).filter(|e| !self.object_element(e));
         let start = self.cx.diags.len();
         let mark = self.given_locals.len();
         let mut stmts = match &element {
@@ -4088,6 +4088,29 @@ impl<'a> BodyCk<'a> {
             *base = read;
         }
         Some((element.clone(), local, Stmt::Let { local, init: Some(at) }))
+    }
+
+    /// Whether `element` (`xs[f()]`) is an object of a list: it is not
+    /// stored again, so its index is computed once where it stands, after
+    /// the list is read (25.5).
+    fn object_element(&mut self, element: &SyntaxNode) -> bool {
+        let computed = |a: ast::Arg| a.syntax().children().any(|n| n.kind() != LITERAL && !replayable(&n));
+        let mut kids = element.children();
+        let Some(base) = kids.next().filter(quiet) else { return false };
+        if !kids.filter_map(ast::Arg::cast).any(computed) {
+            return false;
+        }
+        let probe = self.cx.diags.len();
+        let held = self.expr(&base, Expect::Infer);
+        let held = self.ty(held);
+        self.cx.diags.truncate(probe);
+        let hir = &self.cx.hir;
+        let Some((list, args)) = hir.adt_of(held) else { return false };
+        Some(list) == hir.list
+            && args
+                .first()
+                .and_then(|t| hir.adt_of(*t))
+                .is_some_and(|(a, _)| matches!(hir.adts[a.0 as usize].kind, AdtKind::Class) && Some(a) != hir.list)
     }
 
     /// The index expressions of `element` (`xs[f()]`) that cannot be

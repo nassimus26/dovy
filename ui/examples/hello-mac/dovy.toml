@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# A Dovy-UI window on macOS: `DOVY_UI_RENDERER=metal dovy run` draws it
-# with Metal, plain `dovy run` with the reference rasterizer.
+# A Dovy-UI window on macOS: `dovy run` draws it with Metal,
+# `DOVY_UI_RENDERER=cpu dovy run` with the reference rasterizer.
 # `DOVY_UI_EXIT_AFTER=2` closes it after two seconds and prints which
 # renderer drew it, how many frames, and how its frame differs from the
 # reference rasterizer's (ui/shell-macos/check.sh).

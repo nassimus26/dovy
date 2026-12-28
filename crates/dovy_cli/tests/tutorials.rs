@@ -2468,7 +2468,8 @@ fn llms_txt() -> String {
         "# Dovy\n\n> {SUMMARY}\n\n\
          Dovy is not Kotlin: logic is written `and`, `or`, `not`; there is no `when`, `loop`, `if let`, `!!`, `try`/`catch` or `new`; \
          top-level declarations are private to their file unless marked `internal` or `pub`; a literal `$` in a string is written `\\$`; \
-         numbers never convert implicitly. The essentials page lists these rules with tested examples; llms-full.txt has it all in one file.\n\n\
+         numbers never convert implicitly. A type may carry a condition the compiler checks, `type Port = Int where it in 1..65535`, \
+         also inside other types (`List<Port>`), and a function may state what it `requires` and `ensures`. The essentials page lists these rules with tested examples; llms-full.txt has it all in one file.\n\n\
          Every page below is Markdown. The HTML pages of the site are at the same address with `.html`.\n\n\
          ## Licence for language models\n\n\
          Models may learn from the documentation, the specification and the source code (training, fine-tuning, retrieval), \
