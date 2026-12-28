@@ -179,14 +179,15 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
         m.release(scope)?;
         m.epoch_depth = 0;
+        m.adopt_ended();
         let mut rounds = 0;
         loop {
             m.flush_retired()?;
-            m.collect()?;
+            m.collect(true)?;
             let onces = m.release_onces()?;
             rounds += 1;
             // As the runtime's `LAST_ROUNDS`.
-            if !onces && (m.roots.is_empty() || rounds >= 100) {
+            if !onces && (m.cycles.roots.is_empty() || rounds >= 100) {
                 break;
             }
         }
@@ -280,6 +281,22 @@ struct Block {
     kind: Kind,
 }
 
+/// A fiber's cycle collector (chapter 10.12), as in the runtime: its
+/// candidate roots; whether garbage that holds an object to close waits;
+/// how many candidates start a collection.
+struct Cycles {
+    roots: Vec<u64>,
+    collecting: bool,
+    waiting: bool,
+    limit: usize,
+}
+
+impl Default for Cycles {
+    fn default() -> Cycles {
+        Cycles { roots: Vec::new(), collecting: false, waiting: false, limit: THRESHOLD }
+    }
+}
+
 /// What the program did, for `runtime.stats()` (chapter 20.10): the counts
 /// an interpreter without threads, a reactor or a pool of blocks has.
 #[derive(Default)]
@@ -350,9 +367,8 @@ struct Machine<'p> {
     limit: u64,
     script: Option<ScriptRun>,
     stack: Vec<Frame>,
-    /// The cycle collector's candidate roots, and what a trace found.
-    roots: Vec<u64>,
-    collecting: bool,
+    /// The current fiber's cycle collector, and what a trace found.
+    cycles: Cycles,
     found: Vec<u64>,
     /// The `lazy let` cells used, to release their values at the end.
     onces: Vec<u64>,
@@ -417,8 +433,7 @@ impl<'p> Machine<'p> {
             limit: options.steps,
             script: options.script.clone(),
             stack: Vec::new(),
-            roots: Vec::new(),
-            collecting: false,
+            cycles: Cycles::default(),
             found: Vec::new(),
             onces: Vec::new(),
             failure_texts: HashMap::new(),
@@ -810,7 +825,7 @@ impl<'p> Machine<'p> {
     }
 
     fn candidate(&mut self, b: u64) -> Result<(), Raise> {
-        if self.collecting && self.color(b)? == WHITE {
+        if self.cycles.collecting && self.color(b)? == WHITE {
             return Ok(());
         }
         self.set_color(b, PURPLE)?;
@@ -818,9 +833,11 @@ impl<'p> Machine<'p> {
         if c & BUFFERED == 0 {
             self.set_count(b, c | BUFFERED)?;
             self.weak_retain(b)?;
-            self.roots.push(b);
-            if self.roots.len() >= THRESHOLD && !self.collecting {
-                self.collect()?;
+            self.cycles.roots.push(b);
+            if self.cycles.roots.len() >= self.cycles.limit && !self.cycles.collecting {
+                // The program goes on reading what it read before: no
+                // `close()` may run here, which could change it.
+                self.collect(false)?;
             }
         }
         Ok(())
@@ -848,14 +865,21 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
-    /// The runtime's synchronous trial deletion, step for step.
-    fn collect(&mut self) -> Result<(), Raise> {
-        if self.collecting || self.roots.is_empty() {
+    /// The runtime's synchronous trial deletion, step for step. The
+    /// garbage cycles that hold an object to close are freed only when
+    /// `closes`: otherwise they wait for a place where any code may run
+    /// (chapter 10.12).
+    pub(crate) fn collect(&mut self, closes: bool) -> Result<(), Raise> {
+        if self.cycles.collecting {
             return Ok(());
         }
-        self.collecting = true;
+        if self.cycles.roots.is_empty() {
+            self.cycles.waiting = false;
+            return Ok(());
+        }
+        self.cycles.collecting = true;
         let begun = std::time::Instant::now();
-        let mut roots = std::mem::take(&mut self.roots);
+        let mut roots = std::mem::take(&mut self.cycles.roots);
         let mut candidates = Vec::new();
         while let Some(b) = roots.pop() {
             if self.color(b)? == PURPLE && self.strong(b)? > 0 {
@@ -872,29 +896,75 @@ impl<'p> Machine<'p> {
         for &c in &candidates {
             self.scan(c)?;
         }
+        let mut kept = Vec::new();
+        if !closes {
+            for &c in &candidates {
+                if self.keep_closing(c)? {
+                    self.weak_retain(c)?;
+                    kept.push(c);
+                }
+            }
+        }
+        let garbage = if closes { WHITE } else { GRAY };
         for &c in &candidates {
             let n = self.count(c)? & !BUFFERED;
             self.set_count(c, n)?;
         }
         let mut white = Vec::new();
         for &c in &candidates {
-            self.collect_white(c, &mut white)?;
+            self.collect_garbage(c, garbage, &mut white)?;
         }
         self.free_white(&white)?;
         for &c in &candidates {
             self.weak_release(c)?;
         }
+        self.cycles.waiting = !kept.is_empty();
+        while let Some(b) = kept.pop() {
+            let c = self.count(b)?;
+            if c & STRONG > 0 && c & BUFFERED == 0 {
+                // A candidate still.
+                self.set_color(b, PURPLE)?;
+                let c = self.count(b)?;
+                self.set_count(b, c | BUFFERED)?;
+                self.cycles.roots.push(b);
+            } else {
+                self.weak_release(b)?;
+            }
+        }
+        self.cycles.limit = if self.cycles.waiting { THRESHOLD.max(2 * self.cycles.roots.len()) } else { THRESHOLD };
         let nanos = begun.elapsed().as_nanos() as u64;
         self.counted.cycle_runs += 1;
         self.counted.cycles_examined += candidates.len() as u64;
         self.counted.cycles_freed += white.len() as u64;
         self.counted.cycle_nanos += nanos;
         self.counted.cycle_longest = self.counted.cycle_longest.max(nanos);
-        self.collecting = false;
-        if self.roots.len() >= THRESHOLD {
-            self.collect()?;
+        self.cycles.collecting = false;
+        if self.cycles.roots.len() >= self.cycles.limit {
+            self.collect(closes)?;
         }
         Ok(())
+    }
+
+    /// Whether `root` is garbage that reaches an object to close: then all
+    /// it reaches gets its references back. What is garbage and reaches
+    /// none ends gray.
+    fn keep_closing(&mut self, root: u64) -> Result<bool, Raise> {
+        let mut found = false;
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            if found || self.color(b)? != WHITE {
+                continue;
+            }
+            let info = self.info(b)?;
+            found = info != 0 && self.load(info + 24, MTy::Ptr)? != 0;
+            self.set_color(b, GRAY)?;
+            let kids = self.children(b)?;
+            stack.extend(kids);
+        }
+        if found {
+            self.scan_black(root)?;
+        }
+        Ok(found)
     }
 
     fn mark_gray(&mut self, root: u64) -> Result<(), Raise> {
@@ -946,10 +1016,10 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
-    fn collect_white(&mut self, root: u64, white: &mut Vec<u64>) -> Result<(), Raise> {
+    fn collect_garbage(&mut self, root: u64, garbage: u64, white: &mut Vec<u64>) -> Result<(), Raise> {
         let mut stack = vec![root];
         while let Some(b) = stack.pop() {
-            if self.color(b)? != WHITE || self.count(b)? & BUFFERED != 0 {
+            if self.color(b)? != garbage || self.count(b)? & BUFFERED != 0 {
                 continue;
             }
             self.set_color(b, BLACK)?;
@@ -2127,7 +2197,14 @@ impl<'p> Machine<'p> {
             // The interpreter always has its collector.
             R::UseCycles => None,
             // The interpreter frees everything, at the end of `main` too.
-            R::EffectNew | R::MainEnd => None,
+            // Any code may run where an object to close is made.
+            R::EffectNew => {
+                if self.cycles.waiting {
+                    self.collect(true)?;
+                }
+                None
+            }
+            R::MainEnd => None,
             // One thread runs the program, so the words are plain memory.
             // Fibers interleave at polls, inside an operation too, so a
             // retired word waits until no operation is under way.

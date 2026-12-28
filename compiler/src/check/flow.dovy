@@ -282,14 +282,7 @@ value Broken(call: Int, func: Int, place: Int, held: Int, asked: Int)
 extend BodyCk {
     // Whether a clause of the program asks whether a `Bool` is true, or a
     // name null, or of what kind a value is.
-    fun keepsFlags(): Bool {
-        for (_, all) in program.contracts {
-            if all.any({ c -> c.named.any { n -> isKindAsked(n.asks) } }) {
-                return true
-            }
-        }
-        return program.conds.any({ t -> t.sums.any { c -> c.named.any { n -> isKindAsked(n.asks) } } })
-    }
+    fun keepsFlags(): Bool = followsFlags(program)
 
     // Whether what is known of each variable and field read is kept, for an
     // editor.

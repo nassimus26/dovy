@@ -248,7 +248,7 @@ impl Near {
         }
         let least = match ck.ty(a) {
             Ty::Int(t) => t.min(),
-            Ty::Float(_) if keeps_floats(ck) => i64::MIN.into(),
+            Ty::Float(_) if keeps_floats(&ck.cx.hir) => i64::MIN.into(),
             _ => return,
         };
         let mut of = Vec::new();
