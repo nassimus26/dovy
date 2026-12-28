@@ -2073,7 +2073,7 @@ impl BodyCk<'_> {
         if let Some(c) = whole.own.filter(|_| ty != Ty::Error) {
             let cond = self.cx.hir.conds[c as usize].clone();
             let test = self.test_of(local, ty, &cond, range);
-            stmts.extend(self.note_unmet(&part, (local, ty), test, &cond, range));
+            stmts.extend(self.note_unmet(&part, (local, ty), test, c, range));
         }
         if !whole.parts.is_empty() && ty != Ty::Error {
             stmts.extend(self.each_noted(&part, local, ty, &whole.without_own(), range));

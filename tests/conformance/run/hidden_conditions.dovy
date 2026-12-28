@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The value of a `@Hidden` field or parameter that breaks a condition is in
+// no message (chapter 32.13): each refused value here has 77 in it, and
+// nothing that is printed has, but the last lines, of values that are not
+// hidden.
+
+type Pin = Int where it in 1000..9999
+type Word = String where it.byteCount >= 100
+type Small = Int where it < 100
+type Port = Int where it in 1..65535
+
+value Limits(pub low: Int, @Hidden pub high: Int)
+type Ordered = Limits where it.low <= it.high
+
+class Vault(pub var pin: Pin)
+
+@Derive(Reflect)
+class Account(pub let name: String, @Hidden pub var pin: Pin) {
+    @Hidden pub var spare: Pin? = null
+    @Hidden pub var old: List<Pin> = []
+    @Hidden pub var word: Word? = null
+    @Hidden pub var raw: Int = 0
+    @Hidden pub var level: Pin = 1000
+    set level(v) {
+        require(v > 0, "a level is above 0")
+        field = v
+    }
+    @Hidden pub var vault: Vault = Vault(1000)
+    pub var port: Port = 80
+    pub var shown: Small = 1
+    pub fun change(@Hidden pin: Pin): Int = 1
+    pub fun ownPin(): Small = raw
+}
+
+fun login(name: String, @Hidden code: Small): String = name
+
+fun half(@Hidden n: Int, by: Int): Int requires n >= by = n / 2
+
+fun within(l: Limits, n: Int): Int requires l.high <= n and l.low <= n = n
+
+fun twice(@Hidden n: Int): Int ensures result <= 100 = n * 2
+
+fun add(total: inout Int, @Hidden by: Int) ensures total <= old(total) + by - 1 {
+    total += by
+}
+
+fun plain(n: Int): Int requires n <= 100 = n
+
+fun small(n: Small): Int = n
+
+fun read(text: String): Int = text.toInt() ?? 0
+
+fun attempt(name: String, f: () -> Unit) {
+    print("$name: ${catchFailure(f).err()?.message ?? "accepted"}")
+}
+
+fun put(a: Account, name: String, value: dyn): String = match reflect(a).set(name, value) {
+    Ok(_) -> "set",
+    Err(e) -> "error, ${e.message}",
+}
+
+fun called(a: Account, name: String, value: dyn): String = match reflect(a).invoke(name, [value]) {
+    Ok(_) -> "called",
+    Err(e) -> "error, ${e.message}",
+}
+
+fun fields(a: Account) {
+    attempt("assigned") { a.pin = read("77001") }
+    attempt("made") { print(Account("Bob", read("77002")).name) }
+    attempt("two fields") {
+        let l: Ordered = Limits(90000, read("77003"))
+        print(l.low)
+    }
+    attempt("nullable") { a.spare = read("77004") }
+    attempt("added") { a.old.add(read("77005")) }
+    attempt("in a list") {
+        var pins: List<Pin> = []
+        pins.add(read("77006"))
+    }
+    attempt("counted") { a.word = "77".repeat(read("4")) }
+    attempt("guarded") { a.level = read("77007") }
+    attempt("inside") { a.vault.pin = read("77008") }
+    attempt("made inside") { a.vault = Vault(read("77009")) }
+    attempt("held first") {
+        let n = read("77010")
+        let p: Pin = n
+        a.pin = p
+    }
+    attempt("changed") { a.pin += read("77011") }
+}
+
+fun parameters(a: Account) {
+    attempt("parameter") { print(login("Ada", read("77012"))) }
+    attempt("method") { print(a.change(read("77013"))) }
+    attempt("requires") { print(half(read("77014"), 90000)) }
+    attempt("ensures") { print(twice(read("77015"))) }
+    attempt("changes") {
+        var total = 1
+        add(&total, read("77016"))
+    }
+    let f = login
+    attempt("as a value") { print(f("Ada", read("77017"))) }
+}
+
+// Read from a `@Hidden` field, then given to what is not.
+fun readBack(a: Account) {
+    a.raw = read("77018")
+    attempt("read") { print(small(a.raw)) }
+    attempt("read into a variable") {
+        let n = a.raw + 1
+        print(small(n))
+    }
+    attempt("read for a clause") { print(plain(a.raw)) }
+    attempt("read by a clause") { print(within(Limits(3, read("77024")), 5)) }
+    attempt("given back") { print(a.ownPin()) }
+}
+
+fun byName(a: Account) {
+    attempt("set") { print(put(a, "pin", read("77019"))) }
+    attempt("set nullable") { print(put(a, "spare", read("77020"))) }
+    attempt("invoke") { print(called(a, "change", read("77021"))) }
+    attempt("dyn call") {
+        let d: dyn = a
+        print(d.change(read("77023")))
+    }
+}
+
+fun main() {
+    let a = Account("Ada", 1234)
+    fields(a)
+    parameters(a)
+    readBack(a)
+    byName(a)
+    attempt("not hidden") { a.port = read("70001") }
+    attempt("of the type of a hidden one") { a.shown = read("70004") }
+    attempt("one of two") {
+        let l: Ordered = Limits(read("90001"), 5)
+        print(l.low)
+    }
+    attempt("not hidden either") { print(plain(read("70002"))) }
+}

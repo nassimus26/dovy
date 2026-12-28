@@ -202,16 +202,20 @@ impl BodyCk<'_> {
                 let read = self.alloc(ExprKind::Local(v), ty, range);
                 let keys = self.member_of(read, "keys", range, range);
                 let (keys_ty, all) = (self.ty(keys), self.temp(self.ty(keys)));
+                // A key that no message shows is told by its place (32.13).
+                let own = w.part(0).own;
+                let shown = !matches!(act, Act::Notes(_, part) if part.hidden)
+                    && !own.is_some_and(|c| super::secret::may_be_inside(self.cx, c));
+                let by_key = shown.then_some((all, keys_ty, parts[0]));
                 out.push(Stmt::Let { local: all, init: Some(keys) });
-                let (named, of) = (act.then(Step::Text(".keys".into())), Some((all, keys_ty, parts[0])));
-                out.extend(self.each_element(all, keys_ty, (parts[0], &w.part(0)), of, &named, range));
+                let named = act.then(Step::Text(".keys".into()));
+                out.extend(self.each_element(all, keys_ty, (parts[0], &w.part(0)), by_key, &named, range));
                 if !w.part(1).is_none() {
                     let read = self.alloc(ExprKind::Local(v), ty, range);
                     let values = self.member_of(read, "values", range, range);
                     let (values_ty, held) = (self.ty(values), self.temp(self.ty(values)));
                     out.push(Stmt::Let { local: held, init: Some(values) });
-                    let keys = Some((all, keys_ty, parts[0]));
-                    out.extend(self.each_element(held, values_ty, (parts[1], &w.part(1)), keys, act, range));
+                    out.extend(self.each_element(held, values_ty, (parts[1], &w.part(1)), by_key, act, range));
                 }
             }
             Some(a) if Some(a) == self.cx.hir.set => {
@@ -320,7 +324,7 @@ impl BodyCk<'_> {
                     }
                 }
                 let name = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
-                self.note_unmet_at((name, part), (v, ty), test, &cond, range)
+                self.note_unmet_at((name, part), (v, ty), test, c, range)
             }
         }
     }

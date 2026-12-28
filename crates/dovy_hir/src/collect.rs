@@ -294,6 +294,8 @@ pub(crate) struct Cx {
     pub noted: Option<Vec<(TextRange, usize)>>,
     /// Packages already warned about `dyn` (chapter 2.15).
     pub(crate) dyn_warned: std::collections::HashSet<usize>,
+    /// What `@Hidden` is written on, once a check asked (32.13).
+    pub(crate) hidden: Option<crate::check::secret::Hidden>,
     /// Traits used as types, with where: checked once members are known.
     pub(crate) pending_dyn: Vec<(TraitId, usize, TextRange)>,
     /// Extension functions and properties by their short name (chapter 3.8).
@@ -2255,6 +2257,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         cond_found: None,
         noted: None,
         dyn_warned: Default::default(),
+        hidden: None,
         pending_dyn: Vec::new(),
         extensions: HashMap::new(),
         setters: HashMap::new(),

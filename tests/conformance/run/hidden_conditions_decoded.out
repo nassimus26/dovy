@@ -1,0 +1,12 @@
+field: $.pin: must be between 1000 and 9999
+list: $.old[1]: must be between 1000 and 9999
+nullable: $.spare: must be between 1000 and 9999
+value of a map: $.byName[0]: must be between 1000 and 9999
+inside: $.card.code: must be at most 99
+not hidden: $.port: must be between 1 and 65535
+checked: pin: must be between 1000 and 9999, not told
+checked: old[0]: must be between 1000 and 9999, not told
+checked: byPin.keys[0]: must be between 1000 and 9999, not told
+checked: port: must be between 1 and 65535, 70003
+Err(pin: must be between 1000 and 9999 (from env SHOP_PIN))
+Err(port: must be between 1 and 65535 (from env SHOP_PORT))

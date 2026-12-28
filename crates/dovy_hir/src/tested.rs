@@ -100,8 +100,8 @@ pub(crate) fn check(hir: &mut Hir, files: &[Parse], file_scope: &[usize]) {
         let each = seen.get(&(file, range)).is_some_and(|(n, whole)| reads.get(&(file, *whole)) == Some(n));
         let Some(t) = t.filter(|_| each && !told.contains(&(file, range))) else { continue };
         let root = files[file].syntax();
-        if is_written(&root, t) {
-            found.push((t.written, said(file, &root.text().to_string(), t)));
+        if let Some(n) = written_at(&root, t) {
+            found.push((t.written, said(file, &root.text().to_string(), t, &n)));
         }
     }
     found.sort_by_key(|(_, d)| (d.file, d.range.start(), d.range.end()));
@@ -110,37 +110,59 @@ pub(crate) fn check(hir: &mut Hir, files: &[Parse], file_scope: &[usize]) {
     }
 }
 
-/// Whether the program has a test there, and not something the compiler
-/// writes one for, such as an argument whose field is validated.
-fn is_written(root: &SyntaxNode, t: &Tested) -> bool {
+/// The test the program has there, and not something the compiler writes
+/// one for, such as an argument whose field is validated.
+fn written_at(root: &SyntaxNode, t: &Tested) -> Option<SyntaxNode> {
     if t.range.end() > root.text_range().end() {
-        return false;
+        return None;
     }
     let found = match root.covering_element(t.range) {
         NodeOrToken::Node(n) => Some(n),
         NodeOrToken::Token(t) => t.parent(),
     };
-    let Some(n) = found.filter(|n| n.text_range() == t.range) else { return false };
-    match n.kind() {
+    let n = found.filter(|n| n.text_range() == t.range)?;
+    let written = match n.kind() {
         BIN_EXPR => !n.children_with_tokens().any(|c| matches!(c.kind(), QUESTION2 | QUESTION2_EQ)),
         IS_EXPR | FIELD_EXPR | CALL_EXPR | NAME_REF | PATH_EXPR | PAREN_EXPR | PREFIX_EXPR => true,
         _ => t.kind == Kind::Arm,
-    }
+    };
+    written.then_some(n)
 }
 
-fn said(file: usize, text: &str, t: &Tested) -> Diagnostic {
+/// What the whole condition around the test `n` answers when `n` answers
+/// `yes`, through `not`, `and` and `or`: nothing where the other side of
+/// one of them still decides.
+fn whole(n: &SyntaxNode, mut yes: bool) -> Option<bool> {
+    for up in n.ancestors().skip(1) {
+        let has = |k| up.children_with_tokens().any(|c| c.kind() == k);
+        match up.kind() {
+            PAREN_EXPR => {}
+            PREFIX_EXPR if has(NOT_KW) => yes = !yes,
+            BIN_EXPR if has(AND_KW) || has(OR_KW) => {
+                if yes == has(AND_KW) {
+                    return None;
+                }
+            }
+            _ => break,
+        }
+    }
+    Some(yes)
+}
+
+fn said(file: usize, text: &str, t: &Tested, n: &SyntaxNode) -> Diagnostic {
     let line = |at: u32| text[..text.floor_char_boundary(at as usize)].matches('\n').count() + 1;
+    let whole = whole(n, t.verdict == Verdict::Always);
     let what = match (t.kind, t.verdict) {
         (Kind::Arm, _) => "this arm is never taken",
-        (Kind::Require, Verdict::Never) => "this `require` always fails",
-        (Kind::Require, _) => "this `require` always holds",
+        (Kind::Require, _) if whole == Some(false) => "this `require` always fails",
+        (Kind::Require, _) if whole == Some(true) => "this `require` always holds",
         (_, Verdict::Never) => "this test is always false",
         _ => "this test is always true",
     };
     let why = reason(t, line);
-    let help = match (t.kind, t.verdict) {
+    let help = match (t.kind, whole) {
         (Kind::Arm, _) => "remove the arm",
-        (_, Verdict::Never) => "remove the code it guards, or change the test",
+        (_, Some(false)) => "remove the code it guards, or change the test",
         _ => "remove the test",
     };
     Diagnostic {

@@ -111,6 +111,8 @@ pub class Checker(pub cx: Collected) {
     internal var unsettled: Set<Int> = Set()
     // `List`, `Map` and `Set` of the prelude, once they were looked for.
     internal var collectionAdts: List<Int> = []
+    // What `@Hidden` is written on, once a check asked (secret.dovy).
+    internal var hidden: Hidden? = null
     pub var bodies: Map<Int, Body> = [:]
     // The ambient types each function requires of its callers, as the
     // checks of Dovy-UI infer them (30.11): the type's name and the
@@ -1167,6 +1169,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // the relations of its rows are read as their rows (24.6).
     internal var queryRows: Int = -1
     internal var trusted: Set<Int> = Set()
+    // The values no message shows, once one asked (secret.dovy).
+    internal var secrets: Secrets? = null
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
     // While the pattern of an arm is read, and no `|` in it, the tests it
