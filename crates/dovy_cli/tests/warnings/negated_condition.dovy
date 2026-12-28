@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lint `known-condition` (chapter 18.4) on conditions with `not`, `and`
+// and `or`: what it says is true of what it names. Each line ends with the
+// words expected, and whether the test goes or the code it guards.
+
+fun required(xs: List<Int>, n: Int, a: Bool, b: Bool, c: Bool, d: Bool, e: Bool): Int {
+    require(xs.count >= 1)
+    require(n >= 2)
+    require(not xs.isEmpty) // `require` always holds: the test
+    require(not (n < 2)) // `require` always holds: the test
+    require(not not (n > 1)) // `require` always holds: the test
+    require(b and not (n < 2)) // test is always false: the test
+    require(n > 1 and a) // test is always true: the test
+    require(c or not (n < 2)) // `require` always holds: the test
+    require(d or n < 2) // test is always false: the test
+    require(not (e and n < 2)) // `require` always holds: the test
+    return xs[0]
+}
+
+fun negated(n: Int): Int {
+    if n < 2 {
+        return 0
+    }
+    require(not (n > 1)) // `require` always fails: the code it guards
+    return 1
+}
+
+fun joined(n: Int, b: Bool): Int {
+    if n < 2 {
+        return 0
+    }
+    require(b and not (n > 1)) // `require` always fails: the code it guards
+    return 1
+}
+
+fun branches(n: Int, b: Bool): Int requires n > 1 {
+    if not (n < 2) { // test is always false: the test
+        print("so")
+    }
+    if not (n > 1) { // test is always true: the code it guards
+        print("never")
+    }
+    if not not (n > 1) { // test is always true: the test
+        print("so")
+    }
+    if b and not (n < 2) { // test is always false: the test
+        print("b")
+    }
+    var left = n
+    while not (n > 1) { // test is always true: the code it guards
+        left -= 1
+    }
+    return left
+}
+
+fun clause(xs: List<Int>): Int requires not xs.isEmpty {
+    require(not xs.isEmpty) // `require` always holds: the test
+    if xs.isEmpty { // test is always false: the code it guards
+        return 0
+    }
+    return xs[0]
+}
+
+fun main() {
+    print(required([4], 5, true, true, true, true, true))
+    print(catchFailure<Int> { negated(5) }.isOk())
+    print(catchFailure<Int> { joined(5, true) }.isOk())
+    print(branches(3, true))
+    print(clause([1]))
+}

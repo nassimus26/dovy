@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `close()` of a value that left a lock-free collection (chapter 28.4)
+// may wait, also when the collection lets go of it in the middle of an
+// operation of a queue or of a sorted map: the values go on being closed
+// while the program runs, and do not all wait for its end.
+
+import sync.*
+
+lazy let log = ConcurrentMap<Int, Int>()
+lazy let closed = Counter()
+
+shared class Item(pub let k: Int) : Closeable {
+    pub fun close() {
+        if k % 4 == 0 {
+            sleep(1us)
+        }
+        _ = log.put(k % 7, k)
+        closed.increment()
+    }
+}
+
+fun main() {
+    let made = Counter()
+    for round in 0..<6 {
+        let last = Atomic(Item(0))
+        let queue = ConcurrentQueue<Int>()
+        let sorted = ConcurrentSortedMap<Int, Item>()
+        var tasks: List<Task<Unit>> = []
+        for w in 0..<8 {
+            tasks.add(async {
+                for i in 0..<800 {
+                    let k = (i * 31 + w * 77) % 1500
+                    last.store(Item(k))
+                    _ = queue.push(k)
+                    if i % 2 == 0 {
+                        _ = queue.pop()
+                    }
+                    _ = sorted.put(k % 100, Item(k))
+                    made.add(2)
+                }
+            })
+        }
+        for t in tasks {
+            await t
+        }
+    }
+    print("made ${made.sum()} most closed ${closed.sum() * 10 > made.sum() * 9} logged ${log.count}")
+}
