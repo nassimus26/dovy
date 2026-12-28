@@ -108,8 +108,9 @@ pub struct Fiber {
     /// As in the native runtime: started by a `close()` its owner was in.
     in_cleanup: bool,
     tasks: Vec<*mut Fiber>,
-    task_failure: W,
-    task_failure_region: u64,
+    /// At 1, that of the tasks started inside a `close()`.
+    task_failure: [W; 2],
+    task_failure_region: [u64; 2],
     region: u64,
     regions: u64,
     pub c_strings: Vec<W>,
@@ -146,8 +147,8 @@ impl Fiber {
             owner_region: 0,
             in_cleanup: false,
             tasks: Vec::new(),
-            task_failure: 0,
-            task_failure_region: 0,
+            task_failure: [0; 2],
+            task_failure_region: [0; 2],
             region: 0,
             regions: 0,
             c_strings: Vec::new(),
@@ -424,9 +425,10 @@ fn cancelled() -> W {
     }
     if reason == TASK_FAILED {
         f.cancel = 0;
-        if f.task_failure != 0 {
-            rc::dovy_rt_retain(f.task_failure);
-            return f.task_failure;
+        let first = first_failure(f);
+        if first != 0 {
+            rc::dovy_rt_retain(first);
+            return first;
         }
     }
     fail::cancellation(reason)
@@ -512,6 +514,7 @@ pub fn shield(on: bool) {
     } else if f.shield > 0 {
         f.shield -= 1;
         if f.shield == 0 {
+            end_cleanup(f);
             // Those held back come first, then what came inside.
             let mut all = core::mem::take(&mut f.held);
             add_reason(&mut all, f.cancel);
@@ -942,19 +945,21 @@ pub extern "C" fn dovy_rt_task_failed(failure: W) {
     }
     // SAFETY: the owner outlives its tasks, which it joins.
     let o = unsafe { &mut *f.owner };
-    if o.task_failure != 0 {
-        if o.task_failure != failure {
-            fail::attach(o.task_failure, failure);
+    let inside = usize::from(f.in_cleanup);
+    let first = o.task_failure[inside];
+    if first != 0 {
+        if first != failure {
+            fail::attach(first, failure);
         }
         return;
     }
     rc::dovy_rt_retain(failure);
     fail::mark_owned(failure);
-    o.task_failure = failure;
-    o.task_failure_region = f.owner_region;
+    o.task_failure[inside] = failure;
+    o.task_failure_region[inside] = f.owner_region;
     for t in o.tasks.clone() {
         // SAFETY: tasks are taken off the list before they are freed.
-        if t != me() && unsafe { (*t).owner_region } >= f.owner_region {
+        if t != me() && unsafe { (*t).in_cleanup == f.in_cleanup && (*t).owner_region >= f.owner_region } {
             cancel(t, SIBLING_FAILED);
         }
     }
@@ -968,7 +973,7 @@ pub fn seen_by_owner(failure: W) -> W {
         return 0;
     }
     let f = current();
-    let first = f.task_failure;
+    let first = first_failure(f);
     let sibling = fail::cancel_reason(failure) == SIBLING_FAILED;
     if first != 0 && (failure == first || sibling) && f.cancel == TASK_FAILED {
         f.cancel = 0;
@@ -981,8 +986,34 @@ pub fn seen_by_owner(failure: W) -> W {
     first
 }
 
+/// The first failure of the tasks of `f`: of those of the `close()` it is
+/// in, if one failed.
+fn first_failure(f: &Fiber) -> W {
+    let [outside, inside] = f.task_failure;
+    if inside == 0 { outside } else { inside }
+}
+
+/// The outermost `close()` ends: the failure of its tasks goes, or is the
+/// surrounding block's when the cleanup did not see it.
+fn end_cleanup(f: &mut Fiber) {
+    let mut failure = core::mem::take(&mut f.task_failure[1]);
+    if failure != 0 && f.cancel == TASK_FAILED {
+        let first = f.task_failure[0];
+        if first == 0 {
+            f.task_failure[0] = core::mem::take(&mut failure);
+            f.task_failure_region[0] = f.task_failure_region[1];
+        } else {
+            f.cancel = core::mem::take(&mut f.queued);
+            fail::attach(first, failure);
+        }
+    }
+    rc::dovy_rt_release(failure);
+}
+
 pub fn drop_task_failure() {
-    rc::dovy_rt_release(core::mem::take(&mut current().task_failure));
+    for f in core::mem::take(&mut current().task_failure) {
+        rc::dovy_rt_release(f);
+    }
 }
 
 /// As the native runtime's.
@@ -1010,11 +1041,12 @@ pub extern "C" fn dovy_rt_catch_enter() -> i64 {
 pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
     let f = current();
     let inner = core::mem::replace(&mut f.region, outer as u64);
-    if f.task_failure != 0 && f.task_failure_region >= inner {
+    let at = usize::from(f.shield > 0);
+    if f.task_failure[at] != 0 && f.task_failure_region[at] >= inner {
         if f.cancel == TASK_FAILED {
             f.cancel = 0;
         }
-        drop_task_failure();
+        rc::dovy_rt_release(core::mem::take(&mut f.task_failure[at]));
     }
 }
 

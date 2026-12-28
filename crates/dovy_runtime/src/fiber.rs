@@ -472,9 +472,11 @@ pub struct Fiber {
     /// The first failure of one of its tasks, a counted failure, or null,
     /// and the catch region that task was started in. It fails at its
     /// next cancellation point with this failure, until it leaves that
-    /// region (chapter 11.3).
-    task_failure: *mut u8,
-    task_failure_region: u64,
+    /// region (chapter 11.3). At 1, those of the tasks started inside a
+    /// `close()` ([`shield`]): that cleanup fails with them, whatever else
+    /// failed around it, and they end with it.
+    task_failure: [*mut u8; 2],
+    task_failure_region: [u64; 2],
     /// For the first fiber waiting for a lock: the last one waiting for
     /// it, so that a fiber joins the queue without walking it.
     queue_last: *mut Fiber,
@@ -1057,8 +1059,8 @@ const fn thread_fiber() -> Fiber {
         tasks: null_mut(),
         region: 0,
         regions: 0,
-        task_failure: null_mut(),
-        task_failure_region: 0,
+        task_failure: [null_mut(); 2],
+        task_failure_region: [0; 2],
         queue_last: null_mut(),
         fresh: false,
         handed: false,
@@ -1899,10 +1901,29 @@ pub fn shield(by: i32) {
         // Nothing cancels it, as nearly always: `LOCK`, which every `use`
         // would take twice, is left alone.
         let waits = if by > 0 { &raw mut (*me).cancel } else { &raw mut (*me).held_cancel };
-        let quiet = !(*me).cancelling.load(Ordering::SeqCst) && AtomicU64::from_ptr(waits).load(Ordering::SeqCst) == 0;
+        // The tasks of a cleanup that ends have ended: nobody writes it.
+        let mut failure = if by < 0 { (*me).task_failure[1] } else { null_mut() };
+        let quiet = !(*me).cancelling.load(Ordering::SeqCst)
+            && AtomicU64::from_ptr(waits).load(Ordering::SeqCst) == 0
+            && failure.is_null();
         if !quiet || recorded {
             if !recorded {
                 lock();
+            }
+            if !failure.is_null() {
+                (*me).task_failure[1] = null_mut();
+                if (*me).cancel == TASK_FAILED {
+                    // The cleanup did not see it: the block around it does.
+                    let first = (*me).task_failure[0];
+                    if first.is_null() {
+                        (*me).task_failure[0] = failure;
+                        (*me).task_failure_region[0] = (*me).task_failure_region[1];
+                        failure = null_mut();
+                    } else {
+                        (*me).cancel = core::mem::replace(&mut (*me).queued_cancel, 0);
+                        crate::unwind::attach(first, failure);
+                    }
+                }
             }
             // Entering, those that came before are held back, before one
             // held back since. Leaving, those held back come first.
@@ -1918,6 +1939,7 @@ pub fn shield(by: i32) {
                 crate::record::result(kind, 0, moved, want);
             }
             unlock();
+            crate::dovy_rt_release(failure);
         }
     }
 }
@@ -3292,7 +3314,7 @@ fn cancelled() -> *mut u8 {
     }
     if reason == TASK_FAILED {
         // SAFETY: the running fiber; only it clears `task_failure`.
-        let f = unsafe { (*current()).task_failure };
+        let f = unsafe { first_failure(current()) };
         if !f.is_null() {
             // SAFETY: a counted failure.
             unsafe { crate::dovy_rt_retain(f) };
@@ -5105,7 +5127,8 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
             unlock();
             return;
         }
-        let first = (*o).task_failure;
+        let inside = usize::from((*me).in_cleanup);
+        let first = (*o).task_failure[inside];
         if !first.is_null() {
             if first != failure {
                 crate::unwind::attach(first, failure);
@@ -5113,12 +5136,12 @@ pub extern "C" fn dovy_rt_task_failed(failure: *mut u8) {
         } else {
             crate::dovy_rt_retain(failure);
             crate::unwind::mark_owned(failure);
-            (*o).task_failure = failure;
-            (*o).task_failure_region = (*me).owner_region;
+            (*o).task_failure[inside] = failure;
+            (*o).task_failure_region[inside] = (*me).owner_region;
             short_lock(&TASKS_BUSY);
             let mut t = (*o).tasks;
             while !t.is_null() {
-                if t != me && (*t).owner_region >= (*me).owner_region {
+                if t != me && (*t).in_cleanup == (*me).in_cleanup && (*t).owner_region >= (*me).owner_region {
                     cancel_locked(t, SIBLING_FAILED);
                 }
                 t = (*t).sibling_next;
@@ -5145,7 +5168,7 @@ pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
         lock();
         // SAFETY: `LOCK` is held; the running fiber.
         let first = unsafe {
-            let first = (*me).task_failure;
+            let first = first_failure(me);
             let takes =
                 !first.is_null() && (failure == first || crate::unwind::cancel_reason(failure) == SIBLING_FAILED);
             if takes && (*me).cancel == TASK_FAILED {
@@ -5158,7 +5181,7 @@ pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
         first
     } else {
         // SAFETY: the running fiber; only it clears `task_failure`.
-        let first = unsafe { (*me).task_failure };
+        let first = unsafe { first_failure(me) };
         if !first.is_null() && (failure == first || crate::unwind::cancel_reason(failure) == SIBLING_FAILED) {
             // The owner gets the first failure now: it is raised once.
             lock();
@@ -5183,6 +5206,19 @@ pub fn seen_by_owner(failure: *mut u8) -> *mut u8 {
     first
 }
 
+/// The first failure of the tasks of `me`, the running fiber: of those of
+/// the `close()` it is in, if one failed.
+///
+/// # Safety
+/// `me` is the running fiber.
+unsafe fn first_failure(me: *mut Fiber) -> *mut u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let [outside, inside] = (*me).task_failure;
+        if inside.is_null() { outside } else { inside }
+    }
+}
+
 /// The running fiber's function returned: the first failure of its
 /// tasks, which it kept for their later failures to attach to, goes.
 pub fn drop_task_failure() {
@@ -5195,7 +5231,7 @@ pub fn drop_task_failure() {
     // is no writer, and no need of `LOCK`, which every fiber took here as
     // it ended.
     unsafe {
-        if core::ptr::read_volatile(&raw const (*me).tasks).is_null() && (*me).task_failure.is_null() {
+        if core::ptr::read_volatile(&raw const (*me).tasks).is_null() && (*me).task_failure == [null_mut(); 2] {
             return;
         }
     }
@@ -5203,13 +5239,16 @@ pub fn drop_task_failure() {
     let want = if recorded { crate::record::turn(crate::record::DROP, 0) } else { 0 };
     lock();
     // SAFETY: `LOCK` is held; the running fiber.
-    let f = unsafe { core::mem::replace(&mut (*me).task_failure, null_mut()) };
+    let [f, inside] = unsafe { core::mem::replace(&mut (*me).task_failure, [null_mut(); 2]) };
     if recorded {
         crate::record::result(crate::record::DROP, 0, u64::from(!f.is_null()), want);
     }
     unlock();
-    // SAFETY: a counted failure or null.
-    unsafe { crate::dovy_rt_release(f) };
+    // SAFETY: counted failures or null.
+    unsafe {
+        crate::dovy_rt_release(f);
+        crate::dovy_rt_release(inside);
+    }
 }
 
 /// A handler lets go of a value that may hold tasks: with -1, those that
@@ -5260,9 +5299,10 @@ pub extern "C" fn dovy_rt_catch_leave(outer: i64) {
     let gone = unsafe {
         let inner = (*me).region;
         (*me).region = outer as u64;
-        let f = (*me).task_failure;
-        if !f.is_null() && (*me).task_failure_region >= inner {
-            (*me).task_failure = null_mut();
+        let at = usize::from((*me).shield > 0);
+        let f = (*me).task_failure[at];
+        if !f.is_null() && (*me).task_failure_region[at] >= inner {
+            (*me).task_failure[at] = null_mut();
             if (*me).cancel == TASK_FAILED {
                 (*me).cancel = 0;
             }

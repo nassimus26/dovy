@@ -768,9 +768,9 @@ impl<'p> Machine<'p> {
             if close != 0 {
                 // What `close()` itself lets go of does not fail with it.
                 let failing = self.tasks_failing(false);
-                self.shield(true);
+                self.shield(true)?;
                 self.call_addr_c(close, &[b])?;
-                self.shield(false);
+                self.shield(false)?;
                 self.tasks_failing(failing);
             }
             let drop = self.load(info, MTy::Ptr)?;
@@ -1057,9 +1057,9 @@ impl<'p> Machine<'p> {
             if info != 0 {
                 let close = self.load(info + 24, MTy::Ptr)?;
                 if close != 0 {
-                    self.shield(true);
+                    self.shield(true)?;
                     self.call_addr_c(close, &[b])?;
-                    self.shield(false);
+                    self.shield(false)?;
                 }
             }
         }
@@ -2342,7 +2342,7 @@ impl<'p> Machine<'p> {
             R::CatchEnter => Some(self.catch_enter()),
             R::TasksFailing => Some(self.tasks_failing(arg(0)? != 0).into()),
             R::Shield => {
-                self.shield(arg(0)? as i64 > 0);
+                self.shield(arg(0)? as i64 > 0)?;
                 None
             }
             R::CatchLeave => {
