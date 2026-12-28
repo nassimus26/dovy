@@ -806,17 +806,18 @@ pub(crate) fn generate(cx: &mut Cx) {
                     format!("`{name}` is wrapped by an annotation, and its `requires` or `ensures` calls a predicate, which is not checked yet"),
                     Some("write `require(...)` in the body (32.16)".into()),
                 );
-            } else if crate::conds::asks(cx, f) {
+            } else if !crate::conds::wrappable(cx, f) {
                 let def = &cx.hir.funcs[f.0 as usize];
                 let (span, name) = (def.span, def.name.clone());
                 cx.error(
                     span.file,
                     span.range,
                     format!(
-                        "`{name}` is wrapped by an annotation, and the conditions of its types are not checked yet"
+                        "`{name}` is wrapped by an annotation, and a condition in its types is not checked there yet"
                     ),
-                    Some("write the types without a condition, and test the values in the body (32.16)".into()),
+                    Some("a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)".into()),
                 );
+                crate::conds::asks_nothing(cx, f);
             }
             wrap_function(cx, f, &list);
         }
@@ -1042,6 +1043,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     if let Some(all) = cx.hir.contracts.get(&f).filter(|all| all.iter().all(|c| c.calls.is_empty())).cloned() {
         cx.hir.contracts.insert(next, all);
     }
+    crate::conds::asks_too(cx, f, next);
     let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();
     let header: Vec<String> = s
         .params
@@ -1274,6 +1276,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             d.name = format!("{}$wrap{level}", def.name);
             cx.add_func(d, source, state)
         };
+        cx.wrap_bodies.insert(id);
         // The wrap is expanded for the types it is called with, so a
         // generic function around it is too.
         if !def.generics.is_empty() {

@@ -62,6 +62,16 @@ fun grow(xs: inout List<Int>, by: Int)
     }
 }
 
+type Port = Int where it > 0
+
+// With a condition in its types too.
+@Logged
+fun opened(p: Port, most: Int): Port
+    requires p <= most
+{
+    return p
+}
+
 value Tank(size: Int, level: Int) {
     @Logged
     pub fun room(): Int
@@ -111,6 +121,8 @@ fun main() {
         grow(&xs, ns[1])
         xs.count
     }
+    shown { opened(8, ns[0]) }
+    shown { opened(8, ns[1]) }
     shown { Tank(ns[0], ns[1]).room() }
     shown { Tank(ns[1], ns[0]).room() }
     shown { Tank.full(ns[2]).size }

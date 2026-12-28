@@ -214,11 +214,41 @@ pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with c
 /// The place, among the parameters of an extension, of what it is called on.
 pub(crate) const RECEIVER: usize = usize::MAX;
 
-/// Whether a type of the signature of `f` has a condition.
-pub(crate) fn asks(cx: &Cx, f: FuncId) -> bool {
-    cx.hir.ret_conds.contains_key(&f)
-        || cx.hir.param_conds.contains_key(&(f, RECEIVER))
-        || (0..cx.hir.funcs[f.0 as usize].params.len()).any(|i| cx.hir.param_conds.contains_key(&(f, i)))
+/// Whether the types of the signature of `f` that have a condition are
+/// ones that the body a wrap is written into can test: each has it whole,
+/// not in a part, on a plain parameter or on the result, and the test calls
+/// nothing.
+pub(crate) fn wrappable(cx: &Cx, f: FuncId) -> bool {
+    let h = &cx.hir;
+    let params = &h.funcs[f.0 as usize].params;
+    let bounded = |c: &u32| h.conds[*c as usize].opaque.is_empty();
+    let parts = |i: usize| h.param_parts.contains_key(&(f, i));
+    let plain = |i: usize| !(params[i].inout || params[i].lazy || params[i].variadic);
+    !h.ret_parts.contains_key(&f)
+        && !parts(RECEIVER)
+        && !h.param_conds.contains_key(&(f, RECEIVER))
+        && h.ret_conds.get(&f).is_none_or(bounded)
+        && (0..params.len()).all(|i| !parts(i) && h.param_conds.get(&(f, i)).is_none_or(|c| plain(i) && bounded(c)))
+}
+
+/// `f` is refused, and asks nothing where it is called.
+pub(crate) fn asks_nothing(cx: &mut Cx, f: FuncId) {
+    cx.hir.param_conds.retain(|k, _| k.0 != f);
+    cx.hir.param_parts.retain(|k, _| k.0 != f);
+    cx.hir.ret_conds.remove(&f);
+    cx.hir.ret_parts.remove(&f);
+}
+
+/// `to`, the body of `from` under a name of its own, asks what it asks.
+pub(crate) fn asks_too(cx: &mut Cx, from: FuncId, to: FuncId) {
+    for i in 0..cx.hir.funcs[from.0 as usize].params.len() {
+        if let Some(&c) = cx.hir.param_conds.get(&(from, i)) {
+            cx.hir.param_conds.insert((to, i), c);
+        }
+    }
+    if let Some(&c) = cx.hir.ret_conds.get(&from) {
+        cx.hir.ret_conds.insert(to, c);
+    }
 }
 
 /// Whether what meets `a` meets `b`, by what both say.
@@ -404,8 +434,8 @@ fn infers_result(cx: &Cx, f: FuncId) -> bool {
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is not checked as a type argument of a \
-    call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation \
-    wraps, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an \
+    call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, \
+    or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an \
     `is` (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,

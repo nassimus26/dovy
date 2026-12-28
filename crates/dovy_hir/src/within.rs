@@ -275,17 +275,20 @@ pub fn implemented(hir: &Hir, ty: Ty, trait_: crate::TraitId) -> Vec<Within> {
 }
 
 /// The conditions of the type arguments of `above`, a trait that `trait_`
-/// extends, where those of `trait_` are `conds`.
+/// extends, where those of `trait_` are `conds`: `Port` for `Source` in
+/// `trait Ports : Source<Port>`, whatever `conds` are.
 pub(crate) fn above(hir: &Hir, trait_: crate::TraitId, conds: &[Within], above: crate::TraitId) -> Vec<Within> {
-    if conds.is_empty() || trait_ == above {
+    if trait_ == above {
         return conds.to_vec();
     }
     let def = &hir.traits[trait_.0 as usize];
     let bound: Bindings = def.generics.iter().copied().zip(conds.iter().cloned()).collect();
     def.supers
         .iter()
-        .map(|s| {
-            let of: Vec<Within> = s.args.iter().map(|a| with(hir, *a, &Within::default(), &bound)).collect();
+        .zip(&def.super_conds)
+        .map(|(s, written)| {
+            let own = |i: usize| written.get(i).cloned().unwrap_or_default();
+            let of: Vec<Within> = s.args.iter().enumerate().map(|(i, a)| with(hir, *a, &own(i), &bound)).collect();
             self::above(hir, s.trait_, if of.iter().all(Within::is_none) { &[] } else { &of }, above)
         })
         .find(|of| !of.is_empty())

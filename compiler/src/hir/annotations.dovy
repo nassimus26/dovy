@@ -376,7 +376,13 @@ extend Collector {
     // calls as they are: what is written there is checked at each (32.2).
     // A route is called by the code of its controller, which tests what a
     // request gives first.
-    internal fun allPlain(file: Int, tree: Tree, decl: Int): Bool {
+    internal fun allPlain(file: Int, tree: Tree, decl: Int): Bool = self.allChecked(file, tree, decl, false)
+
+    // The same, or wraps the function, which is then called through a body
+    // that the compiler writes, and that checks what goes in and out.
+    internal fun plainOrWraps(file: Int, tree: Tree, decl: Int): Bool = self.allChecked(file, tree, decl, true)
+
+    fun allChecked(file: Int, tree: Tree, decl: Int, wraps: Bool): Bool {
         for n in tree.nodes(decl) {
             if tree.kinds[n] != Kind.ANNOTATION {
                 continue
@@ -384,6 +390,9 @@ extend Collector {
             let ann = self.partOf(file, tree, n)
             if ann < 0 {
                 return false
+            }
+            if wraps and applies.any({ a -> a.ann == ann and a.isWrap and not a.isCheck }) {
+                continue
             }
             let def = program.annotationDefs[ann]
             let isRule = def.std and ["Auth", "Public", "Allow"].contains(def.name)

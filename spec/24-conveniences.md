@@ -781,7 +781,7 @@ let github = HttpClient.create<GitHub>(baseUrl = "https://api.github.com", auth 
 let ada = github.user("ada")?
 ```
 
-Status: a trait marked `@HttpClient` gets a generated class `<Trait>Client(base, headers)` that implements it, so `let github: any GitHub = GitHubClient("https://api.github.com", headers)` stands for `HttpClient.create`. Each method must return a `Result`. A status of 400 or more is an `Err` with the status and body, and a 404 is `null` for a nullable result. Not yet: `HttpClient.create<T>`, `auth`, retries and timeouts.
+Status: a trait marked `@HttpClient` gets a generated class `<Trait>Client(base, headers)` that implements it, so `let github: any GitHub = GitHubClient("https://api.github.com", headers)` stands for `HttpClient.create`. Each method must return a `Result`. A status of 400 or more is an `Err` with the status and body, and a 404 is `null` for a nullable result. An answer that breaks the condition of its type (32.2), as 0 for a `Result<Port>`, is an `Err` too, which says where: `$[1]: must be between 1 and 65535`. Not yet: `HttpClient.create<T>`, `auth`, retries and timeouts.
 
 The implementation is generated at compile time. Clients honour `@Timeout`, `@Retry` and `@CircuitBreaker` (24.7), and propagate trace context.
 

@@ -17,6 +17,9 @@ long gave 4
 8
 > grow
 `grow` ensures `xs.count > old(xs.count)`: xs.count is 1, old(xs.count) is 1
+> opened
+8
+`opened` requires `p <= most`: p is 8, most is 1
 > room
 7
 `room` requires `level <= size`: level is 8, size is 1

@@ -1385,6 +1385,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // The functions, constants, extensions and lazy values declared at
     // the top of each file, and the `main` of a script.
     fun topLevel() {
+        // The annotations before the functions: whether one wraps what it
+        // is written on says how the types there are read.
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                if tree.kinds[decl] == Kind.ANNOTATION_DECL {
+                    annotationDecl(file, tree, decl)
+                }
+            }
+        }
         var nextTest = 0
         for file in order() {
             let tree = files[file]
@@ -1396,7 +1406,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 } else if (kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL) and layout.tests {
                     self.testDecl(file, tree, decl, nextTest)
                     nextTest += 1
-                } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.FACT_DECL or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
+                } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.TYPE_ALIAS or kind == Kind.FACT_DECL or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL or kind == Kind.ANNOTATION_DECL {
                     // Read before, or (tests) only by `dovy test`.
                 } else if kind == Kind.FUN_DECL {
                     topFunction(file, tree, decl)
@@ -1426,8 +1436,6 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     self.note(file, tree, decl, ON_FUNC, id, 0, "Constant")
                     namesOf(file).items[tree.textOf(at)] = Item(CONST, id)
-                } else if kind == Kind.ANNOTATION_DECL {
-                    annotationDecl(file, tree, decl)
                 } else if kind == Kind.EXTEND_DECL {
                     extendBlock(file, tree, decl)
                 } else if kind == Kind.PROPERTY {
@@ -1687,9 +1695,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // A condition is checked at the calls: of a function with a body,
         // or of a member of a trait, whatever stands for it. `main`, a
         // `@Foreign` function and one with an annotation that acts are
-        // called by the compiler or from outside: a wrap, an export to C
+        // called by the compiler or from outside, as one exported to C is
         // (32.16).
-        let conditioned = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and name != "main" and self.allPlain(file, tree, decl)
+        let conditioned = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and name != "main" and self.plainOrWraps(file, tree, decl)
         let outerSome = someParams
         let outerOpen = someOpen
         someParams = []
@@ -1840,9 +1848,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let retType = if retAt >= 0 then typeNode(tree, retAt) else -1
         var retCond = Within()
         self.factsIn(file, tree, retType)
-        // What a client is answered is read by the code generated for it.
-        let answered = how == FuncKind.Member and tree.nodes(decl).any { n -> tree.kinds[n] == Kind.ANNOTATION and self.isRouteVerb(tree, n) }
-        if retType >= 0 and (not conditioned or answered) {
+        if retType >= 0 and not conditioned {
             ret = self.resolveType(file, tree, retType, selfAdt)
         } else if retType >= 0 {
             ret = self.resolveWhole(file, tree, retType, selfAdt)
@@ -2506,6 +2512,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         if parents >= 0 and fromParent == null {
             var supers: List<TraitRef> = []
+            var superConds: List<List<Within>> = []
             for parent in tree.nodes(parents) {
                 if tree.kinds[parent] != Kind.PARENT {
                     continue
@@ -2519,7 +2526,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if named < 0 {
                     continue
                 }
-                let tr = self.traitRef(file, tree, named, -1) ?? continue
+                let tr = self.traitWhole(file, tree, named, -1) ?? continue
+                let conds = wholeFound.parts
                 var twice = tr.id == id
                 for s in supers {
                     twice = twice or s.id == tr.id
@@ -2529,8 +2537,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 supers.add(tr)
+                superConds.add(conds)
             }
             def.supers = supers
+            def.superConds = superConds
         }
         whereBounds(file, tree, node)
         var members: List<TraitMember> = []

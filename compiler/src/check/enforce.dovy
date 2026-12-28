@@ -644,6 +644,20 @@ extend BodyCk {
     // is checked and stored when the call returns.
     internal fun copyConstrained(e: Int) {
         self.refuseRuled(e)
+        let g = self.guardedAround(e)
+        if g == null {
+            self.copyField(e)
+            return
+        }
+        let made = self.copyGuarded(g)
+        for s in made.pre {
+            self.inoutPre.add(s)
+        }
+        self.copyField(e)
+        self.inoutPost.add(made.after)
+    }
+
+    fun copyField(e: Int) {
         var at = e
         while true {
             let x = self.body.exprs[at]

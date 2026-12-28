@@ -419,8 +419,21 @@ const PLAIN: &[&str] = &[
 /// Whether every annotation written on the function `decl` leaves its calls
 /// as they are.
 pub(crate) fn all_plain(cx: &Cx, file: usize, decl: &SyntaxNode) -> bool {
+    all_checked(cx, file, decl, false)
+}
+
+/// The same, or wraps the function, which is then called through a body
+/// that the compiler writes, and that checks what goes in and out.
+pub(crate) fn plain_or_wraps(cx: &Cx, file: usize, decl: &SyntaxNode) -> bool {
+    all_checked(cx, file, decl, true)
+}
+
+fn all_checked(cx: &Cx, file: usize, decl: &SyntaxNode, wraps: bool) -> bool {
     decl.children().filter(|n| n.kind() == ANNOTATION).all(|a| {
         part_of(cx, file, &a).is_some_and(|ann| {
+            if wraps && crate::wrap::wraps(cx, ann) {
+                return true;
+            }
             let def = &cx.hir.annotation_defs[ann.0 as usize];
             let rules = cx.pkgs.names[cx.pkgs.pkg_of(def.span.file)] == "std.security"
                 && ["Auth", "Public", "Allow"].contains(&def.name.as_str());

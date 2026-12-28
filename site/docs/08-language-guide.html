@@ -312,7 +312,8 @@ at x = 1
 class Square(pub length: Int) : Shape(4) {
     pub let perimeter = sides * length
 }</code></pre></div>
-<p>A <code>get</code> property is computed on each read; <code>set name(v) { }</code> makes it assignable. A <code>set</code> named like a <code>var</code> field guards it: it runs on every write, the constructor's included, and <code>field</code> is the storage. A <code>lazy let</code> field is computed the first time it is read:</p>
+<p>A <code>get</code> property is computed on each read; <code>set name(v) { }</code> makes it assignable. A <code>set</code> named like a <code>var</code> field guards it: it runs on every write, the constructor's, <code>inc(&amp;x.name)</code> and a change of a part such as <code>x.name.add(1)</code> included, and <code>field</code> is the storage.</p>
+<p>A <code>lazy let</code> field is computed the first time it is read:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Person(pub name: String, pub var age: Int) {
     pub get decade: Int = age / 10
     set decade(d) {

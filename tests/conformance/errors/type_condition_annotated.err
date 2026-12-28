@@ -1,22 +1,57 @@
-error: `Port` has a condition, which is not checked here yet
-  --> type_condition_annotated.dovy:12:13
+error: `all` is wrapped by an annotation, and a condition in its types is not checked there yet
+  --> type_condition_annotated.dovy:26:5
    |
-12 | fun open(p: Port): Result<Int, String> = Ok(p)
-   |             ^^^^
+26 | fun all(ports: List<Port>): Int = ports.count
+   |     ^^^
    |
-help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)
-error: `Port` has a condition, which is not checked here yet
-  --> type_condition_annotated.dovy:15:12
+help: a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)
+error: `first` is wrapped by an annotation, and a condition in its types is not checked there yet
+  --> type_condition_annotated.dovy:29:5
    |
-15 | fun old(p: Port): Result<Int, String> = Ok(p)
-   |            ^^^^
+29 | fun first(n: Int): Result<Port, String> = Ok(80)
+   |     ^^^^^
    |
-help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)
+help: a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)
+error: `late` is wrapped by an annotation, and a condition in its types is not checked there yet
+  --> type_condition_annotated.dovy:32:5
+   |
+32 | fun late(p: lazy Port): Int = p
+   |     ^^^^
+   |
+help: a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)
+error: `raised` is wrapped by an annotation, and a condition in its types is not checked there yet
+  --> type_condition_annotated.dovy:35:5
+   |
+35 | fun raised(p: inout Port) {}
+   |     ^^^^^^
+   |
+help: a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)
+error: `odd` is wrapped by an annotation, and a condition in its types is not checked there yet
+  --> type_condition_annotated.dovy:38:5
+   |
+38 | fun odd(n: Odd): Int = n
+   |     ^^^
+   |
+help: a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)
 error: this is never a `Port`: it is 0
-  --> type_condition_annotated.dovy:22:16
+  --> type_condition_annotated.dovy:41:16
    |
-22 |     print(fine(0))
+41 |     print(open(0))
    |                ^
    |
 help: a `Port` meets `1 <= it and it <= 65535`
-error: could not compile `type_condition_annotated`: 3 errors
+error: this is never a `Port`: it is 0
+  --> type_condition_annotated.dovy:42:15
+   |
+42 |     print(old(0))
+   |               ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_annotated.dovy:43:16
+   |
+43 |     print(fine(0))
+   |                ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: could not compile `type_condition_annotated`: 8 errors

@@ -1,0 +1,28 @@
+Ok(80)
+81
+stopped: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 65536
+far 80
+stopped: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 70080
+both (80, 1)
+81
+both (80, -90)
+stopped: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is -10
+name 0.5
+0.5
+moved 2
+82
+moved 65535
+stopped: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 65615
+of 7
+7
+first (a, 9)
+a
+over 90
+true
+1
+81
+stopped: this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 65536
+move (8, 1)
+10 2
+both (1, 2)
+3

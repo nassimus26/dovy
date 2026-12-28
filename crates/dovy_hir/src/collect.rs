@@ -392,6 +392,8 @@ pub(crate) struct Cx {
     /// Functions of generated declarations, with the position their code
     /// takes.
     pub synthetic: HashMap<FuncId, TextRange>,
+    /// The bodies written around the functions that annotations wrap.
+    pub wrap_bodies: std::collections::HashSet<FuncId>,
     /// The members an annotation's `quote` made (13.9): the annotation's
     /// file and, for each byte of the member's text, where it is written
     /// there. Their code takes those positions, for a debugger.
@@ -2285,6 +2287,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         view_ats: HashMap::new(),
         func_views: HashMap::new(),
         synthetic: HashMap::new(),
+        wrap_bodies: Default::default(),
         quoted_at: HashMap::new(),
         gen_place: HashMap::new(),
         gen_types: HashMap::new(),
@@ -2521,6 +2524,14 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     crate::named::read(&mut cx);
 
+    // The annotations before the functions: whether one wraps what it is
+    // written on says how the types there are read.
+    for (file, parse) in prelude_first(files) {
+        for decl in parse.tree().decls().filter(|d| d.kind() == ANNOTATION_DECL) {
+            annotations::declare(&mut cx, file, &decl);
+        }
+    }
+
     let mut next_test = 0;
     for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
@@ -2612,7 +2623,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Constant);
                     cx.insert_item(file, name, Item::Const(id));
                 }
-                ANNOTATION_DECL => annotations::declare(&mut cx, file, &decl),
+                ANNOTATION_DECL => {}
                 EXTEND_DECL => extend_block(&mut cx, file, &decl),
                 PROPERTY => {
                     let Some((name, range)) = name_of(&decl) else { continue };
@@ -3550,6 +3561,7 @@ fn push_trait(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String) -> Trai
         self_param,
         members: Vec::new(),
         supers: Vec::new(),
+        super_conds: Vec::new(),
         fields: Vec::new(),
     });
     id
@@ -4406,10 +4418,10 @@ pub(crate) fn fun_signature(
     // A condition is checked at the calls: of a function with a body, or
     // of a member of a trait, whatever stands for it. `main`, a `@Foreign`
     // function and one with an annotation that acts are called by the
-    // compiler or from outside: a wrap, an export to C (32.16).
+    // compiler or from outside, as one exported to C is (32.16).
     let conditioned = (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
         && name != "main"
-        && annotations::all_plain(cx, file, decl);
+        && annotations::plain_or_wraps(cx, file, decl);
     let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
@@ -4565,14 +4577,8 @@ pub(crate) fn fun_signature(
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let ret_node = fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind())));
     cx.facts_at = ret_node.as_ref().map(|t| (file, t.text_range()));
-    // What a client is answered is read by the code generated for it.
-    let answered = matches!(kind, FuncKind::Trait { .. })
-        && decl.children().any(|n| {
-            n.kind() == ANNOTATION
-                && n.children().find(|p| p.kind() == PATH).is_some_and(|p| crate::web::is_verb(&p.text().to_string()))
-        });
     let (ret, state) = match ret_node.clone() {
-        Some(t) if !conditioned || answered => (cx.resolve_type(file, &t, self_adt), RetState::Known),
+        Some(t) if !conditioned => (cx.resolve_type(file, &t, self_adt), RetState::Known),
         Some(t) => {
             let (ty, cond) = cx.resolve_whole(file, &t, self_adt);
             ret_cond = cond;
@@ -5553,21 +5559,24 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
         && let Some(ps) = child(node, PARENTS)
     {
         let mut supers: Vec<TraitRef> = Vec::new();
+        let mut super_conds = Vec::new();
         for parent in ps.children().filter(|n| n.kind() == PARENT) {
             if let Some(a) = child(&parent, ARG_LIST) {
                 cx.error(file, a.text_range(), "a trait extends a trait, which takes no arguments", None);
                 continue;
             }
             let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
-            let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
+            let Some((tr, conds)) = cx.resolve_trait_whole(file, &tnode, None) else { continue };
             if tr.trait_ == id || supers.iter().any(|s| s.trait_ == tr.trait_) {
                 let n = cx.hir.traits[tr.trait_.0 as usize].name.clone();
                 cx.error(file, tnode.text_range(), format!("`{tname}` extends `{n}` twice, or itself"), None);
                 continue;
             }
             supers.push(tr);
+            super_conds.push(conds);
         }
         cx.hir.traits[id.0 as usize].supers = supers;
+        cx.hir.traits[id.0 as usize].super_conds = super_conds;
     }
     where_bounds(cx, file, node);
     let mut members: Vec<TraitMember> = Vec::new();
