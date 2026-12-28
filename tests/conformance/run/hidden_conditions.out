@@ -1,0 +1,31 @@
+assigned: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+made: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+two fields: this is not an `Ordered`, which meets `it.low <= it.high`: it.low is 90000, it.high is `@Hidden`
+nullable: this is not a `Pin`, which meets `it in 1000..9999`: `spare` is `@Hidden`
+added: this is not a `Pin`, which meets `it in 1000..9999`: `old` is `@Hidden`
+in a list: this is not a `Pin`, which meets `it in 1000..9999`: its value is not shown, as it may be `@Hidden`
+counted: this is not a `Word`, which meets `it.byteCount >= 100`: `word` is `@Hidden`
+guarded: this is not a `Pin`, which meets `it in 1000..9999`: `level` is `@Hidden`
+inside: this is not a `Pin`, which meets `it in 1000..9999`: `vault` is `@Hidden`
+made inside: this is not a `Pin`, which meets `it in 1000..9999`: `vault` is `@Hidden`
+held first: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+changed: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+parameter: this is not a `Small`, which meets `it < 100`: `code` is `@Hidden`
+method: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+requires: `half` requires `n >= by`: n is `@Hidden`, by is 90000
+ensures: `twice` ensures `result <= 100`: result is `@Hidden`
+changes: `add` ensures `total <= old(total) + by - 1`: total is `@Hidden`, old(total) is `@Hidden`, by is `@Hidden`
+as a value: this is not a `Small`, which meets `it < 100`: `code` is `@Hidden`
+read: this is not a `Small`, which meets `it < 100`: `raw` is `@Hidden`
+read into a variable: this is not a `Small`, which meets `it < 100`: `raw` is `@Hidden`
+read for a clause: `plain` requires `n <= 100`: n is `@Hidden`
+read by a clause: `within` requires `l.high <= n and l.low <= n`: l.high is `@Hidden`, n is 5, l.low is 3
+given back: this is not a `Small`, which meets `it < 100`: `raw` is `@Hidden`
+set: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+set nullable: this is not a `Pin?`: a value in it does not meet `it in 1000..9999`
+invoke: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+dyn call: this is not a `Pin`, which meets `it in 1000..9999`: `pin` is `@Hidden`
+not hidden: this is not a `Port`, which meets `it in 1..65535`: it is 70001
+of the type of a hidden one: this is not a `Small`, which meets `it < 100`: it is 70004
+one of two: this is not an `Ordered`, which meets `it.low <= it.high`: it.low is 90001, it.high is `@Hidden`
+not hidden either: `plain` requires `n <= 100`: n is 70002

@@ -248,7 +248,10 @@ extend BodyCk {
             let keys = self.memberOf(self.localExpr(v, start, end), "keys", start, start, end)
             let all = HeldList(temp(ty(keys)), ty(keys), of[0])
             out.add(Stmt(S_LET, all.local, keys, -1))
-            for s in self.eachElement(all, w.part(0), all, act.inside(PlaceStep(".keys")), start, end) {
+            // A key that no message shows is told by its place (32.13).
+            let byKey =
+                if act.part?.hidden == true or ck.hiddenOnes().inside.contains(w.part(0).own) then null else all
+            for s in self.eachElement(all, w.part(0), byKey, act.inside(PlaceStep(".keys")), start, end) {
                 out.add(s)
             }
             if not w.part(1).isNone {
@@ -256,7 +259,7 @@ extend BodyCk {
                     self.memberOf(self.localExpr(v, start, end), "values", start, start, end)
                 let held = HeldList(temp(ty(values)), ty(values), of[1])
                 out.add(Stmt(S_LET, held.local, values, -1))
-                for s in self.eachElement(held, w.part(1), all, act, start, end) {
+                for s in self.eachElement(held, w.part(1), byKey, act, start, end) {
                     out.add(s)
                 }
             }
@@ -393,6 +396,6 @@ extend BodyCk {
         let name = alloc(E_INTERP, STR, start, end)
         name.items = items
         name.texts = texts
-        return self.noteUnmetAt(body.exprs.count - 1, part, v, t, test, cond, start, end)
+        return self.noteUnmetAt(body.exprs.count - 1, part, v, t, test, c, start, end)
     }
 }

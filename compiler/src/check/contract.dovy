@@ -340,7 +340,9 @@ extend BodyCk {
                     // An `inout` parameter begins with what its place holds.
                     let local = heldAs(p.now, n)
                     if not kept.contains(local) {
-                        let place = copiedPlace(p.held[n.param])
+                        let held = p.held[n.param]
+                        self.keepSecret(local, self.secret(held) ?? self.secretPath(ty(held), n.path))
+                        let place = copiedPlace(held)
                         let read = partRead(place, n.path, n.asks, x.start, x.end)
                         stmts.add(Stmt(S_LET, local, read, -1))
                         kept.add(local)
@@ -381,7 +383,9 @@ extend BodyCk {
             var reads: List<PartRead> = []
             for n in c.named {
                 if n.param >= 0 and n.old {
-                    reads.add(PartRead(oldLocal(n), true))
+                    let old = oldLocal(n)
+                    self.keepSecret(old, self.secretPart(namedParams()[n.param], n.path))
+                    reads.add(PartRead(old, true))
                 } else if n.param >= 0 {
                     reads.add(PartRead(namedParams()[n.param], false))
                 } else if tmp >= 0 {
@@ -399,6 +403,9 @@ extend BodyCk {
     internal fun checkEnsured(value: Int, tmp: Int, clauses: List<Clause>) {
         let old = body.exprs[value]
         let start = endStart(value)
+        if tmp >= 0 {
+            self.keepSecret(tmp, self.secret(value))
+        }
         let checks = ownChecks(clauses, tmp, start, old.end)
         let whole = Expr(E_BLOCK, old.ty, old.start, old.end)
         if tmp >= 0 {
@@ -690,6 +697,11 @@ extend BodyCk {
             }
             before += if k == 0 then ": " else ", "
             before += "${n.name} is "
+            let secret = self.secretPart(reads[k].local, reads[k].path)
+            if secret != null {
+                before += if secret == "" then "not shown" else "`@Hidden`"
+                continue
+            }
             texts.add(before)
             items.add(-1)
             before = ""

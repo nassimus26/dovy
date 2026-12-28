@@ -142,11 +142,11 @@ extend BodyCk {
         v: Int,
         t: Type,
         test: Int,
-        cond: TypeCond,
+        c: Int,
         start: Int,
         end: Int,
     ): Stmt? =
-        self.noteUnmetAt(self.strExpr(field.name, start, end), field, v, t, test, cond, start, end)
+        self.noteUnmetAt(self.strExpr(field.name, start, end), field, v, t, test, c, start, end)
 
     // The same for the place `name`, computed: `ports[$i]`.
     internal fun noteUnmetAt(
@@ -155,7 +155,7 @@ extend BodyCk {
         v: Int,
         t: Type,
         test: Int,
-        cond: TypeCond,
+        c: Int,
         start: Int,
         end: Int,
     ): Stmt? {
@@ -163,13 +163,14 @@ extend BodyCk {
         if f < 0 {
             return null
         }
+        let cond = program.conds[c]
         var args = [
             name,
             self.strExpr(must(cond), start, end),
             self.strExpr(cond.name, start, end),
         ]
-        let tells =
-            not field.hidden and (t.kind == TypeKind.Int or t.kind == TypeKind.Float or t == STR)
+        let secret = field.hidden or ck.hiddenOnes().inside.contains(c)
+        let tells = not secret and (t.kind == TypeKind.Int or t.kind == TypeKind.Float or t == STR)
         if tells {
             let read = self.localExpr(v, start, end)
             let shown = alloc(E_INTERP, STR, start, end)
@@ -302,7 +303,7 @@ extend BodyCk {
                 runs = runs or not cond.opaque.isEmpty
                 tests.add(self.testOf(h.local, h.ty, cond, start, end))
                 let again = self.testOf(h.local, h.ty, cond, start, end)
-                notes.add(self.noteUnmet(h.part, h.local, h.ty, again, cond, start, end) ?? return null)
+                notes.add(self.noteUnmet(h.part, h.local, h.ty, again, h.whole.own, start, end) ?? return null)
             }
             if h.whole.parts.count > 0 {
                 inside = true
@@ -390,7 +391,7 @@ extend BodyCk {
         return exprStmt(self.plainCall(refuse, [name, found], UNIT, start, end))
     }
 
-    fun fieldAt(adt: Int, name: String): Int {
+    internal fun fieldAt(adt: Int, name: String): Int {
         for k in 0..<program.adts[adt].fields.count {
             if program.adts[adt].fields[k].name == name {
                 return k
@@ -832,7 +833,7 @@ extend BodyCk {
         if asks.own >= 0 and t.kind != TypeKind.Error {
             let asked = program.conds[asks.own]
             let test = self.testOf(local, t, asked, start, end)
-            let note = self.noteUnmet(part, local, t, test, asked, start, end)
+            let note = self.noteUnmet(part, local, t, test, asks.own, start, end)
             if note != null {
                 stmts.add(note)
             }

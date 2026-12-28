@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a decoder, the configuration and `T.checked` say of a `@Hidden`
+// value that breaks a condition (chapter 32.13): the condition and the
+// field, never the value. Each refused value has 77 in it.
+
+import config
+import config.{Sources}
+import json
+import validation.{ValidationErrors}
+
+type Pin = Int where it in 1000..9999
+type Code = Int where it < 100
+type Port = Int where it in 1..65535
+
+@Derive(Json)
+value Card(code: Code)
+
+@Derive(Json)
+value Account(
+    name: String,
+    port: Port = 80,
+    @Hidden pin: Pin = 1000,
+    @Hidden old: List<Pin> = [],
+    @Hidden spare: Pin? = null,
+    @Hidden byName: Map<String, Pin> = [:],
+    @Hidden card: Card = Card(1),
+)
+
+value Keys(@Hidden byPin: Map<Pin, Pin>)
+
+@Prefix("SHOP")
+value Settings(name: String = "shop", @Hidden pin: Pin = 1000, port: Port = 80)
+
+fun decoded(name: String, text: String) {
+    match json.decode<Account>(text) {
+        Ok(_)  -> print("$name: accepted")
+        Err(e) -> print("$name: $e")
+    }
+}
+
+fun told(broken: ValidationErrors?) {
+    for v in broken?.violations ?? [] {
+        print("checked: ${v.path}: ${v.message}, ${v.rejected ?? "not told"}")
+    }
+}
+
+fun read(text: String): Int = text.toInt() ?? 0
+
+fun main() {
+    decoded("field", "{\"name\": \"Ada\", \"pin\": 77001}")
+    decoded("list", "{\"name\": \"Ada\", \"old\": [1000, 77002]}")
+    decoded("nullable", "{\"name\": \"Ada\", \"spare\": 77003}")
+    decoded("value of a map", "{\"name\": \"Ada\", \"byName\": {\"a\": 77004}}")
+    decoded("inside", "{\"name\": \"Ada\", \"card\": {\"code\": 77005}}")
+    decoded("not hidden", "{\"name\": \"Ada\", \"port\": 70001}")
+    told(Account.checked("Ada", pin = read("77006"), old = [read("77007")]).err())
+    told(Keys.checked([read("77008"): 1000]).err())
+    told(Account.checked("Ada", port = read("70003")).err())
+    print(config.load<Settings>(Sources(dir = "missing", env = ["SHOP_PIN": "77009"], args = [])))
+    print(config.load<Settings>(Sources(dir = "missing", env = ["SHOP_PORT": "70002"], args = [])))
+}
