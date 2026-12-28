@@ -1,0 +1,43 @@
+error: `Full` takes type arguments, so the test names them
+  --> match_type_condition.dovy:14:5
+   |
+14 |     Full -> 1
+   |     ^^^^
+   |
+help: in a `match` arm: `is Full<...>`
+error: `Sorted` has a condition, which is not checked here yet
+  --> match_type_condition.dovy:19:5
+   |
+19 |     Sorted | [_, _, _] -> 1
+   |     ^^^^^^
+   |
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)
+error: `Sorted` is a condition on `List<Int>`, and this is a `String`
+  --> match_type_condition.dovy:24:5
+   |
+24 |     Sorted    -> 1
+   |     ^^^^^^
+   |
+help: test a value of the type `List<Int>`
+error: `Sorted` is a condition on `List<Int>`, and this is a `String`
+  --> match_type_condition.dovy:25:5
+   |
+25 |     is Sorted -> 2
+   |     ^^^^^^^^^
+   |
+help: test a value of the type `List<Int>`
+error: `match` does not handle every case: `List` is missing
+  --> match_type_condition.dovy:30:39
+   |
+30 | fun whole(xs: List<Int>): Int = match xs {
+   |                                       ^^
+   |
+help: add an arm for it, or end with `else -> ...`
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> match_type_condition.dovy:37:21
+   |
+37 |     else   -> least(xs)
+   |                     ^^
+   |
+help: test it: `if xs is Sorted { ... }`, or `Sorted(xs)`, which fails where it is not one
+error: could not compile `match_type_condition`: 6 errors

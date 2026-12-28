@@ -1163,6 +1163,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var trusted: Set<Int> = Set()
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
+    // While the pattern of an arm is read, and no `|` in it, the tests it
+    // leaves to a guard.
+    internal var armTests: List<ArmTest> = []
+    internal var readsArm = false
     // The element indices down to the target of a destructuring assignment.
     internal var pathIndex: List<Int> = []
     internal var metaTypes: List<MetaType> = []

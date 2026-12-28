@@ -933,8 +933,9 @@ pub fun moveReferences(program: Program) {
 internal fun moveIn(program: Program, f: Function) {
     if not f.moved {
         f.moved = true
+        let owners = ownersIn(f)
         moves(f)
-        lastUses(program, f)
+        lastUses(program, f, owners)
     }
 }
 

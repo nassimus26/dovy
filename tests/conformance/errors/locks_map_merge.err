@@ -1,7 +1,7 @@
 error: lock-order cycle: `MapStripe` → `Counter` → `MapStripe`
-  --> locks_map_merge.dovy:21:9
+  --> locks_map_merge.dovy:24:9
    |
-21 |     _ = m.merge(1, 1) { a, b -> a + b + n.up() }
+24 |     _ = m.merge(1, 1) { a, b -> a + b + n.up() }
    |         ^
    |
 help: main holds MapStripe and calls Counter.up

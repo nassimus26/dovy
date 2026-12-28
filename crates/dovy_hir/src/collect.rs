@@ -309,7 +309,14 @@ pub(crate) struct Cx {
     /// The clauses to read once every type has its fields, and whether
     /// each has.
     pub(crate) unread_clauses: Vec<Unread>,
+    /// What each condition of [`Hir::conds`] is made of: what its alias
+    /// writes after `where`, after those of the alias it names, each with
+    /// its file.
+    pub(crate) cond_parts: HashMap<u32, Vec<(usize, SyntaxNode)>>,
     pub(crate) unread_conds: Vec<UnreadCond>,
+    /// The conditions being read for a clause that asks for them, each
+    /// inside the one before.
+    pub(crate) asking: Vec<u32>,
     pub(crate) fields_known: bool,
     /// The test view, when checking one (chapter 19.2).
     pub tests: Option<crate::testing::TestView>,
@@ -1067,8 +1074,17 @@ impl Cx {
                 Some("a type nothing can have is not useful; check the bounds".into()),
             );
         }
+        Some(self.keep_cond(cond, file, &expr, inherited))
+    }
+
+    /// Adds `cond`, which `expr` writes over the condition `inherited`.
+    fn keep_cond(&mut self, cond: crate::conds::Cond, file: usize, expr: &SyntaxNode, inherited: Option<u32>) -> u32 {
+        let id = self.hir.conds.len() as u32;
         self.hir.conds.push(cond);
-        Some(self.hir.conds.len() as u32 - 1)
+        let mut parts = inherited.and_then(|i| self.cond_parts.get(&i).cloned()).unwrap_or_default();
+        parts.push((file, expr.clone()));
+        self.cond_parts.insert(id, parts);
+        id
     }
 
     /// The condition of an alias on a value, read once its type has its
@@ -1089,8 +1105,7 @@ impl Cx {
             sums: Vec::new(),
             opaque: outer.map(|c| c.opaque.clone()).unwrap_or_default(),
         };
-        self.hir.conds.push(cond);
-        let at = self.hir.conds.len() as u32 - 1;
+        let at = self.keep_cond(cond, file, expr, first);
         self.unread_conds.push(UnreadCond { at, first, file, expr: expr.clone() });
         at
     }
@@ -1163,7 +1178,7 @@ impl Cx {
                 return inherited;
             }
         };
-        clause.calls.iter_mut().for_each(|c| c.file = file);
+        clause.calls.iter_mut().for_each(|c| c.file = Some(file));
         let subject = match t {
             Ty::Int(_) => Subject::It,
             Ty::Float(_) => Subject::Float,
@@ -1180,8 +1195,7 @@ impl Cx {
             cond.sums = first.sums;
         }
         cond.opaque.push(clause);
-        self.hir.conds.push(cond);
-        Some(self.hir.conds.len() as u32 - 1)
+        Some(self.keep_cond(cond, file, expr, inherited))
     }
 
     /// The facts of a type written where it names none (13.6).
@@ -2206,7 +2220,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         unproved: Vec::new(),
         callers: Default::default(),
         unread_clauses: Vec::new(),
+        cond_parts: HashMap::new(),
         unread_conds: Vec::new(),
+        asking: Vec::new(),
         fields_known: false,
         diags: Vec::new(),
         pkgs: crate::packages::Packages::with_scopes(layout),
@@ -4216,6 +4232,17 @@ fn builtin_trait(
     cx.hir.builtin_impls.push((recv, Impl { trait_ref: tr, funcs, conds }));
 }
 
+/// `Ord`, whose `compare` has a body for numbers and text only: a type that
+/// names the trait writes its own.
+fn is_ord(cx: &Cx, trait_: crate::TraitId) -> bool {
+    cx.prelude_item("Ord") == Some(Item::Trait(trait_))
+}
+
+fn order_help(cx: &Cx, me: Ty, before: &str) -> String {
+    let method = format!("`{before}fun compare(other: {}): Int`", cx.show(me));
+    format!("write {method}; where the fields give the order, `@Derive(Ord)` replaces `: Ord`")
+}
+
 /// `Show`, `Hash`, `Eq` and `Ord`, which the language gives the built-in
 /// types that have them.
 fn language_trait(cx: &Cx, trait_: crate::TraitId) -> bool {
@@ -4283,6 +4310,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
             .iter()
             .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
             .collect();
+        let orders = is_ord(cx, tr.trait_);
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
         for (mname, mfunc, required, getter, is_static) in members {
@@ -4301,7 +4329,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
                     }
                     funcs.push(f);
                 }
-                _ if required => {
+                _ if required || orders => {
                     missing.push(mname);
                     funcs.push(mfunc);
                 }
@@ -4314,11 +4342,13 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
         if !missing.is_empty() {
             let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
             let s = if missing.len() == 1 { "" } else { "s" };
+            let me = cx.hir.self_ty(id);
+            let help = orders.then(|| order_help(cx, me, ""));
             cx.error(
                 file,
                 tnode.text_range(),
                 format!("`{adt_name}` does not implement the member{s} {list} that `{tname}` requires"),
-                None,
+                help,
             );
         }
         impls.push(Impl { trait_ref: tr, funcs, conds });
@@ -6289,6 +6319,7 @@ fn adt_impls(
             .iter()
             .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
             .collect();
+        let orders = is_ord(cx, tr.trait_);
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
         for (mname, mfunc, required, getter, is_static) in members {
@@ -6451,7 +6482,7 @@ fn adt_impls(
                     }
                     funcs.push(f);
                 }
-                None if required => {
+                None if required || (orders && !defaults.contains_key(&mname)) => {
                     missing.push(mname);
                     funcs.push(mfunc);
                 }
@@ -6479,11 +6510,12 @@ fn adt_impls(
         if !missing.is_empty() {
             let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
             let s = if missing.len() == 1 { "" } else { "s" };
+            let help = orders.then(|| order_help(cx, self_ty, "override "));
             cx.error(
                 file,
                 trange,
                 format!("`{adt_name}` does not implement the member{s} {list} that `{tname}` requires"),
-                None,
+                help,
             );
         }
         for s in cx.hir.with_supers(&tr, Some(self_ty)).into_iter().skip(1) {

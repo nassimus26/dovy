@@ -1,7 +1,7 @@
 error: lock-order cycle: `Shelf` → `Store` → `Shelf`
-  --> locks_function_wrappers_locked.dovy:33:5
+  --> locks_function_wrappers_locked.dovy:36:5
    |
-33 |     g({ _ = store.hit() })
+36 |     g({ _ = store.hit() })
    |     ^
    |
 help: main holds Shelf and calls Store.hit

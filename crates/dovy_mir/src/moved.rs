@@ -24,14 +24,25 @@ use crate::{
     RuntimeFn, Rvalue, Statement, Stmt, Terminator,
 };
 
-pub fn last_uses(program: &Program, func: &mut Function) {
+/// The locals released somewhere, which own what they hold. They are noted
+/// before [`crate::opt::moves`], which cancels releases: after it, a local
+/// whose reference went to a new owner would look like a mere name of the
+/// local it was copied from.
+pub fn owners(func: &Function) -> HashSet<LocalId> {
+    let places = func.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| released(&s.kind));
+    places.filter(|p| matches!(p.base, Base::Local(_))).map(|p| base(&p)).collect()
+}
+
+/// `owners` are the locals that owned what they held before any release
+/// was cancelled.
+pub fn last_uses(program: &Program, func: &mut Function, owners: HashSet<LocalId>) {
     nulls(func);
     let retains = |b: &Block| b.stmts.iter().any(|s| retained(&s.kind).is_some());
     if !func.blocks.iter().any(retains) {
         return;
     }
     settle(func);
-    let seen = Seen::of(func);
+    let seen = Seen::of(func, owners);
     for b in 0..func.blocks.len() {
         let mut i = 0;
         while i <= func.blocks[b].stmts.len() {
@@ -56,7 +67,8 @@ pub(crate) fn fields_taken(program: &mut Program) {
         if !func.blocks.iter().any(|b| b.stmts.iter().any(read)) {
             continue;
         }
-        let seen = Seen::of(func);
+        // `taken` asks for no owner.
+        let seen = Seen::of(func, HashSet::new());
         if seen.made.is_empty() {
             continue;
         }
@@ -667,6 +679,8 @@ fn released(s: &Stmt) -> Option<Place> {
 struct Seen {
     /// The places released somewhere: their locals own what they hold.
     owns: Vec<Place>,
+    /// The locals that owned what they held as lowering left the function.
+    owners: HashSet<LocalId>,
     /// The locals whose address is kept in another.
     addressed: HashSet<LocalId>,
     /// The locals that are only ever set and released.
@@ -681,9 +695,10 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(func: &Function) -> Seen {
+    fn of(func: &Function, owners: HashSet<LocalId>) -> Seen {
         let mut seen = Seen {
             owns: Vec::new(),
+            owners,
             addressed: HashSet::new(),
             dying: HashSet::new(),
             bound: HashMap::new(),
@@ -762,7 +777,7 @@ impl Seen {
     /// given a part of on every path to `at`, when it owns none itself.
     fn owner(&self, func: &Function, x: LocalId, at: (usize, usize)) -> Place {
         let own = Place::local(x, func.locals[x.0 as usize]);
-        if self.owns.iter().any(|p| p.base == Base::Local(x)) {
+        if self.owners.contains(&x) {
             return own;
         }
         let Some(&(from, block)) = self.bound.get(&x) else { return own };

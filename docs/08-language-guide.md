@@ -456,6 +456,7 @@ Ada
 | `let p: Port = 0` | An error when you build |
 | `let p: Port = n` | Proved, or checked when the program runs |
 | `n is Port` | A test: `n` is a `Port` where it is true |
+| `Port -> open(n)` in a `match` | The same test: `n` is a `Port` in that arm |
 | `n as? Port` | `null` when the condition is false |
 
 `team[0]` needs no check, because a `Team` is never empty. A class cannot have a condition, but its fields can.
@@ -596,6 +597,31 @@ fun main() {
 ```text
 450
 Hello, ADA
+```
+
+It can ask for the condition of a type, by its name:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+
+fun open(n: Int): String
+    requires n is Port
+{
+    return "open $n"
+}
+
+fun main() {
+    let n = "8080".toInt() ?? 0
+    let door = match n {
+        Port -> open(n)
+        else -> "not a port"
+    }
+    print(door)
+}
+```
+
+```text
+open 8080
 ```
 
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.

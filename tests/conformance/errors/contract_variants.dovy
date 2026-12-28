@@ -21,8 +21,6 @@ class Dog(name: String) : Animal(name)
 
 class Rock(let weight: Int)
 
-type Port = Int where it in 1..65535
-
 fun unknown(c: Light): Int
     requires c is Blue
 {
@@ -75,12 +73,6 @@ fun filled(a: Animal?): Int
     requires a is Animal
 {
     return a.name.byteCount
-}
-
-fun number(n: Int): Int
-    requires n is Port
-{
-    return 1
 }
 
 fun generic<T>(x: T): Int

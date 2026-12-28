@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Functions that are given a function and run it under a lock, called through
 // a value (chapter 11.6), when what they run takes no lock that comes first.
 shared class Shelf {

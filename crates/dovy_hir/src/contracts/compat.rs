@@ -213,7 +213,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     let result = q.result.as_ref().and_then(|w| type_of(&w.base, &q.shapes));
     let shape =
         |ty: Ty| if let Ty::Adt(a) = ty { q.shapes.get((a.0 as usize).checked_sub(TYPES.len())?) } else { None };
-    let field = |ty: Ty, name: &str| {
+    let field = |_: Option<&super::kinds::Part>, ty: Ty, name: &str| {
         let fields = shape(ty).map_or(&[][..], |s| &s.fields);
         let at = fields.iter().position(|f| f.name == name);
         at.and_then(|i| Some((i, type_of(&fields[i].base, &q.shapes)?))).ok_or_else(Default::default)
