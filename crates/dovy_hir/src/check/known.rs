@@ -419,7 +419,7 @@ impl BodyCk<'_> {
         let noted = self.parts.remove(&value).and_then(|field| {
             let test = self.test_of(tmp, ty, &cond, range);
             let test = self.told_only(test, &cond, range)?;
-            self.note_unmet(&field, test, &cond, range)
+            self.note_unmet(&field, (tmp, ty), test, &cond, range)
         });
         let test = self.test_of(tmp, ty, &cond, range);
         let what = match cond.subject {
@@ -532,15 +532,11 @@ impl BodyCk<'_> {
         if self.cx.hir.param_conds.is_empty() {
             return;
         }
-        let ctor = matches!(self.cx.hir.funcs[func.0 as usize].kind, crate::FuncKind::Ctor { .. });
         for &(i, arg) in written {
             // A variable passed `inout` keeps its own condition.
             let inout = self.cx.hir.funcs[func.0 as usize].params[i].inout;
             if let Some(&c) = self.cx.hir.param_conds.get(&(func, i)).filter(|_| !inout) {
-                if ctor {
-                    let name = self.cx.hir.funcs[func.0 as usize].params[i].name.clone();
-                    self.part_of(arg, name);
-                }
+                self.part_of_call(func, i, arg);
                 self.hold(arg, c);
             }
         }

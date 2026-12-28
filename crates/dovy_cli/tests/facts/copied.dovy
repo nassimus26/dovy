@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is known of the fields of a value holds of a copy of it (chapter 32.5).
+
+value Span(lo: Int, hi: Int)
+value Row(a: Span, b: Span)
+class Node(pub let v: Int, pub let next: Node?)
+class Pair(pub let v: Int, pub let more: Pair)
+
+pub fun width(s: Span): Int requires s.lo <= s.hi { return s.hi }
+
+pub fun grown(s: Span, by: Int): Span
+    requires by >= 0
+    ensures result.lo == s.lo and result.hi == s.hi + by
+{
+    return Span(s.lo, s.hi + by)
+}
+
+pub fun plain(s: Span) {
+    if s.lo <= s.hi {
+        let t = s
+        print(width(t))
+        var u = t
+        print(width(u))
+        u = Span(t.hi, t.lo)
+        print(width(u))
+    }
+}
+
+pub fun row(r: Row) {
+    if r.a.lo <= r.a.hi {
+        let t = r.a
+        print(width(t))
+        var q = r
+        print(width(q.a))
+        q.b = q.a
+        print(width(q.b))
+        q.b = r.a
+        print(width(q.b))
+    }
+}
+
+pub fun same(a: Int): Int requires a == 7 { return a }
+
+pub fun onward(node: Node) {
+    var n = node
+    let m = n.next ?? return
+    if m.v == 7 {
+        n = m
+        print(same(n.v))
+        print(same(m.v))
+    }
+}
+
+pub fun chain(p: Pair) {
+    var n = p
+    if n.more.v == 7 {
+        // What `n` was is gone.
+        n = n.more
+        print(same(n.v))
+        print(same(n.more.v))
+    }
+}
+
+pub fun swapped(p: Pair) {
+    var n = p
+    var o = p
+    if n.v == 7 {
+        o = n
+        n = n.more
+        print(same(o.v))
+        print(same(n.v))
+    }
+}
+
+fun main() {
+    let s = Span(2, 5)
+    let t = grown(s, 3)
+    print(width(t))
+    print(width(grown(t, 1)))
+}
