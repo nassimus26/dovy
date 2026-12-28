@@ -1,0 +1,27 @@
+1
+`left` requires `used >= 0 and used <= size + extra`: used is 5, size is 4, extra is 0
+2
+0
+`left` ensures `result == size + extra - used`: result is 3, size is 4, extra is 1, used is 3
+`left` ensures `result == size + extra - used`: result is 5, size is 4, extra is 1, used is 5
+`left` requires `used >= 0 and used <= size + extra`: used is -1, size is 1, extra is 1
+2
+Count(at=8, seen=[2, 3, 3])
+4
+Count(at=5, seen=[])
+`restart` requires `from <= at`: from is 6, at is 5
+`twice` requires `by > 0 and at >= 0`: by is 0, at is 5
+45 Count(at=23, seen=[1, 1, 1, 2, 2, 2, 3, 3, 3])
+2
+`enter` requires `n > 0 and n <= most`: n is 4, most is 3
+2
+abcd
+c
+`at` requires `r >= 0 and r < rows and c >= 0 and c < columns`: r is 2, rows is 2, c is 0, columns is 2
+b
+`at` requires `r >= 0 and r < rows and c >= 0 and c < columns`: r is -1, rows is 2, c is 1, columns is 2
+2
+x
+`middle` requires `not self.isEmpty`: self.count is 0
+100
+`initial` requires `byteCount > 0 and self.byteCount < 100`: self.byteCount is 0

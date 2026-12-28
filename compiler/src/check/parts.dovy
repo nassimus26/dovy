@@ -88,11 +88,11 @@ extend BodyCk {
             } else if x.kind == E_CALL {
                 for c in program.contracts[x.a] ?? [] {
                     for n in c.named {
-                        for k in 0..<x.items.count {
-                            if n.param < 0 or x.places[k] != n.param {
+                        for (i, a) in self.givenTo(x) {
+                            if n.param < 0 or i != n.param {
                                 continue
                             }
-                            let of = placePath(x.items[k]) ?? break
+                            let of = placePath(a) ?? break
                             out.ask(of.local, partBelow(of.path, n))
                             break
                         }
@@ -117,7 +117,7 @@ extend BodyCk {
         for c in own {
             for n in c.named {
                 if n.param >= 0 {
-                    out.ask(ownParams()[n.param], partBelow([], n))
+                    out.ask(self.namedParams()[n.param], partBelow([], n))
                 }
             }
         }
@@ -421,15 +421,15 @@ extend FactFlow {
         var out: List<NamedSum> = []
         for c in ck.clausesOf(x.a, true) {
             for n in c.named {
-                if n.param < 0 or n.path.isEmpty or ck.program.funcs[x.a].params[n.param].isInout or out.any({ o -> o.name.same(n) }) {
+                if n.param < 0 or n.path.isEmpty or ck.takesInout(x.a, n.param) or out.any({ o -> o.name.same(n) }) {
                     continue
                 }
-                for k in 0..<x.items.count {
-                    if x.places[k] != n.param {
+                for (i, a) in ck.givenTo(x) {
+                    if i != n.param {
                         continue
                     }
-                    if ck.placePath(x.items[k]) != null {
-                        let v = partIn(x.items[k], n)
+                    if ck.placePath(a) != null {
+                        let v = partIn(a, n)
                         if v != null {
                             out.add(NamedSum(n, stamped(v)))
                         }

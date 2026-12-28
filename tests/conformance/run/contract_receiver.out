@@ -1,0 +1,42 @@
+4
+true
+Span(lo=1, hi=8)
+7
+3
+`width` requires `lo <= hi`: lo is 3, hi is 1
+`holds` requires `self.lo <= self.hi`: self.lo is 3, self.hi is 1
+`above` requires `lo > self.lo`: lo is 0, self.lo is 1
+made 3 9
+made 8 8
+`above` requires `lo > self.lo`: lo is 1, self.lo is 3
+Span(lo=101, hi=6)
+`width` requires `lo <= hi`: lo is 101, hi is 6
+Span(lo=0, hi=4)
+`halve` ensures `hi * 2 == old(hi)`: hi is 3, old(hi) is 7
+`grow` requires `by >= 0 and hi < 1000`: by is 1, hi is 1002
+4
+11
+Pair(first=Span(lo=1, hi=2), second=Span(lo=6, hi=12))
+`gap` requires `first.hi <= second.lo`: first.hi is 27, second.lo is 6
+oven 0.5
+`label` requires `low >= 0.5 and name.byteCount > 0`: low is 0.25, name.byteCount is 4
+3
+`top` requires `items.count > 0`: items.count is 0
+8
+`at` requires `size > 0 and size == self.cells.count and i >= 0`: size is 3, self.cells.count is 1, i is 0
+`step` requires `size > 1`: size is 1
+2
+6
+`room` requires `used <= limit`: used is 11, limit is 10
+3
+`room` requires `used <= limit`: used is 11, limit is 10
+2
+`room` requires `used <= limit`: used is 6, limit is 5
+2
+5
+`second` requires `self.count >= 2`: self.count is 1
+`third` requires `count >= 3`: self.count is 1
+4
+`half` requires `self >= 0 and self % 2 == 0`: self is 3
+-1
+7

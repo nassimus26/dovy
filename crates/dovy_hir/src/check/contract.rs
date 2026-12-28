@@ -24,7 +24,8 @@ use crate::{
 pub(super) struct Pledge {
     pub func: FuncId,
     pub call: TextRange,
-    /// The temporary of each parameter, and the argument it holds.
+    /// The temporary of each parameter, and the argument it holds; then
+    /// those of the object of a method.
     pub args: Vec<Option<(LocalId, ExprId)>>,
     /// The place given to each `inout` parameter.
     pub places: Vec<Option<ExprId>>,
@@ -119,9 +120,7 @@ impl BodyCk<'_> {
         range: TextRange,
     ) {
         self.pledged.insert((func, range));
-        if let Some(r) = receiver {
-            self.hold_receiver(func, r);
-        }
+        let on = receiver.and_then(|r| self.hold_receiver(func, r));
         let params = self.cx.hir.funcs[func.0 as usize].params.clone();
         for (i, p) in params.iter().enumerate() {
             if let Some(d) = p.default
@@ -134,17 +133,27 @@ impl BodyCk<'_> {
                 written.push((i, value));
             }
         }
-        let (mut args, mut places) = (vec![None; params.len()], vec![None; params.len()]);
+        let (mut args, mut places) = (vec![None; params.len() + 1], vec![None; params.len() + 1]);
         let mut held: Vec<(Named, LocalId)> = Vec::new();
         let clauses = self.clauses(func, false);
+        let mut hold = |ck: &mut Self, i: usize| {
+            for n in clauses.iter().flat_map(|c| &c.named).filter(|n| n.param == Some(i)) {
+                if !held.iter().any(|h| h.0.same(n)) {
+                    held.push((n.clone(), ck.temp(n.ty)));
+                }
+            }
+        };
+        if let Some(r) = receiver {
+            args[params.len()] = on;
+            if on.is_none() {
+                places[params.len()] = Some(self.object_of(r));
+                hold(self, params.len());
+            }
+        }
         for (i, e) in written.iter_mut() {
             if params[*i].inout {
                 places[*i] = Some(*e);
-                for n in clauses.iter().flat_map(|c| &c.named).filter(|n| n.param == Some(*i)) {
-                    if !held.iter().any(|h| h.0.same(n)) {
-                        held.push((n.clone(), self.temp(n.ty)));
-                    }
-                }
+                hold(self, *i);
                 continue;
             }
             let ty = self.ty(*e);
@@ -171,18 +180,17 @@ impl BodyCk<'_> {
     }
 
     /// The receiver of the call is computed before the arguments, and so
-    /// before the temporaries that hold them.
-    fn hold_receiver(&mut self, func: FuncId, receiver: ExprId) {
-        let mut at = receiver;
-        while let ExprKind::Upcast(x) = *self.kind(at) {
-            at = x;
-        }
+    /// before the temporaries that hold them. Gives the variable that holds
+    /// it and its value, unless the call changes it where it is.
+    fn hold_receiver(&mut self, func: FuncId, receiver: ExprId) -> Option<(LocalId, ExprId)> {
+        let at = self.object_of(receiver);
         if let ExprKind::Local(l) = *self.kind(at)
             && !self.body.locals[l.0 as usize].mutable
         {
-            return;
+            return Some((l, at));
         }
         let mut pre = Vec::new();
+        let mut held = None;
         if self.changes_receiver(func) {
             // It is changed where it is: only what it is reached through
             // is computed first.
@@ -194,8 +202,20 @@ impl BodyCk<'_> {
             self.moved(at, init);
             pre.push(Stmt::Let { local, init: Some(init) });
             self.body.exprs[at.0 as usize].kind = ExprKind::Local(local);
+            held = Some((local, init));
         }
         self.inout_copies.0.extend(pre);
+        held
+    }
+
+    /// The object `receiver` gives, before it is seen as a type above its
+    /// own.
+    pub(super) fn object_of(&self, receiver: ExprId) -> ExprId {
+        let mut at = receiver;
+        while let ExprKind::Upcast(x) = *self.kind(at) {
+            at = x;
+        }
+        at
     }
 
     /// Checks the clauses at `at`, the statement before the call.
@@ -260,12 +280,12 @@ impl BodyCk<'_> {
             for n in &c.named {
                 match (n.param, tmp) {
                     (Some(_), _) if n.old => reads.push((self.old_local(n), true)),
-                    (Some(i), _) => reads.push((self.own_params()[i], false)),
+                    (Some(i), _) => reads.push((self.named_params()[i], false)),
                     (None, Some(tmp)) => reads.push((tmp, false)),
                     (None, None) => {}
                 }
             }
-            let own = self.own_params();
+            let own = self.named_params();
             let whole = |i: Option<usize>| i.map_or(tmp, |i| Some(own[i]));
             out.extend(self.clause_check(self.func, c, &reads, &whole, range));
         }
@@ -338,7 +358,7 @@ impl BodyCk<'_> {
         let (ty, range) = (self.ty(root), self.range(root));
         let mut stmts = Vec::new();
         for (n, local) in std::mem::take(&mut self.olds) {
-            let Some(from) = n.param.map(|i| self.own_params()[i]) else { continue };
+            let Some(from) = n.param.map(|i| self.named_params()[i]) else { continue };
             let read = Read { local: from, path: &n.path, count: n.count, ty: n.ty, part: None };
             let read = self.read_named(&read, range);
             stmts.push(Stmt::Let { local, init: Some(read) });
@@ -365,6 +385,18 @@ impl BodyCk<'_> {
         let written = self.cx.hir.funcs[self.func.0 as usize].params.len();
         let first = self.body.params.len().saturating_sub(written);
         self.body.params[first..].to_vec()
+    }
+
+    /// The variables a clause names by the index of a parameter: `self` is
+    /// after them.
+    pub(super) fn named_params(&self) -> Vec<LocalId> {
+        self.own_params().into_iter().chain(self.self_local).collect()
+    }
+
+    /// Whether a call of `func` changes what it is given for the parameter
+    /// `i` where it is: the object of a `mut fun` comes after them.
+    pub(super) fn takes_inout(&self, func: FuncId, i: usize) -> bool {
+        self.cx.hir.funcs[func.0 as usize].params.get(i).map_or_else(|| self.changes_receiver(func), |p| p.inout)
     }
 
     /// Reports the calls of a function with a `requires` that were not made

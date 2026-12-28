@@ -131,13 +131,6 @@ error: `a` is not a condition a clause can state
    |                                 ^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
-error: a clause names the function's parameters, and `x` is not one
-  --> contract_clause.dovy:49:40
-   |
-49 |     fun up(by: Int): Int requires by > x = x + by
-   |                                        ^
-   |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
 error: `requires` is checked for now only on a function with a body and no annotation
   --> contract_clause.dovy:53:25
    |
@@ -152,4 +145,4 @@ error: a local function cannot have a `requires` or an `ensures`
    |                            ^^^^^^^^^^^^^^
    |
 help: declare it at the top level of the file
-error: could not compile `contract_clause`: 22 errors
+error: could not compile `contract_clause`: 21 errors

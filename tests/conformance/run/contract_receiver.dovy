@@ -1,0 +1,226 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` that name the object a method is called on: its
+// fields, alone or after `self`, and what they were on entry of a `mut fun`
+// (chapter 32.6).
+
+value Span(lo: Int, hi: Int) {
+    pub fun width(): Int
+        requires lo <= hi
+        ensures result >= 0
+    {
+        return hi - lo
+    }
+
+    pub fun holds(n: Int): Bool
+        requires self.lo <= self.hi
+    {
+        return lo <= n and n <= hi
+    }
+
+    pub mut fun grow(by: Int)
+        requires by >= 0 and hi < 1000
+        ensures hi == old(hi) + by and lo == old(self.lo)
+    {
+        hi += by
+    }
+
+    // The parameter hides the field.
+    pub fun above(lo: Int): Int
+        requires lo > self.lo
+    {
+        return lo - self.lo
+    }
+
+    // Its promise is not kept when `hi` is odd.
+    pub mut fun halve()
+        ensures hi * 2 == old(hi)
+    {
+        hi = hi / 2
+    }
+}
+
+value Pair(first: Span, second: Span) {
+    pub fun gap(): Int
+        requires first.hi <= second.lo
+        ensures result == second.lo - first.hi
+    {
+        return second.lo - first.hi
+    }
+
+    pub mut fun widen(): Int
+        requires second.hi < 1000
+        ensures second.hi == old(second.hi) + 2 and result == second.hi
+    {
+        second.grow(2)
+        return second.hi
+    }
+}
+
+value Heat(low: f64, name: String) {
+    pub fun label(): String
+        requires low >= 0.5 and name.byteCount > 0
+    {
+        return "$name $low"
+    }
+}
+
+value Stack<T>(items: List<T>) {
+    pub fun top(): T
+        requires items.count > 0
+    {
+        return items[items.count - 1]
+    }
+
+    pub mut fun push(x: T)
+        ensures items.count == old(items.count) + 1
+    {
+        items.add(x)
+    }
+}
+
+open class Ring(pub let size: Int, let cells: List<Int>) {
+    pub fun at(i: Int): Int
+        requires size > 0 and size == self.cells.count and i >= 0
+    {
+        return cells[i % size]
+    }
+
+    pub open fun step(): Int
+        requires size > 1
+        ensures result < size
+    {
+        return size - 1
+    }
+}
+
+open class Base(pub let limit: Int) {
+    pub open fun room(used: Int): Int
+        requires used <= limit
+        ensures result <= limit - used
+    {
+        return limit - used
+    }
+}
+
+class Tight(limit: Int, let kept: Int) : Base(limit) {
+    override fun room(used: Int): Int = limit - used - kept
+}
+
+fun List<Int>.second(): Int
+    requires self.count >= 2
+{
+    return self[1]
+}
+
+fun List<Int>.third(): Int
+    requires count >= 3
+{
+    return self[2]
+}
+
+fun Int.half(): Int
+    requires self >= 0 and self % 2 == 0
+    ensures result * 2 == self
+{
+    return self / 2
+}
+
+fun tried(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+// A number that the compiler does not know.
+pub fun some(n: Int): Int {
+    return n
+}
+
+fun made(lo: Int, hi: Int): Span {
+    print("made $lo $hi")
+    return Span(lo, hi)
+}
+
+fun bump(s: inout Span): Int {
+    s.lo += 100
+    return 1
+}
+
+fun main() {
+    let far = some(3)
+    var s = Span(1, 5)
+    print(s.width())
+    print(s.holds(3))
+    s.grow(far)
+    print(s)
+    print(s.width())
+    print(s.above(4))
+    tried { Span(far, 1).width() }
+    tried { if Span(far, 1).holds(2) then 1 else 0 }
+    tried { s.above(far - 3) }
+    // The object is computed before the arguments, and once.
+    tried { made(far, 9).above([made(8, 8).lo].count) }
+    // What the argument changes is what the call sees.
+    var moved = Span(1, 5)
+    moved.grow(bump(&moved))
+    print(moved)
+    let late = moved
+    tried { late.width() }
+    var even = Span(0, 8)
+    even.halve()
+    print(even)
+    var odd = Span(0, 7)
+    tried {
+        odd.halve()
+        odd.hi
+    }
+    var full = Span(0, 999 + far)
+    tried {
+        full.grow(1)
+        full.hi
+    }
+
+    var pair = Pair(Span(1, 2), Span(6, 9))
+    print(pair.gap())
+    print(pair.widen())
+    pair.second.grow(1)
+    print(pair)
+    tried { Pair(Span(1, far * 9), Span(6, 9)).gap() }
+
+    print(Heat(0.5, "oven").label())
+    tried { Heat(f64(far) / 12.0, "hall").label().byteCount }
+
+    var stack = Stack([4])
+    stack.push(far)
+    print(stack.top())
+    tried { Stack([4].filter { it > far + 3 }).top() }
+
+    let ring = Ring(3, [7, 8, 9])
+    print(ring.at(far + 1))
+    tried { Ring(far, [1]).at(0) }
+    tried { Ring(far - 2, [1]).step() }
+    print(ring.step())
+
+    let bases = [Base(10), Tight(10, 3)]
+    for b in bases {
+        print(b.room(4))
+        tried { b.room(far + 8) }
+    }
+    let tight = Tight(5, 1)
+    print(tight.room(2))
+    tried { tight.room(6) }
+
+    print([1, 2].second())
+    print([1, 2, 5].third())
+    tried { [1].filter { it < far }.second() }
+    tried { [1].filter { it < far }.third() }
+    print(8.half())
+    tried { far.half() }
+    let none: Span? = if far > 5 then s else null
+    print(none?.width() ?? -1)
+    let some: Span? = if far > 2 then s else null
+    print(some?.width() ?? -1)
+}
