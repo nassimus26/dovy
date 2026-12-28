@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field kept from an object made in the function moves out of it when
+// nothing else of the object is read again (10.15): it is not counted, and
+// the object that ends does not let go of it.
+
+class Leaf(pub let n: Int) : Closeable {
+    fun close() { print("close leaf $n") }
+}
+
+class Box(pub let leaf: Leaf, pub let name: String)
+
+class Two(pub let a: Leaf, pub let b: Leaf)
+
+class Loud(pub let leaf: Leaf) : Closeable {
+    fun close() { print("loud ends with ${leaf.n}") }
+}
+
+@NoCount
+fun part(n: Int): Leaf {
+    let b = Box(Leaf(n), "b")
+    return b.leaf
+}
+
+// The other field ends with the object.
+@NoCount
+fun second(n: Int): Leaf {
+    let t = Two(Leaf(n), Leaf(n + 1))
+    return t.b
+}
+
+@NoCount
+fun name(n: Int): String {
+    let b = Box(Leaf(n), "name $n")
+    return b.name
+}
+
+@NoCount
+fun either(n: Int): Leaf {
+    let b = Box(Leaf(n), "b")
+    if n > 10 {
+        return b.leaf
+    }
+    return Leaf(0)
+}
+
+fun each(n: Int): Int {
+    var sum = 0
+    for i in 0..<n {
+        let b = Box(Leaf(i), "l")
+        let l = b.leaf
+        sum += l.n
+    }
+    return sum
+}
+
+// Its `close()` reads the field, which it still holds.
+fun loud(n: Int): Leaf {
+    let b = Loud(Leaf(n))
+    return b.leaf
+}
+
+// Read again: counted.
+fun again(n: Int): Leaf {
+    let b = Box(Leaf(n), "x")
+    let l = b.leaf
+    print("still ${b.leaf.n} ${b.name}")
+    return l
+}
+
+fun main() {
+    print("part ${part(1).n}")
+    print("second ${second(2).n}")
+    print(name(4))
+    print("either ${either(5).n}")
+    print("either ${either(11).n}")
+    print(each(2))
+    print("loud ${loud(6).n}")
+    print("again ${again(7).n}")
+}
