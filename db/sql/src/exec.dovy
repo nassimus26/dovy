@@ -784,6 +784,20 @@ internal fun typeOf(d: Datum): ColumnType = match d {
     else -> ColumnType.Integer
 }
 
+// A time a parameter is set to, as PostgreSQL reads it: `500ms`, `5s`,
+// `2min`, or a number of milliseconds; null for anything else.
+fun spanOf(value: String): Duration? {
+    let t = value.trim().lower()
+    for (unit, nanos) in [("us", 1000), ("ms", 1000000), ("min", 60000000000), ("s", 1000000000), ("h", 3600000000000), ("d", 86400000000000)] {
+        if t.endsWith(unit) {
+            let n = t.slice(StrIndex(0), StrIndex(t.byteCount - unit.byteCount)).trim().toInt() ?? return null
+            return if n >= 0 { Duration(nanos = n * nanos) } else { null }
+        }
+    }
+    let n = t.toInt() ?? return null
+    return if n >= 0 { Duration(nanos = n * 1000000) } else { null }
+}
+
 // One connection's session.
 pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = [], pub extensions: List<any SqlExtension> = []) {
     // Shared by every session on the same database unless one is given.
@@ -846,6 +860,23 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             "statement_timeout" -> "0"
             else -> null
         }
+    }
+
+    // A transaction whose statements wait for a lock as long as
+    // `lock_timeout` says.
+    fun begun(at: Isolation): any StoreTxn {
+        let t = db.beginTxn(at)
+        let limit = lockLimit()
+        if limit != null {
+            t.txnLockLimit(limit)
+        }
+        return t
+    }
+
+    // `lock_timeout`, or null when it is 0, which is no limit.
+    fun lockLimit(): Duration? {
+        let set = spanOf(parameters["lock_timeout"] ?? return null) ?? return null
+        return if set.nanos > 0 { set } else { null }
     }
 
     // The open transaction block's transaction, or null outside one: what
@@ -1040,7 +1071,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         return Err(SqlError("SET TRANSACTION ISOLATION LEVEL must be called before any query", "25001"))
                     }
                     t.txnRollback()
-                    txn = db.beginTxn(chosen)
+                    txn = begun(chosen)
                     level = chosen
                     return Ok(ResultSet([], [], [], "SET"))
                 }
@@ -1052,10 +1083,16 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     }
                     return Ok(ResultSet([], [], [], "SET"))
                 }
+                if n == "lock_timeout" and value != "default" and spanOf(value) == null {
+                    return Err(SqlError("invalid value for parameter \"lock_timeout\": \"$value\"", "22023"))
+                }
                 if value == "default" {
                     parameters.remove(n)
                 } else {
                     parameters[n] = value
+                }
+                if n == "lock_timeout" {
+                    txn?.txnLockLimit(lockLimit())
                 }
                 return Ok(ResultSet([], [], [], if value == "default" { "RESET" } else { "SET" }))
             }
@@ -1077,7 +1114,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 }
                 level = requested ?? isolation
                 fresh = true
-                txn = db.beginTxn(level)
+                txn = begun(level)
                 failed = false
                 savepoints = []
                 endDeferred()
@@ -1180,7 +1217,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         var tries = 0
         while true {
             tries += 1
-            let t = db.beginTxn(isolation)
+            let t = begun(isolation)
             endDeferred()
             var r = inTxn(t, statement, params)
             if r.ok() != null {
