@@ -330,7 +330,7 @@ impl Flow<'_, '_> {
     // ------------------------------------------------------- null and Bool
 
     /// The place that says whether `key`'s local is null, or true.
-    fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
+    pub(super) fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
         if !self.is_followed(l)
             || is_temp(self.ck, l)
