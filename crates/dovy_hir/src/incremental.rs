@@ -76,6 +76,10 @@ pub(crate) struct Incr {
     /// The functions whose bodies are being checked, innermost last, and
     /// of each those whose word it read (32.6).
     pub running: Vec<(FuncId, Vec<FuncId>)>,
+    /// The diagnostics of the bodies checked so far, in the order they were
+    /// done: those of a body checked while another was being checked are
+    /// not the other's.
+    pub made: Vec<Diagnostic>,
     /// The functions that call themselves, by others or not, each with the
     /// first of its cycle to be checked: they say nothing of their results.
     pub cycles: std::collections::HashMap<FuncId, FuncId>,

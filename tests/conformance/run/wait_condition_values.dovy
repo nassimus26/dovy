@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `waitUntil` (11.8) checks its condition as often as the object changes.
+// What each check makes or takes out of a map or a list is let go of
+// before the wait, the variables the condition reads stay whole for the
+// next check, and what was known before the wait is not taken for known
+// after it.
+
+shared class Board() {
+    var marks: Map<String, List<String>> = Map()
+    var names: List<String> = []
+    var full = false
+
+    pub fun mark(key: String, what: String) {
+        var list = marks[key] ?? []
+        list.add(what)
+        marks[key] = list
+        names.add("$key:$what")
+    }
+
+    // A list taken out of a map, or an empty one.
+    pub fun atLeast(key: String, count: Int): Int {
+        waitUntil { (marks[key] ?? []).count >= count }
+        return (marks[key] ?? []).count
+    }
+
+    // Strings made by each check, from a variable read last in it.
+    pub fun named(key: String, what: String): String {
+        let wanted = "${key.upper()}:$what".lower()
+        waitUntil { names.any { it.lower() == wanted } }
+        return "found"
+    }
+
+    // An optional value out of a list, compared with a string made there.
+    pub fun last(what: String): Int {
+        waitUntil { (names.last ?? "none") == "z:" + what }
+        return names.count
+    }
+
+    // Known to be false when the wait starts, and changed by another task.
+    pub fun fill(): String {
+        full = true
+        waitUntil { not full }
+        return "emptied"
+    }
+
+    pub fun empty() {
+        full = false
+    }
+}
+
+fun main() {
+    let board = Board()
+    let three = async { board.atLeast("a", 3) }
+    let two = async { board.named("a", "two") }
+    let end = async { board.last("end") }
+    let filled = async { board.fill() }
+    for w in ["one", "two", "three"] {
+        sleep(5ms)
+        board.mark("a", w)
+    }
+    sleep(5ms)
+    board.mark("z", "end")
+    sleep(5ms)
+    board.empty()
+    print("at least three: ${await three}")
+    print("two: ${await two}")
+    print("the last: ${await end}")
+    print("filled, then ${await filled}")
+}
