@@ -516,6 +516,7 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <li><strong>Keeping what is owned moves it</strong>, when the local that has it is not read again on any path from there. Read again, it needs a count, and the error says where it is read.<details class="more"><summary>Read more</summary>
 <p>A local whose value holds several references, such as a <code>Map</code>, or one that depends on the value, such as a <code>Result</code> or a <code>T?</code>, moves them together.</p>
 <p>What a <code>match</code>, a <code>?</code> or a <code>??</code> takes out of such a local, or of the result of a call, moves out of it alone, when the rest is not read again.</p>
+<p>So does a field of an object made in the function, as in <code>return Box(t).t</code>, when only locals ever held the object, it was given to no call, nothing of it is read again and its class has no <code>close()</code>: the object then ends without that field.</p>
 </details></li>
 <li><strong>A constructor owns what it is given, and so do a list that stores an element (<code>xs[i] = v</code>) and a <code>Map</code> or a <code>Set</code> that stores an entry.</strong> At a last use the caller's reference moves into the call, and from there into the field, the element or the entry.<details class="more"><summary>Read more</summary>
 <p>Read again after the call, it needs a count, in the caller. When the call fails, what it was given ends there.</p>
@@ -545,7 +546,7 @@ fun first(trees: List&lt;Tree&gt;): Tree = trees[0]</code></pre></div>
 <p><strong>What is counted today although nothing requires it.</strong> These are refused in a <code>@NoCount</code> function, and the error names them:</p>
 <ul>
 <li>reading more than one field of what a <code>weak</code> field refers to;</li>
-<li>keeping a field of an object that is then let go of, as in <code>return Box(t).t</code>;</li>
+<li>keeping a field of an object that is then let go of, once the object was given to a call, as in <code>check(b); return b.t</code>;</li>
 <li>other reads through an entry of a <code>Map</code>, such as <code>m[k]?.name</code> when <code>name</code> is text.</li>
 </ul>
 <p>A later version may accept them, and never refuses what this one accepts.</p>
