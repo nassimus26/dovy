@@ -1,65 +1,120 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// A type's condition with products, sums, quotients and remainders by a
-// constant (32.1, 32.2): proved, or checked, like a comparison of `it`.
+// Facts that relate two names (32.3, 32.9): a comparison of names, of sums
+// and of quotients proves a type's condition with no check, as a
+// comparison with a constant does. What is not proved is still checked.
 
-import std.json.{Json}
-import std.validation
+type Port = Int where 1 <= it and it <= 65535
+type Percent = Int where it in 0..100
+type NotZero = Int where it != 0
+type NonEmpty<T> = List<T> where it.count > 0
+type Pair = List<Int> where it.count == 2
 
-fun isPrime(n: Int): Bool = n > 1 and (2..<n).all { n % it != 0 }
+fun port(p: Port): Int = p
+fun percent(p: Percent): Int = p
+fun notZero(n: NotZero): Int = n
+fun head(xs: NonEmpty<Int>): Int = xs[0]
+fun sum(p: Pair): Int = p[0] + p[1]
 
-type Even = Int where it % 2 == 0
-type Half = Even where 0 <= it and it <= 100
-type Big = Int where it * 2 > 6
-type Decade = Int where it / 10 in 1..2
-type Around = Int where not (it - 3 < 4 and it + 3 > 4)
-type Digit = u8 where it % 10 == it
-type Pairs<T> = List<T> where it.count % 2 == 0 and it.count > 0
-type Word = String where it.byteCount * 2 <= 10
-type OddPrime = Int where isPrime(it) and it % 2 == 1
-
-@Derive(Json)
-value Box(size: Even)
-
-fun half(n: Even): Int {
-    // Exact: nothing is lost.
-    assert n / 2 * 2 == n
-    return n / 2
+// A chain: 1 <= a, a < b, b <= c, c <= 65535.
+fun chained(a: Int, b: Int, c: Port): Int {
+    if a < 1 then return -1
+    if a < b and b <= c {
+        return port(a) + port(b)
+    }
+    return 0
 }
 
-fun first(xs: Pairs<Int>): Int = xs[0] + xs[1]
+// The sum of a `Percent` and a constant.
+fun after(p: Percent): Int = port(p + 1)
 
-fun twice(n: Int): Even = n * 2
+// `let`s that name a sum, and a range whose ends are names.
+fun between(lo: Percent, hi: Percent, n: Int): Int {
+    let next = hi
+    if n in lo..next {
+        let d = n - lo
+        return percent(n) + percent(d)
+    }
+    return -1
+}
 
-fun next(n: Even): Even = n + 2
+// A quotient and a remainder.
+fun digits(p: Percent, n: Int): Int = percent(p / 7) + percent(n % 10 + 9)
 
-fun size(w: Word): Int = w.byteCount
+// Two tests of a quotient of the same value share it.
+fun halves(n: Int): Int {
+    if n / 2 > 3 and n / 2 < 40 {
+        return percent(n)
+    }
+    return -1
+}
 
-fun prime(n: OddPrime): Int = n % 2
+// Either side of `or` is enough.
+fun either(n: Int): Int {
+    if n < 0 or n > 5 {
+        return notZero(n)
+    }
+    return n
+}
+
+// The count of a list, through another name and another number.
+fun counted(xs: List<Int>, n: Int): Int {
+    let ys = xs
+    if n > 0 and ys.count >= n {
+        return head(xs)
+    }
+    if not xs.isEmpty {
+        return -head(ys)
+    }
+    return 0
+}
+
+fun literal(): Int {
+    let two = [3, 4]
+    return head(two) + sum(two)
+}
+
+// Known in the branch only: after it, `n` is checked again.
+fun afterwards(n: Int, m: Percent): Int {
+    var out = 0
+    if n > 0 and n < m {
+        out += percent(n)
+    }
+    return out + percent(n)
+}
+
+fun attempt(what: String, body: () -> Int) {
+    match catchFailure(body) {
+        Ok(n) -> print("$what: $n")
+        Err(f) -> print("$what: ${f.message}")
+    }
+}
 
 fun main() {
-    print("${half(8)} ${half(-6)} ${twice(21)} ${next(-2)}")
-    let n = "14".toInt() ?? 0
-    if n % 2 == 0 {
-        print(half(n))
-    }
-    var e: Even = 10
-    e = e + 4
-    e += 6
-    print(half(e))
-    let h: Half = e
-    print(h is Half)
-    print([3, 4, -4].map { it is Big })
-    print([9, 10, 29, 30, -10].map { it is Decade })
-    print([1, 2, 6, 7].map { it is Around })
-    let d: Digit = 9
-    print("$d ${u8(10) is Digit}")
-    print(first([1, 2]))
-    print("${[1, 2, 3] is Pairs<Int>} ${(n as? Even) == null} ${(n + 1) as? Even}")
-    print("${size("abcde")} ${"abcdef" is Word}")
-    print("${n is OddPrime} ${2 is OddPrime} ${prime(OddPrime(7))}")
-    print(Json.parse<Box>("{\"size\": 4}"))
-    print(Json.parse<Box>("{\"size\": 5}"))
-    print(half(n + 1))
+    print(chained(0, 5, 9))
+    print(chained(1, 2, 2))
+    print(chained(1, 65535, 65535))
+    print(chained(4, 4, 9))
+    print(after(0))
+    print(after(100))
+    print(between(10, 20, 10))
+    print(between(10, 20, 20))
+    print(between(10, 20, 21))
+    print(digits(100, -9))
+    print(digits(6, 9))
+    print(halves(7))
+    print(halves(8))
+    print(halves(79))
+    print(halves(80))
+    print(either(-1))
+    print(either(0))
+    print(either(6))
+    print(counted([7, 8], 2))
+    print(counted([7, 8], 3))
+    print(counted([], 1))
+    print(literal())
+    attempt("inside") { afterwards(5, 6) }
+    attempt("outside") { afterwards(6, 6) }
+    attempt("above") { afterwards(101, 100) }
 }

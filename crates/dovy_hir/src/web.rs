@@ -467,6 +467,13 @@ fn route(
         }
         args.push(local);
     }
+    let given = given(cx, f, file);
+    let read = args.clone();
+    if let Some(g) = &given {
+        for i in &g.params {
+            args[*i] = format!("__given.{}", def.params[*i].name);
+        }
+    }
     let call = format!("{name}({})", args.join(", "));
     let shown = cx.hir.show(cx.hir.result_of(def.ret).map_or(def.ret, |(ok, _)| ok));
     let produced = produced(cx, f);
@@ -480,14 +487,18 @@ fn route(
     };
     // What the parameters break is the caller's error, told as that of a body.
     let signed = cx.signatures.get(&f).filter(|s| s.check.is_some()).map(|s| {
-        let read: Vec<&str> = s.params.iter().map(|i| args[*i].as_str()).collect();
-        format!(
-            "    let __broken = __dovy_checks{}({})\n    if __broken.count > 0 {{\n        return {web}.invalid(__broken, request)\n    }}",
-            f.0,
-            read.join(", ")
-        )
+        let read: Vec<&str> = s.params.iter().map(|i| read[*i].as_str()).collect();
+        let call = format!("__dovy_checks{}({})", f.0, read.join(", "));
+        let text = format!(
+            "    let __broken = {call}\n    if __broken.count > 0 {{\n        return {web}.invalid(__broken, request)\n    }}"
+        );
+        (call, text)
     });
-    let mut checked: Vec<String> = signed.into_iter().collect();
+    // What breaks the condition of its type is told first (32.2), and what
+    // meets it goes on as a field of that type.
+    let broken = signed.as_ref().map(|(call, _)| call.as_str());
+    let mut checked: Vec<String> = given.iter().map(|g| g.line(web, &read, broken)).collect();
+    checked.extend(signed.map(|s| s.1));
     // Then what the `Check` components say of the body.
     for (i, p) in def.params.iter().enumerate() {
         if cx.hir.has_builtin(Annotated::Param(f, i), "Body")
@@ -549,6 +560,96 @@ fn route(
     };
     lines.push(tail);
     Ok(Ok(route_text(web, name, &lines)))
+}
+
+/// The parameters of a route whose types have a condition: the item of
+/// the type that holds them, whose constructor tests them.
+struct Given {
+    item: String,
+    params: Vec<usize>,
+}
+
+impl Given {
+    /// Reads them from `args`, or answers what they break, with what the
+    /// constraints of the signature say, `signed`.
+    fn line(&self, web: &str, args: &[String], signed: Option<&str>) -> String {
+        let read: Vec<&str> = self.params.iter().map(|i| args[*i].as_str()).collect();
+        let all = signed.map(|s| format!("            all.addAll({s})\n")).unwrap_or_default();
+        format!(
+            "    let __given = match {}.checked({}) {{\n        Ok(v) -> v\n        Err(e) -> {{\n            var all = e.violations\n{all}            return {web}.invalid(all, request)\n        }}\n    }}",
+            self.item,
+            read.join(", ")
+        )
+    }
+}
+
+/// The type with a field for each parameter of the route `f` whose type
+/// has a condition.
+fn given(cx: &mut Cx, f: FuncId, file: usize) -> Option<Given> {
+    let def = cx.hir.funcs[f.0 as usize].clone();
+    let params: Vec<usize> = (0..def.params.len()).filter(|i| !cx.hir.param_whole(f, *i).is_none()).collect();
+    if params.is_empty() {
+        return None;
+    }
+    let name = format!("{}.given", def.name);
+    let item = format!("__dovy_given{}", f.0);
+    let written: Vec<String> =
+        params.iter().map(|i| format!("pub {}: {}", def.params[*i].name, cx.hir.show(def.params[*i].ty))).collect();
+    let parse = dovy_syntax::parse(&format!("value {item}({})\n", written.join(", ")));
+    let node = parse.tree().decls().next()?;
+    let id = AdtId(cx.hir.adts.len() as u32);
+    let mut fields = Vec::new();
+    let mut members = std::collections::HashMap::new();
+    for i in &params {
+        let (p, whole) = (&def.params[*i], cx.hir.param_whole(f, *i));
+        members.insert(p.name.clone(), Member::Field(fields.len()));
+        fields.push(FieldDef {
+            name: p.name.clone(),
+            ty: p.ty,
+            mutable: true,
+            weak: false,
+            cond: whole.own,
+            parts: whole.without_own(),
+        });
+    }
+    cx.hir.adts.push(crate::AdtDef {
+        name: name.clone(),
+        kind: crate::AdtKind::Value,
+        fields,
+        ctor: FuncId(u32::MAX),
+        variants: Vec::new(),
+        generics: Vec::new(),
+        impls: Vec::new(),
+        shared: false,
+        trusted: false,
+        confined: false,
+        open: false,
+        parent: None,
+        inherited: 0,
+    });
+    cx.members.push(members);
+    cx.member_vis.push(Default::default());
+    cx.member_owner.push(Default::default());
+    cx.adt_pkg.push(cx.pkgs.pkg_of(file));
+    let ret = cx.hir.self_ty(id);
+    let ctor = crate::FuncDef {
+        name,
+        kind: crate::FuncKind::Ctor { adt: id },
+        params: params.iter().map(|i| Param { default: None, ..def.params[*i].clone() }).collect(),
+        ret,
+        body: None,
+        span: def.span,
+        generics: Vec::new(),
+    };
+    let ctor = cx.add_func(ctor, crate::collect::Source::Ctor { file, node }, crate::collect::RetState::Known);
+    for (k, i) in params.iter().enumerate() {
+        let whole = cx.hir.param_whole(f, *i);
+        crate::collect::keep_param(cx, ctor, k, &whole);
+    }
+    cx.hir.adts[id.0 as usize].ctor = ctor;
+    cx.hir.field_conds = true;
+    cx.insert_item(file, item.clone(), Item::Adt(id));
+    Some(Given { item, params })
 }
 
 fn route_text(web: &str, name: &str, lines: &[String]) -> String {

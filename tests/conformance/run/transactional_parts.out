@@ -1,0 +1,52 @@
+  dropped: Ok(()), open: true
+  committed 1
+  committed 2
+  committed 3
+nested : Ok(()), rows [1, 2, 3], events [1, 2, 3], open: false
+  dropped: Err(refused), open: true
+  committed 1
+  committed 3
+nested error: Ok(()), rows [1, 3], events [1, 3], open: false
+  dropped: it failed, open: true
+  committed 1
+  committed 3
+nested failure: Ok(()), rows [1, 3], events [1, 3], open: false
+  dropped: it failed, open: true
+  committed 1
+  committed 3
+nested wait: Ok(()), rows [1, 3], events [1, 3], open: false
+  dropped: Ok(()), open: true
+  committed 1
+  committed 2
+  committed 3
+joined : Ok(()), rows [1, 2, 3], events [1, 2, 3], open: false
+  dropped: Err(refused), open: true
+joined error: Err(the transaction was rolled back: a method that joined it failed: refused), rows [], events [], open: false
+  dropped: it failed, open: true
+joined failure: Err(the transaction was rolled back: a method that joined it failed or was cancelled), rows [], events [], open: false
+  dropped: it failed, open: true
+joined wait: Err(the transaction was rolled back: a method that joined it failed or was cancelled), rows [], events [], open: false
+  dropped: Err(the transaction was rolled back: a method that joined it failed: refused)
+  committed 1
+  committed 3
+savepointAround: Ok(()), rows [1, 3], events [1, 3], open: false
+  after it: Err(Conflict: the database ended the transaction when a statement failed: deadlock found [1213 40001])
+  a read: Conflict: the database ended the transaction when a statement failed: deadlock found [1213 40001]
+dropsTheDeadlock: Err(the database ended the transaction when a statement failed: deadlock found [1213 40001]), rows [], events [], open: false
+  dropped: Err(deadlock found [1213 40001]), open: true
+nested deadlock: Err(the database ended the transaction when a statement failed: deadlock found [1213 40001]), rows [], events [], open: false
+  committed 3
+again: Ok(()), rows [3], events [3], open: false
+runs: 3
+refused commit: Err(a deferred key has no row), rows [], events [], open: false
+  committed 1
+the next one: Ok(()), rows [1], events [1], open: false
+  nested: Err(a write in a read-only transaction: insert into t values (?))
+  committed 1
+  committed 3
+writesAround: Ok(()), rows [1, 3], events [1, 3], open: false
+  joined: Err(a write in a read-only transaction: insert into t values (?))
+readsInside: Err(the transaction was rolled back: a method that joined it failed: a write in a read-only transaction: insert into t values (?)), rows [], events [], open: false
+supportsReads: Err(a write in a read-only transaction: insert into t values (?)), rows [], events [], open: false
+  committed 1
+and then: Ok(()), rows [1], events [1], open: false

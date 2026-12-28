@@ -14,9 +14,17 @@
 // crates/dovy_hir/src/check/inside.rs.
 
 import types.{Type, TypeKind, NEVER, UNIT, ERROR}
-import hir.{AdtKind, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article}
+import hir.{AdtKind, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
 import hir.{partsOf, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
+
+// The members of collections that compare what they are given with what they
+// hold, and keep none of it. One that keeps it, a channel's `send`, asks for
+// what the collection holds.
+const LOOKS: List<String> = [
+    "contains", "indexOf", "lastIndexOf", "lowerBound", "binarySearch", "containsKey", "containsValue", "get", "peek",
+    "remove", "invalidate",
+]
 
 // The type of a parameter or of a field, with its conditions.
 value AskedType(ty: Type, what: Within)
@@ -467,8 +475,9 @@ class InsideWalk(ck: BodyCk) {
     }
 
     fun listed(x: Expr, want: Within): Within {
+        // Its elements can be anything, and its count is known.
         if x.items.isEmpty {
-            return OPEN_WITHIN
+            return Within(-1, [OPEN_WITHIN])
         }
         let ask = want.part(0)
         var gives: List<Within> = []
@@ -582,7 +591,7 @@ class InsideWalk(ck: BodyCk) {
             // `print(box)`: the prelude only reads what it is given whole.
             // Any value can be looked for in a list of ports.
             let shown = expanded and isStd and p.ty.kind == TypeKind.Param
-            let isAny = shown or (isStd and self.onlyLooks(func, def, p.ty))
+            let isAny = shown or (isStd and self.onlyLooks(def, p.ty))
             to.add(AskedType(p.ty, if isAny then OPEN_WITHIN else program.paramParts[func * 4096 + i] ?? Within()))
             if p.isInout {
                 changed.add(i)
@@ -622,14 +631,14 @@ class InsideWalk(ck: BodyCk) {
         }
     }
 
-    // Whether the member `func` of the prelude compares what it is given
+    // Whether the member `def` of the prelude compares what it is given
     // for a parameter of the type `t` and keeps none of it:
     // `ports.contains(n)`.
-    fun onlyLooks(func: Int, def: FuncDef, t: Type): Bool {
-        if t.kind != TypeKind.Param or ck.changesReceiver(func) {
+    fun onlyLooks(def: FuncDef, t: Type): Bool {
+        if t.kind != TypeKind.Param or not LOOKS.contains(lastOfPath(def.name)) {
             return false
         }
-        if def.kind != FuncKind.Method and def.kind != FuncKind.Extension and def.kind != FuncKind.Getter {
+        if def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod and def.kind != FuncKind.Extension and def.kind != FuncKind.Getter {
             return false
         }
         return not self.names(def.ret, t.id) and not def.params.any { q -> q.ty != t and self.names(q.ty, t.id) }

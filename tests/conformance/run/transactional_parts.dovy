@@ -1,0 +1,201 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a @Transactional method leaves when it fails, is cancelled or runs
+// late inside the transaction of another (chapter 24.6): a `Nested` one is
+// rolled back alone, with the events and actions it left for the commit,
+// and one that joined dooms the whole transaction, whose commit is then an
+// error that says why. A read-only method writes nothing, also when it
+// joined. When the database ends the transaction by itself, the rest of
+// the method writes nothing either.
+
+import events
+import events.{On}
+import sql
+import sql.{DbError, DbErrorKind, Driver, Exec, MemoryDriver, Rows, SqlValue}
+import resilience.{Retry}
+import sync.{CopyOnWriteList}
+
+value Added(pub n: Int)
+
+lazy let seen: CopyOnWriteList<Int> = CopyOnWriteList<Int>()
+
+@On
+fun added(e: Added) {
+    seen.add(e.n)
+}
+
+// A database that rolls the whole transaction back at a deadlock, as MySQL
+// does, and refuses the commits it is told to.
+class Moody(memory: MemoryDriver) : Driver {
+    internal var refuse = false
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        if text == "deadlock" {
+            _ = memory.execute("rollback", [])
+            return Err(DbError(DbErrorKind.Conflict, "deadlock found [1213 40001]"))
+        }
+        if text == "commit" and refuse {
+            refuse = false
+            return Err(DbError(DbErrorKind.Constraint, "a deferred key has no row"))
+        }
+        return memory.execute(text, params)
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = memory.query(text, params)
+
+    pub fun returnsKeys(): Bool = false
+
+    override fun transactionOpen(): Bool = memory.transactionOpen()
+}
+
+class Shop(db: sql.Database) {
+    pub var runs = 0
+
+    fun add(n: Int): Result<Unit> {
+        db.execute("insert into t values (?)", [sql.toValue(n)])?
+        db.afterCommit { print("  committed $n") }
+        events.publish(Added(n))
+        return Ok(())
+    }
+
+    fun refused(): Result<Unit> = Err(DbError(DbErrorKind.Constraint, "refused"))
+
+    @Transactional(propagation = Propagation.Nested)
+    pub fun nested(n: Int, how: String): Result<Unit> {
+        add(n)?
+        return ending(how)
+    }
+
+    @Transactional
+    pub fun joined(n: Int, how: String): Result<Unit> {
+        add(n)?
+        return ending(how)
+    }
+
+    fun ending(how: String): Result<Unit> {
+        if how == "error" {
+            return refused()
+        }
+        if how == "failure" {
+            fail("a bug")
+        }
+        if how == "wait" {
+            sleep(1min)
+        }
+        if how == "deadlock" {
+            db.execute("deadlock")?
+        }
+        return Ok(())
+    }
+
+    // Its error, failure or cancellation dropped, the caller goes on.
+    @Transactional
+    pub fun around(how: String, inside: Bool): Result<Unit> {
+        add(1)?
+        let r = timeout(20ms) {
+            catchFailure { if inside { nested(2, how) } else { joined(2, how) } }
+        }
+        let shown = match r {
+            Ok(x) -> "$x"
+            Err(_) -> "it failed"
+            null -> "cancelled"
+        }
+        print("  dropped: $shown, open: ${db.inTransaction}")
+        add(3)?
+        return Ok(())
+    }
+
+    // The part that failed is in a savepoint, and goes with it.
+    @Transactional(propagation = Propagation.Nested)
+    pub fun joinsInside(): Result<Unit> {
+        add(2)?
+        _ = joined(4, "error")
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun savepointAround(): Result<Unit> {
+        add(1)?
+        print("  dropped: ${joinsInside()}")
+        return add(3)
+    }
+
+    @Transactional
+    pub fun dropsTheDeadlock(): Result<Unit> {
+        add(1)?
+        _ = db.execute("deadlock")
+        print("  after it: ${db.execute("insert into t values (2)")}")
+        print("  a read: ${db.query("select id from t").err()}")
+        return Ok(())
+    }
+
+    // The conflict is seen by the retry, whatever dropped it.
+    @Retry(times = 3, delay = 1ms)
+    @Transactional
+    pub fun again(): Result<Unit> {
+        runs += 1
+        _ = nested(runs, if runs < 3 { "deadlock" } else { "" })
+        return Ok(())
+    }
+
+    @Transactional(readOnly = true)
+    pub fun reads(): Result<Unit> = add(2)
+
+    @Transactional(readOnly = true, propagation = Propagation.Nested)
+    pub fun nestedReads(): Result<Unit> = add(2)
+
+    @Transactional(readOnly = true, propagation = Propagation.Supports)
+    pub fun supportsReads(): Result<Unit> = add(2)
+
+    @Transactional
+    pub fun writesAround(): Result<Unit> {
+        add(1)?
+        print("  nested: ${nestedReads()}")
+        return add(3)
+    }
+
+    @Transactional
+    pub fun readsInside(): Result<Unit> {
+        add(1)?
+        print("  joined: ${reads()}")
+        return add(3)
+    }
+}
+
+fun shows(db: sql.Database, what: String, r: () -> Result<Unit>): Result<Unit> {
+    let scope = TaskScope()
+    var out = "?"
+    scope.within { out = "${r()}" }
+    scope.join()
+    let rows = (db.query("select id from t order by id")?).rows.map { it[0].show() }
+    print("$what: $out, rows $rows, events ${seen.snapshot().sorted()}, open: ${db.inTransaction}")
+    seen.clear()
+    db.execute("delete from t")?
+    return Ok(())
+}
+
+fun main(): Result<Unit> {
+    let driver = Moody(MemoryDriver())
+    let db = sql.Database(driver)
+    db.execute("create table t (id integer primary key)")?
+    let shop = Shop(db)
+    for inside in [true, false] {
+        for how in ["", "error", "failure", "wait"] {
+            deterministic { shows(db, "${if inside { "nested" } else { "joined" }} $how") { shop.around(how, inside) } }?
+        }
+    }
+    shows(db, "savepointAround") { shop.savepointAround() }?
+    shows(db, "dropsTheDeadlock") { shop.dropsTheDeadlock() }?
+    shows(db, "nested deadlock") { shop.around("deadlock", true) }?
+    shows(db, "again") { shop.again() }?
+    print("runs: ${shop.runs}")
+    driver.refuse = true
+    shows(db, "refused commit") { shop.joined(1, "") }?
+    shows(db, "the next one") { shop.joined(1, "") }?
+    shows(db, "writesAround") { shop.writesAround() }?
+    shows(db, "readsInside") { shop.readsInside() }?
+    shows(db, "supportsReads") { shop.supportsReads() }?
+    shows(db, "and then") { shop.joined(1, "") }?
+    return Ok(())
+}

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+trait Sink {
+    fun put(x: String)
+}
+
+value Point(x: Int)
+
+class Thing(n: Int)
+
+fun feed(s: any Sink) {
+    s.put(1)
+}
+
+fun make(): Point = Point(1)
+
+fun same(): Bool = make() == make()
+
+fun count(): Int = [make(): 1].count
+
+fun main() {
+    feed { print(it + 1) }
+    print(same())
+    print(count())
+}

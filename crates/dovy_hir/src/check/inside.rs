@@ -24,6 +24,23 @@ use crate::{
     Stmt, Ty,
 };
 
+/// The members of collections that compare what they are given with what
+/// they hold, and keep none of it. One that keeps it, a channel's `send`,
+/// asks for what the collection holds.
+const LOOKS: [&str; 11] = [
+    "contains",
+    "indexOf",
+    "lastIndexOf",
+    "lowerBound",
+    "binarySearch",
+    "containsKey",
+    "containsValue",
+    "get",
+    "peek",
+    "remove",
+    "invalidate",
+];
+
 struct Walk<'c, 'a> {
     ck: &'c mut BodyCk<'a>,
     locals: HashMap<LocalId, Within>,
@@ -363,7 +380,7 @@ impl Walk<'_, '_> {
                     let back = parts_of(&self.ck.cx.hir, t).get(1).copied();
                     let (g, w) = (got.part(1), must.part(1));
                     if let Some(back) = back.filter(|b| !fits_whole(&self.ck.cx.hir, *b, &g, &w)) {
-                        let shown = within::show(&self.ck.cx, back, &w);
+                        let shown = within::show(self.ck.cx, back, &w);
                         self.ck.error_help(
                             self.ck.range(*x),
                             format!("the error that `?` gives back here is not known to be a `{shown}`"),
@@ -405,8 +422,9 @@ impl Walk<'_, '_> {
                 Within::default()
             }
             ExprKind::ListLit(items) => {
+                // Its elements can be anything, and its count is known.
                 if items.is_empty() {
-                    return Within::open();
+                    return Within { own: None, parts: vec![Within::open()], open: false };
                 }
                 let ask = want.part(0);
                 let gives: Vec<Within> = items.iter().map(|x| self.visit(*x, &ask)).collect();
@@ -578,7 +596,7 @@ impl Walk<'_, '_> {
         for (p, t) in def.params.iter().zip(&mut to) {
             // `print(box)`: the prelude only reads what it is given whole.
             let shown = expanded && matches!(p.ty, Ty::Param(_)) && self.ck.cx.hir.std_files.contains(&def.span.file);
-            if !shown && !self.only_looks(func, &def, p.ty) {
+            if !shown && !self.only_looks(&def, p.ty) {
                 continue;
             }
             // Any value can be looked for in a list of ports.
@@ -597,10 +615,10 @@ impl Walk<'_, '_> {
         Within { own, ..got.closed() }
     }
 
-    /// Whether the member `func` of the prelude compares what it is given
+    /// Whether the member `def` of the prelude compares what it is given
     /// for a parameter of the type `ty` and keeps none of it:
     /// `ports.contains(n)`.
-    fn only_looks(&self, func: FuncId, def: &FuncDef, ty: Ty) -> bool {
+    fn only_looks(&self, def: &FuncDef, ty: Ty) -> bool {
         let hir = &self.ck.cx.hir;
         let Ty::Param(p) = ty else { return false };
         let names = |t: Ty| {
@@ -610,7 +628,7 @@ impl Walk<'_, '_> {
         };
         hir.std_files.contains(&def.span.file)
             && matches!(def.kind, FuncKind::Method { .. } | FuncKind::Extension { .. })
-            && !self.ck.changes_receiver(func)
+            && LOOKS.contains(&def.name.rsplit('.').next().unwrap_or_default())
             && !names(def.ret)
             && !def.params.iter().any(|q| q.ty != ty && names(q.ty))
     }
@@ -710,9 +728,9 @@ impl Walk<'_, '_> {
                 if let Some(c) = ask.own.filter(|c| !got.open && !got.own.is_some_and(|g| self.implied(g, *c))) {
                     self.ask(a, c);
                 }
-                if !fits(&self.ck.cx.hir, t, &got, &ask) {
-                    self.mismatch(a, t, &got, &ask);
-                } else if inout.contains(&i) && !fits(&self.ck.cx.hir, t, &ask, &got) {
+                if !fits(&self.ck.cx.hir, t, &got, &ask)
+                    || (inout.contains(&i) && !fits(&self.ck.cx.hir, t, &ask, &got))
+                {
                     self.mismatch(a, t, &got, &ask);
                 }
             }

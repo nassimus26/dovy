@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An `inout` parameter whose type has null, where no other type of the
+// program that is read before it has that layout.
+value Tag(name: String, k: Int)
+
+fun forget(v: inout Tag?) {
+    v = null
+}
+
+fun stop(f: inout (() -> Int)?) {
+    f = null
+}
+
+fun rename(v: inout (Int, String)?, name: String) {
+    let old = v ?? return
+    v = (old.0 + 1, name)
+}
+
+trait Named {
+    fun name(): String
+}
+
+class Port(let n: Int) : Named {
+    pub fun name(): String = "port $n"
+}
+
+// What is not used is enough.
+fun list(v: inout List<Int>?) {}
+
+fun map(v: inout Map<String, Int>?) {
+    v = null
+}
+
+fun set(v: inout Set<Int>?) {
+    v = [3]
+}
+
+fun bytes(v: inout Bytes?) {
+    v = null
+}
+
+fun result(v: inout Result<List<Int>, String>?) {
+    v = null
+}
+
+fun named(v: inout (any Named)?) {
+    v = Port(4)
+}
+
+fun main() {
+    var tag: Tag? = Tag("x", 2)
+    forget(&tag)
+    print(tag == null)
+    var next: (() -> Int)? = { 3 }
+    stop(&next)
+    print(next == null)
+    var pair: (Int, String)? = (1, "a")
+    rename(&pair, "b")
+    print(pair)
+    var xs: List<Int>? = [1, 2]
+    list(&xs)
+    print(xs)
+    var counts: Map<String, Int>? = ["a": 1]
+    map(&counts)
+    print(counts == null)
+    var ids: Set<Int>? = null
+    set(&ids)
+    print(ids)
+    var raw: Bytes? = Bytes.of([1, 2])
+    bytes(&raw)
+    print(raw == null)
+    var out: Result<List<Int>, String>? = Ok([1])
+    result(&out)
+    print(out == null)
+    var who: (any Named)? = null
+    named(&who)
+    print(who?.name())
+}
