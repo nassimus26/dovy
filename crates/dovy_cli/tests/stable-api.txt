@@ -4271,6 +4271,7 @@ sql/exactlyOne	pub fun exactlyOne < T > ( db : Database , text : String , params
 sql/exists	pub fun exists ( db : Database , text : String , params : List < SqlValue > ) : Result < Bool , DbError >
 sql/fromValue	pub fun fromValue < T > ( v : SqlValue , column : String ) : Result < T , DbError >
 sql/inserted	pub fun inserted ( db : Database , text : String , params : List < SqlValue > , key : String = " id " ) : Result < Int , DbError >
+sql/leadingWords	pub fun leadingWords ( text : String , most : Int , dialect : ( ) -> String ) : List < String >
 sql/levelText	pub fun levelText ( isolation : Isolation ) : String
 sql/list	pub fun list < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < T > , DbError >
 sql/loaded	pub fun loaded < T > ( value : T ) : Rel < T >
