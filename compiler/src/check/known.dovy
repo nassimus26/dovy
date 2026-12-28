@@ -8,7 +8,7 @@
 // written in Rust.
 
 import types.{Type, TypeKind, NEVER, UNIT, BOOL, STR, INT}
-import hir.{AdtKind, Bounds, FuncKind, RECEIVER_AT, TypeCond, UNCHECKED, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, leastOf, mostOf, article}
+import hir.{AdtKind, Bounds, FuncDef, FuncKind, Within, RECEIVER_AT, TypeCond, UNCHECKED, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, leastOf, mostOf, article}
 import syntax.{Kind}
 
 // `5`, `from 1 to 9`, `at most 9`, `at least 1`.
@@ -328,6 +328,20 @@ extend BodyCk {
             "`${parts[parts.count - 1]}` could leave${if of == "" then "" else " in `$of`"} what is not $a `${cond.name}`",
             x.end,
             "$a `${cond.name}` meets `${cond.text}`: ${if tested then "test first that it still will, or " else ""}change a copy and assign it back",
+        )
+    }
+
+    // The call `x` of `def` makes a value of the type `ty`, written with
+    // the conditions `w`, in a body that knows the type without them:
+    // `json.decode<Port>(text)`.
+    internal fun makesUnchecked(x: Expr, def: FuncDef, ty: Type, w: Within) {
+        let one = ck.cx.shownWithin(ty, w)
+        let plain = show(ty)
+        error(
+            x.start,
+            "`${def.name}` makes ${article(plain)} `$plain`, and does not test that it is ${article(one)} `$one`",
+            x.end,
+            "write `$plain` and test what it gives, or make a type with a field that is ${article(one)} `$one`, which is tested",
         )
     }
 

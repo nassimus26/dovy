@@ -671,6 +671,14 @@ impl Walk<'_, '_> {
         args: &[(usize, ExprId)],
         want: &Within,
     ) -> Within {
+        let written = self.ck.targs_written.get(&(self.ck.range(e), func)).cloned();
+        let expanded = self.ck.cx.reflect.reflective.contains(&func) || self.ck.cx.reflect.is_expansion(func);
+        // The expansion for the types written is held to what its template
+        // says of them.
+        let func = match self.ck.cx.reflect.expansions.get(&func).filter(|_| written.is_some()) {
+            Some(x) => x.template,
+            None => func,
+        };
         let def = self.ck.cx.hir.funcs[func.0 as usize].clone();
         let mut bound: Bindings = Vec::new();
         if let Some(r) = receiver {
@@ -691,7 +699,6 @@ impl Walk<'_, '_> {
             bound = self.received(def.kind, t, &got);
         }
         // A body expanded for each type could make a value of it.
-        let expanded = self.ck.cx.reflect.reflective.contains(&func) || self.ck.cx.reflect.is_expansion(func);
         let free: Vec<ParamId> = def.generics.iter().copied().filter(|p| !bound.iter().any(|b| b.0 == *p)).collect();
         let ctor = matches!(def.kind, FuncKind::Ctor { .. });
         let fixed: Vec<ParamId> =
@@ -705,11 +712,13 @@ impl Walk<'_, '_> {
             bound.push((*p, of.filter(|w| !w.is_none()).unwrap_or_else(Within::open)));
         }
         // `emit<Port>(n)`: what it stands for is written.
-        if let Some(written) = self.ck.targs_written.get(&(self.ck.range(e), func)).cloned() {
-            for (p, w) in def.generics.iter().zip(written) {
-                if fixed.contains(p) && !w.is_none() {
-                    self.ck.targs_not_checked(self.ck.range(e));
+        let mut told = false;
+        if let Some((tys, written)) = written {
+            for ((p, w), ty) in def.generics.iter().zip(written).zip(tys) {
+                if fixed.contains(p) && !w.is_none() && !within::only_taken(&self.ck.cx.hir, &def, *p) {
+                    self.ck.makes_unchecked(e, &def, ty, &w);
                 } else if let Some(b) = bound.iter_mut().find(|b| b.0 == *p) {
+                    told |= !w.is_none();
                     b.1 = w;
                 }
             }
@@ -718,7 +727,8 @@ impl Walk<'_, '_> {
         let mut to: Vec<(Ty, Within)> = def.params.iter().enumerate().map(|(i, p)| (p.ty, parts(i))).collect();
         for (p, t) in def.params.iter().zip(&mut to) {
             // `print(box)`: the prelude only reads what it is given whole.
-            let shown = expanded && matches!(p.ty, Ty::Param(_)) && self.ck.cx.hir.std_files.contains(&def.span.file);
+            let shown =
+                expanded && !told && matches!(p.ty, Ty::Param(_)) && self.ck.cx.hir.std_files.contains(&def.span.file);
             if !shown && !self.only_looks(&def, p.ty) {
                 continue;
             }
