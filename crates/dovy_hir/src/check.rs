@@ -9056,7 +9056,11 @@ impl<'a> BodyCk<'a> {
         {
             self.copy_constrained(r);
         }
+        let copies = self.inout_copies.0.len();
         let call = self.finish_call_args(func, receiver, args, range, expect);
+        if let Some(r) = receiver.filter(|_| copies > 0) {
+            self.copy_last(r, func, call, copies);
+        }
         let (mut stmts, post) = std::mem::replace(&mut self.inout_copies, outer);
         if stmts.is_empty() && post.is_empty() {
             return call;

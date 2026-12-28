@@ -4,6 +4,6 @@ error: lock-order cycle: `MapStripe` → `MapStripe`
 10 |     async { _ = m.compute(1) { _ -> m.remove(2) } }
    |                 ^
    |
-help: main.<lambda:10> holds MapStripe and calls ConcurrentMap.remove → MapStripe.remove
+help: main.<lambda:10> holds MapStripe and calls ConcurrentMap.remove<Int, Int> → MapStripe.remove<Int, Int>
 a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there
 error: could not compile `locks_map_two_keys`: 1 error

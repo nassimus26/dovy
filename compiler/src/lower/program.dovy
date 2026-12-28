@@ -543,8 +543,13 @@ extend Lower {
         func.inline = inlineHint(f)
         func.hot = cx.funcHas(f, "Hot")
         self.markFunc(func, f)
+        func.locked = lockedBy(func, f, fl.subst)
         if (def.name == "locked" or def.name == "lockBoth" or def.name == "unlockBoth") and cx.source(f).file == preludeFile {
-            func.both = def.params.take(2).map { adtOf(tys.subst(it.ty, fl.subst)) }
+            func.both = def.params.take(2).map {
+                let t = tys.subst(it.ty, fl.subst)
+                let a = adtOf(t)
+                if a < 0 then a else lockClass(a, tys.argsOf(t))
+            }
         }
         func.noCount = cx.funcHas(f, "NoCount")
         func.noCopy = noCopy.contains(f)
@@ -1242,8 +1247,16 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         l.program.lockEdges = locks.edges
         l.program.lockKin = locks.kin
         for func in l.program.functions {
-            if func.object >= LAZY and func.of >= 0 {
+            if func.of < 0 or func.object < 0 {
+                continue
+            }
+            if func.object >= LAZY {
                 l.program.lockNames[func.object] = textOf(func.name)
+            } else if func.locked != func.object {
+                let name = locks.names[func.object]
+                if name != null {
+                    l.program.lockNames[func.locked] = name
+                }
             }
         }
     }
@@ -1273,7 +1286,12 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             let at = b.at
             if at != null {
                 let start = offsetAt(text, at.line, at.col)
-                report.errors.add(Problem(file, start, start, b.message, b.help))
+                let p = Problem(file, start, start, b.message, b.help)
+                if b.possible {
+                    report.warnings.add(p)
+                } else {
+                    report.errors.add(p)
+                }
                 continue
             }
             let end = if start + short.byteCount <= text.byteCount and text.__slice(start, start + short.byteCount) == short then start + short.byteCount else start
