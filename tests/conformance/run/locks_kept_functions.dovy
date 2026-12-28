@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `shared class` may keep functions and call them under its lock when no
+// lambda of their type in the program waits (chapter 11.6). A lambda of a
+// function of the prelude that the program never calls is none of them.
+shared class Bus(var fired: Int = 0) {
+    var kept: List<shared () -> Unit> = []
+    var last: (shared () -> Unit)? = null
+
+    pub fun on(f: shared () -> Unit) {
+        kept.add(f)
+        last = f
+    }
+
+    pub fun fire(): Int {
+        fired += 1
+        for f in kept {
+            f()
+        }
+        let f = last ?? return fired
+        f()
+        return fired
+    }
+}
+
+fun main() {
+    let bus = Bus()
+    bus.on { print("one") }
+    bus.on { print("two") }
+    print(bus.fire())
+}

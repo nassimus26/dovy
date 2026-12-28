@@ -2935,7 +2935,8 @@ fn check_shared(cx: &mut Cx, adts: &[AdtSyntax]) {
                     not_shareable(cx, a.file, range, &name, ty);
                 }
             }
-            if mutable && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
+            // A `lazy let` is changed by its getter only, a method.
+            if mutable && lazy.is_none() && matches!(vis_of(&node), Vis::Pub | Vis::Internal | Vis::Protected) {
                 cx.error(
                     a.file,
                     range,

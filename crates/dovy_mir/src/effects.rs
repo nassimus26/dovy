@@ -495,9 +495,35 @@ fn path(program: &Program, found: &Found, f: FuncId) -> Option<String> {
     Some(parts.join(" → "))
 }
 
+/// Where the function that each function gives back comes from, when all it
+/// may give back is seen there: lambdas it makes, or what it is given.
+type Returned = HashMap<FuncId, Froms>;
+
+fn returned(program: &Program, effect: Effect) -> Returned {
+    let mut out = Returned::new();
+    let mut more = effect == Effect::Lock;
+    while more {
+        more = false;
+        for (i, f) in program.functions.iter().enumerate() {
+            let me = FuncId(i as u32);
+            let (Some(crate::MTy::Agg(_)), Some(r)) = (f.ret, f.ret_local) else { continue };
+            if out.contains_key(&me) {
+                continue;
+            }
+            let Some(all) = held(program, me, effect, &out).remove(&r) else { continue };
+            let seen = |x: &From| matches!(x, From::Func(_) | From::Free) || matches!(x, From::Param(o, _) if *o == me);
+            if all.iter().all(seen) && all.iter().any(|x| *x != From::Free) {
+                out.insert(me, all);
+                more = true;
+            }
+        }
+    }
+    out
+}
+
 /// Where what `f` holds in each local whose first word is the address of a
 /// function comes from.
-fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms> {
+fn held(program: &Program, me: FuncId, effect: Effect, returned: &Returned) -> HashMap<LocalId, Froms> {
     let f = &program.functions[me.0 as usize];
     let mut out: HashMap<LocalId, Froms> = HashMap::new();
     // Copies between locals, and from one to the other.
@@ -507,6 +533,15 @@ fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms
     }
     for l in &f.marks.vars {
         out.entry(*l).or_default().insert(From::Any);
+    }
+    // What a list holds is as a local of its own.
+    let lists = if effect == Effect::Lock { crate::listed::lists(f) } else { Vec::new() };
+    let mut listed: HashMap<LocalId, LocalId> = HashMap::new();
+    for (i, list) in lists.iter().enumerate() {
+        let l = LocalId((f.locals.len() + i) as u32);
+        out.entry(l).or_default();
+        listed.extend(list.elements.iter().map(|e| (*e, l)));
+        copies.extend(list.stored.iter().map(|s| (l, *s)));
     }
     let mut put = |p: &Place, from: From| {
         if let Base::Local(l) = p.base {
@@ -539,14 +574,38 @@ fn held(program: &Program, me: FuncId, effect: Effect) -> HashMap<LocalId, Froms
                     put(q, From::Any);
                 }
             }
+            Stmt::Copy {
+                dst: Place { base: Base::Local(l), offset: 0, .. },
+                src: Place { base: Base::Deref(e), .. },
+            } if listed.contains_key(e) => {
+                copies.push((*l, listed[e]));
+            }
             Stmt::Copy { dst, src } => match (dst.base, source(f, me, src, effect)) {
                 (Base::Local(l), Err(from)) if dst.offset == 0 => copies.push((l, from)),
                 (_, Ok(from)) if dst.offset == 0 => put(dst, from),
                 _ => {}
             },
             Stmt::Call { dest, callee, args } => {
-                if let Some(d) = dest {
-                    put(d, got(d));
+                let known = if let Callee::Func(g) = callee { returned.get(g) } else { None };
+                match (dest, known) {
+                    (Some(d @ Place { base: Base::Local(to), offset: 0, .. }), Some(all)) => {
+                        for from in all {
+                            let From::Param(_, k) = from else {
+                                put(d, *from);
+                                continue;
+                            };
+                            match args.get(*k) {
+                                Some(Operand::Const(Const::FuncAddr(g))) => put(d, From::Func(*g)),
+                                Some(Operand::Copy(p) | Operand::Addr(p)) => match source(f, me, p, effect) {
+                                    Ok(from) => put(d, from),
+                                    Err(l) => copies.push((*to, l)),
+                                },
+                                _ => put(d, From::Any),
+                            }
+                        }
+                    }
+                    (Some(d), _) => put(d, got(d)),
+                    _ => {}
                 }
                 for (i, a) in args.iter().enumerate() {
                     let Operand::Addr(q) = a else { continue };
@@ -643,6 +702,7 @@ fn read(
         Effect::Lock => program.let_go_several.iter().copied().collect(),
         _ => HashSet::new(),
     };
+    let returned = returned(program, effect);
     let mut why: HashMap<FuncId, Why> = HashMap::new();
     let mut open: Open = HashMap::new();
     let mut steps: Steps = Vec::with_capacity(count);
@@ -658,7 +718,7 @@ fn read(
             steps.push(Vec::new());
             continue;
         }
-        let held = held(program, me, effect);
+        let held = held(program, me, effect, &returned);
         let from = |p: &Place| match source(f, me, p, effect) {
             Ok(from) => Froms::from([from]),
             Err(l) => held.get(&l).cloned().unwrap_or_else(|| [From::Any].into()),
@@ -1359,18 +1419,80 @@ fn parking(rt: RuntimeFn, own_waits: bool) -> Option<&'static str> {
     }
 }
 
+/// The parameters of each function that run under a lock, by their places,
+/// each with what holds it: those a locked method calls, and those that a
+/// function hands on to one.
+fn run_under_locks(
+    program: &Program,
+    steps: &[Vec<(Step, Loc)>],
+    any: &Found,
+    pairs: &HashSet<FuncId>,
+) -> HashMap<FuncId, BTreeMap<usize, String>> {
+    let mut under: HashMap<FuncId, BTreeMap<usize, String>> = HashMap::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let me = FuncId(i as u32);
+        if f.marks.no_suspend.is_some() {
+            continue;
+        }
+        let who = match &f.marks.lock {
+            Some(l) if !l.parks => format!("`{}` holds the lock of `{}` while it runs this lambda,", f.name, l.class),
+            None if pairs.contains(&me) => format!("`{}` holds two locks while it runs this lambda,", f.name),
+            _ => continue,
+        };
+        for (owner, k) in any.open.get(&me).into_iter().flat_map(|open| open.keys()) {
+            if *owner == me {
+                under.entry(me).or_default().insert(*k, who.clone());
+            }
+        }
+    }
+    let mut more = !under.is_empty();
+    while more {
+        more = false;
+        for (i, f) in program.functions.iter().enumerate() {
+            if f.marks.no_suspend.is_some() {
+                continue;
+            }
+            for (s, _) in &steps[i] {
+                let Step::Call(g, args, _) = s else { continue };
+                let Some(runs) = under.get(g).cloned() else { continue };
+                for (k, who) in runs {
+                    for from in args.get(k).into_iter().flatten() {
+                        // A lambda calls what the function that wrote it
+                        // was given.
+                        let given: Vec<(FuncId, usize)> = match from {
+                            From::Param(owner, j) => vec![(*owner, *j)],
+                            From::Func(l) => {
+                                let calls = any.open.get(l).into_iter().flat_map(|o| o.keys());
+                                calls.filter(|(owner, _)| owner != l).copied().collect()
+                            }
+                            _ => continue,
+                        };
+                        for (owner, j) in given {
+                            let mine = under.entry(owner).or_default();
+                            if let std::collections::btree_map::Entry::Vacant(v) = mine.entry(j) {
+                                v.insert(who.clone());
+                                more = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    under
+}
+
 /// The errors of what may park while it holds the lock of an object
 /// (chapter 11.6), in calls that are not written: one for each function.
 fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate::lockorder::Firsts) -> Vec<Breach> {
     let (steps, found) = read(program, ends, Effect::Park, true, None, true);
     let strict = settle(program, Effect::Park, &steps, found, Some(any));
     let lambdas = lambdas(program);
-    let both = |f: &crate::Function| {
-        let mut all = f.blocks.iter().flat_map(|b| &b.stmts);
-        all.any(|s| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::MonitorEnterPair), .. }))
-    };
+    // `locked(a, b) { ... }`.
+    let both = |f: &crate::Function| f.marks.both.len() == 2 && f.name.starts_with("locked");
     let pairs: HashSet<FuncId> =
         program.functions.iter().enumerate().filter(|(_, f)| both(f)).map(|(i, _)| FuncId(i as u32)).collect();
+    let under = run_under_locks(program, &steps, any, &pairs);
     let mut out = Vec::new();
     for (i, f) in program.functions.iter().enumerate() {
         let me = FuncId(i as u32);
@@ -1398,22 +1520,12 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate:
             }
             // A lambda given to what holds a lock runs under it.
             let Step::Call(g, args, _) = s else { return None };
-            let to = &program.functions[g.0 as usize];
-            if to.marks.no_suspend.is_some() {
-                return None;
-            }
-            let who = match &to.marks.lock {
-                Some(l) if !l.parks => {
-                    format!("`{}` holds the lock of `{}` while it runs this lambda,", to.name, l.class)
-                }
-                None if pairs.contains(g) => format!("`{}` holds two locks while it runs this lambda,", to.name),
-                _ => return None,
-            };
-            let open = any.open.get(g)?;
-            let given = open.keys().filter(|(owner, _)| owner == g).filter_map(|(_, k)| args.get(*k));
-            let mut lambdas = given.flatten().filter_map(|x| if let From::Func(l) = x { Some(*l) } else { None });
-            let l = lambdas.find(|l| any.why.contains_key(l))?;
-            Some((who, path(program, any, l)?, false, *at))
+            under.get(g)?.iter().find_map(|(k, who)| {
+                let mut lambdas =
+                    args.get(*k)?.iter().filter_map(|x| if let From::Func(l) = x { Some(*l) } else { None });
+                let l = lambdas.find(|l| any.why.contains_key(l))?;
+                Some((who.clone(), path(program, any, l)?, false, *at))
+            })
         });
         let Some((who, path, let_go, at)) = breach else { continue };
         let first = path.split(" → ").next().unwrap_or_default();

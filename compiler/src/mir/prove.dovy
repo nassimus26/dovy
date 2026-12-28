@@ -412,7 +412,7 @@ fun placeOf(callee: Callee): Place? = match callee {
     else -> null
 }
 
-fun operandPlace(o: Operand): Place? = match o {
+internal fun operandPlace(o: Operand): Place? = match o {
     Operand.Copy(p) -> p
     Operand.Addr(p) -> p
     Operand.Const(_) -> null

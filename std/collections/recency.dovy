@@ -123,6 +123,12 @@ pub value RecencyMap<K: Hash, V>(
         return value
     }
 
+    // The key kept for `key` and its value, without changing the order.
+    pub fun __entry(key: K): (K, V)? {
+        let at = index[key] ?? return null
+        return (ks[at], vs[at])
+    }
+
     /// Removes every element.
     pub mut fun clear() {
         index = Map()

@@ -54,7 +54,7 @@ internal fun viaWhy(n: Int): Why = Why("", n)
 // `bound` is the trait's method called on a type parameter, or -1: see
 // `LockPass.bound`.
 value CallFact(internal callees: List<Int>, internal recv: Int, internal bound: Int = -1) {
-    // The callees whose parking counts here.
+    // The callees whose parking and locks count here.
     internal fun parking(): List<Int> = if bound >= 0 then [bound] else callees
 }
 
@@ -700,6 +700,49 @@ internal class LockPass(internal ck: Checker) {
         return out.sorted()
     }
 
+    // A function value of the program is no lambda of a prelude function that
+    // the program never calls, such as the one `raceAll` starts its tasks
+    // with. What only a call that is not written reaches is counted in the
+    // lowered program.
+    internal fun dropUnusedLambdas() {
+        var calls: Map<Int, Set<Int>> = [:]
+        var next: List<Int> = []
+        for (n, f) in facts {
+            let func = nodeFunc(n)
+            var to = calls[func] ?? Set()
+            for c in f.calls {
+                for g in c.callees {
+                    _ = to.add(g)
+                }
+            }
+            calls[func] = to
+            if not inPrelude(func) {
+                next.add(func)
+            }
+        }
+        var reached: Set<Int> = Set()
+        while true {
+            let f = next.removeLast() ?? break
+            if reached.add(f) {
+                for g in calls[f] ?? Set() {
+                    next.add(g)
+                }
+            }
+        }
+        var nodes: List<Int> = []
+        var types: List<Type> = []
+        var i = 0
+        while i < lambdaNodes.count {
+            if reached.contains(nodeFunc(lambdaNodes[i])) {
+                nodes.add(lambdaNodes[i])
+                types.add(lambdaTypes[i])
+            }
+            i += 1
+        }
+        lambdaNodes = nodes
+        lambdaTypes = types
+    }
+
     // Both facts for every node, to a fixed point.
     fun solve() {
         var nodes: List<Int> = []
@@ -770,7 +813,26 @@ internal class LockPass(internal ck: Checker) {
                         changed = true
                     }
                 }
-                // Locks taken.
+            }
+            if not changed {
+                break
+            }
+        }
+    }
+
+    // The locks each node may take, to a fixed point. Which method a call on
+    // a type parameter runs is known in the lowered program, where the order
+    // of the locks is proved for it: it counts here only when `wide`.
+    fun solveTakes(wide: Bool) {
+        var nodes: List<Int> = []
+        for k in facts.keys {
+            nodes.add(k)
+        }
+        nodes = nodes.sorted()
+        while true {
+            var changed = false
+            for n in nodes {
+                let f = facts[n] ?? Facts()
                 if takes[n] == null {
                     takes[n] = [:]
                 }
@@ -780,7 +842,7 @@ internal class LockPass(internal ck: Checker) {
                     }
                 }
                 for c in f.calls {
-                    for g in c.callees {
+                    for g in if wide then c.callees else c.parking() {
                         let adt = lockOf(g)
                         if adt >= 0 and c.recv != R_SELF {
                             if addTake(n, adt, viaWhy(g)) {
@@ -1150,6 +1212,9 @@ internal class LockPass(internal ck: Checker) {
             // their lock: a `hash` it reaches here is that of another map.
             let prelude = inPrelude(func)
             for g in to {
+                if bound and g != f {
+                    continue
+                }
                 let gname = program.funcs[g].name
                 let adt = lockOf(g)
                 if adt >= 0 and not heldHere {
@@ -1167,7 +1232,7 @@ internal class LockPass(internal ck: Checker) {
                 let parks = if onlyReentered then strict[g] != null else anyPark[g] != null
                 // `sleep` is reported as itself below.
                 let leaf = gname == "sleep" and inPrelude(g)
-                if parks and not leaf and (not bound or g == f) {
+                if parks and not leaf {
                     park(held, start, x.end, "`$gname`", parkPath(g, onlyReentered))
                 }
             }
@@ -1624,6 +1689,7 @@ internal class LockPass(internal ck: Checker) {
             anything[t.selfParam] = true
         }
         self.findCalled()
+        self.dropUnusedLambdas()
         let factsKey = if incr != null then self.factsFingerprint() else ""
         let priorSolved = if incr != null then incr.priorSolved else null
         if priorSolved != null and priorSolved.facts == factsKey {
@@ -1635,6 +1701,7 @@ internal class LockPass(internal ck: Checker) {
             }
         } else {
             solve()
+            solveTakes(false)
             if incr != null {
                 incr.stats.lockOrderSolved = true
                 let s = Solved(factsKey)
@@ -1728,7 +1795,13 @@ internal class LockPass(internal ck: Checker) {
         }
         // An `@Interrupt` function (23.8) runs in the middle of any other
         // code, which may hold the lock it asks for.
-        for g in cx.interrupts() {
+        let asked = cx.interrupts()
+        let known = takes
+        if not asked.isEmpty {
+            takes = [:]
+            solveTakes(true)
+        }
+        for g in asked {
             let taken = takes[g] ?? continue
             if anyPark[g] != null {
                 continue
@@ -1737,6 +1810,7 @@ internal class LockPass(internal ck: Checker) {
                 errors.add(BodyError(fileOf(g), nameStart(g), "`${program.funcs[g].name}` is `@Interrupt`, but may take the lock of `${className(adt)}`: ${takePath(g, adt)}", help = "the code it interrupts may hold that lock: share a `SharedInt` of `board`, or wake a task"))
             }
         }
+        takes = known
     }
 }
 

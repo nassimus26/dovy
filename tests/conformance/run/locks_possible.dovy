@@ -6,11 +6,12 @@
 // warning, and this program is right.
 import sync.ConcurrentMap
 
-fun adder(k: Int): () -> Int {
-    return { k + 1 }
+fun kept(all: Map<String, () -> Int>): Int {
+    let f = all["a"] ?? return 0
+    return f()
 }
 
-lazy let TOTAL: Int = adder(3)()
+lazy let TOTAL: Int = kept(["a": { 4 }])
 
 shared class Low {
     var n: Int = 0
