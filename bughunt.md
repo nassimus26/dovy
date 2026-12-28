@@ -11,50 +11,223 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of every program: 2026-12-27, 18:37 Paris time, on `841a63d1c` (main), with both compilers. The commits named are those on which each bug was seen.
+Last run of every program: 2026-12-28, 11:58 Paris time, on `2ed0fec9f` (main), with both compilers. The commits named are those on which each bug was seen.
 
 # Still there
 
 | # | Bug | How serious | Area |
 |---|---|---|---|
-| 1 | In a lambda, the check of a `requires` on an `inout` parameter reads 0 in place of the variable | Critical | facts (32.6) |
-| 2 | An arm that names a condition misses large numbers that meet it | High | facts (32.2, 32.16) |
-| 3 | An object lock is held while `show()`, a `lazy let` or `close()` parks | High | effects and locks (11.6, 34) |
-| 4 | `@NoSuspend` accepts a function whose `show()` parks | High | effects (11.6, 34) |
-| 5 | `@NoSuspend` accepts reading a `lazy let` whose initializer parks | High | effects (11.6, 34) |
-| 6 | `@NoSuspend` accepts letting go of an object whose `close()` parks | High | effects (11.6, 34) |
-| 7 | `@NoAlloc` accepts letting go of an object whose `close()` allocates | High | effects (11.6, 34) |
-| 8 | `dovy check --compatibility` accepts a trait method that lost its default body | High | compatibility (33.5) |
-| 9 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) |
-| 10 | `@NoAlloc` refuses a function that must check a condition | Medium | facts and effects (32.1, 11.6) |
-| 11 | `x is NonEmpty<Int>` does not parse | Medium | facts (32.2) |
-| 12 | A mark before the function type that a function gives does not parse | Medium | effects in function types (34.2) |
-| 13 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) |
-| 14 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) |
-| 15 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) |
-| 16 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) |
-| 17 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) |
-| 18 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) |
-| 19 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) |
-| 20 | `dovyc` marks too much code in the error of a call that parks under a lock | Low | effects and locks (11.6) |
+| 1 | A function that parks runs under an object lock when it is handed on | High | effects and locks (11.6, 34.9) |
+| 2 | A type with a condition is refused in a value that has both `@Builder` and `@Derive(Reflect)` | Medium | facts (32.2) |
 
 # Fixed on main since they were found
 
-| # | Bug | How serious | Area | Fixed by |
+| # | Bug | How serious | Area | Fixed by, or gone on |
 |---|---|---|---|---|
-| 21 | In a loop, a call with a `requires` and an `ensures` proves a false fact | Critical | facts (32.6, 32.9) | `c90ee5071` |
-| 22 | An `ensures` of a function that gives no value is never checked, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
-| 23 | An `ensures` is not checked where `?` leaves the function, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
-| 24 | A recorded run holds the hidden settings of the `.env` file in clear | High | recorded runs (33.4) | `ae8c63e75` |
-| 25 | `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording | High | recorded runs and configuration (33.4, 24.3) | `ae8c63e75` |
-| 26 | A recorded run holds a `${env:...}` in an entry of a `@Hidden` map | High | recorded runs (33.4) | `ae8c63e75` |
-| 27 | The error of a hidden setting shows its value | Medium | configuration (24.3) | `ae8c63e75` |
+| 3 | In a loop, a call with a `requires` and an `ensures` proves a false fact | Critical | facts (32.6, 32.9) | `c90ee5071` |
+| 4 | An `ensures` of a function that gives no value is never checked, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
+| 5 | An `ensures` is not checked where `?` leaves the function, and callers believe it | Critical | facts (32.6) | `0ab53530e` |
+| 6 | In a lambda, the check of a `requires` on an `inout` parameter reads 0 in place of the variable | Critical | facts (32.6) | `2ed0fec9f` |
+| 7 | An arm that names a condition misses large numbers that meet it | High | facts (32.2, 32.16) | `2ed0fec9f` |
+| 8 | A recorded run holds the hidden settings of the `.env` file in clear | High | recorded runs (33.4) | `ae8c63e75` |
+| 9 | `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording | High | recorded runs and configuration (33.4, 24.3) | `ae8c63e75` |
+| 10 | A recorded run holds a `${env:...}` in an entry of a `@Hidden` map | High | recorded runs (33.4) | `ae8c63e75` |
+| 11 | An object lock is held while `show()`, a `lazy let` or `close()` parks | High | effects and locks (11.6, 34) | `2ed0fec9f` |
+| 12 | `@NoSuspend` accepts a function whose `show()` parks | High | effects (11.6, 34) | `2ed0fec9f` |
+| 13 | `@NoSuspend` accepts reading a `lazy let` whose initializer parks | High | effects (11.6, 34) | `2ed0fec9f` |
+| 14 | `@NoSuspend` accepts letting go of an object whose `close()` parks | High | effects (11.6, 34) | `2ed0fec9f` |
+| 15 | `@NoAlloc` accepts letting go of an object whose `close()` allocates | High | effects (11.6, 34) | `2ed0fec9f` |
+| 16 | `dovy check --compatibility` accepts a trait method that lost its default body | High | compatibility (33.5) | `2ed0fec9f` |
+| 17 | The error of a hidden setting shows its value | Medium | configuration (24.3) | `ae8c63e75` |
+| 18 | The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point | Medium | cancellation (11.4) | `2ed0fec9f` |
+| 19 | `@NoAlloc` refuses a function that must check a condition | Medium | facts and effects (32.1, 11.6) | `2ed0fec9f` |
+| 20 | `x is NonEmpty<Int>` does not parse | Medium | facts (32.2) | `2ed0fec9f` |
+| 21 | A mark before the function type that a function gives does not parse | Medium | effects in function types (34.2) | `2ed0fec9f` |
+| 22 | A program with a `compare` or a `hash` that parks does not compile | Medium | effects and locks (11.6) | `2ed0fec9f` |
+| 23 | `f(a < b)` does not parse when the next statement has a `>` before a `(` | Medium | grammar (22.8) | `2ed0fec9f` |
+| 24 | A condition in code that cannot run is refused as "never", with an empty reason | Low | facts (32.8) | `2ed0fec9f` |
+| 25 | `@NoCount` refuses `xs[i] = v` of an object made there | Low | `@NoCount` (10.15) | `2ed0fec9f` |
+| 26 | `@NoCount` refuses `?` on a `Result` that a call gave | Low | `@NoCount` (10.15) | `2ed0fec9f` |
+| 27 | `@NoCount` refuses to read through an element of a map | Low | `@NoCount` (10.15) | `2ed0fec9f` |
+| 28 | The two compilers print different `--costs` for a value that is shown | Low | costs (33.1) | `2ed0fec9f` |
+| 29 | `dovyc` marks too much code in the error of a call that parks under a lock | Low | effects and locks (11.6) | `2ed0fec9f` |
 
 Also fixed: `@NoCount` refused a function that makes a map and returns it, `[:]` and `Map()` alike, on `566bebc37` ([bughunt/no_count_map_made.dovy](bughunt/no_count_map_made.dovy)); it runs on `eeb364108`.
 
-## 1. In a lambda, the check of a `requires` on an `inout` parameter reads 0 in place of the variable
+## 1. A function that parks runs under an object lock when it is handed on
 
-**How serious:** Critical. A right call fails, and a call that breaks the `requires` runs. New with the clauses about `inout` parameters. **Commit:** `841a63d1c`. **Compilers:** both, dev and release.
+**How serious:** High. The proof that rules out this kind of deadlock at compile time has a hole. **Commit:** `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/lock_given_through.dovy](bughunt/lock_given_through.dovy):
+
+```kotlin
+// 11.6, 34.9: a call that may park under an object lock is refused. `nap`
+// reaches the locked method through `hand`, and nothing is said.
+shared class Store(var n: Int = 0) {
+    pub fun change(f: () -> Unit) {
+        f()
+        n += 1
+    }
+}
+
+fun nap() {
+    sleep(1ms)
+    print("slept under the lock")
+}
+
+fun hand(s: Store, f: () -> Unit) {
+    s.change(f)
+}
+
+fun main() {
+    hand(Store(), nap)
+}
+```
+
+**Command:** `dovy run bughunt/lock_given_through.dovy`
+
+**Expected:** the error that `Store().change(nap)` gives when it is written directly: ``` `Store.change` holds the lock of `Store` while it runs this lambda, and `nap` may park (nap → `sleep`) ```.
+
+**Real:** accepted; it prints `slept under the lock`. The same with a lambda. The lock-order proof (`handA(a) { -> b.up() }` in one fiber, the reverse in another) and `@NoSuspend` do follow a function that is handed on.
+
+## 2. A type with a condition is refused in a value that has both `@Builder` and `@Derive(Reflect)`
+
+**How serious:** Medium. A valid program is refused, and the error is placed on the first line of the file. **Commit:** `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/builder_reflect_condition.dovy](bughunt/builder_reflect_condition.dovy):
+
+```kotlin
+// 32.2, 13.5: a type with a condition in a value that has a builder and can be
+// reflected. The error is given at a place that has nothing to do with it.
+type Port = Int where it in 1..65535
+
+@Derive(Reflect)
+@Builder
+value Server(port: Port, name: String = "a")
+
+fun main() {
+    print(Server(80))
+}
+```
+
+**Command:** `dovy run bughunt/builder_reflect_condition.dovy`
+
+**Expected:** `Server(port=80, name=a)`, as with either annotation alone, or with `port: Int`.
+
+**Real:** ``this change of a `Port` is not checked yet``, at `1:7`, which is a comment. Nothing in the program changes a `Port`.
+
+## 3. In a loop, a call with a `requires` and an `ensures` proves a false fact
+
+**How serious:** Critical. A condition is reported as proved, its check is gone, and a value that breaks it runs through the program. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `c90ee5071`. **Compilers:** both, dev and release.
+
+[bughunt/requires_in_loop.dovy](bughunt/requires_in_loop.dovy):
+
+```kotlin
+// 32.6: in a loop, the argument of a call with a `requires` is taken for
+// another value of the body, and a false fact is proved from it.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun number(text: String): Int = text.toInt() ?? 0
+
+fun difference(a: Int, b: Int): Int
+    requires a != b
+    ensures a + result == b
+{
+    return b - a
+}
+
+fun main() {
+    var i = 0
+    while i < 1 {
+        i += 1
+        let d = difference(number("7"), 6)
+        print("a Positive: ${positive(d)}")
+    }
+}
+```
+
+**Command:** `dovy run bughunt/requires_in_loop.dovy` and `dovy check bughunt/requires_in_loop.dovy --facts`
+
+**Expected:** the failure ``` this is not a `Positive`, which meets `it > 0`: it is -1 ```, which the same program gives with `if i < 1` in place of `while i < 1`. 32.9: "The procedure never proves a condition that can fail."
+
+**Real:** it prints `a Positive: -1`. The listing says `proved   d: Positive`, from facts such as `3 <= difference(number("7"), 6)`: it took `a + result == 6` for `result + result == 6`.
+
+**Where:** `crates/dovy_hir/src/check/flow.rs`, `pledged`. The body of a loop is read more than once, and the numbers of its places are given again each time. The argument `number("7")` is no sum of places, so the first reading gives its temporary a place in `temps`; the last reading finds the temporary there (`if !self.temps.contains_key(&l)`) and keeps the old number, which is now the number of the result.
+
+## 4. An `ensures` of a function that gives no value is never checked, and callers believe it
+
+**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
+
+[bughunt/ensures_unit.dovy](bughunt/ensures_unit.dovy):
+
+```kotlin
+// 32.6: an `ensures` "is proved at each `return`, or checked there". In a
+// function without a result it is neither, and the caller takes it as a fact.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun check(n: Int)
+    ensures n > 0
+{
+    print("checking $n")
+}
+
+fun main() {
+    let n = "0".toInt() ?? 1
+    check(n)
+    print("a Positive: ${positive(n)}")
+}
+```
+
+**Command:** `dovy run bughunt/ensures_unit.dovy` and `dovy check bughunt/ensures_unit.dovy --facts`
+
+**Expected:** a failure in `check`: 32.6 says that an `ensures` "is proved at each `return`, or checked there, in every build mode".
+
+**Real:** it prints `checking 0` and `a Positive: 0`. The listing has one line, `proved   n: Positive  1 <= n (line 15)`, and none for the `ensures`. The same with `: Unit` written and with a `return` in the body.
+
+**Where:** `hold_result` (`check/known.rs`) notes the check on the value of the body or of a `return`, and there is none here.
+
+## 5. An `ensures` is not checked where `?` leaves the function, and callers believe it
+
+**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
+
+[bughunt/ensures_try.dovy](bughunt/ensures_try.dovy):
+
+```kotlin
+// 32.6: `?` returns from the function, and the `ensures` is not checked
+// there, but the caller takes it as a fact.
+type Positive = Int where it > 0
+
+fun positive(n: Positive): Int = n
+
+fun read(text: String): Result<Int, String> = Err("no number in $text")
+
+fun check(n: Int): Result<Int, String>
+    ensures n > 0
+{
+    let x = read("a")?
+    return Ok(x)
+}
+
+fun main() {
+    let n = "0".toInt() ?? 1
+    print(check(n))
+    print("a Positive: ${positive(n)}")
+}
+```
+
+**Command:** `dovy run bughunt/ensures_try.dovy`
+
+**Expected:** a failure in `check`, at the `?` that returns the `Err`.
+
+**Real:** it prints `Err(no number in a)` and `a Positive: 0`.
+
+## 6. In a lambda, the check of a `requires` on an `inout` parameter reads 0 in place of the variable
+
+**How serious:** Critical. A right call fails, and a call that breaks the `requires` runs. New with the clauses about `inout` parameters. **Commit:** `841a63d1c`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
 
 [bughunt/requires_inout_in_lambda.dovy](bughunt/requires_inout_in_lambda.dovy):
 
@@ -103,9 +276,9 @@ fun main() {
 
 **Where:** `check_pledge` (`crates/dovy_hir/src/check/contract.rs`) makes the temporary that holds the variable once the whole body is read, so its number is outside those of the lambda (`locals` of `ExprKind::Lambda`). `Ask.tmp` in `check/known.rs` is made with the locals of the lambda for this reason.
 
-## 2. An arm that names a condition misses large numbers that meet it
+## 7. An arm that names a condition misses large numbers that meet it
 
-**How serious:** High. A wrong result, with no error, for an `Int` below -2^62 or a `u64` above 2^62, such as a hash. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
+**How serious:** High. A wrong result, with no error, for an `Int` below -2^62 or a `u64` above 2^62, such as a hash. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
 
 [bughunt/condition_arm_ends.dovy](bughunt/condition_arm_ends.dovy):
 
@@ -156,736 +329,7 @@ fun main() {
 
 **Where:** an open end of a condition is held as -2^62 or 2^62 (`LEAST` and `MOST` in `crates/dovy_hir/src/conds.rs`). `is` leaves an open end out of its test (`test_of`); the arm is made a range with these two numbers as its ends.
 
-## 3. An object lock is held while `show()`, a `lazy let` or `close()` parks
-
-**How serious:** High. The proof that rules out this kind of deadlock at compile time has three holes. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/lock_hidden_calls.dovy](bughunt/lock_hidden_calls.dovy):
-
-```kotlin
-// The first proof of 11.6: no call that may park under an object lock.
-// Three hidden calls park while the lock of `Store` is held.
-class Slow(pub let n: Int) : Show, Closeable {
-    override fun show(): String {
-        sleep(1ms)
-        return "slow $n"
-    }
-    pub fun close() {
-        sleep(1ms)
-    }
-}
-
-lazy let LIMIT: Int = load()
-
-fun load(): Int {
-    sleep(1ms)
-    return 3
-}
-
-shared class Store(var n: Int = 0) {
-    pub fun byText(): String = "${Slow(n)}"
-    pub fun byLazy(): Int {
-        n += LIMIT
-        return n
-    }
-    pub fun byClose(): Int {
-        let s = Slow(n)
-        return s.n
-    }
-}
-
-fun main() {
-    let s = Store()
-    print(s.byText())
-    print(s.byLazy())
-    print(s.byClose())
-}
-```
-
-**Command:** `dovy run bughunt/lock_hidden_calls.dovy`
-
-**Expected:** three errors, one for each method of `Store`: a call that may park under an object lock is refused (11.6, first proof), and 11.6 says "Hidden calls count": releasing the last reference runs `close()`, and reading a `lazy let` may run its initializer. An interpolation calls `show()`.
-
-**Real:** no error. The program runs and prints `slow 0`, `3`, `3`, parking three times with the lock of `Store` held.
-
-**Where:** the parking analysis (`crates/dovy_hir/src/effects.rs`, `compiler/src/check/effects.dovy`) walks the checked program, where these three calls are not written. `@NoAlloc` and `@NoFail` read the lowered program and do see `show()` and the `lazy let`.
-
-## 4. `@NoSuspend` accepts a function whose `show()` parks
-
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/effects_show.dovy](bughunt/effects_show.dovy):
-
-```kotlin
-// `@NoSuspend` (11.6, 34.1): a `show()` that parks, called by an
-// interpolation, by `print` or by `join`, is not counted.
-class Slow : Show {
-    override fun show(): String {
-        sleep(1ms)
-        return "slow"
-    }
-}
-
-@NoSuspend
-fun text(q: Slow): String = "$q"
-
-fun main() {
-    print(text(Slow()))
-}
-```
-
-**Command:** `dovy run bughunt/effects_show.dovy`
-
-**Expected:** an error like ``` `text` is `@NoSuspend`, but may park: text → Slow.show → `sleep` ```, as `q.show()` written out gives (34.1: "A marked function or value cannot have the effect").
-
-**Real:** accepted; it prints `slow` after parking. `dovy check --effects text` says `never parks`, and two lines below `may fail: text → Slow.show → sleep → ...`. The same with `print(q)`, `xs.join(",")`, `xs.show()` on a `List<Slow>`, a `value` with a `Slow` field, `any Show`, and a lambda given to a `@NoSuspend () -> String`.
-
-## 5. `@NoSuspend` accepts reading a `lazy let` whose initializer parks
-
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/effects_lazy_let.dovy](bughunt/effects_lazy_let.dovy):
-
-```kotlin
-// `@NoSuspend` (11.6, 34.1): reading a `lazy let` runs its initializer,
-// which parks here.
-lazy let LIMIT: Int = load()
-
-fun load(): Int {
-    sleep(1ms)
-    return 3
-}
-
-@NoSuspend
-fun limit(): Int = LIMIT
-
-fun main() {
-    print(limit())
-}
-```
-
-**Command:** `dovy run bughunt/effects_lazy_let.dovy`
-
-**Expected:** an error: 11.6 says "reading a `lazy let` may run its initializer or wait for another fiber running it".
-
-**Real:** accepted; it prints `3` after parking. `dovy check --effects limit` says `never parks`.
-
-## 6. `@NoSuspend` accepts letting go of an object whose `close()` parks
-
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/effects_close.dovy](bughunt/effects_close.dovy):
-
-```kotlin
-// `@NoSuspend` (11.6, 34.1): letting the last reference go runs `close()`,
-// which parks here.
-class Slow(pub let n: Int) : Closeable {
-    pub fun close() {
-        sleep(1ms)
-        print("closed $n")
-    }
-}
-
-@NoSuspend
-fun drop(xs: inout List<Slow>) {
-    xs.clear()
-}
-
-@NoSuspend
-fun local(): Int {
-    let s = Slow(2)
-    return s.n
-}
-
-fun main() {
-    var xs = [Slow(1)]
-    drop(&xs)
-    print(local())
-}
-```
-
-**Command:** `dovy run bughunt/effects_close.dovy`
-
-**Expected:** an error for `drop` and one for `local`: 11.6 says that "assigning a field, ending a scope or a last use" is a call to the `close()` of what is released. With `use s = Slow(2)` the error is given.
-
-**Real:** accepted; both functions park in `close()`.
-
-## 7. `@NoAlloc` accepts letting go of an object whose `close()` allocates
-
-**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/no_alloc_close.dovy](bughunt/no_alloc_close.dovy):
-
-```kotlin
-// `@NoAlloc` (11.6): letting the last reference go runs `close()`, which
-// allocates here. `allocated` is the number of blocks made by `drop`.
-import runtime
-
-class Slot(pub let n: Int) : Closeable {
-    pub fun close() {
-        let all = List.generate(400) { it }
-        print("closed $n ${all.count}")
-    }
-}
-
-@NoAlloc
-fun drop(xs: inout List<Slot>) {
-    xs.clear()
-}
-
-fun blocks(): Int = runtime.stats().memory.allocatedBlocks
-
-fun main() {
-    var xs = [Slot(1)]
-    let first = blocks()
-    let own = blocks() - first
-    let before = blocks()
-    drop(&xs)
-    print("allocated ${blocks() - before - own > 0}")
-}
-```
-
-**Command:** `dovy run bughunt/no_alloc_close.dovy`
-
-**Expected:** an error for `drop`: "a function must not allocate on Dovy's heap, through any call it may make" (11.6), and the release is such a call.
-
-**Real:** accepted. The program prints `closed 1 400` and `allocated true`: the runtime counted new blocks during `drop`. `dovy check --effects drop` says `never allocates`.
-
-## 8. `dovy check --compatibility` accepts a trait method that lost its default body
-
-**How serious:** High. A breaking change is reported as none, so `dovy release` lets it out in a minor version. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/compatibility_default/run.sh](bughunt/compatibility_default/run.sh):
-
-```sh
-#!/bin/sh
-# run.sh DOVY: a package whose trait method loses its default body.
-set -e
-D=$(mktemp -d)
-cd "$D"
-mkdir src
-printf '[package]\nname = "shapes"\nversion = "1.0.0"\n' > dovy.toml
-cat > src/lib.dovy <<'END'
-pub trait Shape {
-    fun sides(): Int = 4
-}
-END
-git init -q
-git add .
-git -c user.name=a -c user.email=a@b commit -qm 1.0.0
-git tag v1.0.0
-sed -i.old 's/ = 4//' src/lib.dovy
-rm src/lib.dovy.old
-cat src/lib.dovy
-"$1" check --compatibility 1.0.0
-```
-
-**Command:** `sh bughunt/compatibility_default/run.sh dovy`
-
-**Expected:** `breaking     Shape.sides`: a type of another package that relies on the default stops compiling, as with "a method added to a `pub` trait with no default body".
-
-**Real:** `no breaking change since v1.0.0`.
-
-## 9. The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point
-
-**How serious:** Medium. The warning is missing in the case the chapter names. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/unresponsive_trait.dovy](bughunt/unresponsive_trait.dovy):
-
-```kotlin
-// The lint `unresponsive-cancellation` (11.4): "A call through a trait
-// meets one unless some implementation may not." `Quick.step` meets none.
-trait Stepper {
-    fun step(): Int
-}
-
-class Quick(var n: Int) : Stepper {
-    fun step(): Int {
-        n += 1
-        return n
-    }
-}
-
-class Slow : Stepper {
-    fun step(): Int {
-        checkCancelled()
-        return 100
-    }
-}
-
-fun run(s: any Stepper): Int? = timeout(1s) {
-    while true {
-        if s.step() > 9 then break
-    }
-    1
-}
-
-fun main() {
-    print(run(Slow()))
-    print(run(Quick(1)))
-}
-```
-
-**Command:** `dovy check bughunt/unresponsive_trait.dovy`
-
-**Expected:** the warning at `while true`: "A call through a trait meets one unless some implementation may not", and `Quick.step` does not.
-
-**Real:** no warning. When `Slow.step` does not call `checkCancelled()` either, the warning is given.
-
-**Where:** `crates/dovy_hir/src/lints.rs`, in the calls of `Meets::ways`: `to.iter().all(...)`, where one implementation is enough.
-
-## 10. `@NoAlloc` refuses a function that must check a condition
-
-**How serious:** Medium. `@NoAlloc` code cannot call a function with a condition or a `requires` unless the condition is proved. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/no_alloc_condition.dovy](bughunt/no_alloc_condition.dovy):
-
-```kotlin
-// 32.1: "a check allocates nothing". The check of a condition that is not
-// proved makes its message, and `@NoAlloc` refuses the function.
-type Port = Int where 1 <= it and it <= 65535
-
-fun wire(port: Port): Int = port
-
-@NoAlloc
-fun send(n: Int): Int = wire(n)
-
-fun main() {
-    print(send(80))
-}
-```
-
-**Command:** `dovy run bughunt/no_alloc_condition.dovy`
-
-**Expected:** `80`. 32.1: "a check allocates nothing and can fail only because the condition is false". The check of an index, `xs[i]`, is accepted in the same place.
-
-**Real:** ``` `send` is `@NoAlloc`, but may allocate: send → a new string ```: the text of the failure. The same for a call of a function with `requires n > 0`.
-
-## 11. `x is NonEmpty<Int>` does not parse
-
-**How serious:** Medium. The type of the chapter's own examples cannot be tested. `x is Box<Int>`, without a condition, does not parse either. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/is_generic_type.dovy](bughunt/is_generic_type.dovy):
-
-```kotlin
-// 32.2: `x is Port` tests a condition. For an alias with a type parameter,
-// such as the `NonEmpty<T>` of the chapter, it does not parse; `as?` does.
-type NonEmpty<T> = List<T> where it.count > 0
-
-fun main() {
-    let xs: List<Int> = []
-    print(xs as? NonEmpty<Int>)
-    let some = xs is NonEmpty<Int>
-    print(some)
-}
-```
-
-**Command:** `dovy run bughunt/is_generic_type.dovy`
-
-**Expected:** `null` and `false`. 32.2: "`x is Port` tests the condition and gives the fact in the branch where it holds", and "An alias with a condition may take type parameters (`NonEmpty<T>`)" (32.11).
-
-**Real:** `comparisons do not chain; combine them with `and``. `xs as? NonEmpty<Int>` works, and so does `is` with an alias that has no parameter.
-
-## 12. A mark before the function type that a function gives does not parse
-
-**How serious:** Medium. A valid program is refused, with five messages that name something else. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/mark_on_result.dovy](bughunt/mark_on_result.dovy):
-
-```kotlin
-// 34.2: a mark stands before a function type. Before the function type a
-// function gives, it does not parse. With `(@NoFail (Int) -> Int)` it does.
-fun double(x: Int): Int = x.wrappingAdd(x)
-
-fun pick(): @NoFail (Int) -> Int = double
-
-fun main() {
-    print(pick()(2))
-}
-```
-
-**Command:** `dovy run bughunt/mark_on_result.dovy`
-
-**Expected:** `4`. 34.2: "One or more marks stand before a function type". It is accepted for a parameter, a field, a `let`, a type argument, an alias and a property.
-
-**Real:** ``the function `pick` has no body``, ``` `@NoFail` is not used on a field ```, `expected a type`, and two more. With the type in parentheses, `(@NoFail (Int) -> Int)`, or through an alias, it runs.
-
-**Where:** an annotation after the `:` of a result is read as a constraint of the result (24.1).
-
-## 13. A program with a `compare` or a `hash` that parks does not compile
-
-**How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/parking_compare.dovy](bughunt/parking_compare.dovy):
-
-```kotlin
-// A `compare` that parks is ordinary code; nothing here holds a lock.
-value Key(n: Int) : Ord {
-    override fun compare(other: Key): Int {
-        sleep(1ms)
-        return n - other.n
-    }
-}
-
-fun main() {
-    print(Key(1) < Key(2))
-}
-```
-
-[bughunt/parking_hash.dovy](bughunt/parking_hash.dovy):
-
-```kotlin
-// A `hash` that parks is ordinary code; nothing here holds a lock.
-class Key(pub let n: Int) : Hash {
-    override fun hash(): Int {
-        sleep(1ms)
-        return n
-    }
-}
-
-fun main() {
-    var m: Map<Key, Int> = [:]
-    m[Key(1)] = 2
-    print(m.count)
-}
-```
-
-**Command:** `dovy run bughunt/parking_compare.dovy`
-
-**Expected:** `true`, and `1` for the second program. Nothing in them holds a lock.
-
-**Real:** ``` `BudgetPlans.learn` holds the lock of `BudgetPlans` and `List.sortedBy` may park (List.sortedBy → __orderOf → Key.compare → `sleep`) ```, at `<prelude>:2126`. The second gives such errors for `BudgetPlans` and `ContextValues`, and a lock-order cycle. `BudgetPlans` sorts by `f64` keys and never calls `Key.compare`.
-
-**Where:** a call of a bound's method counts every implementation in the program, also in the prelude's own shared classes, whose type arguments are known.
-
-## 14. `f(a < b)` does not parse when the next statement has a `>` before a `(`
-
-**How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/less_than_then_greater.dovy](bughunt/less_than_then_greater.dovy):
-
-```kotlin
-// 22.8: `<` is a comparison here. The `>` of the next statement is taken for
-// the end of a list of type arguments.
-fun main() {
-    let x = 5
-    let y = 1
-    require(y < x)
-    print(x > (y))
-}
-```
-
-**Command:** `dovy run bughunt/less_than_then_greater.dovy`
-
-**Expected:** `true`. By 22.8 `<` starts type arguments only "if the matching `>` is followed by `(`...", and the `)` that closes `require(` comes first, so there is no matching `>`.
-
-**Real:** `type arguments is not compiled yet` at `y < x`, and `` expected `>` ``. With `print(x > y)` as the last line it runs.
-
-**Where:** the search for the matching `>` goes past the closing `)` and the end of the statement.
-
-## 15. A condition in code that cannot run is refused as "never", with an empty reason
-
-**How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/facts_dead_arm.dovy](bughunt/facts_dead_arm.dovy):
-
-```kotlin
-// 32.8: in code whose facts contradict each other a condition is proved,
-// not disproved.
-type Two = Int where it == 2 or it in 7..8
-
-fun two(n: Two): Int = n
-
-fun pick(x: Int): Int {
-    if x == 4 {
-        return match x {
-            3 | 5 | 7..9 -> two(x)
-            else         -> 0
-        }
-    }
-    return 1
-}
-
-fun main() {
-    print(pick(4))
-}
-```
-
-**Command:** `dovy run bughunt/facts_dead_arm.dovy`
-
-**Expected:** `0`. 32.8: "in code whose facts contradict each other, which cannot run, a condition is proved, not disproved".
-
-**Real:** ``this is never a `Two`: it is `` and nothing after `it is`. With `3 -> two(x)` as the arm, it is proved and the program runs.
-
-**Where:** the goal has 4 cases and the pattern 3, which passes the limit of 8 cases, so the goal is "not proved"; then its contrary, asked in two parts, is proved from the same contradiction. The contradiction should be looked for before a value is called impossible.
-
-## 16. `@NoCount` refuses `xs[i] = v` of an object made there
-
-**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/no_count_set.dovy](bughunt/no_count_set.dovy):
-
-```kotlin
-// `@NoCount` (10.15): keeping what is owned moves it. `xs[0] = Node(9)`
-// keeps an object made here, and is refused; `xs.add(Node(9))` is accepted.
-class Node(pub let v: Int)
-
-@NoCopy
-@NoCount
-fun put(xs: inout List<Node>) {
-    xs[0] = Node(9)
-}
-
-fun main() {
-    var xs = [Node(1)]
-    put(&xs)
-    print(xs[0].v)
-}
-```
-
-**Command:** `dovy run bughunt/no_count_set.dovy`
-
-**Expected:** `9`. "Keeping what is owned moves it", to keep includes to store in an element, and for an `inout` list 10.15 asks for `@NoCopy` beside, which is there. `xs.add(Node(9))` is accepted.
-
-**Real:** ``` `put` is `@NoCount`, but must count a reference: put → List.set<Node> → it keeps a reference that something else still holds (<prelude>:170) ```. `dovy check --costs put --counts` lists no count for `put`.
-
-## 17. `@NoCount` refuses `?` on a `Result` that a call gave
-
-**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/no_count_try.dovy](bughunt/no_count_try.dovy):
-
-```kotlin
-// `@NoCount` (10.15): the result of a call is owned, so `make(n)?` moves
-// the object out of the `Result`. It is refused.
-class Node(pub let v: Int)
-
-@NoCount
-fun make(n: Int): Result<Node, String> {
-    if n == 0 {
-        return Err("no")
-    }
-    return Ok(Node(n))
-}
-
-@NoCount
-fun read(n: Int): Result<Int, String> {
-    let x = make(n)?
-    return Ok(x.v)
-}
-
-fun main() {
-    print(read(1))
-}
-```
-
-**Command:** `dovy run bughunt/no_count_try.dovy`
-
-**Expected:** `Ok(1)`. "The result of a constructor, of a call..." is owned, so taking the object out of it moves it.
-
-**Real:** ``` `read` is `@NoCount`, but must count a reference: it keeps `this value`, which something else still holds ```. Nothing else holds it, and the name is not one of the program.
-
-## 18. `@NoCount` refuses to read through an element of a map
-
-**How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/no_count_map_read.dovy](bughunt/no_count_map_read.dovy):
-
-```kotlin
-// `@NoCount` (10.15): "Reading needs none". Reading through an index is
-// accepted for a list and refused for a map.
-class Node(pub let v: Int)
-
-@NoCount
-fun ofList(xs: List<Node>): Int = xs[0].v
-
-@NoCount
-fun ofMap(m: Map<Int, Node>): Int = m[1]?.v ?? 0
-
-fun main() {
-    print(ofList([Node(1)]))
-    print(ofMap([1: Node(2)]))
-}
-```
-
-**Command:** `dovy run bughunt/no_count_map_read.dovy`
-
-**Expected:** `1` and `2`. What is read from an element is lent, and "Reading needs none". The chapter's list of what is counted although nothing requires it names putting into a `Map`, not reading from one.
-
-**Real:** ``` `ofMap` is `@NoCount`, but must count a reference: ofMap → Map.get<Int, Node> → it keeps `this value`, which something else still holds (<prelude>:2573) ```. `ofList` is accepted.
-
-## 19. The two compilers print different `--costs` for a value that is shown
-
-**How serious:** Low. A report of a tool; no program is accepted or refused on it. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** both, dev and release.
-
-[bughunt/costs_show.dovy](bughunt/costs_show.dovy):
-
-```kotlin
-// 33.1: the lines of the report are "decided by rules this section fixes, so
-// that two compilers print the same ones".
-value Point(x: Int, y: Int)
-
-class Named(pub let name: String) : Show {
-    override fun show(): String = "<$name>"
-}
-
-fun main() {
-    let p = Point(1, 2)
-    let n = Named("a")
-    print(p)
-    print("p is $p")
-    print(p.show())
-    print(n)
-    print("n is $n")
-    print([p])
-}
-```
-
-**Command:** `dovy check bughunt/costs_show.dovy --costs main`
-
-**Expected:** the same report from both, with `see Point.show` on lines 12, 13, 14 and 17: "a line that calls a function says `see NAME`, when something it does [...] is a cost", and the text of a `Point` is a new string.
-
-**Real:** `dovyc` prints these four; `dovy` prints none of them, and leaves lines 12 and 14 out. For a class with its own `show`, lines 15 and 16, both say `see Named.show`.
-
-## 20. `dovyc` marks too much code in the error of a call that parks under a lock
-
-**How serious:** Low. The message and the line are right; an editor underlines more than the call. **Commit:** `566bebc37`, `eeb364108` and `841a63d1c`. **Compilers:** `dovyc` only.
-
-[bughunt/park_error_place.dovy](bughunt/park_error_place.dovy):
-
-```kotlin
-// 11.6: the place of the error is the call `slow(n)`. `dovyc` takes the
-// whole of `slow(n) ?? 0`.
-fun slow(n: Int): Int? {
-    sleep(1ms)
-    return n
-}
-
-shared class Store(var n: Int = 0) {
-    pub fun read(): Int = slow(n) ?? 0
-}
-
-fun main() {
-    print(Store().read())
-}
-```
-
-**Command:** `dovyc check bughunt/park_error_place.dovy`
-
-**Expected:** `slow(n)` marked, as `dovy` marks it.
-
-**Real:** `slow(n) ?? 0` marked.
-
-## 21. In a loop, a call with a `requires` and an `ensures` proves a false fact
-
-**How serious:** Critical. A condition is reported as proved, its check is gone, and a value that breaks it runs through the program. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `c90ee5071`. **Compilers:** both, dev and release.
-
-[bughunt/requires_in_loop.dovy](bughunt/requires_in_loop.dovy):
-
-```kotlin
-// 32.6: in a loop, the argument of a call with a `requires` is taken for
-// another value of the body, and a false fact is proved from it.
-type Positive = Int where it > 0
-
-fun positive(n: Positive): Int = n
-
-fun number(text: String): Int = text.toInt() ?? 0
-
-fun difference(a: Int, b: Int): Int
-    requires a != b
-    ensures a + result == b
-{
-    return b - a
-}
-
-fun main() {
-    var i = 0
-    while i < 1 {
-        i += 1
-        let d = difference(number("7"), 6)
-        print("a Positive: ${positive(d)}")
-    }
-}
-```
-
-**Command:** `dovy run bughunt/requires_in_loop.dovy` and `dovy check bughunt/requires_in_loop.dovy --facts`
-
-**Expected:** the failure ``` this is not a `Positive`, which meets `it > 0`: it is -1 ```, which the same program gives with `if i < 1` in place of `while i < 1`. 32.9: "The procedure never proves a condition that can fail."
-
-**Real:** it prints `a Positive: -1`. The listing says `proved   d: Positive`, from facts such as `3 <= difference(number("7"), 6)`: it took `a + result == 6` for `result + result == 6`.
-
-**Where:** `crates/dovy_hir/src/check/flow.rs`, `pledged`. The body of a loop is read more than once, and the numbers of its places are given again each time. The argument `number("7")` is no sum of places, so the first reading gives its temporary a place in `temps`; the last reading finds the temporary there (`if !self.temps.contains_key(&l)`) and keeps the old number, which is now the number of the result.
-
-## 22. An `ensures` of a function that gives no value is never checked, and callers believe it
-
-**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
-
-[bughunt/ensures_unit.dovy](bughunt/ensures_unit.dovy):
-
-```kotlin
-// 32.6: an `ensures` "is proved at each `return`, or checked there". In a
-// function without a result it is neither, and the caller takes it as a fact.
-type Positive = Int where it > 0
-
-fun positive(n: Positive): Int = n
-
-fun check(n: Int)
-    ensures n > 0
-{
-    print("checking $n")
-}
-
-fun main() {
-    let n = "0".toInt() ?? 1
-    check(n)
-    print("a Positive: ${positive(n)}")
-}
-```
-
-**Command:** `dovy run bughunt/ensures_unit.dovy` and `dovy check bughunt/ensures_unit.dovy --facts`
-
-**Expected:** a failure in `check`: 32.6 says that an `ensures` "is proved at each `return`, or checked there, in every build mode".
-
-**Real:** it prints `checking 0` and `a Positive: 0`. The listing has one line, `proved   n: Positive  1 <= n (line 15)`, and none for the `ensures`. The same with `: Unit` written and with a `return` in the body.
-
-**Where:** `hold_result` (`check/known.rs`) notes the check on the value of the body or of a `return`, and there is none here.
-
-## 23. An `ensures` is not checked where `?` leaves the function, and callers believe it
-
-**How serious:** Critical. A condition is reported as proved, and is false when the program runs. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `0ab53530e`. **Compilers:** both, dev and release.
-
-[bughunt/ensures_try.dovy](bughunt/ensures_try.dovy):
-
-```kotlin
-// 32.6: `?` returns from the function, and the `ensures` is not checked
-// there, but the caller takes it as a fact.
-type Positive = Int where it > 0
-
-fun positive(n: Positive): Int = n
-
-fun read(text: String): Result<Int, String> = Err("no number in $text")
-
-fun check(n: Int): Result<Int, String>
-    ensures n > 0
-{
-    let x = read("a")?
-    return Ok(x)
-}
-
-fun main() {
-    let n = "0".toInt() ?? 1
-    print(check(n))
-    print("a Positive: ${positive(n)}")
-}
-```
-
-**Command:** `dovy run bughunt/ensures_try.dovy`
-
-**Expected:** a failure in `check`, at the `?` that returns the `Err`.
-
-**Real:** it prints `Err(no number in a)` and `a Positive: 0`.
-
-## 24. A recorded run holds the hidden settings of the `.env` file in clear
+## 8. A recorded run holds the hidden settings of the `.env` file in clear
 
 **How serious:** High. A secret that the chapter promises to leave out is in the recording, in a program as the guide writes them, with one configuration type for each part. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -932,7 +376,7 @@ rm -f .env t.dovytrace t.dovytrace.key
 
 **Where:** `gatherKeys` in `std/config/config.dovy` reads `.env` as a secret only when the type being loaded has a hidden setting itself. The load of `Server` has none.
 
-## 25. `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording
+## 9. `@Hidden` on a group of settings hides nothing in `config.explain` or in a recording
 
 **How serious:** High. A password is printed by `--config-explain`, which programs run in production. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -987,7 +431,7 @@ rm -f t.dovytrace t.dovytrace.key
 
 **Where:** `keys` in `std/config/config.dovy` does not hand `hidden` on to the settings inside.
 
-## 26. A recorded run holds a `${env:...}` in an entry of a `@Hidden` map
+## 10. A recorded run holds a `${env:...}` in an entry of a `@Hidden` map
 
 **How serious:** High. A secret that the chapter promises to leave out is in the recording. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -1043,7 +487,237 @@ rm -f t.dovytrace t.dovytrace.key
 
 **Where:** `hides` in `std/config/config.dovy` looks for the exact path, `keys.a`, among the hidden ones, where only `keys` is.
 
-## 27. The error of a hidden setting shows its value
+## 11. An object lock is held while `show()`, a `lazy let` or `close()` parks
+
+**How serious:** High. The proof that rules out this kind of deadlock at compile time has three holes. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/lock_hidden_calls.dovy](bughunt/lock_hidden_calls.dovy):
+
+```kotlin
+// The first proof of 11.6: no call that may park under an object lock.
+// Three hidden calls park while the lock of `Store` is held.
+class Slow(pub let n: Int) : Show, Closeable {
+    override fun show(): String {
+        sleep(1ms)
+        return "slow $n"
+    }
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+lazy let LIMIT: Int = load()
+
+fun load(): Int {
+    sleep(1ms)
+    return 3
+}
+
+shared class Store(var n: Int = 0) {
+    pub fun byText(): String = "${Slow(n)}"
+    pub fun byLazy(): Int {
+        n += LIMIT
+        return n
+    }
+    pub fun byClose(): Int {
+        let s = Slow(n)
+        return s.n
+    }
+}
+
+fun main() {
+    let s = Store()
+    print(s.byText())
+    print(s.byLazy())
+    print(s.byClose())
+}
+```
+
+**Command:** `dovy run bughunt/lock_hidden_calls.dovy`
+
+**Expected:** three errors, one for each method of `Store`: a call that may park under an object lock is refused (11.6, first proof), and 11.6 says "Hidden calls count": releasing the last reference runs `close()`, and reading a `lazy let` may run its initializer. An interpolation calls `show()`.
+
+**Real:** no error. The program runs and prints `slow 0`, `3`, `3`, parking three times with the lock of `Store` held.
+
+**Where:** the parking analysis (`crates/dovy_hir/src/effects.rs`, `compiler/src/check/effects.dovy`) walks the checked program, where these three calls are not written. `@NoAlloc` and `@NoFail` read the lowered program and do see `show()` and the `lazy let`.
+
+## 12. `@NoSuspend` accepts a function whose `show()` parks
+
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/effects_show.dovy](bughunt/effects_show.dovy):
+
+```kotlin
+// `@NoSuspend` (11.6, 34.1): a `show()` that parks, called by an
+// interpolation, by `print` or by `join`, is not counted.
+class Slow : Show {
+    override fun show(): String {
+        sleep(1ms)
+        return "slow"
+    }
+}
+
+@NoSuspend
+fun text(q: Slow): String = "$q"
+
+fun main() {
+    print(text(Slow()))
+}
+```
+
+**Command:** `dovy run bughunt/effects_show.dovy`
+
+**Expected:** an error like ``` `text` is `@NoSuspend`, but may park: text → Slow.show → `sleep` ```, as `q.show()` written out gives (34.1: "A marked function or value cannot have the effect").
+
+**Real:** accepted; it prints `slow` after parking. `dovy check --effects text` says `never parks`, and two lines below `may fail: text → Slow.show → sleep → ...`. The same with `print(q)`, `xs.join(",")`, `xs.show()` on a `List<Slow>`, a `value` with a `Slow` field, `any Show`, and a lambda given to a `@NoSuspend () -> String`.
+
+## 13. `@NoSuspend` accepts reading a `lazy let` whose initializer parks
+
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/effects_lazy_let.dovy](bughunt/effects_lazy_let.dovy):
+
+```kotlin
+// `@NoSuspend` (11.6, 34.1): reading a `lazy let` runs its initializer,
+// which parks here.
+lazy let LIMIT: Int = load()
+
+fun load(): Int {
+    sleep(1ms)
+    return 3
+}
+
+@NoSuspend
+fun limit(): Int = LIMIT
+
+fun main() {
+    print(limit())
+}
+```
+
+**Command:** `dovy run bughunt/effects_lazy_let.dovy`
+
+**Expected:** an error: 11.6 says "reading a `lazy let` may run its initializer or wait for another fiber running it".
+
+**Real:** accepted; it prints `3` after parking. `dovy check --effects limit` says `never parks`.
+
+## 14. `@NoSuspend` accepts letting go of an object whose `close()` parks
+
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/effects_close.dovy](bughunt/effects_close.dovy):
+
+```kotlin
+// `@NoSuspend` (11.6, 34.1): letting the last reference go runs `close()`,
+// which parks here.
+class Slow(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("closed $n")
+    }
+}
+
+@NoSuspend
+fun drop(xs: inout List<Slow>) {
+    xs.clear()
+}
+
+@NoSuspend
+fun local(): Int {
+    let s = Slow(2)
+    return s.n
+}
+
+fun main() {
+    var xs = [Slow(1)]
+    drop(&xs)
+    print(local())
+}
+```
+
+**Command:** `dovy run bughunt/effects_close.dovy`
+
+**Expected:** an error for `drop` and one for `local`: 11.6 says that "assigning a field, ending a scope or a last use" is a call to the `close()` of what is released. With `use s = Slow(2)` the error is given.
+
+**Real:** accepted; both functions park in `close()`.
+
+## 15. `@NoAlloc` accepts letting go of an object whose `close()` allocates
+
+**How serious:** High. A proof that is false. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/no_alloc_close.dovy](bughunt/no_alloc_close.dovy):
+
+```kotlin
+// `@NoAlloc` (11.6): letting the last reference go runs `close()`, which
+// allocates here. `allocated` is the number of blocks made by `drop`.
+import runtime
+
+class Slot(pub let n: Int) : Closeable {
+    pub fun close() {
+        let all = List.generate(400) { it }
+        print("closed $n ${all.count}")
+    }
+}
+
+@NoAlloc
+fun drop(xs: inout List<Slot>) {
+    xs.clear()
+}
+
+fun blocks(): Int = runtime.stats().memory.allocatedBlocks
+
+fun main() {
+    var xs = [Slot(1)]
+    let first = blocks()
+    let own = blocks() - first
+    let before = blocks()
+    drop(&xs)
+    print("allocated ${blocks() - before - own > 0}")
+}
+```
+
+**Command:** `dovy run bughunt/no_alloc_close.dovy`
+
+**Expected:** an error for `drop`: "a function must not allocate on Dovy's heap, through any call it may make" (11.6), and the release is such a call.
+
+**Real:** accepted. The program prints `closed 1 400` and `allocated true`: the runtime counted new blocks during `drop`. `dovy check --effects drop` says `never allocates`.
+
+## 16. `dovy check --compatibility` accepts a trait method that lost its default body
+
+**How serious:** High. A breaking change is reported as none, so `dovy release` lets it out in a minor version. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/compatibility_default/run.sh](bughunt/compatibility_default/run.sh):
+
+```sh
+#!/bin/sh
+# run.sh DOVY: a package whose trait method loses its default body.
+set -e
+D=$(mktemp -d)
+cd "$D"
+mkdir src
+printf '[package]\nname = "shapes"\nversion = "1.0.0"\n' > dovy.toml
+cat > src/lib.dovy <<'END'
+pub trait Shape {
+    fun sides(): Int = 4
+}
+END
+git init -q
+git add .
+git -c user.name=a -c user.email=a@b commit -qm 1.0.0
+git tag v1.0.0
+sed -i.old 's/ = 4//' src/lib.dovy
+rm src/lib.dovy.old
+cat src/lib.dovy
+"$1" check --compatibility 1.0.0
+```
+
+**Command:** `sh bughunt/compatibility_default/run.sh dovy`
+
+**Expected:** `breaking     Shape.sides`: a type of another package that relies on the default stops compiling, as with "a method added to a `pub` trait with no default body".
+
+**Real:** `no breaking change since v1.0.0`.
+
+## 17. The error of a hidden setting shows its value
 
 **How serious:** Medium. Found while testing recordings. The value goes to the log of any program that prints the error. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, fixed by `ae8c63e75`. **Compilers:** both, dev and release.
 
@@ -1068,14 +742,408 @@ fun main() {
 
 **Real:** ``` Err(env APP_PIN: `hunter-two` is not a whole number) ```
 
+## 18. The lint `unresponsive-cancellation` is silent when one implementation of a trait meets no cancellation point
+
+**How serious:** Medium. The warning is missing in the case the chapter names. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/unresponsive_trait.dovy](bughunt/unresponsive_trait.dovy):
+
+```kotlin
+// The lint `unresponsive-cancellation` (11.4): "A call through a trait
+// meets one unless some implementation may not." `Quick.step` meets none.
+trait Stepper {
+    fun step(): Int
+}
+
+class Quick(var n: Int) : Stepper {
+    fun step(): Int {
+        n += 1
+        return n
+    }
+}
+
+class Slow : Stepper {
+    fun step(): Int {
+        checkCancelled()
+        return 100
+    }
+}
+
+fun run(s: any Stepper): Int? = timeout(1s) {
+    while true {
+        if s.step() > 9 then break
+    }
+    1
+}
+
+fun main() {
+    print(run(Slow()))
+    print(run(Quick(1)))
+}
+```
+
+**Command:** `dovy check bughunt/unresponsive_trait.dovy`
+
+**Expected:** the warning at `while true`: "A call through a trait meets one unless some implementation may not", and `Quick.step` does not.
+
+**Real:** no warning. When `Slow.step` does not call `checkCancelled()` either, the warning is given.
+
+**Where:** `crates/dovy_hir/src/lints.rs`, in the calls of `Meets::ways`: `to.iter().all(...)`, where one implementation is enough.
+
+## 19. `@NoAlloc` refuses a function that must check a condition
+
+**How serious:** Medium. `@NoAlloc` code cannot call a function with a condition or a `requires` unless the condition is proved. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/no_alloc_condition.dovy](bughunt/no_alloc_condition.dovy):
+
+```kotlin
+// 32.1: "a check allocates nothing". The check of a condition that is not
+// proved makes its message, and `@NoAlloc` refuses the function.
+type Port = Int where 1 <= it and it <= 65535
+
+fun wire(port: Port): Int = port
+
+@NoAlloc
+fun send(n: Int): Int = wire(n)
+
+fun main() {
+    print(send(80))
+}
+```
+
+**Command:** `dovy run bughunt/no_alloc_condition.dovy`
+
+**Expected:** `80`. 32.1: "a check allocates nothing and can fail only because the condition is false". The check of an index, `xs[i]`, is accepted in the same place.
+
+**Real:** ``` `send` is `@NoAlloc`, but may allocate: send → a new string ```: the text of the failure. The same for a call of a function with `requires n > 0`.
+
+## 20. `x is NonEmpty<Int>` does not parse
+
+**How serious:** Medium. The type of the chapter's own examples cannot be tested. `x is Box<Int>`, without a condition, does not parse either. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/is_generic_type.dovy](bughunt/is_generic_type.dovy):
+
+```kotlin
+// 32.2: `x is Port` tests a condition. For an alias with a type parameter,
+// such as the `NonEmpty<T>` of the chapter, it does not parse; `as?` does.
+type NonEmpty<T> = List<T> where it.count > 0
+
+fun main() {
+    let xs: List<Int> = []
+    print(xs as? NonEmpty<Int>)
+    let some = xs is NonEmpty<Int>
+    print(some)
+}
+```
+
+**Command:** `dovy run bughunt/is_generic_type.dovy`
+
+**Expected:** `null` and `false`. 32.2: "`x is Port` tests the condition and gives the fact in the branch where it holds", and "An alias with a condition may take type parameters (`NonEmpty<T>`)" (32.11).
+
+**Real:** `comparisons do not chain; combine them with `and``. `xs as? NonEmpty<Int>` works, and so does `is` with an alias that has no parameter.
+
+## 21. A mark before the function type that a function gives does not parse
+
+**How serious:** Medium. A valid program is refused, with five messages that name something else. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/mark_on_result.dovy](bughunt/mark_on_result.dovy):
+
+```kotlin
+// 34.2: a mark stands before a function type. Before the function type a
+// function gives, it does not parse. With `(@NoFail (Int) -> Int)` it does.
+fun double(x: Int): Int = x.wrappingAdd(x)
+
+fun pick(): @NoFail (Int) -> Int = double
+
+fun main() {
+    print(pick()(2))
+}
+```
+
+**Command:** `dovy run bughunt/mark_on_result.dovy`
+
+**Expected:** `4`. 34.2: "One or more marks stand before a function type". It is accepted for a parameter, a field, a `let`, a type argument, an alias and a property.
+
+**Real:** ``the function `pick` has no body``, ``` `@NoFail` is not used on a field ```, `expected a type`, and two more. With the type in parentheses, `(@NoFail (Int) -> Int)`, or through an alias, it runs.
+
+**Where:** an annotation after the `:` of a result is read as a constraint of the result (24.1).
+
+## 22. A program with a `compare` or a `hash` that parks does not compile
+
+**How serious:** Medium. A valid program is refused, with an error in a file the user does not have. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/parking_compare.dovy](bughunt/parking_compare.dovy):
+
+```kotlin
+// A `compare` that parks is ordinary code; nothing here holds a lock.
+value Key(n: Int) : Ord {
+    override fun compare(other: Key): Int {
+        sleep(1ms)
+        return n - other.n
+    }
+}
+
+fun main() {
+    print(Key(1) < Key(2))
+}
+```
+
+[bughunt/parking_hash.dovy](bughunt/parking_hash.dovy):
+
+```kotlin
+// A `hash` that parks is ordinary code; nothing here holds a lock.
+class Key(pub let n: Int) : Hash {
+    override fun hash(): Int {
+        sleep(1ms)
+        return n
+    }
+}
+
+fun main() {
+    var m: Map<Key, Int> = [:]
+    m[Key(1)] = 2
+    print(m.count)
+}
+```
+
+**Command:** `dovy run bughunt/parking_compare.dovy`
+
+**Expected:** `true`, and `1` for the second program. Nothing in them holds a lock.
+
+**Real:** ``` `BudgetPlans.learn` holds the lock of `BudgetPlans` and `List.sortedBy` may park (List.sortedBy → __orderOf → Key.compare → `sleep`) ```, at `<prelude>:2126`. The second gives such errors for `BudgetPlans` and `ContextValues`, and a lock-order cycle. `BudgetPlans` sorts by `f64` keys and never calls `Key.compare`.
+
+**Where:** a call of a bound's method counts every implementation in the program, also in the prelude's own shared classes, whose type arguments are known.
+
+## 23. `f(a < b)` does not parse when the next statement has a `>` before a `(`
+
+**How serious:** Medium. Found while testing facts; not new in 0.6. A valid program is refused, with a message that names something else. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/less_than_then_greater.dovy](bughunt/less_than_then_greater.dovy):
+
+```kotlin
+// 22.8: `<` is a comparison here. The `>` of the next statement is taken for
+// the end of a list of type arguments.
+fun main() {
+    let x = 5
+    let y = 1
+    require(y < x)
+    print(x > (y))
+}
+```
+
+**Command:** `dovy run bughunt/less_than_then_greater.dovy`
+
+**Expected:** `true`. By 22.8 `<` starts type arguments only "if the matching `>` is followed by `(`...", and the `)` that closes `require(` comes first, so there is no matching `>`.
+
+**Real:** `type arguments is not compiled yet` at `y < x`, and `` expected `>` ``. With `print(x > y)` as the last line it runs.
+
+**Where:** the search for the matching `>` goes past the closing `)` and the end of the statement.
+
+## 24. A condition in code that cannot run is refused as "never", with an empty reason
+
+**How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/facts_dead_arm.dovy](bughunt/facts_dead_arm.dovy):
+
+```kotlin
+// 32.8: in code whose facts contradict each other a condition is proved,
+// not disproved.
+type Two = Int where it == 2 or it in 7..8
+
+fun two(n: Two): Int = n
+
+fun pick(x: Int): Int {
+    if x == 4 {
+        return match x {
+            3 | 5 | 7..9 -> two(x)
+            else         -> 0
+        }
+    }
+    return 1
+}
+
+fun main() {
+    print(pick(4))
+}
+```
+
+**Command:** `dovy run bughunt/facts_dead_arm.dovy`
+
+**Expected:** `0`. 32.8: "in code whose facts contradict each other, which cannot run, a condition is proved, not disproved".
+
+**Real:** ``this is never a `Two`: it is `` and nothing after `it is`. With `3 -> two(x)` as the arm, it is proved and the program runs.
+
+**Where:** the goal has 4 cases and the pattern 3, which passes the limit of 8 cases, so the goal is "not proved"; then its contrary, asked in two parts, is proved from the same contradiction. The contradiction should be looked for before a value is called impossible.
+
+## 25. `@NoCount` refuses `xs[i] = v` of an object made there
+
+**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/no_count_set.dovy](bughunt/no_count_set.dovy):
+
+```kotlin
+// `@NoCount` (10.15): keeping what is owned moves it. `xs[0] = Node(9)`
+// keeps an object made here, and is refused; `xs.add(Node(9))` is accepted.
+class Node(pub let v: Int)
+
+@NoCopy
+@NoCount
+fun put(xs: inout List<Node>) {
+    xs[0] = Node(9)
+}
+
+fun main() {
+    var xs = [Node(1)]
+    put(&xs)
+    print(xs[0].v)
+}
+```
+
+**Command:** `dovy run bughunt/no_count_set.dovy`
+
+**Expected:** `9`. "Keeping what is owned moves it", to keep includes to store in an element, and for an `inout` list 10.15 asks for `@NoCopy` beside, which is there. `xs.add(Node(9))` is accepted.
+
+**Real:** ``` `put` is `@NoCount`, but must count a reference: put → List.set<Node> → it keeps a reference that something else still holds (<prelude>:170) ```. `dovy check --costs put --counts` lists no count for `put`.
+
+## 26. `@NoCount` refuses `?` on a `Result` that a call gave
+
+**How serious:** Low. A function the chapter says every compiler must accept is refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/no_count_try.dovy](bughunt/no_count_try.dovy):
+
+```kotlin
+// `@NoCount` (10.15): the result of a call is owned, so `make(n)?` moves
+// the object out of the `Result`. It is refused.
+class Node(pub let v: Int)
+
+@NoCount
+fun make(n: Int): Result<Node, String> {
+    if n == 0 {
+        return Err("no")
+    }
+    return Ok(Node(n))
+}
+
+@NoCount
+fun read(n: Int): Result<Int, String> {
+    let x = make(n)?
+    return Ok(x.v)
+}
+
+fun main() {
+    print(read(1))
+}
+```
+
+**Command:** `dovy run bughunt/no_count_try.dovy`
+
+**Expected:** `Ok(1)`. "The result of a constructor, of a call..." is owned, so taking the object out of it moves it.
+
+**Real:** ``` `read` is `@NoCount`, but must count a reference: it keeps `this value`, which something else still holds ```. Nothing else holds it, and the name is not one of the program.
+
+## 27. `@NoCount` refuses to read through an element of a map
+
+**How serious:** Low. Refused although only a list's element would be accepted, and not among the cases the chapter lists as refused. **Commit:** `973dfb7e6`, `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/no_count_map_read.dovy](bughunt/no_count_map_read.dovy):
+
+```kotlin
+// `@NoCount` (10.15): "Reading needs none". Reading through an index is
+// accepted for a list and refused for a map.
+class Node(pub let v: Int)
+
+@NoCount
+fun ofList(xs: List<Node>): Int = xs[0].v
+
+@NoCount
+fun ofMap(m: Map<Int, Node>): Int = m[1]?.v ?? 0
+
+fun main() {
+    print(ofList([Node(1)]))
+    print(ofMap([1: Node(2)]))
+}
+```
+
+**Command:** `dovy run bughunt/no_count_map_read.dovy`
+
+**Expected:** `1` and `2`. What is read from an element is lent, and "Reading needs none". The chapter's list of what is counted although nothing requires it names putting into a `Map`, not reading from one.
+
+**Real:** ``` `ofMap` is `@NoCount`, but must count a reference: ofMap → Map.get<Int, Node> → it keeps `this value`, which something else still holds (<prelude>:2573) ```. `ofList` is accepted.
+
+## 28. The two compilers print different `--costs` for a value that is shown
+
+**How serious:** Low. A report of a tool; no program is accepted or refused on it. **Commit:** `5daf64ca2`, `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** both, dev and release.
+
+[bughunt/costs_show.dovy](bughunt/costs_show.dovy):
+
+```kotlin
+// 33.1: the lines of the report are "decided by rules this section fixes, so
+// that two compilers print the same ones".
+value Point(x: Int, y: Int)
+
+class Named(pub let name: String) : Show {
+    override fun show(): String = "<$name>"
+}
+
+fun main() {
+    let p = Point(1, 2)
+    let n = Named("a")
+    print(p)
+    print("p is $p")
+    print(p.show())
+    print(n)
+    print("n is $n")
+    print([p])
+}
+```
+
+**Command:** `dovy check bughunt/costs_show.dovy --costs main`
+
+**Expected:** the same report from both, with `see Point.show` on lines 12, 13, 14 and 17: "a line that calls a function says `see NAME`, when something it does [...] is a cost", and the text of a `Point` is a new string.
+
+**Real:** `dovyc` prints these four; `dovy` prints none of them, and leaves lines 12 and 14 out. For a class with its own `show`, lines 15 and 16, both say `see Named.show`.
+
+## 29. `dovyc` marks too much code in the error of a call that parks under a lock
+
+**How serious:** Low. The message and the line are right; an editor underlines more than the call. **Commit:** `566bebc37`, `eeb364108`, no longer there on `2ed0fec9f`. **Compilers:** `dovyc` only.
+
+[bughunt/park_error_place.dovy](bughunt/park_error_place.dovy):
+
+```kotlin
+// 11.6: the place of the error is the call `slow(n)`. `dovyc` takes the
+// whole of `slow(n) ?? 0`.
+fun slow(n: Int): Int? {
+    sleep(1ms)
+    return n
+}
+
+shared class Store(var n: Int = 0) {
+    pub fun read(): Int = slow(n) ?? 0
+}
+
+fun main() {
+    print(Store().read())
+}
+```
+
+**Command:** `dovyc check bughunt/park_error_place.dovy`
+
+**Expected:** `slow(n)` marked, as `dovy` marks it.
+
+**Real:** `slow(n) ?? 0` marked.
+
 ## Seen on the way, outside the 0.6 features
 
 - `debugAssert`, in the tables of 9.6 and 12 and in 32.3, does not exist in either compiler: "cannot find `debugAssert`".
 - A parameter `f: ((Int) -> Int)?` that `if f == null { return 0 }` has narrowed cannot be called: `` `f` is not a function ``. `let g = f ?? return 0` works.
 
+- 32.6 says that `a % b` requires that `a` is not the least value when `b` is -1. The program gives 0, as decided on 6 December (`x % -1` is 0 for every `x`), so the chapter is what is wrong.
+
 ## Tried, with no bug found
 
 - Facts: about 1,400 programs of 14 random functions each (loops, labels, `match`, divisions, `inout`, lambdas, lists, on `Int` and on `i8`), about 250 of them with `requires`, `ensures` and `old(...)` in loops too, where each value of a type with a condition and each `requires` was tested again at run time. No false proof besides the ones above; on about 60 of them `dovy` and `dovyc` were compared, and gave the same listing and the same output.
+- Checks and tests that a proof removes (32.10), on `2ed0fec9f`: about 470 random programs, on `Int` and on `i8`, where each index, division, sum and test was compared with one the compiler cannot reason about; and 45 programs by hand that lose what was known (a list cleared by an argument, a trait, a lambda, another name of an object, a swap). No check was removed that was needed.
+- `@Live`, named facts, predicates, and conditions inside generic classes, traits, channels, tasks, JSON and builders: 95 cases by hand, each accepted, refused or warned of as the chapters say.
 - `@NoFail`: about 45 functions that can fail, each in another way. All refused, but for a stack overflow, which 11.6 does not count.
 - Marks on function types: every way to store, pass or give back a function that breaks the mark was refused.
 - Recordings: programs with eight fibers over the thread-safe collections, `select`, timeouts, `race`, file and process operations, in dev and release builds. Each replay gave the same lines and the same status.
@@ -1083,6 +1151,5 @@ fun main() {
 
 ## Next
 
-- The random programs with contracts of methods and traits, and with `dovyc` for `old(...)`.
-- `@NoCopy` and `--costs` of maps and strings; `@Live` once it is on main.
-- PostgreSQL and MySQL for isolation and timeout: only Dovy-DB, SQLite and the database in memory were tried.
+- Random programs with contracts of methods, strings, maps and fields.
+- `--costs` and `@NoCopy` of maps and strings; transactions with `RequiresNew` on PostgreSQL and MySQL.

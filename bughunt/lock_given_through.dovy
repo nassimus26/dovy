@@ -1,0 +1,21 @@
+// 11.6, 34.9: a call that may park under an object lock is refused. `nap`
+// reaches the locked method through `hand`, and nothing is said.
+shared class Store(var n: Int = 0) {
+    pub fun change(f: () -> Unit) {
+        f()
+        n += 1
+    }
+}
+
+fun nap() {
+    sleep(1ms)
+    print("slept under the lock")
+}
+
+fun hand(s: Store, f: () -> Unit) {
+    s.change(f)
+}
+
+fun main() {
+    hand(Store(), nap)
+}

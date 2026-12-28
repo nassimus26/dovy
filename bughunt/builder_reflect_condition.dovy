@@ -1,0 +1,11 @@
+// 32.2, 13.5: a type with a condition in a value that has a builder and can be
+// reflected. The error is given at a place that has nothing to do with it.
+type Port = Int where it in 1..65535
+
+@Derive(Reflect)
+@Builder
+value Server(port: Port, name: String = "a")
+
+fun main() {
+    print(Server(80))
+}
