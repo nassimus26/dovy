@@ -1190,7 +1190,7 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
     }
 
     // Whether the first bytes of a record came, and not yet all of it.
-    pub get hasPartial: Bool = incoming.count > inAt
+    pub get __hasPartial: Bool = incoming.count > inAt
 
     // Whether the data ended because the connection did, without the word
     // TLS ends it with: there may have been more.

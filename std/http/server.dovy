@@ -71,7 +71,7 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
     }
 
     // Whether a part of a TLS record came, which `read` does not give yet.
-    internal get hasPartial: Bool = secure?.hasPartial ?? false
+    internal get hasPartial: Bool = secure?.__hasPartial ?? false
 
     // A body that ends with the connection is whole only if TLS says so:
     // anyone on the way can end a connection.
