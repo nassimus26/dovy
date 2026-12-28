@@ -1104,7 +1104,9 @@ impl Cx {
                     let none = crate::contracts::nothing_inside();
                     let clause =
                         crate::contracts::read_condition(&self.hir, none, &self.counted(), &part, &it, None, false);
-                    sums.push(clause.map_err(|e| e.0)?);
+                    // `1 <= 2` says nothing of the value.
+                    let of_it = |c: &crate::contracts::Clause| !c.named.is_empty();
+                    sums.push(clause.map_err(|e| e.0).and_then(|c| of_it(&c).then_some(c).ok_or(part.text_range()))?);
                 }
             }
         }

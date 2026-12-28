@@ -21,6 +21,7 @@ type Deep = Holds where it.box.n > 0
 type Whole = Span where it == it
 type Product = Span where it.lo * it.hi > 0
 type Boxed = Box where it.n > 0
+type Nothing = Span where 1 <= 2
 
 fun zero(n: inout Int) { n = 0 }
 

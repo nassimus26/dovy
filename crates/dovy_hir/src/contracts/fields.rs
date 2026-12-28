@@ -56,6 +56,9 @@ fn read_conds(cx: &mut Cx) {
         };
         let mut sums = u.first.map(|i| cx.hir.conds[i as usize].sums.clone()).unwrap_or_default();
         match read {
+            Ok(c) if c.named.is_empty() => {
+                cx.error(u.file, u.expr.text_range(), NO_FIELD, Some(FIELDS_UNREAD.into()));
+            }
             Ok(c) => sums.push(c),
             Err((range, message, help)) => {
                 let help = if help == super::HELP { FIELDS_UNREAD.to_string() } else { help };
@@ -65,6 +68,8 @@ fn read_conds(cx: &mut Cx) {
         cx.hir.conds[u.at as usize].sums = sums;
     }
 }
+
+const NO_FIELD: &str = "this condition names no field of `it`";
 
 /// What a condition on a value that this stage does not read is told.
 const FIELDS_UNREAD: &str = "for now a condition on a value compares sums of its integers, of the counts of its \

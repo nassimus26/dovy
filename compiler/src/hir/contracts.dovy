@@ -1063,7 +1063,9 @@ extend Collector {
             if u.first >= 0 {
                 cond.sums = program.conds[u.first].sums
             }
-            if clause != null {
+            if clause != null and clause.named.isEmpty {
+                problem(u.file, u.tree, u.expr, "this condition names no field of `it`", FIELDS_UNREAD)
+            } else if clause != null {
                 cond.sums.add(clause)
             } else {
                 problem(u.file, u.tree, reader.at, reader.why, if reader.help == CLAUSE_HELP then FIELDS_UNREAD else reader.help)

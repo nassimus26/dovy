@@ -286,10 +286,14 @@ extend Collector {
                 continue
             }
             let clauses = ClauseReader(a.tree, [it], countedTypes(), { u: Type -> types.adtOf(u) })
-            sums.add(clauses.readCondition(part) ?? {
-                problem(a.file, a.tree, clauses.at, "this part of the condition of `${a.name}` is not read yet", UNREAD)
+            let clause = clauses.readCondition(part)
+            // `1 <= 2` says nothing of the value.
+            if clause == null or clause.named.isEmpty {
+                let at = if clause == null then clauses.at else part
+                problem(a.file, a.tree, at, "this part of the condition of `${a.name}` is not read yet", UNREAD)
                 return null
-            })
+            }
+            sums.add(clause)
         }
         return (CondRead(set, Form.All(forms)), sums)
     }

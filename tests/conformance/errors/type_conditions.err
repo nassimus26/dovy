@@ -1,31 +1,31 @@
-error: this part of the condition of `Even` is not read yet
- --> type_conditions.dovy:9:23
+error: this part of the condition of `Square` is not read yet
+ --> type_conditions.dovy:9:25
   |
-9 | type Even = Int where it % 2 == 0
-  |                       ^^^^^^
+9 | type Square = Int where it * it > 4
+  |                         ^^^^^^^
   |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: the condition of `Short` compares `it.count` with numbers, and `String` is not a `List`, a `Map` or a `Set`
   --> type_conditions.dovy:10:27
    |
 10 | type Short = String where it.count < 9
    |                           ^^^^^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this part of the condition of `Named` is not read yet
   --> type_conditions.dovy:11:35
    |
 11 | type Named = Int where it > 0 and it.count > 0
    |                                   ^^^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: the condition of `Sized` compares `it` with numbers, and `List<Int>` is not a number
   --> type_conditions.dovy:12:30
    |
 12 | type Sized = List<Int> where it > 0
    |                              ^^^^^^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: no value meets the condition of `Nothing`
   --> type_conditions.dovy:13:26
    |
