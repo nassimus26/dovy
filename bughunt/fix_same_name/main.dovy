@@ -1,0 +1,16 @@
+// 32.13: `dovy fix --compiles` puts each computed value in a `let` before it
+// tests it, and gives both the name `port`: the program does not compile.
+type Port = Int where it in 1..65535
+
+fun listen(p: Port) {
+    print("listening on $p")
+}
+
+pub fun both(base: Int) {
+    listen(base + 1)
+    listen(base + 2)
+}
+
+fun main() {
+    both(8080)
+}

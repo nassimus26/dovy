@@ -1,0 +1,6 @@
+[package]
+name = "fix_same_name"
+version = "0.1.0"
+
+[lints]
+unproved-condition = "warn"
