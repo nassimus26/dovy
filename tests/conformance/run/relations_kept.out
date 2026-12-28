@@ -1,0 +1,11 @@
+false
+2 Ada B. [[pen, ink], [cup]] mathematician
+3 [[pen, ink], [cup]]
+4 [[pen, ink], [cup]]
+5 new [[pen, ink], [cup]]
+1 Ada C. [[pen, ink], [cup]]
+7 50 2
+1 90 2
+3 false mathematician
+Ada C. false
+[[pen, ink], [cup], []]

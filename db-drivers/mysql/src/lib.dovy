@@ -359,9 +359,27 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         checkCancelled()
         let exchange = Exchange(self)
         let done = exchanged(text, params)
+        let e = done.err()
+        if e != null and not transport.broken and inTransaction {
+            // An error does not say whether the transaction is still open.
+            // A deadlock rolls it back whole; after a lock waited for too
+            // long, that is the server's choice, so it is asked.
+            if e.detail.contains("[1213 ") {
+                inTransaction = false
+            } else if e.kind == DbErrorKind.Conflict or e.kind == DbErrorKind.Driver {
+                _ = simple("do 0")
+            }
+        }
         exchange.over = true
+        if transport.broken {
+            alive = false
+            transport.close()
+        }
         return done
     }
+
+    // Whether the connection can run another statement.
+    pub get isOpen: Bool = alive
 
     // The caller was cancelled before the server's answer was read, and the
     // rest of it would be taken for the next one's: the server is asked to
@@ -548,7 +566,9 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
                 } else {
                     r.int(2)
                 }
-                if r.int(2) & 8 == 0 {
+                let status = r.int(2)
+                inTransaction = status & 1 != 0
+                if status & 8 == 0 {
                     return Ok(())
                 }
             } else if first == 0xFF {
@@ -781,6 +801,8 @@ pub class MySqlDriver(pub connection: Connection) : Driver {
         execute("begin", [])?
         return Ok(given(isolation))
     }
+
+    override fun transactionOpen(): Bool = connection.isOpen and connection.inTransaction
 }
 
 // The level a transaction begun at `isolation` is known to have: the
@@ -799,29 +821,59 @@ pub fun connect(config: Config): Result<Database, DbError> {
 
 // ------------------------------------------------------------- pool
 
-value Job(text: String, params: List<SqlValue>, reply: Channel<Result<Outcome, DbError>>)
+value Job(text: String, params: List<SqlValue>, reply: Channel<Answer>)
+
+// What a statement on a pooled connection gave, whether the connection can
+// be used again, and whether a transaction is open on it.
+internal value Answer(internal out: Result<Outcome, DbError>, internal alive: Bool, internal open: Bool)
+
+// An answer that did not come.
+fun lostAnswer(why: String): Answer = Answer(Err(driverError(why)), false, false)
+
+// A connection idle for longer than this is asked whether it still
+// answers before a statement runs on it: servers close idle connections.
+const RESTED = 500ms
 
 shared class Slots(size: Int) {
     var idle: List<Int> = []
     var started = 0
+    // When each connection was given back, and when one was last found
+    // broken, on the clock that never goes back.
+    var rested: Map<Int, Int> = Map()
+    var broke = -1
 
+    // A connection's number, waiting until one is idle or can be started:
+    // -1 to start one.
     internal fun take(): Int {
-        if idle.count == 0 and started < size {
+        waitUntil { idle.count > 0 or started < size }
+        if idle.count == 0 {
             started += 1
             return -1
         }
-        waitUntil { idle.count > 0 }
         let n = idle[idle.count - 1]
         idle = idle.take(idle.count - 1)
         return n
     }
 
     internal fun give(n: Int) {
+        rested[n] = __monotonicNanos()
         idle.add(n)
     }
 
+    // Whether connection `n` may have been closed since it was last used:
+    // it was idle for long, or another was found broken after that.
+    internal fun doubtful(n: Int): Bool {
+        let at = rested[n] ?? return false
+        return at <= broke or __monotonicNanos() - at > RESTED.nanos
+    }
+
+    // A connection is gone, and leaves its place to a new one.
     internal fun lost() {
         started -= 1
+    }
+
+    internal fun broken() {
+        broke = __monotonicNanos()
     }
 
     internal fun count(): Int = started
@@ -895,12 +947,39 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 
     pub get idle: Int = slots.free()
 
+    // A connection to run on: an idle one that answers, or a new one.
     internal fun acquire(): Result<Int, DbError> {
-        let n = slots.take()
-        if n >= 0 {
-            return Ok(n)
+        while true {
+            let n = slots.take()
+            use taking = Taking(self, n)
+            if n < 0 {
+                let opened = start(taking)
+                taking.over = opened.ok() != null
+                return opened
+            }
+            if not slots.doubtful(n) or answers(n) {
+                taking.over = true
+                return Ok(n)
+            }
         }
+        return Err(driverError("unreachable"))
+    }
+
+    // Whether the server still answers on connection `n`.
+    fun answers(n: Int): Bool = timeout(SETTLE) { run(n, "do 0", [], false).out.ok() != null } ?? false
+
+    // Give up the connection `n`, or the place of the one that did not
+    // start.
+    internal fun drop(n: Int) {
+        if n >= 0 {
+            lines.lose(n)
+        }
+        slots.lost()
+    }
+
+    fun start(taking: Taking): Result<Int, DbError> {
         let line = Channel<Job>(capacity = 1)
+        taking.line = line
         let ready = Channel<Result<Int, DbError>>(capacity = 1)
         let settings = config
         scope.spawn {
@@ -909,7 +988,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
                     ready.send(Ok(c.connectionId))
                     while true {
                         let job = line.receive() ?? break
-                        job.reply.send(c.run(job.text, job.params))
+                        let out = c.run(job.text, job.params)
+                        job.reply.send(Answer(out, c.isOpen, c.inTransaction))
+                        if not c.isOpen {
+                            break
+                        }
                     }
                     c.close()
                 }
@@ -918,30 +1001,28 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
         }
         match ready.receive() {
             Ok(id) -> return Ok(lines.add(line, id))
-            Err(e) -> {
-                slots.lost()
-                return Err(e)
-            }
-            null   -> {
-                slots.lost()
-                return Err(driverError("the pool's connection did not start"))
-            }
+            Err(e) -> return Err(e)
+            null   -> return Err(driverError("the pool's connection did not start"))
         }
     }
 
     // Run `text` on connection `n`; `stops`: whether the server is asked to
     // stop it when the caller is cancelled.
-    internal fun run(n: Int, text: String, params: List<SqlValue>, stops: Bool): Result<Outcome, DbError> {
+    internal fun run(n: Int, text: String, params: List<SqlValue>, stops: Bool): Answer {
         if lines.isLost(n) {
-            return Err(driverError("the connection was given up when a statement on it was cancelled"))
+            return lostAnswer("the connection was lost at a statement before this one")
         }
-        let reply = Channel<Result<Outcome, DbError>>(capacity = 1)
+        let reply = Channel<Answer>(capacity = 1)
         use waiting = Waiting(self, n, reply, stops)
         lines.get(n).send(Job(text, params, reply))
         waiting.sent = true
-        let answer = reply.receive()
+        let answer = reply.receive() ?? lostAnswer("the pool's connection stopped")
         waiting.answered = true
-        return answer ?? Err(driverError("the pool's connection stopped"))
+        if not answer.alive {
+            lines.lose(n)
+            slots.broken()
+        }
+        return answer
     }
 
     internal fun stop(n: Int) {
@@ -950,16 +1031,18 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 
     // Whether connection `n` gives the answer nobody waits for any more, in
     // time to be used again; `stops`: the server is asked to hurry.
-    internal fun settles(n: Int, reply: Channel<Result<Outcome, DbError>>, stops: Bool): Bool {
+    internal fun settles(n: Int, reply: Channel<Answer>, stops: Bool): Bool {
         if stops {
             _ = timeout(SETTLE) { stop(n) }
         }
-        return timeout(SETTLE) { reply.receive() != null } ?? false
+        return timeout(SETTLE) { reply.receive()?.alive ?? false } ?? false
     }
 
     internal fun lose(n: Int) {
         lines.lose(n)
     }
+
+    internal fun isLost(n: Int): Bool = lines.isLost(n)
 
     // A connection given up leaves its place to a new one.
     internal fun release(n: Int) {
@@ -982,7 +1065,7 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 // the server is asked to stop the statement and its answer is awaited, so
 // that the connection is ready for the next one; a connection that does not
 // answer is given up, which rolls its transaction back.
-class Waiting(pool: Pool, n: Int, reply: Channel<Result<Outcome, DbError>>, stops: Bool) : Closeable {
+class Waiting(pool: Pool, n: Int, reply: Channel<Answer>, stops: Bool) : Closeable {
     internal var sent = false
     internal var answered = false
 
@@ -993,6 +1076,20 @@ class Waiting(pool: Pool, n: Int, reply: Channel<Result<Outcome, DbError>>, stop
         let settled = pool.settles(n, reply, stops)
         if not settled {
             pool.lose(n)
+        }
+    }
+}
+
+// A connection being taken from the pool. When the caller is cancelled, or
+// the connection does not answer, its place is free for a new one.
+class Taking(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+    internal var line: Channel<Job>? = null
+
+    pub fun close() {
+        if not over {
+            line?.close()
+            pool.drop(n)
         }
     }
 }
@@ -1018,18 +1115,44 @@ class Lease(driver: PooledDriver, n: Int) : Closeable {
 
 class PooledDriver(internal pool: Pool) : Driver {
     internal var held: Int? = null
+    // Of the last statement: whether it left a transaction open, and the
+    // connection usable.
+    var open = false
+    var alive = true
+
+    override fun transactionOpen(): Bool {
+        let n = held ?? return false
+        return open and not pool.isLost(n)
+    }
+
+    // Set while the connection held has the level of the transaction that
+    // begins next, and none has begun: it is not given back so.
+    var leveled = false
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        let begun = begunAt(isolation)
+        // The connection was closed since it was last used: nothing has
+        // begun, so another one is taken.
+        if begun.ok() == null and not alive {
+            alive = true
+            return begunAt(isolation)
+        }
+        return begun
+    }
 
     // The level is set on the connection that begins next: when it cannot
     // begin, the connection is given up with the level left on it.
-    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+    fun begunAt(isolation: Isolation): Result<Isolation, DbError> {
         if isolation == Isolation.Default {
             send("begin", [])?
             return Ok(given(isolation))
         }
         let n = pool.acquire()?
         held = n
+        leveled = true
         let set = send(levelStatement(isolation), [])
         let begun = if set.ok() == null { set } else { send("begin", []) }
+        leveled = false
         if begun.ok() == null {
             held = null
             pool.lose(n)
@@ -1047,20 +1170,30 @@ class PooledDriver(internal pool: Pool) : Driver {
         let ends = word == "commit" or word == "rollback"
         let begins = word == "begin" or word.startsWith("start transaction")
         let h = held
+        if h == null and ends {
+            return if word == "rollback" { Ok(Outcome(0, null, Rows([], []))) } else { Err(driverError("`commit` with no transaction")) }
+        }
         let n = h ?? pool.acquire()?
         use lease = Lease(self, n)
-        if ends {
-            held = null
-        } else if h == null and begins {
+        if h == null and begins {
             held = n
         }
         // The end of a transaction is not stopped half way.
-        let out = pool.run(n, text, params, not ends)
-        if h == null and begins and out.ok() == null {
+        let a = pool.run(n, text, params, not ends)
+        open = a.open
+        alive = a.alive
+        if ends {
+            // A connection still in the transaction is not given to another.
+            if a.open or leveled {
+                pool.lose(n)
+            }
+            held = null
+            leveled = false
+        } else if h == null and begins and a.out.ok() == null {
             held = null
         }
         lease.end()
-        return out
+        return a.out
     }
 
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {

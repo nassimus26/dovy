@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `load` reads the rows of a relation again, so what was loaded below them
+// is not there any more (24.6).
+
+import sql
+import sql.{Crud, Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(
+    @Id id: Int,
+    customerId: Int,
+    @BelongsTo(by = "customerId") customer: Rel<Customer> = Rel(),
+    @HasMany(by = "orderId") lines: Rel<List<OrderLine>> = Rel(),
+)
+
+@Table("lines")
+value OrderLine(@Id id: Int, orderId: Int)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    @Load("orders.lines")
+    fun getFullById(id: Int): Result<Customer>
+}
+
+fun lines(@Loaded("orders.lines") c: Customer): Int = c.orders.map { it.lines.count }.sum()
+
+fun again(repo: any CustomerRepo): Result<Unit> {
+    let full = repo.getFullById(1)?
+    print(lines(full))
+    let read = repo.load(full, "orders")?
+    print(lines(read))
+    let other = repo.load(full, "orders.customer")?
+    print(lines(other))
+    return Ok(())
+}
+
+fun main() {
+    print(again(CustomerRepoImpl(sql.memory())))
+}

@@ -137,6 +137,12 @@ pub trait Driver {
         return Ok(Isolation.Default)
     }
 
+    // Whether the transaction begun is still open, asked after each
+    // statement of one. A database may end it by itself: MySQL at a
+    // deadlock, SQLite at `insert or rollback`. What ran next would then
+    // be kept on its own, so a driver whose database does so says it here.
+    fun transactionOpen(): Bool = true
+
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
     // (PostgreSQL's pipelining); this one runs them one by one, stopping
@@ -206,11 +212,49 @@ fun succeeded<R>(r: Result<R>): Bool = match r {
 class Unsettled(db: Database, held: events.Held) : Closeable {
     // Set once the transaction ends another way.
     internal var settled = false
+    // Set while it commits: cut short then, whether it did is not known.
+    internal var committing = false
 
     pub fun close() {
         if not settled {
-            db.abandon(held)
+            db.abandon(held, committing)
         }
+    }
+}
+
+// A method that joined the transaction open, left by a failure or a
+// cancellation: part of its work is in the transaction, which can then
+// only roll back.
+class Joined(db: Database) : Closeable {
+    internal var ended = false
+
+    pub fun close() {
+        if not ended {
+            db.doom(DbError(DbErrorKind.Driver, "the transaction was rolled back: a method that joined it failed or was cancelled"))
+        }
+    }
+}
+
+// Where a `Nested` method began in the transaction open: its savepoint,
+// and what waited for the commit already.
+value Mark(point: String, depth: Int, doomed: DbError?, hooks: Int, held: events.Held?, waiting: Int, before: Int)
+
+// The end of a `Nested` method that a failure or a cancellation leaves:
+// what it did is rolled back, and the transaction goes on.
+class Nesting(db: Database, mark: Mark) : Closeable {
+    internal var ended = false
+
+    pub fun close() {
+        if not ended {
+            db.unnest(mark)
+        }
+    }
+}
+
+// The end of a read-only method: writes are allowed again.
+class ReadOnly(db: Database) : Closeable {
+    pub fun close() {
+        db.writesAgain()
     }
 }
 
@@ -227,8 +271,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // The level the open transaction is known to have.
     var level = Isolation.Default
     // Why the open transaction can only roll back: a method that joined it
-    // ran past its `timeout`, and part of its work is in it.
-    var expired: DbError? = null
+    // failed or ran past its `timeout`, and part of its work is in it.
+    var doomed: DbError? = null
+    // Whether the database ended the open transaction by itself: a
+    // statement run now would be kept alone, so none is.
+    var gone = false
+    // The events published in the open transaction.
+    var publishing: events.Held? = null
     // The replica the open transaction runs on, or -1 for the primary.
     var onReplica = -1
     var nextReplica = 0
@@ -394,20 +443,53 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
+        going()?
+        return watched(text, executed(text, params))
+    }
+
+    // An error when the database ended the transaction open by itself.
+    fun going(): Result<Unit, DbError> {
+        let why = doomed
+        if depth > 0 and gone and why != null {
+            return Err(why)
+        }
+        return Ok(())
+    }
+
+    // What the statement `text` gave; when it ended the transaction open,
+    // the transaction can only fail, and runs no other.
+    fun watched<R>(text: String, out: Result<R, DbError>): Result<R, DbError> {
+        if depth == 0 or gone or current().transactionOpen() {
+            return out
+        }
+        gone = true
+        doomed = match out {
+            Ok(_) -> DbError(DbErrorKind.Driver, "the transaction cannot go on: `${text.trim()}` ended it")
+            Err(e) -> DbError(e.kind, "the database ended the transaction when a statement failed: ${e.detail}")
+        }
+        return out
+    }
+
+    // `execute` in a transaction of its own.
+    fun executedAlone(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let outer = transaction {
+            let r: Result<Exec, any Error> = match execute(text, params) {
+                Ok(v) -> Ok(v)
+                Err(e) -> Err(e)
+            }
+            r
+        }
+        return match outer {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err((e as? DbError) ?? DbError(DbErrorKind.Driver, e.message))
+        }
+    }
+
+    fun executed(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         // A write under a fence outside a transaction is one, so that the
         // fence is checked with it.
         if depth == 0 and fencing.fence() != null and writeTarget(text) != null {
-            let outer = transaction {
-                let r: Result<Exec, any Error> = match execute(text, params) {
-                    Ok(v) -> Ok(v)
-                    Err(e) -> Err(e)
-                }
-                r
-            }
-            return match outer {
-                Ok(v) -> Ok(v)
-                Err(e) -> Err((e as? DbError) ?? DbError(DbErrorKind.Driver, e.message))
-            }
+            return executedAlone(text, params)
         }
         if reading {
             return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${text.trim()}"))
@@ -438,34 +520,26 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             // The writer goes with the commit (`dovy.changed_by`), set in
             // the transaction that writes, on its connection.
             namedWriter = true
+            if depth == 0 {
+                return executedAlone(text, params)
+            }
             let naming = if by != null { "set dovy.changed_by = '${by.replace("'", "''")}'" } else { "reset dovy.changed_by" }
-            if depth > 0 {
-                current().execute(naming, [])?
-                return current().execute(text, params)
-            }
-            current().execute("begin", [])?
-            var out = current().execute(naming, [])
-            if out.ok() != null {
-                out = current().execute(text, params)
-            }
-            match out {
-                Ok(_) -> current().execute("commit", [])?
-                Err(_) -> current().execute("rollback", [])?
-            }
-            return out
-        }
-        if depth > 0 {
-            return keptWrite(target, key, text, params)
+            current().execute(naming, [])?
+            return current().execute(text, params)
         }
         // Outside a transaction, the row and its version are written in
         // one of their own.
-        current().execute("begin", [])?
-        let out = keptWrite(target, key, text, params)
-        match out {
-            Ok(_) -> current().execute("commit", [])?
-            Err(_) -> current().execute("rollback", [])?
+        if depth == 0 {
+            return executedAlone(text, params)
         }
-        return out
+        return keptWrite(target, key, text, params)
+    }
+
+    // An error met once a row was written and its version was not: the
+    // transaction, which has the one without the other, can only roll back.
+    fun halfKept(e: DbError): DbError {
+        doom(DbError(e.kind, "the transaction was rolled back: a write whose version was not kept is in it: ${e.detail}"))
+        return e
     }
 
     // A write to a table that keeps its history: the rows it touches are
@@ -483,8 +557,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                     keys.add(params[at])
                 }
             }
-            archive(target.table, key, keys, false)?
-            return Ok(done)
+            return match archive(target.table, key, keys, false) {
+                Ok(_) -> Ok(done)
+                Err(e) -> Err(halfKept(e))
+            }
         }
         let lower = text.lower()
         let w = lower.indexOf(" where ")
@@ -518,10 +594,12 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             return Ok(done)
         }
         if done.rows != keys.count {
-            return Err(DbError(DbErrorKind.Conflict, "the rows of `${target.table}` changed while their versions were kept [40001]"))
+            return Err(halfKept(DbError(DbErrorKind.Conflict, "the rows of `${target.table}` changed while their versions were kept [40001]")))
         }
-        archive(target.table, key, keys, target.kind == "delete")?
-        return Ok(done)
+        return match archive(target.table, key, keys, target.kind == "delete") {
+            Ok(_) -> Ok(done)
+            Err(e) -> Err(halfKept(e))
+        }
     }
 
     // Ask a database that keeps row versions (Dovy-DB) to keep those of
@@ -579,8 +657,15 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     pub fun query(given: String, params: List<SqlValue> = []): Result<Rows, DbError> {
+        if reading and writeTarget(given) != null {
+            return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${given.trim()}"))
+        }
         let text = unfiltered(onKeptVersions(given)?)
-        let table = if depth == 0 { cachedTable(text) } else { null }
+        if depth > 0 {
+            going()?
+            return watched(text, reader().query(text, params))
+        }
+        let table = cachedTable(text)
         if table == null {
             return reader().query(text, params)
         }
@@ -644,7 +729,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     pub fun pipeline(statements: List<Statement>): Result<List<Done>, DbError> {
         if reading {
             for s in statements {
-                if not reads(s.text) {
+                if not reads(s.text) or writeTarget(s.text) != null {
                     return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${s.text.trim()}"))
                 }
             }
@@ -656,7 +741,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 evict(target.table)
             }
         }
-        return current().pipeline(statements)
+        going()?
+        return watched("the pipeline", current().pipeline(statements))
     }
 
     // Run `body` in a transaction: committed when it returns `Ok`, rolled
@@ -665,7 +751,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     @Binds(openTransaction)
     pub fun transaction<R>(body: () -> Result<R>): Result<R> {
         if depth > 0 {
-            return body()
+            return joining(Isolation.Default, null, body)
         }
         return begun(Isolation.Default, null, body)
     }
@@ -674,7 +760,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // once `limit` has passed.
     fun begun<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
         onReplica = -1
-        expired = null
+        doomed = null
+        gone = false
         onCommit = []
         onRollback = []
         if reading and replicas.count > 0 {
@@ -695,28 +782,32 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             }
         }
         depth = 1
+        publishing = held
         let ran = openTransaction.with(self) {
             events.holding(held) { within(limit) { withBeforeCommit(held, body) } }
         }
-        depth = 0
         let out = ran ?? Err(late(limit))
-        let doomed = expired
-        end.settled = true
-        if succeeded(out) and doomed != null {
-            _ = current().execute("rollback", [])
-            return settle(held, false, Err(doomed))
+        let why = doomed
+        if succeeded(out) and why == null {
+            end.committing = true
+            let closed = current().execute("commit", [])
+            // A commit refused (a constraint checked at the commit) may
+            // leave the transaction open.
+            if closed.ok() == null and current().transactionOpen() {
+                _ = current().execute("rollback", [])
+            }
+            end.settled = true
+            depth = 0
+            let result = settle(held, closed.ok() != null, out)
+            closed?
+            return result
         }
-        let closed = match out {
-            Ok(_) -> current().execute("commit", [])
-            Err(_) -> current().execute("rollback", [])
-        }
-        let result = settle(held, succeeded(out) and closed.ok() != null, out)
         // What `body` failed with says more than a rollback that failed
         // after it: nothing is committed either way.
-        if succeeded(out) {
-            closed?
-        }
-        return result
+        _ = current().execute("rollback", [])
+        end.settled = true
+        depth = 0
+        return settle(held, false, if succeeded(out) and why != null { Err(why) } else { out })
     }
 
     // Begin at `isolation`, under the fence in context when there is one.
@@ -754,11 +845,18 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return out
     }
 
-    // Roll back the transaction a failure or a cancellation left.
-    internal fun abandon(held: events.Held) {
+    // Roll back the transaction a failure or a cancellation left. One cut
+    // short while it committed may be there: then neither what waits for a
+    // commit nor what waits for a rollback runs.
+    internal fun abandon(held: events.Held, committing: Bool) {
         depth = 0
-        reading = false
         _ = current().execute("rollback", [])
+        if committing {
+            onCommit = []
+            onRollback = []
+            ended()
+            return
+        }
         let nothing: Result<Unit> = Ok(())
         _ = settle(held, false, nothing)
     }
@@ -787,17 +885,95 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     fun late(limit: Duration?): DbError = DbError(DbErrorKind.TimedOut, "the transaction ran past its timeout of ${limit ?? 0s} and was rolled back")
 
     // Run `body` in the transaction open, which has to have `isolation`.
-    // Past `limit`, what `body` did is part of the transaction, which can
-    // then only roll back.
+    // When it fails, is cancelled or runs past `limit`, part of its work is
+    // in the transaction, which can then only roll back.
     fun joining<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
         holds(isolation)?
+        use joined = Joined(self)
         let r = within(limit, body)
-        if r != null {
-            return r
+        joined.ended = true
+        if r == null {
+            let e = late(limit)
+            doom(e)
+            return Err(e)
         }
-        let e = late(limit)
-        expired = e
-        return Err(e)
+        match r {
+            Ok(_) -> {}
+            Err(e) -> doom(DbError((e as? DbError)?.kind ?? DbErrorKind.Driver, "the transaction was rolled back: a method that joined it failed: ${e.message}"))
+        }
+        return r
+    }
+
+    // The open transaction can only roll back, because of `why`. The first
+    // reason is the one its caller is given.
+    internal fun doom(why: DbError) {
+        if doomed == null {
+            doomed = why
+        }
+    }
+
+    // Run `body` in a savepoint of the transaction open: when it fails, is
+    // cancelled or runs past `limit`, what it did is rolled back alone.
+    fun nesting<R>(isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
+        holds(isolation)?
+        going()?
+        let held = publishing
+        let mark = Mark("dovy_sp$depth", depth, doomed, onCommit.count, held, held?.count ?? 0, held?.checks ?? 0)
+        control("savepoint ${mark.point}")?
+        doomed = null
+        depth += 1
+        use nested = Nesting(self, mark)
+        let out = within(limit, body) ?? Err(late(limit))
+        let why = doomed
+        if succeeded(out) and why == null {
+            let released = control("release savepoint ${mark.point}")
+            nested.ended = true
+            depth = mark.depth
+            doomed = if gone { doomed } else { mark.doomed }
+            match released {
+                Ok(_) -> return out
+                Err(e) -> {
+                    doom(e)
+                    return Err(e)
+                }
+            }
+        }
+        unnest(mark)
+        nested.ended = true
+        return if succeeded(out) and why != null { Err(why) } else { out }
+    }
+
+    // Take back what a `Nested` method did: its writes, and the events and
+    // the actions that wait for the commit.
+    internal fun unnest(mark: Mark) {
+        depth = mark.depth
+        if gone {
+            return
+        }
+        doomed = mark.doomed
+        match control("rollback to savepoint ${mark.point}") {
+            Ok(_) -> {}
+            Err(e) -> doom(DbError(e.kind, "the transaction was rolled back: a nested method failed and could not be rolled back alone: ${e.detail}"))
+        }
+        onCommit = onCommit.take(mark.hooks)
+        mark.held?.forget(mark.waiting, mark.before)
+    }
+
+    // A statement of the transaction itself.
+    fun control(text: String): Result<Exec, DbError> = watched(text, current().execute(text, []))
+
+    // Run `body` with every write an error when `readOnly`.
+    fun readOnlyIf<R>(readOnly: Bool, body: () -> Result<R>): Result<R> {
+        if not readOnly or reading {
+            return body()
+        }
+        reading = true
+        use end = ReadOnly(self)
+        return body()
+    }
+
+    internal fun writesAgain() {
+        reading = false
     }
 
     // Whether the transaction open has the guarantees of `isolation`: its
@@ -876,7 +1052,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     fun ended() {
         onReplica = -1
         level = Isolation.Default
-        expired = null
+        doomed = null
+        gone = false
+        publishing = null
         for t in touched {
             evict(t)
         }
@@ -937,48 +1115,31 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 if depth == 0 {
                     return Err(DbError(DbErrorKind.Driver, "a `Mandatory` transactional method was called outside a transaction"))
                 }
-                return joining(isolation, timeout, body)
+                return readOnlyIf(readOnly) { joining(isolation, timeout, body) }
             }
             Propagation.Never | Propagation.Supports | Propagation.NotSupported -> {
                 if isolation != Isolation.Default or timeout != null {
                     return Err(DbError(DbErrorKind.Driver, "`isolation` and `timeout` are for a transaction, and `$propagation` starts none"))
                 }
-                if propagation == Propagation.Never and depth > 0 {
+                if depth == 0 {
+                    return readOnlyIf(readOnly, body)
+                }
+                if propagation == Propagation.Never {
                     return Err(DbError(DbErrorKind.Driver, "a `Never` transactional method was called inside a transaction"))
                 }
-                return body()
+                return readOnlyIf(readOnly) { joining(isolation, timeout, body) }
             }
             Propagation.Nested -> {
-                if depth == 0 {
-                    return guarded(readOnly, isolation, timeout, body)
+                return readOnlyIf(readOnly) {
+                    if depth == 0 { begun(isolation, timeout, body) } else { nesting(isolation, timeout, body) }
                 }
-                holds(isolation)?
-                let point = "dovy_sp$depth"
-                current().execute("savepoint $point", [])?
-                depth += 1
-                let out = within(timeout, body) ?? Err(late(timeout))
-                depth -= 1
-                match out {
-                    Ok(_) -> current().execute("release savepoint $point", [])?
-                    Err(_) -> current().execute("rollback to savepoint $point", [])?
-                }
-                return out
             }
             else -> {
-                if depth > 0 {
-                    return joining(isolation, timeout, body)
+                return readOnlyIf(readOnly) {
+                    if depth == 0 { begun(isolation, timeout, body) } else { joining(isolation, timeout, body) }
                 }
-                return guarded(readOnly, isolation, timeout, body)
             }
         }
-    }
-
-    fun guarded<R>(readOnly: Bool, isolation: Isolation, limit: Duration?, body: () -> Result<R>): Result<R> {
-        let before = reading
-        reading = readOnly
-        let out = begun(isolation, limit, body)
-        reading = before
-        return out
     }
 
     // Apply the migrations not applied yet, in the order of their names,
@@ -1004,20 +1165,25 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 continue
             }
             driver.execute("begin", [])?
-            for statement in statements(upSection(m.text)) {
-                match driver.execute(statement, []) {
-                    Ok(_) -> {}
-                    Err(e) -> {
-                        driver.execute("rollback", [])?
-                        return Err(DbError(e.kind, "${m.name}: ${e.detail}"))
-                    }
+            match applying(m) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    _ = driver.execute("rollback", [])
+                    return Err(DbError(e.kind, "${m.name}: ${e.detail}"))
                 }
             }
-            driver.execute("insert into dovy_migrations (name) values (?)", [SqlValue.Text(m.name)])?
-            driver.execute("commit", [])?
             out.add(m.name)
         }
         return Ok(out)
+    }
+
+    fun applying(m: Migration): Result<Unit, DbError> {
+        for statement in statements(upSection(m.text)) {
+            driver.execute(statement, [])?
+        }
+        driver.execute("insert into dovy_migrations (name) values (?)", [SqlValue.Text(m.name)])?
+        driver.execute("commit", [])?
+        return Ok(())
     }
 
     // Apply the `.sql` files of a directory, `0001_create_todos.sql` and

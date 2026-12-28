@@ -8,7 +8,7 @@
 // crates/dovy_hir/src/web.rs of the compiler written in Rust, and writes
 // the same text.
 
-import syntax.Kind
+import syntax.{Kind, Tree, parse}
 import types.{Type, UNIT}
 
 internal const ROUTE_VERBS: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
@@ -24,6 +24,18 @@ value BodyChecks(of: List<Type>, error: String = "")
 // What a controller's generation gives: its text, or why it has none.
 // `reported`: the route has an error of its own, which is recorded.
 internal value Routed(text: String, error: String, reported: Bool = false)
+
+// The parameters of a route whose types have a condition: the item of the
+// type that holds them, whose constructor tests them.
+internal value Given(item: String, params: List<Int>) {
+    // Reads them from `args`, or answers what they break, with what the
+    // constraints of the signature say, `signed`.
+    internal fun line(web: String, args: List<String>, signed: String): String {
+        let read = params.map { i -> args[i] }.join(", ")
+        let all = if signed == "" then "" else "            all.addAll($signed)\n"
+        return "    let __given = match $item.checked($read) {\n        Ok(v) -> v\n        Err(e) -> {\n            var all = e.violations\n$all            return $web.invalid(all, request)\n        }\n    }"
+    }
+}
 
 fun stripQuotes(t: String): String {
     var s = t
@@ -72,6 +84,12 @@ extend Collector {
             v += 1
         }
         return -1
+    }
+
+    // Whether the annotation `node` is one that makes a route.
+    internal fun isRouteVerb(tree: Tree, node: Int): Bool {
+        let path = tree.child(node, Kind.PATH)
+        return path >= 0 and ROUTE_VERBS.contains(tree.textOf(path))
     }
 
     internal fun controllers() {
@@ -392,6 +410,56 @@ extend Collector {
         return BodyChecks(out)
     }
 
+    // The type with a field for each parameter of the route `f` whose type
+    // has a condition.
+    fun givenOf(f: Int, file: Int): Given? {
+        let def = program.funcs[f]
+        var params: List<Int> = []
+        for i in 0..<def.params.count {
+            if not program.paramWhole(f, i).isNone {
+                params.add(i)
+            }
+        }
+        if params.isEmpty {
+            return null
+        }
+        let item = "__dovy_given$f"
+        let written = params.map { i -> "pub ${def.params[i].name}: ${shownType(def.params[i].ty)}" }.join(", ")
+        let tree = parse("value $item($written)\n")
+        var node = -1
+        for n in tree.nodes(0) {
+            if tree.kinds[n] == Kind.VALUE_DECL {
+                node = n
+            }
+        }
+        if node < 0 {
+            return null
+        }
+        program.generated.add(tree)
+        let made = AdtDef("${def.name}.given", AdtKind.Value, [], false)
+        var names: Map<String, Member> = [:]
+        for i in params {
+            let p = def.params[i]
+            let whole = program.paramWhole(f, i)
+            names[p.name] = Member(FIELD, made.fields.count)
+            made.fields.add(FieldDef(p.name, p.ty, true, false, whole.own, whole.parts))
+        }
+        let id = program.adts.count
+        program.adts.add(made)
+        members.add(names)
+        let asks = params.map { i -> Param(def.params[i].name, def.params[i].ty, -1, false, false, false) }
+        let ctor = FuncDef(made.name, FuncKind.Ctor, asks, selfOf(id), [])
+        ctor.owner = id
+        made.ctor = addFunc(ctor)
+        for k in 0..<params.count {
+            self.keepParam(made.ctor, k, program.paramWhole(f, params[k]))
+        }
+        program.fieldConds = true
+        syntax.add(AdtSyntax(id, file, tree, node))
+        namesOf(file).items[item] = Item(ADT, id)
+        return Given(item, params)
+    }
+
     // The function that answers a request with the method `name`.
     fun route(web: String, name: String, f: Int, pattern: String, file: Int, guard: Guard?, checks: List<Type>): Routed {
         if unproduced(f) {
@@ -448,6 +516,13 @@ extend Collector {
             args.add(local)
             i += 1
         }
+        let given = self.givenOf(f, file)
+        let read = args
+        if given != null {
+            for i in given.params {
+                args[i] = "__given.${def.params[i].name}"
+            }
+        }
         let call = "$name(${args.join(", ")})"
         let okType = resultOk(def.ret)
         // The result `x`, in the format of `@Produces` or the one asked for.
@@ -461,9 +536,14 @@ extend Collector {
         // body.
         let signed = signatures[f]
         var checked: List<String> = []
-        if signed != null and signed.check >= 0 {
-            let read = signed.params.map { k -> args[k] }.join(", ")
-            checked.add("    let __broken = __dovy_checks$f($read)\n    if __broken.count > 0 {\n        return $web.invalid(__broken, request)\n    }")
+        let asked = if signed != null and signed.check >= 0 then "__dovy_checks$f(${signed.params.map { k -> read[k] }.join(", ")})" else ""
+        // What breaks the condition of its type is told first (32.2), and
+        // what meets it goes on as a field of that type.
+        if given != null {
+            checked.add(given.line(web, read, asked))
+        }
+        if asked != "" {
+            checked.add("    let __broken = $asked\n    if __broken.count > 0 {\n        return $web.invalid(__broken, request)\n    }")
         }
         // Then what the `Check` components say of the body.
         for i in 0..<def.params.count {
