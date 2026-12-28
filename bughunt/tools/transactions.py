@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# transactions.py SEED COUNT: random `@Transactional` methods that insert a row,
+# call each other with every propagation, drop or pass on errors and fail, on an
+# embedded Dovy-DB; and the rows and the `afterCommit` that 24.6 says must stay,
+# computed here. Settings: DOVY, WORK.
+import random,sys,subprocess,os,shutil
+R=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DOVY=os.path.abspath(os.environ.get('DOVY',R+'/target/release/dovy')); W=os.path.abspath(os.environ.get('WORK','/tmp/transactions')); os.makedirs(W,exist_ok=True)
+env=dict(os.environ,DOVY_VERIFY_MIR='0')
+P=['Required','RequiresNew','Nested','Mandatory','Supports','NotSupported','Never']
+N=9
+def gen(r):
+    ms=[]
+    for i in range(N):
+        prop=r.choice(P+['Required','Nested','RequiresNew',None]); b=[]
+        for _ in range(r.randint(1,4)):
+            q=r.random()
+            if q<.4 or i==0: b.append(('row',))
+            elif q<.9: b.append((r.choice(['call','drop','drop']),r.randrange(i)))
+            else: b.append(('hook',))
+        ms.append((prop,b,r.choice(['ok','ok','ok','err','fail'] if r.random()<.6 else ['ok'])))
+    return ms
+class Tx:
+    def __init__(s): s.rows=[]; s.hooks=[]; s.doom=False
+class Fail(Exception): pass
+class M:
+    def __init__(s,ms): s.ms=ms; s.rows=[]; s.hooks=[]; s.n=0; s.log=[]
+    # The transaction is a list of parts: the whole, then a savepoint for each `Nested`.
+    def call(s,i,tx):
+        p=s.ms[i][0]
+        if p is None: return s.body(i,tx)
+        if p=='Never' and tx: return False
+        if p=='Mandatory' and not tx: return False
+        if p in('Never','NotSupported') or p=='Supports' and not tx: return s.body(i,None)
+        if tx and p in('Required','Mandatory','Supports'):
+            try: ok=s.body(i,tx)
+            except Fail: tx[-1].doom=True; raise
+            if not ok: tx[-1].doom=True
+            return ok
+        parts=(tx if tx and p=='Nested' else [])+[Tx()]
+        try: ok=s.body(i,parts)
+        except Fail: raise
+        t=parts[-1]
+        if not ok or t.doom: return False
+        if len(parts)>1: parts[-2].rows+=t.rows; parts[-2].hooks+=t.hooks
+        else: s.rows+=t.rows; s.hooks+=t.hooks
+        return True
+    def body(s,i,tx):
+        for o in s.ms[i][1]:
+            if o[0]=='row':
+                s.n+=1; (tx[-1].rows if tx else s.rows).append(s.n)
+            elif o[0]=='hook': s.n+=1; (tx[-1].hooks if tx else s.hooks).append(s.n)
+            else:
+                ok=s.call(o[1],tx); s.log.append(f'{i}>{o[1]} {str(ok).lower()}')
+                if not ok and o[0]=='call': return False
+        if s.ms[i][2]=='fail': raise Fail()
+        return s.ms[i][2]=='ok'
+def program(ms):
+    o='''import fs
+import sql
+import dovydb
+import dovydb_migrate.{Embedded}
+fun need<T, E: Error>(r: Result<T, E>): T = match r {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+class S(db: sql.Database) {
+    var n: Int = 0
+    pub var hooks: List<Int> = []
+    pub fun reset() {
+        n = 0
+        hooks = []
+    }
+    fun row(): Result<Unit> {
+        n += 1
+        db.execute("insert into t (id) values ($n)")?
+        return Ok(())
+    }
+    fun hook() {
+        n += 1
+        let k = n
+        db.afterCommit { hooks.add(k) }
+    }
+'''
+    for i,(p,b,end) in enumerate(ms):
+        if p: o+=f'    @Transactional(propagation = Propagation.{p})\n'
+        o+=f'    pub fun m{i}(): Result<Unit> {{\n'
+        for k,x in enumerate(b):
+            if x[0]=='row': o+='        row()?\n'
+            elif x[0]=='hook': o+='        hook()\n'
+            else: o+=f'        let r{k} = m{x[1]}()\n        print("{i}>{x[1]} ${{r{k}.isOk()}}")\n'+(f'        r{k}?\n' if x[0]=='call' else '')
+        o+={'ok':'        return Ok(())\n','err':'        return Err(sql.DbError(sql.DbErrorKind.Driver, "stop"))\n','fail':'        return if n >= 0 { fail("bug") } else { Ok(()) }\n'}[end]+'    }\n'
+    o+='}\nfun main() {\n    let base = "data-${__wallNanos()}"\n    _ = fs.createDir(base, parents = true)\n    let d = dovydb.Database.open(base).ok() ?? fail("cannot open")\n    let a = Embedded(d).database\n    need(a.execute("create table t (id integer primary key)"))\n    let s = S(a)\n'
+    for i in range(N):
+        o+=f'    need(a.execute("delete from t"))\n    s.reset()\n    print("= {i} ${{(catchFailure<Result<Unit>> {{ s.m{i}() }}.ok()?.isOk()) ?? false}} in ${{a.inTransaction}}")\n    print(need(a.query("select id from t order by id")).map({{ q -> need(sql.number(q)) }}))\n    print(s.hooks.sorted())\n'.replace('need(a.query("select id from t order by id")).map({ q -> need(sql.number(q)) })','rows(a)')
+    return o+'}\nfun rows(a: sql.Database): List<Int> {\n    var out: List<Int> = []\n    for i in 1..60 {\n        if need(sql.number(a, "select count(*) from t where id = $i", [])) > 0 {\n            out.add(i)\n        }\n    }\n    return out\n}\n'
+def go(seed):
+    r=random.Random(seed); ms=gen(r); d=f'{W}/x{seed}'; shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/src')
+    open(d+'/dovy.toml','w').write(f'[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\ndovydb = {{ path = "{R}/db/core" }}\ndovydb_migrate = {{ path = "{R}/db/migrate" }}\n')
+    open(d+'/src/main.dovy','w').write(program(ms)); want=[]
+    for i in range(N):
+        m=M(ms)
+        try: ok=m.call(i,None)
+        except Fail: ok=False
+        want+=m.log+[f'= {i} {str(ok).lower()} in false',str(sorted(m.rows)),str(sorted(m.hooks))]
+    try: p=subprocess.run([DOVY,'run'],cwd=d,capture_output=True,text=True,env=env,timeout=110)
+    except subprocess.TimeoutExpired: return 'timeout'
+    if 'could not compile' in p.stderr: return ('BUILD',[l for l in p.stderr.split('\n') if l.startswith('error')][:3])
+    got=p.stdout.strip().split('\n')
+    if got!=want or p.returncode: return ('WRONG',p.returncode,[(k,g,w) for k,(g,w) in enumerate(zip(got,want)) if g!=w][:3],p.stderr[-200:])
+    shutil.rmtree(d); return []
+if __name__=='__main__':
+    a,n=int(sys.argv[1]),int(sys.argv[2]); ok=0
+    for s in range(a,a+n):
+        b=go(s)
+        if b: print('SEED',s,b,flush=True)
+        else: ok+=1
+    print('ok',ok,'of',n)

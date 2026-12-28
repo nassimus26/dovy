@@ -1,0 +1,52 @@
+// 32.9, 32.12: the listing of the facts of this program must be the same from
+// both compilers. Made smaller from a random program: the division cannot run.
+type Dig = Int where it in 0..9
+fun low(n: Int): Dig = clamp(n, 0, 9)
+fun c2(a: Int, b: Int, at: Int): Int
+    requires a in 0..b
+    ensures result * 2 <= b and result >= 0
+{
+    return if a < b / 2 then a else b / 2
+}
+value Raw(lo: Int, hi: Int, xs: List<Int>) {
+    pub mut fun grow(by: Int, at: Int): Int
+    {
+        return hi - lo
+    }
+    pub mut fun flip()
+    {
+    }
+    pub mut fun push(n: Int)
+    {
+    }
+}
+fun t7(x: Int, y: Int, xs: List<Int>) {
+    var v1 = ((y * 2) * 7)
+    w4: for j3 in (2 - y)..9 {
+    }
+    var z7 = Raw(c2(x, y, 4), (x % 2), [v1, x])
+    if (x * -3) >= c2(1, v1, 5) {
+    }
+    z7.xs = xs
+    match (v1 - v1) {
+        1..7 if xs.count != (x - v1) -> {
+        }
+        -7 if low(-3) <= (y + -1) -> {
+            match xs.count {
+                k17 if ((5 + k17) in -5..-1) -> {
+                    if (x != v1 and x > 5) {
+                    }
+                    let qq19 = (v1 % 3)
+                    let qq19z = y / qq19
+                }
+                else -> {
+                }
+            }
+        }
+        else -> {
+        }
+    }
+}
+fun main() {
+    t7("1".toInt() ?? 0, "2".toInt() ?? 0, [1])
+}
