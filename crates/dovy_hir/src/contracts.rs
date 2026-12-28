@@ -42,6 +42,7 @@ const CALL_HELP: &str = "a predicate is a function that returns a `Bool`, called
 /// field of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Named {
+    /// The object of a method comes after its parameters.
     pub param: Option<usize>,
     /// The fields that lead to it, by their numbers.
     pub path: Vec<usize>,
@@ -119,6 +120,11 @@ pub(crate) struct Clause {
     /// from below of each that is a float (32.9).
     pub form: Form,
 }
+
+const OLD_HELP: &str = "`old` is for an `inout` parameter and what a `mut fun` changes: write the name alone";
+
+/// How [`FieldOf`] begins to say that there is no field of that name.
+const NO_SUCH: &str = "does not exist";
 
 /// The types of the prelude whose count a condition can name.
 pub(crate) const COUNTED: [&str; 3] = ["List", "Map", "Set"];
@@ -364,6 +370,9 @@ impl Reader<'_> {
             }
             let word = e.text().to_string();
             given.push(match self.params.iter().position(|p| p.name == word) {
+                Some(_) if word == "self" => {
+                    return refuse(&e, "a clause does not call a predicate on the object of a method yet".into());
+                }
                 Some(i) if self.params[i].lazy => {
                     return refuse(&e, format!("`{word}` is `lazy`: a clause that names it would evaluate it"));
                 }
@@ -567,7 +576,7 @@ impl Reader<'_> {
 
     /// Whether neither side of a product is a constant.
     fn names_both(&self, l: &SyntaxNode, r: &SyntaxNode) -> bool {
-        let names = |n: &SyntaxNode| n.descendants().any(|n| n.kind() == PATH_EXPR);
+        let names = |n: &SyntaxNode| n.descendants().any(|n| matches!(n.kind(), PATH_EXPR | SELF_EXPR));
         names(l) && names(r)
     }
 
@@ -609,6 +618,15 @@ impl Reader<'_> {
                 return self.counted(of, node, &what);
             }
         }
+        // In a member of a list, `count` is that of its object.
+        if node.kind() == PATH_EXPR
+            && let Some(i) = self.receiver()
+            && self.count_name(self.params[i].ty).is_some_and(|c| node.text() == c)
+            && !self.params.iter().any(|p| node.text() == p.name.as_str())
+        {
+            let name = "self".to_string();
+            return self.counted(Reached { param: Some(i), path: Vec::new(), ty: self.params[i].ty, name }, node, "");
+        }
         let at = self.reached(node, node)?;
         let refuse = |what: String, help: &str| Err((node.text_range(), what, help.to_string()));
         let name = &at.name;
@@ -644,6 +662,11 @@ impl Reader<'_> {
         self.numbered(Named { param, path, count: count.is_some(), old, part: None, ty, name })
     }
 
+    /// The object of the method, among the parameters.
+    fn receiver(&self) -> Option<usize> {
+        self.params.iter().rposition(|p| p.name == "self")
+    }
+
     /// The parameter or the result `node` names, or the field it reads, in
     /// `whole`.
     fn reached(&self, node: &SyntaxNode, whole: &SyntaxNode) -> Result<Reached, Refused> {
@@ -677,8 +700,7 @@ impl Reader<'_> {
                     return refuse(what, "name a parameter that is not `lazy`");
                 }
                 if self.old && !p.inout {
-                    let what = format!("`{name}` never changes, so `old` says nothing of it");
-                    return refuse(what, "`old` is for an `inout` parameter: write the name alone");
+                    return refuse(format!("`{name}` never changes, so `old` says nothing of it"), OLD_HELP);
                 }
                 (Some(i), p.ty)
             }
@@ -693,7 +715,26 @@ impl Reader<'_> {
                 }
             },
             None => {
-                let what = format!("a clause names the function's parameters, and `{name}` is not one");
+                // A field of the object of the method, by its name alone.
+                if let Some(i) = self.receiver() {
+                    match (self.field)(self.params[i].ty, &name) {
+                        Ok(_) if self.old && !self.params[i].inout => {
+                            return refuse(format!("`{name}` never changes, so `old` says nothing of it"), OLD_HELP);
+                        }
+                        Ok((index, ty)) => return Ok(Reached { param: Some(i), path: vec![index], ty, name }),
+                        Err((why, help)) if !why.is_empty() && !why.starts_with(NO_SUCH) => {
+                            return refuse(format!("`{name}` {why}"), if help.is_empty() { HELP } else { &help });
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let what = if name == "self" {
+                    "`self` is named in a clause of a method or an extension, not yet of a member of a trait".into()
+                } else if self.receiver().is_some() {
+                    format!("a clause names the function's parameters and the fields of its object, not `{name}`")
+                } else {
+                    format!("a clause names the function's parameters, and `{name}` is not one")
+                };
                 return refuse(what, HELP);
             }
         };
@@ -705,7 +746,7 @@ impl Reader<'_> {
 fn is_path(node: &SyntaxNode) -> bool {
     let plain = || !node.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == QUESTION_DOT);
     match node.kind() {
-        PATH_EXPR => true,
+        PATH_EXPR | SELF_EXPR => true,
         FIELD_EXPR => plain() && node.children().next().is_some_and(|b| is_path(&b)),
         _ => false,
     }
