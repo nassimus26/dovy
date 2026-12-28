@@ -2519,10 +2519,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     else {
                         continue;
                     };
-                    let recv = cx.resolve_type(file, &t, None);
+                    let (recv, whole) = if decl.children().any(|n| n.kind() == ANNOTATION) {
+                        (cx.resolve_type(file, &t, None), Within::default())
+                    } else {
+                        cx.resolve_whole(file, &t, None)
+                    };
                     let owner = cx.show(recv);
                     let kind = FuncKind::Extension { recv, getter: true };
                     let id = property_signature(&mut cx, file, &decl, &owner, kind, None, false);
+                    keep_param(&mut cx, id, crate::conds::RECEIVER, &whole);
                     annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Property);
                     add_extension(&mut cx, file, &decl, name, range, id);
                 }
@@ -3885,7 +3890,18 @@ fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     let own = type_params(cx, file, decl);
     let outer = std::mem::replace(&mut cx.scope, own);
     where_bounds(cx, file, decl);
-    let recv = cx.resolve_type(file, &tnode, None);
+    // What the block is on meets the conditions of its type: each call of a
+    // member checks it (32.2), unless an annotation acts on one of them.
+    let acts = |cx: &Cx, m: &SyntaxNode| match m.kind() {
+        FUN_DECL => !annotations::all_plain(cx, file, m),
+        _ => m.children().any(|n| n.kind() == ANNOTATION),
+    };
+    let wrapped = child(decl, BODY).is_some_and(|b| b.children().any(|m| acts(cx, &m)));
+    let (recv, whole) = if wrapped {
+        (cx.resolve_type(file, &tnode, None), Within::default())
+    } else {
+        cx.resolve_whole(file, &tnode, None)
+    };
     let shown = cx.show(recv);
     if recv != Ty::Error
         && let Some(body) = child(decl, BODY)
@@ -3901,6 +3917,7 @@ fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
                     let kind = FuncKind::Extension { recv, getter: false };
                     let scope = cx.scope.clone();
                     if let Some(id) = fun_signature(cx, file, &m, format!("{shown}.{name}"), kind, None, false) {
+                        keep_param(cx, id, crate::conds::RECEIVER, &whole);
                         annotations::note(cx, file, &m, Annotated::Func(id), Target::Function);
                         add_extension(cx, file, &m, name, range, id);
                     }
@@ -3911,6 +3928,7 @@ fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
                     let kind = FuncKind::Extension { recv, getter: true };
                     let scope = cx.scope.clone();
                     let id = property_signature(cx, file, &m, &shown, kind, None, false);
+                    keep_param(cx, id, crate::conds::RECEIVER, &whole);
                     cx.scope = scope;
                     annotations::note(cx, file, &m, Annotated::Func(id), Target::Property);
                     add_extension(cx, file, &m, name, range, id);
@@ -4225,13 +4243,22 @@ pub(crate) fn fun_signature(
     cx.scope.extend(&own);
     where_bounds(cx, file, decl);
     let mut param_facts: Vec<(usize, crate::named::Tags)> = Vec::new();
+    let mut param_conds: Vec<(usize, Within)> = Vec::new();
     // `fun List<T>.second<T>()`: the receiver may name the function's own
     // type parameters, so it is resolved with them in scope.
     let receiver = child(decl, RECEIVER).and_then(|r| r.children().find(|n| is_type_node(n.kind())));
     let (kind, name) = match receiver {
         Some(t) => {
             cx.facts_at = Some((file, t.text_range()));
-            let recv = cx.resolve_type(file, &t, None);
+            let recv = if fun.body().is_some() && annotations::all_plain(cx, file, decl) {
+                let (recv, whole) = cx.resolve_whole(file, &t, None);
+                if !whole.is_none() {
+                    param_conds.push((crate::conds::RECEIVER, whole));
+                }
+                recv
+            } else {
+                cx.resolve_type(file, &t, None)
+            };
             cx.facts_at = None;
             let named = crate::named::in_type(cx, file, &t, recv, &[]);
             param_facts.push((crate::named::RECEIVER_FACTS, named));
@@ -4241,7 +4268,7 @@ pub(crate) fn fun_signature(
     };
     let mut generics = cx.scope.clone();
     let mut params = Vec::new();
-    let (mut param_conds, mut ret_cond) = (Vec::<(usize, Within)>::new(), Within::default());
+    let mut ret_cond = Within::default();
     // A condition is checked at the calls: of a function with a body, or
     // of a member of a trait, whatever stands for it. `main`, a `@Foreign`
     // function and one with an annotation that acts are called by the

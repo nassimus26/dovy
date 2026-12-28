@@ -974,6 +974,10 @@ impl<'a> BodyCk<'a> {
             let l = ck.add_local("self".into(), self_ty, mutates, true);
             ck.self_local = Some(l);
             ck.body.params.push(l);
+            // What an extension of `Port` is called on is one (32.3).
+            if let Some(&c) = ck.cx.hir.param_conds.get(&(func, crate::conds::RECEIVER)) {
+                ck.meets(l, c);
+            }
         }
         let diags_before = ck.cx.diags.len();
 
@@ -5195,6 +5199,7 @@ impl<'a> BodyCk<'a> {
             }
         };
         let receiver = Some(self.receiver_for(func, recv));
+        self.hold_object(func, receiver);
         let call = ExprKind::Call { func, receiver, args: vec![(0, from), (1, until)], defaults: Vec::new(), targs };
         self.alloc(call, ret, range)
     }
@@ -9185,6 +9190,7 @@ impl<'a> BodyCk<'a> {
             (0..params.len()).filter(|i| !written.iter().any(|(w, _)| w == i)).collect()
         };
         let defaults = given(&written);
+        self.hold_object(func, receiver);
         // A reflective member found by the type of a value: the call names
         // it, and its expansion is made now when the types are known.
         if self.found_late(func) {

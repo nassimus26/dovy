@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an extension of a type with a condition is called on is refused where
+// it cannot meet it, and an extension with an annotation that acts has no
+// such type.
+
+type Port = Int where it >= 1 and it <= 65535
+type NonEmpty = List<Int> where it.count >= 1
+
+trait Shown {
+    fun shown(): String
+}
+
+extend Port {
+    fun next(): Port = self + 1
+    get before: Port = self - 1
+}
+
+extend Port : Shown {
+    fun shown(): String = "port $self"
+}
+
+fun NonEmpty.head(): Int = self[0]
+
+fun List<Port>.lowest(): Int = self.min() ?? 0
+
+@Cached
+fun Port.slow(): Int = self * 2
+
+fun main() {
+    print(0.next())
+    print(70000.before)
+    let empty: List<Int> = []
+    print(empty.head())
+    let ns = [1, 2]
+    print(ns.lowest())
+    let far = 3
+    print(far.next())
+}
