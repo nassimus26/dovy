@@ -4228,11 +4228,11 @@ pub(crate) fn fun_signature(
     let (mut param_conds, mut ret_cond) = (Vec::<(usize, Within)>::new(), Within::default());
     // A condition is checked at the calls: of a function with a body, or
     // of a member of a trait, whatever stands for it. `main`, a `@Foreign`
-    // function and one with an annotation are called by the compiler or
-    // from outside: a route, a test, an export to C (32.16).
+    // function and one with an annotation that acts are called by the
+    // compiler or from outside: a wrap, an export to C (32.16).
     let conditioned = (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
         && name != "main"
-        && !decl.children().any(|n| n.kind() == ANNOTATION);
+        && annotations::all_plain(cx, file, decl);
     let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
@@ -4387,8 +4387,14 @@ pub(crate) fn fun_signature(
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let ret_node = fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind())));
     cx.facts_at = ret_node.as_ref().map(|t| (file, t.text_range()));
+    // What a client is answered is read by the code generated for it.
+    let answered = matches!(kind, FuncKind::Trait { .. })
+        && decl.children().any(|n| {
+            n.kind() == ANNOTATION
+                && n.children().find(|p| p.kind() == PATH).is_some_and(|p| crate::web::is_verb(&p.text().to_string()))
+        });
     let (ret, state) = match ret_node.clone() {
-        Some(t) if !conditioned => (cx.resolve_type(file, &t, self_adt), RetState::Known),
+        Some(t) if !conditioned || answered => (cx.resolve_type(file, &t, self_adt), RetState::Known),
         Some(t) => {
             let (ty, cond) = cx.resolve_whole(file, &t, self_adt);
             ret_cond = cond;
@@ -6403,7 +6409,7 @@ fn keep_cond(cx: &mut Cx, func: FuncId, cond: &Within, setter: bool) {
 
 /// The parameter `i` of `func` meets the conditions of its written type,
 /// and so do its parts.
-fn keep_param(cx: &mut Cx, func: FuncId, i: usize, cond: &Within) {
+pub(crate) fn keep_param(cx: &mut Cx, func: FuncId, i: usize, cond: &Within) {
     if let Some(c) = cond.own {
         cx.hir.param_conds.insert((func, i), c);
     }

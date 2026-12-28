@@ -74,7 +74,7 @@ error: `Port` has a condition, which is not checked here yet
 64 | fun Port.next(): Port = self + 1
    |     ^^^^
    |
-help: for now a type with a condition is not checked as the receiver of an extension, as a type argument written at a call or of a trait that a type implements, on a `lazy` parameter or a `weak` field, in `main` or a function with an annotation, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as the receiver of an extension, as a type argument written at a call or of a trait that a type implements, on a `lazy` parameter or a `weak` field, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: this is never a `Low`: it is 1024
   --> type_condition_methods.dovy:66:29
    |

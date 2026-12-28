@@ -1146,6 +1146,8 @@ pub class MemoryDriver() : Driver {
         return Ok(Isolation.Serializable)
     }
 
+    override fun transactionOpen(): Bool = saved.count > 0
+
     var tables: List<Table> = []
     // The tables as they were at `begin`, to go back to at `rollback`.
     var saved: List<List<Table>> = []
@@ -1313,6 +1315,9 @@ pub class MemoryDriver() : Driver {
                 return Ok(Exec(0))
             }
             Stmt.Begin -> {
+                if saved.count > 0 {
+                    return Err(syntax("`begin` inside a transaction"))
+                }
                 saved.add(tables.map { it })
                 return Ok(Exec(0))
             }
@@ -1320,15 +1325,16 @@ pub class MemoryDriver() : Driver {
                 if saved.count == 0 {
                     return Err(syntax("`commit` with no transaction"))
                 }
-                saved = saved.take(saved.count - 1)
+                saved = []
                 return Ok(Exec(0))
             }
             Stmt.Rollback -> {
                 if saved.count == 0 {
                     return Err(syntax("`rollback` with no transaction"))
                 }
-                tables = saved[saved.count - 1].map { it }
-                saved = saved.take(saved.count - 1)
+                // Whatever savepoints are left.
+                tables = saved[0].map { it }
+                saved = []
                 return Ok(Exec(0))
             }
         }

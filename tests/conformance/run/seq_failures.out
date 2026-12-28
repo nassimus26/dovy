@@ -1,0 +1,8 @@
+[] lost after 0
+[1] lost after 1
+[1, 2] lost after 2
+[1, 2, 3] lost after 3
+lost after 2
+lost too
+Err(an error)
+[1, 2]

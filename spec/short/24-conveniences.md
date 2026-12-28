@@ -313,6 +313,8 @@ The same, written on a function:
 
 `timeout` stops the function when it takes too long, and undoes its changes.
 
+When a function called inside another's transaction fails, everything is undone, even if the caller ignores the error. With `Propagation.Nested`, only the part that failed is undone.
+
 ## Replicating between databases
 
 Keep the result of a query up to date in another service's database:

@@ -2407,7 +2407,9 @@ encoding/isStringTag	pub fun isStringTag ( tag : Int ) : Bool
 encoding/mediaType	pub fun mediaType ( format : Format ) : String
 encoding/wireId	pub fun wireId ( name : String ) : Int
 events/Held	pub shared class Held ( )
+events/Held.checks	pub get checks : Int
 events/Held.count	pub get count : Int
+events/Held.forget	pub fun forget ( waiting : Int , before : Int )
 events/On	pub annotation On ( phase : Phase = Phase . AfterCommit ) on Function
 events/Phase	pub enum Phase
 events/Phase.AfterCommit	AfterCommit
@@ -4199,6 +4201,7 @@ sql/Driver.keepsVersions	fun keepsVersions ( ) : Bool
 sql/Driver.pipeline	fun pipeline ( statements : List < Statement > ) : Result < List < Done > , DbError >
 sql/Driver.query	fun query ( text : String , params : List < SqlValue > ) : Result < Rows , DbError >
 sql/Driver.returnsKeys	fun returnsKeys ( ) : Bool
+sql/Driver.transactionOpen	fun transactionOpen ( ) : Bool
 sql/Exec	pub value Exec ( pub rows : Int , pub lastId : Int ? = null )
 sql/Grouped	pub value Grouped < T > ( query : Query < T > , key : Column < T > )
 sql/Grouped.avg	pub fun avg ( c : Column < T > ) : Result < Map < String , f64 > >
