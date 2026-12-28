@@ -49,23 +49,6 @@ class Kept<T: Show>(db: sql.Database) : Keeps<T> {
     pub fun count(): Int = rows(db)
 }
 
-// The annotation is on the default of the trait.
-trait Defaults {
-    fun base(): sql.Database
-    fun other(): Int
-
-    @Transactional
-    fun fill(n: Int): Result<Int> = put(base(), n)
-}
-
-open class Filled(pub let db: sql.Database) : Defaults {
-    pub fun base(): sql.Database = db
-    pub fun other(): Int = 0
-}
-
-class Below(d: sql.Database) : Filled(d) {
-}
-
 open class Base(internal let db: sql.Database) : Many {
     @Transactional
     pub open fun many(n: Int): Result<Int> = put(db, n)
@@ -132,13 +115,6 @@ fun main(): Result<Unit> {
 
     let k: any Keeps<Int> = Kept<Int>(db)
     print("generic: ${k.keep(3) is Ok} ${rows(db)}")
-
-    let f: any Defaults = Filled(db)
-    let g: any Defaults = Below(db)
-    show(db, "marked default", Filled(db).fill(2))
-    show(db, "marked default, any", f.fill(2))
-    show(db, "marked default, subclass", Below(db).fill(2))
-    show(db, "marked default, subclass, any", g.fill(2))
 
     let b: Base = Again(db)
     let c: any Many = Again(db)

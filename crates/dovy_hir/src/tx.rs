@@ -39,7 +39,9 @@ pub(crate) fn transactional(cx: &mut Cx, adts: &[AdtSyntax]) {
             .filter_map(|(n, m)| match m {
                 // One it has from its superclass is made there.
                 Member::Method(f)
-                    if cx.hir.has_builtin(Annotated::Func(*f), "Transactional") && !from_superclass(cx, id, n, *f) =>
+                    if matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { .. })
+                        && cx.hir.has_builtin(Annotated::Func(*f), "Transactional")
+                        && !from_superclass(cx, id, n, *f) =>
                 {
                     Some((n.clone(), *f))
                 }
@@ -64,16 +66,18 @@ pub(crate) fn transactional(cx: &mut Cx, adts: &[AdtSyntax]) {
     // A function that is not a method has no database to run on.
     let free: Vec<FuncId> = (0..cx.hir.funcs.len())
         .map(|i| FuncId(i as u32))
-        .filter(|f| matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Free))
+        .filter(|f| !matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { .. }))
         .filter(|f| cx.hir.has_builtin(Annotated::Func(*f), "Transactional"))
         .collect();
     for f in free {
         let span = cx.hir.funcs[f.0 as usize].span;
+        // Its default runs on whatever the class has, which it cannot name.
+        let of_trait = matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Trait { .. });
         cx.error(
             span.file,
             span.range,
             "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on",
-            None,
+            of_trait.then(|| "write it on the method of the class that implements the trait".into()),
         );
     }
 }
@@ -167,26 +171,14 @@ fn stand_in(cx: &mut Cx, id: AdtId, name: &str, f: FuncId, made: FuncId) {
             *g = made;
         }
     }
-    let owner = |cx: &Cx, g: FuncId| match cx.hir.funcs[g.0 as usize].kind {
-        FuncKind::Method { adt, .. } => Some(adt),
-        _ => None,
-    };
-    let theirs: Vec<FuncId> = cx
-        .hir
-        .overrides
-        .iter()
-        .filter(|(g, of)| **of == f && owner(cx, **g).is_some_and(|a| below[a.0 as usize]))
-        .map(|(g, _)| *g)
-        .collect();
+    let theirs: Vec<FuncId> = cx.hir.overrides.iter().filter(|(_, of)| **of == f).map(|(g, _)| *g).collect();
     for g in theirs {
         cx.hir.overrides.insert(g, made);
     }
     if let Some(of) = cx.hir.overrides.remove(&f) {
         cx.hir.overrides.insert(made, of);
     }
-    // The default of a trait is another class's too.
-    let default = matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Trait { .. });
-    if cx.hir.virtuals.remove(&f) || default && cx.hir.adts[id.0 as usize].open {
+    if cx.hir.virtuals.remove(&f) {
         cx.hir.virtuals.insert(made);
     }
 }

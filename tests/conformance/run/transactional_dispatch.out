@@ -9,10 +9,6 @@ read only, any: false 0
 mandatory: false 0
 mandatory, any: false 0
 generic: false 0
-marked default: false 0
-marked default, any: false 0
-marked default, subclass: false 0
-marked default, subclass, any: false 0
 subclass: false 0
 subclass, own method: false 0
 try

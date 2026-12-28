@@ -109,7 +109,7 @@ extend Collector {
             for name in members[a].keys {
                 let m = members[a][name] ?? continue
                 // One it has from its superclass is made there.
-                if m.kind == METHOD and hasBuiltin(ON_FUNC, m.id, 0, "Transactional") and not fromSuperclass(a, name, m.id) {
+                if m.kind == METHOD and ofClass(m.id) and hasBuiltin(ON_FUNC, m.id, 0, "Transactional") and not fromSuperclass(a, name, m.id) {
                     var i = 0
                     while i < marked.count and marked[i] < m.id {
                         i += 1
@@ -134,8 +134,11 @@ extend Collector {
         // A function that is not a method has no database to run on.
         var f = 0
         while f < program.funcs.count {
-            if program.funcs[f].kind == FuncKind.Free and hasBuiltin(ON_FUNC, f, 0, "Transactional") {
-                funcProblem(f, "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on")
+            if not ofClass(f) and hasBuiltin(ON_FUNC, f, 0, "Transactional") {
+                // A trait's default runs on whatever the class has, which it
+                // cannot name.
+                let help = if program.funcs[f].kind == FuncKind.Member then "write it on the method of the class that implements the trait" else ""
+                funcProblem(f, "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on", help)
             }
             f += 1
         }
@@ -165,6 +168,9 @@ extend Collector {
         return fallback
     }
 
+    // Whether `f` is a method of a type, not of a trait and not static.
+    fun ofClass(f: Int): Bool = program.funcs[f].kind == FuncKind.Method or program.funcs[f].kind == FuncKind.MutMethod
+
     fun superclassOf(id: Int): Int {
         let parent = program.adts[id].parent ?? return -1
         return program.types.adtOf(parent)
@@ -187,7 +193,6 @@ extend Collector {
     // The body stays out of the last: a subclass's method runs in its own
     // transaction.
     fun standIn(id: Int, name: String, f: Int, made: Int) {
-        var below = Set<Int>()
         var a = 0
         while a < program.adts.count {
             var at = a
@@ -195,7 +200,6 @@ extend Collector {
                 at = superclassOf(at)
             }
             if at == id {
-                below.add(a)
                 let def = program.adts[a]
                 var impls: List<Impl> = []
                 for i in def.impls {
@@ -212,7 +216,7 @@ extend Collector {
             a += 1
         }
         for g in program.overrides.keys.sorted() {
-            if program.overrides[g] == f and below.contains(program.funcs[g].owner) {
+            if program.overrides[g] == f {
                 program.overrides[g] = made
             }
         }
@@ -221,9 +225,7 @@ extend Collector {
             program.overrides.remove(f)
             program.overrides[made] = of
         }
-        // The default of a trait is another class's too.
-        let byDefault = program.funcs[f].kind == FuncKind.Member and program.adts[id].open
-        if program.virtuals.containsKey(f) or byDefault {
+        if program.virtuals.containsKey(f) {
             program.virtuals.remove(f)
             program.virtuals[made] = true
         }
