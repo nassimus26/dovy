@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Peers that say what no one asked for (chapter 17.5). An answer sent
+// before its request is never given to the next one: the client looks at a
+// kept connection first, without waiting, and opens another. A body that is
+// not of its `content-length` is refused by both sides of HTTP/2. The
+// servers here write their bytes by hand, in the clear.
+
+import http.{Client, ClientRequest, Response, Router, Server}
+import net.{TcpListener, TcpStream}
+import toml
+
+fun frame(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(payload.count >> 16)).add(
+        u8((payload.count >> 8) & 255),
+    ).add(u8(payload.count & 255))
+    out.add(u8(kind)).add(u8(flags))
+    out.addU32(stream, true)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+fun portOf(l: TcpListener): Int = l.localAddress().orFail("address").port
+
+fun hex(text: String): Bytes = Bytes.fromHex(text) ?? fail("bad hex")
+
+// The answer `text` on `stream`.
+fun answer(stream: Int, text: String): Bytes =
+    frame(1, 4, stream, hex("88")) + frame(0, 1, stream, text.bytes())
+
+fun plain(text: String): Bytes =
+    "HTTP/1.1 200 OK\r\nContent-Length: ${text.byteCount}\r\n\r\n$text".bytes()
+
+// Reads until the next request is there; false at the end.
+fun asked(conn: TcpStream, h2: Bool, got: inout Bytes): Bool {
+    while true {
+        if not h2 and not got.isEmpty {
+            got = Bytes.empty()
+            return true
+        }
+        // The preface, then the frames up to the headers of a request.
+        var at = if got.count >= 24 and got[0] == u8(0x50) { 24 } else { 0 }
+        while h2 and at + 9 <= got.count and at + 9 + (got.readU32(at, true) >> 8) <= got.count {
+            let kind = got[at + 3]
+            at += 9 + (got.readU32(at, true) >> 8)
+            if kind == u8(1) {
+                got = got.drop(at)
+                return true
+            }
+        }
+        if got.count < 24 or at > 24 {
+            got = got.drop(at)
+        }
+        let more = conn.read().ok() ?? return false
+        if more.isEmpty {
+            return false
+        }
+        got = got + more
+    }
+    return false
+}
+
+// Two connections: the first one answers its first request with `first`,
+// then says `late` a moment after; the second one answers with `right`.
+fun evil(listener: TcpListener, first: Bytes, late: Bytes, right: Bytes, h2: Bool) {
+    for n in 0..<2 {
+        let conn = listener.accept().orFail("accept")
+        var got = Bytes.empty()
+        var answered = false
+        while asked(conn, h2, &got) {
+            if n > 0 or not answered {
+                _ = conn.write(if n > 0 then right else first)
+            }
+            if n == 0 and not answered and not late.isEmpty {
+                sleep(20ms)
+                _ = conn.write(late)
+            }
+            answered = true
+        }
+        conn.close()
+    }
+}
+
+fun shown(client: Client, url: String): String {
+    let r = timeout(3s) { client.get(url) } ?? return "nothing in 3 s"
+    return match r {
+        Ok(a)  -> a.bodyText().ok() ?? "no text"
+        Err(e) -> "error"
+    }
+}
+
+fun twice(what: String, first: Bytes, late: Bytes, right: Bytes, h2: Bool, rest: Duration) {
+    let listener = TcpListener.bind("127.0.0.1", 0).orFail("bind")
+    let url = "http://127.0.0.1:${portOf(listener)}/"
+    let serving = async { evil(listener, first, late, right, h2) }
+    let client = Client(priorKnowledge = h2)
+    let one = shown(client, url)
+    sleep(rest)
+    let two = shown(client, url)
+    print("$what: $one, $two, ${client.opened} connections")
+    client.close()
+    if client.opened < 2 {
+        TcpStream.connect("127.0.0.1", portOf(listener)).orFail("connect").close()
+    }
+    await serving
+    listener.close()
+}
+
+// What the server says to a POST that announces 50 bytes and sends 10: the
+// kind of each frame but its settings and windows.
+fun shortBody(): String {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 1).bind().orFail("bind")
+    let port = server.port
+    let router = Router().post("/") { req -> Response.text("${req.body.count} bytes") }
+    let serving = async { server.serve(router, connections = 1) }
+    let conn = TcpStream.connect("127.0.0.1", port).orFail("connect")
+    let out = ByteBuffer()
+    out.addText("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    out.addBytes(frame(4, 0, 0, Bytes.empty()))
+    for (id, length) in [(1, "50"), (3, "10")] {
+        out.addBytes(frame(1, 4, id, hex("8386840f0d02") + length.bytes()))
+        out.addBytes(frame(0, 1, id, "0123456789".bytes()))
+    }
+    conn.write(out.toBytes()).orFail("write")
+    var got = Bytes.empty()
+    var said: List<String> = []
+    while said.count < 2 {
+        let more = conn.read().orFail("read")
+        if more.isEmpty {
+            break
+        }
+        got = got + more
+        var at = 0
+        while at + 9 <= got.count and at + 9 + (got.readU32(at, true) >> 8) <= got.count {
+            let kind = Int(got[at + 3])
+            let id = got.readU32(at + 5, true)
+            if kind == 1 or kind == 3 {
+                said.add("stream $id ${if kind == 1 then "answered" else "reset"}")
+            }
+            at += 9 + (got.readU32(at, true) >> 8)
+        }
+        got = got.drop(at)
+    }
+    conn.close()
+    (await serving).orFail("serve")
+    return said.sorted().join(", ")
+}
+
+fun main() {
+    let none = Bytes.empty()
+    twice(
+        "HTTP/1.1, two answers at once",
+        plain("one") + plain("evil"),
+        none,
+        plain("two"),
+        false,
+        0ms,
+    )
+    twice("HTTP/1.1, one more later", plain("one"), plain("evil"), plain("two"), false, 100ms)
+
+    let settings = frame(4, 0, 0, none)
+    let right = settings + answer(1, "two")
+    twice(
+        "HTTP/2, a stream not open",
+        settings + answer(1, "one") + answer(3, "evil"),
+        none,
+        right,
+        true,
+        0ms,
+    )
+    twice(
+        "HTTP/2, the same later",
+        settings + answer(1, "one"),
+        answer(3, "evil"),
+        right,
+        true,
+        100ms,
+    )
+    let bye = frame(7, 0, 0, hex("0000000100000000"))
+    twice("HTTP/2, the server leaves", settings + answer(1, "one"), bye, right, true, 100ms)
+    let long = settings + frame(1, 4, 1, hex("880f0d023530")) + frame(0, 1, 1, "0123456789".bytes())
+    twice("HTTP/2, 10 bytes of 50", long, none, right, true, 0ms)
+    print(shortBody())
+
+    // Several requests of one `sendAll`, one after the other.
+    let listener = TcpListener.bind("127.0.0.1", 0).orFail("bind")
+    let url = "http://127.0.0.1:${portOf(listener)}/"
+    let serving = async { evil(listener, plain("one") + plain("evil"), none, plain("two"), false) }
+    let client = Client()
+    let all =
+        client.sendAll([ClientRequest("GET", url), ClientRequest("GET", url)]).orFail("sendAll")
+    print(all.map({ r -> r.bodyText().ok() ?? "no text" }))
+    client.close()
+    if client.opened < 2 {
+        TcpStream.connect("127.0.0.1", portOf(listener)).orFail("connect").close()
+    }
+    await serving
+
+    for text in [
+        "0xfffffffffffffffff",
+        "0b1${"0".repeat(63)}",
+        "0o7777777777777777777777",
+        "0x",
+        "0x7fffffffffffffff",
+    ] {
+        print(toml.parse("a = $text"))
+    }
+}
