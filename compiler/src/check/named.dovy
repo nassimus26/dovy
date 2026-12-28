@@ -715,10 +715,10 @@ extend BodyCk {
         if help != "" {
             for (i, v) in f.args.indexed() {
                 let shown = match v.kind {
-                    GIVEN_TEXT -> "\"${v.text}\""
+                    GIVEN_TEXT   -> "\"${v.text}\""
                     GIVEN_NUMBER -> "${v.number}"
-                    GIVEN_FLAG -> if v.number != 0 then "true" else "false"
-                    else -> "..."
+                    GIVEN_FLAG   -> if v.number != 0 then "true" else "false"
+                    else         -> "..."
                 }
                 help = help.replace("{${def.params[i].name}}", shown)
             }

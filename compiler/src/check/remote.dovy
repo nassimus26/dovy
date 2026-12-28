@@ -4,8 +4,8 @@
 // `Result<R, RemoteError>` (check/remote.rs of the compiler written in
 // Rust).
 
-import types.{Type, TypeKind, UNIT, ERROR, STR, BOOL, adtType}
 import hir.{ITEM_FUNC, ITEM_ADT, MEMBER_METHOD, Vis, Param}
+import types.{Type, TypeKind, UNIT, ERROR, STR, BOOL, adtType}
 
 extend BodyCk {
     // The type `name` of the `cluster` package, or -1.
@@ -70,7 +70,14 @@ extend BodyCk {
 
     // A call of `f`, the expansion of reflective `template` for `targs`
     // when it is one, or of `template` with `targs`; -1 after an error.
-    internal fun clusterCall(template: Int, targs: List<Type>, args: List<Int>, t: Type, start: Int, end: Int): Int {
+    internal fun clusterCall(
+        template: Int,
+        targs: List<Type>,
+        args: List<Int>,
+        t: Type,
+        start: Int,
+        end: Int,
+    ): Int {
         let x = self.expandFor(template, targs, start, end)
         if x == -1 {
             return -1
@@ -100,7 +107,15 @@ extend BodyCk {
 
     // `recv.name(args)` where `recv` is a `Remote<T>` and `name` is not a
     // member of `Remote` itself.
-    internal fun remoteCall(recv: Int, target: Type, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
+    internal fun remoteCall(
+        recv: Int,
+        target: Type,
+        name: String,
+        nameAt: Int,
+        args: List<Int>,
+        start: Int,
+        end: Int,
+    ): Int {
         if target.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -118,7 +133,11 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         if ck.cx.member(adt, "__remoteCall") == null {
-            error(nameAt, "`$shown` is not published, so `$name` cannot be called on it remotely", help = "declare it as a `shared class` without type parameters, in a file that imports `cluster`")
+            error(
+                nameAt,
+                "`$shown` is not published, so `$name` cannot be called on it remotely",
+                help = "declare it as a `shared class` without type parameters, in a file that imports `cluster`",
+            )
             return errorExpr(start, end)
         }
         if ck.cx.member(adt, name) == null {
@@ -579,11 +598,11 @@ extend BodyCk {
         }
         let elem = recvArgs[0]
         let name = match method {
-            "count" -> "countRemote"
-            "join" -> "joinRemote"
+            "count"    -> "countRemote"
+            "join"     -> "joinRemote"
             "leftJoin" -> "leftJoinRemote"
             "fullJoin" -> "fullJoinRemote"
-            else -> "collectRemote"
+            else       -> "collectRemote"
         }
         let func = self.clusterFunc(name)
         if func < 0 {
@@ -768,22 +787,22 @@ extend BodyCk {
         let n = sent.count
         let text = tree.textOf(written)
         let step = match method {
-            "map" -> ".map($text)"
-            "filter" -> ".filter($text)"
+            "map"     -> ".map($text)"
+            "filter"  -> ".filter($text)"
             "flatMap" -> ".flatMap($text)"
-            else -> ""
+            else      -> ""
         }
         if fusing {
             ops.add(step)
         }
         let t = self.shownQualified(elem, bind, true)
         let op = match method {
-            "map" -> "__part$chain$step"
-            "filter" -> "__part$chain$step"
+            "map"     -> "__part$chain$step"
+            "filter"  -> "__part$chain$step"
             "flatMap" -> "__part$chain$step"
             "groupBy" -> "$bind.bucketGroups(__part, $text, __count)"
-            "keyBy" -> "$bind.keyPart(__part, $text)"
-            else -> "$bind.oneOrNone(__part.reduce($text))"
+            "keyBy"   -> "$bind.keyPart(__part, $text)"
+            else      -> "$bind.oneOrNone(__part.reduce($text))"
         }
         // `groupBy` buckets: it takes the number of buckets after the
         // partition.
@@ -801,8 +820,8 @@ extend BodyCk {
             "reduce" -> elemHere
             "sortBy" -> elemHere
             "filter" -> elemHere
-            "keyBy" -> types.app(self.clusterAdt("Keyed"), [blockRet, elem])
-            else -> if types.argsOf(ty(call)).count > 0 then types.argsOf(ty(call))[0] else out
+            "keyBy"  -> types.app(self.clusterAdt("Keyed"), [blockRet, elem])
+            else     -> if types.argsOf(ty(call)).count > 0 then types.argsOf(ty(call))[0] else out
         }
         let listTy = types.app(preludeAdt("List"), [sentElem])
         let bytesTy = program.funcs[encode].ret

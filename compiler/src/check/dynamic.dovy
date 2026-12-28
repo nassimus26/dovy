@@ -3,9 +3,9 @@
 // value to `dyn` calls the prelude's reflective `__toDyn`, expanded for
 // the value's type (check/dynamic.rs of the compiler written in Rust).
 
+import hir.{ITEM_FUNC, MEMBER_METHOD}
 import syntax.{Kind}
 import types.{Type, TypeKind, BOOL, STR, NULL, ERROR, adtType}
-import hir.{ITEM_FUNC, MEMBER_METHOD}
 
 extend BodyCk {
     // The prelude's function `name`, or -1.
@@ -194,7 +194,6 @@ extend BodyCk {
         return body.exprs.count - 1
     }
 }
-
 
 extend BodyCk {
     // `d as T` on a `dyn`: the value `__dynConvert<T>` makes of it (a

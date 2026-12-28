@@ -677,6 +677,12 @@ fun liveness(program: Program, func: Function): List<Set<Int>> {
     return live
 }
 
+// Whether `s` calls a function of the program.
+fun isProgramCall(s: Stmt): Bool = match s {
+    Stmt.Call(_, callee, _) -> callee is Callee.Func or callee is Callee.Indirect
+    else                    -> false
+}
+
 // The blocks from which every path ends in an `unreachable` that no call
 // leads to: code lowering knows never runs, such as what follows the
 // binding of a `Never` value.
@@ -1771,6 +1777,11 @@ class Prover(program: Program, func: Function, pass: String) {
                 raise(givenAway(st, s.kind, pos, born), s.unwind, pos, &out)
             }
             if not stmt(st, s.kind, s.unwind, pos, born, &out) {
+                return out
+            }
+            // A call of a function that never returns ends the path: what is
+            // held here is let go of as it fails, which was looked at above.
+            if si + 1 == blk.stmts.count and blk.term is Terminator.Unreachable and isProgramCall(s.kind) {
                 return out
             }
             let gone = dead[b][si]

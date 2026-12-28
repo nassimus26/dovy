@@ -9,10 +9,12 @@ mod autoshard;
 mod compiles;
 mod contract;
 mod dynamic;
+mod each;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 pub(crate) mod flow;
 mod infer;
+mod inside;
 pub(crate) mod known;
 mod lanes;
 mod late;
@@ -42,6 +44,7 @@ use crate::collect::{
     Cx, Item, Member, Progress, RetState, Source, Vis, child, initializer, name_of, token, written_type,
 };
 use crate::incremental;
+use crate::within::Within;
 use crate::{
     AdtId, AdtKind, BinOp, Body, Builtin, Expr, ExprId, ExprKind, FuncId, FuncKind, IntTy, InterpPart, Lit, LocalDef,
     LocalId, Logic, ParamId, Span, Stmt, TraitId, TraitRef, Ty, UnOp,
@@ -657,7 +660,16 @@ struct BodyCk<'a> {
     parts: std::collections::HashMap<ExprId, unmet::Part>,
     /// The arguments that `T.checked` tests before it makes the value.
     settled: std::collections::HashSet<ExprId>,
+    /// The arguments of a value made for a decoder: what is inside them is
+    /// tested just before.
+    trusted: std::collections::HashSet<ExprId>,
     met: Vec<(LocalId, u32)>,
+    /// The conditions of the types written on variables and on the
+    /// parameters of lambdas, those of the results of local functions, and
+    /// what `inside.rs` finds that a value meets (32.2).
+    written: Vec<(LocalId, Within)>,
+    gives_written: std::collections::HashMap<ExprId, Within>,
+    known_of: std::collections::HashMap<ExprId, u32>,
     /// The statements that check what a callee requires, and the values
     /// that must meet what the function ensures (32.6), each with the
     /// temporary of its check.
@@ -871,6 +883,7 @@ impl<'a> BodyCk<'a> {
             asks: Vec::new(),
             parts: Default::default(),
             settled: Default::default(),
+            trusted: Default::default(),
             pledges: std::collections::HashMap::new(),
             ends: std::collections::HashMap::new(),
             gives: std::collections::HashSet::new(),
@@ -879,6 +892,9 @@ impl<'a> BodyCk<'a> {
             moves: Vec::new(),
             pledged: std::collections::HashSet::new(),
             met: Vec::new(),
+            written: Vec::new(),
+            gives_written: Default::default(),
+            known_of: Default::default(),
             teaches: None,
             result_block: false,
             arm_rests: Vec::new(),
@@ -1398,8 +1414,9 @@ impl<'a> BodyCk<'a> {
                         ok = false;
                         continue;
                     };
+                    let mut whole = Within::default();
                     let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
-                        Some(t) => self.cx.resolve_type(self.file, &t, self.self_adt),
+                        Some(t) => self.written_whole(&t, &mut whole),
                         None => match want.as_ref().and_then(|(wp, _)| wp.get(i).copied().flatten()) {
                             Some(t) => t,
                             None if !ok => Ty::Error,
@@ -1415,12 +1432,14 @@ impl<'a> BodyCk<'a> {
                         },
                     };
                     let l = self.add_local(format!("__arg{i}"), ty, false, false);
+                    self.keeps(l, whole);
                     params.push(l);
                     taken_apart.push((pat, ty, l));
                     continue;
                 };
+                let mut whole = Within::default();
                 let ty = match p.children().find(|n| crate::collect::is_type_node(n.kind())) {
-                    Some(t) => self.cx.resolve_type(self.file, &t, self.self_adt),
+                    Some(t) => self.written_whole(&t, &mut whole),
                     None => match want.as_ref().and_then(|(wp, _)| wp.get(i).copied().flatten()) {
                         Some(t) => t,
                         // Reported above: the lambda has too many parameters.
@@ -1438,6 +1457,7 @@ impl<'a> BodyCk<'a> {
                 };
                 let l = self.add_local(name.0, ty, false, false);
                 self.body.locals[l.0 as usize].def = Some(name.1);
+                self.keeps(l, whole);
                 params.push(l);
             }
         }
@@ -3545,7 +3565,7 @@ impl<'a> BodyCk<'a> {
                     "declare the function at the top level of the file",
                 );
                 ok = false;
-                written.push((pname, prange, Ty::Error));
+                written.push((pname, prange, Ty::Error, Within::default()));
                 continue;
             }
             if initializer(&p).is_some() {
@@ -3555,7 +3575,7 @@ impl<'a> BodyCk<'a> {
                     "declare the function at the top level of the file, or pass the value at each call",
                 );
                 ok = false;
-                written.push((pname, prange, Ty::Error));
+                written.push((pname, prange, Ty::Error, Within::default()));
                 continue;
             }
             let Some(t) = written_type(&p) else {
@@ -3565,16 +3585,18 @@ impl<'a> BodyCk<'a> {
                     format!("write it: `{pname}: Type`"),
                 );
                 ok = false;
-                written.push((pname, prange, Ty::Error));
+                written.push((pname, prange, Ty::Error, Within::default()));
                 continue;
             };
-            let ty = self.cx.resolve_type(self.file, &t, self.self_adt);
+            let mut whole = Within::default();
+            let ty = self.written_whole(&t, &mut whole);
             ok &= ty != Ty::Error;
-            written.push((pname, prange, ty));
+            written.push((pname, prange, ty, whole));
         }
+        let mut gives = Within::default();
         let declared = child(node, RET_TYPE)
             .and_then(|r| r.children().find(|n| crate::collect::is_type_node(n.kind())))
-            .map(|t| self.cx.resolve_type(self.file, &t, self.self_adt));
+            .map(|t| self.written_whole(&t, &mut gives));
         let block = child(&body, BLOCK).filter(|_| token(&body, EQ).is_none());
         // A block body without a written type returns `Unit`, as at the
         // top level; `= expr` infers it.
@@ -3587,9 +3609,10 @@ impl<'a> BodyCk<'a> {
         let start = self.body.locals.len() as u32;
         self.scopes.push();
         let mut params = Vec::new();
-        for (pname, prange, ty) in written {
+        for (pname, prange, ty, whole) in written {
             let l = self.add_local(pname, ty, false, false);
             self.body.locals[l.0 as usize].def = Some(prange);
+            self.keeps(l, whole);
             params.push(l);
         }
         let outer_ret = self.ret.replace(want_ret.unwrap_or(Ty::Error));
@@ -3624,11 +3647,37 @@ impl<'a> BodyCk<'a> {
         let ptys: Vec<Ty> = params.iter().map(|p| self.body.locals[p.0 as usize].ty).collect();
         let ty = self.cx.hir.fn_(ptys, ret);
         let end = self.body.locals.len() as u32;
-        Some(self.alloc(
+        let made = self.alloc(
             ExprKind::Lambda { params, body: root, captures: frame.captures, locals: (start, end) },
             ty,
             range,
-        ))
+        );
+        if !gives.is_none() {
+            self.gives_written.insert(made, gives);
+        }
+        Some(made)
+    }
+
+    /// The type written at `node`, and its conditions, in `whole`.
+    fn written_whole(&mut self, node: &SyntaxNode, whole: &mut Within) -> Ty {
+        // Whether a declaration has such a type does not depend on the
+        // bodies already checked.
+        let parts = self.cx.hir.parts;
+        let (ty, w) = self.cx.resolve_whole(self.file, node, self.self_adt);
+        self.cx.hir.parts = parts;
+        *whole = w;
+        ty
+    }
+
+    /// The local `l` is of a type with the conditions `whole`.
+    fn keeps(&mut self, l: LocalId, whole: Within) {
+        if whole.is_none() {
+            return;
+        }
+        if let Some(c) = whole.own {
+            self.meets(l, c);
+        }
+        self.written.push((l, whole));
     }
 
     /// `use name = init`: a `let` whose value is closed when the block
@@ -3736,19 +3785,13 @@ impl<'a> BodyCk<'a> {
             WILDCARD_PAT => None,
             _ => return self.destructuring_let(node, &pat, mutable),
         };
-        // `let p: Port = e`: a variable that is given its value keeps the
-        // condition of its type (32.2).
-        let plain = initializer(node).is_none();
-        let (declared, cond) = match written_type(node) {
-            Some(t) if plain => (Some(self.cx.resolve_type(self.file, &t, self.self_adt)), None),
-            Some(t) => {
-                let (ty, cond) = self.cx.resolve_with_cond(self.file, &t, self.self_adt);
-                (Some(ty), cond)
-            }
-            None => (None, None),
-        };
+        // `let p: Port = e`: a variable keeps the condition of its type
+        // (32.2).
+        let mut whole = Within::default();
+        let declared = written_type(node).map(|t| self.written_whole(&t, &mut whole));
+        let cond = whole.own;
         let Some(init) = initializer(node) else {
-            return self.deferred_let(node, name, declared, mutable);
+            return self.deferred_let(node, name, declared, whole, mutable);
         };
         let init = match declared {
             Some(t) => self.expr(&init, Expect::Ty(t)),
@@ -3790,6 +3833,10 @@ impl<'a> BodyCk<'a> {
         if let Some(c) = given {
             self.meets(local, c);
         }
+        // The type written says what the variable keeps, even nothing.
+        if declared.is_some() {
+            self.written.push((local, whole));
+        }
         if !mutable {
             self.tag_from(local, init);
         }
@@ -3812,6 +3859,7 @@ impl<'a> BodyCk<'a> {
         node: &SyntaxNode,
         name: Option<(String, TextRange)>,
         declared: Option<Ty>,
+        whole: Within,
         mutable: bool,
     ) -> Option<Stmt> {
         let range = node.text_range();
@@ -3849,6 +3897,8 @@ impl<'a> BodyCk<'a> {
         let local = self.add_local(name, held, false, false);
         self.body.locals[local.0 as usize].def = Some(nrange);
         self.deferred.push((local, ty));
+        let whole = if nullable { whole } else { Within::of(None, vec![whole]) };
+        self.keeps(local, whole);
         if !nullable {
             // Read as `T`: the check proves it is assigned by then.
             self.narrow.push((local, ty));

@@ -3426,6 +3426,30 @@ pub fun __marking(): Bool {
     return c.marks != null
 }
 
+// What was noted before a body runs.
+value __Noted(
+    constraints: Int,
+    rules: Int,
+    scopes: Int,
+    marks: Int,
+    unmade: Bool,
+    unmadeType: String,
+)
+
+fun __notedIn(c: __Collected): __Noted =
+    __Noted(c.constraints.count, c.rules.count, c.scopes.count, c.marks?.count ?? 0, c.unmade, c.unmadeType)
+
+// The body that ran since `was` failed, and its caller goes on without it:
+// what it made is gone, and so is what that broke.
+fun __forgetSince(c: __Collected, was: __Noted) {
+    c.constraints = c.constraints.take(was.constraints)
+    c.rules = c.rules.take(was.rules)
+    c.scopes = c.scopes.take(was.scopes)
+    c.marks = c.marks?.take(was.marks)
+    c.unmade = was.unmade
+    c.unmadeType = was.unmadeType
+}
+
 pub fun __noteMark(name: String, mark: Int) {
     let c = __collecting.get() ?? return
     var marks = c.marks ?? return
@@ -3477,7 +3501,12 @@ pub fun __collect<R>(into: __Collected, body: () -> R): R = __collecting.with(in
 /// request, not for control flow.
 pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
     var out = List<T>()
+    let told = __collecting.get()
+    let was = if told == null then null else __notedIn(told)
     let failure = runCaught { out.add(body()) } ?? return Ok(out[0])
+    if told != null and was != null {
+        __forgetSince(told, was)
+    }
     return Err(failure)
 }
 

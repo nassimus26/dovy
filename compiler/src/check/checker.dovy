@@ -15,7 +15,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, 
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS, ITEM_FACT, Tags}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 import hir.{ON_PARAM, SITE_PARAM, CHECKS, namesSwapped}
-import hir.{article}
+import hir.{article, Within, within}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -1142,6 +1142,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The distributed `map`, `filter` and `flatMap` calls of the body, by
     // their expression, which a following one may fuse with.
     internal var fusable: Map<Int, Fusable> = [:]
+    // The conditions of the types written on variables and on the
+    // parameters of lambdas, those of the results of local functions, what
+    // `inside.dovy` finds that a value meets, and the arguments of a value
+    // made for a decoder, tested just before (32.2).
+    internal var writtenOn: Map<Int, Within> = [:]
+    internal var givesWritten: Map<Int, Within> = [:]
+    internal var knownOf: Map<Int, Int> = [:]
+    internal var trusted: Set<Int> = Set()
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
     // The element indices down to the target of a destructuring assignment.
@@ -1532,7 +1540,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             finishInferred(root)
             body.root = root
         } else if source.kind == SOURCE_FIELD_SETTER {
-            // `self.name = value` (5.3).
+            // `self.name = value` (5.3), at the trait it is made for.
+            let start = max(ck.cx.getterAt(selfAdt, func, false), 0)
+            let end = max(ck.cx.getterAt(selfAdt, func, true), start)
             let t = fieldTy(selfAdt, source.node) ?? ERROR
             let v = addLocal("value", t, false, false)
             body.params.add(v)
@@ -1541,14 +1551,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if asked >= 0 {
                 self.meets(v, asked)
             }
-            let base = localExpr(selfLocal, 0, 0)
-            let target = alloc(E_FIELD, t, 0, 0)
+            let base = localExpr(selfLocal, start, end)
+            let target = alloc(E_FIELD, t, start, end)
             target.a = base
             target.b = source.node
             let targetId = body.exprs.count - 1
-            let value = localExpr(v, 0, 0)
+            let value = localExpr(v, start, end)
             self.holdAssigned(targetId, value)
-            let blk = alloc(E_BLOCK, UNIT, 0, 0)
+            let blk = alloc(E_BLOCK, UNIT, start, end)
             blk.stmts = [Stmt(S_ASSIGN, targetId, value, -1)]
             blk.a = -1
             body.root = body.exprs.count - 1
@@ -1904,7 +1914,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                     let t = if typed then declared else if init >= 0 then ty(init) else ERROR
                     let old = program.adts[adt].fields[next]
-                    program.adts[adt].fields[next] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond)
+                    program.adts[adt].fields[next] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond, old.parts)
                     let l = addLocal(name, t, old.mutable, false)
                     if old.cond >= 0 {
                         self.meets(l, old.cond)
@@ -2261,7 +2271,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if t.kind != TypeKind.Error and list >= 0 {
                 slot = types.app(list, [t])
                 let old = program.adts[adt].fields[index]
-                program.adts[adt].fields[index] = FieldDef(old.name, slot, old.mutable, old.isWeak, old.cond)
+                program.adts[adt].fields[index] = FieldDef(old.name, slot, old.mutable, old.isWeak, old.cond, old.parts)
             }
         }
         alloc(E_LIST_LIT, slot, start, end)
@@ -2294,7 +2304,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let slot = types.app(list, [t])
         let old = program.adts[selfAdt].fields[field]
-        program.adts[selfAdt].fields[field] = FieldDef(old.name, slot, old.mutable, old.isWeak, old.cond)
+        program.adts[selfAdt].fields[field] = FieldDef(old.name, slot, old.mutable, old.isWeak, old.cond, old.parts)
         let isEmpty = ck.cx.member(list, "isEmpty") ?? return
         let get = ck.cx.member(list, "get") ?? return
         if isEmpty.kind != MEMBER_GETTER or get.kind != MEMBER_METHOD {
@@ -2737,13 +2747,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let tn = ck.cx.writtenTypeOf(tree, node)
         let i = initializer(tree, node)
-        // `let p: Port = e`: a variable that is given its value keeps the
-        // condition of its type (32.2).
-        let held = tn >= 0 and i >= 0
-        let declared: Type? = if tn >= 0 then resolve(tn, held) else null
-        let cond = if held then ck.cx.condFound() else -1
+        // `let p: Port = e`: a variable keeps the condition of its type
+        // (32.2).
+        let declared: Type? = if tn >= 0 then self.resolveWhole(tn) else null
+        let whole = if tn >= 0 then ck.cx.wholeFound() else Within()
+        let cond = whole.own
         if i < 0 {
-            return self.deferredLet(node, name, nameAt, declared, mutable)
+            return self.deferredLet(node, name, nameAt, declared, whole, mutable)
         }
         let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
         var given = -1
@@ -2770,6 +2780,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         defineAt(local, nameNode(pat))
         if given >= 0 {
             self.meets(local, given)
+        }
+        // The type written says what the variable keeps, even nothing.
+        if declared != null {
+            writtenOn[local] = whole
         }
         if mutable and body.exprs[init].kind == E_FIELD {
             let adt = types.adtOf(ty(body.exprs[init].a))
@@ -4259,7 +4273,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 let t = types.subst(raw, binds)
                 let old = program.adts[adt].fields[index]
-                program.adts[adt].fields[index] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond)
+                program.adts[adt].fields[index] = FieldDef(old.name, t, old.mutable, old.isWeak, old.cond, old.parts)
                 return t
             }
         }
@@ -6040,8 +6054,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         continue
                     }
                     var pt = ERROR
+                    var whole = Within()
                     if patType >= 0 {
-                        pt = resolve(patType)
+                        pt = self.resolveWhole(patType)
+                        whole = ck.cx.wholeFound()
                     } else {
                         var given: Type? = null
                         if wp != null and i - 1 < wp.count {
@@ -6055,6 +6071,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         }
                     }
                     let l = addLocal("__arg${i - 1}", pt, false, false)
+                    self.keeps(l, whole)
                     params.add(l)
                     takenApart.add(TakenApart(pat, pt, l))
                     continue
@@ -6068,8 +6085,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                         break
                     }
                 }
+                var whole = Within()
                 if typeNode >= 0 {
-                    t = resolve(typeNode)
+                    t = self.resolveWhole(typeNode)
+                    whole = ck.cx.wholeFound()
                 } else {
                     var given: Type? = null
                     if wp != null and i - 1 < wp.count {
@@ -6084,6 +6103,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 }
                 params.add(addLocal(n, t, false, false))
                 defineAt(params[params.count - 1], nameNode(bp))
+                self.keeps(params[params.count - 1], whole)
             }
         }
         let outerRet = ret
@@ -10022,6 +10042,31 @@ internal value TakenApart(internal pat: Int, internal ty: Type, internal local: 
 extend BodyCk {
     // `fun name(p: T): R { ... }` in a body: a `let` of a lambda with the
     // written types, in scope from the next statement on (3.7).
+    // The type written at `node`, whose conditions `wholeFound` gives.
+    internal fun resolveWhole(node: Int): Type {
+        if metaTypes.count > 0 or bindings.count > 0 {
+            let m = self.metaType(node)
+            if m != null {
+                ck.cx.clearCond()
+                return m
+            }
+            let t = ck.cx.resolveWhole(file, tree, node, scope, selfAdt, self.metaHook())
+            return if bindings.count > 0 then types.subst(t, bindings) else t
+        }
+        return ck.cx.resolveWhole(file, tree, node, scope, selfAdt, null)
+    }
+
+    // The local `l` is of a type with the conditions `whole`.
+    internal fun keeps(l: Int, whole: Within) {
+        if whole.isNone {
+            return
+        }
+        if whole.own >= 0 {
+            self.meets(l, whole.own)
+        }
+        writtenOn[l] = whole
+    }
+
     internal fun localFunction(node: Int): Stmt? {
         let name = self.nameOf(node) ?? return null
         let nameAt = self.tree.starts[self.nameNode(node)]
@@ -10072,6 +10117,7 @@ extend BodyCk {
         var names: List<String> = []
         var types: List<Type> = []
         var nameNodes: List<Int> = []
+        var wholes: Map<Int, Within> = [:]
         let pl = tree.child(node, Kind.PARAM_LIST)
         if pl >= 0 {
             for p in tree.nodes(pl) {
@@ -10105,20 +10151,23 @@ extend BodyCk {
                     types.add(ERROR)
                     continue
                 }
-                let t = self.resolve(tn)
+                let t = self.resolveWhole(tn)
                 if t.kind == TypeKind.Error {
                     ok = false
                 }
+                wholes[names.count] = self.ck.cx.wholeFound()
                 names.add(pname)
                 types.add(t)
             }
         }
         var declared: Type? = null
+        var gives = Within()
         let rt = tree.child(node, Kind.RET_TYPE)
         if rt >= 0 {
             for c in tree.nodes(rt) {
                 if self.isTypeKind(tree.kinds[c]) {
-                    declared = self.resolve(c)
+                    declared = self.resolveWhole(c)
+                    gives = self.ck.cx.wholeFound()
                     break
                 }
             }
@@ -10144,6 +10193,7 @@ extend BodyCk {
         while i < names.count {
             params.add(self.addLocal(names[i], types[i], false, false))
             self.defineAt(params[i], nameNodes[i])
+            self.keeps(params[i], wholes[i] ?? Within())
             i += 1
         }
         let outerRet = self.ret
@@ -10185,6 +10235,9 @@ extend BodyCk {
         e.places = captures
         e.b = first
         e.c = self.body.locals.count
+        if not gives.isNone {
+            self.givesWritten[self.body.exprs.count - 1] = gives
+        }
         return self.body.exprs.count - 1
     }
 }
@@ -10193,7 +10246,7 @@ extend BodyCk {
     // `let x: T` with no value: assigned later, once on each path, before
     // it is read (3.1). It is kept as a `T?` that starts as `null` and is
     // read as `T`, which `checkAssigned` proves sound when the body is done.
-    internal fun deferredLet(node: Int, name: String?, nameAt: Int, declared: Type?, mutable: Bool): Stmt? {
+    internal fun deferredLet(node: Int, name: String?, nameAt: Int, declared: Type?, whole: Within, mutable: Bool): Stmt? {
         let n = name ?? {
             self.error(self.tree.starts[node], "`let _` needs a value")
             return null
@@ -10220,6 +10273,7 @@ extend BodyCk {
         }
         self.deferred.add(local)
         self.deferredTys.add(t)
+        self.keeps(local, if nullable then whole else within(-1, [whole]))
         if not nullable {
             // Read as `T`: the check proves it is assigned by then.
             self.narrow.add(Fact(local, t))

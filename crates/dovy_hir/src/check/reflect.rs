@@ -13,6 +13,7 @@ use crate::collect::{Cx, Item, RetState, Vis};
 use crate::comptime::{Interp, V};
 use crate::formats::last_name;
 use crate::reflect::{EXPANSION_LIMIT, Expansion, NESTING_LIMIT, Site};
+use crate::within::Within;
 use crate::{AdtId, AdtKind, ExprId, ExprKind, FuncDef, FuncId, Lit, PatKind, Stmt, TraitRef, Ty};
 
 /// Something that exists only while the compiler checks the program.
@@ -1469,7 +1470,7 @@ impl BodyCk<'_> {
                 }
                 (Meta::VariantField { adt, variant, index, .. }, "__told") => {
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].clone();
-                    let part = super::unmet::Part { name: field.name, hidden: false };
+                    let part = self.variant_part(adt, field.name);
                     self.reflect_told(part, field.cond, args, range)
                 }
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
@@ -1829,21 +1830,23 @@ impl BodyCk<'_> {
             fields.push((index, e));
         }
         // As `T.construct`: all are computed before any is checked.
-        let asks: Vec<Option<u32>> =
-            self.cx.hir.adts[adt.0 as usize].variants[variant].fields.iter().map(|f| f.cond).collect();
+        let asks: Vec<Within> =
+            self.cx.hir.adts[adt.0 as usize].variants[variant].fields.iter().map(|f| f.whole()).collect();
         let mut stmts = Vec::new();
-        if asks.iter().any(Option::is_some) && super::enforce::function(self.cx, "__unmet").is_some() {
+        if asks.iter().any(|w| !w.is_none()) && super::enforce::function(self.cx, "__unmet").is_some() {
             let mut parts = Vec::new();
             for (index, e) in &mut fields {
                 let ty = self.ty(*e);
                 let local = self.temp(ty);
                 stmts.push(Stmt::Let { local, init: Some(*e) });
-                if let Some(cond) = asks[*index] {
+                if !asks[*index].is_none() {
+                    let whole = asks[*index].clone();
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[*index].name.clone();
-                    let part = super::unmet::Part { name: field, hidden: false };
-                    parts.push(super::unmet::HeldPart { part, cond, local, ty });
+                    let part = self.variant_part(adt, field);
+                    parts.push(super::unmet::HeldPart { part, whole, local, ty });
                 }
                 *e = self.alloc(ExprKind::Local(local), ty, range);
+                self.trusted.insert(*e);
             }
             stmts.extend(self.settle(parts, owner, &[], range));
         }
@@ -1985,6 +1988,7 @@ impl BodyCk<'_> {
                 stmts.push(Stmt::Let { local, init: Some(*e) });
                 held.push((*k, local, ty));
                 *e = self.alloc(ExprKind::Local(local), ty, range);
+                self.trusted.insert(*e);
             }
             stmts.extend(self.settle_parts(def.ctor, t, &held, range));
         }

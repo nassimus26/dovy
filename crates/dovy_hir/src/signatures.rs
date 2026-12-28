@@ -44,7 +44,8 @@ pub(crate) fn of(cx: &mut Cx, file: usize, f: FuncId) -> AdtId {
         return s.adt;
     }
     let def = &cx.hir.funcs[f.0 as usize];
-    let field = |name: String, ty| FieldDef { name, ty, mutable: false, weak: false, cond: None };
+    let field =
+        |name: String, ty| FieldDef { name, ty, mutable: false, weak: false, cond: None, parts: Default::default() };
     let mut fields: Vec<FieldDef> = def.params.iter().map(|p| field(p.name.clone(), p.ty)).collect();
     fields.push(field("result".into(), def.ret));
     let made = AdtDef {

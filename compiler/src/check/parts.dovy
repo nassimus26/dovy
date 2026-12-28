@@ -405,9 +405,14 @@ extend FactFlow {
             }
             for a in all {
                 if beginsWith(a.path, path) {
-                    let whole = AskedPart(joinedPath(of.path, a.path.drop(path.count)), a.asks, a.ty)
+                    let whole =
+                        AskedPart(joinedPath(of.path, a.path.drop(path.count)), a.asks, a.ty)
                     let held = parts.temps[of.local]
-                    keepPart(l, a, if held == null then fieldPlace(of.local, whole) else partHeld(held, whole))
+                    keepPart(
+                        l,
+                        a,
+                        if held == null then fieldPlace(of.local, whole) else partHeld(held, whole),
+                    )
                 }
             }
             return
@@ -430,7 +435,11 @@ extend FactFlow {
     // `e`.
     fun partHeld(e: Int, a: AskedPart): Linear? {
         let x = body.exprs[e]
-        return if x.kind == E_BLOCK and x.a >= 0 then partHeld(x.a, a) else knownPart(e, a.path, a.asks)
+        return if x.kind == E_BLOCK and x.a >= 0 then partHeld(x.a, a) else knownPart(
+            e,
+            a.path,
+            a.asks,
+        )
     }
 
     // The part `a` of `l` is `sum`, when that is known.
@@ -489,7 +498,10 @@ extend FactFlow {
         var out: List<NamedSum> = []
         for c in ck.clausesOf(x.a, true) {
             for n in c.named {
-                if n.param < 0 or (n.path.isEmpty and not isYesOrNoAsked(n.asks)) or ck.takesInout(x.a, n.param) or out.any({ o -> o.name.same(n) }) {
+                if n.param < 0 or (n.path.isEmpty and not isYesOrNoAsked(n.asks)) or ck.takesInout(
+                    x.a,
+                    n.param,
+                ) or out.any({ o -> o.name.same(n) }) {
                     continue
                 }
                 for (i, a) in ck.givenTo(x) {
