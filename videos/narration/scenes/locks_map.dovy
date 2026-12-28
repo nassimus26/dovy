@@ -1,0 +1,108 @@
+shared class Orders {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toStock(next: Stock) { next.touch(n) }
+    pub fun toPrices(next: Prices) { next.touch(n) }
+}
+
+shared class Stock {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toShipping(next: Shipping) { next.touch(n) }
+    pub fun toPrices(next: Prices) { next.touch(n) }
+}
+
+shared class Shipping {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toInvoices(next: Invoices) { next.touch(n) }
+    pub fun toMail(next: Mail) { next.touch(n) }
+    pub fun toAudit(next: Audit) { next.touch(n) }
+}
+
+shared class Invoices {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toBank(next: Bank) { next.touch(n) }
+    pub fun toMail(next: Mail) { next.touch(n) }
+}
+
+shared class Bank {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toOrders(next: Orders) { next.touch(n) }
+    pub fun toAudit(next: Audit) { next.touch(n) }
+}
+
+shared class Users {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toCart(next: Cart) { next.touch(n) }
+    pub fun toReports(next: Reports) { next.touch(n) }
+}
+
+shared class Cart {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toOrders(next: Orders) { next.touch(n) }
+    pub fun toPrices(next: Prices) { next.touch(n) }
+    pub fun toStock(next: Stock) { next.touch(n) }
+}
+
+shared class Reports {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toOrders(next: Orders) { next.touch(n) }
+    pub fun toBank(next: Bank) { next.touch(n) }
+    pub fun toInvoices(next: Invoices) { next.touch(n) }
+}
+
+shared class Prices {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+    pub fun toAudit(next: Audit) { next.touch(n) }
+}
+
+shared class Mail {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+}
+
+shared class Audit {
+    var n = 0
+    pub fun touch(by: Int) { n += by }
+}
+
+fun main() {
+    let vOrders = Orders()
+    let vStock = Stock()
+    let vShipping = Shipping()
+    let vInvoices = Invoices()
+    let vBank = Bank()
+    let vUsers = Users()
+    let vCart = Cart()
+    let vReports = Reports()
+    let vPrices = Prices()
+    let vMail = Mail()
+    let vAudit = Audit()
+    vOrders.toStock(vStock)
+    vStock.toShipping(vShipping)
+    vShipping.toInvoices(vInvoices)
+    vInvoices.toBank(vBank)
+    vBank.toOrders(vOrders)
+    vUsers.toCart(vCart)
+    vUsers.toReports(vReports)
+    vCart.toOrders(vOrders)
+    vCart.toPrices(vPrices)
+    vCart.toStock(vStock)
+    vOrders.toPrices(vPrices)
+    vStock.toPrices(vPrices)
+    vReports.toOrders(vOrders)
+    vReports.toBank(vBank)
+    vReports.toInvoices(vInvoices)
+    vShipping.toMail(vMail)
+    vShipping.toAudit(vAudit)
+    vInvoices.toMail(vMail)
+    vBank.toAudit(vAudit)
+    vPrices.toAudit(vAudit)
+}
