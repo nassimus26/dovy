@@ -5,23 +5,21 @@
 // wherever such a value is read, and every change of a field is proved or
 // checked before it is made.
 
-import std.json.{Json}
-import std.validation
+import json
 
-enum Unit {
+enum Length {
     Metre
     Foot
 }
 
-value Span(var lo: Int, var hi: Int)
-value Room(var name: String, var items: List<Int>, var share: f64, var unit: Unit, var open: Bool, var note: String?)
-value Line(var at: Ordered, var name: String)
+value Span(lo: Int, hi: Int)
+value Room(name: String, items: List<Int>, share: f64, unit: Length, open: Bool, note: String?)
+value Line(at: Ordered, name: String)
 
 type Ordered = Span where it.lo <= it.hi
 type Low = Ordered where it.lo >= 0 and it.hi % 2 == 0
-type Full = Room where it.items.count > 0 and it.name.byteCount <= 5 and it.share < 1.0 and it.unit == Unit.Metre and it.open and it.note != null
+type Full = Room where it.items.count > 0 and it.name.byteCount <= 5 and it.share < 1.0 and it.unit == Length.Metre and it.open and it.note != null
 
-@Derive(Json)
 value Doc(span: Ordered)
 
 fun size(s: Ordered): Int {
@@ -40,7 +38,7 @@ fun widen(s: inout Ordered, by: Int) {
     }
 }
 
-class Held(var span: Ordered)
+class Held(pub var span: Ordered)
 
 fun main() {
     print("${size(made(3, 1))} ${size(Span(2, 9))}")
@@ -55,13 +53,18 @@ fun main() {
     var line = Line(Span(0, 3), "a")
     line.at.hi = 8
     line.name = "b"
+    var all: List<Ordered> = [Span(1, 2), Span(3, 4)]
+    all[1].hi = 7
+    print("$all ${catchFailure { all[0].lo = 5 } is Err}")
     print("${line.at.lo} ${line.at.hi} ${line.name}")
     print([Span(1, 2), Span(3, 2), Span(-1, 2), Span(1, 3)].map { it is Ordered })
     print([Span(1, 2), Span(3, 2), Span(-1, 2), Span(1, 3)].map { it is Low })
-    let room = Room("hall", [7], 0.5, Unit.Metre, true, "x")
+    let room = Room("hall", [7], 0.5, Length.Metre, true, "x")
     print("${first(room)} ${room is Full}")
-    print("${Room("hall", [], 0.5, Unit.Metre, true, "x") is Full}")
-    print("${Room("hall", [1], 0.5, Unit.Foot, true, "x") is Full} ${Room("hall", [1], 0.5, Unit.Metre, true, null) is Full}")
+    print("${Room("hall", [], 0.5, Length.Metre, true, "x") is Full}")
+    print("${Room("hall", [1], 0.5, Length.Foot, true, "x") is Full} ${Room("hall", [1], 0.5, Length.Metre, true, null) is Full}")
+    print(json.decodeChecked<Doc>("{\"span\": {\"lo\": 1, \"hi\": 2}}"))
+    print(json.decodeChecked<Doc>("{\"span\": {\"lo\": 3, \"hi\": 2}}"))
     let plain: Span = s
     print((plain as? Ordered) != null)
     s = plain

@@ -304,11 +304,15 @@ extend FactFlow {
                 return constantSum(exact(if x.kind == E_LIT and n.asks == Asks.Null then 1 else 0))
             }
         }
-        return if x.kind == E_BLOCK and x.a >= 0 then partIn(x.a, n) else knownPart(
-            e,
-            n.path,
-            n.asks,
-        )
+        if x.kind == E_BLOCK and x.a >= 0 {
+            return partIn(x.a, n)
+        }
+        let known = knownPart(e, n.path, n.asks)
+        if known != null or x.kind != E_NEW or n.path.isEmpty {
+            return known
+        }
+        // `s.at.lo = 9` keeps the fields that it does not name.
+        return partIn(x.items[n.path[0]], n.copy(path = n.path.drop(1)))
     }
 
     // A place for whether `e` is true.
@@ -520,16 +524,19 @@ extend FactFlow {
             ) or inits.any({ w -> setsField(w, name) }) {
                 continue
             }
-            let a = x.items[k]
-            let given = v[k]
-            if given != null {
-                learnPart(e, [at], countOrNumber(hasCount(body.exprs[a].ty)), given)
-                continue
-            }
-            for p in parts.made[a] ?? [] {
-                if still(p.held) {
-                    learnPart(e, joinedPath([at], p.path), p.asks, p.held.sum)
-                }
+            fieldIs(e, at, x.items[k], v[k])
+        }
+    }
+
+    // The field `at` of the value `e` was made of `a`, whose number is `v`.
+    internal fun fieldIs(e: Int, at: Int, a: Int, v: Linear?) {
+        if v != null {
+            learnPart(e, [at], countOrNumber(hasCount(body.exprs[a].ty)), v)
+            return
+        }
+        for p in parts.made[a] ?? [] {
+            if still(p.held) {
+                learnPart(e, joinedPath([at], p.path), p.asks, p.held.sum)
             }
         }
     }

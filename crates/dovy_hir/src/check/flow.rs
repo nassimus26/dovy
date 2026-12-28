@@ -1514,6 +1514,13 @@ impl Flow<'_, '_> {
                 }
                 v
             }
+            // An assignment to a field, as one of the whole value.
+            ExprKind::New { adt, fields } if self.ck.cx.hir.adt(adt).kind == AdtKind::Value => {
+                let v = self.values(&fields);
+                let fields: Vec<_> = fields.into_iter().zip(v).enumerate().map(|(i, (a, v))| (i, a, v)).collect();
+                self.fields_are(e, &fields);
+                None
+            }
             _ => {
                 let parts = crate::effects::children(&self.ck.body, e);
                 self.values(&parts);

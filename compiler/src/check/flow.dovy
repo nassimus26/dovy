@@ -1530,6 +1530,15 @@ internal class FactFlow(internal ck: BodyCk) {
         if k == E_BUILTIN and x.a == BI_CONVERT and x.items.count == 1 {
             return converted(e, x)
         }
+        let adt = if k == E_NEW then ck.types.adtOf(x.ty) else -1
+        if adt >= 0 and ck.program.adts[adt].kind == AdtKind.Value {
+            // An assignment to a field, as one of the whole value.
+            let v = values(x.items)
+            for i in 0..<v.count {
+                self.fieldIs(e, i, x.items[i], v[i])
+            }
+            return null
+        }
         branching(e, x)
         return null
     }

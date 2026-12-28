@@ -205,7 +205,7 @@ pub(crate) struct Read {
 
 /// What a condition that this stage does not read is told.
 pub(crate) const UNREAD: &str = "for now a type's condition compares `it`, a number, `it.count`, of a collection, or \
-     `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)";
+     `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)";
 
 /// What a condition on a float that is not made of bounds is told (32.1).
 pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: \

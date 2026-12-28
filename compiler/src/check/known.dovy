@@ -189,8 +189,8 @@ extend BodyCk {
         if self.constrainedField(ty(x.a), x.b) != null or self.reread(whole.local) < 0 {
             return plain
         }
-        let start = body.exprs[value].start
-        let end = body.exprs[value].end
+        let start = body.exprs[target].start
+        let end = max(body.exprs[target].end, body.exprs[value].end)
         // It is computed before what stays as it is.
         let local = temp(ty(value))
         let read = alloc(E_LOCAL, ty(value), start, end)

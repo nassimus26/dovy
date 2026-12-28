@@ -296,7 +296,7 @@ impl BodyCk<'_> {
             return Stmt::Assign { target, value };
         };
         self.hold_assigned(target, value);
-        let (ty, range) = (self.ty(value), self.range(value));
+        let (ty, range) = (self.ty(value), self.range(target).cover(self.range(value)));
         // It is computed before what stays as it is.
         let local = self.temp(ty);
         let mut made = self.alloc(ExprKind::Local(local), ty, range);

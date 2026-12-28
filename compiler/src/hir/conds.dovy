@@ -246,7 +246,7 @@ internal fun turned(op: Kind): Kind = match op {
 
 // What a condition that this stage does not read is told.
 pub const UNREAD: String =
-    "for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)"
+    "for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)"
 
 // What a condition on a float that is not made of bounds is told (32.1).
 pub const NOT_BOUNDS: String =

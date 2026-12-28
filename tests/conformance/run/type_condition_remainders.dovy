@@ -4,10 +4,9 @@
 // A type's condition with products, sums, quotients and remainders by a
 // constant (32.1, 32.2): proved, or checked, like a comparison of `it`.
 
-import std.json.{Json}
-import std.validation
+import json
 
-fun isPrime(n: Int): Bool = n > 1 and (2..<n).all { n % it != 0 }
+fun isPrime(n: Int): Bool = n > 1 and not (2..<n).toList().any { n % it == 0 }
 
 type Even = Int where it % 2 == 0
 type Half = Even where 0 <= it and it <= 100
@@ -19,7 +18,6 @@ type Pairs<T> = List<T> where it.count % 2 == 0 and it.count > 0
 type Word = String where it.byteCount * 2 <= 10
 type OddPrime = Int where isPrime(it) and it % 2 == 1
 
-@Derive(Json)
 value Box(size: Even)
 
 fun half(n: Even): Int {
@@ -59,7 +57,7 @@ fun main() {
     print("${[1, 2, 3] is Pairs<Int>} ${(n as? Even) == null} ${(n + 1) as? Even}")
     print("${size("abcde")} ${"abcdef" is Word}")
     print("${n is OddPrime} ${2 is OddPrime} ${prime(OddPrime(7))}")
-    print(Json.parse<Box>("{\"size\": 4}"))
-    print(Json.parse<Box>("{\"size\": 5}"))
+    print(json.decodeChecked<Box>("{\"size\": 4}"))
+    print(json.decodeChecked<Box>("{\"size\": 5}"))
     print(half(n + 1))
 }
