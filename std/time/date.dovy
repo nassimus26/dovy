@@ -81,8 +81,8 @@ pub value Date(pub year: Int, pub month: Int, pub day: Int) : Add<Period, Date>,
         if n - start < 10 or text.__byte(n - 3) != 0x2D or text.__byte(n - 6) != 0x2D {
             return null
         }
-        // Four digits, or more with a sign.
-        if start == 0 and n != 10 {
+        // Four digits, or up to nine with a sign.
+        if (start == 0 and n != 10) or n - start > 15 {
             return null
         }
         let y = digitsAt(text, start, n - 6) ?? return null

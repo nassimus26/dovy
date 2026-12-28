@@ -440,6 +440,7 @@ internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): By
 
 // The bytes of a request.
 internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes, keepAlive: Bool = false, absolute: Bool = false, proxyAuth: String = ""): Bytes {
+    checkedLine(method, url)
     var out = ByteBuffer(body.count + 256)
     let standard = (url.scheme == "http" and url.port == 80) or (url.scheme == "https" and url.port == 443)
     // To a proxy, the whole URL (absolute form).

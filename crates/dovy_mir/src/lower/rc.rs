@@ -69,7 +69,7 @@ pub(super) fn at(p: Place) -> Val {
 }
 
 /// The place a value is read from, if any.
-fn place_of(v: Val) -> Option<Place> {
+pub(super) fn place_of(v: Val) -> Option<Place> {
     match v {
         Val::Mem(p) | Val::Op(Operand::Copy(p)) => Some(p),
         _ => None,

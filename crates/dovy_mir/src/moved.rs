@@ -324,7 +324,7 @@ fn own_object(program: &Program, func: &Function, x: LocalId) -> Option<HashSet<
                     Operand::Addr(p) => named(p),
                     Operand::Const(_) => false,
                 };
-                if args.iter().any(given) || callee.place().is_some_and(|p| named(&p) || reached(&p)) {
+                if args.iter().any(given) || callee.place().is_some_and(|p| named(p) || reached(p)) {
                     return None;
                 }
             }

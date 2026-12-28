@@ -407,7 +407,15 @@ extend FnLower {
         let direct = read.kind == E_FIELD and body.exprs[read.a].kind == E_LOCAL and body.exprs[read.a].a == tmp
         let one = direct and (l.isWeak(ty(read.a), read.b) or not l.managed(ty(access)))
         let seen = if one then peek(base) else peekHeld(base, tmp, access)
-        let v = seen ?? subject(base, access)
+        var v = seen ?? subject(base, access)
+        if seen == null {
+            // What the access runs may empty the place `base` was read from:
+            // the value stays held, as the receiver of a call is.
+            let writes = if inHeap(v) then mayWrite(access) else argsWrite(access)
+            if writes and loose(v, base, true) {
+                v = hold(v, base)
+            }
+        }
         let some = someFlag(v, bt)
         let yes = newBlock()
         let no = newBlock()
@@ -824,8 +832,7 @@ extend FnLower {
         // instance's method table (5.6).
         let slot = l.dispatchSlot(adt, f)
         if slot >= 0 {
-            let objp = temp(MTy.Ptr)
-            assign(objp, Rvalue.Use(op(v, MTy.Ptr)))
+            let objp = localPlace(objectLocal(op(v, MTy.Ptr)), MTy.Ptr)
             let info = temp(MTy.Ptr)
             assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
             let at = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + slot), MTy.Ptr)
