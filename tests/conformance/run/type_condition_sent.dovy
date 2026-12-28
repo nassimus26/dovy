@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What is yielded, sent or set into a value that holds ports is checked
+// where it goes in (32.2), and what is only looked for there is not.
+
+import sync.{Atomic, ConcurrentMap, SeqLock}
+
+type Port = Int where 1 <= it and it <= 65535
+type Few = List<Int> where it.count < 3
+
+fun shown(p: Port): String = "port $p"
+
+fun from(n: Int): Seq<Port> = seq {
+    yield(n)
+    yield(n + 1)
+}
+
+fun few(xs: List<Int>): Seq<Few> = seq { yield(xs) }
+
+fun why(body: () -> Unit) {
+    print(catchFailure(body).err()?.message ?? "fine")
+}
+
+fun main() {
+    for p in from(5) { print(shown(p)) }
+    why { for p in from(0) { print(shown(p)) } }
+    why { for p in from(65535) { print(shown(p)) } }
+    for f in few([1, 2]) { print(f.count) }
+    why { print(few([1, 2, 3]).toList()) }
+
+    let n = "0".toInt() ?? 3
+    let s: Seq<Port> = seq {
+        yield(80)
+        yield(n)
+    }
+    why { for p in s { print(shown(p)) } }
+
+    let sent: Channel<Port> = Channel(2)
+    why { sent.send(n) }
+    why { sent.trySend(n) }
+    sent.send(81)
+    let p = sent.receive()
+    if p != null { print(shown(p)) }
+    let at: Signal<Port> = Signal(5)
+    why { at.set(n) }
+
+    // So does whatever is shared between fibers.
+    let held: Atomic<Port> = Atomic(5)
+    why { held.store(n) }
+    let locked: SeqLock<Port> = SeqLock(5)
+    why { locked.write(n) }
+    let shared: ConcurrentMap<String, Port> = ConcurrentMap()
+    why { shared.set("a", n) }
+    let port: ContextKey<Port> = ContextKey()
+    why { port.with(n) { print("not here") } }
+    let queue: Channel<Few> = Channel(1)
+    why { queue.send((0..3).toList()) }
+
+    var names: Map<Port, String> = [80: "web", 22: "ssh"]
+    print("${names.remove(0)} ${names.remove(22)} ${names.containsKey(0)} ${names[0]}")
+    var open: Set<Port> = Set.of([1, 2])
+    print("${open.remove(0)} ${open.remove(1)} ${open.contains(0)} $open")
+    why { open.add(n) }
+}

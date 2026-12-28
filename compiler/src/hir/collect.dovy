@@ -1658,10 +1658,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var paramConds: List<AskedParam> = []
         // A condition is checked at the calls: of a function with a body,
         // or of a member of a trait, whatever stands for it. `main`, a
-        // `@Foreign` function and one with an annotation are called by the
-        // compiler or from outside: a route, a test, an export to C
+        // `@Foreign` function and one with an annotation that acts are
+        // called by the compiler or from outside: a wrap, an export to C
         // (32.16).
-        let conditioned = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and name != "main" and tree.child(decl, Kind.ANNOTATION) < 0
+        let conditioned = (tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and name != "main" and self.allPlain(file, tree, decl)
         let outerSome = someParams
         let outerOpen = someOpen
         someParams = []
@@ -1811,7 +1811,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let retType = if retAt >= 0 then typeNode(tree, retAt) else -1
         var retCond = Within()
         self.factsIn(file, tree, retType)
-        if retType >= 0 and not conditioned {
+        // What a client is answered is read by the code generated for it.
+        let answered = how == FuncKind.Member and tree.nodes(decl).any { n -> tree.kinds[n] == Kind.ANNOTATION and self.isRouteVerb(tree, n) }
+        if retType >= 0 and (not conditioned or answered) {
             ret = self.resolveType(file, tree, retType, selfAdt)
         } else if retType >= 0 {
             ret = self.resolveWhole(file, tree, retType, selfAdt)
@@ -2619,7 +2621,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // The parameter `i` of `f` meets the conditions of its written type,
     // and so do its parts.
-    fun keepParam(f: Int, i: Int, cond: Within) {
+    internal fun keepParam(f: Int, i: Int, cond: Within) {
         if cond.own >= 0 {
             program.paramConds[f * 4096 + i] = cond.own
         }

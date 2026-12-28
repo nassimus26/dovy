@@ -328,7 +328,9 @@ let made = validation.checked([OnUpdate]) { UserForm(id, name, null) }</code></p
 <li><strong>No proxies.</strong> The check is part of the function, so a method that calls another method of its own object is checked too. In Spring a call from the same bean bypasses method validation.</li>
 <li><strong>Traits.</strong> Constraints on a trait method's parameters apply to every implementation. An implementation cannot add constraints to its parameters, since a caller through the trait could not know them, but it can add constraints to its result. Jakarta Validation has the same rule.</li>
 <li><strong>Where they are refused</strong> (decided 25 December): on a parameter or a result whose type names a type parameter, since what it holds is not known where it is written; and on a C function, which could not check them. <code>@Validated(G)</code> on a parameter is for the <code>@Body</code> of a route.</li>
-<li><strong>Routes.</strong> A controller checks the constraints of a route's parameters before it calls the route, and answers a broken one with the 400 of <a href="#messages-translations-and-errors">Messages, translations and errors</a>, after the rules of <code>@Allow</code>.</li>
+<li><strong>Routes.</strong> A controller checks the constraints of a route's parameters before it calls the route, and answers a broken one with the 400 of <a href="#messages-translations-and-errors">Messages, translations and errors</a>, after the rules of <code>@Allow</code>.<details class="more"><summary>Read more</summary>
+<p>A parameter whose type has a condition (<code>@Query port: Port</code>, <a href="32-facts.html#322-types-with-a-condition">32.2</a>) is tested there too, with the same answer.</p>
+</details></li>
 </ul>
 </details>
 <h3 id="rules-that-need-the-outside-world">Rules that need the outside world</h3>
@@ -1671,11 +1673,12 @@ fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
 <p>A parameter asks for what it reads with <code>@Loaded("orders")</code>, so the requirement shows in the signature and is checked at each call; <code>c: Customer[sql.Loaded("orders")]</code> says the same, and a result type may name it too: <code>Result&lt;Customer[sql.Loaded("orders")]&gt;</code>.</p>
 <p>Loading never runs one query per row: each level of a path is one query with <code>where key in (...)</code>, so <code>orders.lines</code> for 500 customers is three queries, whatever the data.</p>
 <p>The loaded paths flow through <code>let</code>, <code>if</code>, <code>match</code> and collections like a narrowed nullable type does (2.9), and <code>copy</code> keeps them.</p>
+<p><code>load(c, "orders")</code> reads the orders again: what was loaded below them, their lines, is loaded again only when the path names it, and the other relations of <code>c</code> stay.</p>
 <p><strong>Writing.</strong> Values are immutable, so a change is a new value: <code>customers.save(c.copy(name = "Ada"))</code>.</p>
 <p>A value read from the database carries a snapshot of the columns it was read with, and <code>save</code> updates only the columns that differ, and only when something differs; a value never read (no snapshot) is inserted.</p>
 <p>A <code>@Version</code> field makes the update optimistic: it adds <code>where version = ?</code>, increments the field, and returns <code>Err(Conflict)</code> when another writer got there first.</p>
 <p>A relation with <code>owned = true</code> is part of its parent's aggregate: <code>save</code> inserts, updates and deletes its rows to match the list, and <code>delete</code> removes them first. A relation without <code>owned</code> is never written through its parent; it is saved by its own repository.</p>
-<p>Nothing is flushed at the end of a transaction: what is written is exactly what <code>save</code>, <code>insert</code>, <code>update</code> and <code>delete</code> were called with.</p>
+<p>The row that <code>insert</code> or <code>save</code> gives back has the relations of the row it was given, also when the database gave its key. Nothing is flushed at the end of a transaction: what is written is exactly what <code>save</code>, <code>insert</code>, <code>update</code> and <code>delete</code> were called with.</p>
 <p><strong>Typed queries.</strong> For queries that a name cannot express, <code>query&lt;T&gt;()</code> builds one from lambdas, checked like the rest:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let big = customers.query()
     .filter { it.address.city == city and it.orders.any { o -&gt; o.total &gt; limit } }
