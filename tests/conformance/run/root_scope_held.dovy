@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A task that holds the root scope itself does not keep it open: when
+// `main` returns, the scope closes and waits for its tasks (11.2), before
+// what they read is freed.
+
+import sync.Atomic
+
+value Box(name: String, parts: List<Int>)
+
+lazy let cell: Atomic<Box> = Atomic(Box("a", [1, 2]))
+
+class Ended(name: String) : Closeable {
+    pub fun close() {
+        print("$name ended")
+    }
+}
+
+fun work(root: TaskScope, started: Channel<Int>) {
+    use end = Ended("the task")
+    root.spawn { store() }
+    started.send(1)
+    store()
+}
+
+fun store() {
+    while true {
+        cell.store(Box("name of the box ${cell.load().parts.count}", [3, 4]))
+        checkCancelled()
+    }
+}
+
+fun main() {
+    let root = TaskScope.root
+    let started = Channel<Int>()
+    root.spawn { work(root, started) }
+    _ = started.receive()
+    print("main ends")
+}

@@ -382,6 +382,17 @@ pub class Collected(c: Collector) {
     // The value type holding the fields of class `adt` for a subclass.
     pub fun parentParts(adt: Int): Int = partsOf[adt] ?? -1
 
+    // The class whose fields `state` holds while a subclass is being
+    // constructed; `state` itself when it is another type.
+    pub fun partsOwner(state: Int): Int {
+        for (adt, parts) in partsOf {
+            if parts == state {
+                return adt
+            }
+        }
+        return state
+    }
+
     // The entry of the parent list of the class declared at `node` that
     // names its superclass `parent`; -1 when there is none.
     pub fun superclassEntry(tree: Tree, node: Int, parent: Int): Int {

@@ -4237,14 +4237,23 @@ pub shared class TaskScope(limit: Int = 0) : Closeable {
 
     /// The program's root scope: closed, cancelling what still runs, when
     /// `main` returns.
-    pub static get root: TaskScope = __rootScope
+    pub static get root: TaskScope = __rootScope.scope
 
     /// The scope of the innermost `within` around the caller, else the
     /// root scope.
-    pub static get current: TaskScope = __currentScope.get() ?? __rootScope
+    pub static get current: TaskScope = __currentScope.get() ?? __rootScope.scope
 }
 
-lazy let __rootScope: TaskScope = TaskScope()
+// Closes the root scope when the runtime lets go of it, at the end of
+// `main`: a task may hold the scope itself (`let root = TaskScope.root`),
+// whose `close()` would then never run. Nothing else holds this owner.
+shared class RootScope(internal let scope: TaskScope) : Closeable {
+    pub fun close() {
+        scope.close()
+    }
+}
+
+lazy let __rootScope: RootScope = RootScope(TaskScope())
 
 lazy let __currentScope: ContextKey<TaskScope> = ContextKey<TaskScope>()
 
