@@ -69,12 +69,14 @@ pub fun unitLayout(unit: BuildUnit): String {
 // How messages name the file at `path`: relative to the working
 // directory when it is inside it, as `display` of project.rs.
 // Inside it, or relative, its parts are joined by `/` on every system;
-// otherwise it is shown whole, without the `\\?\` of verbatim paths.
-internal fun shownPath(path: String): String {
-    let cwd = workingDir()
-    if not isAbsolute(path) {
-        return partsOf(path).join("/")
+// otherwise it is shown whole. Both ways without the `\\?\` of verbatim
+// paths, which the directory of a path dependency has.
+internal fun shownPath(file: String): String {
+    if not isAbsolute(file) {
+        return partsOf(file).join("/")
     }
+    let path = withoutVerbatim(file)
+    let cwd = withoutVerbatim(workingDir())
     if isAbsolute(cwd) and prefixOf(path) == prefixOf(cwd) {
         let inside = partsOf(cwd)
         let parts = partsOf(path)
@@ -93,8 +95,12 @@ internal fun shownPath(path: String): String {
             return rest.join("/")
         }
     }
-    return if path.startsWith("\\\\?\\") then path.__slice(4, path.byteCount) else path
+    return path
 }
+
+// `path` without the `\\?\` of Windows' verbatim paths.
+fun withoutVerbatim(path: String): String =
+    if path.startsWith("\\\\?\\") then path.__slice(4, path.byteCount) else path
 
 // The prefix of `path` (`C:`, `\\?\C:`, `\\server\share`) as Rust's
 // `Path::strip_prefix` compares it: the drive letter in either case, and
