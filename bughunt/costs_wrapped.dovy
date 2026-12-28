@@ -1,0 +1,20 @@
+// 33.1: the costs of a function that an annotation of the program wraps, and
+// of what an annotation writes.
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("> ${target.name}")
+        call.proceed()
+    }
+}
+
+@Logged
+fun twice(n: Int): Int = n * 2
+
+@Data
+class Person(pub let id: Int, pub let name: String)
+
+fun main() {
+    print(twice(2))
+    print(Person(1, "Ada"))
+}

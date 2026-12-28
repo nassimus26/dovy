@@ -1,0 +1,25 @@
+// 11.6: the place of a lock-order cycle, as `dovy check --json` gives it.
+shared class Desk(var n: Int = 0) {
+    pub fun put() {
+        n += 1
+    }
+    pub fun lend(shelf: Shelf) {
+        n += 1
+        shelf.put()
+    }
+}
+
+shared class Shelf(var n: Int = 0) {
+    pub fun put() {
+        n += 1
+    }
+    pub fun back(desk: Desk) {
+        n += 1
+        desk.put()
+    }
+}
+
+fun main() {
+    Desk().lend(Shelf())
+    Shelf().back(Desk())
+}
