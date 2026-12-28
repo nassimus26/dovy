@@ -247,11 +247,19 @@ impl BodyCk<'_> {
         if let Some(t) = self.repository_loads(func, args) {
             return on_rows(&self.cx.hir, def.ret, &t);
         }
+        if let Some(t) = self.query_loads(&def, receiver, args) {
+            return on_rows(&self.cx.hir, def.ret, &t);
+        }
         let mut solved = self.receiver_facts(func, receiver);
         for (i, a) in args {
             let Some(p) = def.params.get(*i) else { continue };
             // A type parameter that only appears elsewhere takes nothing.
             if !def.generics.iter().any(|g| mentions(&self.cx.hir, p.ty, *g)) {
+                continue;
+            }
+            // A condition on the rows of a query is not a row.
+            let of = self.cx.hir.adt_of(p.ty).map(|(a, _)| a);
+            if of.is_some_and(|a| self.is_sql_type(a, "Where") || self.is_sql_type(a, "Column")) {
                 continue;
             }
             match self.cx.hir.fn_of(p.ty).map(|(_, r)| r) {
@@ -794,9 +802,7 @@ impl BodyCk<'_> {
 
     /// Whether `t` is the `sql` package's `Rel<T>`.
     fn is_relation(&self, t: Ty) -> bool {
-        let Some((adt, _)) = self.cx.hir.adt_of(t) else { return false };
-        let Some(pkg) = self.cx.pkgs.names.iter().position(|n| n == "std.sql") else { return false };
-        self.cx.hir.adt(adt).name == "Rel" && self.cx.adt_pkg.get(adt.0 as usize) == Some(&pkg)
+        self.cx.hir.adt_of(t).is_some_and(|(adt, _)| self.is_sql_type(adt, "Rel"))
     }
 
     fn is_loaded(&self, t: &Tags, path: &str) -> bool {
@@ -807,7 +813,16 @@ impl BodyCk<'_> {
     /// `base.name` read as `field`: when it is a relation loaded on
     /// `base`, its rows, which carry the paths loaded below it.
     pub(super) fn relation_read(&mut self, base: ExprId, field: ExprId, name: &str, range: TextRange) -> ExprId {
-        if !self.facts_on() || !self.is_relation(self.ty(field)) {
+        if !self.is_relation(self.ty(field)) {
+            return field;
+        }
+        // A typed query asks the database, which has them all.
+        if self.query_rows.is_some_and(|first| self.reads_row(base, first)) {
+            let rows = self.member_of(field, "value", range, range);
+            self.unwrapped.insert(rows, name.to_string());
+            return rows;
+        }
+        if !self.facts_on() {
             return field;
         }
         let t = self.tags_of(base);
@@ -831,6 +846,16 @@ impl BodyCk<'_> {
         self.expr_tags.insert(rows, of_rows);
         self.unwrapped.insert(rows, name.to_string());
         rows
+    }
+
+    /// In a typed query, the relation whose rows `e` reads, or `e`: only
+    /// the relation knows whether it is loaded, which no query can ask.
+    pub(super) fn relation_of(&self, e: ExprId) -> ExprId {
+        match *self.kind(e) {
+            _ if self.query_rows.is_none() || !self.unwrapped.contains_key(&e) => e,
+            ExprKind::Field { base, .. } | ExprKind::Call { receiver: Some(base), .. } => base,
+            _ => e,
+        }
     }
 
     /// `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
@@ -864,6 +889,33 @@ impl BodyCk<'_> {
         true
     }
 
+    /// What `query.load(path)` loads on the rows of the query, beside what
+    /// it loaded before. `None` for any other call.
+    fn query_loads(
+        &mut self,
+        def: &crate::FuncDef,
+        receiver: Option<ExprId>,
+        args: &[(usize, ExprId)],
+    ) -> Option<Tags> {
+        let fact = self.cx.hir.loaded_fact?;
+        let FuncKind::Method { adt, .. } = def.kind else { return None };
+        if def.name.rsplit('.').next() != Some("load") || !self.is_sql_type(adt, "Query") {
+            return None;
+        }
+        let had = self.tags_of(receiver?).arg(0);
+        match args.first().map(|(_, e)| self.kind(*e)) {
+            Some(ExprKind::Lit(Lit::Str(path))) => Some(loaded_too(fact, had, path.clone())),
+            // Which relation it loads is not known.
+            _ => Some(Tags::default()),
+        }
+    }
+
+    /// Whether `adt` is the type `name` of the package `sql`.
+    fn is_sql_type(&self, adt: AdtId, name: &str) -> bool {
+        let Some(pkg) = self.cx.pkgs.names.iter().position(|n| n == "std.sql") else { return false };
+        self.cx.hir.adt(adt).name == name && self.cx.adt_pkg.get(adt.0 as usize) == Some(&pkg)
+    }
+
     /// What a call of a `@Repository` trait's method loads on its rows:
     /// the paths of its `@Load`; for `load(x, path)`, `path` and those of
     /// `x` that it does not read again; for `insert(x)` and `save(x)`, those of `x`. `None` for any other call.
@@ -885,20 +937,8 @@ impl BodyCk<'_> {
                 Some(ExprKind::Lit(Lit::Str(p))) => p.clone(),
                 _ => return Some(Tags::default()),
             };
-            let new = loaded(fact, std::slice::from_ref(&path), Known::Whole);
-            return Some(match had {
-                Some((ty, t)) => {
-                    // The rows of the first relation are read again, without
-                    // what was loaded below them.
-                    let below = format!("{}.", path.split('.').next().unwrap_or_default());
-                    let mut kept = innermost(&self.cx.hir, ty, &t);
-                    kept.own.retain(|f| {
-                        f.fact != fact || !matches!(f.args.as_slice(), [Value::Text(p)] if p.starts_with(&below))
-                    });
-                    kept.also(&new)
-                }
-                None => new,
-            });
+            let had = had.map(|(ty, t)| innermost(&self.cx.hir, ty, &t)).unwrap_or_default();
+            return Some(loaded_too(fact, had, path));
         }
         // The row given back has the relations of the one given.
         if matches!(last.as_str(), "insert" | "save" | "insertAll") && args.len() == 1 {
@@ -914,6 +954,15 @@ impl BodyCk<'_> {
             node.and_then(|n| crate::web::annotation_named(&n, "Load")).map(|a| strings(&a)).unwrap_or_default();
         Some(loaded(fact, &paths, Known::Whole))
     }
+}
+
+/// The facts of a row that has those of `had`, once `path` is loaded: the
+/// rows of its first relation are read again, without what was loaded below
+/// them.
+fn loaded_too(fact: u32, mut had: Tags, path: String) -> Tags {
+    let below = format!("{}.", path.split('.').next().unwrap_or_default());
+    had.own.retain(|f| f.fact != fact || !matches!(f.args.as_slice(), [Value::Text(p)] if p.starts_with(&below)));
+    had.also(&loaded(fact, &[path], Known::Whole))
 }
 
 /// The facts of the rows a `ty` holds, from those of the whole.

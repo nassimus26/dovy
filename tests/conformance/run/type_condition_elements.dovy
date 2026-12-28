@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An element whose type has a condition (32.2) is changed in its place: a
+// field of it, a part of a tuple, or the whole given to an `inout`
+// parameter of the same type.
+
+type Port = Int where 1 <= it and it <= 65535
+type Few = List<Int> where it.count < 3
+value Box<T>(v: T)
+value Server(name: String, port: Port)
+fun got(p: Port): Int = p
+fun inc(p: inout Port) {
+    p += 1
+}
+fun zero(n: inout Int) {
+    n = 0
+}
+fun more(ps: inout List<Port>) {
+    ps.add(7)
+}
+fun why(body: () -> Unit) {
+    print(catchFailure(body).err()?.message ?? "fine")
+}
+fun main() {
+    var bs: List<Box<Port>> = [Box(80), Box(81)]
+    bs[0].v = 90
+    print("${bs[0].v} ${got(bs[0].v)}")
+    var ts: List<(Port, Int)> = [(80, 0)]
+    ts[0].0 = 91
+    ts[0].1 = 0
+    print(ts)
+    var ps: List<Port> = [1, 65535]
+    inc(&ps[0])
+    print(ps)
+    var ss: List<Server> = [Server("a", 1)]
+    inc(&ss[0].port)
+    ss[0].name = "b"
+    print(ss)
+    inc(&bs[1].v)
+    print(bs)
+    var b: Box<Port> = Box(5)
+    inc(&b.v)
+    print(b)
+    var rows: List<List<Port>> = [[1], [2]]
+    more(&rows[0])
+    print(rows)
+    var m: Map<String, Port> = ["a": 80]
+    var mb: Map<String, Box<Port>> = ["a": Box(80)]
+    let mt: Map<String, (Port?, Int)> = ["a": (80, 1), "b": (null, 2)]
+    print("$m $mb $mt")
+    var ns = [1, 2]
+    zero(&ns[0])
+    print(ns)
+
+    // What does not meet the condition stops where it is written.
+    let bad = "0".toInt() ?? 3
+    why {
+        var bs: List<Box<Port>> = [Box(80), Box(81)]
+        bs[0].v = bad
+        print(got(bs[0].v))
+    }
+    why {
+        var ts: List<(Port, Int)> = [(80, 0)]
+        ts[0].0 = bad
+        print(got(ts[0].0))
+    }
+    why {
+        var ps: List<Port> = [1, 65535]
+        inc(&ps[1])
+        print(got(ps[1]))
+    }
+    why {
+        var ps: List<Port> = [1, 65535]
+        zero(&ps[1])
+        print(got(ps[1]))
+    }
+    why {
+        let mt: Map<String, (Port?, Int)> = ["a": (bad, 1)]
+        print(mt)
+    }
+}

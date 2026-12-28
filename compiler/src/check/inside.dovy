@@ -69,6 +69,9 @@ class InsideWalk(ck: BodyCk) {
     var around: List<AroundLambda> = []
     // What the function must give.
     internal var ret: Within = Within()
+    // The copies of an element that the compiler makes to change it and
+    // store it back, with the condition of the element.
+    var copies: Map<Int, Int> = [:]
 
     fun ty(e: Int): Type = ck.body.exprs[e].ty
 
@@ -288,6 +291,15 @@ class InsideWalk(ck: BodyCk) {
             return
         }
         let def = ck.body.locals[local]
+        // `xs[i].v = e` and `f(&xs[i])` change a copy, which goes back where
+        // it came from.
+        if def.mutable and def.name.startsWith("<") {
+            if got.own >= 0 {
+                copies[local] = got.own
+            }
+            locals[local] = got.withoutOwn()
+            return
+        }
         // A `var` without a type is of the base type, where it is a value
         // of its own.
         if def.mutable and ck.program.fitsWithin(def.ty, got, Within()) {
@@ -590,6 +602,15 @@ class InsideWalk(ck: BodyCk) {
             to.add(AskedType(p.ty, if isAny then OPEN_WITHIN else program.paramParts[func * 4096 + i] ?? Within()))
             if p.isInout {
                 changed.add(i)
+            }
+        }
+        for (i, a) in x.items.indexed() {
+            // The copy of an element that the function keeps to the element's
+            // condition has it at every moment.
+            let r = ck.body.exprs[a]
+            let c = if r.kind == E_LOCAL and changed.contains(x.places[i]) then copies[r.a] else null
+            if c != null and program.paramConds[func * 4096 + x.places[i]] == c {
+                self.holds(r.a, c)
             }
         }
         let known = self.arguments(to, x.places, x.items, bound, free, changed)

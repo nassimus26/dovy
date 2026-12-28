@@ -96,10 +96,12 @@ impl BodyCk<'_> {
         let outer_ret = self.ret.replace(Ty::Error);
         let outer_exits = self.exits.replace(Vec::new());
         let outer_loops = std::mem::take(&mut self.loops);
+        let outer_rows = self.query_rows.replace(start);
         let body = match kind {
             SqlKind::Where => self.block(node, Expect::Ty(Ty::Bool)),
             SqlKind::Column => self.block(node, Expect::Infer),
         };
+        self.query_rows = outer_rows;
         self.loops = outer_loops;
         self.ret = outer_ret;
         self.exits = outer_exits;
@@ -186,7 +188,7 @@ impl BodyCk<'_> {
     }
 
     /// Whether `e` reads the row or a local of the lambda's own.
-    fn reads_row(&self, e: ExprId, start: u32) -> bool {
+    pub(super) fn reads_row(&self, e: ExprId, start: u32) -> bool {
         if let ExprKind::Local(l) = &self.body.exprs[e.0 as usize].kind
             && l.0 >= start
         {

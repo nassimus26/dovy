@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The rows of a typed query have the relations that its `load` names
+// (24.6), whatever comes after it, and the lambda of a query reads the
+// relations of a row as their rows.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, total: Int, @BelongsTo(by = "customerId") customer: Rel<Customer> = Rel(), @HasMany(by = "orderId") lines: Rel<List<Line>> = Rel())
+
+@Table("lines")
+value Line(@Id id: Int, orderId: Int, item: String)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+}
+
+fun lines(@Loaded("orders.lines") c: Customer): Int = c.orders.map { it.lines.count }.sum()
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("1.sql", "create table customers (id integer primary key, name text); create table orders (id integer primary key, customerId integer, total integer); create table lines (id integer primary key, orderId integer, item text); insert into customers (id, name) values (1, 'Ada'); insert into customers (id, name) values (2, 'Bob'); insert into orders (id, customerId, total) values (1, 1, 50), (2, 1, 20), (3, 2, 5); insert into lines (id, orderId, item) values (1, 1, 'pen'), (2, 1, 'ink')")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    let limit = 30
+    let big = customers.query()
+        .filter { it.orders.any { o -> o.total > limit } }
+        .orderBy { it.name }
+        .load("orders")
+        .limit(50)
+        .list()?
+    for c in big { print("${c.name} ${c.orders.map { it.total }} ${c.orders[0].lines.isLoaded}") }
+    let deep = customers.query().load("orders.lines").filter { it.orders.any { o -> o.total > limit } }.list()?
+    print(deep.map { lines(it) })
+    let one = customers.query().load("orders.lines").first()?
+    if one != null { print(lines(one)) }
+    let more = customers.query().load("orders.lines").load("orders.customer").list()?
+    print("${more[0].orders[0].customer.name} ${more[0].orders[0].lines.isLoaded}")
+    print((customers.query().filter { it.orders.value.all { o -> o.total < 30 } }.list()?).map { it.orders.isLoaded })
+    return Ok(())
+}

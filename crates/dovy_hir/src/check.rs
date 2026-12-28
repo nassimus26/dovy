@@ -670,6 +670,9 @@ struct BodyCk<'a> {
     written: Vec<(LocalId, Within)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
+    /// In the lambda of a typed query, the first local of its own: the
+    /// relations of its rows are read as their rows (24.6).
+    query_rows: Option<u32>,
     /// The statements that check what a callee requires, and the values
     /// that must meet what the function ensures (32.6), each with the
     /// temporary of its check.
@@ -895,6 +898,7 @@ impl<'a> BodyCk<'a> {
             written: Vec::new(),
             gives_written: Default::default(),
             known_of: Default::default(),
+            query_rows: None,
             teaches: None,
             result_block: false,
             arm_rests: Vec::new(),
@@ -10796,6 +10800,10 @@ impl<'a> BodyCk<'a> {
 
     fn member_of(&mut self, base: ExprId, name: &str, name_range: TextRange, range: TextRange) -> ExprId {
         let name = name.to_string();
+        if name == "value" && self.query_rows.is_some() && self.unwrapped.contains_key(&base) {
+            return base;
+        }
+        let base = if name == "isLoaded" { self.relation_of(base) } else { base };
         if name == "value" && self.unloaded_relation(base) {
             return self.error_expr(range);
         }
