@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What C passes to an `@Export` function, and an event of an `@On` handler,
+// is in no message about a clause when it is `@Hidden` (32.6, 32.13).
+
+import events.{On, publishAndWait}
+
+value Paid(@Hidden cents: Int)
+
+@Export
+fun half(@Hidden n: c.Int): c.Int
+    requires n > 0
+{
+    return n / 2
+}
+
+@On
+fun told(p: Paid)
+    requires p.cents > 0
+{
+    print("paid")
+}
+
+fun main() {
+    match publishAndWait(Paid(-7341)) {
+        Ok(_)  -> print("ok")
+        Err(e) -> print(e.message)
+    }
+    let h: (@Convention(C) (c.Int) -> c.Int)? = half
+    if h != null {
+        print(unsafe { h(-7341) })
+    }
+}
