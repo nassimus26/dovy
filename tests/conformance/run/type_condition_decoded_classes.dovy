@@ -19,7 +19,7 @@ value Held(box: Box<Port>, all: List<Box<Port>> = [], both: Both<Int, Port>? = n
 
 fun show(text: String) {
     match json.decode<Held>(text) {
-        Ok(h) -> print("${h.box.value} ${h.all.map { it.value }} ${h.both?.second.value}")
+        Ok(h)  -> print("${h.box.value} ${h.all.map { it.value }} ${h.both?.second?.value}")
         Err(e) -> print(e)
     }
 }
@@ -28,7 +28,9 @@ fun main() {
     show("{\"box\":{\"value\":80}}")
     show("{\"box\":{\"value\":0}}")
     show("{\"box\":{\"value\":1},\"all\":[{\"value\":2},{\"value\":70000}]}")
-    show("{\"box\":{\"value\":1},\"all\":[{\"value\":2}],\"both\":{\"first\":[0],\"second\":{\"value\":3}}}")
+    show(
+        "{\"box\":{\"value\":1},\"all\":[{\"value\":2}],\"both\":{\"first\":[0],\"second\":{\"value\":3}}}",
+    )
     show("{\"box\":{\"value\":1},\"both\":{\"first\":[0],\"second\":{\"value\":-3}}}")
     let box: Box<Port> = Box(5)
     print(Held.checked(box) is Ok)

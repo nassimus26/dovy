@@ -8,7 +8,6 @@
 
 import types.{Type, TypeKind, UNIT, BOOL, STR, INT, ERROR}
 import hir.{AdtKind, Within, partsOf, bindingsOf, withBound}
-import finish.{isStdPkg}
 
 // A piece of the place of a value: a text, or the value of a local between
 // brackets.
@@ -38,7 +37,12 @@ extend BodyCk {
     internal fun eachMeets(v: Int, t: Type, w: Within, start: Int, end: Int): Int {
         let refused = self.untested(t, w, [])
         if refused != null {
-            error(start, "a decoder cannot test what is inside a `${refused.shown}`", end, refused.help)
+            error(
+                start,
+                "a decoder cannot test what is inside a `${refused.shown}`",
+                end,
+                refused.help,
+            )
             return -1
         }
         let collects = ck.validationFunc("__collects")
@@ -118,9 +122,9 @@ extend BodyCk {
         let isClass = def.kind == AdtKind.Class
         if def.kind == AdtKind.Enum
             or isClass
-            and isStdPkg(ck.cx, ck.cx.pkgOf(program.funcs[def.ctor].file)) {
-            return Untested(shown, other)
-        }
+            and isStdPkg(ck.cx, ck.cx.pkgOf(ck.cx.source(def.ctor).file)) {
+                return Untested(shown, other)
+            }
         if isClass and def.open {
             return Untested(
                 shown,
