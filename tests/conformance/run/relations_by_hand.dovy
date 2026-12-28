@@ -63,6 +63,11 @@ class Forgets(under: any Customers) : Customers by under {
     pub override fun findByName(name: String): Result<List<Customer>> = Ok([Customer(1, name)])
 }
 
+// Reads the relations again, so that a row has more than it was given.
+class Reads(under: any Customers, path: String) : Customers by under {
+    pub override fun insert(x: Customer): Result<Customer> = under.load(x, path)
+}
+
 fun attempt(what: String, f: () -> Result<Int>) {
     match catchFailure(f) {
         Ok(r) -> print("$what: $r")
@@ -83,6 +88,15 @@ fun main(): Result<Unit> {
         attempt("$name.load") { Ok(count(repo.load(Customer(2, "Cy"), "orders")?)) }
         attempt("$name.findByName") { Ok((repo.findByName("Ada")?).map { count(it) }.sum()) }
         attempt("$name.findByName, Bob") { Ok((repo.findByName("Bob")?).map { count(it) }.sum()) }
+    }
+    // An empty list of orders had every relation: those read in its place
+    // need all of theirs.
+    db.execute("insert into orders values (1, 1, 5)")?
+    db.execute("insert into lines values (1, 1, 'pen')")?
+    let none = full.copy(orders = sql.loaded([]))
+    for path in ["orders.lines", "orders"] {
+        let reads: any Customers = Reads(real, path)
+        attempt("Reads.insert, $path") { Ok(count(reads.insert(none)?)) }
     }
     return Ok(())
 }

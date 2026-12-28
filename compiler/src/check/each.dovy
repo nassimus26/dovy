@@ -178,7 +178,7 @@ extend BodyCk {
     }
 
     // `if cond { stmts }`.
-    fun whenDone(cond: Int, stmts: List<Stmt>, start: Int, end: Int): Stmt {
+    internal fun whenDone(cond: Int, stmts: List<Stmt>, start: Int, end: Int): Stmt {
         let block = alloc(E_BLOCK, UNIT, start, end)
         block.stmts = stmts
         block.a = -1
