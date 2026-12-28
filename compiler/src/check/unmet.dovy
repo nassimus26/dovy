@@ -8,7 +8,7 @@
 // crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, UNIT, BOOL, STR, NEVER}
-import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, Within, paramWhole}
+import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, Within, paramWhole, partsOf}
 
 // An argument of a constructor held in a temporary: its position, the
 // local, and its type.
@@ -494,17 +494,44 @@ extend BodyCk {
     }
 
     // Whether `e` is a constructor's call that asks the condition of a
-    // field, of its own or of a value made in its arguments.
+    // field, or of what is in a list, a map or a tuple of one, of its own or
+    // of a value made in its arguments.
     fun asksOrMakes(e: Int): Bool {
         let x = body.exprs[self.unlifted(e)]
         if x.kind != E_CALL or x.b >= 0 or program.funcs[x.a].kind != FuncKind.Ctor {
             return false
         }
-        return x.items.any { a ->
+        return self.asksElements(x.a) or x.items.any { a ->
             asks.any { k -> k.target == a } or self.asksOrMakes(a) or (
                 program.fieldConds and self.holdsMade(a) and self.asksInside(body.exprs[a].ty)
             )
         }
+    }
+
+    // Whether a parameter of `f` asks something of what its value holds, and
+    // each that does can be tested value by value.
+    fun asksElements(f: Int): Bool {
+        var found = false
+        for (i, p) in program.funcs[f].params.indexed() {
+            let w = program.paramParts[f * 4096 + i] ?? continue
+            if w.parts.isEmpty {
+                continue
+            }
+            if not self.testedInside(p.ty, w) {
+                return false
+            }
+            found = true
+        }
+        return found
+    }
+
+    fun testedInside(t: Type, w: Within): Bool {
+        if w.parts.isEmpty {
+            return true
+        }
+        let adt = types.adtOf(t)
+        let holds = types.inner(t) != null or (adt >= 0 and (adt == program.collections[0] or adt == program.collections[1] or program.tuples.contains(adt)))
+        return holds and program.partsOf(t).indexed().all { (i, x) -> self.testedInside(x, w.part(i)) }
     }
 
     // Whether `e` calls a function that gives a value of a type with a
