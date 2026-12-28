@@ -58,7 +58,8 @@ pub fn complete(a: &Analysis, file: usize, offset: usize) -> Vec<Item> {
     }
     if let Some(receiver) = before.strip_suffix('.') {
         let receiver = receiver.strip_suffix('?').unwrap_or(receiver);
-        let ty = a.receiver_type(file, receiver.len()).or_else(|| {
+        let ty = a.receiver_type(file, receiver.len());
+        let ty = ty.or_else(|| a.type_in_condition(file, receiver.len())).or_else(|| {
             // In code that does not check yet: a local by its name.
             let name_start = receiver.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
             let name = &receiver[name_start..];
@@ -94,6 +95,7 @@ pub fn complete(a: &Analysis, file: usize, offset: usize) -> Vec<Item> {
             out.push(Item::new(format!("{} =", p.name), Member::Local, detail).inserting(format!("{} = ", p.name)));
         }
     }
+    out.extend(a.name_of_condition(file, before.len()).map(|(l, d)| Item::new(l, Member::Local, d)));
     out.extend(a.names_at(file, offset).into_iter().map(|(l, k, d)| Item::new(l, k, d)));
     out.extend(KEYWORDS.iter().map(|k| Item::new(*k, Member::Keyword, "")));
     out

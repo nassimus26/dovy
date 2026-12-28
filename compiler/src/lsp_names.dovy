@@ -31,6 +31,104 @@ internal fun typeNamed(a: Analysis, types: Map<String, List<Sym>>, file: Int, na
     return if all.count == 1 then all[0] else null
 }
 
+// The types, the traits and the aliases of the program, by name.
+internal fun typesByName(a: Analysis): Map<String, List<Sym>> {
+    var out: Map<String, List<Sym>> = [:]
+    for (i, def) in a.program.adts.indexed() {
+        if a.adtFile[i] >= 0 {
+            let n = short(def.name)
+            var list = out[n] ?? []
+            list.add(Sym(T_ADT, i, 0))
+            out[n] = list
+        }
+    }
+    for (i, def) in a.program.traits.indexed() {
+        if a.traitFile[i] >= 0 {
+            let n = short(def.name)
+            var list = out[n] ?? []
+            list.add(Sym(T_TRAIT, i, 0))
+            out[n] = list
+        }
+    }
+    for (at, all) in a.decls.indexed() {
+        for (i, d) in all.indexed() {
+            if d.kind == Kind.TYPE_ALIAS {
+                var list = out[d.name] ?? []
+                list.add(Sym(T_ALIAS, at, i))
+                out[d.name] = list
+            }
+        }
+    }
+    return out
+}
+
+// The condition that the token `t` is part of, or -1: a clause of a
+// function, or the `where` of a type.
+fun conditionAround(tree: Tree, t: Int): Int {
+    var n = if t >= 0 then tree.parents[t] else -1
+    while n >= 0 and tree.parents[n] >= 0 {
+        if tree.kinds[n] == Kind.CONTRACT or tree.kinds[n] == Kind.WHERE_CLAUSE and tree.kinds[tree.parents[n]] == Kind.TYPE_ALIAS {
+            return n
+        }
+        n = tree.parents[n]
+    }
+    return -1
+}
+
+// The type of what ends at `offset` in a condition: `it`, `result`, a
+// parameter, or a field of one.
+internal fun typeInCondition(a: Analysis, file: Int, offset: Int): Type? {
+    let tree = a.files[file].tree
+    let t = tokenAt(tree, offset, true)
+    let clause = conditionAround(tree, t)
+    if clause < 0 {
+        return null
+    }
+    var named = -1
+    var n = tree.parents[t]
+    while n >= 0 and tree.ends[n] == offset {
+        let k = tree.kinds[n]
+        if k == Kind.PATH_EXPR or k == Kind.FIELD_EXPR or k == Kind.PAREN_EXPR or k == Kind.CALL_EXPR {
+            named = n
+        }
+        n = tree.parents[n]
+    }
+    if named < 0 {
+        return null
+    }
+    let names = Names(a, typesByName(a))
+    let decl = tree.parents[clause]
+    let scope = if tree.kinds[clause] == Kind.CONTRACT then Scope(file, declaredBy(a, file, decl), null) else Scope(file, -1, names.aliased(file, tree, decl, 0))
+    return names.typeIn(scope, tree, named)
+}
+
+// The function that the node `decl` of `file` declares, or -1.
+fun declaredBy(a: Analysis, file: Int, decl: Int): Int {
+    let tree = a.files[file].tree
+    let name = tree.child(decl, Kind.NAME)
+    return if name >= 0 then funcNamedAt(a, file, tree.starts[name], tree.ends[name]) else -1
+}
+
+// The name that only the condition around `offset` has, with its type:
+// `it` in the condition of a type, `result` in an `ensures`.
+internal fun nameOfCondition(a: Analysis, file: Int, offset: Int): (String, String)? {
+    let tree = a.files[file].tree
+    let clause = conditionAround(tree, tokenAt(tree, offset, true))
+    if clause < 0 {
+        return null
+    }
+    let decl = tree.parents[clause]
+    if tree.kinds[clause] == Kind.WHERE_CLAUSE {
+        let ty = tree.child(decl, Kind.PATH_TYPE)
+        return ("it", if ty >= 0 then tree.textOf(ty) else "")
+    }
+    let func = declaredBy(a, file, decl)
+    if func < 0 or not tree.textOf(clause).startsWith("ensures") {
+        return null
+    }
+    return ("result", a.show(a.program.funcs[func].ret))
+}
+
 // Where the parameter `l` of `f` is declared, by its name in the
 // signature: no local of the body has its place.
 internal fun paramPlace(a: Analysis, f: Int, b: Body, l: Int): Place? {
@@ -429,7 +527,7 @@ class Names(a: Analysis, types: Map<String, List<Sym>>) {
     }
 
     // The type of what the node at `n` names in a condition.
-    fun typeIn(scope: Scope, tree: Tree, n: Int): Type? {
+    internal fun typeIn(scope: Scope, tree: Tree, n: Int): Type? {
         let k = tree.kinds[n]
         let parts = tree.nodes(n)
         if k == Kind.PAREN_EXPR and parts.count > 0 {

@@ -7,9 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use dovy_hir::{AdtId, Body, FuncDef, FuncId, FuncKind, LocalId, Ty};
+use dovy_hir::{AdtId, Body, FuncDef, FuncId, FuncKind, LocalId, TraitId, Ty};
 use dovy_syntax::SyntaxKind::*;
-use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange};
+use dovy_syntax::{SyntaxNode, SyntaxToken, TextRange, TextSize};
 
 use super::analysis::{Analysis, Occ, Target, bare, short};
 
@@ -49,6 +49,70 @@ pub fn in_pattern(t: &SyntaxToken) -> bool {
 }
 
 impl Analysis {
+    /// The types, the traits and the aliases of the program, by name.
+    pub(super) fn types_by_name(&self) -> Types<'_> {
+        let mut out = Types::new();
+        for (a, def) in self.hir.adts.iter().enumerate().filter(|(a, _)| self.adt_decls[*a].is_some()) {
+            out.entry(short(&def.name)).or_default().push(Target::Adt(AdtId(a as u32)));
+        }
+        for (t, def) in self.hir.traits.iter().enumerate().filter(|(t, _)| self.trait_decls[*t].is_some()) {
+            out.entry(short(&def.name)).or_default().push(Target::Trait(TraitId(t as u32)));
+        }
+        for (f, decls) in self.decls.iter().enumerate() {
+            for (i, d) in decls.iter().enumerate().filter(|(_, d)| d.kind == TYPE_ALIAS) {
+                out.entry(&d.name).or_default().push(Target::Alias(f, i));
+            }
+        }
+        out
+    }
+
+    /// The condition that the token ending at `offset` is part of: a clause
+    /// of a function, or the `where` of a type.
+    fn condition_around(&self, file: usize, offset: usize) -> Option<(SyntaxToken, SyntaxNode)> {
+        let root = self.files[file].parse.syntax();
+        let token = root.token_at_offset(TextSize::from(offset as u32)).left_biased()?;
+        let is = |n: &SyntaxNode| {
+            n.kind() == CONTRACT || n.kind() == WHERE_CLAUSE && n.parent().is_some_and(|p| p.kind() == TYPE_ALIAS)
+        };
+        let node = token.parent_ancestors().find(is)?;
+        Some((token, node))
+    }
+
+    /// The type of what ends at `offset` in a condition: `it`, `result`, a
+    /// parameter, or a field of one.
+    pub fn type_in_condition(&self, file: usize, offset: usize) -> Option<Ty> {
+        let (token, clause) = self.condition_around(file, offset)?;
+        let named = token
+            .parent_ancestors()
+            .take_while(|n| usize::from(n.text_range().end()) == offset)
+            .filter(|n| matches!(n.kind(), PATH_EXPR | FIELD_EXPR | PAREN_EXPR | CALL_EXPR))
+            .last()?;
+        let types = self.types_by_name();
+        let decl = clause.parent()?;
+        let scope = if clause.kind() == CONTRACT {
+            let func = child(&decl, NAME).and_then(|n| self.func_named_at(file, n.text_range()));
+            Scope { file, func, it: None, types: &types }
+        } else {
+            Scope { file, func: None, it: self.aliased(&types, file, &decl, 0), types: &types }
+        };
+        self.type_in(&scope, &named)
+    }
+
+    /// The name that only the condition around `offset` has, with its type:
+    /// `it` in the condition of a type, `result` in an `ensures`.
+    pub fn name_of_condition(&self, file: usize, offset: usize) -> Option<(&'static str, String)> {
+        let (_, clause) = self.condition_around(file, offset)?;
+        let decl = clause.parent()?;
+        if clause.kind() == WHERE_CLAUSE {
+            return Some(("it", child(&decl, PATH_TYPE).map_or(String::new(), |t| t.text().to_string())));
+        }
+        if clause.first_token()?.kind() != ENSURES_KW {
+            return None;
+        }
+        let func = self.func_named_at(file, child(&decl, NAME)?.text_range())?;
+        Some(("result", self.hir.show(self.hir.func(func).ret)))
+    }
+
     /// Every name that refers to `target`, or to what is declared at the
     /// same place: the body of a function that an annotation wraps, and the
     /// copies of one that reflects, are functions of their own.

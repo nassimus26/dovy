@@ -654,6 +654,47 @@ fn completion_fits_the_place() {
     c.finish();
 }
 
+const CONDITIONS: &str = r#"type Port = Int where it in 1..65535
+
+value Span(pub low: Int, pub high: Int)
+type Up = Span where it.
+
+fun wide(s: Span): Int ensures res {
+    return 1
+}
+
+fun open(n: Int): Bool {
+    return n is Po
+}
+
+fun moved(s: Span): Span requires s.low < 9 ensures result. {
+    return s
+}
+"#;
+
+#[test]
+fn completion_in_a_condition() {
+    let (_dir, root) = project(MAIN);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "completion in a condition");
+    c.initialize(&root, json!({}));
+    c.open(&doc, CONDITIONS);
+    c.diagnostics("diagnostics of unfinished conditions", &doc);
+    for (needle, skip) in [
+        ("where it.", 9),
+        ("result. {", 7),
+        ("ensures res", 11),
+        ("where it in", 6),
+        ("requires s.low", 9),
+        ("s.low <", 2),
+        ("is Po", 5),
+    ] {
+        let place = json!({ "textDocument": { "uri": doc }, "position": at(CONDITIONS, needle, 0, skip) });
+        c.request(&format!("completion after `{needle}`"), "textDocument/completion", place);
+    }
+    c.finish();
+}
+
 const AMBIENT: &str = r#"annotation AmbientRead on Function
 annotation AmbientProvide on Function
 annotation AmbientRoot on Parameter

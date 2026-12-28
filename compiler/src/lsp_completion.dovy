@@ -74,7 +74,7 @@ internal fun complete(a: Analysis, file: Int, offset: Int): List<Item> {
         if receiver.endsWith("?") {
             receiver = receiver.__slice(0, receiver.byteCount - 1)
         }
-        var ty = a.receiverType(file, receiver.byteCount)
+        var ty = a.receiverType(file, receiver.byteCount) ?? typeInCondition(a, file, receiver.byteCount)
         let ns = nameStartBefore(receiver, receiver.byteCount)
         let name = receiver.__slice(ns, receiver.byteCount)
         if ty == null {
@@ -137,6 +137,10 @@ internal fun complete(a: Analysis, file: Int, offset: Int): List<Item> {
                 out.add(inserting("${p.name} =", M_LOCAL, a.show(p.ty), "${p.name} = "))
             }
         }
+    }
+    let own = nameOfCondition(a, file, before.byteCount)
+    if own != null {
+        out.add(item(own.0, M_LOCAL, own.1))
     }
     for n in a.namesAt(file, offset) {
         out.add(item(n.name, n.kind, n.detail))

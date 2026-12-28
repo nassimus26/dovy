@@ -773,36 +773,10 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
         }
         // Names the checker leaves no trace of (types in annotations, the
         // type before a variant or a static member): read by name.
-        var byName: Map<String, List<Sym>> = [:]
-        a = 0
-        while a < program.adts.count {
-            if adtFile[a] >= 0 {
-                let n = short(program.adts[a].name)
-                var list = byName[n] ?? []
-                list.add(Sym(T_ADT, a, 0))
-                byName[n] = list
-            }
-            a += 1
-        }
-        t = 0
-        while t < program.traits.count {
-            if traitFile[t] >= 0 {
-                let n = short(program.traits[t].name)
-                var list = byName[n] ?? []
-                list.add(Sym(T_TRAIT, t, 0))
-                byName[n] = list
-            }
-            t += 1
-        }
+        let byName = typesByName(self)
         for (at, list) in decls.indexed() {
             for (i, d) in list.indexed() {
-                if d.kind != Kind.TYPE_ALIAS {
-                    continue
-                }
-                var named = byName[d.name] ?? []
-                named.add(Sym(T_ALIAS, at, i))
-                byName[d.name] = named
-                if files[at].user {
+                if d.kind == Kind.TYPE_ALIAS and files[at].user {
                     found.add(Occ(at, d.nameStart, d.nameEnd, Sym(T_ALIAS, at, i), true))
                 }
             }
@@ -1474,6 +1448,13 @@ internal class Analysis(internal files: List<LspFile>, internal ck: Checker, int
                 }
             }
             i += 1
+        }
+        for (at, list) in decls.indexed() {
+            for (k, d) in list.indexed() {
+                if d.kind == Kind.TYPE_ALIAS and visibleAt(package, at, d.nameStart, d.nameEnd) and written(d.name) {
+                    out.add(Named(d.name, M_TYPE, describe(Sym(T_ALIAS, at, k))))
+                }
+            }
         }
         return unique(out)
     }

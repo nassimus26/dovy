@@ -76,8 +76,8 @@ pub struct Analysis {
     /// The declarations of each file, parents before their members.
     pub decls: Vec<Vec<Decl>>,
     /// Where each type and trait is declared: file and declaration.
-    adt_decls: Vec<Option<(usize, usize)>>,
-    trait_decls: Vec<Option<(usize, usize)>>,
+    pub(super) adt_decls: Vec<Option<(usize, usize)>>,
+    pub(super) trait_decls: Vec<Option<(usize, usize)>>,
 }
 
 const FIELD_DECLS: &[SyntaxKind] = &[FIELD, BODY_FIELD, PROPERTY, VARIANT_FIELD];
@@ -425,23 +425,10 @@ impl Analysis {
         }
         // Names the checker leaves no trace of (types in annotations, the
         // type before a variant or a static member): read by name.
-        let mut by_name: HashMap<&str, Vec<Target>> = HashMap::new();
-        for (a, def) in self.hir.adts.iter().enumerate() {
-            if self.adt_decls[a].is_some() {
-                by_name.entry(short(&def.name)).or_default().push(Target::Adt(AdtId(a as u32)));
-            }
-        }
-        for (t, def) in self.hir.traits.iter().enumerate() {
-            if self.trait_decls[t].is_some() {
-                by_name.entry(short(&def.name)).or_default().push(Target::Trait(TraitId(t as u32)));
-            }
-        }
-        for (f, decls) in self.decls.iter().enumerate() {
+        let by_name = self.types_by_name();
+        for (f, decls) in self.decls.iter().enumerate().filter(|(f, _)| self.files[*f].user) {
             for (i, d) in decls.iter().enumerate().filter(|(_, d)| d.kind == TYPE_ALIAS) {
-                by_name.entry(&d.name).or_default().push(Target::Alias(f, i));
-                if self.files[f].user {
-                    occs.push(Occ { file: f, range: d.name_range, target: Target::Alias(f, i), def: true });
-                }
+                occs.push(Occ { file: f, range: d.name_range, target: Target::Alias(f, i), def: true });
             }
         }
         occs.extend(self.by_place(&calls, &by_name));
@@ -998,6 +985,13 @@ impl Analysis {
                 && written(&t.name)
             {
                 out.push((short(&t.name).to_string(), Member::Trait, self.describe(Target::Trait(TraitId(i as u32)))));
+            }
+        }
+        for (f, decls) in self.decls.iter().enumerate() {
+            for (i, d) in decls.iter().enumerate().filter(|(_, d)| d.kind == TYPE_ALIAS) {
+                if visible_at(f, d.name_range) && written(&d.name) {
+                    out.push((d.name.clone(), Member::Type, self.describe(Target::Alias(f, i))));
+                }
             }
         }
         let mut seen = std::collections::HashSet::new();

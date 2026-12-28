@@ -976,6 +976,53 @@ fn completion_fits_the_place() {
     assert!(c.child.wait().unwrap().success());
 }
 
+const CONDITIONS: &str = r#"type Port = Int where it in 1..65535
+
+value Span(pub low: Int, pub high: Int)
+type Up = Span where it.
+
+fun wide(s: Span): Int ensures res {
+    return 1
+}
+
+fun open(n: Int): Bool {
+    return n is Po
+}
+
+fun moved(s: Span): Span requires s.low < 9 ensures result. {
+    return s
+}
+"#;
+
+#[test]
+fn completion_in_a_condition() {
+    let (_dir, root) = project();
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": CONDITIONS } }),
+    );
+    c.diagnostics(&doc);
+    let mut offered = |needle: &str, skip: u32| labels(&mut c, &doc, at(CONDITIONS, needle, 0, skip));
+    let fields = ["low", "high"].map(String::from);
+    let l = offered("where it.", 9);
+    assert!(fields.iter().all(|f| l.contains(f)), "{l:?}");
+    let l = offered("result. {", 7);
+    assert!(fields.iter().all(|f| l.contains(f)), "{l:?}");
+    let has = |l: &[String], name: &str| l.iter().any(|x| x == name);
+    let l = offered("ensures res", 11);
+    assert!(has(&l, "result") && has(&l, "s") && !has(&l, "it"), "{l:?}");
+    let l = offered("where it in", 6);
+    assert!(has(&l, "it") && !has(&l, "result"), "{l:?}");
+    let l = offered("requires s.low", 9);
+    assert!(has(&l, "s") && !has(&l, "result"), "{l:?}");
+    // A type with a condition is offered as the others are.
+    let l = offered("is Po", 5);
+    assert!(has(&l, "Port") && has(&l, "Span") && !has(&l, "result"), "{l:?}");
+}
+
 const HIERARCHY: &str = r#"trait Shape {
     fun area(): f64
 }
