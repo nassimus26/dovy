@@ -8,7 +8,7 @@
 use dovy_syntax::SyntaxKind::{CONTRACT, ENSURES_KW};
 use dovy_syntax::SyntaxNode;
 
-use super::kinds::{enum_of, types_of, variant_of};
+use super::kinds::{Kind, enum_of, types_of, variant_of};
 use super::state::state_of;
 use super::{Clause, NO_SUCH, read, read_condition};
 use crate::collect::{Cx, Member, Vis};

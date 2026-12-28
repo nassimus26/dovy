@@ -15,6 +15,8 @@ sorted: `sorted` ensures `result is Sorted`
 grow: `grow` ensures `xs is Sorted`
 part 10
 part: `part` requires `x is Ratio`: x is 80
+half 40
+half: `half` requires `n is Even`: n is 81
 few 2
 head 2
 head: `head` requires `xs is Full<T>`: xs.count is 0
