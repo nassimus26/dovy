@@ -7,10 +7,12 @@
 //! exposes, so someone chooses it), and every problem as JSON, grouped by
 //! cause.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use dovy_hir::FuncId;
+use dovy_syntax::TextRange;
 use serde_json::{Value, json};
 
 use crate::Failure;
@@ -35,6 +37,24 @@ pub struct FixArgs {
 /// At most this many rounds: a fix can uncover another problem (removing
 /// the last use of an import leaves the import unused).
 const ROUNDS: usize = 8;
+
+/// Whether one of two edits made from the same text undoes or breaks the
+/// other: they change the same characters, or one writes inside, or at the
+/// start of, what the other replaces.
+fn clash((f, r, _): &Edit, (g, s, _): &Edit) -> bool {
+    let within = |at: TextRange, of: TextRange| at.is_empty() && of.start() <= at.start() && at.start() < of.end();
+    f == g && (r == s || r.intersect(*s).is_some_and(|x| !x.is_empty()) || within(*r, *s) || within(*s, *r))
+}
+
+/// Whether the fixes left `after` a file that can be read, as it was
+/// `before` them.
+fn reads(before: &str, after: &str) -> bool {
+    let errors = |text| dovy_syntax::parse(text).errors().len();
+    match errors(after) {
+        0 => true,
+        n => n <= errors(before),
+    }
+}
 
 /// The quick fixes of problem `i`.
 fn fixes_of(a: &Analysis, problems: &[Problem], i: usize) -> Vec<Action> {
@@ -78,6 +98,8 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
         let mut taken: Vec<Edit> = Vec::new();
         left.clear();
         let mut planned = 0;
+        // The names that the fixes of this round give in each function.
+        let mut names: HashMap<Option<FuncId>, Vec<String>> = HashMap::new();
         // The useless tests of a file go together, as they were tried.
         for (_, list) in &tests {
             for e in list {
@@ -109,9 +131,12 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
                 }
                 continue;
             };
-            let clashes = fix.edits.iter().any(|(f, r, _)| {
-                taken.iter().any(|(g, s, _)| f == g && (r.intersect(*s).is_some_and(|x| !x.is_empty()) || r == s))
-            });
+            let of = names.entry(a.func_at(p.file, p.range.start().into())).or_default();
+            let (name, list) = match actions::named_apart(&a, p, fix, of) {
+                Some((name, list)) => (Some(name), list),
+                None => (None, fix.edits.clone()),
+            };
+            let clashes = list.iter().any(|e| taken.iter().any(|t| clash(e, t)));
             // A test that cannot go with the others is for the next round.
             let waits = !is_test && p.code == Some("known-condition");
             if waits || !is_test && (!writable(&a, fix) || clashes) {
@@ -125,20 +150,32 @@ pub fn run(args: &FixArgs) -> Result<ExitCode, Failure> {
                 p.message
             );
             planned += 1;
-            for e in fix.edits.iter().filter(|_| !is_test) {
+            of.extend(name);
+            for e in list.into_iter().filter(|_| !is_test) {
                 taken.push(e.clone());
-                edits.entry(e.0).or_default().push(e.clone());
+                edits.entry(e.0).or_default().push(e);
             }
         }
         if planned == 0 || args.dry_run {
             applied += planned;
             break;
         }
+        let mut texts = Vec::new();
         for (file, list) in edits {
             let f = &a.files[file];
             let mut text = f.text.clone();
             edited(&mut text, list);
-            let path = f.path.clone().expect("only files on disk are fixed");
+            // Nothing of the round is written: a fix can change two files.
+            if !reads(&f.text, &text) {
+                return Err(Failure::from(format!(
+                    "the fixes of {} together give a file with syntax errors: the files are left as they were before \
+                     them; please report it",
+                    f.display
+                )));
+            }
+            texts.push((f.path.clone().expect("only files on disk are fixed"), text));
+        }
+        for (path, text) in texts {
             std::fs::write(&path, text).map_err(|e| Failure::from(format!("cannot write {}: {e}", path.display())))?;
             files_changed.insert(path, ());
         }
@@ -224,4 +261,34 @@ pub fn check_json(path: Option<&Path>) -> Result<ExitCode, Failure> {
     let causes = causes.len();
     println!("{}", json!({ "problems": out, "causes": causes }));
     Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_that_cannot_go_together() {
+        let at = |a: u32, b: u32| (0, TextRange::new(a.into(), b.into()), String::new());
+        let both = |a: Edit, b: Edit| {
+            assert_eq!(clash(&a, &b), clash(&b, &a));
+            clash(&a, &b)
+        };
+        assert!(both(at(4, 9), at(6, 6)), "written inside what is replaced");
+        assert!(both(at(4, 9), at(4, 4)), "written at its start");
+        assert!(!both(at(4, 9), at(9, 9)), "written after it");
+        assert!(!both(at(4, 9), at(3, 3)), "written before it");
+        assert!(both(at(4, 9), at(8, 12)) && both(at(4, 4), at(4, 4)));
+        assert!(!both(at(4, 9), at(9, 12)));
+        assert!(!both(at(4, 9), (1, at(4, 9).1, String::new())), "of two files");
+    }
+
+    #[test]
+    fn a_file_that_no_longer_reads_is_seen() {
+        let good = "fun main() {\n    print(1)\n}\n";
+        assert!(reads(good, "fun main() {\n    print(2)\n}\n"));
+        assert!(!reads(good, "fun main() {\n    print(1)nt(1)\n}\n}\n"));
+        // One that already had an error can keep it.
+        assert!(reads("fun main() {\n    print(1\n}\n", "fun main() {\n    print(2\n}\n"));
+    }
 }
