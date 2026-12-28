@@ -1,0 +1,14 @@
+// 18.5: what an editor offers where a condition is written, at each mark
+// (bughunt/tools/complete.py takes the marks out).
+type Port = Int where it in 1..65535
+
+value Span(pub low: Int, pub high: Int)
+type Up = Span where it./*@*/
+
+fun wide(s: Span): Int ensures res/*@*/ {
+    return 1
+}
+
+fun open(n: Int): Bool {
+    return n is Po/*@*/
+}
