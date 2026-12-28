@@ -355,7 +355,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 32.10 Using proofs | run/facts_after_fail.dovy, run/proved_checks.dovy, run/proved_indexes.dovy, run/settled_tests.dovy |
 | 32.11 Generics, `inout`, shared classes, kernels | none |
 | 32.12 The listing | none |
-| 32.13 Messages | run/same_after_change.dovy |
+| 32.13 Messages | run/hidden_conditions.dovy, run/hidden_conditions_decoded.dovy, run/hidden_conditions_matched.dovy, run/same_after_change.dovy |
 | 32.14 A sort, stated completely | none |
 | 32.15 What was left out on purpose | none |
 | 32.16 What is built | errors/type_condition_annotated.dovy, errors/type_condition_callers.dovy, errors/type_condition_places.dovy |

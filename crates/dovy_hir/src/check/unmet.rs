@@ -68,7 +68,7 @@ impl BodyCk<'_> {
 
     /// The type whose fields the parameters of `func` are: the one it is
     /// the constructor of, or the fields a trait gives.
-    fn made_by(&self, func: FuncId) -> Option<AdtId> {
+    pub(super) fn made_by(&self, func: FuncId) -> Option<AdtId> {
         match self.cx.hir.funcs[func.0 as usize].kind {
             FuncKind::Ctor { adt } => Some(adt),
             _ => self.cx.hir.trait_inits.values().find(|t| t.0 == func).map(|t| t.1),
@@ -131,11 +131,11 @@ impl BodyCk<'_> {
         field: &Part,
         (v, ty): (LocalId, Ty),
         test: ExprId,
-        cond: &Cond,
+        c: u32,
         range: TextRange,
     ) -> Option<Stmt> {
         let name = self.alloc(ExprKind::Lit(Lit::Str(field.name.clone())), Ty::Str, range);
-        self.note_unmet_at((name, field), (v, ty), test, cond, range)
+        self.note_unmet_at((name, field), (v, ty), test, c, range)
     }
 
     /// The same for the place `name`, computed: `ports[$i]`.
@@ -144,13 +144,15 @@ impl BodyCk<'_> {
         (name, field): (ExprId, &Part),
         (v, ty): (LocalId, Ty),
         test: ExprId,
-        cond: &Cond,
+        c: u32,
         range: TextRange,
     ) -> Option<Stmt> {
         let f = function(self.cx, "__unmet")?;
+        let cond = self.cx.hir.conds[c as usize].clone();
         let mut args = vec![name];
-        args.extend([must(cond), cond.name.clone()].map(|w| self.alloc(ExprKind::Lit(Lit::Str(w)), Ty::Str, range)));
-        let tells = !field.hidden && matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Str);
+        args.extend([must(&cond), cond.name.clone()].map(|w| self.alloc(ExprKind::Lit(Lit::Str(w)), Ty::Str, range)));
+        let secret = field.hidden || super::secret::may_be_inside(self.cx, c);
+        let tells = !secret && matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Str);
         let refused = if tells {
             let v = self.alloc(ExprKind::Local(v), ty, range);
             ExprKind::Interp(vec![InterpPart::Expr(v)])
@@ -616,7 +618,7 @@ impl BodyCk<'_> {
                 runs |= !cond.opaque.is_empty();
                 tests.push(self.test_of(local, ty, &cond, range));
                 let again = self.test_of(local, ty, &cond, range);
-                notes.push(self.note_unmet(&part, (local, ty), again, &cond, range)?);
+                notes.push(self.note_unmet(&part, (local, ty), again, c, range)?);
             }
             if !asked.parts.is_empty() {
                 inside = true;

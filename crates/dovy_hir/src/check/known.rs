@@ -576,14 +576,14 @@ impl BodyCk<'_> {
     /// Checks the condition where the value is computed, keeping its id:
     /// `let tmp = value; require(test, "..."); tmp`.
     pub(super) fn check_here(&mut self, ask: Ask) {
-        let Ask { value, cond, tmp, .. } = ask;
+        let Ask { value, cond: c, tmp, .. } = ask;
         let (ty, range) = (self.ty(value), self.range(value));
-        let cond = self.cx.hir.conds[cond as usize].clone();
+        let cond = self.cx.hir.conds[c as usize].clone();
         // A decoder that makes the value is told, then nothing is made.
         let noted = self.parts.remove(&value).and_then(|field| {
             let test = self.test_of(tmp, ty, &cond, range);
             let test = self.told_only(test, &cond, range)?;
-            self.note_unmet(&field, (tmp, ty), test, &cond, range)
+            self.note_unmet(&field, (tmp, ty), test, c, range)
         });
         let test = self.test_of(tmp, ty, &cond, range);
         let what = match cond.subject {
@@ -592,7 +592,10 @@ impl BodyCk<'_> {
             Subject::Bytes => "its byteCount",
         };
         let text = format!("this is not {} `{}`, which meets `{}`", article(&cond.name), cond.name, cond.text);
-        let parts = if cond.subject == Subject::Fields {
+        let shows = cond.subject == Subject::Fields || cond.numeric();
+        let parts = if let Some(why) = self.not_shown(value, c).filter(|_| shows) {
+            vec![InterpPart::Text(format!("{text}: {why}"))]
+        } else if cond.subject == Subject::Fields {
             self.shown_parts(text, tmp, &cond.sums, range)
         } else if cond.numeric() {
             let read = self.read_subject(tmp, ty, cond.subject, range);
