@@ -717,7 +717,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // `T: Shape + Show`: each bound names a trait. Then a bound brings the
     // traits its trait extends: `T: Collection<Int>` is also
     // `T: Iterable<Int>`, and a trait's `Self` too.
-    fun resolveBounds() {
+    internal fun resolveBounds() {
         let saved = scope
         let pending = pendingBounds
         pendingBounds = []
