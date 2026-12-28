@@ -78,6 +78,7 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
     _ = peer.packet() ?? return
     peer.ok(2)
     var status = 2
+    var guarded = false
     while true {
         let p = peer.packet() ?? return
         peer.sequence = 1
@@ -94,9 +95,22 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
         print("  server $id: $text")
         if text == "begin" {
             status = 3
+            guarded = false
+        } else if text == "savepoint dovy_guard" {
+            guarded = true
+        } else if text == "call restarts" {
+            // Commits, and begins another transaction.
+            guarded = false
+        } else if text == "release savepoint dovy_guard" and not guarded {
+            let out = ByteBuffer()
+            out.add(u8(0xFF))
+            out.addU16(1305)
+            out.addText("#42000SAVEPOINT dovy_guard does not exist")
+            peer.send(out.toBytes())
+            continue
         } else if text == "commit" or text == "rollback" {
             status = 2
-        } else if text == "slow" {
+        } else if text == "set slow" {
             let how = stops.receive() ?? ""
             if not how.startsWith("kill query") {
                 return
@@ -107,8 +121,8 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
             out.addText("#70100Query execution was interrupted")
             peer.send(out.toBytes())
             continue
-        } else if text == "deadlock" or text == "locked" {
-            let dead = text == "deadlock"
+        } else if text == "set deadlock" or text == "set locked" {
+            let dead = text == "set deadlock"
             if dead {
                 status = 2
             }
@@ -119,8 +133,19 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
             peer.send(out.toBytes())
             continue
         }
+        if text == "create table t" {
+            // The server commits, then fails, and its error says nothing of
+            // the transaction.
+            status = 2
+            let out = ByteBuffer()
+            out.add(u8(0xFF))
+            out.addU16(1050)
+            out.addText("#42S01Table 't' already exists")
+            peer.send(out.toBytes())
+            continue
+        }
         peer.ok(status)
-        if text == "leave" {
+        if text == "set leave" {
             return
         }
     }
@@ -128,23 +153,23 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
 
 class Service(db: sql.Database) {
     @Transactional(isolation = Isolation.RepeatableRead)
-    pub fun steady(): Result<Unit> = run("work")
+    pub fun steady(): Result<Unit> = run("set work")
 
     @Transactional
-    pub fun usual(): Result<Unit> = run("work")
+    pub fun usual(): Result<Unit> = run("set work")
 
     @Transactional
     pub fun steadyInside(): Result<Unit> = steady()
 
     @Transactional(timeout = 200ms)
-    pub fun slow(): Result<Unit> = run("slow")
+    pub fun slow(): Result<Unit> = run("set slow")
 
     // The statement's error is dropped, and the method goes on.
     @Transactional
     pub fun drops(text: String): Result<Unit> {
-        run("work")?
+        run("set work")?
         print("  dropped: ${run(text)}")
-        print("  then: ${run("work")}")
+        print("  then: ${run("set work")}")
         return Ok(())
     }
 
@@ -154,7 +179,7 @@ class Service(db: sql.Database) {
     @Transactional
     pub fun around(text: String): Result<Unit> {
         print("  inside: ${part(text)}")
-        return run("work")
+        return run("set work")
     }
 
     fun run(text: String): Result<Unit> {
@@ -168,9 +193,17 @@ fun all(db: sql.Database) {
     print("steady: ${s.steady()}")
     print("usual: ${s.usual()}")
     print("steadyInside: ${s.steadyInside()}")
-    print("drops: ${s.drops("deadlock")}")
-    print("drops: ${s.drops("locked")}")
-    print("around: ${s.around("deadlock")}")
+    print("drops: ${s.drops("set deadlock")}")
+    print("drops: ${s.drops("set locked")}")
+    print("around: ${s.around("set deadlock")}")
+    print("drops: ${s.drops("create table t")}")
+    print("around: ${s.around("create table t")}")
+    print("drops: ${s.drops("call restarts")}")
+    print("drops: ${s.drops("call plain")}")
+    print("drops: ${s.drops("begin not atomic work; end")}")
+    for text in ["# a\nbegin", "/*!50000 commit */", "/*M!100100 begin */", "/* a /* b */ commit", "rollback and chain"] {
+        print("drops: ${s.drops(text)}")
+    }
     print("slow: ${s.slow()}")
     print("usual: ${s.usual()}")
 }
@@ -180,15 +213,15 @@ fun all(db: sql.Database) {
 fun closing(pool: Pool) {
     let db = pool.database()
     let s = Service(db)
-    print("leaves: ${db.execute("leave").ok() != null}")
+    print("leaves: ${db.execute("set leave").ok() != null}")
     print("usual, at once: ${s.usual()}")
-    print("leaves: ${db.execute("leave").ok() != null}")
-    print("alone, at once: ${db.execute("work").ok() != null}")
-    print("alone, again: ${db.execute("work").ok() != null}")
-    print("leaves: ${db.execute("leave").ok() != null}")
+    print("leaves: ${db.execute("set leave").ok() != null}")
+    print("alone, at once: ${db.execute("set work").ok() != null}")
+    print("alone, again: ${db.execute("set work").ok() != null}")
+    print("leaves: ${db.execute("set leave").ok() != null}")
     sleep(700ms)
-    print("alone, after a rest: ${db.execute("work").ok() != null}")
-    print("in a transaction: ${s.drops("leave").ok() != null}")
+    print("alone, after a rest: ${db.execute("set work").ok() != null}")
+    print("in a transaction: ${s.drops("set leave").ok() != null}")
     print("usual: ${s.usual()}")
     print("open ${pool.open}, idle ${pool.idle}, in a transaction: ${db.inTransaction}")
 }

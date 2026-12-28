@@ -12,6 +12,10 @@
 import hir.{AdtKind, FuncKind, OF_FLOAT}
 import types.{Type, TypeKind, BOOL, STR, intBits, intSigned}
 
+// The members of a list that give a list with as many elements.
+const KEEP_COUNT =
+    ["map", "indexed", "reversed", "sorted", "sortedDescending", "sortedWith", "sortedBy"]
+
 internal class Near(count: Int) {
     // The groups: a local leads to another one of its group, or is itself.
     var leads = List<Int>()
@@ -20,6 +24,8 @@ internal class Near(count: Int) {
     // A test names no local, and what a function says of its result could
     // settle it.
     internal var whole = false
+    // A local of each test of what a text or an enum is.
+    var same = List<Int>()
 
     init {
         for l in 0..<count {
@@ -72,6 +78,17 @@ internal class Near(count: Int) {
         }
         say(locals, true, if told or enough then 2 else 1)
     }
+
+    // Something is asked of what the values of `locals` are.
+    internal fun asksWhat(locals: List<Int>) {
+        if not locals.isEmpty {
+            same.add(locals[0])
+        }
+        test(locals, false, false)
+    }
+
+    // Whether a test of what a text or an enum is could be settled.
+    internal fun hasSame(): Bool = same.any({ l -> has(l) })
 
     internal fun hasAny(): Bool {
         for l in 0..<leads.count {
@@ -152,6 +169,11 @@ extend BodyCk {
                 }
             } else if k == E_MATCH {
                 self.matchedNear(x, near)
+            } else if k == E_MATCHES and self.isSameAsked(x.a) {
+                var of: List<Int> = []
+                if self.holdsLocals(x.a, &of) {
+                    near.asksWhat(of)
+                }
             }
         }
         return if near.whole then null else near
@@ -205,6 +227,12 @@ extend BodyCk {
 
     fun comparedNear(x: Expr, near: Near) {
         let t = body.exprs[x.a].ty
+        if self.isSameAsked(x.a) {
+            if x.c == B_EQ or x.c == B_NE {
+                self.sameNear(x.a, x.b, near)
+            }
+            return
+        }
         if t.kind != TypeKind.Int and (t.kind != TypeKind.Float or not self.keepsFloats()) {
             return
         }
@@ -218,6 +246,73 @@ extend BodyCk {
         let high = (x.c == B_GT or x.c == B_LE) and self.isCall(x.b)
         let told = self.tells(x.a) or self.tells(x.b)
         near.test(of, told, narrow or low or high)
+    }
+
+    // `a == b`, of texts or of enums. Whether a text is `""` is asked of
+    // its length.
+    fun sameNear(a: Int, b: Int, near: Near) {
+        var of: List<Int> = []
+        let isEmpty =
+            { e: Int -> body.exprs[e].kind == E_LIT and body.exprs[e].lit.kind == L_STR and body.exprs[e].lit.text == "" }
+        if isEmpty(a) or isEmpty(b) {
+            if self.readsLocals(a, &of) and self.readsLocals(b, &of) {
+                near.test(of, false, false)
+            }
+        } else if self.holdsLocals(a, &of) and self.holdsLocals(b, &of) {
+            near.asksWhat(of)
+        }
+    }
+
+    // Whether `==` of `e` and another value is one the facts keep: of two
+    // texts, or of two enums without an `==` of their own.
+    internal fun isSameAsked(e: Int): Bool {
+        let t = body.exprs[e].ty
+        if t == STR {
+            return true
+        }
+        let adt = self.enumOf(t)
+        let eq = preludeTrait("Eq")
+        return adt >= 0 and not program.adts[adt].impls.any({ i -> i.traitRef.id == eq })
+    }
+
+    // Whether two tests of the body or more ask what a text or an enum is,
+    // so that one may settle another.
+    internal fun asksTwoSame(): Bool {
+        var found = 0
+        for x in body.exprs {
+            let isTest = (x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE)) or ((x.kind == E_MATCH or x.kind == E_MATCHES) and x.a >= 0)
+            if isTest and self.isSameAsked(x.a) {
+                found += 1
+                if found == 2 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Whether `e` is a variable, or a field of one, which is added, or a
+    // value written in the source.
+    fun holdsLocals(e: Int, out: inout List<Int>): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            out.add(x.a)
+            return true
+        }
+        if x.kind == E_FIELD {
+            let l = self.rootOfField(e)
+            if l >= 0 {
+                out.add(l)
+            }
+            return l >= 0
+        }
+        return self.writtenAt(e) != null
+    }
+
+    // Whether the member `f` of a list gives a list with as many elements.
+    internal fun keepsCount(f: Int): Bool {
+        let parts = program.funcs[f].name.split(".")
+        return KEEP_COUNT.contains(parts[parts.count - 1]) and ck.cx.isPrelude(ck.cx.source(f).file)
     }
 
     fun calledNear(x: Expr, near: Near) {
@@ -334,6 +429,12 @@ extend BodyCk {
             }
         }
         var of: List<Int> = []
+        if x.a >= 0 and self.isSameAsked(x.a) {
+            if self.holdsLocals(x.a, &of) {
+                near.asksWhat(of)
+            }
+            return
+        }
         if x.a < 0 or body.exprs[x.a].ty == STR or not self.readsLocals(x.a, &of) {
             return
         }
@@ -411,6 +512,9 @@ extend BodyCk {
         ) and ck.infersWord(x.a) {
             self.readsCall(x, &out)
             return true
+        }
+        if k == E_CALL and x.b >= 0 and self.isListOf(body.exprs[x.b].ty) and self.keepsCount(x.a) {
+            return self.readsLocals(x.b, &out)
         }
         if k == E_CALL {
             return x.b >= 0 and x.items.isEmpty and self.isCountedType(body.exprs[x.b].ty) and program.funcs[x.a].name.endsWith(".count") and self.readsLocals(

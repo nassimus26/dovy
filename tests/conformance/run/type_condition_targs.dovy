@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A condition written as a type argument of a call, `same<Port>(n)`, and in
+// the type of a field that is given its value where it is declared (32.2).
+
+type Port = Int where 1 <= it and it <= 65535
+
+value Box<T>(v: T)
+
+class Hub() {
+    pub let c: Channel<Port> = Channel(1)
+    var all: List<Port> = []
+    let one: Port? = null
+    pub fun add(p: Port) { all.add(p) }
+    pub fun count(): Int = all.count
+}
+
+fun same<T>(x: T): T = x
+fun pair<A, B>(a: A, b: B): (A, B) = (a, b)
+fun port(p: Port): Int = p
+fun boxed(b: Box<Port>): Int = b.v
+
+fun attempt(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(n) -> print(n)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let bad = "0".toInt() ?? 5
+    let good = "80".toInt() ?? 5
+    print(port(same<Port>(good)))
+    print(boxed(Box<Port>(good)))
+    let (a, b) = pair<Port, String>(good, "x")
+    print("${port(a)} $b")
+    let c = Channel<Port>(2)
+    c.send(good)
+    let r: Port? = same<Port>(good)
+    print(r)
+    attempt { same<Port>(bad) }
+    attempt { boxed(Box<Port>(bad)) }
+    attempt { pair<Port, String>(bad, "x").0 }
+    let h = Hub()
+    h.add(good)
+    print(h.count())
+    attempt { h.c.send(bad)
+        1 }
+}

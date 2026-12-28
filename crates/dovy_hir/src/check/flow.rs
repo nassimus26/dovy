@@ -406,7 +406,11 @@ fn begin<'c, 'a>(
         temps.retain(|&l| is_temp(ck, l));
         shared.append(&mut temps);
     }
-    let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty(), ..Opaque::default() };
+    let same = match tests.near.as_ref().or(groups.as_ref()) {
+        Some(near) => near.has_same(),
+        None => near::asks_same(ck),
+    };
+    let opaque = Opaque { on: !ck.cx.hir.predicates.is_empty() || tests.wanted && same, ..Opaque::default() };
     if let Some(near) = &tests.near {
         tests.matters = near.matters(ck, root);
     }
@@ -1211,6 +1215,24 @@ impl Flow<'_, '_> {
                 let st = std::mem::take(&mut self.st);
                 Test { yes: st.clone().with(&says), no: st.with(&fails), holds: says, fails }
             }
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if self.asks_same(a) => {
+                let mut v = self.values(&[a, b]);
+                self.tests.told = (self.tests.wanted && near::tells(self.ck, e)).then(|| self.st.clone());
+                self.here(self.ck.body.expr(e).span);
+                let counts = v.pop().flatten().and_then(|b| Some((v.pop()??, b)));
+                let (whole, is) = self.same(a, b, counts).unzip();
+                let is = is.flatten();
+                let st = std::mem::take(&mut self.st);
+                // That they differ says nothing of how long they are.
+                let no = st.clone().with(&is.as_ref().map(Form::contrary));
+                let t = Test {
+                    yes: st.with(&whole),
+                    no,
+                    fails: whole.as_ref().filter(|_| is.is_some()).map(Form::contrary),
+                    holds: whole,
+                };
+                if op == BinOp::Eq { t } else { Test { yes: t.no, no: t.yes, holds: t.fails, fails: t.holds } }
+            }
             _ => {
                 let holds = self.comparison(e);
                 self.tests.told = (self.tests.wanted && near::tells(self.ck, e)).then(|| self.st.clone());
@@ -1595,6 +1617,10 @@ impl Flow<'_, '_> {
             let result = self.unnamed(e, ty);
             self.bounded(func, &result, &given);
             return Some(result);
+        }
+        if on_list && stated::keeps_count(self.ck, func) {
+            let at = stamps[0].as_ref();
+            return v.swap_remove(0).filter(|v| at.is_some_and(|s| self.still(v, s)));
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
         (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?

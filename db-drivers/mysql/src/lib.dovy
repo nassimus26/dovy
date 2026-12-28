@@ -358,17 +358,29 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         }
         checkCancelled()
         let exchange = Exchange(self)
+        let guarded = inTransaction and mayHideControl(text) and simple("savepoint dovy_guard").ok() != null
         let done = exchanged(text, params)
         let e = done.err()
         if e != null and not transport.broken and inTransaction {
             // An error does not say whether the transaction is still open.
-            // A deadlock rolls it back whole; after a lock waited for too
-            // long, that is the server's choice, so it is asked.
+            // A deadlock rolls it back whole. After any other the server is
+            // asked: it commits before it tries a `create table`, also one
+            // that then fails, and after a lock waited for too long it
+            // rolls back when it is set to.
             if e.detail.contains("[1213 ") {
                 inTransaction = false
-            } else if e.kind == DbErrorKind.Conflict or e.kind == DbErrorKind.Driver {
+            } else {
                 _ = simple("do 0")
             }
+        }
+        // The transaction open is another one when the savepoint is gone:
+        // the statement committed, or rolled back, and began again. Nothing
+        // of the new one is kept.
+        if guarded and not transport.broken and inTransaction and simple("release savepoint dovy_guard").ok() == null {
+            if not transport.broken {
+                _ = simple("rollback")
+            }
+            inTransaction = false
         }
         exchange.over = true
         if transport.broken {
@@ -747,6 +759,23 @@ internal fun expanded(text: String, params: List<SqlValue>): (String, List<SqlVa
         }
     }
     return (out.build(), values)
+}
+
+// The first words of statements that cannot begin a transaction unseen.
+const PLAIN: List<String> = [
+    "select", "insert", "update", "delete", "replace", "with", "values", "table", "(", "set", "show", "do",
+    "savepoint", "release", "rollback", "commit", "start", "create", "alter", "drop", "truncate", "rename",
+    "describe", "desc", "explain", "use", "kill", "lock", "unlock",
+]
+
+// Whether `text` may commit the transaction open and begin another, which
+// the server's answer does not tell apart from the first: a procedure
+// (`call`), a prepared statement (`execute`), a block (`begin not atomic`)
+// may, and so may what is not known here.
+fun mayHideControl(text: String): Bool {
+    let words = sql.leadingWords(text, 2) { "mysql" }
+    let first = words.first ?? return false
+    return not PLAIN.contains(first) or first == "set" and words.count > 1 and words[1] == "statement"
 }
 
 // An ERR packet as a `DbError`, by its error number and SQLSTATE.

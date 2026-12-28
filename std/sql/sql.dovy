@@ -182,13 +182,93 @@ fun rank(isolation: Isolation): Int = match isolation {
 // Whether `text` gives rows: a `select`, `with`, `values`, `show` or
 // `explain`, or a statement with `returning`.
 pub fun reads(text: String): Bool {
-    let t = text.trim().lower()
+    let t = bare(text)
     for word in ["select", "with", "values", "show", "explain", "table"] {
         if t.startsWith(word) {
             return true
         }
     }
     return t.contains(" returning ")
+}
+
+// The words a statement begins with, in lower case, past spaces, comments
+// and the `;` of empty statements: at most `most`, up to the first thing
+// that is not a word, given as "" (or "(") when it comes first. `dialect`
+// is asked when the text has what databases read differently: MySQL runs
+// what is inside `/*! */`, and its comments do not nest.
+pub fun leadingWords(text: String, most: Int, dialect: () -> String): List<String> {
+    let b = text.bytes()
+    var out: List<String> = []
+    var at = 0
+    while out.count < most {
+        at = pastComments(b, at, out.count == 0, dialect)
+        let from = at
+        while at < b.count and isWordByte(b.readU8(at)) {
+            at += 1
+        }
+        if at == from {
+            if out.count == 0 and at < b.count {
+                out.add(if b.readU8(at) == 40 { "(" } else { "" })
+            }
+            break
+        }
+        out.add((b.slice(from, at).decodeUtf8() ?? "").lower())
+    }
+    return out
+}
+
+fun isWordByte(c: Int): Bool = c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95 or c >= 128
+
+// Where the next word may begin in `b`, from `from`: past the spaces and
+// the comments, and with `semis` past every `;`.
+fun pastComments(b: Bytes, from: Int, semis: Bool, dialect: () -> String): Int {
+    fun byte(i: Int): Int = if i < b.count { b.readU8(i) } else { -1 }
+    var at = from
+    while at < b.count {
+        let c = byte(at)
+        if c <= 32 or semis and c == 59 {
+            at += 1
+        } else if c == 45 and byte(at + 1) == 45 or c == 35 and dialect() == "mysql" {
+            while at < b.count and byte(at) != 10 {
+                at += 1
+            }
+        } else if c == 42 and byte(at + 1) == 47 {
+            // The end of a `/*!` whose inside is read.
+            at += 2
+        } else if c == 47 and byte(at + 1) == 42 {
+            let mark = if byte(at + 2) == 77 { at + 3 } else { at + 2 }
+            if byte(mark) == 33 and dialect() == "mysql" {
+                at = mark + 1
+                while byte(at) >= 48 and byte(at) <= 57 {
+                    at += 1
+                }
+                continue
+            }
+            var open = 1
+            at += 2
+            while at < b.count and open > 0 {
+                if byte(at) == 42 and byte(at + 1) == 47 {
+                    open -= 1
+                    at += 2
+                } else if byte(at) == 47 and byte(at + 1) == 42 and dialect() != "mysql" {
+                    open += 1
+                    at += 2
+                } else {
+                    at += 1
+                }
+            }
+        } else {
+            break
+        }
+    }
+    return at
+}
+
+// `text` from its first word on, in lower case.
+fun bare(text: String): String {
+    let b = text.bytes()
+    let at = pastComments(b, 0, false) { "mysql" }
+    return (if at == 0 { text } else { text.slice(StrIndex(at)) }).trim().lower()
 }
 
 // A statement of a pipeline: its SQL and its parameters.
@@ -444,7 +524,32 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
         going()?
+        refuseControl(text)?
         return watched(text, executed(text, params))
+    }
+
+    // An error when `text` begins or commits a transaction inside the one
+    // open: MySQL commits what came before at a `begin`, and what a method
+    // that then fails wrote would be kept.
+    fun refuseControl(text: String): Result<Unit, DbError> {
+        if depth == 0 {
+            return Ok(())
+        }
+        let words = leadingWords(text, 6) { driver.dialect() }
+        let first = words.first ?? return Ok(())
+        // `begin not atomic` is a block of statements of MariaDB.
+        if first == "begin" and not (words.count > 1 and words[1] == "not") or first == "start" and words.count > 1 and words[1] == "transaction" {
+            return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`"))
+        }
+        if first == "commit" or first == "end" {
+            return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: it commits when its method returns `Ok`"))
+        }
+        if first == "rollback" or first == "abort" {
+            if words.join(" ").endsWith(" and chain") or words.join(" ").contains(" and chain ") {
+                return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction, which it would replace by another: it rolls back when its method returns `Err`"))
+            }
+        }
+        return Ok(())
     }
 
     // An error when the database ended the transaction open by itself.
@@ -663,6 +768,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         let text = unfiltered(onKeptVersions(given)?)
         if depth > 0 {
             going()?
+            refuseControl(text)?
             return watched(text, reader().query(text, params))
         }
         let table = cachedTable(text)
@@ -742,6 +848,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             }
         }
         going()?
+        for s in statements {
+            refuseControl(s.text)?
+        }
         return watched("the pipeline", current().pipeline(statements))
     }
 
@@ -1226,7 +1335,7 @@ value CachedRead(rows: Rows, until: Instant)
 value WriteTarget(kind: String, table: String)
 
 fun writeTarget(text: String): WriteTarget? {
-    let t = text.trim().lower()
+    let t = bare(text)
     for (kind, head) in [("insert", "insert into "), ("update", "update "), ("delete", "delete from ")] {
         if t.startsWith(head) {
             return WriteTarget(kind, firstWord(t.slice(StrIndex(head.byteCount)).trim()))
@@ -1722,6 +1831,137 @@ pub value Rel<T>(items: List<T> = []) {
 }
 
 pub fun loaded<T>(value: T): Rel<T> = Rel([value])
+
+// What a method written by hand gives in place of a method of a
+// `@Repository` trait (24.6), which promises relations: the compiler puts
+// these around its results where it does not know that they are loaded.
+
+// `got`, whose rows have the relations at `paths`, those of the `@Load` of
+// the method replaced.
+pub fun withLoaded<V>(got: V, paths: List<String>, method: String): V {
+    for path in paths {
+        require(hasLoaded(got, path), "`$method` gives a row whose `$path` is not loaded, and the method it replaces loads it: call `load`, or give the rows with `sql.loaded`")
+    }
+    return got
+}
+
+// `got`, the row or the rows that an `insert`, a `save` or a `load` gives
+// for `given`: they have the relations of `given`, and the one at `path`
+// for `load(given, path)`. `T` is the type of the rows.
+pub fun withRelations<V, G, T>(got: V, given: G, path: String, method: String): V {
+    var before: List<T> = []
+    addRows(given, &before)
+    var after: List<T> = []
+    addRows(got, &after)
+    if path != "" {
+        for x in after {
+            require(hasLoaded(x, path), "`$method` gives a row whose `$path` is not loaded")
+        }
+    }
+    require(keepsLoaded(before, after, path.split(".")[0]), "`$method` gives a row without a relation that is loaded in the one it was given: give that one, or a copy of it")
+    return got
+}
+
+fun hasLoaded<V>(v: V, path: String): Bool {
+    comptime if V.kind == Nullable {
+        let x = v ?? return true
+        return hasLoaded(x, path)
+    } else if V.name == "Result" {
+        match v {
+            Ok(x) -> return hasLoaded(x, path)
+            Err(_) -> return true
+        }
+    } else if V.name == "List" {
+        for x in v {
+            if not hasLoaded(x, path) {
+                return false
+            }
+        }
+        return true
+    } else if V.fields.count > 0 {
+        let parts = path.split(".")
+        let rest = parts.drop(1).join(".")
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                if f.name == parts[0] {
+                    let rel = v.get(f)
+                    return rel.isLoaded and (rest == "" or hasLoaded(rel.value, rest))
+                }
+            } else if f.type.name == "List" {
+                // A page holds its rows in a list.
+                if not hasLoaded(v.get(f), path) {
+                    return false
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
+
+// The rows that `v` holds, added to `out`.
+fun addRows<V, T>(v: V, out: inout List<T>) {
+    comptime if V.kind == Nullable {
+        let x = v ?? return
+        addRows(x, &out)
+    } else if V.name == "Result" {
+        match v {
+            Ok(x) -> addRows(x, &out)
+            Err(_) -> {}
+        }
+    } else if V.name == "List" {
+        for x in v {
+            addRows(x, &out)
+        }
+    } else {
+        out.add(v)
+    }
+}
+
+// Whether each relation loaded in all of `given` is in all of `got`, and
+// in the rows below, but for the relation `but`.
+fun keepsLoaded<V>(given: List<V>, got: List<V>, but: String): Bool {
+    if got.isEmpty {
+        return true
+    }
+    if given.isEmpty {
+        return false
+    }
+    comptime if V.kind == Nullable {
+        var before: List<V.inner> = []
+        addRows(given, &before)
+        var after: List<V.inner> = []
+        addRows(got, &after)
+        return keepsLoaded(before, after, but)
+    } else if V.name == "List" {
+        var before: V = []
+        var after: V = []
+        for xs in given {
+            before.addAll(xs)
+        }
+        for xs in got {
+            after.addAll(xs)
+        }
+        return keepsLoaded(before, after, but)
+    } else if V.fields.count > 0 {
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                if f.name != but and given.all({ x -> x.get(f).isLoaded }) {
+                    if not got.all({ x -> x.get(f).isLoaded }) {
+                        return false
+                    }
+                    if not keepsLoaded(given.map { x -> x.get(f).value }, got.map { x -> x.get(f).value }, "") {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
 
 // A typed query in groups (`Query.groupBy`): each aggregate gives a map
 // from the text of each group's key to its value.

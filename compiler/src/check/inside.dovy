@@ -39,7 +39,7 @@ extend BodyCk {
     // Follows the conditions inside the types of the body, where the
     // program writes some.
     internal fun followParts() {
-        if not program.parts and givesWritten.isEmpty and not writtenOn.values.any({ w -> not w.isNone }) {
+        if not program.parts and givesWritten.isEmpty and targsWritten.isEmpty and not writtenOn.values.any({ w -> not w.isNone }) {
             return
         }
         // The value of a `lazy let` was checked where it was computed.
@@ -582,10 +582,18 @@ class InsideWalk(ck: BodyCk) {
         // What is asked of the result says what the others stand for.
         var asked: List<WithinFound> = []
         program.bindWithin(def.ret, want, &asked, true)
+        let written = ck.targsWritten[(x.start, x.end, func)]
         for p in free {
             var what = OPEN_WITHIN
+            // `emit<Port>(n)`: what it stands for is written.
+            let given = written?[def.generics.indexOf(p) ?? -1]
             if expanded or not (def.kind == FuncKind.Ctor or program.onlyRead(p)) {
+                if given != null and not given.isNone {
+                    ck.targsNotChecked(x.start, x.end)
+                }
                 what = Within()
+            } else if given != null {
+                what = given
             } else {
                 for a in asked {
                     if a.param == p and not a.what.hasOpen() {

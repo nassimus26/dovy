@@ -288,6 +288,8 @@ extend BodyCk {
         let flow = FactFlow(self)
         flow.tests.wanted = wanted
         flow.tests.near = near
+        let isSame = wanted and (near?.hasSame() ?? self.asksTwoSame())
+        flow.opaque = OpaqueCalls(isSame or not program.predicates.isEmpty)
         if near == null and keepsFlags() {
             flow.flags = true
             flow.kinds = testedFor(program)
@@ -1258,6 +1260,20 @@ internal class FactFlow(internal ck: BodyCk) {
             let at = leave()
             return TestSplit(at.knowing(form), at.knowing(other), form, other)
         }
+        if x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE) and self.asksSame(x.a) {
+            let v = values([x.a, x.b])
+            tests.told = if tests.wanted and ck.tells(e) then st else null
+            here(x.start)
+            let says = self.same(x.a, x.b, v[0], v[1])
+            let whole = says?.whole
+            let alone = says?.alone
+            let other = if alone == null then null else contraryOf(alone)
+            let at = leave()
+            // That they differ says nothing of how long they are.
+            let fails = if whole == null or alone == null then null else contraryOf(whole)
+            let t = TestSplit(at.knowing(whole), at.knowing(other), whole, fails)
+            return if x.c == B_EQ then t else t.turned()
+        }
         let holds = comparison(e)
         tests.told = if tests.wanted and ck.tells(e) then st else null
         here(x.start)
@@ -1585,6 +1601,9 @@ internal class FactFlow(internal ck: BodyCk) {
                 learn(f)
             }
             return result
+        }
+        if onList and ck.keepsCount(x.a) {
+            return kept[0]
         }
         let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
         return if counted and x.items.isEmpty and memberName(x.a) == "count" then v[0] else null

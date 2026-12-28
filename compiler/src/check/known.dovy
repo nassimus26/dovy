@@ -8,7 +8,7 @@
 // written in Rust.
 
 import types.{Type, TypeKind, NEVER, UNIT, BOOL, STR, INT}
-import hir.{AdtKind, Bounds, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, leastOf, mostOf, article}
+import hir.{AdtKind, Bounds, FuncKind, TypeCond, UNCHECKED, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, leastOf, mostOf, article}
 import syntax.{Kind}
 
 // `5`, `from 1 to 9`, `at most 9`, `at least 1`.
@@ -268,6 +268,12 @@ extend BodyCk {
             x.end,
             "$a `${cond.name}` meets `${cond.text}`: ${if tested then "test first that it still will, or " else ""}change a copy and assign it back",
         )
+    }
+
+    // The type arguments from `start` to `end` name a condition that the
+    // call cannot check.
+    internal fun targsNotChecked(start: Int, end: Int) {
+        error(start, "a type argument with a condition is not checked at this call yet", end, UNCHECKED)
     }
 
     // The variable `a` is passed to an `inout` parameter with the

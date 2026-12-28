@@ -668,7 +668,7 @@ fun main() {
 <p>A <strong>named fact</strong> says that something was done to a value. Here, only <code>pay</code> gives <code>Paid</code>, and <code>ship</code> asks for it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(id: Int, total: Int, note: String = "")
 
-fact Paid on Order depends total
+fact Paid on Order depends id, total
 
 @Gives
 fun pay(o: Order, amount: Int): Order[Paid]? = if amount &gt;= o.total then o else null
@@ -685,7 +685,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 order 1 is on its way
 order 1 is on its way</div></div>
-<p><code>ship(order)</code> does not compile. The copy is still paid, because <code>Paid</code> depends on <code>total</code> and only <code>note</code> changed. Facts exist only in the compiler: they cost nothing when the program runs. <code>dovy audit</code> lists them, with the functions that give them.</p>
+<p><code>ship(order)</code> does not compile. The copy is still paid, because <code>Paid</code> depends on <code>id</code> and <code>total</code>, and only <code>note</code> changed. A fact depends on every field that says which thing it is about: without <code>id</code>, a copy with the number of another order would be paid too. Facts exist only in the compiler: they cost nothing when the program runs. <code>dovy audit</code> lists them, with the functions that give them.</p>
 <p><code>dovy check --facts</code> shows what was proved and what stays a check: see <a href="06-the-dovy-command.html#what-the-compiler-knows">the dovy command</a>. Read more: <a href="../spec/32-facts.html">conditions and facts</a>, <a href="../spec/13-annotations-and-comptime.html#136-annotations-that-act">named facts</a>.</p>
 <h2 id="traits-and-generics">Traits and generics</h2>
 <p>A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. <code>any Trait</code> is a value of any type that implements it.</p>

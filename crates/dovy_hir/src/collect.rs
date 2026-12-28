@@ -945,8 +945,23 @@ impl Cx {
     /// Resolve a written type, and give its condition and those of its
     /// parts: `List<Port>`, `Port?`, `(Port) -> Int` (32.2).
     pub fn resolve_whole(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> (Ty, Within) {
+        self.whole_of(file, node, |cx| cx.resolve_type(file, node, self_adt))
+    }
+
+    /// The type argument written at `node`, as [`Cx::resolve_targ`] reads
+    /// it, with its conditions: `emit<Port>(n)`.
+    pub(crate) fn resolve_targ_whole(
+        &mut self,
+        file: usize,
+        node: &SyntaxNode,
+        self_adt: Option<AdtId>,
+    ) -> (Ty, Within) {
+        self.whole_of(file, node, |cx| cx.resolve_targ(file, node, self_adt))
+    }
+
+    fn whole_of(&mut self, file: usize, node: &SyntaxNode, resolve: impl FnOnce(&mut Self) -> Ty) -> (Ty, Within) {
         let outer = self.noted.replace(Vec::new());
-        let t = self.resolve_type(file, node, self_adt);
+        let t = resolve(self);
         let noted = std::mem::replace(&mut self.noted, outer).unwrap_or_default();
         let has = |a: &Alias| a.cond.is_some() || !a.parts.is_none();
         if t == Ty::Error || !noted.iter().any(|(_, id)| has(&self.aliases[*id])) {

@@ -358,6 +358,13 @@ impl BodyCk<'_> {
 
     /// The variable `a` is passed to an `inout` parameter with the
     /// condition `c`, which it does not have.
+    /// The type arguments at `at` name a condition that the call cannot
+    /// check.
+    pub(super) fn targs_not_checked(&mut self, at: TextRange) {
+        let what = "a type argument with a condition is not checked at this call yet";
+        self.error_help(at, what, crate::conds::UNCHECKED);
+    }
+
     pub(super) fn not_declared(&mut self, a: ExprId, c: u32) {
         let name = self.cx.hir.conds[c as usize].name.clone();
         let art = article(&name);
