@@ -14,6 +14,8 @@ use crate::{PatId, PatKind};
 pub(super) struct ArmTest {
     /// What holds the value.
     local: LocalId,
+    /// Whether the arm names it, `ys is Sorted ->`, for its body to read.
+    named: bool,
     cond: u32,
     range: TextRange,
 }
@@ -33,13 +35,13 @@ impl BodyCk<'_> {
             return Some(PatKind::Wild);
         }
         let local = bound.unwrap_or_else(|| self.temp(ty));
-        self.arm_tests.as_mut()?.push(ArmTest { local, cond: c, range });
+        self.arm_tests.as_mut()?.push(ArmTest { local, named: bound.is_some(), cond: c, range });
         Some(PatKind::Bind(local))
     }
 
     /// The guard of the arm whose pattern is `p`: its `tests`, then the one
     /// `written`. A test of the whole subject reads the variable `subject`,
-    /// so that the body knows it of that variable.
+    /// so that the body knows it of that variable, unless the arm names it.
     pub(super) fn arm_guard(
         &mut self,
         tests: Vec<ArmTest>,
@@ -50,7 +52,7 @@ impl BodyCk<'_> {
         let mut guard = None;
         for t in tests {
             let whole = matches!(self.body.pat(p).kind, PatKind::Bind(l) if l == t.local);
-            let from = match subject.filter(|_| whole) {
+            let from = match subject.filter(|_| whole && !t.named) {
                 Some(s) => {
                     self.body.pats[p.0 as usize].kind = PatKind::Wild;
                     s
