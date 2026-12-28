@@ -18,7 +18,7 @@ shared class Seen() {
     var ran: Map<String, List<Int>> = Map()
     var now: Map<String, Int> = Map()
     var most: Map<String, Int> = Map()
-    var stores: Map<String, Database> = Map()
+    var store: Database? = null
 
     fun add(tag: String, n: Int) {
         var list = ran[tag] ?? []
@@ -41,11 +41,15 @@ shared class Seen() {
 
     fun atMost(key: String): Int = most[key] ?? 0
 
-    fun use(tag: String, db: Database) {
-        stores[tag] = db
+    // Gives back the database it no longer keeps: the last to hold one
+    // waits for its tasks, which must not happen under this lock.
+    fun use(db: Database): Database? {
+        let old = store
+        store = db
+        return old
     }
 
-    fun store(tag: String): Database? = stores[tag]
+    fun used(): Database? = store
 
     fun until(tag: String, count: Int) {
         waitUntil { (ran[tag] ?? []).count >= count }
@@ -102,7 +106,7 @@ fun slow(t: Task1): Result<Unit> {
 
 @Job(queue = "inside", backoff = 10ms)
 fun inside(t: Task1): Result<Unit> {
-    let db = seen.store(t.tag) ?? fail("no database")
+    let db = seen.used() ?? fail("no database")
     db.transact { tx ->
         let k = "R/balance".bytes()
         let old = tx.get(k)?
@@ -283,7 +287,7 @@ test "workers told to stop give back what they cannot end in time" {
 test "a job ended with its handler's writes counts exactly once" {
     let db = openDb("inside")
     let b = backend(db)
-    seen.use("inside", db)
+    _ = seen.use(db)
     for i in 1..20 {
         _ = jobs.enqueue(b, Task1("inside", i), inside).must()
     }

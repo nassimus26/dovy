@@ -114,7 +114,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 11.5 What may cross fibers | run/http_server.dovy, errors/memory_safety.dovy, errors/shared_channel.dovy, errors/shared_handed.dovy |
 | 11.6 `shared class` | run/channels.dovy, run/condition_turns.dovy, run/dyn_shared_class.dovy, run/function_effects.dovy, run/lock_order_kept_function.dovy, run/lock_queue.dovy, run/locked.dovy, run/many_waiters.dovy, run/wait_cancel.dovy, errors/lock_given_function.dovy, errors/locks.dovy, errors/locks_function_values.dovy, errors/no_alloc_fail.dovy, errors/no_alloc_given.dovy, errors/no_suspend.dovy, errors/shared_generic.dovy, errors/shared_inferred.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
-| 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
+| 11.8 Classic shared-memory concurrency | run/deadlock.dovy, run/wait_condition_values.dovy |
 | 11.9 Context values | run/context_full.dovy, run/context_own_fiber.dovy, run/context_plain_values.dovy, run/context_transaction.dovy, run/scopes.dovy, errors/context_requires.dovy |
 | 11.10 Parallelism | none |
 | 11.11 Blocking the thread | run/c_replacement_carrier.dovy |

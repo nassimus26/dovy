@@ -656,9 +656,11 @@ pub class Checker(pub cx: Collected) {
             incr.nested.add(errorsBefore)
             incr.nested.add(ownEnd)
             // A body read before its turn is checked now, so its facts are
-            // there to compare.
+            // there to compare; not while a type it may need is being
+            // inferred, and this body is then checked again next time.
+            let early = not self.inferring(f)
             for g in reads {
-                if checked[g] == NOT_STARTED and not self.genericOnly(g) {
+                if early and checked[g] == NOT_STARTED and not self.genericOnly(g) {
                     self.ensure(g)
                 }
             }
