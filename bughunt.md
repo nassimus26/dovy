@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of those fixed since 14:40: 2026-12-28, 15:45 Paris time, on `3fedd94b4` (main at `559606d86`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of those fixed since 15:45: 2026-12-28, 16:50 Paris time, on `7cd51e166` (main at `648a11e45`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `bughunt/tools/fuzz.py`, and the renames of an editor are asked by `bughunt/tools/rename.py`; each says at its top how to run it.
+The random programs are made by `bughunt/tools/fuzz.py`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -110,7 +110,7 @@ fun main() {
 
 ## 2. A `@Hidden` value that breaks a condition is printed in clear
 
-**How serious:** High. A PIN, a password's length or a key goes to the log or to the caller of a service with the message of the failure. **Commit:** `7cd51e166`. **Compilers:** `dovy`, dev and release; `dovyc` of this commit is still being built.
+**How serious:** High. A PIN, a password's length or a key goes to the log or to the caller of a service with the message of the failure. **Commit:** `7cd51e166`. **Compilers:** both, dev and release.
 
 [bughunt/hidden_field_condition.dovy](bughunt/hidden_field_condition.dovy):
 
@@ -297,7 +297,7 @@ fun main() {
 
 ## 7. The warning on `require(not ...)` says the contrary of what is true
 
-**How serious:** Medium. The advice is wrong: for a `require` that always fails it is "remove the test". What the compiler builds, and what `dovy fix` writes, is right. **Commit:** `7cd51e166`. **Compilers:** `dovy`, dev and release; `dovyc` of this commit is still being built.
+**How serious:** Medium. The advice is wrong: for a `require` that always fails it is "remove the test". What the compiler builds, and what `dovy fix` writes, is right. **Commit:** `7cd51e166`. **Compilers:** both, dev and release.
 
 [bughunt/require_not_message.dovy](bughunt/require_not_message.dovy):
 
@@ -397,7 +397,7 @@ fun main() {
 
 ## 10. An editor completes neither `it.`, nor `result`, nor the name of a type with a condition
 
-**How serious:** Low. A help that is missing; no program is changed. **Commit:** `7cd51e166`. **Compilers:** `dovy`, dev and release; `dovyc` of this commit is still being built.
+**How serious:** Low. A help that is missing; no program is changed. **Commit:** `7cd51e166`. **Compilers:** both, dev and release.
 
 [bughunt/completion_conditions.dovy](bughunt/completion_conditions.dovy):
 
@@ -1790,9 +1790,12 @@ fun main() {
 - `dovy fix --compiles` on 25 random programs with `unproved-condition` on `3fedd94b4`: 22 compile and do the same after it. In the 3 others the tests it adds make a later call one that never holds, twice because it never does, and once by bug "In code that cannot run".
 - The quick fixes and refactorings of the editor on a program with 8 unproved conditions: each keeps what it prints, but for one, by the same bug.
 - An arm that names what it tests (`ys is Full ->`) with a guard that changes the value, the parking proof and `@NoSuspend` through generic functions, and `@Transactional` methods of a generic class, with a function parameter, and through a trait.
+- On `7cd51e166`: a guard that only tests a count, which now changes the collection in place, against the same guard with one statement more, which does not: about 45 changes of lists, maps and sets (refused ones, arguments that change the field, a second name of the list, `inout`, elements with a `close()`), with the leak check: the same output in the four builds. Ten fibers on such a guard in a `shared class`.
+- Facts on the elements of a list of a type with a predicate: about 40 places that keep or lose it. `@Transactional` through a trait, three classes deep, `super`, a delegate and a default method: 18 calls.
+- Recorded runs of 8 fibers over guards and locks, 6 times: each replay the same. 25 random programs on `i8`, in dev and release builds of `dovy`, and 6 on `Int` with objects in the four builds.
 
 ## Next
 
-- Rename, once its two bugs are gone, and completion after `is` and in clauses.
+- Rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
-- Recorded runs with the changes of today in guards and locks.
+- What is hidden in the messages of contracts, in logs and in recordings.
