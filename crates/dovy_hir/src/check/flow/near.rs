@@ -344,6 +344,8 @@ impl Near {
                     if reads(ck, a.1, &mut of) {
                         self.sums.push(a.1);
                         self.say(&of, true, 2);
+                    } else {
+                        self.held(ck, ExprId(at as u32), &[a.1]);
                     }
                 }
             }
@@ -397,7 +399,7 @@ impl Near {
     fn operation(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId], (times, enough): (u32, bool), own: bool) {
         let mut of = Vec::new();
         if !parts.iter().all(|p| reads(ck, *p, &mut of)) {
-            return;
+            return self.held(ck, e, parts);
         }
         self.sums.extend(parts);
         let twice = (1..of.len()).any(|i| of[..i].contains(&of[i]));
@@ -410,6 +412,29 @@ impl Near {
             self.read.push(e);
         }
         self.say(&of, true, if enough { 2 } else { times });
+    }
+
+    /// `parts` are no sums. The operation `e` is read all the same when one
+    /// has a field whose type has a condition, which is known wherever the
+    /// field is read.
+    fn held(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId]) {
+        if !ck.cx.hir.field_conds {
+            return;
+        }
+        let (mut todo, mut of, mut held) = (parts.to_vec(), Vec::new(), false);
+        while let Some(p) = todo.pop() {
+            match ck.kind(p) {
+                ExprKind::Local(l) => of.push(*l),
+                ExprKind::Field { .. } => held |= ck.assigned_cond(p).is_some(),
+                _ => {}
+            }
+            todo.extend(children(&ck.body, p));
+        }
+        if held {
+            self.read.push(e);
+            self.sums.extend(parts);
+            self.say(&of, true, 2);
+        }
     }
 
     /// The same of a division of `a` by `b`, which only `b` can make fail,
@@ -426,6 +451,8 @@ impl Near {
                 self.read.push(e);
             }
             self.say(&of, true, if enough { 2 } else { 1 });
+        } else {
+            self.held(ck, e, &[a, b]);
         }
     }
 
