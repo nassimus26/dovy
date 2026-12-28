@@ -717,10 +717,14 @@ internal fun knownConditions(ck: Checker) {
     var hinted: List<Problem> = []
     for (at, t) in known {
         let whole = within[at] ?? continue
-        if t.verdict == OPEN or seen[at] != reads[whole] or told.contains(at) or not isTestAt(cx.files[at.0], t) {
+        if t.verdict == OPEN or seen[at] != reads[whole] or told.contains(at) {
             continue
         }
-        let p = saidOfTest(pass, at.0, t)
+        let n = testAt(cx.files[at.0], t)
+        if n < 0 {
+            continue
+        }
+        let p = saidOfTest(pass, at.0, t, wholeAnswer(cx.files[at.0], n, t.verdict == ALWAYS))
         if t.written {
             hinted.add(p)
         } else {
@@ -735,11 +739,11 @@ internal fun knownConditions(ck: Checker) {
     }
 }
 
-// Whether the program has a test there, and not something the compiler
-// writes one for, such as an argument whose field is validated.
-fun isTestAt(tree: Tree, t: KnownTest): Bool {
+// The test the program has there, or -1 for something the compiler writes
+// one for, such as an argument whose field is validated.
+fun testAt(tree: Tree, t: KnownTest): Int {
     if t.end > tree.text.byteCount {
-        return false
+        return -1
     }
     // The smallest node that holds it.
     var n = 0
@@ -755,34 +759,59 @@ fun isTestAt(tree: Tree, t: KnownTest): Bool {
         }
     }
     if tree.starts[n] != t.start or tree.ends[n] != t.end {
-        return false
+        return -1
     }
     let k = tree.kinds[n]
     if k == Kind.BIN_EXPR {
         var c = tree.first(n)
         while c >= 0 {
             if tree.kinds[c] == Kind.QUESTION2 or tree.kinds[c] == Kind.QUESTION2_EQ {
-                return false
+                return -1
             }
             c = tree.next(c)
         }
-        return true
+        return n
     }
-    return t.kind == T_ARM or k == Kind.IS_EXPR or k == Kind.FIELD_EXPR or k == Kind.CALL_EXPR or k == Kind.NAME_REF or k == Kind.PATH_EXPR or k == Kind.PAREN_EXPR or k == Kind.PREFIX_EXPR
+    let written = t.kind == T_ARM or k == Kind.IS_EXPR or k == Kind.FIELD_EXPR or k == Kind.CALL_EXPR or k == Kind.NAME_REF or k == Kind.PATH_EXPR or k == Kind.PAREN_EXPR or k == Kind.PREFIX_EXPR
+    return if written then n else -1
 }
 
-fun saidOfTest(pass: LintPass, file: Int, t: KnownTest): Problem {
+// What the whole condition around the test `n` answers when `n` answers
+// `answer`, through `not`, `and` and `or`: null where the other side of one
+// of them still decides.
+fun wholeAnswer(tree: Tree, n: Int, answer: Bool): Bool? {
+    var yes = answer
+    var up = tree.parents[n]
+    while up >= 0 {
+        let kind = tree.kinds[up]
+        let isAnd = tree.token(up, Kind.AND_KW) >= 0
+        if kind == Kind.PREFIX_EXPR and tree.token(up, Kind.NOT_KW) >= 0 {
+            yes = not yes
+        } else if kind == Kind.BIN_EXPR and (isAnd or tree.token(up, Kind.OR_KW) >= 0) {
+            if yes == isAnd {
+                return null
+            }
+        } else if kind != Kind.PAREN_EXPR {
+            break
+        }
+        up = tree.parents[up]
+    }
+    return yes
+}
+
+// `whole` is the answer of the whole condition, where the test decides it.
+fun saidOfTest(pass: LintPass, file: Int, t: KnownTest, whole: Bool?): Problem {
     let what = match {
-        t.kind == T_ARM                               -> "this arm is never taken"
-        t.kind == T_REQUIRE and t.verdict == NEVER_SO -> "this `require` always fails"
-        t.kind == T_REQUIRE                           -> "this `require` always holds"
-        t.verdict == NEVER_SO                         -> "this test is always false"
-        else                                          -> "this test is always true"
+        t.kind == T_ARM                        -> "this arm is never taken"
+        t.kind == T_REQUIRE and whole == false -> "this `require` always fails"
+        t.kind == T_REQUIRE and whole == true  -> "this `require` always holds"
+        t.verdict == NEVER_SO                  -> "this test is always false"
+        else                                   -> "this test is always true"
     }
     let help = match {
-        t.kind == T_ARM       -> "remove the arm"
-        t.verdict == NEVER_SO -> "remove the code it guards, or change the test"
-        else                  -> "remove the test"
+        t.kind == T_ARM -> "remove the arm"
+        whole == false  -> "remove the code it guards, or change the test"
+        else            -> "remove the test"
     }
     return Problem(
         file,
