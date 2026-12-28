@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `x is Port` in a clause that cannot be read, or that is not met (32.7).
+
+type Port = Int where 1 <= it and it <= 65535
+type Ports = List<Port>
+type Sorted = List<Int> where isOrdered(it)
+type Ratio = f64 where it <= 1.0
+type Bad = List<Int> where missing(it)
+type Full<T> = List<T> where it.count > 0
+
+type Span = Pair where it.low <= it.high
+type Near = Span where isNear(it)
+type Loop = Pair where it is Loop
+
+value Box(xs: List<Int>)
+
+value Pair(low: Int, high: Int)
+
+fun isNear(p: Pair): Bool = p.high < 9
+
+fun isOrdered(xs: List<Int>): Bool = xs.count < 2
+
+// Of another type.
+fun text(s: String): Int requires s is Port = 1
+
+fun maybe(n: Int?): Int requires n is Port = 1
+
+// A pass over the list.
+fun each(xs: List<Int>): Int requires xs is Ports = 1
+
+fun parts(xs: List<Int>): Int requires xs is List<Port> = 1
+
+// A predicate of a field, and of what was there on entry.
+fun field(b: Box): Int requires b.xs is Sorted = 1
+
+fun entry(xs: inout List<Int>)
+    ensures old(xs) is Sorted
+{
+    xs.add(1)
+}
+
+fun nan(x: f64): Int requires x is not Ratio = 1
+
+// Reported once, where the type is.
+fun bad(xs: List<Int>): Int requires xs is Bad = 1
+
+fun bare(xs: List<Int>): Int requires xs is Full = 1
+
+// The fields of a value.
+fun width(p: Pair): Int requires p is Span = p.high - p.low
+
+fun near(p: Pair): Int requires p is Near = 1
+
+fun port(n: Int): Int requires n is Port = n
+
+fun search(xs: List<Int>): Int requires xs is Sorted = xs.count
+
+fun main() {
+    let xs = [3, 1]
+    print(port(0))
+    print(search(xs))
+    print(search([3, 1]))
+    let f = search
+    print(width(Pair(4, 2)) + near(Pair(1, 2)))
+}

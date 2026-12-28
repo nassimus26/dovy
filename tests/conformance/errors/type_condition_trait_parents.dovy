@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type that implements `Ports` implements `Source<Port>`: what it gives
+// is held to `Port`, and an object of a trait that says no condition is
+// not one of a trait that does (32.2).
+
+type Port = Int where 1 <= it and it <= 65535
+
+trait Source<T> {
+    fun next(): T
+}
+
+trait Ports : Source<Port> {
+    fun name(): String
+}
+
+trait Numbers : Source<Int> {
+    fun name(): String
+}
+
+class Wrong() : Ports {
+    fun next(): Int = 0
+    fun name(): String = "wrong"
+}
+
+class Any() : Numbers {
+    fun next(): Int = 0
+    fun name(): String = "any"
+}
+
+fun take(s: any Source<Port>): Port = s.next()
+
+fun main() {
+    let n: any Numbers = Any()
+    print(take(n))
+    print(take(Any()))
+}

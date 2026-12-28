@@ -692,7 +692,9 @@ impl BodyCk<'_> {
 
     pub(super) fn short_name(&self, func: FuncId) -> String {
         let name = &self.cx.hir.funcs[func.0 as usize].name;
-        name.rsplit('.').next().unwrap_or(name).to_string()
+        // `half$body`, the body of a function an annotation wraps, is `half`.
+        let last = name.rsplit('.').next().unwrap_or(name);
+        last.split('$').next().unwrap_or(last).to_string()
     }
 
     /// The count of the collection `read`, or the `byteCount` of a string.

@@ -4,12 +4,14 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod arms;
 mod assigned;
 mod autoshard;
 mod compiles;
 mod contract;
 mod dynamic;
 mod each;
+mod guard;
 pub use dynamic::{PythonUsed, request_python_used, take_python_used};
 pub(crate) mod enforce;
 pub(crate) mod flow;
@@ -653,6 +655,8 @@ struct BodyCk<'a> {
     kept: Vec<LocalId>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
+    /// While the pattern of an arm is read, the tests it leaves to a guard.
+    arm_tests: Option<Vec<arms::ArmTest>>,
     /// The values that must meet a type's condition, and the locals that
     /// do (32.8): `flow.rs` settles them once the body is checked.
     asks: Vec<known::Ask>,
@@ -749,6 +753,10 @@ struct BodyCk<'a> {
     /// copy each into a `var` before the call, and those that store it
     /// back after.
     inout_copies: (Vec<Stmt>, Vec<Stmt>),
+    /// The blocks that `assign_held` made for a field with constraints, and
+    /// the field: `keep_constraints` checks what their first statement
+    /// computes.
+    kept_parts: Vec<(ExprId, ExprId)>,
     /// Statements a statement adds after itself: the bindings of a
     /// destructuring `let` and the assignments of `(a, b) = ...`.
     pending: Vec<Stmt>,
@@ -839,6 +847,7 @@ impl<'a> BodyCk<'a> {
             scopes: Scopes::new(),
             kept: Vec::new(),
             narrow: Vec::new(),
+            arm_tests: None,
             asks: Vec::new(),
             parts: Default::default(),
             settled: Default::default(),
@@ -874,6 +883,7 @@ impl<'a> BodyCk<'a> {
             given: None,
             given_locals: Vec::new(),
             inout_copies: (Vec::new(), Vec::new()),
+            kept_parts: Vec::new(),
             pending: Vec::new(),
             for_pat: None,
             for_name: None,
@@ -4257,6 +4267,9 @@ impl<'a> BodyCk<'a> {
         if let Some(f) = self.setter_of(target) {
             return self.set_through(target, f, op, rhs);
         }
+        if let Some(g) = self.guarded_around(target) {
+            return self.assign_part(target, g, op, rhs);
+        }
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
         let rhs = rhs?;
@@ -4307,18 +4320,21 @@ impl<'a> BodyCk<'a> {
                         return None;
                     };
                     let call = self.float_pow(read, value, ty, op.text_range());
-                    return Some(Stmt::Assign { target, value: call });
+                    return Some(self.assign_held(target, call));
                 }
                 if let Some(kept) = self.kept_compound(target, op_kind, value, op.text_range()) {
                     return Some(kept);
                 }
                 // `p += 1` is `p = p + 1`, whose value is checked first.
+                let mut stmts = Vec::new();
                 if (self.assigned_cond(target).is_some() || self.whole_held(target).is_some())
+                    && self.settle_instance(target, &mut stmts)
                     && let Some(read) = self.reread(target)
                 {
                     let range = self.range(target).cover(self.range(value));
                     let sum = self.alloc(ExprKind::Binary(op_kind, read, value), target_ty, range);
-                    return Some(self.assign_held(target, sum));
+                    let changed = self.assign_held(target, sum);
+                    return Some(self.after(stmts, changed, range));
                 }
                 Some(Stmt::CompoundAssign { target, op: op_kind, value })
             }
@@ -7782,7 +7798,7 @@ impl<'a> BodyCk<'a> {
             self.cx.hir.parts = parts;
             (tys, ta.text_range())
         });
-        let asks = wholes.iter().any(|w| !w.is_none());
+        let asks = wholes.iter().any(|w| !w.is_none()) && !inside::around_wrapped(self);
         let written = mine.as_ref().filter(|_| asks).cloned();
         let outer_targs = std::mem::replace(&mut self.explicit_targs, mine);
         let outer_extra = std::mem::replace(&mut self.extra_arg, trailing);
@@ -9466,6 +9482,7 @@ impl<'a> BodyCk<'a> {
         }
         let (oty, fty) = (self.ty(obj), self.ty(field));
         let range = self.range(field);
+        let guard = self.setter_of(field);
         let held = self.temp(oty);
         let read_obj = self.alloc(ExprKind::Local(held), oty, range);
         let read = self.alloc(ExprKind::Field { base: read_obj, index }, fty, range);
@@ -9479,18 +9496,28 @@ impl<'a> BodyCk<'a> {
         let write_obj = self.alloc(ExprKind::Local(held), oty, range);
         let target = self.alloc(ExprKind::Field { base: write_obj, index }, fty, range);
         let value = self.alloc(ExprKind::Local(local), fty, range);
+        let store = match guard {
+            Some(f) => {
+                let recv = self.alloc(ExprKind::Local(held), oty, range);
+                Stmt::Expr(self.setter_call(f, recv, value, range))
+            }
+            None => Stmt::Assign { target, value },
+        };
         self.inout_copies.0.extend(pre);
-        self.inout_copies.1.push(Stmt::Assign { target, value });
         let copy = self.alloc(ExprKind::Local(local), fty, range);
-        match outer {
-            None => Some(copy),
+        let place = match outer {
+            None => copy,
             Some(o) => {
                 if let ExprKind::Field { base, .. } = &mut self.body.exprs[o.0 as usize].kind {
                     *base = copy;
                 }
-                Some(e)
+                // A field of the value in the copy has rules of its own.
+                self.copy_constrained(e);
+                e
             }
-        }
+        };
+        self.inout_copies.1.push(store);
+        Some(place)
     }
 
     /// The local a place expression (a local and fields) starts from.

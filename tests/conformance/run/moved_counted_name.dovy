@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A second name of an object that is counted, whose own reference goes to
+// a result, is not a mere name of the first: both are kept in a list, a
+// tuple, a map or a field, and the object ends once, after its last use.
+// Each function has a call that may fail while the first name is held.
+class Leaf(pub let n: Int) : Closeable {
+    pub fun close() {
+        print("close $n")
+    }
+}
+
+trait Holder {
+    fun leaf(): Leaf
+}
+
+class Box(pub let l: Leaf) : Holder {
+    pub fun leaf(): Leaf = l
+}
+
+value Pair(a: Leaf, b: Leaf)
+
+value One(l: Leaf) : Holder {
+    fun leaf(): Leaf = l
+}
+
+enum Kept {
+    Plain(x: Leaf)
+    Named(x: Leaf, s: String)
+}
+
+fun same<T>(x: T?): T? = x
+
+fun look(l: Leaf): Leaf = l
+
+fun may(n: Int): Int = if n > 100 then fail("too large") else n
+
+fun make(n: Int): Leaf {
+    return Leaf(n)
+}
+
+fun inList(n: Int): Leaf {
+    let a = (same<any Holder>(if n > 0 then null else Box(Leaf(n))) ?? Box(Leaf(n + 1))).leaf()
+    let m = may(n)
+    let b = a
+    let xs = [a, b]
+    return b
+}
+
+fun inTuple(n: Int): Leaf {
+    let a = make(n)
+    let m = may(n)
+    let b = a
+    let xs = (a, b)
+    return b
+}
+
+fun inValue(n: Int): Kept {
+    let a = if n > 0 then make(n) else make(n + 1)
+    let m = may(n)
+    let b = a
+    let xs = Pair(a, b)
+    return Kept.Plain(b)
+}
+
+fun inMap(n: Int): Leaf? {
+    let a = match n {
+        0    -> make(n)
+        else -> Box(make(n)).leaf()
+    }
+    let m = may(n)
+    let b = a
+    let xs = [1: a, 2: b]
+    return b
+}
+
+fun inTrait(n: Int): Kept {
+    let a: Leaf = look(
+        (same<any Holder>(if n % 2 == 0 then null else Box(make(n))) ?? Box(make(n + 1))).leaf(),
+    )
+    let m = may(n)
+    var b: Leaf = a
+    var held: any Holder = One(a)
+    let c: Leaf = b
+    return Kept.Named(b, "text $n that is long enough for the heap")
+}
+
+fun three(n: Int): Leaf {
+    let a = make(n)
+    let m = may(n)
+    let b = a
+    let c = b
+    let xs = [a, b, c, b, a]
+    return c
+}
+
+fun texts(n: Int): String {
+    let a = "text number $n that is long enough for the heap"
+    let m = may(n)
+    let b = a
+    let xs = [a, b]
+    return b
+}
+
+fun shown(k: Kept): Int = match k {
+    Plain(x)    -> x.n
+    Named(x, s) -> x.n + s.byteCount * 1000
+}
+
+// What is freed too early is given to these.
+fun others(): List<Leaf> = [Leaf(901), Leaf(902), Leaf(903)]
+
+fun main() {
+    for n in 0..1 {
+        let l = inList(10 * n)
+        let o = others()
+        print("list ${l.n} ${o.count}")
+    }
+    let t = inTuple(20)
+    let v = inValue(30)
+    let m = inMap(40)
+    let d = inTrait(50)
+    let e = inTrait(61)
+    let r = three(70)
+    let s = texts(80)
+    let o = others()
+    let more = List.generate(3) { i -> "another text $i that is long enough for the heap" }
+    print("tuple ${t.n}")
+    print("value ${shown(v)}")
+    print("map ${m?.n ?? 0}")
+    print("trait ${shown(d)} ${shown(e)}")
+    print("three ${r.n}")
+    print("$s, ${more.count} more, ${o.count}")
+}

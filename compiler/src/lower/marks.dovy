@@ -9,8 +9,8 @@
 import check.{E_LOCAL, E_FIELD, PARKS}
 import hir.{AdtKind, FuncKind, SOURCE_LAZY_GETTER}
 import mir.Held as HeldMark
-import mir.{Function, LAZY, Known, ListOp, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
-import types.{Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
+import mir.{Function, INSTANCE, LAZY, Known, ListOp, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
+import types.{Bind, Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
 
 lazy let CONTEXT_CELL: String = hexOf("ContextCell.")
 lazy let LIST_MOVES: Set<String> = ["add", "addAll", "insert", "reserve"]
@@ -68,6 +68,37 @@ extend Lower {
         } else {
             ListOp.Other
         }
+    }
+
+    // The number of the class `adt` with a lock, for the order of the locks:
+    // one for each set of type arguments, as a `Store<Int>` is no
+    // `Store<String>`. One with subclasses or a superclass has one for all.
+    internal fun lockClass(adt: Int, args: List<Type>): Int {
+        if args.isEmpty or hir.locksFound.kin[adt] != null {
+            return adt
+        }
+        let key = tkey(tys.app(adt, args))
+        let known = lockClasses[key]
+        if known != null {
+            return known
+        }
+        let next = INSTANCE + lockClasses.count
+        lockClasses[key] = next
+        return next
+    }
+
+    // The class whose lock `func` takes, the instance of `f` with the types
+    // `subst`, as `lockClass` has it, or -1.
+    internal fun lockedBy(func: Function, f: Int, subst: List<Bind>): Int {
+        if func.object < 0 or func.object >= LAZY {
+            return func.object
+        }
+        var args: List<Type> = []
+        for g in hir.adts[func.object].generics {
+            let b = subst.find { it.param == g } ?? return func.object
+            args.add(b.ty)
+        }
+        return lockClass(func.object, args)
     }
 
     // The class with a lock whose method `f` is, or -1.
@@ -212,6 +243,9 @@ extend Lower {
                         runs.add(f)
                     }
                 }
+            }
+            if blocks.filter({ it >= 0 }).count > 1 {
+                program.letGoSeveral.addAll(runs)
             }
             program.letGo.add(runs.sorted())
         }

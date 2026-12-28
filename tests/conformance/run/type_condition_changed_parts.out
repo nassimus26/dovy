@@ -1,0 +1,32 @@
+box, 9: refused
+box, 1: written
+box, += 9: refused
+box, += 1: written
+Span(lo=2, hi=5)
+pair, 9: refused
+pair, 1: written
+Pair(a=Span(lo=1, hi=5), b=Span(lo=1, hi=6))
+range, 200: refused
+range, 9: refused
+range, += 9: written
+Rated(low=10, high=29)
+Rated(low=7, high=29)
+shelf, 9: refused
+shelf, -= 1: written
+Rated(low=10, high=19)
+both, 900: refused
+both, 9: refused
+both, 90: written
+Rated(low=10, high=90)
+inout, 95: refused
+inout, 15: written
+inout, 4: written
+Rated(low=26, high=29)
+call, 9: refused
+call, 1: written
+call, 200: refused
+call, += 1: written
+Span(lo=2, hi=5) Rated(low=10, high=21) 6
+power: written
+power: refused
+Point(x=9, y=10)

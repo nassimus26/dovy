@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A change of one field of a value that a class holds behind a guard (4.4),
+// where the type of the value has a condition on its fields (32.2) or the
+// field has a constraint (24.1): all of them hold before anything is
+// written, and the guard gets the whole new value.
+
+value Span(pub lo: Int, pub hi: Int)
+type Ordered = Span where it.lo <= it.hi
+
+value Rated(@Range(0..100) pub low: Int, @Range(0..100) pub high: Int)
+type Rising = Rated where it.low <= it.high
+
+class Held(pub var span: Ordered, pub var rated: Rising, pub var plain: Rated) {
+    set span(x) {
+        print("span $x")
+        require(x.hi < 50, "hi is ${x.hi}")
+        field = x
+    }
+    set rated(x) {
+        print("rated $x")
+        field = x
+    }
+    set plain(x) {
+        print("plain $x")
+        field = x
+    }
+
+    // Changes the other field while the new value is computed.
+    pub fun widen(): Int {
+        span = Span(span.lo, span.hi + 10)
+        return 3
+    }
+}
+
+fun two(): (Int, Int) = (9, 1)
+fun raise(n: inout Int, by: Int) { n += by }
+
+fun attempt(name: String, f: () -> Unit) {
+    let r = catchFailure<Unit>(f)
+    print("$name: ${if r.isOk() then "written" else "refused"}")
+}
+
+fun main() {
+    let h = Held(Span(1, 5), Rated(10, 20), Rated(10, 20))
+    attempt("lo = 9") { h.span.lo = two().0 }
+    attempt("lo = 2") { h.span.lo = two().1 + 1 }
+    attempt("lo += 9") { h.span.lo += two().0 }
+    attempt("lo += 1") { h.span.lo += two().1 }
+    attempt("hi = 90") { h.span.hi = two().0 * 10 }
+    attempt("lo = widen()") { h.span.lo = h.widen() }
+    print(h.span)
+
+    attempt("high = 200") { h.rated.high = two().0 * 200 }
+    attempt("high = 9") { h.rated.high = two().0 }
+    attempt("high = 90") { h.rated.high = two().0 * 10 }
+    attempt("low += 1") { h.rated.low += two().1 }
+    attempt("low += 90") { h.rated.low += two().0 * 10 }
+    attempt("inout low, 90") { raise(&h.rated.low, 90) }
+    attempt("inout low, 5") { raise(&h.rated.low, 5) }
+    print(h.rated)
+
+    attempt("plain += 1") { h.plain.low += two().1 }
+    attempt("plain += 900") { h.plain.low += two().0 * 100 }
+    attempt("plain = 3") { h.plain.low = two().1 + 2 }
+    print(h.plain)
+}

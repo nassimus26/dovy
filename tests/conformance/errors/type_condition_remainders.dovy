@@ -33,8 +33,4 @@ fun main() {
     var ps: Pairs = [1, 2]
     ps.add(3)
     print("$big $odd $ps ${zero(Fit(8))}")
-    print(match n {
-        Even -> 1
-        else -> 2
-    })
 }

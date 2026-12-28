@@ -15,7 +15,7 @@
 
 import types.{Type, TypeKind, NEVER, UNIT, ERROR, BOOL}
 import hir.{AdtKind, RECEIVER_AT, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
-import hir.{partsOf, implementedConds, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, onlyTaken, bindingsOf}
+import hir.{partsOf, implementedConds, condsAbove, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, onlyTaken, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
 
 // The members of collections that compare what they are given with what they
@@ -36,6 +36,16 @@ value SeenArg(place: Int, arg: Int, got: Within)
 value AroundLambda(e: Int, gives: Within)
 
 extend BodyCk {
+    // Whether the body is the one around a wrapped function, or makes what
+    // the annotation keeps for it. It names the types of the function for
+    // what wraps it, which gives and takes values whole: those are tested
+    // where the function is called and where the body ends (`wrappable`).
+    internal fun aroundWrapped(): Bool {
+        let x = ck.expansions[func]
+        let template = if x != null then x.template else func
+        return program.wrapBodies.contains(template) or program.funcs[template].name.contains("__dovy_wstate")
+    }
+
     // Follows the conditions inside the types of the body, where the
     // program writes some.
     internal fun followParts() {
@@ -44,6 +54,9 @@ extend BodyCk {
         }
         // The value of a `lazy let` was checked where it was computed.
         if body.root < 0 or source.kind == SOURCE_LAZY_GETTER or isStdPkg(ck.cx, ck.cx.pkgOf(file)) {
+            return
+        }
+        if self.aroundWrapped() {
             return
         }
         let walk = InsideWalk(self)
@@ -133,7 +146,12 @@ class InsideWalk(ck: BodyCk) {
             if made >= 0 and not want.open {
                 locals[made] = want.withoutOwn()
             }
-            for s in x.stmts {
+            for k in 0..<x.stmts.count {
+                var s = x.stmts[k]
+                while true {
+                    s = self.ofWhole(s) ?? break
+                    ck.body.exprs[e].stmts[k] = s
+                }
                 self.statement(s, made)
             }
             if x.a >= 0 {
@@ -503,6 +521,23 @@ class InsideWalk(ck: BodyCk) {
             return Within()
         }
         // Seen as another type, it could be changed through it.
+        let seen = if k == E_TO_DYN or k == E_UPCAST or k == E_DOWNCAST then ck.types.dynOf(ck.ty(x.a)) else null
+        let to = ck.types.dynOf(x.ty)
+        if seen != null and to != null and k != E_DOWNCAST {
+            // An `any Def<Port>` seen as its parent, an `any Source<Port>`.
+            let got = self.infer(x.a)
+            var conds: List<Within> = []
+            for i in 0..<ck.program.partsOf(ck.ty(x.a)).count {
+                conds.add(got.part(i))
+            }
+            return within(-1, ck.program.condsAbove(seen.id, conds, to.id))
+        }
+        if seen != null and k == E_DOWNCAST and ck.program.partsOf(x.ty).isEmpty {
+            // Found to be a class with no type of its own to say, whose
+            // members ask and give what the class does: `if s is Ports`.
+            self.infer(x.a)
+            return Within()
+        }
         if k == E_TO_DYN {
             // `Ports : Source<Port>` seen as the trait gives ports.
             self.plain(x.a)
@@ -700,28 +735,66 @@ class InsideWalk(ck: BodyCk) {
         return got.closed().owning(program.retConds[func] ?? got.own)
     }
 
-    // `place` is changed: an element, `spans[0].lo`, whose type has a
-    // condition on its fields is not checked.
+    // `box.v.lo = 9` on a `Box<Ordered>`, as `box.v = Span(9, box.v.hi)`,
+    // which is proved or checked before the write (32.2).
+    fun ofWhole(s: Stmt): Stmt? {
+        if s.kind != S_ASSIGN and s.kind != S_COMPOUND {
+            return null
+        }
+        let whole = wholePart(s.a) ?? return null
+        let before = ck.settleInstance(s.a) ?? return null
+        let target = ck.body.exprs[s.a]
+        let end = max(target.end, ck.body.exprs[s.b].end)
+        var value = s.b
+        if s.kind == S_COMPOUND {
+            let read = ck.reread(s.a)
+            let sum = ck.alloc(E_BINARY, target.ty, target.start, end)
+            sum.a = read
+            sum.b = s.b
+            sum.c = s.c
+            value = ck.body.exprs.count - 1
+        }
+        let changed = ck.withPart(s.a, value, whole.local)
+        // Their variables are of the lambda they are in.
+        let last = around.last
+        if last != null {
+            ck.body.lateLocals[ck.body.exprs[changed].stmts[0].a] = last.e
+            for s in before {
+                ck.body.lateLocals[s.a] = last.e
+            }
+        }
+        return ck.after(before, Stmt(S_ASSIGN, whole.local, changed, -1), target.start, end)
+    }
+
+    // `place` is about to be changed: not where it is a part of a value
+    // that a call gives, whose type has a condition on its fields.
     fun changesPart(place: Int) {
+        let whole = wholePart(place) ?? return
+        ck.notChecked(place, whole.cond)
+    }
+
+    // The value that `place` is a part of and its condition on its fields,
+    // which a type argument gives it.
+    fun wholePart(place: Int): Met? {
         if not ck.program.conds.any({ c -> c.subject == OF_FIELDS }) {
-            return
+            return null
         }
         var at = place
         while ck.body.exprs[at].kind == E_FIELD {
             let base = ck.body.exprs[at].a
             let adt = ck.types.adtOf(ck.body.exprs[base].ty)
             if adt < 0 or ck.program.adts[adt].kind != AdtKind.Value {
-                return
+                return null
             }
             if ck.assignedCond(base) < 0 {
                 let c = self.infer(base).closed().own
                 if c >= 0 and ck.program.conds[c].subject == OF_FIELDS {
-                    ck.notChecked(place, c)
-                    return
+                    return Met(base, c)
                 }
             }
             at = base
         }
+        return null
     }
 
     // Whether the member `def` of the prelude compares what it is given

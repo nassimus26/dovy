@@ -40,11 +40,6 @@ fun both(xs: Sorted, sure: Bool): Int {
 
 fun made(xs: List<Int>): Sorted = xs
 
-fun kind(n: Int): Int = match n {
-    Odd -> 1
-    _   -> 2
-}
-
 fun main() {
     let raw = [2, 1]
     print(has(raw))

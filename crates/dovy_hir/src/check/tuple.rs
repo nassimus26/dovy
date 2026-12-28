@@ -183,7 +183,7 @@ impl BodyCk<'_> {
                 let want = self.ty(*target);
                 self.coerce(value, want);
                 self.hold_assigned(*target, value);
-                out.push(Stmt::Assign { target: *target, value });
+                self.assign_taken(*target, value, out);
             }
             Target::Tuple(range, parts) => {
                 if ty == Ty::Error {

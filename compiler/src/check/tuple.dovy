@@ -406,7 +406,7 @@ extend BodyCk {
             }
             self.coerce(value, self.ty(target))
             self.holdAssigned(target, value)
-            self.pending.add(Stmt(S_ASSIGN, target, value, -1))
+            self.assignTaken(target, value)
             return
         }
         let n = self.tupleArity(t)

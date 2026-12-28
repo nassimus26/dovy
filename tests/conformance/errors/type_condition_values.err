@@ -82,11 +82,4 @@ error: `shift` could leave in `s` what is not an `Ordered`
    |     ^^^^^^^^^^
    |
 help: an `Ordered` meets `it.lo <= it.hi`: change a copy and assign it back
-error: this change of an `Ordered` is not checked yet
-  --> type_condition_values.dovy:37:5
-   |
-37 |     held.v.lo = 5
-   |     ^^^^^^^^^
-   |
-help: assign the whole value with `=`
-error: could not compile `type_condition_values`: 13 errors
+error: could not compile `type_condition_values`: 12 errors

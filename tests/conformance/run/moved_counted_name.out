@@ -1,0 +1,25 @@
+list 0 3
+close 901
+close 902
+close 903
+close 0
+list 11 3
+close 901
+close 902
+close 903
+close 11
+tuple 20
+value 30
+map 40
+trait 40051 40061
+three 70
+text number 80 that is long enough for the heap, 3 more, 3
+close 901
+close 902
+close 903
+close 70
+close 61
+close 51
+close 40
+close 30
+close 20

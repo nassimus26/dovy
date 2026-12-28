@@ -90,6 +90,7 @@ pub fn lower_for(
         no_suspend: hir::marked(hir, "NoSuspend"),
         let_go: Vec::new(),
         let_go_ids: HashMap::new(),
+        lock_classes: HashMap::new(),
         recognised: &recognised,
         session,
         tys: hir.tys.clone(),
@@ -231,8 +232,9 @@ pub fn lower_for(
             unoptimized.push(func.clone());
         }
         if !raw {
+            let owners = crate::moved::owners(&func);
             crate::opt::moves(&mut func);
-            crate::moved::last_uses(&l.program, &mut func);
+            crate::moved::last_uses(&l.program, &mut func, owners);
         }
         l.program.functions.push(func);
     }
@@ -255,8 +257,14 @@ pub fn lower_for(
     l.find_let_go();
     l.program.locks = l.hir.locks.clone();
     for f in &l.program.functions {
-        if let Some(a) = f.marks.object.filter(|a| *a >= crate::lockorder::LAZY && f.marks.of.is_some()) {
+        let marks = &f.marks;
+        let (Some(a), Some(of)) = (marks.locked, marks.of.and(marks.object)) else { continue };
+        if a >= crate::lockorder::LAZY {
             l.program.locks.names.insert(a, f.name.clone());
+        } else if a != of
+            && let Some(name) = l.hir.locks.names.get(&of)
+        {
+            l.program.locks.names.insert(a, name.clone());
         }
     }
     if crate::recorded_build() {
@@ -392,6 +400,8 @@ struct Lower<'a> {
     /// have for them ([`crate::Program::let_go`]).
     let_go: Vec<marks::LetGo>,
     let_go_ids: HashMap<marks::LetGo, u32>,
+    /// The number of each generic class with a lock and its type arguments.
+    lock_classes: HashMap<Ty, u32>,
     /// Functions lowered from another body than their own
     /// (`idiom::recognise`).
     recognised: &'a HashMap<hir::FuncId, hir::Body>,
@@ -1891,7 +1901,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
-            marks: crate::effects::Marks { both: l.both_of(id, &subst), ..l.marks_of(id) },
+            marks: {
+                let marks = l.marks_of(id);
+                let locked = l.locked_of(id, &subst).or(marks.object);
+                crate::effects::Marks { both: l.both_of(id, &subst), locked, ..marks }
+            },
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),

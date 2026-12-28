@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` on a function that an annotation wraps (32.6):
+// its callers check what it requires, and so does its body, which the
+// annotation may give other arguments; the result is checked twice too.
+
+lazy let tenant = ContextKey<String>()
+
+annotation Logged on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print("> ${target.name}")
+        call.proceed()
+    }
+}
+
+annotation Counted on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let got = call.proceed()
+        print("${target.name} gave $got")
+        got
+    }
+}
+
+@Logged
+fun half(n: Int, by: Int): Int
+    requires n > 0
+    ensures result > 0
+{
+    return n / by
+}
+
+@Requires(tenant)
+fun named(n: Int): String
+    requires n >= 0
+{
+    return "${tenant.require()} $n"
+}
+
+@Counted
+@Logged
+fun long(text: String?): Int
+    requires text != null
+{
+    return text.byteCount
+}
+
+@Logged
+fun first(xs: List<Int>): Int
+    requires xs.count > 0
+{
+    return xs[0]
+}
+
+@Logged
+fun grow(xs: inout List<Int>, by: Int)
+    requires by > 0
+    ensures xs.count > old(xs.count)
+{
+    for i in 0..<by - 1 {
+        xs.add(i)
+    }
+}
+
+type Port = Int where it > 0
+
+// With a condition in its types too.
+@Logged
+fun opened(p: Port, most: Int): Port
+    requires p <= most
+{
+    return p
+}
+
+value Tank(size: Int, level: Int) {
+    @Logged
+    pub fun room(): Int
+        requires level <= size
+        ensures result >= 0
+    {
+        return size - level
+    }
+
+    @Logged
+    pub static fun full(size: Int): Tank
+        requires size > 0
+    {
+        return Tank(size, size)
+    }
+}
+
+fun shown(run: () -> Int) {
+    let got = catchFailure { run() }
+    match got {
+        Ok(v) -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let ns = [8, 1, 0, 200]
+    for n in ns {
+        shown { half(n, 2) }
+    }
+    tenant.with("ana") {
+        print(named(ns[1]))
+    }
+    let words: List<String?> = ["dovy", null]
+    for w in words {
+        shown { long(w) }
+    }
+    shown { first(ns) }
+    shown { first(ns.filter { it > 500 }) }
+    shown {
+        var xs = [1]
+        grow(&xs, ns[0])
+        xs.count
+    }
+    shown {
+        var xs = [1]
+        grow(&xs, ns[1])
+        xs.count
+    }
+    shown { opened(8, ns[0]) }
+    shown { opened(8, ns[1]) }
+    shown { Tank(ns[0], ns[1]).room() }
+    shown { Tank(ns[1], ns[0]).room() }
+    shown { Tank.full(ns[2]).size }
+    // As a value, it checks what it requires when it is called.
+    let f = half
+    shown { f(ns[2], 2) }
+}

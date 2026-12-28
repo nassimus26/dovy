@@ -268,15 +268,19 @@ pub fun segment(text: String): String = http.percentEncode(text)
 // The JSON body of a request.
 pub fun jsonBody<T>(x: T): Bytes = json.encode(x).bytes()
 
+fun asked(method: String, url: String, query: List<String>, body: Bytes, headers: Headers): Result<Response, HttpStatus> {
+    let full = if query.count == 0 { url } else { "$url?${query.join("&")}" }
+    let hs = if body.count > 0 and not headers.contains("content-type") { headers.with("content-type", "application/json") } else { headers }
+    match http.send(method, full, body, hs) {
+        Ok(r) -> Ok(r)
+        Err(e) -> Err(HttpStatus(0, e.message))
+    }
+}
+
 // Send a request and read the response as a `T`: a status of 400 or more
 // is an `HttpStatus` error, and a 404 is `null` for a nullable `T`.
 pub fun call<T>(method: String, url: String, query: List<String>, body: Bytes, headers: Headers): Result<T, HttpStatus> {
-    let full = if query.count == 0 { url } else { "$url?${query.join("&")}" }
-    let hs = if body.count > 0 and not headers.contains("content-type") { headers.with("content-type", "application/json") } else { headers }
-    let r = match http.send(method, full, body, hs) {
-        Ok(r) -> r
-        Err(e) -> return Err(HttpStatus(0, e.message))
-    }
+    let r = asked(method, url, query, body, headers)?
     let text = r.bodyText().ok() ?? ""
     comptime if T.kind == Nullable {
         if r.status == 404 {
@@ -295,5 +299,33 @@ pub fun call<T>(method: String, url: String, query: List<String>, body: Bytes, h
             Ok(v) -> return Ok(v)
             Err(e) -> return Err(HttpStatus(r.status, e.message))
         }
+    }
+}
+
+// The same for an answer whose type has a condition (chapter 32.2): `T` is
+// a value with the answer as its only field, which its decoder tests.
+pub fun answered<T>(method: String, url: String, query: List<String>, body: Bytes, headers: Headers): Result<T, HttpStatus> {
+    let r = asked(method, url, query, body, headers)?
+    var status = r.status
+    var text = r.bodyText().ok() ?? ""
+    comptime for f in T.fields {
+        comptime if f.type.kind == Nullable {
+            if status == 404 {
+                status = 200
+                text = "null"
+            }
+        }
+        comptime if f.type.name == "String" {
+            if status < 400 {
+                text = json.encode(text)
+            }
+        }
+    }
+    if status >= 400 {
+        return Err(HttpStatus(status, text))
+    }
+    match json.decode<T>(text) {
+        Ok(v) -> Ok(v)
+        Err(e) -> Err(HttpStatus(status, e.message.replace("\$.__answer", "\$")))
     }
 }

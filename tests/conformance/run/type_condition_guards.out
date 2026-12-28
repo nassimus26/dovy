@@ -1,0 +1,32 @@
+span Span(lo=1, hi=5)
+rated Rated(low=10, high=20)
+plain Rated(low=10, high=20)
+lo = 9: refused
+span Span(lo=2, hi=5)
+lo = 2: written
+lo += 9: refused
+span Span(lo=3, hi=5)
+lo += 1: written
+span Span(lo=3, hi=90)
+hi = 90: refused
+span Span(lo=3, hi=15)
+span Span(lo=3, hi=15)
+lo = widen(): written
+Span(lo=3, hi=15)
+high = 200: refused
+high = 9: refused
+rated Rated(low=10, high=90)
+high = 90: written
+rated Rated(low=11, high=90)
+low += 1: written
+low += 90: refused
+inout low, 90: refused
+rated Rated(low=16, high=90)
+inout low, 5: written
+Rated(low=16, high=90)
+plain Rated(low=11, high=20)
+plain += 1: written
+plain += 900: refused
+plain Rated(low=3, high=20)
+plain = 3: written
+Rated(low=3, high=20)
