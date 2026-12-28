@@ -108,7 +108,8 @@ extend Collector {
             var markedNames: List<String> = []
             for name in members[a].keys {
                 let m = members[a][name] ?? continue
-                if m.kind == METHOD and hasBuiltin(ON_FUNC, m.id, 0, "Transactional") {
+                // One it has from its superclass is made there.
+                if m.kind == METHOD and ofClass(m.id) and hasBuiltin(ON_FUNC, m.id, 0, "Transactional") and not fromSuperclass(a, name, m.id) {
                     var i = 0
                     while i < marked.count and marked[i] < m.id {
                         i += 1
@@ -133,8 +134,11 @@ extend Collector {
         // A function that is not a method has no database to run on.
         var f = 0
         while f < program.funcs.count {
-            if program.funcs[f].kind == FuncKind.Free and hasBuiltin(ON_FUNC, f, 0, "Transactional") {
-                funcProblem(f, "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on")
+            if not ofClass(f) and hasBuiltin(ON_FUNC, f, 0, "Transactional") {
+                // A trait's default runs on whatever the class has, which it
+                // cannot name.
+                let help = if program.funcs[f].kind == FuncKind.Member then "write it on the method of the class that implements the trait" else ""
+                funcProblem(f, "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on", help)
             }
             f += 1
         }
@@ -162,6 +166,69 @@ extend Collector {
             }
         }
         return fallback
+    }
+
+    // Whether `f` is a method of a type, not of a trait and not static.
+    fun ofClass(f: Int): Bool = program.funcs[f].kind == FuncKind.Method or program.funcs[f].kind == FuncKind.MutMethod
+
+    fun superclassOf(id: Int): Int {
+        let parent = program.adts[id].parent ?? return -1
+        return program.types.adtOf(parent)
+    }
+
+    // Whether the member `name` of `id`, the method `f`, is its
+    // superclass's.
+    fun fromSuperclass(id: Int, name: String, f: Int): Bool {
+        let p = superclassOf(id)
+        if p < 0 {
+            return false
+        }
+        let m = members[p][name] ?? return false
+        return m.kind == METHOD and m.id == f
+    }
+
+    // The method `made` takes the place of the body `f` of `id` wherever a
+    // call finds a method by more than its name: in the traits the class
+    // implements, in its subclasses, and among what a subclass may replace.
+    // The body stays out of the last: a subclass's method runs in its own
+    // transaction.
+    fun standIn(id: Int, name: String, f: Int, made: Int) {
+        var a = 0
+        while a < program.adts.count {
+            var at = a
+            while at >= 0 and at != id {
+                at = superclassOf(at)
+            }
+            if at == id {
+                let def = program.adts[a]
+                var impls: List<Impl> = []
+                for i in def.impls {
+                    impls.add(Impl(i.traitRef, i.funcs.map { g -> if g == f then made else g }, i.conds))
+                }
+                def.impls = impls
+                let m = members[a][name]
+                if m != null and m.kind == METHOD and m.id == f {
+                    var all = members[a]
+                    all[name] = Member(METHOD, made)
+                    members[a] = all
+                }
+            }
+            a += 1
+        }
+        for g in program.overrides.keys.sorted() {
+            if program.overrides[g] == f {
+                program.overrides[g] = made
+            }
+        }
+        let of = program.overrides[f]
+        if of != null {
+            program.overrides.remove(f)
+            program.overrides[made] = of
+        }
+        if program.virtuals.containsKey(f) {
+            program.virtuals.remove(f)
+            program.virtuals[made] = true
+        }
     }
 
     // The method `name` of `id` run in a transaction, or why it cannot be.
@@ -264,6 +331,7 @@ extend Collector {
         let made = self.addMember(id, spot.file, name, text, false)
         if made >= 0 {
             program.carried.add((made, f))
+            standIn(id, name, f, made)
             // The method made is at the name of the one it runs.
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node

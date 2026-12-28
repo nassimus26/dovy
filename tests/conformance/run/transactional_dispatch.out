@@ -1,0 +1,21 @@
+direct: false 0
+any: false 0
+bound: false 0
+some: false 0
+default: false 0
+default of any: false 0
+read only: false 0
+read only, any: false 0
+mandatory: false 0
+mandatory, any: false 0
+generic: false 0
+subclass: false 0
+subclass, own method: false 0
+try
+try
+retried: false 0
+override: false 0
+override as base: false 0
+override, own method: false 0
+override, any: false 0
+plain override: false 2

@@ -2890,7 +2890,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::signatures::generate(&mut cx);
     crate::web::controllers(&mut cx);
     crate::graphql::schemas(&mut cx);
-    crate::tx::transactional(&mut cx);
+    crate::tx::transactional(&mut cx, &adts);
     crate::inject::wire(&mut cx, files);
     crate::swaps::read(&mut cx, files);
     crate::wrap::generate(&mut cx);
