@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function expanded for each type (13.5) that only takes values of it may be
+// called with a type that has a condition (32.2): `json.encode<Port>(80)`.
+import json
+
+type Port = Int where it >= 1 and it <= 65535
+type Few = List<Int> where it.count <= 3
+
+value Server(port: Port)
+
+class Box<T>(pub var value: T)
+
+fun text<T>(x: T): String = "${T.name}: ${x}"
+
+fun either<T>(x: T, others: List<T>): Int = json.encode<List<T>>([x, others[0]]).byteCount
+
+fun next(p: Port): Port = if p < 65535 { p + 1 } else { p }
+
+fun main() {
+    print(json.encode<Port>(80))
+    print(json.encode<List<Port>>([80, 81]))
+    print(json.encode<Few>([1, 2, 3]))
+    print(json.encode<Server>(Server(5)))
+    print(json.encode<Port>(next(8080)))
+    let ports: List<Port> = [22, 443]
+    print(json.encode<List<Port>>(ports))
+    print(json.encode<List<Int>>(ports))
+    print(json.encode(ports))
+    print(text<Port>(9))
+    print(either<Port>(1, ports))
+    // What is not known is tested at the call.
+    let n = "7070".toInt() ?? 0
+    print(json.encode<Port>(n))
+    // What a decoder makes is tested in the field of a type.
+    for text in ["80", "0"] {
+        match json.decode<Server>(text) {
+            Ok(s) -> print("open ${s.port}")
+            Err(_) -> print("not a port")
+        }
+    }
+}
