@@ -356,7 +356,9 @@ impl Flow<'_, '_> {
         for n in self.ck.clauses(func, true).into_iter().flat_map(|c| c.named) {
             let Some(i) = n.param.filter(|_| !n.path.is_empty()) else { continue };
             let Some(&(_, a)) = args.iter().find(|a| a.0 == i) else { continue };
-            if self.ck.cx.hir.funcs[func.0 as usize].params[i].inout || out.iter().any(|o| o.0.same(&n)) {
+            if self.ck.cx.hir.funcs[func.0 as usize].params.get(i).is_some_and(|p| p.inout)
+                || out.iter().any(|o| o.0.same(&n))
+            {
                 continue;
             }
             if path_of(self.ck, a).is_some()

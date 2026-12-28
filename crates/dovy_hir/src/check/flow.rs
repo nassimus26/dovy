@@ -375,7 +375,7 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
             ExprKind::Call { func, receiver, args, .. } => {
                 let func = *func;
                 for &(i, a) in args {
-                    if !ck.cx.hir.funcs[func.0 as usize].params[i].inout {
+                    if !ck.cx.hir.funcs[func.0 as usize].params.get(i).is_some_and(|p| p.inout) {
                         continue;
                     }
                     let asked = ck.cx.hir.param_conds.get(&(func, i)).copied();
@@ -1964,7 +1964,7 @@ impl Flow<'_, '_> {
         let clauses = self.ck.clauses(func, true);
         let mut out = Vec::new();
         for (k, &(i, a)) in args.iter().enumerate() {
-            if !self.ck.cx.hir.funcs[func.0 as usize].params[i].inout {
+            if !self.ck.cx.hir.funcs[func.0 as usize].params.get(i).is_some_and(|p| p.inout) {
                 continue;
             }
             let Some((l, _)) = self.path_at(a) else { continue };
@@ -2225,7 +2225,7 @@ impl Flow<'_, '_> {
                     Some(_) if n.old => olds.iter().find(|o| o.0.same(n)).map(|o| o.1.clone()),
                     // An `inout` parameter is what its place holds now.
                     Some(i) => args.iter().position(|a| a.0 == i).and_then(|k| {
-                        let inout = self.ck.cx.hir.funcs[func.0 as usize].params[i].inout;
+                        let inout = self.ck.cx.hir.funcs[func.0 as usize].params.get(i).is_some_and(|p| p.inout);
                         if inout || !n.path.is_empty() {
                             return self.field_after(args[k].1, n, inout, given);
                         }
