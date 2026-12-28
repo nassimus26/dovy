@@ -100,6 +100,9 @@ pub class Checker(pub cx: Collected) {
     // each those whose word it read.
     internal var running: List<Int> = []
     internal var wordsRead: List<List<Int>> = []
+    // Whether each function asked about is written private, with no
+    // annotation (inferred.dovy).
+    internal var writtenPrivate: Map<Int, Bool> = [:]
     // The functions that call themselves, by others or not, each with the
     // first of its cycle to be checked: they say nothing of their results.
     internal var cycles: Map<Int, Int> = [:]

@@ -745,6 +745,17 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
             runCall(s.to, s.args, not s.letGo)
             return
         }
+        // What a function not known here is given it may call; for the other
+        // effects, it may do anything already.
+        if effect == Effect.Park and s.froms.any({ from -> from != FROM_FREE and fromKind(from) != FROM_FUNC }) {
+            for given in s.args {
+                for from in given {
+                    if fromKind(from) == FROM_PARAM {
+                        runOpens.add((fromKey(from), whyHere(s.text)))
+                    }
+                }
+            }
+        }
         for from in s.froms {
             let kind = fromKind(from)
             if kind == FROM_FUNC {
