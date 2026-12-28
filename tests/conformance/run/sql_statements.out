@@ -1,0 +1,78 @@
+mysql update t set n = n--1; insert into t values (2)
+  [update t set n = n--1] [insert into t values (2)]
+mysql a; -- b; c\nd
+  [a] [d]
+mysql a -- b\rc; --\rd
+  [a \rc] [d]
+mysql int/* x */not null; a /* b /* c */ d */ e
+  [int not null] [a   d */ e]
+mysql insert into t values ('it\'s; ok'); b
+  [insert into t values ('it\'s; ok')] [b]
+mysql a 'it''s; b' "c;" d; e
+  [a 'it''s; b' "c;" d] [e]
+mysql select a$b$c; d$b$ e
+  [select a$b$c] [d$b$ e]
+mysql a /*+ hint; */ b; c
+  [a /*+ hint; */ b] [c]
+mysql a; /* never ends; b
+  [a] [/* never ends; b]
+postgres update t set n = n--1; insert into t values (2)
+  [update t set n = n]
+postgres a; -- b; c\nd
+  [a] [d]
+postgres a -- b\rc; --\rd
+  [a \rc] [d]
+postgres int/* x */not null; a /* b /* c */ d */ e
+  [int not null] [a   e]
+postgres insert into t values ('it\'s; ok'); b
+  [insert into t values ('it\'s] [ok'); b]
+postgres a 'it''s; b' "c;" d; e
+  [a 'it''s; b' "c;" d] [e]
+postgres select a$b$c; d$b$ e
+  [select a$b$c] [d$b$ e]
+postgres a /*+ hint; */ b; c
+  [a /*+ hint; */ b] [c]
+postgres a; /* never ends; b
+  [a] [/* never ends; b]
+mysql /*!50000 insert into t values (';') */; /*M!100100 a; b */; # c; d\ne
+  [/*!50000 insert into t values (';') */] [/*M!100100 a; b */] [e]
+mysql create trigger r before insert on t for each row begin if new.n > 1 then set new.n = case new.n when 2 then 3 end; end if; case new.n when 1 then set new.n = 2; end case; end; a
+  [create trigger r before insert on t for each row begin if new.n > 1 then set new.n = case new.n when 2 then 3 end; end if; case new.n when 1 then set new.n = 2; end case; end] [a]
+mysql create definer=`u`@`h` procedure p() begin declare i int; while i < 3 do begin set i = i + 1; end; end while; end; a
+  [create definer=`u`@`h` procedure p() begin declare i int; while i < 3 do begin set i = i + 1; end; end while; end] [a]
+mysql begin not atomic insert into t values (1); end; a
+  [begin not atomic insert into t values (1); end] [a]
+mysql begin not atomic if a then b; end if; if c then d; end if; end; a
+  [begin not atomic if a then b; end if; if c then d; end if; end] [a]
+mysql create procedure p() begin begin a; end; if b then c; end if; case d when 1 then e; end case; end; f
+  [create procedure p() begin begin a; end; if b then c; end if; case d when 1 then e; end case; end] [f]
+mysql create table event (begin int, a int); b
+  [create table event (begin int, a int)] [b]
+sqlite create trigger r after insert on t begin insert into u values (case when 1 then 2 end); delete from v; end; create table [a;b] (n int)
+  [create trigger r after insert on t begin insert into u values (case when 1 then 2 end); delete from v; end] [create table [a;b] (n int)]
+postgres create function f() returns int begin atomic select 1; select case when true then 2 end; end; a
+  [create function f() returns int begin atomic select 1; select case when true then 2 end; end] [a]
+postgres create function f() returns int as $$ begin; end; $$ language plpgsql; select E'it\'s; ok'; b
+  [create function f() returns int as $$ begin; end; $$ language plpgsql] [select E'it\'s; ok'] [b]
+postgres begin; a; commit
+  [begin] [a] [commit]
+ ﻿a; b;; ;
+  [a] [b]
+mysql -- a\rcommit: []
+mysql BOM commit: [commit]
+mysql /* /* */ commit */ x: [commit]
+mysql /* /* */ commit: [commit]
+mysql /*! commit */: [commit]
+mysql # a\ncommit: [commit]
+postgres -- a\rcommit: [commit]
+postgres BOM commit: [commit]
+postgres /* /* */ commit */ x: [x]
+postgres /* /* */ commit: []
+postgres /*! commit */: []
+postgres # a\ncommit: []
+sqlite -- a\rcommit: []
+sqlite BOM commit: [commit]
+sqlite /* /* */ commit */ x: [commit]
+sqlite /* /* */ commit: [commit]
+sqlite /*! commit */: []
+sqlite # a\ncommit: []

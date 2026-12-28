@@ -405,7 +405,7 @@ impl BodyCk<'_> {
                         self.alloc_pat(kind, ty, range)
                     };
                 }
-                let named = self.arm_tests.as_ref().and_then(|_| self.condition_named_of(&name));
+                let named = if self.arm_tests.is_some() { self.condition_named_of(&name) } else { None };
                 match self.enum_of(ty) {
                     Some(adt) if named.is_none() || self.cx.members[adt.0 as usize].contains_key(&name) => {
                         match self.cx.members[adt.0 as usize].get(&name) {

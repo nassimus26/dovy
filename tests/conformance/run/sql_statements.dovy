@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The statements of a migration's SQL (24.6), as each database reads them:
+// comments, quotes, dollar quotes, and bodies that hold a `;`. Nothing is
+// left out but comments, and nothing is cut inside a statement.
+
+import sql
+
+fun shows(dialect: String, text: String) {
+    let shown = sql.statements(text, dialect).map { "[${it.replace("\n", "\\n").replace("\r", "\\r")}]" }
+    print("$dialect ${text.replace("\n", "\\n").replace("\r", "\\r")}")
+    print("  ${shown.join(" ")}")
+}
+
+fun main() {
+    for d in ["mysql", "postgres"] {
+        shows(d, "update t set n = n--1; insert into t values (2)")
+        shows(d, "a; -- b; c\nd")
+        shows(d, "a -- b\rc; --\rd")
+        shows(d, "int/* x */not null; a /* b /* c */ d */ e")
+        shows(d, "insert into t values ('it\\'s; ok'); b")
+        shows(d, "a 'it''s; b' \"c;\" d; e")
+        shows(d, "select a\$b\$c; d\$b\$ e")
+        shows(d, "a /*+ hint; */ b; c")
+        shows(d, "a; /* never ends; b")
+    }
+    shows("mysql", "/*!50000 insert into t values (';') */; /*M!100100 a; b */; # c; d\ne")
+    shows("mysql", "create trigger r before insert on t for each row begin if new.n > 1 then set new.n = case new.n when 2 then 3 end; end if; case new.n when 1 then set new.n = 2; end case; end; a")
+    shows("mysql", "create definer=`u`@`h` procedure p() begin declare i int; while i < 3 do begin set i = i + 1; end; end while; end; a")
+    shows("mysql", "begin not atomic insert into t values (1); end; a")
+    shows("mysql", "begin not atomic if a then b; end if; if c then d; end if; end; a")
+    shows("mysql", "create procedure p() begin begin a; end; if b then c; end if; case d when 1 then e; end case; end; f")
+    shows("mysql", "create table event (begin int, a int); b")
+    shows("sqlite", "create trigger r after insert on t begin insert into u values (case when 1 then 2 end); delete from v; end; create table [a;b] (n int)")
+    shows("postgres", "create function f() returns int begin atomic select 1; select case when true then 2 end; end; a")
+    shows("postgres", "create function f() returns int as \$\$ begin; end; \$\$ language plpgsql; select E'it\\'s; ok'; b")
+    shows("postgres", "begin; a; commit")
+    shows("", "\u{FEFF}a; b;; ;")
+
+    // The word a server runs first, when a comment comes before it.
+    for d in ["mysql", "postgres", "sqlite"] {
+        for text in ["-- a\rcommit", "\u{FEFF}commit", "/* /* */ commit */ x", "/* /* */ commit", "/*! commit */", "# a\ncommit"] {
+            print("$d ${text.replace("\r", "\\r").replace("\n", "\\n").replace("\u{FEFF}", "BOM ")}: ${sql.leadingWords(text, 1) { d }}")
+        }
+    }
+}

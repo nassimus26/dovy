@@ -7,7 +7,7 @@
 // type).
 
 import check.{Checker, Body, Expr, afterBodies, expandLate, remoteDispatch, finishWarnings, lintOpen, unprovedConditions}
-import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
+import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT, E_NEW, E_CALL_C, E_INTERP, E_BUILTIN, BI_PRINT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, Problem, collected, collectedProject, MEMBER_METHOD}
@@ -131,6 +131,54 @@ extend Lower {
     // of anything it was given or can reach.
     internal fun closed(f: Int, targs: List<Type>): Bool = closedIn(f, targs, 0)
 
+    // Whether `f`, with the type arguments `targs`, is a member of a trait
+    // called on an `any` of that trait.
+    internal fun throughTable(f: Int, targs: List<Type>): Bool {
+        let def = hir.funcs[f]
+        if def.kind != FuncKind.Member {
+            return false
+        }
+        let g = hir.traits[def.owner].generics.count
+        return g < targs.count and targs[g].kind == TypeKind.Dyn
+    }
+
+    // Whether letting go of an object of the class `adt` runs its
+    // `close()`.
+    internal fun closes(adt: Int): Bool = closeable >= 0 and hir.adts[adt].impls.any { it.traitRef.id == closeable }
+
+    // The functions that make the text of a `ty`, added to `calls`; false
+    // when they are not known here.
+    internal fun shows(ty: Type, calls: inout List<CalledFn>): Bool {
+        let inner = tys.inner(ty)
+        if inner != null {
+            return shows(inner, &calls)
+        }
+        if ty.kind == TypeKind.Dyn {
+            return textSlot(ty) < 0
+        }
+        let adt = adtOf(ty)
+        let f = if adt >= 0 then showMethod(adt) else -1
+        if f < 0 {
+            return true
+        }
+        calls.add(CalledFn(f, tys.argsOf(ty)))
+        return dispatchSlot(adt, f) < 0
+    }
+
+    // Whether making the text of a `ty` runs only closed functions.
+    internal fun showsQuietly(ty: Type, depth: Int): Bool {
+        var calls: List<CalledFn> = []
+        if not shows(ty, &calls) {
+            return false
+        }
+        for c in calls {
+            if not closedIn(c.func, c.targs, depth) {
+                return false
+            }
+        }
+        return true
+    }
+
     fun closedIn(f0: Int, targs0: List<Type>, depth: Int): Bool {
         let r = resolve(f0, targs0) ?? return false
         let made = ck.expansionOf(r.func, r.targs)
@@ -148,6 +196,10 @@ extend Lower {
             return false
         }
         let def = hir.funcs[f]
+        // Reached through `any Trait`: whatever implements it.
+        if throughTable(r.func, targs) {
+            return false
+        }
         let body = bodyOf(f)
         if body == null {
             // A trait member on a primitive `Self` with no body of its own
@@ -175,6 +227,12 @@ extend Lower {
         var ok = true
         if body.root >= 0 and isIntrinsic(body, body.root) {
             ok = not takesFn
+            // The `show()` of a collection runs that of its elements.
+            if def.name.endsWith(".show") {
+                for t in targs {
+                    ok = ok and showsQuietly(t, depth + 1)
+                }
+            }
         } else {
             var subst: List<Bind> = []
             var i = 0
@@ -189,7 +247,13 @@ extend Lower {
                         if (st.kind == S_ASSIGN or st.kind == S_COMPOUND) and body.exprs[st.a].kind != E_LOCAL {
                             ok = false
                         }
+                        // It runs a `close()`.
+                        if st.kind == S_USE {
+                            ok = false
+                        }
                     }
+                } else if e.kind == E_NEW and closes(e.a) {
+                    ok = false
                 } else if e.kind == E_CALL and e.b >= 0 {
                     let callee = hir.funcs[e.a]
                     var mutates = callee.kind == FuncKind.MutMethod
@@ -206,17 +270,25 @@ extend Lower {
                 if not ok {
                     break
                 }
-                if e.kind == E_CALL_VALUE {
+                if e.kind == E_CALL_VALUE or e.kind == E_CALL_C {
                     ok = false
                 } else if e.kind == E_CALL {
-                    if e.b >= 0 and body.exprs[e.b].ty.kind == TypeKind.Dyn {
-                        ok = false
-                    } else {
-                        var ct: List<Type> = []
-                        for t in e.tys {
-                            ct.add(tys.subst(t, subst))
+                    var ct: List<Type> = []
+                    for t in e.tys {
+                        ct.add(tys.subst(t, subst))
+                    }
+                    ok = closedIn(e.a, ct, depth + 1)
+                    let params = hir.funcs[e.a].params
+                    for d in e.more {
+                        if d < params.count and params[d].fallback >= 0 {
+                            ok = ok and closedIn(params[d].fallback, [], depth + 1)
                         }
-                        ok = closedIn(e.a, ct, depth + 1)
+                    }
+                } else if e.kind == E_INTERP or (e.kind == E_BUILTIN and e.a == BI_PRINT) {
+                    for part in e.items {
+                        if part >= 0 {
+                            ok = ok and showsQuietly(tys.subst(body.exprs[part].ty, subst), depth + 1)
+                        }
                     }
                 }
             }
@@ -1048,7 +1120,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             l.makingRecv = false
             l.makingRet = null
             match failed {
-                Ok(_) -> l.program.functions.add(made[0])
+                Ok(_)        -> l.program.functions.add(made[0])
                 Err(failure) -> {
                     let named = l.naming(work.func, work.targs)
                     l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol + shimSuffix(work.quiet, work.given, work.recv, work.ret != null))))
@@ -1058,7 +1130,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             var made: List<Function> = []
             let failed = catchFailure { made.add(l.lowerLambda(work.func, work.targs, work.expr)) }
             match failed {
-                Ok(_) -> l.program.functions.add(made[0])
+                Ok(_)        -> l.program.functions.add(made[0])
                 Err(failure) -> l.program.functions.add(Function(hexOf("!unported lambda: failed, ${failure.message}"), hexOf("")))
             }
         } else if work.kind == WORK_ENV_DROP or work.kind == WORK_ENV_TRACE {
@@ -1067,7 +1139,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             var made: List<Function> = []
             let failed = catchFailure { made.add(l.envGlue(work.slots, work.kind == WORK_ENV_TRACE, id)) }
             match failed {
-                Ok(_) -> {
+                Ok(_)        -> {
                     if l.gap != "" {
                         l.program.functions.add(Function(hexOf("!unported glue: ${l.gap}"), made[0].symbol))
                     } else {
@@ -1096,7 +1168,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             var made: List<Function> = []
             let failed = catchFailure { made.add(if work.kind == WORK_EQ then l.eqGlue(work.ty, id) else if work.kind == WORK_HASH then l.hashGlue(work.ty, id) else if work.kind == WORK_DROP then l.dropGlue(work.ty, id) else if work.kind == WORK_TRACE then l.traceGlue(work.ty, id) else if work.kind == WORK_CLOSE then l.closeGlue(work.ty, id) else l.retainElemsGlue(work.ty, id)) }
             match failed {
-                Ok(_) -> {
+                Ok(_)        -> {
                     if l.gap != "" {
                         l.program.functions.add(Function(hexOf("!unported glue: ${l.gap}"), made[0].symbol))
                     } else {
