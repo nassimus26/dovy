@@ -547,7 +547,7 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
                 );
             }
             Some("known-condition") => {
-                if let Some((edits, same)) = known::without(a, file, std::iter::once(p)) {
+                if let Some(known::Cleaned { edits, same, .. }) = known::without(a, file, std::iter::once(p)) {
                     let what = if p.message.contains("this arm is never taken") { "arm" } else { "test" };
                     // One known from a value written for a `let` is kept
                     // until someone chooses.
@@ -589,7 +589,7 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
     let of_file = |p: &&Problem| p.file == file && p.severity == 2 && p.code == Some("known-condition");
     let tests = || problems.iter().filter(of_file);
     if tests().next().is_some()
-        && let Some((edits, _)) = known::without(a, file, tests())
+        && let Some(known::Cleaned { edits, .. }) = known::without(a, file, tests())
     {
         let all: Vec<usize> = (0..problems.len()).filter(|&i| of_file(&&problems[i])).collect();
         let title = "Remove every useless test of this file".to_string();

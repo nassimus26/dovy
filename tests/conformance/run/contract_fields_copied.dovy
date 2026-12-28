@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A copy of a value has its fields, and what is known of them, until one of
+// the two changes (chapters 32.5 and 32.6).
+
+value Span(lo: Int, hi: Int)
+
+value Row(a: Span, b: Span)
+
+value Heat(low: f64, name: String)
+
+class Node(pub let v: Int, pub let next: List<Node>)
+
+class Box(pub let v: Int, pub let kept: Span)
+
+pub fun width(s: Span): Int
+    requires s.lo <= s.hi
+{
+    return s.hi - s.lo
+}
+
+pub fun grown(s: Span, by: Int): Span
+    requires by >= 0
+    ensures result.lo == s.lo and result.hi == s.hi + by
+{
+    return Span(s.lo, s.hi + by)
+}
+
+pub fun warm(h: Heat): Int
+    requires h.low >= 0.5 and h.name.byteCount > 1
+{
+    return h.name.byteCount
+}
+
+pub fun seven(n: Int): Int
+    requires n == 7
+{
+    return n
+}
+
+fun tried(f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+pub fun copies(s: Span, r: Row): Int {
+    var sum = 0
+    if s.lo <= s.hi {
+        let t = s
+        sum += width(t)
+        var u = t
+        sum += width(u)
+        u = Span(t.hi, t.lo)
+        let back = u
+        tried { width(back) }
+        sum += width(t)
+    }
+    if r.a.lo <= r.a.hi {
+        var q = r
+        sum += width(q.a)
+        q.b = q.a
+        sum += width(q.b)
+        q.a = Span(q.b.hi, q.b.lo)
+        let turned = q
+        tried { width(turned.a) }
+        sum += width(q.b)
+        // Both sides are parts of the variable that changes.
+        q.b = q.a
+        let last = q
+        tried { width(last.b) }
+    }
+    return sum
+}
+
+pub fun walked(first: Node): Int {
+    var n = first
+    if n.v == 7 {
+        let old = n
+        n = n.next[0]
+        let now = n
+        tried { seven(now.v) }
+        return seven(old.v)
+    }
+    return 0
+}
+
+pub fun boxed(b: Box, other: Box) {
+    var x = b
+    if x.kept.lo <= x.kept.hi {
+        let s = x.kept
+        x = other
+        print(width(s))
+        let now = x.kept
+        tried { width(now) }
+    }
+}
+
+pub fun heated(h: Heat) {
+    if h.low >= 0.5 and h.name.byteCount > 1 {
+        let copy = h
+        print(warm(copy))
+        var next = copy
+        next.low = 0.0
+        let cold = next
+        tried { warm(cold) }
+    }
+}
+
+fun main() {
+    print(copies(Span(1, 5), Row(Span(2, 4), Span(9, 0))))
+    let t = grown(Span(2, 5), 3)
+    print(width(t))
+    print(width(grown(t, 1)))
+    print(walked(Node(7, [Node(8, [])])))
+    boxed(Box(1, Span(1, 2)), Box(2, Span(3, 1)))
+    heated(Heat(0.75, "oven"))
+}
