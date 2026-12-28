@@ -1,10 +1,10 @@
 error: lock-order cycle: `Shelf` → `Store` → `Shelf`
-  --> locks_function_wrappers_made.dovy:30:12
+  --> locks_function_wrappers_made.dovy:33:12
    |
-30 |     return { f -> s.with(f) }
+33 |     return { f -> s.with(f) }
    |            ^
    |
-help: under.<lambda:30> holds Shelf and calls Store.hit
+help: under.<lambda:33> holds Shelf and calls Store.hit
 Store.fill holds Store and calls Shelf.hit
 take the locks in one order everywhere, or together with `locked(a, b) { ... }`
 error: could not compile `locks_function_wrappers_made`: 1 error

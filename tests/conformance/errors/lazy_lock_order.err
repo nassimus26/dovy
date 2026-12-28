@@ -1,16 +1,16 @@
 error: lock-order cycle: `base` → `Prices` → `base`
-  --> lazy_lock_order.dovy:18:10
+  --> lazy_lock_order.dovy:21:10
    |
-18 | lazy let base: Int = prices.load() * 10
+21 | lazy let base: Int = prices.load() * 10
    |          ^
    |
 help: `base` is computed once, and calls Prices.load
 Prices.total holds Prices and calls base
 a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken
 error: lock-order cycle: `Prices` → `Prices`
-  --> lazy_lock_order.dovy:13:20
+  --> lazy_lock_order.dovy:16:20
    |
-13 |         return n + base
+16 |         return n + base
    |                    ^
    |
 help: Prices.total holds Prices and calls base → Prices.load

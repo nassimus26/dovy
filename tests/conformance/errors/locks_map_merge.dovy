@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `merge` of a `ConcurrentMap` runs its function under a lock of the map
 // (chapter 11.6), which a method of `Counter` takes while it holds its own.
 import sync.ConcurrentMap
