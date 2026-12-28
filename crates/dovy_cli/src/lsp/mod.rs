@@ -21,6 +21,7 @@ mod completion;
 mod known;
 mod lines;
 mod migrated;
+mod names;
 pub mod trial;
 
 use std::collections::{HashMap, HashSet};
@@ -134,6 +135,8 @@ struct Project {
     problems: Vec<actions::Problem>,
     /// The useless tests that can go, by their file and those asked for.
     tried: HashMap<(usize, Vec<usize>, bool), trial::Removable>,
+    /// The longest check of the program so far.
+    took: std::time::Duration,
     dirty: bool,
     /// The documents given diagnostics last time.
     published: HashSet<String>,
@@ -604,7 +607,9 @@ impl Server {
         p.session.set_tests(view);
         p.session.library = p.unit.library || p.unit.package_only;
         dovy_hir::embed::set_embeds(crate::project::embeds_in(&p.unit, texts.iter().map(String::as_str)));
+        let start = std::time::Instant::now();
         let (hir, diags) = p.run(&texts);
+        p.took = p.took.max(start.elapsed());
         let parses = p.session.parses();
         let mut files = Vec::new();
         for (k, (f, text)) in p.unit.files.iter().zip(texts).enumerate() {
@@ -733,7 +738,7 @@ impl Server {
     fn field_rename(&self, pi: usize, target: Target, new: &str) -> HashMap<String, Vec<Value>> {
         let a = self.analysis(pi);
         let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
-        for o in a.references(target) {
+        for o in a.renamed(target) {
             let Some(uri) = self.file_uri(a, o.file) else { continue };
             changes
                 .entry(uri)
@@ -1350,7 +1355,8 @@ impl Server {
         let declaration = params["context"]["includeDeclaration"].as_bool().unwrap_or(true);
         let a = self.analysis(pi);
         let found: Vec<Value> = a
-            .references(target)
+            .same_name(target)
+            .into_iter()
             .filter(|o| declaration || !o.def)
             .filter_map(|o| self.location(a, o.file, o.range))
             .collect();
@@ -1365,7 +1371,8 @@ impl Server {
         let Some((pi, fi, target)) = self.target_at(params)? else { return Ok(json!([])) };
         let a = self.analysis(pi);
         let found: Vec<Value> = a
-            .references(target)
+            .same_name(target)
+            .into_iter()
             .filter(|o| o.file == fi)
             .map(|o| json!({ "range": self.range_json(a, fi, o.range), "kind": if o.def { 3 } else { 2 } }))
             .collect();
@@ -1383,9 +1390,11 @@ impl Server {
         }
     }
 
-    /// Whether `target` is declared in the program, not in the library.
+    /// Whether `target` is declared in the program, not in the library, and
+    /// implements no member of the library's.
     fn renamable(&self, a: &Analysis, target: Target) -> bool {
-        a.def_of(target).is_some_and(|(f, _)| a.files[f].user && a.files[f].path.is_some())
+        let own = |(f, _): (usize, TextRange)| a.files[f].user && a.files[f].path.is_some();
+        a.def_of(target).is_some_and(own) && a.family(target).into_iter().filter_map(|t| a.def_of(t)).all(own)
     }
 
     fn rename(&mut self, params: &Value) -> Result<Value, (i64, String)> {
@@ -1403,7 +1412,26 @@ impl Server {
         if !self.renamable(a, target) {
             return Err((REQUEST_FAILED, "this is declared by the standard library, which cannot be renamed".into()));
         }
-        Ok(json!({ "changes": self.field_rename(pi, target, &new) }))
+        self.tried_rename(pi, target, &new)
+    }
+
+    /// The edits that rename `target`, or the first error they bring: the
+    /// program is checked with them first, unless that takes too long.
+    fn tried_rename(&mut self, pi: usize, target: Target, new: &str) -> Result<Value, (i64, String)> {
+        let changes = self.field_rename(pi, target, new);
+        let places: Vec<_> = self.analysis(pi).renamed(target).into_iter().map(|o| (o.file, o.range)).collect();
+        match self.projects[pi].renames(&places, new) {
+            trial::Renames::Goes => {}
+            trial::Renames::Breaks(at) => {
+                return Err((REQUEST_FAILED, format!("the program does not compile with the name `{new}`: {at}")));
+            }
+            trial::Renames::Untried => {
+                let message = "The program was not checked with the new name, because its check takes more than \
+                               2 seconds: build it after the rename.";
+                self.notify("window/showMessage", json!({ "type": 2, "message": message }));
+            }
+        }
+        Ok(json!({ "changes": changes }))
     }
 
     fn format(&mut self, params: &Value) -> Result<Value, (i64, String)> {
@@ -1655,6 +1683,7 @@ fn load(key: &Path, single: bool) -> Result<Project, String> {
         analysis: None,
         problems: Vec::new(),
         tried: HashMap::new(),
+        took: std::time::Duration::ZERO,
         dirty: true,
         published: HashSet::new(),
         meta: crate::config::Meta::default(),

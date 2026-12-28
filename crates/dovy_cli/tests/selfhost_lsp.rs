@@ -1499,3 +1499,57 @@ fn configuration_files_are_checked_and_completed() {
         c.finish();
     }
 }
+
+/// The renames, the usages and the hovers at each mark of
+/// `lsp/renames.dovy`.
+#[test]
+fn a_rename_reaches_every_place_of_the_name() {
+    let text = include_str!("lsp/renames.dovy");
+    let (_dir, root) = project(text);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "renames");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("the program", &doc);
+    const MARK: &str = "/*@*/";
+    for nth in 0..text.matches(MARK).count() {
+        let place = json!({ "textDocument": { "uri": doc }, "position": at(text, MARK, nth, MARK.len() as u32) });
+        c.request("hover at a mark", "textDocument/hover", place.clone());
+        c.request("usages at a mark", "textDocument/references", place.clone());
+        c.request("prepare at a mark", "textDocument/prepareRename", place.clone());
+        let mut rename = place;
+        rename["newName"] = json!("Other");
+        c.request("rename at a mark", "textDocument/rename", rename);
+    }
+    c.finish();
+}
+
+/// Renames that are refused, with and without an error in the program, and
+/// the hover on a type parameter, which has none.
+#[test]
+fn a_rename_that_breaks_the_program_is_refused() {
+    let text = include_str!("lsp/refused.dovy");
+    let (_dir, root) = project(text);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "refused renames");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("the program", &doc);
+    let ask = |c: &mut Pair| {
+        for (needle, new) in [("fun fibonacci", "fib"), ("fun twice", "double"), ("fun twice", "main")] {
+            let place = at(text, needle, 0, 4);
+            let params = json!({ "textDocument": { "uri": doc }, "position": place, "newName": new });
+            c.request("a rename tried", "textDocument/rename", params);
+        }
+    };
+    ask(&mut c);
+    c.change(&doc, 2, &format!("{text}\nfun wrong(): Int = twice(\"a\")\n"));
+    c.diagnostics("the program with an error", &doc);
+    ask(&mut c);
+    let generic = include_str!("lsp/renames.dovy");
+    c.change(&doc, 3, generic);
+    c.diagnostics("the generic program", &doc);
+    let place = json!({ "textDocument": { "uri": doc }, "position": at(generic, "first<T>", 0, 6) });
+    assert_eq!(c.request("hover on a type parameter", "textDocument/hover", place), Value::Null);
+    c.finish();
+}
