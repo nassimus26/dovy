@@ -12,12 +12,13 @@ use std::collections::{HashMap, HashSet};
 use dovy_syntax::{TextRange, TextSize};
 use smallvec::smallvec;
 
-use super::near::Near;
+use super::near::{self, Near};
 use super::parts::question;
 use super::{BodyCk, Flow, Key, Linear, Place, State, Test, Unnamed, inferred, is_temp, stated};
 use crate::check::opaque::{is_opaque, shown_text};
 use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
 use crate::contracts::Asks;
+use crate::facts_report;
 use crate::tested::{Kind, Tested, Verdict};
 use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
