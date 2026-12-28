@@ -106,7 +106,8 @@ pub class TypeInfo(pub name: String) {
     pub var seen: Bool = false
 
     // The word of the type information that holds these.
-    pub get flags: Int = (if cyclic then 1 else 0) + (if shallow then 2 else 0) + (if seen then 4 else 0)
+    pub get flags: Int =
+        (if cyclic then 1 else 0) + (if shallow then 2 else 0) + (if seen then 4 else 0)
     pub var close: Int? = null
     pub var parent: Int? = null
     pub var methods: List<TableEntry> = []
@@ -332,6 +333,8 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var inline: Inline = Inline.Default
     // Its references are moved where they are last used.
     pub var moved: Bool = false
+    // So are the fields of the objects it gave to calls (`takeFields`).
+    pub var fieldsTaken: Bool = false
     pub var optimize: Bool = false
     pub var hot: Bool = false
     // `@NoAlloc` and `@NoFail` (chapter 34), with what `effectBreaches`
@@ -412,6 +415,9 @@ pub class Program(pub var ptrBytes: Int) {
     pub var globals: Int = 0
     // Its references are moved where they are last used (`moveReferences`).
     pub var moved: Bool = false
+    // Whether a function only looks at an argument, by its number and that
+    // of the argument, once asked (`onlyLooks`).
+    pub var looks: Map<(Int, Int), Bool> = [:]
     pub var entry: Int? = null
     pub var files: List<SourceFile> = []
     pub var data: List<String> = []

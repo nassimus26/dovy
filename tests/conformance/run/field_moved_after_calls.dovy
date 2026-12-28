@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A field kept from an object made in the function moves out of it, though
+// the object was given to calls, when those only looked at it (10.15). One
+// that kept the object, or a `weak` reference to it, still finds the field.
+
+class Leaf(pub let n: Int) : Closeable {
+    pub fun close() { print("close leaf $n") }
+}
+
+class Box(pub let leaf: Leaf) {
+    pub var seen: Int = 0
+    pub var names: List<String> = []
+
+    pub fun look(): Int {
+        seen += 1
+        return seen + leaf.n
+    }
+
+    // The address of a field is lent for the length of a call.
+    pub fun note(s: String) { names.add(s) }
+
+    pub fun me(): Box = self
+}
+
+class Shelf {
+    pub var box: Box? = null
+    pub weak var last: Box? = null
+}
+
+fun check(b: Box): Bool = b.leaf.n > 0
+
+// Gives it on, and calls itself.
+fun deep(b: Box, n: Int): Int = if n == 0 { b.look() } else { deep(b, n - 1) + 1 }
+
+fun copied(b: Box): Int {
+    var c = b
+    let d = c
+    c = d
+    return if c === b { c.leaf.n } else { 0 }
+}
+
+fun shelve(s: Shelf, b: Box) { s.box = b }
+
+fun remember(s: Shelf, b: Box) { s.last = b }
+
+fun indirectly(s: Shelf, b: Box, n: Int) {
+    if n == 0 {
+        shelve(s, b)
+    } else {
+        indirectly(s, b, n - 1)
+    }
+}
+
+fun later(b: Box): () -> Int {
+    let f: () -> Int = { b.leaf.n }
+    return f
+}
+
+fun refuse(b: Box) {
+    if b.leaf.n > 50 {
+        fail("too large")
+    }
+}
+
+@NoCount
+fun checked(n: Int): Leaf {
+    let b = Box(Leaf(n))
+    _ = check(b)
+    _ = b.look()
+    return b.leaf
+}
+
+@NoCount
+fun deeper(n: Int): Leaf {
+    let b = Box(Leaf(n))
+    _ = deep(b, 3) + copied(b)
+    return b.leaf
+}
+
+fun noted(n: Int): Leaf {
+    let b = Box(Leaf(n))
+    b.note("a")
+    b.note("b $n")
+    print(b.names)
+    return b.leaf
+}
+
+fun kept(s: Shelf, n: Int): Leaf {
+    let b = Box(Leaf(n))
+    shelve(s, b)
+    return b.leaf
+}
+
+fun keptBelow(s: Shelf, n: Int): Leaf {
+    let b = Box(Leaf(n))
+    indirectly(s, b, 2)
+    return b.leaf
+}
+
+fun remembered(s: Shelf, n: Int): Leaf {
+    let b = Box(Leaf(n))
+    remember(s, b)
+    let l = b.leaf
+    print("last ${s.last?.leaf?.n ?? 0}")
+    return l
+}
+
+fun returned(n: Int): Leaf {
+    let b = Box(Leaf(n))
+    let c = b.me()
+    let l = b.leaf
+    print("still ${c.leaf.n}")
+    return l
+}
+
+fun captured(n: Int): Leaf {
+    let b = Box(Leaf(n))
+    let f = later(b)
+    let l = b.leaf
+    print("later ${f()}")
+    return l
+}
+
+fun lookedAfter(n: Int): Leaf {
+    let b = Box(Leaf(n))
+    let l = b.leaf
+    print("after ${check(b)}")
+    return l
+}
+
+fun refused(n: Int): Leaf {
+    let b = Box(Leaf(n))
+    refuse(b)
+    return b.leaf
+}
+
+fun main() {
+    print("checked ${checked(1).n}")
+    print("deeper ${deeper(2).n}")
+    print("noted ${noted(3).n}")
+    let s = Shelf()
+    print("kept ${kept(s, 4).n}")
+    print("in it ${s.box?.leaf?.n ?? 0}")
+    print("kept below ${keptBelow(s, 5).n}")
+    print("in it ${s.box?.leaf?.n ?? 0}")
+    print("remembered ${remembered(s, 6).n}")
+    print("returned ${returned(7).n}")
+    print("captured ${captured(8).n}")
+    print("looked after ${lookedAfter(9).n}")
+    print("refused ${refused(10).n}")
+    print(catchFailure { refused(60).n }.isErr())
+}

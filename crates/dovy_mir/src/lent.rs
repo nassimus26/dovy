@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::moved::reached;
 use crate::{Base, BlockId, Callee, Function, LocalId, Operand, Place, Program, RuntimeFn, Stmt, Terminator};
 
 /// The count of one object read, and what runs while it is held.
@@ -81,7 +82,8 @@ pub(crate) fn uncounted(program: &mut Program) {
     }
     while let Some(g) = queue.pop() {
         let n = r.funcs[&g];
-        for (b, block) in program.functions[g].blocks.iter().enumerate() {
+        let func = &program.functions[g];
+        for (b, (block, _)) in func.blocks.iter().zip(reached(func)).enumerate().filter(|(_, (_, r))| *r) {
             for (i, s) in block.stmts.iter().enumerate() {
                 let Stmt::Call { callee, .. } = &s.kind else { continue };
                 match callee {
