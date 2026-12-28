@@ -8,8 +8,7 @@
 //! value is: through variables, parameters, results, what other lambdas
 //! captured, the fields of classes, and collections. One in a collection
 //! may be any that was put in it: which one is not told apart, but which
-//! collection is. A lambda that a call of a function value gave back is
-//! not followed.
+//! collection is.
 //!
 //! The compiler written in Dovy has the same
 //! (`compiler/src/mir/lambdas.dovy`).
@@ -23,6 +22,19 @@ use crate::{Base, Callee, Const, FuncId, LocalId, Operand, Place, Program, Runti
 /// The functions each call of a function runs because it lets go of a
 /// lambda, by the block and the statement.
 pub(crate) type Ends = Vec<HashMap<(usize, usize), Vec<FuncId>>>;
+
+/// [`Ends`], and what a function that promises something runs as it lets go
+/// of a lambda that a caller gave it. That is the caller's too, by what it
+/// gives, so it counts only for what the function itself promises.
+#[derive(Default)]
+pub(crate) struct Found {
+    pub(crate) all: Ends,
+    pub(crate) promised: Ends,
+}
+
+/// What a function lets go of that it was given: the parameter, and the
+/// offset and the length there.
+type Given = (usize, u32, u32);
 
 /// Where the function value at a place comes from. With a length, every
 /// function value in that many bytes there, and in the blocks they point
@@ -116,7 +128,9 @@ struct Flow<'a> {
     reached: HashMap<Origin, BTreeSet<FuncId>>,
     /// The local that points to the block of each lambda a function makes.
     envs: Vec<HashMap<LocalId, FuncId>>,
-    /// The calls of function values that give something back.
+    /// The calls of function values, and which of them call one of each
+    /// type ([`crate::effects::Marks::lambda`]), or of one not known.
+    by_type: HashMap<Option<u32>, Vec<u32>>,
     sites: Vec<(FuncId, Place, &'a [Operand])>,
     /// What each function puts in blocks, once asked for.
     stores: HashMap<FuncId, std::rc::Rc<Vec<Store<'a>>>>,
@@ -247,6 +261,7 @@ impl<'a> Flow<'a> {
             open: Vec::new(),
             reached: HashMap::new(),
             envs: Vec::with_capacity(program.functions.len()),
+            by_type: HashMap::new(),
             sites: Vec::new(),
             stores: HashMap::new(),
             users: HashMap::new(),
@@ -284,6 +299,12 @@ impl<'a> Flow<'a> {
                         for g in &all {
                             out.calls.entry(*g).or_default().push((me, args));
                         }
+                        if let (Callee::Indirect(p), true) = (callee, all.is_empty()) {
+                            let what = f.marks.known.iter().find(|k| k.base == p.base && k.offset == p.offset);
+                            let ty = what.and_then(|k| if let What::Value(_, ty) = k.what { ty } else { None });
+                            out.by_type.entry(ty).or_default().push(out.sites.len() as u32);
+                            out.sites.push((me, *p, args));
+                        }
                         // A result is a local's first.
                         let Some(to) = dest else { continue };
                         if let (Base::Local(l), [first, more @ ..]) = (to.base, &all[..]) {
@@ -291,8 +312,7 @@ impl<'a> Flow<'a> {
                             let more = more.iter().map(|g| (to.offset, size, From::Call(*g, args)));
                             locals.entry(l).or_default().extend(more);
                             (to, From::Call(*first, args))
-                        } else if let Callee::Indirect(p) = callee {
-                            out.sites.push((me, *p, args));
+                        } else if let Callee::Indirect(_) = callee {
                             (to, From::Made(out.sites.len() as u32 - 1))
                         } else {
                             continue;
@@ -624,9 +644,10 @@ impl<'a> Flow<'a> {
         // The lambdas of each, and those whose lambdas are also theirs.
         let mut sets: Vec<BTreeSet<FuncId>> = Vec::new();
         let mut into: Vec<BTreeSet<usize>> = vec![BTreeSet::new()];
-        // The calls of a function value, each with one place it comes from.
-        let mut calls: Vec<(usize, usize)> = Vec::new();
-        let mut asked: HashSet<(usize, FuncId)> = HashSet::new();
+        // The calls of a function value that each depends on, with one place
+        // the function value comes from.
+        let mut calls: Vec<(usize, usize, u32)> = Vec::new();
+        let mut asked: HashSet<(usize, FuncId, u32)> = HashSet::new();
         let mut node = |o: Origin, all: &mut Vec<Origin>, into: &mut Vec<BTreeSet<usize>>| {
             *ids.entry(o).or_insert_with(|| {
                 all.push(o);
@@ -647,11 +668,28 @@ impl<'a> Flow<'a> {
                         sets.push(BTreeSet::new());
                         let (f, p, _) = self.sites[site as usize];
                         for o in self.origins(f, (p.base, p.offset, 0)) {
-                            calls.push((n, node(o, &mut all, &mut into)));
+                            calls.push((n, node(o, &mut all, &mut into), site));
                         }
                     }
                     _ => {
                         sets.push(BTreeSet::new());
+                        // Any call of its type may call a lambda.
+                        if let Origin::Param(l, ..) = o
+                            && let ty @ Some(_) = self.program.functions[l.0 as usize].marks.lambda
+                        {
+                            for site in [ty, None]
+                                .iter()
+                                .filter_map(|t| self.by_type.get(t))
+                                .flatten()
+                                .copied()
+                                .collect::<Vec<_>>()
+                            {
+                                let (f, p, _) = self.sites[site as usize];
+                                for o in self.origins(f, (p.base, p.offset, 0)) {
+                                    calls.push((n, node(o, &mut all, &mut into), site));
+                                }
+                            }
+                        }
                         for o in self.before(o) {
                             let k = node(o, &mut all, &mut into);
                             into[k].insert(n);
@@ -674,15 +712,23 @@ impl<'a> Flow<'a> {
                     }
                 }
             }
-            // What the lambdas found so far give back.
+            // What the lambdas found so far give back, or are given.
             let mut found = false;
-            for (n, from) in calls.clone() {
+            for (n, from, site) in calls.clone() {
                 for l in sets[from].clone() {
-                    if !asked.insert((n, l)) {
+                    if !asked.insert((n, l, site)) {
                         continue;
                     }
-                    let Origin::Made(site, offset, len) = all[n] else { continue };
-                    for o in self.gives(l, site, offset, len) {
+                    let more = match all[n] {
+                        Origin::Made(_, offset, len) => self.gives(l, site, offset, len),
+                        Origin::Param(m, k, offset, len) if m == l => {
+                            let (f, _, args) = self.sites[site as usize];
+                            let slot = self.argument(l, k, offset, len, args);
+                            slot.map(|slot| self.origins(f, slot)).unwrap_or_default()
+                        }
+                        _ => continue,
+                    };
+                    for o in more {
                         let k = node(o, &mut all, &mut into);
                         found |= into[k].insert(n);
                     }
@@ -777,15 +823,15 @@ fn class_at(f: &crate::Function, l: LocalId, offset: u32) -> Option<u32> {
 }
 
 /// What the program runs as it lets go of its lambdas.
-pub(crate) fn ends(program: &Program, last: &LetGo) -> Ends {
+pub(crate) fn ends(program: &Program, last: &LetGo) -> Found {
     let closes: HashSet<FuncId> = program.type_infos.iter().filter_map(|t| t.close).collect();
     if closes.is_empty() {
-        return Vec::new();
+        return Found::default();
     }
     let mut flow = Flow::new(program);
     let blocks = blocks(program, &flow, &closes);
     if blocks.values().all(|b| b.objects.is_empty()) {
-        return Vec::new();
+        return Found::default();
     }
     // What each lambda lets go of, with the lambdas it captured.
     let mut holds: BTreeMap<FuncId, BTreeSet<FuncId>> = BTreeMap::new();
@@ -834,23 +880,28 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Ends {
         }
         out
     };
+    let runs = |flow: &mut Flow, f: FuncId, o: Origin| -> BTreeSet<FuncId> {
+        match o {
+            Origin::Lambda(l) => own(flow, f, l),
+            _ => flow.lambdas(o).iter().filter_map(|l| holds.get(l)).flatten().copied().collect(),
+        }
+    };
     let word = program.ptr_bytes;
     let mut out: Ends = vec![HashMap::new(); program.functions.len()];
     // The parameters each function lets go of, by the offset of the value.
-    let mut given: Vec<BTreeSet<(usize, u32, u32)>> = vec![BTreeSet::new(); program.functions.len()];
-    let mut add = |flow: &mut Flow, given: &mut Vec<BTreeSet<(usize, u32, u32)>>, f: FuncId, at, slot: Slot| {
+    let mut given: Vec<BTreeSet<Given>> = vec![BTreeSet::new(); program.functions.len()];
+    // Where each does.
+    let mut places: Vec<BTreeSet<((usize, usize), Given)>> = vec![BTreeSet::new(); program.functions.len()];
+    let mut add = |flow: &mut Flow, given: &mut Vec<BTreeSet<Given>>, f: FuncId, at, slot: Slot| {
         for o in flow.origins(f, slot) {
             if let Origin::Param(g, k, inside, len) = o
                 && g == f
             {
                 given[f.0 as usize].insert((k, inside, len));
+                places[f.0 as usize].insert((at, (k, inside, len)));
                 continue;
             }
-            let runs: BTreeSet<FuncId> = match o {
-                Origin::Lambda(l) => own(flow, f, l),
-                _ => flow.lambdas(o).iter().filter_map(|l| holds.get(l)).flatten().copied().collect(),
-            };
-            for g in runs {
+            for g in runs(flow, f, o) {
                 let all: &mut Vec<FuncId> = out[f.0 as usize].entry(at).or_default();
                 if !all.contains(&g) {
                     all.push(g);
@@ -881,27 +932,12 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Ends {
             for (b, block) in f.blocks.iter().enumerate() {
                 for (k, s) in block.stmts.iter().enumerate() {
                     let Stmt::Call { callee, args, .. } = &s.kind else { continue };
-                    // What a collection holds is let go of by its type's
-                    // drop function, which is given its block.
-                    let drops: Vec<FuncId> = match (callee, args.first()) {
-                        (
-                            Callee::Runtime(RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseExact),
-                            Some(Operand::Copy(p)),
-                        ) => {
-                            let all =
-                                f.marks.releases.iter().filter(|(base, at, _)| *base == p.base && *at == p.offset);
-                            let all = all.filter_map(|(_, _, k)| program.let_go.get(*k as usize)).flatten().copied();
-                            all.collect()
-                        }
-                        _ => called(program, f, callee),
-                    };
-                    for g in drops {
+                    for g in run_by(program, f, callee, args) {
                         for (n, inside, len) in given[g.0 as usize].clone() {
-                            let Some((base, offset, len)) = flow.argument(g, n, inside, len, args) else { continue };
+                            let Some(slot) = flow.argument(g, n, inside, len, args) else { continue };
                             let Some(Operand::Copy(p) | Operand::Addr(p)) = args.get(n) else { continue };
-                            let at = if len > 0 { offset } else { offset + word };
-                            if last.may_end(me, (b, k), &Place { base, offset: at, ..*p }) {
-                                add(&mut flow, &mut given, me, (b, k), (base, offset, len));
+                            if last.may_end(me, (b, k), &value_at(slot, p, word)) {
+                                add(&mut flow, &mut given, me, (b, k), slot);
                             }
                         }
                     }
@@ -909,7 +945,81 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Ends {
             }
         }
         if given.iter().map(BTreeSet::len).sum::<usize>() == before {
-            return out;
+            break;
         }
+    }
+    // What the callers give those that promise something.
+    let mut promised: Ends = vec![HashMap::new(); program.functions.len()];
+    let mut callers: HashMap<FuncId, Vec<(FuncId, (usize, usize), &[Operand])>> = HashMap::new();
+    if program.functions.iter().zip(&given).any(|(f, given)| promises(f) && !given.is_empty()) {
+        for (i, f) in program.functions.iter().enumerate() {
+            for (b, block) in f.blocks.iter().enumerate() {
+                for (k, s) in block.stmts.iter().enumerate() {
+                    let Stmt::Call { callee, args, .. } = &s.kind else { continue };
+                    for g in run_by(program, f, callee, args) {
+                        if !given[g.0 as usize].is_empty() {
+                            callers.entry(g).or_default().push((FuncId(i as u32), (b, k), args));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (i, _) in program.functions.iter().enumerate().filter(|(_, f)| promises(f)) {
+        for one in &given[i] {
+            let mut all: BTreeSet<FuncId> = BTreeSet::new();
+            let first = (FuncId(i as u32), *one);
+            let mut seen = HashSet::from([first]);
+            let mut todo = vec![first];
+            while let Some((g, (n, inside, len))) = todo.pop() {
+                for (me, at, args) in callers.get(&g).into_iter().flatten() {
+                    let Some(slot) = flow.argument(g, n, inside, len, args) else { continue };
+                    let Some(Operand::Copy(p) | Operand::Addr(p)) = args.get(n) else { continue };
+                    if !last.may_end(*me, *at, &value_at(slot, p, word)) {
+                        continue;
+                    }
+                    for o in flow.origins(*me, slot) {
+                        match o {
+                            Origin::Param(h, k, inside, len) if h == *me => {
+                                todo.extend(Some((h, (k, inside, len))).filter(|x| seen.insert(*x)));
+                            }
+                            _ => all.extend(runs(&mut flow, *me, o)),
+                        }
+                    }
+                }
+            }
+            for (at, _) in places[i].iter().filter(|(_, x)| x == one) {
+                let mine: &mut Vec<FuncId> = promised[i].entry(*at).or_default();
+                mine.extend(all.iter().filter(|g| !mine.contains(g)).copied().collect::<Vec<_>>());
+            }
+        }
+    }
+    Found { all: out, promised }
+}
+
+/// Whether `f` is held to something that a `close()` it runs may break.
+fn promises(f: &crate::Function) -> bool {
+    let marks = &f.marks;
+    marks.no_suspend.is_some() || marks.no_alloc.is_some() || marks.lock.as_ref().is_some_and(|l| !l.parks)
+}
+
+/// The place of the block of the function value at `slot`, near `p`, or of
+/// what holds some.
+fn value_at((base, offset, len): Slot, p: &Place, word: u32) -> Place {
+    Place { base, offset: if len > 0 { offset } else { offset + word }, ..*p }
+}
+
+/// The functions a call in `f` runs. What a collection holds is let go of by
+/// its type's drop function, which is given its block.
+fn run_by(program: &Program, f: &crate::Function, callee: &Callee, args: &[Operand]) -> Vec<FuncId> {
+    match (callee, args.first()) {
+        (
+            Callee::Runtime(RuntimeFn::Release | RuntimeFn::ReleaseInto | RuntimeFn::ReleaseExact),
+            Some(Operand::Copy(p)),
+        ) => {
+            let all = f.marks.releases.iter().filter(|(base, at, _)| *base == p.base && *at == p.offset);
+            all.filter_map(|(_, _, k)| program.let_go.get(*k as usize)).flatten().copied().collect()
+        }
+        _ => called(program, f, callee),
     }
 }

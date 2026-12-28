@@ -53,6 +53,12 @@ fun plain(n: Int): Int {
     return fs[0].count + named.count
 }
 
+// What a caller gives counts for this function, and only that.
+@NoSuspend
+fun reset(f: inout () -> Int) {
+    f = { 0 }
+}
+
 fun made(make: (Int) -> () -> Int): Int {
     let fs = [make(1), make(2)]
     return fs.count
@@ -69,5 +75,9 @@ fun main() {
     print(kept(held))
     print(plain(3))
     print(made { n -> reader(n + 10) })
+    var n = 5
+    var f: () -> Int = { n }
+    reset(&f)
+    print(f())
     print("end")
 }
