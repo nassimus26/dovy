@@ -172,6 +172,10 @@ extend Collector {
         }
         let adt = program.types.adtOf(t)
         let isCounted = adt >= 0 and countedTypes().contains(adt)
+        if adt >= 0 and not isCounted and program.adts[adt].kind == AdtKind.Class {
+            problem(a.file, a.tree, expr, "a class takes no condition, and `${a.name}` gives one to a class", ON_CLASS)
+            return inherited
+        }
         if adt >= 0 and not isCounted and program.adts[adt].kind == AdtKind.Value {
             return fieldsCond(a, expr, t, inherited)
         }

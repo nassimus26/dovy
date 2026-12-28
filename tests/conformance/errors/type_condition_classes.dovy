@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A class takes no condition on its fields (32.2): what it holds can change
+// while a name still points at it.
+
+class Account(pub let least: Int, pub var held: Int)
+shared class Counter(pub let step: Int)
+class Box<T>(pub var v: T)
+
+type Covered = Account where it.least <= it.held
+type Rising = Counter where it.step > 0
+type Full = Box<Int> where it.v > 0
+
+fun main() {
+    let a: Covered = Account(1, 2)
+    print(a.held)
+}

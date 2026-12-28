@@ -256,6 +256,12 @@ second, so no test that is false for NaN proves anything of it. They are kept on
 program that has a condition or a clause on a float. A string is known by its `byteCount`.
 A check proved needless is `Body.proved` (the expressions) and the site `PROVED` in the MIR.
 
+An argument written before the one that tells its type (25.4): `match_args` keeps it with
+the type it is for, and `check/given.rs` (`check/given.dovy`) makes a literal, a branch or a
+block what it is for once that type is known. A `@Repository` trait extends its parent for
+real, with the parent's members written out again: a trait may do that, and
+`collect.rs` forwards such a member to a part once (`run/trait_member_again.dovy`).
+
 Recorded runs, where things are: the format and the replay in
 `crates/dovy_runtime/src/record.rs`; the commands in `crates/dovy_cli/src/replay.rs`
 and `compiler/src/replay.dovy`; what a program built for recording does
