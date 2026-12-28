@@ -3217,7 +3217,7 @@ fn where_bounds(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
 }
 
 /// `T: Shape + Show`: each bound names a trait.
-fn resolve_bounds(cx: &mut Cx) {
+pub(crate) fn resolve_bounds(cx: &mut Cx) {
     let saved = std::mem::take(&mut cx.scope);
     for (id, file, bound, scope) in std::mem::take(&mut cx.pending_bounds) {
         cx.scope = scope;
