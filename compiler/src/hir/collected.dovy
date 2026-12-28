@@ -365,6 +365,9 @@ pub class Collected(c: Collector) {
     // The value type holding the fields of trait `t`.
     pub fun traitParts(t: Int): Int = c.traitParts[t] ?? -1
 
+    // Whether the field `i` of the type `adt` is `@Hidden`.
+    pub fun isHidden(adt: Int, i: Int): Bool = c.isHidden(adt, i)
+
     // The trait whose field `name` of type `adt` is, if it is one.
     pub fun traitFieldOwner(adt: Int, name: String): String? {
         let tr = c.traitStateRefs[adt] ?? return null

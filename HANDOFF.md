@@ -174,16 +174,21 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
 `@NoFail`. Not built: the messages of 32.13, conditions on the parameters and
-results of methods (only a `@Builder`'s take them) and on a part of a type, and changes in place of maps and sets with a condition,
-which are refused. A broken condition of a field in a decoder or in `T.checked` is noted
+results of methods (only a `@Builder`'s take them) and on a part of a type, and changes in
+place of maps and sets with a condition, which are refused. A broken condition of a field in a decoder or in `T.checked` is noted
 by `__unmet` (`check/unmet.rs`, `check/unmet.dovy`) and the constructor ends by
 `__unmade`; `made` in `std/validation` catches it, and `std/json/broken.dovy` reads the
 document again for the other violations. A field of
 a variant, of a trait, a `lazy let` and a type an annotation builds are done: `keep_cond`
 (`collect.rs`), `part_meets` (`check/pattern.rs`), `Cx::builds` for `@Builder`, whose own
 code is trusted; `conds::unaliased` gives repositories and mappers the type an alias stands
-for. `@Soa` refuses such a field (32.2). Not built: forms (`ui/core/src/form.dovy`), which
-hold a value that may be wrong. Of the third stage, `requires` and
+for. `@Soa` refuses such a field (32.2). A form (`ui/core/src/form.dovy`) reads its value with `validation.attempted`: a lambda without parameters that ends in a constructor's
+call tells everything it breaks (`tell_all` in `check/unmet.rs`, `tellAll` in
+`check/unmet.dovy`). Three gaps: a lambda that ends in a variant of an enum, or a condition on a
+field that a trait gives, tells only the first broken condition; while a nested value cannot be built, the constraints of the
+outer one are not told yet, and a list or a `@Hidden` field that was wrong from the start
+shows its new error only once the value can be built or a submission was tried, since its
+`Violation.rejected` is null. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause names fields too (`Named.path`,

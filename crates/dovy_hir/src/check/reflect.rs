@@ -1464,11 +1464,13 @@ impl BodyCk<'_> {
                 (_, "annotation") => return self.reflect_annotation(call),
                 (Meta::Field { adt, index, .. }, "__told") => {
                     let field = self.cx.hir.adts[adt.0 as usize].fields[index].clone();
-                    self.reflect_told(field, args, range)
+                    let part = self.part(adt, &field.name);
+                    self.reflect_told(part, field.cond, args, range)
                 }
                 (Meta::VariantField { adt, variant, index, .. }, "__told") => {
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].clone();
-                    self.reflect_told(field, args, range)
+                    let part = super::unmet::Part { name: field.name, hidden: false };
+                    self.reflect_told(part, field.cond, args, range)
                 }
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
                 (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),
@@ -1838,7 +1840,8 @@ impl BodyCk<'_> {
                 stmts.push(Stmt::Let { local, init: Some(*e) });
                 if let Some(cond) = asks[*index] {
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[*index].name.clone();
-                    parts.push(super::unmet::Part { field, cond, local, ty });
+                    let part = super::unmet::Part { name: field, hidden: false };
+                    parts.push(super::unmet::HeldPart { part, cond, local, ty });
                 }
                 *e = self.alloc(ExprKind::Local(local), ty, range);
             }
@@ -1996,16 +1999,22 @@ impl BodyCk<'_> {
 
     /// `f.__told(v)`: tells the decoder whether `v` breaks the condition
     /// of the type of the field `f` (32.2).
-    fn reflect_told(&mut self, field: crate::FieldDef, args: &[ast::Arg], range: TextRange) -> ExprId {
+    fn reflect_told(
+        &mut self,
+        part: super::unmet::Part,
+        cond: Option<u32>,
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> ExprId {
         let Some(value) = args.first().and_then(|a| a.expr()) else { return self.error_expr(range) };
         let value = self.expr(&value, Expect::Infer);
         let ty = self.ty(value);
         let local = self.temp(ty);
         let mut stmts = vec![Stmt::Let { local, init: Some(value) }];
-        if let Some(c) = field.cond.filter(|_| ty != Ty::Error) {
+        if let Some(c) = cond.filter(|_| ty != Ty::Error) {
             let cond = self.cx.hir.conds[c as usize].clone();
             let test = self.test_of(local, ty, &cond, range);
-            stmts.extend(self.note_unmet(&field.name, test, &cond, range));
+            stmts.extend(self.note_unmet(&part, (local, ty), test, &cond, range));
         }
         self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)
     }
