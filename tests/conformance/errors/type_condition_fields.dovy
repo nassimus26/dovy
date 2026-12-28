@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What a field of a type with a condition refuses (32.2), and where such a
-// field is not checked yet (32.16).
+// type is not checked yet: as a part of the type of a field (32.16).
 type Port = Int where 1 <= it and it <= 65535
 type NonEmpty = List<Int> where it.count > 0
 
@@ -17,12 +17,9 @@ fun next(p: inout Port) { p += 1 }
 
 class Plain(pub var port: Int)
 
-@Marked
-value Noted(port: Port)
-enum Where { At(port: Port), Nowhere }
-trait Has(port: Port) {}
-class Lazy2 { lazy let port: Port = 0 }
-class Ann(@Range(1..5) port: Port) {}
+value Maybe(port: Port?)
+enum Where { At(ports: List<Port>), Nowhere }
+trait Has(port: Port?) {}
 
 fun main() {
     var a = Address(0, [])
@@ -42,6 +39,3 @@ fun main() {
     let b = a.copy(port = 0)
     print(b)
 }
-
-// An annotation of the program, which may change the fields.
-annotation Marked on Type

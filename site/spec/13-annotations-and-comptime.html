@@ -492,7 +492,7 @@ fun main(): Result&lt;Unit, String&gt; {
     return Ok(())
 }</code></pre></div>
 <p><code>fact</code> is followed by its name, what it is given if anything, the type or the trait its values have after <code>on</code> (left out, it is a fact of any type), and what it speaks of after <code>depends</code>.</p>
-<p>The compiler carries facts with the value through <code>let</code>, <code>if</code>, <code>match</code>, <code>?</code>, collections, lambdas and <code>copy</code>, the way it carries a narrowed nullable type. Facts cost nothing at run time: they exist only in the compiler.</p>
+<p>The compiler carries facts with the value through <code>let</code>, <code>if</code>, <code>match</code>, <code>?</code>, collections, lambdas and what they give, tasks and <code>copy</code>, the way it carries a narrowed nullable type. Facts cost nothing at run time: they exist only in the compiler.</p>
 <p>A fact declared this way is an opaque condition of <a href="32-facts.html#327-opaque-conditions">chapter 32</a>, which gives the rules every kind of fact follows, narrowing and conditions on numbers included.</p>
 <p>The rules for facts:</p>
 <ul>

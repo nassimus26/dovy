@@ -1462,7 +1462,16 @@ impl BodyCk<'_> {
                 }
                 (Meta::Type(t), "fromText") => self.read_text(t, args, range),
                 (_, "annotation") => return self.reflect_annotation(call),
-                (Meta::Field { adt, index, .. }, "__told") => self.reflect_told(adt, index, args, range),
+                (Meta::Field { adt, index, .. }, "__told") => {
+                    let field = self.cx.hir.adts[adt.0 as usize].fields[index].clone();
+                    let part = self.part(adt, &field.name);
+                    self.reflect_told(part, field.cond, args, range)
+                }
+                (Meta::VariantField { adt, variant, index, .. }, "__told") => {
+                    let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].clone();
+                    let part = super::unmet::Part { name: field.name, hidden: false };
+                    self.reflect_told(part, field.cond, args, range)
+                }
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
                 (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),
                 (m, "error" | "warning") if !matches!(m, Meta::Type(t) if self.cx.hir.adt_of(t).is_none()) => {
@@ -1819,7 +1828,31 @@ impl BodyCk<'_> {
             self.metas.pop();
             fields.push((index, e));
         }
-        self.alloc(ExprKind::Variant { adt, variant, fields }, owner, range)
+        // As `T.construct`: all are computed before any is checked.
+        let asks: Vec<Option<u32>> =
+            self.cx.hir.adts[adt.0 as usize].variants[variant].fields.iter().map(|f| f.cond).collect();
+        let mut stmts = Vec::new();
+        if asks.iter().any(Option::is_some) && super::enforce::function(self.cx, "__unmet").is_some() {
+            let mut parts = Vec::new();
+            for (index, e) in &mut fields {
+                let ty = self.ty(*e);
+                let local = self.temp(ty);
+                stmts.push(Stmt::Let { local, init: Some(*e) });
+                if let Some(cond) = asks[*index] {
+                    let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[*index].name.clone();
+                    let part = super::unmet::Part { name: field, hidden: false };
+                    parts.push(super::unmet::HeldPart { part, cond, local, ty });
+                }
+                *e = self.alloc(ExprKind::Local(local), ty, range);
+            }
+            stmts.extend(self.settle(parts, owner, &[], range));
+        }
+        let made = self.alloc(ExprKind::Variant { adt, variant, fields }, owner, range);
+        self.hold_constructed(made);
+        if stmts.is_empty() {
+            return made;
+        }
+        self.alloc(ExprKind::Block { stmts, tail: Some(made) }, owner, range)
     }
 
     /// `T.construct(args...)`, a typed call of `T`'s constructor, and
@@ -1966,17 +1999,21 @@ impl BodyCk<'_> {
 
     /// `f.__told(v)`: tells the decoder whether `v` breaks the condition
     /// of the type of the field `f` (32.2).
-    fn reflect_told(&mut self, adt: AdtId, index: usize, args: &[ast::Arg], range: TextRange) -> ExprId {
-        let field = self.cx.hir.adts[adt.0 as usize].fields[index].clone();
+    fn reflect_told(
+        &mut self,
+        part: super::unmet::Part,
+        cond: Option<u32>,
+        args: &[ast::Arg],
+        range: TextRange,
+    ) -> ExprId {
         let Some(value) = args.first().and_then(|a| a.expr()) else { return self.error_expr(range) };
         let value = self.expr(&value, Expect::Infer);
         let ty = self.ty(value);
         let local = self.temp(ty);
         let mut stmts = vec![Stmt::Let { local, init: Some(value) }];
-        if let Some(c) = field.cond.filter(|_| ty != Ty::Error) {
+        if let Some(c) = cond.filter(|_| ty != Ty::Error) {
             let cond = self.cx.hir.conds[c as usize].clone();
             let test = self.test_of(local, ty, &cond, range);
-            let part = self.part(adt, &field.name);
             stmts.extend(self.note_unmet(&part, (local, ty), test, &cond, range));
         }
         self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)

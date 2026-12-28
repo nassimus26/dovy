@@ -195,6 +195,10 @@ impl BodyCk<'_> {
     /// arguments of a call, and the fields of a new instance.
     pub(super) fn asked_parts(&self, kind: &ExprKind) -> Vec<(ExprId, u32)> {
         let hir = &self.cx.hir;
+        // What a `@Builder` holds was given to its methods, which ask.
+        if self.cx.builds(self.self_adt) && matches!(kind, ExprKind::Call { receiver: None, .. }) {
+            return Vec::new();
+        }
         let parts: Vec<(ExprId, u32)> = match kind {
             ExprKind::Call { func, args, .. } if !hir.param_conds.is_empty() => args
                 .iter()
@@ -204,6 +208,10 @@ impl BodyCk<'_> {
             ExprKind::New { adt, fields } if hir.field_conds => {
                 let of = &hir.adts[adt.0 as usize].fields;
                 of.iter().zip(fields).filter_map(|(f, &e)| Some((e, f.cond?))).collect()
+            }
+            ExprKind::Variant { adt, variant, fields } if hir.field_conds => {
+                let of = &hir.adts[adt.0 as usize].variants[*variant].fields;
+                fields.iter().filter_map(|&(i, e)| Some((e, of[i].cond?))).collect()
             }
             _ => return Vec::new(),
         };
@@ -352,6 +360,9 @@ impl BodyCk<'_> {
 
     /// `value` cannot meet the condition: `why` says what is known.
     pub(super) fn never_meets(&mut self, value: ExprId, c: u32, why: &str) {
+        if self.repeats_default() {
+            return;
+        }
         let cond = self.cx.hir.conds[c as usize].clone();
         let a = article(&cond.name);
         self.error_help(
@@ -359,6 +370,13 @@ impl BodyCk<'_> {
             format!("this is never {a} `{}`: {why}", cond.name),
             format!("{a} `{}` meets `{}`", cond.name, cond.text),
         );
+    }
+
+    /// Whether this is the default value of a field written again in what a
+    /// `@Builder` declared: the field itself says what is wrong with it.
+    pub(super) fn repeats_default(&self) -> bool {
+        self.cx.synthetic.contains_key(&self.func)
+            && matches!(self.cx.sources[self.func.0 as usize], crate::collect::Source::Default { .. })
     }
 
     /// Whether what is proved and what is not is listed, or what is not is
@@ -529,7 +547,7 @@ impl BodyCk<'_> {
     /// The arguments written in a call of `func` meet the conditions of
     /// its parameters.
     pub(super) fn hold_arguments(&mut self, func: FuncId, written: &[(usize, ExprId)]) {
-        if self.cx.hir.param_conds.is_empty() {
+        if self.cx.hir.param_conds.is_empty() || self.cx.builds(self.self_adt) {
             return;
         }
         for &(i, arg) in written {

@@ -50,7 +50,19 @@ fun brokenIn<T, F: Int>(v: JsonValue, path: String, out: inout List<Violation>) 
                             comptime for f in variant.fields {
                                 let m = members[0].value.get(f.name)
                                 if m != null {
+                                    let from = out.count
                                     brokenIn<f.type, F>(m, validation.__join(path, f.name), &out)
+                                    if out.count == from {
+                                        let (one, noted) = validation.__tried<Result<f.type, DecodeError>> { read<f.type, F>(m, "") }
+                                        if one == null {
+                                            validation.__place(&out, path, f.name, noted)
+                                        } else {
+                                            match one[0] {
+                                                Ok(x)  -> validation.__place(&out, path, "", validation.__told { f.__told(x) })
+                                                Err(_) -> {}
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
