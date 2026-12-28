@@ -37,6 +37,8 @@ struct Slot {
 /// the block's in a recorded run (chapter 33.4), else 0.
 struct Local {
     depth: u32,
+    /// A round of releases is due once the operation is left.
+    due: bool,
     retired: *mut [u64; 3],
     len: usize,
     cap: usize,
@@ -45,7 +47,7 @@ struct Local {
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 static STATES: [Slot; SLOTS] = [const { Slot { state: AtomicU64::new(0), claimed: AtomicBool::new(false) } }; SLOTS];
 static mut LOCALS: [Local; SLOTS] =
-    [const { Local { depth: 0, retired: core::ptr::null_mut(), len: 0, cap: 0 } }; SLOTS];
+    [const { Local { depth: 0, due: false, retired: core::ptr::null_mut(), len: 0, cap: 0 } }; SLOTS];
 /// The thread-local key holding this thread's slot number plus one, made
 /// by the first thread that needs it: 0 not yet, 1 being made, 2 made.
 static KEY_STATE: AtomicUsize = AtomicUsize::new(0);
@@ -236,7 +238,10 @@ pub extern "C" fn dovy_rt_epoch_enter() {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_epoch_leave() {
     if record::replaying() {
-        fiber::depth(fiber::EPOCHS, -1);
+        if fiber::depth(fiber::EPOCHS, -1) == 0 {
+            // SAFETY: a replay runs its fibers on one thread, one at a time.
+            unsafe { reclaim_recorded() };
+        }
         return;
     }
     let i = slot();
@@ -248,6 +253,11 @@ pub extern "C" fn dovy_rt_epoch_leave() {
             // Release is enough: what the operation read happens before
             // `advance` sees the slot free, and so before any release.
             STATES[i].state.store(0, Ordering::Release);
+            if (*l).due {
+                (*l).due = false;
+                advance();
+                reclaim(l, EPOCH.load(Ordering::SeqCst));
+            }
         }
     }
 }
@@ -285,14 +295,8 @@ pub unsafe extern "C" fn dovy_rt_word_retire(w: i64) {
         // SAFETY: a replay runs its fibers on one thread, one at a time.
         unsafe {
             keep_retired(number, w as u64);
-            let depth = fiber::depth(fiber::RECLAIMS, 0) + 1;
-            if let Some(first) = record::reclaim_turn(depth, Some(true)) {
-                fiber::depth(fiber::RECLAIMS, 1);
-                release_kept(first);
-                while let Some(next) = record::reclaim_turn(depth, Some(false)) {
-                    release_kept(next);
-                }
-                fiber::depth(fiber::RECLAIMS, -1);
+            if fiber::depth(fiber::EPOCHS, 0) == 0 {
+                reclaim_recorded();
             }
         }
         return;
@@ -314,8 +318,15 @@ pub unsafe extern "C" fn dovy_rt_word_retire(w: i64) {
         *(*l).retired.add((*l).len) = [w as u64, EPOCH.load(Ordering::SeqCst), number];
         (*l).len += 1;
         if (*l).len.is_multiple_of(BATCH) {
-            advance();
-            reclaim(l, EPOCH.load(Ordering::SeqCst));
+            // A release may run a `close()`, which may wait, and the fiber
+            // go on on another thread: never inside an operation, which
+            // would then be left on a slot it did not enter.
+            if (*l).depth > 0 {
+                (*l).due = true;
+            } else {
+                advance();
+                reclaim(l, EPOCH.load(Ordering::SeqCst));
+            }
         }
     }
 }
@@ -415,6 +426,25 @@ unsafe fn keep_retired(number: u64, w: u64) {
         }
         *KEPT.add(at) = w;
         KEPT_LEN = KEPT_LEN.max(at + 1);
+    }
+}
+
+/// Replaying: the round of releases the recording made here, if any.
+///
+/// # Safety
+/// As for [`keep_retired`].
+unsafe fn reclaim_recorded() {
+    let depth = fiber::depth(fiber::RECLAIMS, 0) + 1;
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if let Some(first) = record::reclaim_turn(depth, Some(true)) {
+            fiber::depth(fiber::RECLAIMS, 1);
+            release_kept(first);
+            while let Some(next) = record::reclaim_turn(depth, Some(false)) {
+                release_kept(next);
+            }
+            fiber::depth(fiber::RECLAIMS, -1);
+        }
     }
 }
 
