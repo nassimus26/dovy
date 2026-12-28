@@ -17,11 +17,12 @@ const POLL = "dovy_rt_preempt_poll"
 const USE_CYCLES = "dovy_rt_use_cycles"
 const COVER = "dovy_rt_cover"
 
-pub fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
+pub fun isComparison(op: BinOp): Bool =
+    op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
 
 internal fun isInt(num: Num): Bool = match num {
     Num.Int(_, _) -> true
-    else -> false
+    else          -> false
 }
 
 // Whether a statement may raise a failure: a call to Dovy code, a raising
@@ -30,19 +31,19 @@ fun wraps(op: BinOp): Bool = op == BinOp.AddWrap or op == BinOp.SubWrap or op ==
 
 pub fun mayRaise(s: Stmt): Bool = match s {
     Stmt.Call(_, callee, _) -> match callee {
-        Callee.Func(_) -> true
-        Callee.Indirect(_) -> true
+        Callee.Func(_)         -> true
+        Callee.Indirect(_)     -> true
         Callee.Runtime(symbol) -> runtimeRaises(symbol)
-        else -> false
+        else                   -> false
     }
-    Stmt.Assign(_, rv) -> match rv {
+    Stmt.Assign(_, rv)      -> match rv {
         // The wrapping operations are the ones that cannot fail.
         Rvalue.Bin(op, num, _, _, _) -> isInt(num) and not isComparison(op) and not wraps(op)
-        Rvalue.Un(_, num, _, _) -> isInt(num)
-        Rvalue.Cast(_, _, _, _) -> true
-        else -> false
+        Rvalue.Un(_, num, _, _)      -> isInt(num)
+        Rvalue.Cast(_, _, _, _)      -> true
+        else                         -> false
     }
-    else -> false
+    else                    -> false
 }
 
 fun samePlace(a: Place, b: Place): Bool = a.deref == b.deref and a.local == b.local and a.offset == b.offset and showTy(a.ty) == showTy(b.ty)
@@ -61,14 +62,14 @@ fun runtimeCallOn(s: Stmt, symbol: String): Place? {
                         return null
                     }
                 }
-                else -> return null
+                else                 -> return null
             }
             match args[0] {
                 Operand.Copy(p) -> return p
-                else -> return null
+                else            -> return null
             }
         }
-        else -> return null
+        else                          -> return null
     }
 }
 
@@ -85,11 +86,11 @@ fun plainCopy(s: Stmt): Move? {
         Stmt.Assign(dst, rv) -> match rv {
             Rvalue.Use(o) -> match o {
                 Operand.Copy(src) -> return Move(dst, src)
-                else -> return null
+                else              -> return null
             }
-            else -> return null
+            else          -> return null
         }
-        else -> return null
+        else                 -> return null
     }
 }
 
@@ -98,36 +99,36 @@ fun raisesToHandler(s: Statement): Bool = s.unwind != null and mayRaise(s.kind)
 fun uses(p: Place, l: Int): Bool = p.local == l
 
 fun opUses(o: Operand, l: Int): Bool = match o {
-    Operand.Copy(p) -> uses(p, l)
-    Operand.Addr(p) -> uses(p, l)
+    Operand.Copy(p)  -> uses(p, l)
+    Operand.Addr(p)  -> uses(p, l)
     Operand.Const(_) -> false
 }
 
 fun calleeUses(callee: Callee, l: Int): Bool = match callee {
-    Callee.Indirect(p) -> uses(p, l)
-    Callee.IndirectC(p) -> uses(p, l)
+    Callee.Indirect(p)      -> uses(p, l)
+    Callee.IndirectC(p)     -> uses(p, l)
     Callee.ForeignPtr(_, p) -> uses(p, l)
-    else -> false
+    else                    -> false
 }
 
 fun readsOrWrites(s: Stmt, l: Int): Bool {
     match s {
-        Stmt.Assign(dst, rv) -> {
+        Stmt.Assign(dst, rv)          -> {
             if uses(dst, l) {
                 return true
             }
             return match rv {
-                Rvalue.Use(o) -> opUses(o, l)
-                Rvalue.Splat(o) -> opUses(o, l)
-                Rvalue.Un(_, _, o, _) -> opUses(o, l)
-                Rvalue.Cast(_, _, o, _) -> opUses(o, l)
+                Rvalue.Use(o)             -> opUses(o, l)
+                Rvalue.Splat(o)           -> opUses(o, l)
+                Rvalue.Un(_, _, o, _)     -> opUses(o, l)
+                Rvalue.Cast(_, _, o, _)   -> opUses(o, l)
                 Rvalue.Bin(_, _, a, b, _) -> opUses(a, l) or opUses(b, l)
-                Rvalue.Offset(a, b, _) -> opUses(a, l) or opUses(b, l)
-                Rvalue.Fma(_, a, b, c) -> opUses(a, l) or opUses(b, l) or opUses(c, l)
+                Rvalue.Offset(a, b, _)    -> opUses(a, l) or opUses(b, l)
+                Rvalue.Fma(_, a, b, c)    -> opUses(a, l) or opUses(b, l) or opUses(c, l)
                 Rvalue.Select(_, a, b, c) -> opUses(a, l) or opUses(b, l) or opUses(c, l)
             }
         }
-        Stmt.Copy(dst, src) -> return uses(dst, l) or uses(src, l)
+        Stmt.Copy(dst, src)           -> return uses(dst, l) or uses(src, l)
         Stmt.Call(dest, callee, args) -> {
             if dest != null and uses(dest, l) {
                 return true
@@ -152,7 +153,7 @@ fun noteAddressed(o: Operand, out: inout Set<Int>) {
                 out.add(p.local)
             }
         }
-        else -> {}
+        else            -> {}
     }
 }
 
@@ -163,20 +164,20 @@ fun addressedLocals(f: Function): Set<Int> {
     for b in f.blocks {
         for s in b.stmts {
             match s.kind {
-                Stmt.Assign(_, rv) -> match rv {
-                    Rvalue.Use(o) -> noteAddressed(o, &out)
-                    Rvalue.Splat(o) -> noteAddressed(o, &out)
-                    Rvalue.Un(_, _, o, _) -> noteAddressed(o, &out)
-                    Rvalue.Cast(_, _, o, _) -> noteAddressed(o, &out)
-                    Rvalue.Bin(_, _, a, c, _) -> {
+                Stmt.Assign(_, rv)    -> match rv {
+                    Rvalue.Use(o)              -> noteAddressed(o, &out)
+                    Rvalue.Splat(o)            -> noteAddressed(o, &out)
+                    Rvalue.Un(_, _, o, _)      -> noteAddressed(o, &out)
+                    Rvalue.Cast(_, _, o, _)    -> noteAddressed(o, &out)
+                    Rvalue.Bin(_, _, a, c, _)  -> {
                         noteAddressed(a, &out)
                         noteAddressed(c, &out)
                     }
-                    Rvalue.Offset(a, c, _) -> {
+                    Rvalue.Offset(a, c, _)     -> {
                         noteAddressed(a, &out)
                         noteAddressed(c, &out)
                     }
-                    Rvalue.Fma(_, a, b2, c) -> {
+                    Rvalue.Fma(_, a, b2, c)    -> {
                         noteAddressed(a, &out)
                         noteAddressed(b2, &out)
                         noteAddressed(c, &out)
@@ -192,12 +193,12 @@ fun addressedLocals(f: Function): Set<Int> {
                         noteAddressed(a, &out)
                     }
                 }
-                Stmt.Copy(_, _) -> {}
+                Stmt.Copy(_, _)       -> {}
             }
         }
         match b.term {
             Terminator.Branch(cond, _, _) -> noteAddressed(cond, &out)
-            else -> {}
+            else                          -> {}
         }
     }
     return out
@@ -212,7 +213,7 @@ class Found(pub at: Int) {
 
 internal fun isAgg(ty: MTy): Bool = match ty {
     MTy.Agg(_) -> true
-    else -> false
+    else       -> false
 }
 
 // Whether the aggregate copied from `src` includes `place`.
@@ -275,7 +276,7 @@ fun matchingRelease(stmts: List<Statement>, from: Int, place: Place, release: St
                             done = true
                         }
                     }
-                    else -> {}
+                    else                -> {}
                 }
             }
             if not done and readsOrWrites(s.kind, l) {
@@ -317,11 +318,11 @@ fun constStore(s: Stmt): Place? {
         Stmt.Assign(dst, rv) -> match rv {
             Rvalue.Use(o) -> match o {
                 Operand.Const(_) -> return dst
-                else -> return null
+                else             -> return null
             }
-            else -> return null
+            else          -> return null
         }
-        else -> return null
+        else                 -> return null
     }
 }
 
@@ -499,9 +500,9 @@ pub fun moves(f: Function) {
 fun isPoll(s: Stmt): Bool = match s {
     Stmt.Call(_, callee, _) -> match callee {
         Callee.Runtime(symbol) -> symbol == POLL
-        else -> false
+        else                   -> false
     }
-    else -> false
+    else                    -> false
 }
 
 // Leave out the runtime components the program cannot reach, even
@@ -561,12 +562,12 @@ fun predecessors(f: Function): List<List<Int>> {
         let block = f.blocks[b]
         var to: List<Int> = []
         match block.term {
-            Terminator.Goto(t) -> to.add(t)
+            Terminator.Goto(t)            -> to.add(t)
             Terminator.Branch(_, yes, no) -> {
                 to.add(yes)
                 to.add(no)
             }
-            else -> {}
+            else                          -> {}
         }
         for s in block.stmts {
             let h = s.unwind
@@ -589,8 +590,8 @@ fun predecessors(f: Function): List<List<Int>> {
 }
 
 fun writesLocal(s: Stmt, l: Int): Bool = match s {
-    Stmt.Assign(dst, _) -> not dst.deref and dst.local == l
-    Stmt.Copy(dst, _) -> not dst.deref and dst.local == l
+    Stmt.Assign(dst, _)   -> not dst.deref and dst.local == l
+    Stmt.Copy(dst, _)     -> not dst.deref and dst.local == l
     Stmt.Call(dest, _, _) -> dest != null and not dest.deref and dest.local == l
 }
 
@@ -609,22 +610,22 @@ fun stepSite(s: Stmt, i: Place, num: Num): Int? {
                                 return null
                             }
                         }
-                        else -> return null
+                        else            -> return null
                     }
                     match b {
                         Operand.Const(c) -> {
                             match c {
                                 Const.Int(v, _) -> return if v == 1 then site else null
-                                else -> return null
+                                else            -> return null
                             }
                         }
-                        else -> return null
+                        else             -> return null
                     }
                 }
-                else -> return null
+                else                          -> return null
             }
         }
-        else -> return null
+        else                 -> return null
     }
 }
 
@@ -641,13 +642,13 @@ fun loopTest(s: Stmt): LoopTest? {
                     }
                     match a {
                         Operand.Copy(i) -> return LoopTest(go, num, i, bound)
-                        else -> return null
+                        else            -> return null
                     }
                 }
-                else -> return null
+                else                             -> return null
             }
         }
-        else -> return null
+        else                -> return null
     }
 }
 
@@ -674,7 +675,7 @@ fun loopTest(s: Stmt): LoopTest? {
 // whose polls are gone, keeps its loops as they were.
 fun isPlainAssign(s: Stmt): Bool = match s {
     Stmt.Assign(_, _) -> not mayRaise(s)
-    else -> false
+    else              -> false
 }
 
 pub fun chunkPolls(f: Function) {
@@ -710,12 +711,12 @@ pub fun chunkPolls(f: Function) {
                     Operand.Copy(p) -> {
                         cond = p
                     }
-                    else -> {}
+                    else            -> {}
                 }
                 body = yes
                 exit = no
             }
-            else -> {}
+            else                          -> {}
         }
         let tested = cond ?? continue
         let i = test.i
@@ -730,16 +731,16 @@ pub fun chunkPolls(f: Function) {
                     Const.Int(_, _) -> {
                         fits = true
                     }
-                    else -> {}
+                    else            -> {}
                 }
             }
-            Operand.Copy(p) -> {
+            Operand.Copy(p)  -> {
                 if not p.deref and not addressed.contains(p.local) and p.local != i.local {
                     boundLocal = p.local
                     fits = true
                 }
             }
-            else -> {}
+            else             -> {}
         }
         if not fits {
             continue
@@ -839,7 +840,7 @@ pub fun chunkPolls(f: Function) {
         let mty = numTy(test.num)
         let bits = match test.num {
             Num.Int(width, _) -> width
-            else -> 64
+            else              -> 64
         }
         let unsigned = Num.Int(bits, false)
         let poll = f.blocks[body].stmts.removeAt(pollAt)
@@ -963,7 +964,7 @@ pub fun lambdaInline(program: Program) {
                     Call(_, Func(id), _) -> {
                         calls[id] += 1
                     }
-                    else -> {}
+                    else                 -> {}
                 }
             }
         }

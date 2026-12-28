@@ -12,8 +12,31 @@ usual: Ok(())
   server 1: rollback
 steadyInside: Err(a method that needs `RepeatableRead` was called in a transaction at `ReadUncommitted`, the level known of it: ask for `RepeatableRead` where the transaction starts)
   server 1: begin
+  server 1: work
+  server 1: deadlock
+  dropped: Err(Deadlock found when trying to get lock [1213 40001])
+  then: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 1: rollback
+drops: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 1: begin
+  server 1: work
+  server 1: locked
+  server 1: do 0
+  dropped: Err(Lock wait timeout exceeded [1205 HY000])
+  server 1: work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: savepoint dovy_sp1
+  server 1: deadlock
+  inside: Err(Deadlock found when trying to get lock [1213 40001])
+  server 1: rollback
+around: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 1: begin
   server 1: slow
   server: kill query 1
+  server 1: do 0
   server 1: rollback
 slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
   server 1: begin
@@ -21,21 +44,69 @@ slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
   server 1: commit
 usual: Ok(())
 open 1, idle 1
-one connection
-  server 3: set transaction isolation level repeatable read
+  server 1: leave
+leaves: true
   server 3: begin
   server 3: work
   server 3: commit
-steady: Ok(())
-  server 3: begin
-  server 3: work
-  server 3: commit
+usual, at once: Ok(())
+  server 3: leave
+leaves: true
+alone, at once: false
+  server 4: work
+alone, again: true
+  server 4: leave
+leaves: true
+  server 5: work
+alone, after a rest: true
+  server 5: begin
+  server 5: work
+  server 5: leave
+  dropped: Ok(())
+  then: Err(the server closed the connection)
+in a transaction: false
+  server 6: begin
+  server 6: work
+  server 6: commit
 usual: Ok(())
-  server 3: begin
-  server 3: rollback
+open 1, idle 1, in a transaction: false
+one connection
+  server 7: set transaction isolation level repeatable read
+  server 7: begin
+  server 7: work
+  server 7: commit
+steady: Ok(())
+  server 7: begin
+  server 7: work
+  server 7: commit
+usual: Ok(())
+  server 7: begin
+  server 7: rollback
 steadyInside: Err(a method that needs `RepeatableRead` was called in a transaction at `ReadUncommitted`, the level known of it: ask for `RepeatableRead` where the transaction starts)
-  server 3: begin
-  server 3: slow
-  server: kill 3
+  server 7: begin
+  server 7: work
+  server 7: deadlock
+  dropped: Err(Deadlock found when trying to get lock [1213 40001])
+  then: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 7: rollback
+drops: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 7: begin
+  server 7: work
+  server 7: locked
+  server 7: do 0
+  dropped: Err(Lock wait timeout exceeded [1205 HY000])
+  server 7: work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: savepoint dovy_sp1
+  server 7: deadlock
+  inside: Err(Deadlock found when trying to get lock [1213 40001])
+  server 7: rollback
+around: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 7: begin
+  server 7: slow
+  server: kill 7
 slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
 usual: Err(the connection is closed)

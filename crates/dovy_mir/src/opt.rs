@@ -209,8 +209,8 @@ fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(
                 [Operand::Copy(p)] if local(p).is_some_and(|l| holders.contains(&l)) => return Some((j, Vec::new())),
                 _ => return None,
             },
-            Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr), args }
-                if matches!(args.as_slice(), [Operand::Copy(p)] if !holders.iter().any(|l| uses(p, *l))) => {}
+            Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr), args } if matches!(args.as_slice(), [Operand::Copy(p)] if !holders.iter().any(|l| uses(p, *l))) =>
+                {}
             Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src))) => {
                 let (d, from) = (local(dst)?, local(src)?);
                 let holds = holders.contains(&from);

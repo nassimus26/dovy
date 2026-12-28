@@ -287,6 +287,16 @@ pub shared class Held() {
 
     // How many events wait.
     pub get count: Int = waiting.count
+
+    // How many handlers of `Phase.BeforeCommit` are still to run.
+    pub get checks: Int = before.count
+
+    // Forget the events published since `count` was `waiting` and `checks`
+    // was `before`: what published them was rolled back alone.
+    pub fun forget(waiting: Int, before: Int) {
+        self.waiting = self.waiting.take(waiting)
+        self.before = self.before.take(before)
+    }
 }
 
 lazy let heldKey: ContextKey<Held> = ContextKey<Held>()
