@@ -1928,18 +1928,26 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 }</code></pre></div>
 <p><code>isolation</code> asks for a level, such as <code>Isolation.Serializable</code>. If the database cannot give it, the function returns an error and nothing runs.</p>
 <p><code>timeout</code> stops the function when it takes too long, and undoes its changes.</p>
+<p>When a function called inside another's transaction fails, everything is undone, even if the caller ignores the error. With <code>Propagation.Nested</code>, only the part that failed is undone.</p>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Parameter</th><th>Values</th><th>Default</th></tr>
 <tr><td><code>propagation</code></td><td><code>Required</code>: join the current transaction or start one.<details class="more"><summary>Read more</summary><ul><li><code>RequiresNew</code>: suspend the current one and run in a new one, committed or rolled back on its own.</li><li><code>Nested</code>: a savepoint inside the current one, rolled back alone on <code>Err</code> (a new transaction when there is none).</li><li><code>Mandatory</code>: there must be one.</li><li><code>Supports</code>: join one if there is one.</li><li><code>NotSupported</code>: run outside, suspending the current one.</li><li><code>Never</code>: there must be none</li></ul></details></td><td><code>Required</code></td></tr>
 <tr><td><code>isolation</code></td><td><code>Default</code> (the database's), <code>ReadCommitted</code>, <code>RepeatableRead</code>, <code>Serializable</code>; <code>ReadUncommitted</code> where the database has it. The transaction has the level asked for or a stronger one, or the call is an error and the method does not run</td><td><code>Default</code></td></tr>
-<tr><td><code>readOnly</code></td><td><code>true</code> starts a read-only transaction; a write inside it is an error from the database, and a repository method that writes, called inside it, is a compile error when the call is visible</td><td><code>false</code></td></tr>
+<tr><td><code>readOnly</code></td><td><code>true</code> starts a read-only transaction; a write inside it is an error from the database, and a repository method that writes, called inside it, is a compile error when the call is visible.<details class="more"><summary>Read more</summary><ul><li>It holds for the method also when it joins a transaction that writes</li></ul></details></td><td><code>false</code></td></tr>
 <tr><td><code>timeout</code></td><td>a <code>Duration</code>: past it the transaction is cancelled and rolled back, and the call returns an <code>Err</code> of the kind <code>TimedOut</code></td><td>none</td></tr>
 <tr><td><code>db</code></td><td>which database, when the program has more than one (24.4)</td><td>the only one</td></tr>
 </table></div>
 <ul>
 <li><strong>The result decides.</strong> A function returning <code>Result</code> commits on <code>Ok</code> and rolls back on <code>Err</code>, on a failure and on cancellation, so there is no list of exceptions that roll back.<details class="more"><summary>Read more</summary>
-<p>A function that does not return <code>Result</code> commits unless it fails. <code>Err</code> from a <code>Nested</code> call rolls back only its savepoint, so the caller can handle the error and go on.</p>
+<p>A function that does not return <code>Result</code> commits unless it fails. <code>Err</code> from a <code>Nested</code> call rolls back only its savepoint, with the events and the <code>afterCommit</code> actions it left, so the caller can handle the error and go on; so do a failure and a cancellation.</p>
+</details></li>
+<li><strong>A method that joined and failed dooms the transaction.</strong> <code>Required</code>, <code>Mandatory</code> and <code>Supports</code> run inside the caller's transaction, so when such a method returns <code>Err</code>, fails, is cancelled or runs past its <code>timeout</code>, part of its work is in it.<details class="more"><summary>Read more</summary>
+<p>The caller may handle the error and go on, but the transaction can then only roll back: its commit is an <code>Err</code> that says which error doomed it and keeps that error's kind, so that <code>@Retry</code> sees a conflict. Half of a failed method's work is never kept.</p>
+<p>A method whose failure its caller means to survive is <code>Nested</code>. A joined method refused before its body ran (its <code>isolation</code>, a missing transaction) did nothing, and dooms nothing.</p>
+</details></li>
+<li><strong>A transaction the database ended is over.</strong> MySQL rolls the whole transaction back at a deadlock, SQLite at <code>insert or rollback</code>.<details class="more"><summary>Read more</summary>
+<p>A caller that drops that error writes nothing more: every statement after it is the same error, and so is the commit. A commit the database refuses is rolled back, and its error returned.</p>
 </details></li>
 <li><strong>No proxies, so no self-call trap.</strong> The annotation wraps the function itself (13.6), not a proxy around its class, so it applies to every call: from another component, from the same class (<code>record(order)</code> above opens its own transaction), from a lambda, and on a <code>private</code> function.<details class="more"><summary>Read more</summary>
 <p>In Spring, a call within the same class bypasses the proxy and silently gets no transaction; here that cannot happen.</p>
@@ -1955,7 +1963,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 </details></li>
 <li><strong>A timeout covers the method's body</strong>, from the moment the transaction has begun: the statement running is stopped on the server, and nothing the body did is kept.<details class="more"><summary>Read more</summary>
 <p>The commit is not cut short, since its outcome would then be unknown. A body that meets no cancellation point (<a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>) runs to its end and is rolled back then.</p>
-<p>In a method that joined a transaction, the time running out leaves part of the method's work in it, so the whole transaction can then only roll back; <code>Nested</code> rolls back its savepoint alone.</p>
+<p>In a method that joined a transaction, the time running out dooms the whole transaction, as any failure does; <code>Nested</code> rolls back its savepoint alone.</p>
 <p>With <code>@Retry</code>, each attempt has the whole <code>timeout</code>, and running out of it is retried only when asked (<code>on = ["TimedOut"]</code>).</p>
 </details></li>
 <li><strong>Retries are whole.</strong> <code>@Retry</code> on a <code>@Transactional</code> function retries the whole transaction, a new one each time, when the error <code>isTransient</code> (a serialization failure, a deadlock, a lost connection before commit).<details class="more"><summary>Read more</summary>
@@ -1972,9 +1980,11 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p><code>Required</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
 <p><code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it. <code>isolation</code> and <code>timeout</code> are applied.</p>
 <p>PostgreSQL takes the level with <code>begin</code> and MySQL just before it. SQLite and the database in memory run every transaction as serializable, unless SQLite was told to read uncommitted rows.</p>
-<p>Dovy-DB has the three levels from <code>ReadCommitted</code> up, and runs <code>ReadUncommitted</code> as <code>ReadCommitted</code>, as PostgreSQL does. A <code>Driver</code> sets the level in its <code>begin(isolation)</code>, and one without it starts transactions only at <code>Default</code>.</p>
+<p>Dovy-DB has the three levels from <code>ReadCommitted</code> up, and runs <code>ReadUncommitted</code> as <code>ReadCommitted</code>, as PostgreSQL does.</p>
+<p>A <code>Driver</code> sets the level in its <code>begin(isolation)</code>, and one without it starts transactions only at <code>Default</code>; its <code>transactionOpen()</code> says when the database ended a transaction by itself.</p>
 <p>A PostgreSQL connection, alone or in a pool, serves the next statement after a timeout, as a MySQL connection of a pool does; a MySQL connection used alone is closed. A statement of SQLite runs to its end.</p>
-<p>Not yet: <code>RequiresNew</code> (it needs a second connection, a compile error for now) and <code>db</code> (an unknown argument).</p>
+<p>The pools of PostgreSQL and MySQL open a new connection in place of one the server closed: one idle for more than half a second is asked for an answer before it is used, a transaction that could not begin on a closed connection begins on another, and a statement cut off by the closing is an error, since it may have run.</p>
+<p>Nothing of a transaction ever moves to another connection. Not yet: <code>RequiresNew</code> (it needs a second connection, a compile error for now) and <code>db</code> (an unknown argument).</p>
 <p><code>@Retry</code> on a <code>@Transactional</code> method retries the whole transaction, a new one each time, when the error <code>isTransient</code> (<code>sql.DbError</code> is for a conflict, 40001 and 40P01), and joins an outer transaction without retrying; its <code>maxDelay</code> is not applied yet.</p>
 </details>
 <h3 id="replicating-between-databases">Replicating between databases</h3>

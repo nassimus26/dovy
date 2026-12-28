@@ -1,0 +1,14 @@
+half: true
+half: `half` requires `(a + b) % 2 == 0`: a is 7, b is 2
+half: `half` requires `(a + b) % 2 == 0`: a is -7, b is -2
+middle: true
+middle: true
+middle: `middle` ensures `result == (lo + hi) / 2 and lo <= result and result <= hi`: result is -3, lo is -7, hi is 2
+small: true
+small: true
+small: `small` requires `(a - 3 * b) % 7 != 0 and (c + c) % 10 < 8`: a is 1, b is 1, c is 9
+nested: `nested` requires `((a + b) % 10 + a / 2) % 3 == 1`: a is 7, b is 5
+nested: `nested` requires `((a + b) % 10 + a / 2) % 3 == 1`: a is -7, b is 5
+nested: true
+pages: true
+4

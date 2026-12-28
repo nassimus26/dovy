@@ -562,6 +562,10 @@ extend Collector {
             afterAny = false
             let tr = traitRef(file, tree, node, selfAdt) ?? return ERROR
             pendingDyn.add(PendingDyn(tr.id, file, tree, node))
+            // In a body, where the members of every trait are known.
+            if dynChecked {
+                self.checkDyn()
+            }
             return program.types.dynamic(tr)
         }
         if found.kind == ALIAS {

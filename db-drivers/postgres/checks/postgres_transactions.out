@@ -93,3 +93,35 @@ cancelled: true
   server 7: commit
 usual: Ok(())
 open 1, idle 1
+  server 7: leave
+leaves: true
+  server 13: begin
+  server 13: work
+  server 13: commit
+usual, at once: Ok(())
+  server 13: leave
+leaves: true
+alone, at once: false
+  server 14: work
+alone, again: true
+  server 14: leave
+leaves: true
+  server 15: work
+alone, after a rest: true
+  server 15: begin
+  server 15: work
+  server 15: leave
+  dropped: Ok(())
+  then: Err(the server closed the connection)
+in a transaction: false
+  server 16: begin
+  server 16: work
+  server 16: commit
+usual: Ok(())
+  server 16: stops
+stops: Err(Driver: terminating connection due to administrator command [57P01])
+  server 17: begin
+  server 17: work
+  server 17: commit
+usual: Ok(())
+open 1, idle 1, in a transaction: false

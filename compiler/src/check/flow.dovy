@@ -15,6 +15,7 @@ import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf
 import hir.{AdtKind, Asks, Clause, ClauseName, FuncKind, OF_FLOAT, SOURCE_FIELD_SETTER, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm, normalForm}
 import hir.{Linear, constantSum, isKindAsked, isYesOrNoAsked, placeSum, saidWith, small, nearest, quotientOf, CALLED, isOpaque}
+import hir.{firstSum, typeLeast, typeMost}
 
 // The candidates a loop keeps at most, the rounds that strike them, and
 // how deep a loop is that still has any (32.4).
@@ -206,27 +207,6 @@ internal value Standing(internal form: Form, at: Int, internal candidate: Bool)
 class LoopRead(pub candidates: List<Standing>) {
     pub var breaks: List<Point> = []
     pub var continues: List<Point> = []
-}
-
-internal fun typeLeast(t: Type): Exact {
-    if not intSigned(t.id) {
-        return exact(0)
-    }
-    return if intBits(t.id) == 64 then exact(
-        -9223372036854775807,
-    ).plus(exact(-1)) else exact(leastOf(t))
-}
-
-internal fun typeMost(t: Type): Exact {
-    if intBits(t.id) < 64 {
-        return exact(mostOf(t))
-    }
-    return if intSigned(t.id) then exact(9223372036854775807) else Exact(
-        0,
-        0,
-        4294967295,
-        4294967295,
-    )
 }
 
 // A literal's number: one past `Int` is kept as its bits.
@@ -954,7 +934,9 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let of = fieldPath(e) ?? return null
         let kind = if count then K_COUNT else K_LOCAL
-        let p = placeTyped(PlaceKey(kind, l, path = of.path), t, ck.assignedCond(e))
+        let x = body.exprs[e]
+        let cond = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
+        let p = placeTyped(PlaceKey(kind, l, path = of.path), t, cond)
         if places[p].seen < 0 {
             places[p].seen = e
         }
@@ -969,9 +951,10 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         var path: List<Int> = []
         var at = e
-        while body.exprs[at].kind == E_FIELD {
-            path.add(body.exprs[at].b)
-            at = body.exprs[at].a
+        while true {
+            let of = ck.fieldRead(at) ?? break
+            path.add(of.index)
+            at = of.base
         }
         return PartOf(l, path.reversed(), true)
     }
@@ -1480,6 +1463,11 @@ internal class FactFlow(internal ck: BodyCk) {
             return arithmetic(e, x.c, v[0], v[1], x.ty)
         }
         if k == E_CALL {
+            // A field in the header of a trait is read by its property.
+            let field = if ck.fieldRead(e) == null then null else readField(e, x.ty)
+            if field != null {
+                return field
+            }
             return called(e, x)
         }
         if k == E_LIST_LIT {
@@ -1507,7 +1495,7 @@ internal class FactFlow(internal ck: BodyCk) {
         for a in x.items {
             parts.add(a)
         }
-        let ensures = ck.hasClause(x.a, true)
+        let ensures = ck.hasClause(x.a, true) and not ck.ensuredByCaller(x.a)
         let fields = if ensures then self.fieldsGiven(x) else []
         var v = values(parts)
         self.constructed(e, x, v.drop(parts.count - x.items.count))
@@ -1730,9 +1718,14 @@ internal class FactFlow(internal ck: BodyCk) {
             return constantSum(if op == B_DIV then q else r)
         }
         let by = small(k) ?? return null
-        let of = stamped(a)
-        let q = placeSum(placeTyped(PlaceKey(K_QUOTIENT, -1, a, of.stamps, by), t))
-        let r = placeSum(placeTyped(PlaceKey(K_REMAINDER, -1, a, of.stamps, by), t))
+        var stamps = stamped(a).stamps
+        // In a clause a sum is as large as it is, and its parts are not kept
+        // within the type a body adds in: they are other places.
+        if t != INT and not (a.coeffs == [1] and a.k == exact(0)) {
+            stamps.add(-1)
+        }
+        let q = placeSum(placeTyped(PlaceKey(K_QUOTIENT, -1, a, stamps, by), t))
+        let r = placeSum(placeTyped(PlaceKey(K_REMAINDER, -1, a, stamps, by), t))
         if by < 2147483648 {
             divisionFacts(a, by, q, r, not intSigned(t.id))
         }
@@ -1902,7 +1895,7 @@ internal class FactFlow(internal ck: BodyCk) {
     // The count of the collection `e`, a variable or a field, as it is now.
     fun countOf(e: Int): Linear? {
         let x = body.exprs[e]
-        return if x.kind == E_LOCAL then read(x.a, x.ty) else if x.kind == E_FIELD then readField(e, x.ty) else null
+        return if x.kind == E_LOCAL then read(x.a, x.ty) else if x.kind == E_FIELD or x.kind == E_CALL then readField(e, x.ty) else null
     }
 
     // The call `e` changes a collection whose type has the condition `c`,
@@ -2361,17 +2354,18 @@ internal class FactFlow(internal ck: BodyCk) {
     // The clause `c` said of `each`, the values of what it names, and of
     // `calls`, the places of its calls of predicates.
     internal fun saidOfAll(c: Clause, each: List<Linear>, calls: List<Int> = []): Form? {
-        if each.count != c.named.count {
+        if each.count != c.named.count + c.sums.count {
             return null
         }
         // An integer has no other rank, and its place there is never named.
-        var both = each
+        var both = each.take(c.named.count)
         for (i, n) in c.named.indexed() {
             if n.float >= 0 and not (keepsFloat(Type(TypeKind.Float, n.float)) and isFloatSum(each[i])) {
                 return null
             }
             both.add(if n.float >= 0 then lowOf(each[i]) else each[i])
         }
+        both.addAll(each.drop(c.named.count))
         return saidWith(c.form, both, calls)
     }
 
@@ -2577,7 +2571,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // What the clause `c` names, given what each name holds before
     // it is divided.
-    fun parted(c: Clause, each: List<Linear>): List<Linear>? {
+    internal fun parted(c: Clause, each: List<Linear>): List<Linear>? {
         if each.count != c.named.count {
             return null
         }
@@ -2588,6 +2582,15 @@ internal class FactFlow(internal ck: BodyCk) {
                 let op = if n.isRest then B_REM else B_DIV
                 out[k] = divided(each[k], exact(n.by), op, n.ty) ?? return null
             }
+        }
+        let first = firstSum(each.count)
+        for s in c.sums {
+            var sum = Linear([], [], s.sum.k)
+            for (i, p) in s.sum.places.indexed() {
+                let part = out[if p < first then p else p - first + each.count]
+                sum = sum.plus(part.times(s.sum.coeffs[i]) ?? return null) ?? return null
+            }
+            out.add(divided(sum, exact(s.by), if s.isRest then B_REM else B_DIV, INT) ?? return null)
         }
         return out
     }
@@ -2618,9 +2621,13 @@ internal class FactFlow(internal ck: BodyCk) {
     fun pledged(at: Int, p: Pledge) {
         var unproved: List<Clause> = []
         var left: List<WaitingCheck> = []
-        for c in ck.clausesOf(p.func, false) {
+        for c in ck.clausesOf(p.func, p.ensures) {
             var each: List<Linear> = []
             for n in c.named {
+                if n.param < 0 {
+                    each.add((if p.gave < 0 then null else self.part(p.gave, [], n)) ?? continue)
+                    continue
+                }
                 let held = p.held[n.param]
                 if held >= 0 {
                     each.add(self.partOrNew(held, n))
@@ -2638,13 +2645,15 @@ internal class FactFlow(internal ck: BodyCk) {
                 each.add(read(l, t) ?? continue)
             }
             let all = parted(c, each)
-            if not c.calls.isEmpty {
+            if not c.ensures and not c.calls.isEmpty {
                 self.pledgedOpaque(c, p, all)
                 continue
             }
-            let goal = if all == null then null else saidOfAll(c, all)
+            let calls = self.callsOf(c, { i -> self.pledgedValue(p, i) })
+            let goal = if all == null or calls == null then null else saidOfAll(c, all, calls)
+            let label = if c.ensures then "ensures ${c.text}" else ""
             let open = leftOver(goal)
-            if not settled(c, p.func, goal, all ?? [], p.start, p.end, "") {
+            if not settled(c, p.func, goal, all ?? [], p.start, p.end, label) {
                 unproved.add(c)
                 left.add(WaitingCheck(open, lastListed))
             }
@@ -2754,7 +2763,8 @@ internal class FactFlow(internal ck: BodyCk) {
     // Reports a clause that cannot hold, with what is known of its places.
     fun neverHolds(c: Clause, f: Int, each: List<Linear>, start: Int, end: Int) {
         var known: List<String> = []
-        for i in 0..<each.count {
+        // The sums it divides come after what it names.
+        for i in 0..<(if each.isEmpty then 0 else c.named.count) {
             let float = c.named[i].float
             if float >= 0 {
                 let x = shownFloat(each[i], Type(TypeKind.Float, float))
@@ -2810,18 +2820,19 @@ internal class FactFlow(internal ck: BodyCk) {
     ): Linear? {
         let result = if isMeasured(x.ty) then unnamed(e, x.ty) else null
         self.noteValue(e)
+        let all = ck.givenTo(x)
         let value = { n: Int ->
             if n < 0 {
                 return opaque.given[e]
             }
-            for k in 0..<x.places.count {
-                if x.places[k] == n {
-                    return opaque.given[x.items[k]]
+            for (i, a) in all {
+                if i == n {
+                    // An `inout` parameter is what its place holds now.
+                    return if ck.takesInout(x.a, i) then self.valueAt(a) else opaque.given[a]
                 }
             }
             return null
         }
-        let all = ck.givenTo(x)
         for c in ck.clausesOf(x.a, true) {
             var each: List<Linear> = []
             for n in c.named {

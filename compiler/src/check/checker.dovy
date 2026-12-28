@@ -6234,6 +6234,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.items = args
         c.places = places
         var callId = body.exprs.count - 1
+        if self.ensuredByCaller(f) {
+            callId = self.checkedAfter(f, locals, args, callId)
+        }
         if self.hasClause(f, false) {
             callId = self.checkedEntry(f, locals, args, callId)
         }
@@ -8780,8 +8783,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         self.holdArguments(f, written.items, written.places)
-        if callee == f and self.hasClause(f, false) {
+        let isAfter = callee == f and self.ensuredByCaller(f)
+        var held: Pledge? = null
+        if isAfter or (callee == f and self.hasClause(f, false)) {
             written = self.pledge(f, receiver, written, inf, start, end)
+            // The statement that checks what it requires was made last.
+            held = pledges[inoutPre[inoutPre.count - 1].a]
         }
         var defaults: List<Int> = []
         for i in 0..<fd.params.count {
@@ -8796,7 +8803,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.places = written.places
         e.more = defaults
         e.tys = callTargs
-        return body.exprs.count - 1
+        let call = body.exprs.count - 1
+        let given = held
+        return if isAfter and given != null then self.checkedAfter(f, given.locals, given.values, call) else call
     }
 
     // An `inout` argument that is an element of a collection, `xs[i]` or

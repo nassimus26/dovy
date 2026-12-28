@@ -757,6 +757,19 @@ const BESIDE: &[&str] = &[
     "Experimental",
 ];
 
+/// Those beside which a function has a `requires` or an `ensures` (32.6):
+/// what checks the code of the function, or says how it is compiled.
+const COMPILED: &[&str] = &["AsWritten", "Hot", "MustUse", "NoCopy", "NoCount"];
+
+/// The first annotation of `decl` that may change what it is called with, or
+/// who calls it.
+pub(crate) fn changes_calls(decl: &SyntaxNode) -> Option<SyntaxNode> {
+    decl.children().filter(|n| n.kind() == ANNOTATION).find(|a| {
+        let name = annotation_name(a);
+        !BESIDE.contains(&name.as_str()) && !COMPILED.contains(&name.as_str())
+    })
+}
+
 /// The facts a function's signature names, noted for the function `id`.
 pub(crate) fn note(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, params: Vec<(usize, Tags)>, ret: Tags) {
     let def = cx.hir.funcs[id.0 as usize].clone();
@@ -781,7 +794,7 @@ pub(crate) fn note(cx: &mut Cx, id: FuncId, decl: &SyntaxNode, params: Vec<(usiz
     }
 }
 
-fn annotation_name(a: &SyntaxNode) -> String {
+pub(crate) fn annotation_name(a: &SyntaxNode) -> String {
     child(a, PATH).map(|p| p.text().to_string()).unwrap_or_default()
 }
 

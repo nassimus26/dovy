@@ -1274,7 +1274,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             if niche(ty) {
                 return [RefSlot(0, RcKind.Strong)]
             }
-            return program.layouts[nullableLayout(ty).layout].refs
+            // The layout may be a new one, which the list read before it is
+            // made does not have.
+            let made = nullableLayout(ty).layout
+            return program.layouts[made].refs
         }
         if isClass(ty) or isList(ty) {
             return [RefSlot(0, RcKind.Strong)]

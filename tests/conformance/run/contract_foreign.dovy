@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clauses on foreign functions, whose `ensures` the caller checks after the
+// call, and beside annotations that leave the calls as they are (32.6).
+
+@Foreign("abs")
+unsafe fun cAbs(n: c.Int): c.Int
+    requires n > -1000000
+    ensures result >= 0 and result >= n
+
+@Foreign("toupper")
+unsafe fun upperOf(c: c.Int): c.Int
+    ensures result > c
+
+@Foreign
+unsafe fun printf(format: c.Str, args: c.Arg...): c.Int
+    ensures result >= 0
+
+fun isEven(n: c.Int): Bool = n % 2 == 0
+
+@Foreign("abs")
+unsafe fun evenAbs(n: c.Int): c.Int
+    ensures isEven(result)
+
+@Inline
+fun half(n: Int): Int
+    requires n % 2 == 0
+    ensures result * 2 == n
+{
+    return n / 2
+}
+
+@NoAlloc
+@MustUse
+fun small(n: Int): Int requires n < 10 = n + 1
+
+fun wantsZero(n: c.Int): c.Int requires n >= 0 = n
+
+fun shown(name: String, f: () -> Int) {
+    match catchFailure(f) {
+        Ok(v)  -> print("$name: $v")
+        Err(e) -> print("$name: ${e.message}")
+    }
+}
+
+fun main() {
+    let n = "7".toInt() ?? 0
+    shown("abs") { Int(wantsZero(unsafe { cAbs(i32(-n)) })) }
+    shown("abs") { Int(unsafe { cAbs(i32(-n) * 1000000) }) }
+    shown("upper") { Int(unsafe { upperOf(97) }) }
+    shown("even") { Int(unsafe { evenAbs(-4) }) }
+    shown("even") { Int(unsafe { evenAbs(-5) }) }
+    shown("half") { half(n + 1) }
+    shown("half") { half(n) }
+    shown("small") { small(n) }
+    shown("small") { small(n * 2) }
+}
