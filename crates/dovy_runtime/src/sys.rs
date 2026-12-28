@@ -814,7 +814,7 @@ mod imp {
         all(any(target_os = "macos", target_os = "ios"), any(target_arch = "x86_64", target_arch = "aarch64")),
     ))]
     mod fault {
-        use super::{GUARD, MAP_ANON, MAP_PRIVATE, PROT_RW, mmap};
+        use super::{GUARD, MAP_ANON, MAP_PRIVATE, PROT_RW, SIGPROF, mmap};
         use core::ffi::c_int;
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -835,6 +835,12 @@ mod imp {
                 pub restorer: usize,
             }
             pub const DEFAULT: SigAction = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+            /// The set of one signal.
+            pub const fn only(sig: c_int) -> [u64; 16] {
+                let mut mask = [0; 16];
+                mask[0] = 1 << (sig - 1);
+                mask
+            }
             #[repr(C)]
             pub struct Stack {
                 pub sp: *mut c_void,
@@ -876,6 +882,10 @@ mod imp {
                 pub flags: c_int,
             }
             pub const DEFAULT: SigAction = SigAction { handler: 0, mask: 0, flags: 0 };
+            /// The set of one signal.
+            pub const fn only(sig: c_int) -> u32 {
+                1 << (sig - 1)
+            }
             #[repr(C)]
             pub struct Stack {
                 pub sp: *mut c_void,
@@ -979,6 +989,11 @@ mod imp {
             let mut action = os::DEFAULT;
             action.handler = handler as *const () as usize;
             action.flags = os::SA_SIGINFO | os::SA_ONSTACK | os::SA_RESTART;
+            // A look at this thread's stack waits until the handler is
+            // done: `SIGQUIT` wakes the thread that asks for one, which may
+            // do so at once, and would find the handler and its own stack
+            // in place of the fiber's.
+            action.mask = os::only(SIGPROF);
             let mut old = os::DEFAULT;
             // SAFETY: `action` and `old` are complete `struct sigaction`s.
             unsafe {
@@ -1234,10 +1249,12 @@ mod imp {
 
     pub use fault::{handle_free, registers};
 
+    /// The signal a carrier is interrupted with, for a look at its stack.
+    const SIGPROF: c_int = 27;
+
     /// Run `handler` when the profiler's signal, `SIGPROF`, arrives; false
     /// when the program uses that signal itself.
     pub fn handle_profile(handler: unsafe extern "C" fn(c_int, *const u8, *const u8)) -> bool {
-        const SIGPROF: c_int = 27;
         handle_free(SIGPROF, handler)
     }
 
@@ -1256,7 +1273,7 @@ mod imp {
             fn pthread_kill(thread: usize, sig: c_int) -> c_int;
         }
         // SAFETY: the caller's thread lives.
-        unsafe { pthread_kill(thread, 27) == 0 }
+        unsafe { pthread_kill(thread, SIGPROF) == 0 }
     }
 
     /// Stop this thread for `nanos` nanoseconds, less than a second.
