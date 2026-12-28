@@ -36,6 +36,16 @@ value SeenArg(place: Int, arg: Int, got: Within)
 value AroundLambda(e: Int, gives: Within)
 
 extend BodyCk {
+    // Whether the body is the one around a wrapped function, or makes what
+    // the annotation keeps for it. It names the types of the function for
+    // what wraps it, which gives and takes values whole: those are tested
+    // where the function is called and where the body ends (`wrappable`).
+    internal fun aroundWrapped(): Bool {
+        let x = ck.expansions[func]
+        let template = if x != null then x.template else func
+        return program.wrapBodies.contains(template) or program.funcs[template].name.contains("__dovy_wstate")
+    }
+
     // Follows the conditions inside the types of the body, where the
     // program writes some.
     internal fun followParts() {
@@ -44,6 +54,9 @@ extend BodyCk {
         }
         // The value of a `lazy let` was checked where it was computed.
         if body.root < 0 or source.kind == SOURCE_LAZY_GETTER or isStdPkg(ck.cx, ck.cx.pkgOf(file)) {
+            return
+        }
+        if self.aroundWrapped() {
             return
         }
         let walk = InsideWalk(self)

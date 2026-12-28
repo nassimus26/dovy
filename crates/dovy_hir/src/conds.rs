@@ -228,8 +228,15 @@ pub(crate) fn wrappable(cx: &Cx, f: FuncId) -> bool {
         && !parts(RECEIVER)
         && !h.param_conds.contains_key(&(f, RECEIVER))
         && h.ret_conds.get(&f).is_none_or(bounded)
-        && (0..params.len())
-            .all(|i| !parts(i) && h.param_conds.get(&(f, i)).is_none_or(|c| plain(i) && bounded(c)))
+        && (0..params.len()).all(|i| !parts(i) && h.param_conds.get(&(f, i)).is_none_or(|c| plain(i) && bounded(c)))
+}
+
+/// `f` is refused, and asks nothing where it is called.
+pub(crate) fn asks_nothing(cx: &mut Cx, f: FuncId) {
+    cx.hir.param_conds.retain(|k, _| k.0 != f);
+    cx.hir.param_parts.retain(|k, _| k.0 != f);
+    cx.hir.ret_conds.remove(&f);
+    cx.hir.ret_parts.remove(&f);
 }
 
 /// `to`, the body of `from` under a name of its own, asks what it asks.
@@ -427,8 +434,8 @@ fn infers_result(cx: &Cx, f: FuncId) -> bool {
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is not checked as a type argument of a \
-    call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation \
-    wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)";
+    call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, \
+    or as an arm of a `match`, unless it compares an integer with constants (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,
 /// public lists where any code can write an element (32.2).

@@ -293,11 +293,6 @@ extend BodyCk {
     // The type arguments from `start` to `end` name a condition that the
     // call cannot check.
     internal fun targsNotChecked(start: Int, end: Int) {
-        // The types of a function are written for what wraps it, and what
-        // the wrap gives on and back is checked.
-        if ck.generatedAt(func) >= 0 {
-            return
-        }
         error(start, "a type argument with a condition is not checked at this call yet", end, UNCHECKED)
     }
 

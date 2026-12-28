@@ -46,7 +46,7 @@ error: `Port` has a condition, which is not checked here yet
 69 | class Passed(let part: Ints) : Source<Port> by part
    |                                       ^^^^
    |
-help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: `Source.next` gives a `Port`, and `Int.next` does not say that it does
   --> type_condition_trait_args.dovy:72:9
    |

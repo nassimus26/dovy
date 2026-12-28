@@ -53,6 +53,15 @@ struct Walk<'c, 'a> {
     copies: HashMap<LocalId, u32>,
 }
 
+/// Whether the body is the one around a wrapped function, or makes what the
+/// annotation keeps for it. It names the types of the function for what
+/// wraps it, which gives and takes values whole: those are tested where the
+/// function is called and where the body ends (`conds::wrappable`).
+pub(super) fn around_wrapped(ck: &BodyCk) -> bool {
+    let template = ck.cx.reflect.expansions.get(&ck.func).map_or(ck.func, |x| x.template);
+    ck.cx.wrap_bodies.contains(&template) || ck.cx.hir.funcs[template.0 as usize].name.contains("__dovy_wstate")
+}
+
 /// Follows the conditions inside the types of the body, where the program
 /// writes some.
 pub(super) fn follow(ck: &mut BodyCk) {
@@ -63,6 +72,9 @@ pub(super) fn follow(ck: &mut BodyCk) {
     let source = ck.cx.sources[ck.func.0 as usize].clone();
     // The value of a `lazy let` was checked where it was computed.
     if matches!(source, Source::LazyGetter { .. }) || ck.cx.hir.std_files.contains(&ck.file) {
+        return;
+    }
+    if around_wrapped(ck) {
         return;
     }
     let Some(root) = ck.body.root else { return };

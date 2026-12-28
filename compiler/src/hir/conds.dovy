@@ -253,7 +253,7 @@ pub const NOT_BOUNDS: String =
     "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
 
 // What a type with a condition is told where this stage does not check it.
-pub const UNCHECKED: String = "for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)"
+pub const UNCHECKED: String = "for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function called from outside, or as an arm of a `match`, unless it compares an integer with constants (32.16)"
 
 // Whether the fields of the type are kept in the columns of a `@Soa`,
 // public lists where any code can write an element (32.2).
@@ -692,6 +692,20 @@ extend Collector {
             }
         }
         return true
+    }
+
+    // `f` is refused, and asks nothing where it is called.
+    internal fun asksNothing(f: Int) {
+        var places = [RECEIVER_AT]
+        for i in 0..<program.funcs[f].params.count {
+            places.add(i)
+        }
+        for i in places {
+            program.paramConds.remove(f * 4096 + i)
+            program.paramParts.remove(f * 4096 + i)
+        }
+        program.retConds.remove(f)
+        program.retParts.remove(f)
     }
 
     // `to`, the body of `from` under a name of its own, asks what it asks.

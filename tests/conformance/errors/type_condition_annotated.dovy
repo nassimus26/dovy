@@ -29,7 +29,7 @@ fun all(ports: List<Port>): Int = ports.count
 fun first(n: Int): Result<Port, String> = Ok(80)
 
 @Timed
-fun late(lazy p: Port): Int = p
+fun late(p: lazy Port): Int = p
 
 @Timed
 fun raised(p: inout Port) {}

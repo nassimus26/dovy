@@ -779,6 +779,7 @@ extend Collector {
                     self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and its `requires` or `ensures` is not checked yet", "write `require(...)` in the body (32.16)")
                 } else if not self.wrappable(w.func) {
                     self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and a condition in its types is not checked there yet", "a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)")
+                    self.asksNothing(w.func)
                 }
                 wrapFunction(on)
             }
@@ -1316,6 +1317,7 @@ extend Collector {
                 id = copied(def, "${def.name}\$wrap$level")
             }
             let asked = w.spots[level]
+            program.wrapBodies.add(id)
             wrapMade[id] = WrapMade(uf, written, node, asked.tree.starts[asked.node], asked.tree.ends[asked.node], named)
             // The wrap is expanded for the types it is called with, so a
             // generic function around it is too.

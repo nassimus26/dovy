@@ -22,6 +22,13 @@ annotation Logged on Function {
     }
 }
 
+annotation Kept on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        lazy let last: Map<target.argsType, target.returnType> = [:]
+        last[call.args] ?? call.proceed()
+    }
+}
+
 @Timed
 fun open(p: Port): Result<Int, String> = Ok(p)
 
@@ -59,6 +66,12 @@ fun move(p: Port, n: inout Int): Port {
     return p + n
 }
 
+// A `Port` inside another type, elsewhere in the program.
+fun low(ports: List<Port>): Int = ports.filter({ it < 1024 }).count
+
+@Kept
+fun next(p: Port): Port = p + 1
+
 fun attempt(f: () -> String) {
     match catchFailure(f) {
         Ok(s) -> print(s)
@@ -79,6 +92,9 @@ fun main() {
     attempt { "${Box.of(7)}" }
     attempt { first("a", 9) }
     attempt { "${Gate(80).over(90)}" }
+    print(low([80, 8080]))
+    attempt { "${next(80)}" }
+    attempt { "${next(65535)}" }
     var n = 1
     let moved: Port = move(8, &n)
     print("$moved $n")

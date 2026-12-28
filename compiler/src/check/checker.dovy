@@ -6643,7 +6643,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         extraArg = outerExtra
         if explicitTargs != null {
             error(explicitAt, "type arguments are given only to a generic function or type")
-        } else if wholes.any({ w -> not w.isNone }) and ty(e).kind != TypeKind.Error {
+        } else if wholes.any({ w -> not w.isNone }) and not self.aroundWrapped() and ty(e).kind != TypeKind.Error {
             let x = body.exprs[e]
             if x.kind == E_CALL and x.tys == written {
                 targsWritten[(x.start, x.end, x.a)] = wholes

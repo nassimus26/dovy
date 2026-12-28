@@ -385,6 +385,8 @@ pub(crate) struct Cx {
     /// Functions of generated declarations, with the position their code
     /// takes.
     pub synthetic: HashMap<FuncId, TextRange>,
+    /// The bodies written around the functions that annotations wrap.
+    pub wrap_bodies: std::collections::HashSet<FuncId>,
     /// The members an annotation's `quote` made (13.9): the annotation's
     /// file and, for each byte of the member's text, where it is written
     /// there. Their code takes those positions, for a debugger.
@@ -2269,6 +2271,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         view_ats: HashMap::new(),
         func_views: HashMap::new(),
         synthetic: HashMap::new(),
+        wrap_bodies: Default::default(),
         quoted_at: HashMap::new(),
         gen_place: HashMap::new(),
         gen_types: HashMap::new(),

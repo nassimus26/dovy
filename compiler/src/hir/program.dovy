@@ -395,6 +395,8 @@ pub class Program {
     pub var wrappedExtensions: List<WrappedExtension> = []
     // The wrapped functions with type parameters, and their levels.
     pub var wrappedGenerics: List<Int> = []
+    // The bodies written around the functions that annotations wrap.
+    pub var wrapBodies: Set<Int> = Set()
     // Every route of the controllers, for `dovy explain security`.
     pub var ruledRoutes: List<RuledRoute> = []
 

@@ -7759,7 +7759,7 @@ impl<'a> BodyCk<'a> {
             self.cx.hir.parts = parts;
             (tys, ta.text_range())
         });
-        let asks = wholes.iter().any(|w| !w.is_none());
+        let asks = wholes.iter().any(|w| !w.is_none()) && !inside::around_wrapped(self);
         let written = mine.as_ref().filter(|_| asks).cloned();
         let outer_targs = std::mem::replace(&mut self.explicit_targs, mine);
         let outer_extra = std::mem::replace(&mut self.extra_arg, trailing);

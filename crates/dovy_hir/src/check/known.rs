@@ -379,12 +379,6 @@ impl BodyCk<'_> {
     /// The type arguments at `at` name a condition that the call cannot
     /// check.
     pub(super) fn targs_not_checked(&mut self, at: TextRange) {
-        // The types of a function are written for what wraps it, and what
-        // the wrap gives on and back is checked.
-        let made = matches!(self.cx.sources[self.func.0 as usize], crate::collect::Source::Generated { .. });
-        if made || self.cx.synthetic.contains_key(&self.func) {
-            return;
-        }
         let what = "a type argument with a condition is not checked at this call yet";
         self.error_help(at, what, crate::conds::UNCHECKED);
     }

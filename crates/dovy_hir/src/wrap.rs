@@ -817,6 +817,7 @@ pub(crate) fn generate(cx: &mut Cx) {
                     ),
                     Some("a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)".into()),
                 );
+                crate::conds::asks_nothing(cx, f);
             }
             wrap_function(cx, f, &list);
         }
@@ -1270,6 +1271,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             d.name = format!("{}$wrap{level}", def.name);
             cx.add_func(d, source, state)
         };
+        cx.wrap_bodies.insert(id);
         // The wrap is expanded for the types it is called with, so a
         // generic function around it is too.
         if !def.generics.is_empty() {
