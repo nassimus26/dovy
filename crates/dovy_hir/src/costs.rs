@@ -425,6 +425,25 @@ fn copies(hir: &Hir, f: FuncId) -> bool {
         && def.name.ends_with(".copy")
 }
 
+/// The field whose value `l` is a copy of, when the compiler changes the
+/// copy and then gives it back whole: a field with a guard (chapter 4.4),
+/// or whose type has a rule.
+pub(crate) fn copied_field(body: &Body, l: LocalId) -> Option<ExprId> {
+    if !body.local(l).name.starts_with('<') {
+        return None;
+    }
+    let lets = body.exprs.iter().filter_map(|e| match &e.kind {
+        ExprKind::Block { stmts, .. } => Some(stmts),
+        _ => None,
+    });
+    lets.flatten().find_map(|s| match s {
+        Stmt::Let { local, init: Some(i) } if *local == l => {
+            matches!(body.expr(*i).kind, ExprKind::Field { .. }).then_some(*i)
+        }
+        _ => None,
+    })
+}
+
 /// What a built-in operation of a collection does to its buffer: whether
 /// it always writes, whether it leaves the buffer held once whatever it
 /// was, and whether it may need more room. `None` for a function that is
@@ -1038,6 +1057,19 @@ impl<'a> Costs<'a> {
         }
     }
 
+    /// Whether `p` is the copy of a field that a change is made in, still
+    /// held by the field.
+    pub fn copy_of_field(&self, body: &Body, graph: &Graph, p: &Place, state: Option<State>) -> bool {
+        let changed = match state {
+            Some(State::Once) => true,
+            Some(State::Shared(n) | State::Maybe(n) | State::Sealed(n)) => {
+                matches!(graph.nodes[n].step, Step::Change(_))
+            }
+            None => false,
+        };
+        !changed && copied_field(body, p.local).is_some()
+    }
+
     /// Why a place is not known to be held once, in words.
     #[allow(clippy::too_many_arguments)]
     pub fn reason(
@@ -1056,6 +1088,9 @@ impl<'a> Costs<'a> {
         }
         let (body, _) = body_of(self.hir, f).unwrap();
         let state = self.state(s, p, ty).flatten();
+        if self.copy_of_field(body, graph, p, state) {
+            return "the field takes its new value whole, so the change is made in a copy".into();
+        }
         let sure = matches!(state, Some(State::Shared(_)));
         let n = match state {
             None | Some(State::Once) => {
@@ -1236,7 +1271,10 @@ impl<'a> Build<'a, '_> {
     /// How a place is written, quoted.
     pub fn text(&self, e: ExprId) -> String {
         match &self.body.expr(e).kind {
-            ExprKind::Local(l) => format!("`{}`", self.body.local(*l).name),
+            ExprKind::Local(l) => match copied_field(self.body, *l) {
+                Some(field) => self.text(field),
+                None => format!("`{}`", self.body.local(*l).name),
+            },
             ExprKind::Field { base, index } => {
                 let name = self
                     .hir
@@ -1244,8 +1282,8 @@ impl<'a> Build<'a, '_> {
                     .and_then(|(a, _)| self.hir.adts[a.0 as usize].fields.get(*index))
                     .map_or("?", |f| f.name.as_str());
                 match self.text(*base).strip_prefix('`').and_then(|b| b.strip_suffix('`')) {
-                    Some(b) => format!("`{b}.{name}`"),
-                    None => format!("`{name}`"),
+                    Some(b) if !b.starts_with('<') => format!("`{b}.{name}`"),
+                    _ => format!("`{name}`"),
                 }
             }
             ExprKind::NonNull(x) => self.text(*x),

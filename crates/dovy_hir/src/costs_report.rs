@@ -409,6 +409,7 @@ impl Report<'_> {
         // `["a": 1]` is written entry by entry to a local of the compiler's.
         if let Some(p) = &c.place
             && out.body.local(p.local).name.starts_with('<')
+            && costs::copied_field(out.body, p.local).is_none()
         {
             if out.made.insert(p.local) {
                 let of = self.c.hir.adt_of(c.ty).map(|(a, _)| self.c.hir.adts[a.0 as usize].name.to_lowercase());
@@ -431,7 +432,8 @@ impl Report<'_> {
             return;
         }
         let why = self.c.reason(f, x.graph, x.s, c.place.as_ref(), c.ty, c.looped, &c.why);
-        let certain = c.looped || self.certain(f, x, state) || (text && c.place.is_none());
+        let copied = c.place.as_ref().is_some_and(|p| self.c.copy_of_field(out.body, x.graph, p, state));
+        let certain = c.looped || copied || self.certain(f, x, state) || (text && c.place.is_none());
         let when = match (c.always, certain) {
             (true, true) => "always",
             (true, false) => "if shared",
