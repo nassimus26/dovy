@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `close()` of a value that left a `ConcurrentMap` or an `Atomic`
+// (chapter 28.4) may wait: for a lock, for a time, or by writing to
+// another map. The fiber may go on on another thread then, and nothing
+// that either thread keeps for later is lost or freed twice.
+
+import sync.*
+
+lazy let log = ConcurrentMap<Int, Int>()
+lazy let closed = Counter()
+
+shared class Item(pub let k: Int) : Closeable {
+    pub fun close() {
+        if k % 8 == 0 {
+            sleep(1us)
+        }
+        _ = log.put(k % 7, k)
+        closed.increment()
+    }
+}
+
+fun main() {
+    let made = Counter()
+    for round in 0..<10 {
+        let map = ConcurrentMap<Int, Item>()
+        let last = Atomic(Item(0))
+        var tasks: List<Task<Unit>> = []
+        for w in 0..<8 {
+            tasks.add(async {
+                for i in 0..<800 {
+                    let k = (i * 31 + w * 77) % 1500
+                    _ = map.put(k, Item(k))
+                    made.increment()
+                    if i % 4 == 0 {
+                        _ = map.remove(k)
+                    }
+                    if i % 16 == 0 {
+                        last.store(Item(k))
+                    }
+                }
+            })
+        }
+        for t in tasks {
+            await t
+        }
+    }
+    print("made ${made.sum()} closed some ${closed.sum() > 0} logged ${log.count}")
+}

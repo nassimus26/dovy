@@ -383,6 +383,8 @@ impl BodyCk<'_> {
                 {
                     // An `inout` parameter begins with what its place holds.
                     if !kept.contains(&local) {
+                        let secret = self.secret(at).or_else(|| self.secret_path(self.ty(at), &n.path));
+                        self.keep_secret(local, secret);
                         let read = self.copied_place(at);
                         let read = self.part_read(read, &n.path, n.asks, range);
                         stmts.push(Stmt::Let { local, init: Some(read) });
@@ -428,7 +430,12 @@ impl BodyCk<'_> {
             let mut reads = Vec::new();
             for n in &c.named {
                 match (n.param, tmp) {
-                    (Some(_), _) if n.old => reads.push((self.old_local(n), true)),
+                    (Some(i), _) if n.old => {
+                        let old = self.old_local(n);
+                        let secret = self.secret_part(self.named_params()[i], &n.path);
+                        self.keep_secret(old, secret);
+                        reads.push((old, true));
+                    }
                     (Some(i), _) => reads.push((self.named_params()[i], false)),
                     (None, Some(tmp)) => reads.push((tmp, false)),
                     (None, None) => {}
@@ -445,6 +452,10 @@ impl BodyCk<'_> {
     /// computed, keeping its id. `tmp` holds it, unless it is `()`.
     pub(super) fn check_ensured(&mut self, value: ExprId, tmp: Option<LocalId>, clauses: &[Clause]) {
         let (ty, range) = (self.ty(value), self.end_range(value));
+        if let Some(tmp) = tmp {
+            let secret = self.secret(value);
+            self.keep_secret(tmp, secret);
+        }
         let checks = self.own_checks(clauses, tmp, range);
         let tail = tmp.map(|tmp| self.alloc(ExprKind::Local(tmp), ty, range));
         let moved = ExprId(self.body.exprs.len() as u32);
@@ -618,6 +629,10 @@ impl BodyCk<'_> {
         // What is divided is shown, and not what the division gives.
         for (k, n) in named.iter().enumerate().filter(|(_, n)| n.part.is_none()) {
             before += &format!("{} {} is ", if k == 0 { ":" } else { "," }, n.name);
+            if let Some(secret) = self.secret_part(reads[k].local, reads[k].path) {
+                before += if secret.is_empty() { "not shown" } else { "`@Hidden`" };
+                continue;
+            }
             parts.push(InterpPart::Text(std::mem::take(&mut before)));
             let read = self.read_named(reads, k, range);
             let read = self.kind_text(read, n.asks, range);

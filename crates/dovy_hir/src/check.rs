@@ -28,6 +28,7 @@ mod pattern;
 pub(crate) mod prove;
 mod reflect;
 mod remote;
+pub(crate) mod secret;
 pub(crate) use remote::remote_dispatch;
 mod select;
 mod sqlq;
@@ -669,6 +670,8 @@ struct BodyCk<'a> {
     /// The arguments of a value made for a decoder: what is inside them is
     /// tested just before.
     trusted: std::collections::HashSet<ExprId>,
+    /// The values no message shows, once one asked (32.13).
+    secrets: Option<secret::Secrets>,
     met: Vec<(LocalId, u32)>,
     /// The conditions of the types written on variables and on the
     /// parameters of lambdas, those of the results of local functions, and
@@ -854,6 +857,7 @@ impl<'a> BodyCk<'a> {
             parts: Default::default(),
             settled: Default::default(),
             trusted: Default::default(),
+            secrets: None,
             pledges: std::collections::HashMap::new(),
             ends: std::collections::HashMap::new(),
             gives: std::collections::HashSet::new(),

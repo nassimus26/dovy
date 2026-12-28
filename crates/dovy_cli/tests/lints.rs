@@ -50,6 +50,39 @@ fn the_lints_warn_where_the_programs_say() {
     }
 }
 
+/// What `known-condition` says of a condition with `not`, `and` or `or`, and
+/// what it tells to remove, at the end of each line of the program.
+#[test]
+fn a_negated_condition_is_told_as_it_is() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/warnings");
+    let name = "negated_condition.dovy";
+    let text = std::fs::read_to_string(dir.join(name)).unwrap();
+    let marked = |l: &str| l.split_once(" // ").filter(|(code, _)| !code.is_empty()).map(|(_, says)| says.to_string());
+    let wanted: Vec<(usize, String)> =
+        text.lines().enumerate().filter_map(|(i, l)| marked(l).map(|says| (i + 1, says))).collect();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["check", name])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("runs dovy");
+    let report = String::from_utf8_lossy(&out.stderr).into_owned();
+    let mut said: Vec<(usize, String)> = Vec::new();
+    for l in report.lines() {
+        if let Some(what) = l.strip_prefix("warning: known-condition: this ") {
+            said.push((0, what.split(": ").next().unwrap().to_string()));
+        } else if let Some(at) = l.trim_start().strip_prefix("--> ") {
+            said.last_mut().unwrap().0 = at.split(':').nth(1).unwrap().parse().unwrap();
+        } else if let Some(help) = l.strip_prefix("help: remove ") {
+            let goes = if help.starts_with("the code it guards") { "the code it guards" } else { "the test" };
+            let last = &mut said.last_mut().unwrap().1;
+            *last = format!("{last}: {goes}");
+        }
+    }
+    said.sort();
+    assert_eq!(said, wanted, "{report}");
+}
+
 /// `[lints] unproved-condition` (chapter 32.8): "warn" and "deny" report the
 /// lines that end in `// checked`, "allow" and no setting nothing.
 #[test]
