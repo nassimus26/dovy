@@ -1,0 +1,11 @@
+  the error: Err(NotUnique: UNIQUE constraint failed: t.x [1555])
+  then: Err(the database ended the transaction when a statement failed: UNIQUE constraint failed: t.x [1555])
+dropsTheError: Err(the database ended the transaction when a statement failed: UNIQUE constraint failed: t.x [1555]), rows [], open: false
+orphan: Err(FOREIGN KEY constraint failed [787]), rows [], open: false
+the next one: Ok(()), rows [4], open: false
+a write alone: Ok(()), rows [5], open: false
+around failure: Ok(()), rows [1, 3], open: false
+around wait: Ok(()), rows [1, 3], open: false
+  part: Ok(Err(UNIQUE constraint failed: t.x [1555]))
+around error: Err(the database ended the transaction when a statement failed: UNIQUE constraint failed: t.x [1555]), rows [], open: false
+the next one: Ok(()), rows [6], open: false

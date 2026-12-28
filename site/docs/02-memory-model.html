@@ -209,11 +209,14 @@
 <h3 id="weak-and-cycles"><code>Weak</code> and cycles</h3>
 <p>Counting alone leaks cycles, as with <code>Rc</code> in Rust. Dovy gives three answers (<a href="../spec/10-memory.html#105-cycles">10.5</a>):</p>
 <ul>
-<li><code>weak var</code> for a known back-pointer, like Rust's <code>Weak</code>: it does not count and reads as null once the object is gone.</li>
+<li><code>weak var</code> for a known back-pointer, like Rust's <code>Weak</code>: it does not count and reads as null once the object is gone. A variable may let go of its object at its last use, before the end of the block; <code>use</code> keeps it to the end.</li>
 <li>The compiler proves most classes <strong>acyclic by type</strong> and gives them no cycle handling at all.</li>
 <li>For the rest, a <strong>cycle collector</strong> runs per fiber, over that fiber's own objects only, with no locks and no pause for other fibers. Rust has no equivalent: there, a cycle without <code>Weak</code> is a leak.</li>
 </ul>
-<p><em>Today:</em> <code>weak var</code> and the cycle collector (trial deletion over candidate roots) are implemented. Types are marked acyclic from their fields, and the collector never considers their objects. The collector's state is per worker thread rather than per fiber for now; it runs when a fiber ends and when 10,000 candidate roots build up, and it skips atomically counted objects, so cycles through <code>shared class</code> instances are not collected yet.</p>
+<details class="deep"><summary>Read more</summary>
+<p><em>Today:</em> <code>weak var</code> and the cycle collector (trial deletion over candidate roots) are implemented. Types are marked acyclic from their fields, and the collector never considers their objects.</p>
+<p>The collector's state is per worker thread rather than per fiber for now; it runs when a fiber ends and when 10,000 candidate roots build up, and it skips atomically counted objects, so cycles through <code>shared class</code> instances are not collected yet.</p>
+</details>
 <h3 id="send-sync-and-data-races"><code>Send</code>, <code>Sync</code> and data races</h3>
 <p>Rust prevents data races with the <code>Send</code> and <code>Sync</code> traits. Dovy derives the same property, <strong>shareability</strong>, from the types, with nothing to write (<a href="../spec/11-concurrency.html#115-what-may-cross-fibers">11.5</a>): values are copied between fibers, a plain class instance stays in the fiber that made it, and a <code>shared class</code> synchronizes itself. <code>async</code>, <code>spawn</code>, channels and top-level bindings accept only shareable data, so a data race is a compile error, as in Rust.</p>
 <p><em>Today:</em> fibers, channels, <code>select</code>, cancellation and <code>shared class</code> are implemented, with the sharing checks.</p>

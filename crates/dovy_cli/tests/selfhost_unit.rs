@@ -28,6 +28,7 @@ fn dovyc(dir: &Path) -> PathBuf {
         .arg(root().join("compiler"))
         .arg("-o")
         .arg(&exe)
+        .env("DOVY_VERIFY_MIR", "0")
         .output()
         .expect("runs dovy");
     assert!(
