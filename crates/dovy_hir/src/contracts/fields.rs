@@ -10,7 +10,7 @@ use dovy_syntax::SyntaxNode;
 
 use super::kinds::{Kind, enum_of, types_of, variant_of};
 use super::state::state_of;
-use super::{Clause, NO_SUCH, read};
+use super::{Clause, NO_SUCH, read, read_condition};
 use crate::collect::{Cx, Member, Vis};
 use crate::conds::one_line;
 use crate::named::annotation_name;
@@ -30,8 +30,73 @@ pub(crate) struct Unread {
     pub within: Option<AdtId>,
 }
 
+/// The condition of an alias on a value, which names its fields (32.2).
+pub(crate) struct UnreadCond {
+    /// Where it is in the conditions of the program, and that of the alias
+    /// it is written on.
+    pub at: u32,
+    pub first: Option<u32>,
+    pub file: usize,
+    pub expr: SyntaxNode,
+}
+
+/// Reads the conditions that wait for the fields of the types.
+fn read_conds(cx: &mut Cx) {
+    let counted = cx.counted();
+    for u in std::mem::take(&mut cx.unread_conds) {
+        let ty = cx.hir.conds[u.at as usize].ty;
+        let it = [Param { name: "it".into(), ty, default: None, inout: false, lazy: false, variadic: false }];
+        let within =
+            Unread { func: FuncId(0), file: u.file, decl: u.expr.clone(), checked: true, ret: None, within: None };
+        let types = types_of(cx, &within, &u.expr, &it);
+        let read = {
+            let field = |ty: Ty, name: &str| field_of(cx, &within, ty, name);
+            let kind = |ty: Ty, node: &SyntaxNode| kind_of(cx, &within, &types, ty, node);
+            read_condition(&cx.hir, (&field, &kind), &counted, &u.expr, &it, None, false)
+        };
+        let mut sums = u.first.map(|i| cx.hir.conds[i as usize].sums.clone()).unwrap_or_default();
+        match read {
+            Ok(c) if c.named.is_empty() => {
+                cx.error(u.file, u.expr.text_range(), NO_FIELD, Some(FIELDS_UNREAD.into()));
+            }
+            Ok(c) => sums.push(c),
+            Err((range, message, help)) => {
+                let help = if help == super::HELP { FIELDS_UNREAD.to_string() } else { help };
+                cx.error(u.file, range, message, Some(help));
+            }
+        }
+        cx.hir.conds[u.at as usize].sums = sums;
+    }
+}
+
+const NO_FIELD: &str = "this condition names no field of `it`";
+
+/// What a condition on a value that this stage does not read is told.
+const FIELDS_UNREAD: &str = "for now a condition on a value compares sums of its integers, of the counts of its \
+                             collections and of the `byteCount` of its strings, or a float with a constant, or asks \
+                             whether a `Bool` is true, whether a field is null, and which variant or type it is, \
+                             joined by `and`, `or` and `not` (32.16)";
+
+/// What `node`, after `is` or `==`, stands for, asked of a `ty`.
+fn kind_of(
+    cx: &Cx,
+    u: &Unread,
+    types: &super::kinds::Types,
+    ty: Ty,
+    node: &SyntaxNode,
+) -> Result<Kind, (String, String)> {
+    match enum_of(&cx.hir, ty) {
+        Some(adt) => variant_of(cx, u, adt, node),
+        None => types.get(&node.text_range()).cloned().map(|t| t.map(Kind::Type)).unwrap_or_else(|| {
+            let what = one_line(&node.text().to_string());
+            Err((format!("`{what}` is not a type a clause can test for"), String::new()))
+        }),
+    }
+}
+
 /// Reads the clauses that wait for the fields of the types.
 pub(crate) fn read_all(cx: &mut Cx) {
+    read_conds(cx);
     for u in std::mem::take(&mut cx.unread_clauses) {
         let mut params = cx.hir.funcs[u.func.0 as usize].params.clone();
         params.extend(object_of(cx, u.func));
@@ -93,13 +158,7 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
         }
         let types = types_of(cx, u, &node, params);
         let field = |ty: Ty, name: &str| field_of(cx, u, ty, name);
-        let kind = |ty: Ty, node: &SyntaxNode| match enum_of(&cx.hir, ty) {
-            Some(adt) => variant_of(cx, u, adt, node),
-            None => types.get(&node.text_range()).cloned().map(|t| t.map(Kind::Type)).unwrap_or_else(|| {
-                let what = one_line(&node.text().to_string());
-                Err((format!("`{what}` is not a type a clause can test for"), String::new()))
-            }),
-        };
+        let kind = |ty: Ty, node: &SyntaxNode| kind_of(cx, u, &types, ty, node);
         match read(&cx.hir, (&field, &kind), &counted, &node, params, u.ret) {
             Ok(c) => out.push(c),
             Err((range, message, help)) => cx.error(u.file, range, message, Some(help)),

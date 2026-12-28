@@ -14,7 +14,7 @@
 // crates/dovy_hir/src/check/inside.rs.
 
 import types.{Type, TypeKind, NEVER, UNIT, ERROR, BOOL}
-import hir.{AdtKind, RECEIVER_AT, FuncDef, FuncKind, SOURCE_LAZY_GETTER, article, lastOfPath}
+import hir.{AdtKind, RECEIVER_AT, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
 import hir.{partsOf, implementedConds, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
 
@@ -310,10 +310,12 @@ class InsideWalk(ck: BodyCk) {
             locals[s.a] = got.withoutOwn()
             self.infer(s.c)
         } else if s.kind == S_ASSIGN {
+            changesPart(s.a)
             let to = self.infer(s.a).closed()
             // That of a variable or a field was asked already.
             self.visit(s.b, if ck.assignedCond(s.a) >= 0 then to.withoutOwn() else to)
         } else {
+            changesPart(s.a)
             let to = self.infer(s.a)
             if to.own >= 0 and ck.assignedCond(s.a) < 0 {
                 ck.notChecked(s.a, to.own)
@@ -613,6 +615,9 @@ class InsideWalk(ck: BodyCk) {
             // `extend List<Port>` asks what its parameters would.
             let got = self.visit(x.b, program.paramParts[func * 4096 + RECEIVER_AT] ?? OPEN_WITHIN).closed()
             let r = ck.body.exprs[x.b]
+            if ck.changesReceiver(func) {
+                changesPart(x.b)
+            }
             // Any other place is known by its type, and is followed.
             if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and r.kind == E_LOCAL {
                 ck.notChecked(x.b, got.own)
@@ -666,6 +671,9 @@ class InsideWalk(ck: BodyCk) {
             }
         }
         for (i, a) in x.items.indexed() {
+            if changed.contains(x.places[i]) {
+                changesPart(a)
+            }
             // The copy of an element that the function keeps to the element's
             // condition has it at every moment.
             let r = ck.body.exprs[a]
@@ -677,6 +685,30 @@ class InsideWalk(ck: BodyCk) {
         let known = self.arguments(to, x.places, x.items, bound, free, changed)
         let got = program.withBound(def.ret, program.retParts[func] ?? Within(), known)
         return got.closed().owning(program.retConds[func] ?? got.own)
+    }
+
+    // `place` is changed: an element, `spans[0].lo`, whose type has a
+    // condition on its fields is not checked.
+    fun changesPart(place: Int) {
+        if not ck.program.conds.any({ c -> c.subject == OF_FIELDS }) {
+            return
+        }
+        var at = place
+        while ck.body.exprs[at].kind == E_FIELD {
+            let base = ck.body.exprs[at].a
+            let adt = ck.types.adtOf(ck.body.exprs[base].ty)
+            if adt < 0 or ck.program.adts[adt].kind != AdtKind.Value {
+                return
+            }
+            if ck.assignedCond(base) < 0 {
+                let c = self.infer(base).closed().own
+                if c >= 0 and ck.program.conds[c].subject == OF_FIELDS {
+                    ck.notChecked(place, c)
+                    return
+                }
+            }
+            at = base
+        }
     }
 
     // Whether the member `def` of the prelude compares what it is given

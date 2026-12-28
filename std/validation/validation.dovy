@@ -376,11 +376,16 @@ fun attempt<T>(broken: __Collected, body: () -> T): (T?, List<Violation>) {
     return (x, if found.count > 0 or not broken.any { found } else { stopped<T>(broken) })
 }
 
-// What was noted while a `T` was made, told from the `T`.
-fun stopped<T>(broken: __Collected): List<Violation> {
+// The values being made when one of them could not be are given up.
+fun leaveAll(broken: __Collected) {
     while broken.scopes.count > 0 {
         __closeScope(broken)
     }
+}
+
+// What was noted while a `T` was made, told from the `T`.
+fun stopped<T>(broken: __Collected): List<Violation> {
+    leaveAll(broken)
     let isOwn = { b: __Broken ->
         b.isApart or b.owner == "" or T.name == b.owner or T.name == "${b.owner}?" or T.name.startsWith("${b.owner}<")
     }
@@ -548,6 +553,7 @@ fun brokenBy<T>(x: T, broken: __Collected): List<Violation> {
 
 // The violations noted while values were made.
 fun notedIn(broken: __Collected): List<Violation> {
+    leaveAll(broken)
     var out: List<Violation> = []
     for b in broken.constraints {
         out.add(violationOf(b))

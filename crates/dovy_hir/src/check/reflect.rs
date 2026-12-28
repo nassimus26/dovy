@@ -1466,12 +1466,12 @@ impl BodyCk<'_> {
                 (Meta::Field { adt, index, .. }, "__told") => {
                     let field = self.cx.hir.adts[adt.0 as usize].fields[index].clone();
                     let part = self.part(adt, &field.name);
-                    self.reflect_told(part, field.cond, args, range)
+                    self.reflect_told(part, field.whole(), args, range)
                 }
                 (Meta::VariantField { adt, variant, index, .. }, "__told") => {
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].clone();
-                    let part = self.variant_part(adt, field.name);
-                    self.reflect_told(part, field.cond, args, range)
+                    let part = self.variant_part(adt, field.name.clone());
+                    self.reflect_told(part, field.whole(), args, range)
                 }
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
                 (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),
@@ -2002,11 +2002,12 @@ impl BodyCk<'_> {
     }
 
     /// `f.__told(v)`: tells the decoder whether `v` breaks the condition
-    /// of the type of the field `f` (32.2).
+    /// of the type of the field `f`, or a value inside it that of its own
+    /// (32.2).
     fn reflect_told(
         &mut self,
         part: super::unmet::Part,
-        cond: Option<u32>,
+        whole: crate::within::Within,
         args: &[ast::Arg],
         range: TextRange,
     ) -> ExprId {
@@ -2015,10 +2016,13 @@ impl BodyCk<'_> {
         let ty = self.ty(value);
         let local = self.temp(ty);
         let mut stmts = vec![Stmt::Let { local, init: Some(value) }];
-        if let Some(c) = cond.filter(|_| ty != Ty::Error) {
+        if let Some(c) = whole.own.filter(|_| ty != Ty::Error) {
             let cond = self.cx.hir.conds[c as usize].clone();
             let test = self.test_of(local, ty, &cond, range);
             stmts.extend(self.note_unmet(&part, (local, ty), test, &cond, range));
+        }
+        if !whole.parts.is_empty() && ty != Ty::Error {
+            stmts.extend(self.each_noted(&part, local, ty, &whole.without_own(), range));
         }
         self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)
     }
