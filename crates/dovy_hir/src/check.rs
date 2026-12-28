@@ -670,6 +670,9 @@ struct BodyCk<'a> {
     written: Vec<(LocalId, Within)>,
     gives_written: std::collections::HashMap<ExprId, Within>,
     known_of: std::collections::HashMap<ExprId, u32>,
+    /// The conditions of the type arguments written at a call,
+    /// `emit<Port>(n)`, by its place and the function called (32.2).
+    targs_written: std::collections::HashMap<(TextRange, FuncId), Vec<Within>>,
     /// In the lambda of a typed query, the first local of its own: the
     /// relations of its rows are read as their rows (24.6).
     query_rows: Option<u32>,
@@ -851,6 +854,7 @@ impl<'a> BodyCk<'a> {
             written: Vec::new(),
             gives_written: Default::default(),
             known_of: Default::default(),
+            targs_written: Default::default(),
             query_rows: None,
             teaches: None,
             result_block: false,
@@ -2818,6 +2822,11 @@ impl<'a> BodyCk<'a> {
                         };
                         self.cx.hir.adts[adt.0 as usize].fields[next_field].ty = ty;
                         let l = self.add_local(name, ty, fields_of[next_field].1, false);
+                        // As the type written on a variable.
+                        let whole = self.cx.hir.adts[adt.0 as usize].fields[next_field].whole();
+                        if typed && !whole.is_none() {
+                            self.written.push((l, whole));
+                        }
                         if let Some(c) = self.cx.hir.adts[adt.0 as usize].fields[next_field].cond {
                             self.meets(l, c);
                             if let Some(e) = init {
@@ -7732,14 +7741,24 @@ impl<'a> BodyCk<'a> {
         }
         // A call in the receiver, `(f()).g<T>()`, has its own: the outer
         // call's are put back after it.
+        let mut wholes: Vec<Within> = Vec::new();
         let mine = child(node, TYPE_ARGS).map(|ta| {
+            // As `written_whole`: a body does not say what declarations do.
+            let parts = self.cx.hir.parts;
             let tys: Vec<Ty> = crate::collect::type_args(node)
                 .unwrap_or_default()
                 .iter()
-                .map(|t| self.cx.resolve_targ(self.file, t, self.self_adt))
+                .map(|t| {
+                    let (ty, whole) = self.cx.resolve_targ_whole(self.file, t, self.self_adt);
+                    wholes.push(whole);
+                    ty
+                })
                 .collect();
+            self.cx.hir.parts = parts;
             (tys, ta.text_range())
         });
+        let asks = wholes.iter().any(|w| !w.is_none());
+        let written = mine.as_ref().filter(|_| asks).cloned();
         let outer_targs = std::mem::replace(&mut self.explicit_targs, mine);
         let outer_extra = std::mem::replace(&mut self.extra_arg, trailing);
         let e = self.call_inner(&callee, &args, range, expect);
@@ -7748,6 +7767,16 @@ impl<'a> BodyCk<'a> {
         }
         if let Some((_, trange)) = std::mem::replace(&mut self.explicit_targs, outer_targs) {
             self.error(trange, "type arguments are given only to a generic function or type");
+        } else if let Some((tys, trange)) = written
+            && self.ty(e) != Ty::Error
+        {
+            match self.kind(e) {
+                ExprKind::Call { func, targs, .. } if *targs == tys => {
+                    let at = (self.range(e), *func);
+                    self.targs_written.insert(at, wholes);
+                }
+                _ => self.targs_not_checked(trange),
+            }
         }
         e
     }

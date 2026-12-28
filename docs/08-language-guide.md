@@ -718,7 +718,7 @@ A **named fact** says that something was done to a value. Here, only `pay` gives
 ```kotlin dovy
 value Order(id: Int, total: Int, note: String = "")
 
-fact Paid on Order depends total
+fact Paid on Order depends id, total
 
 @Gives
 fun pay(o: Order, amount: Int): Order[Paid]? = if amount >= o.total then o else null
@@ -740,7 +740,7 @@ order 1 is on its way
 order 1 is on its way
 ```
 
-`ship(order)` does not compile. The copy is still paid, because `Paid` depends on `total` and only `note` changed. Facts exist only in the compiler: they cost nothing when the program runs. `dovy audit` lists them, with the functions that give them.
+`ship(order)` does not compile. The copy is still paid, because `Paid` depends on `id` and `total`, and only `note` changed. A fact depends on every field that says which thing it is about: without `id`, a copy with the number of another order would be paid too. Facts exist only in the compiler: they cost nothing when the program runs. `dovy audit` lists them, with the functions that give them.
 
 `dovy check --facts` shows what was proved and what stays a check: see [the dovy command](06-the-dovy-command.md#what-the-compiler-knows). Read more: [conditions and facts](../spec/32-facts.md), [named facts](../spec/13-annotations-and-comptime.md#136-annotations-that-act).
 
