@@ -688,8 +688,51 @@ fn result_ok(text: &str) -> Option<String> {
     Some(inner.trim().to_string())
 }
 
-/// The class implementing each `@HttpClient` trait of `parse`, as text.
-fn client_classes(parse: &dovy_syntax::Parse) -> String {
+/// The names in the text of a type.
+fn names_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty())
+}
+
+/// The names of `files` that stand for a type with a condition (32.2): an
+/// alias with a `where`, one of a type that names such an alias, and what an
+/// import calls it.
+fn conditional_names(files: &[dovy_syntax::Parse]) -> std::collections::HashSet<String> {
+    use dovy_syntax::SyntaxKind::*;
+    let mut found = std::collections::HashSet::new();
+    // What each other name is made from.
+    let mut others: Vec<(String, String)> = Vec::new();
+    for decl in files.iter().flat_map(|p| p.tree().decls().collect::<Vec<_>>()) {
+        if decl.kind() == TYPE_ALIAS {
+            let Some(name) = decl.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
+            if decl.children().any(|n| n.kind() == WHERE_CLAUSE) {
+                found.insert(name);
+            } else {
+                others.push((name, decl.text().to_string()));
+            }
+        } else if decl.kind() == IMPORT {
+            let text = decl.text().to_string();
+            let words: Vec<&str> = names_in(&text).collect();
+            let renamed = words.windows(3).filter(|w| w[1] == "as");
+            others.extend(renamed.map(|w| (w[2].to_string(), w[0].to_string())));
+        }
+    }
+    loop {
+        let before = found.len();
+        for (name, from) in &others {
+            if names_in(from).any(|w| w != name && found.contains(w)) {
+                found.insert(name.clone());
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// The class implementing each `@HttpClient` trait of `parse`, as text. An
+/// answer whose type is one of `conditional`, or names one, is read as the
+/// field of a value, since the decoder of a value tests its fields.
+fn client_classes(parse: &dovy_syntax::Parse, conditional: &std::collections::HashSet<String>) -> String {
     use dovy_syntax::SyntaxKind::*;
     let mut out = String::new();
     for decl in parse.tree().decls().filter(|d| d.kind() == TRAIT_DECL) {
@@ -731,8 +774,16 @@ fn client_classes(parse: &dovy_syntax::Parse) -> String {
                 }
             }
             let queries: String = query.iter().map(|q| format!("        {q}\n")).collect();
+            let sent = format!("(\"{method}\", {url}, query, {body_arg}, headers)?");
+            let given = if names_in(&ok).any(|w| conditional.contains(w)) {
+                let answer = format!("__Answer_{name}_{fname}");
+                out.push_str(&format!("\nvalue {answer}(pub __answer: {ok})\n"));
+                format!("(web.answered<{answer}>{sent}).__answer")
+            } else {
+                format!("web.call<{ok}>{sent}")
+            };
             methods.push(format!(
-                "    pub fun {fname}({}): {ret} {{\n        var query: List<String> = []\n{queries}        return Ok(web.call<{ok}>(\"{method}\", {url}, query, {body_arg}, headers)?)\n    }}\n",
+                "    pub fun {fname}({}): {ret} {{\n        var query: List<String> = []\n{queries}        return Ok({given})\n    }}\n",
                 params.join(", ")
             ));
         }
@@ -834,6 +885,8 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
     if files.iter().any(|p| p.text().contains("@Repository")) {
         errors.extend(crate::repo::loaded_checks(files));
     }
+    let clients = files.iter().any(|p| p.text().contains("@HttpClient"));
+    let conditional = if clients { conditional_names(files) } else { Default::default() };
     let out = files
         .iter()
         .enumerate()
@@ -848,7 +901,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             }
             let replicated = crate::replicated::replication_functions(p, files, &mut found);
             let mappers = crate::mapper::mapper_classes(p, files, &mut found);
-            let extra = client_classes(p)
+            let extra = client_classes(p, &conditional)
                 + &graphql_client_classes(p)
                 + &repos.classes
                 + &replicated

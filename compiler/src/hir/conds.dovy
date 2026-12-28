@@ -650,14 +650,38 @@ pub fun writtenCond(text: String, base: String): (Int, NumSet)? {
 }
 
 extend Collector {
-    // Whether a type of the signature of `f` has a condition.
-    internal fun asksConds(f: Int): Bool {
-        for i in 0..<program.funcs[f].params.count {
-            if program.paramConds[f * 4096 + i] != null {
-                return true
+    // Whether the types of the signature of `f` that have a condition are
+    // ones that the body a wrap is written into can test: each has it
+    // whole, not in a part, on a plain parameter or on the result, and the
+    // test calls nothing.
+    internal fun wrappable(f: Int): Bool {
+        let bounded = { c: Int? -> c == null or program.conds[c].opaque.isEmpty }
+        let at = f * 4096
+        if program.retParts[f] != null or program.paramParts[at + RECEIVER_AT] != null or program.paramConds[at + RECEIVER_AT] != null or not bounded(program.retConds[f]) {
+            return false
+        }
+        for (i, p) in program.funcs[f].params.indexed() {
+            let c = program.paramConds[at + i]
+            let isPlain = not (p.isInout or p.isLazy or p.variadic)
+            if program.paramParts[at + i] != null or c != null and not (isPlain and bounded(c)) {
+                return false
             }
         }
-        return program.retConds[f] != null
+        return true
+    }
+
+    // `to`, the body of `from` under a name of its own, asks what it asks.
+    internal fun asksToo(from: Int, to: Int) {
+        for i in 0..<program.funcs[from].params.count {
+            let c = program.paramConds[from * 4096 + i]
+            if c != null {
+                program.paramConds[to * 4096 + i] = c
+            }
+        }
+        let c = program.retConds[from]
+        if c != null {
+            program.retConds[to] = c
+        }
     }
 
     // Whether what meets `a` meets `b`, by what both say.

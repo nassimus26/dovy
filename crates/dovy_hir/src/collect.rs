@@ -2419,6 +2419,14 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     }
     crate::named::read(&mut cx);
 
+    // The annotations before the functions: whether one wraps what it is
+    // written on says how the types there are read.
+    for (file, parse) in prelude_first(files) {
+        for decl in parse.tree().decls().filter(|d| d.kind() == ANNOTATION_DECL) {
+            annotations::declare(&mut cx, file, &decl);
+        }
+    }
+
     let mut next_test = 0;
     for (file, parse) in prelude_first(files) {
         for decl in parse.tree().decls() {
@@ -2510,7 +2518,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Constant);
                     cx.insert_item(file, name, Item::Const(id));
                 }
-                ANNOTATION_DECL => annotations::declare(&mut cx, file, &decl),
+                ANNOTATION_DECL => {}
                 EXTEND_DECL => extend_block(&mut cx, file, &decl),
                 PROPERTY => {
                     let Some((name, range)) = name_of(&decl) else { continue };
@@ -4272,10 +4280,10 @@ pub(crate) fn fun_signature(
     // A condition is checked at the calls: of a function with a body, or
     // of a member of a trait, whatever stands for it. `main`, a `@Foreign`
     // function and one with an annotation that acts are called by the
-    // compiler or from outside: a wrap, an export to C (32.16).
+    // compiler or from outside, as one exported to C is (32.16).
     let conditioned = (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
         && name != "main"
-        && annotations::all_plain(cx, file, decl);
+        && annotations::plain_or_wraps(cx, file, decl);
     let outer_some = cx.some_params.replace(Vec::new());
     let param_nodes: Vec<SyntaxNode> =
         fun.param_list().map(|l| l.params().map(|p| p.syntax().clone()).collect()).unwrap_or_default();
@@ -4431,14 +4439,8 @@ pub(crate) fn fun_signature(
     let expression_body = body.as_ref().is_some_and(|b| b.expr().is_some());
     let ret_node = fun.ret_type().and_then(|r| r.syntax().children().find(|n| is_type_node(n.kind())));
     cx.facts_at = ret_node.as_ref().map(|t| (file, t.text_range()));
-    // What a client is answered is read by the code generated for it.
-    let answered = matches!(kind, FuncKind::Trait { .. })
-        && decl.children().any(|n| {
-            n.kind() == ANNOTATION
-                && n.children().find(|p| p.kind() == PATH).is_some_and(|p| crate::web::is_verb(&p.text().to_string()))
-        });
     let (ret, state) = match ret_node.clone() {
-        Some(t) if !conditioned || answered => (cx.resolve_type(file, &t, self_adt), RetState::Known),
+        Some(t) if !conditioned => (cx.resolve_type(file, &t, self_adt), RetState::Known),
         Some(t) => {
             let (ty, cond) = cx.resolve_whole(file, &t, self_adt);
             ret_cond = cond;

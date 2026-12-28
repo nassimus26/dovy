@@ -806,16 +806,16 @@ pub(crate) fn generate(cx: &mut Cx) {
                     format!("`{name}` is wrapped by an annotation, and its `requires` or `ensures` is not checked yet"),
                     Some("write `require(...)` in the body (32.16)".into()),
                 );
-            } else if crate::conds::asks(cx, f) {
+            } else if !crate::conds::wrappable(cx, f) {
                 let def = &cx.hir.funcs[f.0 as usize];
                 let (span, name) = (def.span, def.name.clone());
                 cx.error(
                     span.file,
                     span.range,
                     format!(
-                        "`{name}` is wrapped by an annotation, and the conditions of its types are not checked yet"
+                        "`{name}` is wrapped by an annotation, and a condition in its types is not checked there yet"
                     ),
-                    Some("write the types without a condition, and test the values in the body (32.16)".into()),
+                    Some("a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)".into()),
                 );
             }
             wrap_function(cx, f, &list);
@@ -1037,6 +1037,7 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
         }
     }
     let mut next = cx.add_func(orig, Source::Fun { file: uf, node: body_node }, state);
+    crate::conds::asks_too(cx, f, next);
     let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();
     let header: Vec<String> = s
         .params
