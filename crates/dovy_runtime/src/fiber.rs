@@ -381,6 +381,10 @@ pub struct Fiber {
     shield_from: u64,
     /// A cancellation held back until the `close()` calls end, or 0.
     held_cancel: u64,
+    /// Someone writes `cancel` or `held_cancel`, by whether the fiber is in
+    /// a `close()`: set before looking at `shield`, which the fiber writes
+    /// before it looks here. One of the two sees the other ([`shield`]).
+    cancelling: AtomicBool,
     /// While a handler lets go of a value that may hold tasks: `shield`
     /// then, plus 1, so that what a `close()` it runs lets go of is not
     /// meant; else 0. The tasks that go are cancelled first.
@@ -1013,6 +1017,7 @@ const fn thread_fiber() -> Fiber {
         shield: 0,
         shield_from: 0,
         held_cancel: 0,
+        cancelling: AtomicBool::new(false),
         failing: 0,
         queued_cancel: 0,
         dying: crate::cycles::Blocks::new(),
@@ -1840,34 +1845,64 @@ pub fn shield(by: i32) {
     if me.is_null() {
         return;
     }
+    // SAFETY: the running fiber, the only one that writes `shield`.
+    let (depth, now) = unsafe {
+        let depth = (*me).shield;
+        if by < 0 && depth == 0 {
+            return;
+        }
+        (depth, AtomicU32::from_ptr(&raw mut (*me).shield))
+    };
+    if by > 0 && depth > 0 || by < 0 && depth > 1 {
+        // Inside another one, which holds cancellations back already.
+        now.store(depth.wrapping_add_signed(by), Ordering::Relaxed);
+        return;
+    }
     // In a recorded run, entering the outermost `close()` and leaving it
     // are ordered operations: what cancels the fiber meanwhile is held
-    // back or not by which came first. Only the fiber writes `shield`.
-    // SAFETY: the running fiber.
-    let edge = crate::record::on() && unsafe { (*me).shield == u32::from(by < 0) };
+    // back or not by which came first.
+    let recorded = crate::record::on();
     let kind = if by > 0 { crate::record::SHIELD } else { crate::record::UNSHIELD };
-    let want = if edge { crate::record::turn(kind, 0) } else { 0 };
-    lock();
-    // SAFETY: the running fiber; `LOCK` is held.
+    let want = if recorded { crate::record::turn(kind, 0) } else { 0 };
+    if recorded {
+        lock();
+    }
+    // SAFETY: the running fiber; whoever cancels it holds `LOCK`.
     unsafe {
         if by > 0 {
-            if (*me).shield == 0 {
-                (*me).held_cancel = core::mem::replace(&mut (*me).cancel, 0);
-                (*me).shield_from = NEXT_TIMER;
-            }
-            (*me).shield += 1;
-        } else if (*me).shield > 0 {
-            (*me).shield -= 1;
-            if (*me).shield == 0 && (*me).held_cancel != 0 {
-                (*me).cancel = core::mem::replace(&mut (*me).held_cancel, 0);
-            }
+            // Read without `LOCK`: the timers armed around this are older
+            // than what is read, whatever other fibers arm meanwhile.
+            (*me).shield_from = AtomicU64::from_ptr(&raw mut NEXT_TIMER).load(Ordering::Relaxed);
         }
-        if edge {
-            let moved = if by > 0 { (*me).held_cancel } else { (*me).cancel };
-            crate::record::result(kind, 0, moved, want);
+        now.store(u32::from(by > 0), Ordering::SeqCst);
+        // Nothing cancels it, as nearly always: `LOCK`, which every `use`
+        // would take twice, is left alone.
+        let waits = if by > 0 { &raw mut (*me).cancel } else { &raw mut (*me).held_cancel };
+        let quiet = !(*me).cancelling.load(Ordering::SeqCst) && AtomicU64::from_ptr(waits).load(Ordering::SeqCst) == 0;
+        if !quiet || recorded {
+            if !recorded {
+                lock();
+            }
+            if by > 0 {
+                let (first, then) = ((*me).cancel, (*me).held_cancel);
+                if first != 0 {
+                    (*me).cancel = 0;
+                    (*me).held_cancel = first;
+                    // One that came since, held back at once.
+                    queue_behind(me, first, then);
+                }
+            } else if (*me).held_cancel != 0 {
+                let first = core::mem::replace(&mut (*me).held_cancel, 0);
+                let then = core::mem::replace(&mut (*me).cancel, first);
+                queue_behind(me, first, then);
+            }
+            if recorded {
+                let moved = if by > 0 { (*me).held_cancel } else { (*me).cancel };
+                crate::record::result(kind, 0, moved, want);
+            }
+            unlock();
         }
     }
-    unlock();
 }
 
 /// A parallel loop ([`dovy_rt_parallel`]): `entry(arg, i)` for every `i`
@@ -3015,42 +3050,54 @@ fn outranks(a: u64, b: u64) -> bool {
     rank(a) > rank(b)
 }
 
-fn cancel_locked(f: *mut Fiber, reason: u64) {
-    // SAFETY: `LOCK` is held; `f` is a live fiber.
-    let from = unsafe { (*f).shield_from };
-    cancel_from(f, reason, reason == CANCELLED || reason == SIBLING_FAILED || reason < from);
+/// Keep `reason`, which cancels `f` behind `first`, for when `first` ends:
+/// a timeout's reason is forgotten with that timeout, and a stronger one
+/// that came meanwhile is not dropped.
+///
+/// # Safety
+/// `LOCK` is held; `f` is a live fiber.
+unsafe fn queue_behind(f: *mut Fiber, first: u64, reason: u64) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if first < TASK_FAILED && outranks(reason, first) && outranks(reason, (*f).queued_cancel) {
+            (*f).queued_cancel = reason;
+        }
+    }
 }
 
-/// [`cancel_locked`], where `outside` says whether the reason comes from
-/// outside the `close()` that `f` may be in.
+fn cancel_locked(f: *mut Fiber, reason: u64) {
+    cancel_from(f, reason, reason == CANCELLED || reason == SIBLING_FAILED);
+}
+
+/// [`cancel_locked`], where `outside` says that the reason comes from
+/// outside the `close()` that `f` may be in; a timeout's does when it was
+/// armed before.
 fn cancel_from(f: *mut Fiber, reason: u64, outside: bool) {
     // SAFETY: `LOCK` is held; `f` is a live fiber.
     unsafe {
         if (*f).done {
             return;
         }
-        if (*f).shield > 0 && outside {
+        // Said before looking at `shield`: see `cancelling`.
+        (*f).cancelling.store(true, Ordering::SeqCst);
+        let shielded = AtomicU32::from_ptr(&raw mut (*f).shield).load(Ordering::SeqCst) > 0;
+        if shielded && (outside || reason < (*f).shield_from) {
             // From outside the cleanup it is in: it fails at its first
             // parking point after.
             if (*f).held_cancel == 0 {
-                (*f).held_cancel = reason;
-            } else if (*f).held_cancel < TASK_FAILED
-                && outranks(reason, (*f).held_cancel)
-                && outranks(reason, (*f).queued_cancel)
-            {
-                // Held back behind a timeout's reason: it follows when
-                // that timeout ends, as below.
-                (*f).queued_cancel = reason;
+                AtomicU64::from_ptr(&raw mut (*f).held_cancel).store(reason, Ordering::SeqCst);
+            } else {
+                queue_behind(f, (*f).held_cancel, reason);
             }
+            (*f).cancelling.store(false, Ordering::SeqCst);
             return;
         }
         if (*f).cancel == 0 {
             AtomicU64::from_ptr(&raw mut (*f).cancel).store(reason, Ordering::SeqCst);
-        } else if (*f).cancel < TASK_FAILED && outranks(reason, (*f).cancel) && outranks(reason, (*f).queued_cancel) {
-            // A timeout's reason is forgotten when that timeout ends: a
-            // stronger one coming meanwhile waits for that, not dropped.
-            (*f).queued_cancel = reason;
+        } else {
+            queue_behind(f, (*f).cancel, reason);
         }
+        (*f).cancelling.store(false, Ordering::SeqCst);
         // A fiber waiting on a condition says so in `cond`, which it sets
         // under the lock of the object's queues before it looks at
         // `cancel` once more: one of the two sees the other.
