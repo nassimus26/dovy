@@ -1,0 +1,53 @@
+one 7: gives 7
+maybeOne 7: gives 7
+many 7: gives 2
+some 7: gives 1
+named 7: gives 1
+port 7: set
+maybe 7: set
+all 7: set
+few 7: set
+rows 7: set
+seen 7: set
+pair 7: set
+total 7: gives 7
+one 0: refused, this is not a `Port`, which meets `it >= 1 and it <= 65535`: it is 0
+maybeOne 0: refused, this is not a `Port?`: a value in it does not meet `it >= 1 and it <= 65535`
+many 0: refused, this is not a `List<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+some 0: refused, this is not a `List<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+named 0: refused, this is not a `Map<String, Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+port 0: refused, this is not a `Port`, which meets `it >= 1 and it <= 65535`: it is 0
+maybe 0: refused, this is not a `Port?`: a value in it does not meet `it >= 1 and it <= 65535`
+all 0: refused, this is not a `List<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+few 0: refused, this is not a `List<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+rows 0: refused, this is not a `List<List<Port>>`: a value in it does not meet `it >= 1 and it <= 65535`
+seen 0: refused, this is not a `Set<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+pair 0: refused, this is not a `(Port, Int)`: a value in it does not meet `it >= 1 and it <= 65535`
+total 0: refused, this is not a `List<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+some of three: refused, this is not a `Few`, which meets `it.count <= 2`: its count is 3
+maybeFew: refused, this is not a `Few?`: a value in it does not meet `it.count <= 2`
+maybeOne null: gives -1
+either: refused, what is inside a `Result<Port, String>` cannot be tested, so it is not given by name while the program runs
+half 8: gives 4
+half -1: refused, `half` requires `n >= 0`: n is -1
+level 4: set
+level 9: refused, a level is below 5
+span: refused, this is not an `Ordered`, which meets `it.lo <= it.hi`: it.lo is 3, it.hi is 1
+7 7 [1, 7] [7] null [[1], [7]] [7] (7, 0) Span(lo=1, hi=2) 4
+each 6: one 6, half 3, next 7
+each 0: refused, this is not a `Port`, which meets `it >= 1 and it <= 65535`: it is 0
+each -1: refused, this is not a `Port`, which meets `it >= 1 and it <= 65535`: it is -1
+fill 3: 3 3
+fill 30: refused, a level is below 5
+30 3
+dyn one 7: 7
+dyn many 7: 2
+dyn named 7: 1
+dyn one 0: refused, this is not a `Port`, which meets `it >= 1 and it <= 65535`: it is 0
+dyn many 0: refused, this is not a `List<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+dyn named 0: refused, this is not a `Map<String, Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+dyn half -1: refused, `half` requires `n >= 0`: n is -1
+Ok(Server(port=7, other=8, all=[9]))
+construct: Ok(Server(port=7, other=null, all=[1]))
+construct 0: refused, this is not a `List<Port>`: a value in it does not meet `it >= 1 and it <= 65535`
+construct other: refused, this is not a `Port?`: a value in it does not meet `it >= 1 and it <= 65535`

@@ -648,9 +648,12 @@ extend BodyCk {
     }
 
     // The arguments written in a call of `f`, at the positions `places`,
-    // meet the conditions of its parameters.
-    internal fun holdArguments(f: Int, items: List<Int>, places: List<Int>) {
-        if program.paramConds.count == 0 or ck.cx.builds(selfAdt) {
+    // meet the conditions of its parameters. `on`: what a method is called
+    // on, or -1.
+    internal fun holdArguments(f: Int, on: Int, items: List<Int>, places: List<Int>) {
+        // What a `@Builder` holds was given to its methods, which ask
+        // (`askedParts`).
+        if program.paramConds.count == 0 or on < 0 and ck.cx.builds(selfAdt) {
             return
         }
         for k in 0..<items.count {

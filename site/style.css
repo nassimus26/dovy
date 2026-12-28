@@ -123,6 +123,7 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .hero h1 .line { display: block; }
 @media (min-width: 1240px) { .hero h1 .line { white-space: nowrap; } }
 .grad { background: linear-gradient(90deg, #00e8f2, #00a8f0 50%, #3b5bdb); -webkit-background-clip: text; background-clip: text; color: transparent; }
+:root[data-theme="light"] .grad { background-image: linear-gradient(90deg, #4d729d, #2292c2 50%, #6e80ca); }
 .lead { font-size: 1.15rem; color: var(--ink-2); max-width: 600px; }
 /* In the hero the text fills its column: the column, not this cap, sets its width. */
 .hero .lead { max-width: none; }
@@ -708,7 +709,5 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
    to the room at the right of the two shorter lines and keeps it 10px clear
    of every line of text; it stays hidden where that room is too small. */
 .hero-title { position: relative; }
-.hero-dove { position: absolute; left: 0; top: 0; height: auto; visibility: hidden; pointer-events: none; mix-blend-mode: screen; -webkit-mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); mask-composite: intersect; }
+.hero-dove { position: absolute; left: 0; top: 0; height: auto; visibility: hidden; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to bottom, transparent 4%, #000 24%), linear-gradient(to right, transparent 14%, #000 34%); mask-composite: intersect; }
 .hero-dove.no-arc { -webkit-mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); mask-image: linear-gradient(to bottom, transparent 18%, #000 30%), linear-gradient(to right, transparent 14%, #000 34%); }
-/* On the light theme: the same picture with its light turned into transparency. */
-:root[data-theme="light"] .hero-dove { content: url("img/dovy-book-light.png?v=1"); mix-blend-mode: normal; }
