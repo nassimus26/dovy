@@ -9,9 +9,9 @@
 // written in Dovy, in `std/validation`. It follows
 // crates/dovy_hir/src/check/enforce.rs of the compiler written in Rust.
 
+import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace, WHOLE}
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, UNIT, STR, BOOL, ERROR, NEVER}
-import hir.{AdtKind, FuncKind, ITEM_FUNC, ON_FIELD, ON_ADT, ON_PLACE, SOURCE_CTOR, placeField, placeOf, placeInLayer, layerOf, outerPlace, WHOLE}
 
 const PACKAGE: String = "std.validation"
 

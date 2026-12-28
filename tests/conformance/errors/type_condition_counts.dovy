@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operations that may leave a count its type does not allow (32.2).
+type Some = List<Int> where it.count > 0
+type Few = List<Int> where it.count <= 4
+type Pair = List<Int> where it.count == 2
+type Small = Map<String, Int> where it.count <= 2
+type Tags = Set<String> where it.count in 1..3
+
+fun more(few: inout Few, xs: List<Int>) {
+    few.addAll(xs)
+}
+
+fun main() {
+    var xs: Some = [3, 1, 2]
+    xs.removeWhere { it > 2 }
+    var pair: Pair = [2, 1]
+    pair.removeWhere { it > 2 }
+    pair.add(1)
+    var few: Few = [1, 2]
+    few.sortBy({ x -> few.add(9)
+        x })
+    var small: Small = ["a": 1]
+    small["b"] = 2
+    small["c"] = 3
+    if small.count < 2 {
+        small.update("d", { v -> small["e"] = 3
+            1 })
+    }
+    var tags: Tags = ["x"]
+    tags.remove("x")
+    tags.add("y")
+    tags.clear()
+}

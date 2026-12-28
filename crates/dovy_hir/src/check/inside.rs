@@ -18,7 +18,9 @@ use super::BodyCk;
 use super::known::{Ask, article};
 use crate::collect::Source;
 use crate::within::{self, Bindings, Within, fits, fits_whole, only_read, parts_of, with};
-use crate::{Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind, Stmt, Ty};
+use crate::{
+    Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind, Stmt, Ty,
+};
 
 struct Walk<'c, 'a> {
     ck: &'c mut BodyCk<'a>,
@@ -186,7 +188,10 @@ impl Walk<'_, '_> {
             }
             Some(c) if asks(c) => {
                 let name = &cx.hir.conds[c as usize].name;
-                format!("this function takes only {} `{name}`: write `{g}` here too, or give a lambda that checks", article(name))
+                format!(
+                    "this function takes only {} `{name}`: write `{g}` here too, or give a lambda that checks",
+                    article(name)
+                )
             }
             Some(c) => {
                 let name = &cx.hir.conds[c as usize].name;

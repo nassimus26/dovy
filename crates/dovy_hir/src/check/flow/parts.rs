@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use dovy_syntax::SyntaxKind::{BODY, INIT_BLOCK};
 use dovy_syntax::SyntaxNode;
 
-use super::{Flow, Key, Linear, Unnamed, is_temp};
+use super::{Flow, Key, Linear, Stamps, Unnamed, is_temp};
 use crate::check::BodyCk;
 use crate::collect::Source;
 use crate::contracts::Named;
@@ -24,7 +24,7 @@ pub(super) struct Known {
     path: Vec<usize>,
     count: bool,
     value: Linear,
-    stamps: Vec<u32>,
+    stamps: Stamps,
 }
 
 /// A part a clause or the body reads.
@@ -354,8 +354,8 @@ impl Flow<'_, '_> {
 
     /// Before the arguments of a call of `func` are computed: the fields of
     /// them that its `ensures` name, as they are now.
-    pub(super) fn fields_given(&mut self, func: FuncId, args: &[(usize, ExprId)]) -> Vec<(Named, Linear, Vec<u32>)> {
-        let mut out: Vec<(Named, Linear, Vec<u32>)> = Vec::new();
+    pub(super) fn fields_given(&mut self, func: FuncId, args: &[(usize, ExprId)]) -> Vec<(Named, Linear, Stamps)> {
+        let mut out: Vec<(Named, Linear, Stamps)> = Vec::new();
         for n in self.ck.clauses(func, true).into_iter().flat_map(|c| c.named) {
             let Some(i) = n.param.filter(|_| !n.path.is_empty()) else { continue };
             let Some(&(_, a)) = args.iter().find(|a| a.0 == i) else { continue };
@@ -379,7 +379,7 @@ impl Flow<'_, '_> {
         a: ExprId,
         n: &Named,
         inout: bool,
-        given: &[(Named, Linear, Vec<u32>)],
+        given: &[(Named, Linear, Stamps)],
     ) -> Option<Linear> {
         if path_of(self.ck, a).is_none() {
             return if inout { None } else { self.known(a, &n.path, n.count) };

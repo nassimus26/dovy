@@ -445,19 +445,19 @@ fun ownArguments(it: Interp): List<BodyError> {
 // What makes the answer of a function depend on more than its arguments,
 // by the name of the prelude's function that does it; "" when nothing.
 fun impureName(name: String): String = match name {
-    "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos" -> "reads the clock"
-    "__sleepFor" | "__clockSettle" -> "waits"
-    "__cancelTask" -> "cancels a task"
-    "readLine" -> "reads the input"
-    "__printError" -> "prints"
-    "__fs" | "__fsNow" | "__fsStatus" -> "reads or writes files"
-    "__argAt" | "__argCount" -> "reads the command line"
-    "__setExitStatus" -> "sets the exit status"
-    "__contextGet" -> "reads the context"
-    "__contextSwap" -> "changes the context"
-    "__atomicLoad" -> "reads shared state"
+    "nowNanos" | "__clockWallNanos" | "__wallNanos" | "__cpuNanos"                    -> "reads the clock"
+    "__sleepFor" | "__clockSettle"                                                    -> "waits"
+    "__cancelTask"                                                                    -> "cancels a task"
+    "readLine"                                                                        -> "reads the input"
+    "__printError"                                                                    -> "prints"
+    "__fs" | "__fsNow" | "__fsStatus"                                                 -> "reads or writes files"
+    "__argAt" | "__argCount"                                                          -> "reads the command line"
+    "__setExitStatus"                                                                 -> "sets the exit status"
+    "__contextGet"                                                                    -> "reads the context"
+    "__contextSwap"                                                                   -> "changes the context"
+    "__atomicLoad"                                                                    -> "reads shared state"
     "__atomicAdd" | "__atomicCas" | "__atomicStore" | "__atomicSwap" | "__clockGroup" -> "changes shared state"
-    else -> ""
+    else                                                                              -> ""
 }
 
 // What the expression `e` does that a constraint may not, itself, or "".

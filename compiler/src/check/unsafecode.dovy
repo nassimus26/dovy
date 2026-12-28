@@ -98,7 +98,12 @@ extend BodyCk {
             return self.errorExpr(start, end)
         }
         if args.count != 1 {
-            self.error(start, "`String.fromC` takes the C string", end, "`String.fromC(p)`, with `p` a `c.Str`")
+            self.error(
+                start,
+                "`String.fromC` takes the C string",
+                end,
+                "`String.fromC(p)`, with `p` a `c.Str`",
+            )
             return self.errorExpr(start, end)
         }
         let node = self.argExpr(args[0])
@@ -115,7 +120,12 @@ extend BodyCk {
         }
         if t != adtType(cstr) and not bytes and t.kind != TypeKind.Error {
             let shown = self.show(t)
-            self.error(body.exprs[p].start, "`String.fromC` reads a `c.Str`, and this is ${articled(shown)}", body.exprs[p].end, "pass a `c.Str`, or a `Ptr<c.Char>` or `Ptr<u8>` to bytes ending in a zero byte")
+            self.error(
+                body.exprs[p].start,
+                "`String.fromC` reads a `c.Str`, and this is ${articled(shown)}",
+                body.exprs[p].end,
+                "pass a `c.Str`, or a `Ptr<c.Char>` or `Ptr<u8>` to bytes ending in a zero byte",
+            )
         }
         let b = self.alloc(E_BUILTIN, STR, start, end)
         b.a = BI_FROM_C
@@ -125,7 +135,12 @@ extend BodyCk {
 
     internal fun needsUnsafe(what: String, at: Int, end: Int = -1) {
         if unsafeDepth == 0 {
-            self.error(at, "$what only inside `unsafe { ... }`", end, "the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function")
+            self.error(
+                at,
+                "$what only inside `unsafe { ... }`",
+                end,
+                "the compiler cannot check what C does with memory; wrap the call in `unsafe`, once, in a safe function",
+            )
         }
     }
 

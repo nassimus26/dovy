@@ -1,20 +1,8 @@
 error: a decoder cannot test what is inside a `Box<Port>`
   --> type_condition_decoded_parts.dovy:15:11
    |
-15 |     print(Held.checked(b).isOk)
+15 |     print(Held.checked(b))
    |           ^^^^^^^^^^^^^^^
    |
 help: it tests what is in a list, a map, a tuple, a value or a nullable type: write the base type here
-error: a decoder cannot test what is inside a `Box<Port>`
-  --> type_condition_decoded_parts.dovy:15:11
-   |
-15 |     print(Held.checked(b).isOk)
-   |           ^^^^^^^^^^^^^^^
-   |
-help: it tests what is in a list, a map, a tuple, a value or a nullable type: write the base type here
-error: `Result` has no member `isOk`
-  --> type_condition_decoded_parts.dovy:15:27
-   |
-15 |     print(Held.checked(b).isOk)
-   |                           ^^^^
-error: could not compile `type_condition_decoded_parts`: 3 errors
+error: could not compile `type_condition_decoded_parts`: 1 error

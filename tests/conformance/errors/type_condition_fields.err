@@ -54,13 +54,6 @@ error: `clear` could leave in `a.names` what is not a `NonEmpty`
    |     ^^^^^^^^^^^^^^^
    |
 help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
-error: `sort` could leave in `a.names` what is not a `NonEmpty`
-  --> type_condition_fields.dovy:30:5
-   |
-30 |     a.names.sort()
-   |     ^^^^^^^^^^^^^^
-   |
-help: a `NonEmpty` meets `it.count > 0`: change a copy and assign it back
 error: this is never a `Port`: it is 70000
   --> type_condition_fields.dovy:31:20
    |
@@ -110,4 +103,4 @@ error: this is never a `Port`: it is 0
    |                           ^
    |
 help: a `Port` meets `1 <= it and it <= 65535`
-error: could not compile `type_condition_fields`: 16 errors
+error: could not compile `type_condition_fields`: 15 errors

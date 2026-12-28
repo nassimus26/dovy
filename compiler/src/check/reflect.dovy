@@ -1625,7 +1625,7 @@ extend BodyCk {
             }
             if meta.kind == META_VARIANT_FIELD and name == "__told" {
                 let field = program.adts[meta.adt].variants[meta.variant].fields[meta.index]
-                return self.reflectTold(FieldPart(field.name, false), field.cond, args, start, end)
+                return self.reflectTold(self.variantPart(meta.adt, field.name), field.cond, args, start, end)
             }
             if meta.kind == META_FIELD and name == "skips" {
                 return self.reflectSkips(meta, args, start, end)
@@ -2749,7 +2749,7 @@ extend BodyCk {
                     let local = temp(vt)
                     stmts.add(Stmt(S_LET, local, items[k], -1))
                     if not vd.fields[k].whole().isNone {
-                        asking.add(HeldPart(FieldPart(vd.fields[k].name, false), vd.fields[k].whole(), local, vt))
+                        asking.add(HeldPart(self.variantPart(meta.adt, vd.fields[k].name), vd.fields[k].whole(), local, vt))
                     }
                     items[k] = self.localExpr(local, start, end)
                     trusted.add(items[k])

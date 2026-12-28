@@ -227,7 +227,7 @@ pub fun violations<T>(
 //     validation.checked([OnCreate]) { UserForm(id, name, password) }
 pub fun checked<T>(groups: List<Group>, body: () -> T): Result<T, ValidationErrors> {
     let broken = __Collected()
-    let of = made<T, T>(broken, body) ?? return Err(ValidationErrors(notedIn(broken)))
+    let of = made<T, T>(broken, body) ?? return Err(ValidationErrors(stopped<T>(broken)))
     let x = of[0]
     var found = if broken.any { brokenBy(x, broken) } else { [] }
     if groups.count > 0 and constrained<T>(0) {
@@ -288,7 +288,7 @@ pub fun __collects(): Bool = __collecting_()
 
 // `field` breaks the condition of its type `type` (32.2) with the value
 // `refused`, which may be told when `tells`.
-pub fun __unmet(field: String, message: String, type: String, refused: String, tells: Bool) {
+pub fun __unmet(field: String, message: String, type: String, refused: String, tells: Bool, owner: String) {
     __noteUnmet(
         __Broken(
             field,
@@ -299,12 +299,13 @@ pub fun __unmet(field: String, message: String, type: String, refused: String, t
             null,
         ),
     )
+    __noteUnmade(owner)
 }
 
 // The value of a `type` is not made, since fields break the conditions of
 // their types: ends the constructor's call, for `made` to give what they
 // break.
-pub fun __unmade(type: String) {
+pub fun __unmade(type: String): Never {
     __noteUnmade(type)
     fail("a `$type` is not made with fields that break the conditions of their types")
 }
@@ -369,24 +370,33 @@ pub fun __held<T>(body: () -> T): (T?, List<Violation>, List<(String, Int)>) {
 fun attempt<T>(broken: __Collected, body: () -> T): (T?, List<Violation>) {
     let read = made<T, T>(broken, body)
     if read == null {
-        let isPlaced = broken.scopes.count > 0 or broken.unmadeType == T.name
-        while broken.scopes.count > 0 {
-            __closeScope(broken)
-        }
-        // A value inside a `T` was not made by a function: its fields are
-        // told from the `T`.
-        let found = notedIn(broken)
-        return (
-            null,
-            inOrder<T>(if isPlaced then found else within<T>(found, broken.unmadeType))
-        )
+        return (null, inOrder<T>(stopped<T>(broken)))
     }
     let x = read[0]
     return (x, brokenBy(x, broken))
 }
 
+// What stopped a `T` from being made, told from the `T`.
+fun stopped<T>(broken: __Collected): List<Violation> {
+    let type = broken.unmadeType
+    let isPlaced = broken.scopes.count > 0 or T.name == type or T.name.startsWith("$type<")
+    while broken.scopes.count > 0 {
+        __closeScope(broken)
+    }
+    let found = notedIn(broken)
+    return if isPlaced then found else within<T>(found, type)
+}
+
 // `found`, in the order of the fields of a `T`, and of those inside them.
 fun inOrder<T>(found: List<Violation>): List<Violation> {
+    comptime if T.isNullable {
+        return inOrder<T.inner>(found)
+    } else {
+        return inFieldOrder<T>(found)
+    }
+}
+
+fun inFieldOrder<T>(found: List<Violation>): List<Violation> {
     if found.count < 2 {
         return found
     }
@@ -424,13 +434,14 @@ fun inOrder<T>(found: List<Violation>): List<Violation> {
 fun firstOf(path: String): String = path.split(".")[0].split("[")[0]
 
 // `found`, of a value of the type called `type` inside a `T`: under the
-// name of the field that holds it, when a single one has that type.
+// name of the field that holds it, when a single one has that type, and
+// else under the name of the type, which is no field of the `T`.
 fun within<T>(found: List<Violation>, type: String): List<Violation> {
     var out = found
     var fields = 0
     comptime if T.kind == Value or T.kind == Class {
         comptime for f in T.fields {
-            if f.type.name == type {
+            if f.type.name == type or f.type.name == "$type?" {
                 fields += 1
                 out = found
                 under(&out, 0, f.name)
@@ -438,7 +449,11 @@ fun within<T>(found: List<Violation>, type: String): List<Violation> {
         }
     } else {
     }
-    return if fields == 1 then out else found
+    if fields != 1 {
+        out = found
+        under(&out, 0, type)
+    }
+    return out
 }
 
 // Runs `body`, which may make values that break their constraints: they
@@ -449,7 +464,7 @@ pub fun collecting<R>(body: () -> R): R = __collect(__Collected(), body)
 // `T.checked(...)`: the value `body` makes, or everything it breaks.
 pub fun __checked<T>(body: () -> T): Result<T, ValidationErrors> {
     let broken = __Collected()
-    let x = made<T, T>(broken, body) ?? return Err(ValidationErrors(notedIn(broken)))
+    let x = made<T, T>(broken, body) ?? return Err(ValidationErrors(stopped<T>(broken)))
     if not broken.any {
         return Ok(x[0])
     }

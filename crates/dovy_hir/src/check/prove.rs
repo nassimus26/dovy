@@ -341,7 +341,8 @@ fn joined(a: &Ineq, b: &Ineq, p: i64, q: i64) -> Ineq {
 /// `held` without `place` (Fourier and Motzkin).
 fn without(held: &[Held], place: usize) -> Vec<Held> {
     let at = |h: &Held| h.ineq.terms.iter().find(|t| t.0 == place).map_or(0, |t| t.1);
-    let mut out: Vec<Held> = held.iter().filter(|h| at(h) == 0).cloned().collect();
+    let mut out: Vec<Held> = Vec::with_capacity(held.len());
+    out.extend(held.iter().filter(|h| at(h) == 0).cloned());
     for a in held.iter().filter(|h| at(h) > 0) {
         for b in held.iter().filter(|h| at(h) < 0) {
             hold(&joined(&a.ineq, &b.ineq, at(a), at(b)), a.from | b.from, &mut out);
@@ -424,7 +425,7 @@ fn collect(against: &Form, facts: &Facts) -> Result<Vec<usize>, &'static str> {
     // The facts of the places reached before were all taken.
     let mut reached = 0;
     loop {
-        let next = facts.list.0.naming(&places[reached..]);
+        let next = facts.list.naming(&places[reached..]);
         reached = places.len();
         let before = taken.len();
         for k in next {
@@ -507,7 +508,7 @@ pub(crate) struct Facts {
 /// them changes. A call of a predicate,
 /// numbered from [`CALLED`], has no entry: what looks for one reads all.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FactList(Rc<Indexed>);
+pub(crate) struct FactList(Option<Rc<Indexed>>);
 
 #[derive(Debug, Clone, Default)]
 struct Indexed {
@@ -523,7 +524,7 @@ impl std::ops::Deref for FactList {
     type Target = [Rc<Fact>];
 
     fn deref(&self) -> &[Rc<Fact>] {
-        &self.0.all
+        self.0.as_ref().map_or(&[], |x| &x.all)
     }
 }
 
@@ -531,7 +532,7 @@ impl FromIterator<Rc<Fact>> for FactList {
     fn from_iter<I: IntoIterator<Item = Rc<Fact>>>(facts: I) -> FactList {
         let mut out = Indexed::default();
         facts.into_iter().for_each(|f| out.push(f));
-        FactList(Rc::new(out))
+        FactList(Some(Rc::new(out)))
     }
 }
 
@@ -540,7 +541,8 @@ impl IntoIterator for FactList {
     type IntoIter = std::vec::IntoIter<Rc<Fact>>;
 
     fn into_iter(self) -> Self::IntoIter {
-        Rc::try_unwrap(self.0).map_or_else(|shared| shared.all.clone(), |own| own.all).into_iter()
+        let all = self.0.map(|x| Rc::try_unwrap(x).map_or_else(|shared| shared.all.clone(), |own| own.all));
+        all.unwrap_or_default().into_iter()
     }
 }
 
@@ -549,11 +551,22 @@ impl<'a> IntoIterator for &'a FactList {
     type IntoIter = std::slice::Iter<'a, Rc<Fact>>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.all.iter()
+        self.iter()
     }
 }
 
+/// A copy of `from` with room for a few more: what is copied is changed.
+fn with_room<T: Clone>(from: &[T]) -> Vec<T> {
+    let mut out = Vec::with_capacity(from.len() + 8);
+    out.extend_from_slice(from);
+    out
+}
+
 impl Indexed {
+    fn roomy(&self) -> Indexed {
+        Indexed { all: with_room(&self.all), last: with_room(&self.last), entries: with_room(&self.entries) }
+    }
+
     fn push(&mut self, f: Rc<Fact>) {
         for p in f.places().into_iter().filter(|&p| p < CALLED) {
             if self.last.len() <= p {
@@ -616,14 +629,14 @@ impl FactList {
         if n == self.len() {
             return self.clone();
         }
-        let from = &*self.0;
+        let Some(from) = self.0.as_ref().filter(|_| n > 0) else { return FactList::default() };
         let kept = from.entries.partition_point(|e| (e.1 as usize) < n);
         let mut last = from.last.clone();
         for &(p, _, before) in from.entries[kept..].iter().rev() {
             last[p as usize] = before;
         }
-        let (all, entries) = (from.all[..n].to_vec(), from.entries[..kept].to_vec());
-        FactList(Rc::new(Indexed { all, last, entries }))
+        let (all, entries) = (with_room(&from.all[..n]), with_room(&from.entries[..kept]));
+        FactList(Some(Rc::new(Indexed { all, last, entries })))
     }
 
     pub(crate) fn retain(&mut self, kept: impl FnMut(&Rc<Fact>) -> bool) {
@@ -634,7 +647,22 @@ impl FactList {
 
     /// The facts, no longer shared with a copy.
     fn own(&mut self) -> &mut Indexed {
-        Rc::make_mut(&mut self.0)
+        let own = self.0.get_or_insert_default();
+        if Rc::get_mut(own).is_none() {
+            *own = Rc::new(own.roomy());
+        }
+        Rc::make_mut(own)
+    }
+
+    /// The position of the first fact that `is` accepts, which names the
+    /// places that `g` does.
+    fn first(&self, g: &Form, is: impl Fn(&Form) -> bool) -> Option<usize> {
+        self.0.as_ref()?.first(g, is)
+    }
+
+    /// The positions of the facts that name one of `places`, in order.
+    fn naming(&self, places: &[usize]) -> Vec<usize> {
+        self.0.as_ref().map_or_else(Vec::new, |x| x.naming(places))
     }
 }
 
@@ -642,15 +670,18 @@ impl Facts {
     /// Records `f`; each part of an `and` is a fact of its own.
     pub(crate) fn add(&mut self, f: &Form) {
         let at = self.now;
-        match f.normal(true) {
-            Form::All(parts) => parts.into_iter().for_each(|form| self.add_one(Rc::new(Fact { form, at }))),
-            form => self.add_one(Rc::new(Fact { form, at })),
+        match f {
+            Form::All(parts) => parts.iter().for_each(|p| self.add(p)),
+            _ => match f.normal(true) {
+                Form::All(parts) => parts.into_iter().for_each(|form| self.add_one(Rc::new(Fact { form, at }))),
+                form => self.add_one(Rc::new(Fact { form, at })),
+            },
         }
     }
 
     /// Records `f`, one inequality or one choice in normal form.
     pub(crate) fn add_one(&mut self, f: Rc<Fact>) {
-        let old = self.list.0.first(&f.form, |old| match (&f.form, old) {
+        let old = self.list.first(&f.form, |old| match (&f.form, old) {
             (Form::One(i), Form::One(o)) => o.terms == i.terms,
             // The same choice twice would only double the cases.
             (Form::Any(_), Form::Any(_)) => *old == f.form,
@@ -674,7 +705,7 @@ impl Facts {
     pub(crate) fn change(&mut self, place: usize, by: Option<i128>) {
         let at = self.now;
         let mut gone = Vec::new();
-        for k in self.list.0.naming(&[place]) {
+        for k in self.list.naming(&[place]) {
             match by.and_then(|by| self.list[k].shifted(place, by)) {
                 // It names the same places.
                 Some(form) => self.list.own().all[k] = Rc::new(Fact { form, at }),
@@ -707,7 +738,7 @@ impl Facts {
     /// Whether `goal`, one inequality or one choice in normal form, is
     /// recorded, or a smaller bound of the same sum: the position.
     fn stated(&self, g: &Form) -> Option<usize> {
-        self.list.0.first(g, |f| match (f, g) {
+        self.list.first(g, |f| match (f, g) {
             (Form::One(f), Form::One(g)) => f.terms == g.terms && f.k <= g.k,
             (f, _) => f == g,
         })
@@ -721,19 +752,32 @@ impl Facts {
     /// Whether `goal` holds wherever the facts do: each part of an `and`
     /// is a query of its own, and all must be proved.
     pub(crate) fn prove(&self, goal: &Form) -> Proof {
-        match goal.normal(false) {
-            Form::All(parts) => {
-                let mut used = std::collections::BTreeSet::new();
-                for p in &parts {
-                    let r = self.prove_part(p);
-                    if !r.proved {
-                        return r;
-                    }
-                    used.extend(r.used);
-                }
-                Proof::by(used.into_iter().collect())
+        let mut used = Vec::new();
+        if let Some(stopped) = self.prove_parts(goal, &mut used) {
+            return stopped;
+        }
+        used.sort_unstable();
+        used.dedup();
+        Proof::by(used)
+    }
+
+    /// The first part of `goal` that is not proved, as its query ended; adds
+    /// what the proofs of the others leaned on to `used`.
+    fn prove_parts(&self, goal: &Form, used: &mut Vec<usize>) -> Option<Proof> {
+        let mut part = |p: &Form| {
+            let r = self.prove_part(p);
+            if !r.proved {
+                return Some(r);
             }
-            other => self.prove_part(&other),
+            used.extend(r.used);
+            None
+        };
+        match goal {
+            Form::All(parts) => parts.iter().find_map(|p| self.prove_parts(p, used)),
+            _ => match goal.normal(false) {
+                Form::All(parts) => parts.iter().find_map(part),
+                one => part(&one),
+            },
         }
     }
 
@@ -771,11 +815,11 @@ impl Facts {
         }
         // The last is taken first: the contrary, then the facts in the
         // order they were collected.
-        let mut todo: Vec<(&Form, u64)> =
-            taken.iter().enumerate().map(|(n, &k)| (&self.list[k].form, 1 << n)).rev().collect();
+        let mut todo: Vec<(&Form, u64)> = Vec::with_capacity(taken.len() + 4);
+        todo.extend(taken.iter().enumerate().map(|(n, &k)| (&self.list[k].form, 1 << n)).rev());
         todo.push((&against, 0));
         let mut search = Search::default();
-        if !search.closed(todo, Vec::new()) {
+        if !search.closed(todo, Vec::with_capacity(taken.len() + 4)) {
             return Proof::stopped(search.limit);
         }
         let mut used: Vec<usize> =
@@ -806,7 +850,7 @@ mod tests {
             facts.add(f);
         }
         assert_eq!(facts.list.len(), 2);
-        assert!(facts.list.0.last.len() <= 3);
+        assert!(facts.list.0.as_ref().unwrap().last.len() <= 3);
         assert!(facts.states(&called) && facts.states(&mixed));
         assert!(!facts.states(&at_least(CALLED + 2, 1)));
         facts.change(2, None);

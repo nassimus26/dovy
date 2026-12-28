@@ -66,7 +66,7 @@ fun main(): Result<Unit> {
     print(ZipReader.of("not a zip at all".bytes()))
 
     // Written, read back, from a file too.
-    let dir = fs.join(os.tempDir(), "dovy-zip-conformance")
+    let dir = fs.join(os.tempDir(), "dovy-zip-conformance-${__wallNanos()}")
     fs.removeAll(dir)?
     fs.createDir(dir, parents = true)?
     let path = fs.join(dir, "w.zip")

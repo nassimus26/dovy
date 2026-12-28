@@ -29,7 +29,14 @@ internal value Listed(report: Int = -1, unproved: Int = -1)
 // What is known at the call at `start..end` of the function `from`, once its
 // arguments are computed: `args` holds, by parameter, those that are given
 // and known.
-internal value KnownCall(from: Int, file: Int, start: Int, end: Int, facts: Known, args: List<Linear?>)
+internal value KnownCall(
+    from: Int,
+    file: Int,
+    start: Int,
+    end: Int,
+    facts: Known,
+    args: List<Linear?>,
+)
 
 // What a check still needs, or null when that is not said by the parameters
 // alone, and where it is listed.
@@ -38,7 +45,9 @@ internal value WaitingCheck(left: List<Form>?, listed: Listed)
 extend Checker {
     // Whether the calls of `f` can prove its checks.
     internal fun asksCallers(f: Int): Bool {
-        if (cx.onlyChecked and cx.factsOf == null and cx.unproved == "allow") or incr != null or not self.isPrivateFun(f) {
+        if (
+            cx.onlyChecked and cx.factsOf == null and cx.unproved == "allow"
+        ) or incr != null or not self.isPrivateFun(f) {
             return false
         }
         let clauses = program.contracts[f] ?? return true

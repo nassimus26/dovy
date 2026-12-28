@@ -14,13 +14,13 @@ import hir.{AdtKind, Within, partsOf, bindingsOf, withBound}
 value PlaceStep(text: String, local: Int = -1)
 
 // What is done with a value that does not meet its condition: the local
-// `met` becomes `false`, or, with -1, a decoder is told of the place
-// `path`.
-value EachAct(met: Int, path: List<PlaceStep>, hidden: Bool) {
+// `met` becomes `false`, or a decoder is told of the place `path` in the
+// field `part`.
+value EachAct(met: Int, path: List<PlaceStep>, part: FieldPart?) {
     internal fun inside(step: PlaceStep): EachAct {
         var to = path
         to.add(step)
-        return EachAct(met, to, hidden)
+        return EachAct(met, to, part)
     }
 }
 
@@ -39,7 +39,7 @@ extend BodyCk {
         let met = temp(BOOL)
         body.locals[met].mutable = true
         var stmts = [Stmt(S_LET, met, self.boolExpr(true, start, end), -1)]
-        for s in self.each(v, t, w, EachAct(met, [], false), start, end) {
+        for s in self.each(v, t, w, EachAct(met, [], null), start, end) {
             stmts.add(s)
         }
         let read = self.localExpr(met, start, end)
@@ -65,7 +65,7 @@ extend BodyCk {
     // Tells a decoder of each value inside `v`, the field `part`, that
     // breaks its condition.
     internal fun eachNoted(part: FieldPart, v: Int, t: Type, w: Within, start: Int, end: Int): List<Stmt> =
-        self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part.hidden), start, end)
+        self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part), start, end)
 
     fun each(v: Int, t: Type, w: Within, act: EachAct, start: Int, end: Int): List<Stmt> {
         var out: List<Stmt> = []
@@ -217,7 +217,8 @@ extend BodyCk {
     fun testedOnce(v: Int, t: Type, c: Int, act: EachAct, start: Int, end: Int): Stmt? {
         let cond = program.conds[c]
         let test = self.testOf(v, t, cond, start, end)
-        if act.met >= 0 {
+        let part = act.part
+        if part == null {
             let no = self.boolExpr(false, start, end)
             let target = self.localExpr(act.met, start, end)
             let broken = alloc(E_UNARY, BOOL, start, end)
@@ -240,6 +241,6 @@ extend BodyCk {
         let name = alloc(E_INTERP, STR, start, end)
         name.items = items
         name.texts = texts
-        return self.noteUnmetAt(body.exprs.count - 1, act.hidden, v, t, test, cond, start, end)
+        return self.noteUnmetAt(body.exprs.count - 1, part, v, t, test, cond, start, end)
     }
 }

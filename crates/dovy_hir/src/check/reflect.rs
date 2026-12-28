@@ -12,8 +12,8 @@ use super::{BodyCk, Expect, Loop, child, ensure_body, late};
 use crate::collect::{Cx, Item, RetState, Vis};
 use crate::comptime::{Interp, V};
 use crate::formats::last_name;
-use crate::within::Within;
 use crate::reflect::{EXPANSION_LIMIT, Expansion, NESTING_LIMIT, Site};
+use crate::within::Within;
 use crate::{AdtId, AdtKind, ExprId, ExprKind, FuncDef, FuncId, Lit, PatKind, Stmt, TraitRef, Ty};
 
 /// Something that exists only while the compiler checks the program.
@@ -1470,7 +1470,7 @@ impl BodyCk<'_> {
                 }
                 (Meta::VariantField { adt, variant, index, .. }, "__told") => {
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].clone();
-                    let part = super::unmet::Part { name: field.name, hidden: false };
+                    let part = self.variant_part(adt, field.name);
                     self.reflect_told(part, field.cond, args, range)
                 }
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
@@ -1842,7 +1842,7 @@ impl BodyCk<'_> {
                 if !asks[*index].is_none() {
                     let whole = asks[*index].clone();
                     let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[*index].name.clone();
-                    let part = super::unmet::Part { name: field, hidden: false };
+                    let part = self.variant_part(adt, field);
                     parts.push(super::unmet::HeldPart { part, whole, local, ty });
                 }
                 *e = self.alloc(ExprKind::Local(local), ty, range);

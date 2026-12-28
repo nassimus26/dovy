@@ -16,7 +16,7 @@ enum Act {
     /// The local becomes `false`.
     Clears(LocalId),
     /// A decoder is told, of this place.
-    Notes(Vec<Step>, bool),
+    Notes(Vec<Step>, Part),
 }
 
 #[derive(Clone)]
@@ -29,10 +29,10 @@ enum Step {
 impl Act {
     fn then(&self, step: Step) -> Act {
         match self {
-            Act::Notes(path, hidden) => {
+            Act::Notes(path, part) => {
                 let mut path = path.clone();
                 path.push(step);
-                Act::Notes(path, *hidden)
+                Act::Notes(path, part.clone())
             }
             act => act.clone(),
         }
@@ -63,7 +63,7 @@ impl BodyCk<'_> {
     /// Tells a decoder of each value inside `v`, the field `part`, that
     /// breaks its condition.
     pub(super) fn each_noted(&mut self, part: &Part, v: LocalId, ty: Ty, w: &Within, range: TextRange) -> Vec<Stmt> {
-        let act = Act::Notes(vec![Step::Text(part.name.clone())], part.hidden);
+        let act = Act::Notes(vec![Step::Text(part.name.clone())], part.clone());
         self.each(v, ty, w, &act, range)
     }
 
@@ -196,7 +196,7 @@ impl BodyCk<'_> {
                 let then = self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range);
                 Some(Stmt::Expr(self.alloc(ExprKind::If { cond: broken, then, els: None }, Ty::Unit, range)))
             }
-            Act::Notes(path, hidden) => {
+            Act::Notes(path, part) => {
                 let mut parts = Vec::new();
                 for step in path {
                     match step {
@@ -212,7 +212,7 @@ impl BodyCk<'_> {
                     }
                 }
                 let name = self.alloc(ExprKind::Interp(parts), Ty::Str, range);
-                self.note_unmet_at((name, *hidden), (v, ty), test, &cond, range)
+                self.note_unmet_at((name, part), (v, ty), test, &cond, range)
             }
         }
     }
