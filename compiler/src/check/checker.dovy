@@ -1518,6 +1518,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if node >= 0 {
                 let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
                 let keyed = travellingKey(root, node)
+                self.holdResult(keyed)
                 finishInferred(keyed)
                 body.root = keyed
             }

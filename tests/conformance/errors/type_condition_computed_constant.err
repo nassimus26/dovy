@@ -1,0 +1,8 @@
+error: computing `MADE` at compile time stopped here: this is not a `Low`, which meets `1 <= it and it <= 65535 and it < 1024`: it is 1200
+  --> type_condition_computed_constant.dovy:10:19
+   |
+10 | const MADE: Low = twice(600)
+   |                   ^^^^^^^^^^
+   |
+help: a `const` is computed by the compiler; use a function for a value known only at run time
+error: could not compile `type_condition_computed_constant`: 1 error
