@@ -117,11 +117,10 @@ fn a_recording_holds_no_hidden_setting() {
     );
 
     std::fs::write(dir.join("given/dev"), "# mine\nAPP_LOCAL=dev-secret\n").unwrap();
-    let password = Path::new("secrets").join("password").display().to_string();
-    let given = format!(
-        ".env=@dev\nAPP_TOKEN=env-secret\n{password}=file-secret\npin.txt=named-secret\nAPP_WORDS_0=first-word\nAPP_WORDS_1=second-word\n"
-    );
-    std::fs::write(dir.join("given/all"), &given).unwrap();
+    // A file by the name the program read it under, which has `/` on every
+    // system.
+    let given = ".env=@dev\nAPP_TOKEN=env-secret\nsecrets/password=file-secret\npin.txt=named-secret\nAPP_WORDS_0=first-word\nAPP_WORDS_1=second-word\n";
+    std::fs::write(dir.join("given/all"), given).unwrap();
     let again = dovy(&dir, &["replay", "t.dovytrace", "--secrets", "given/all"], &dev);
     assert!(again.status.success(), "{}", text(&again.stderr));
     assert_eq!(text(&again.stdout), out);
