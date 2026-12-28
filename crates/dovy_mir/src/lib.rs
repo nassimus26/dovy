@@ -17,6 +17,7 @@
 pub mod counts;
 pub mod effects;
 mod lambdas;
+mod lent;
 mod letgo;
 mod lockorder;
 pub mod lower;

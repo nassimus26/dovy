@@ -2430,8 +2430,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     if !declare(&mut cx, file, &name, range) {
                         continue;
                     }
+                    let mut cond = None;
                     let (ret, state) = match written_type(&decl) {
-                        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+                        Some(t) => {
+                            let (t, c) = cx.resolve_with_cond(file, &t, None);
+                            cond = c;
+                            (t, RetState::Known)
+                        }
                         None => {
                             if matches!(vis_of(&decl), Vis::Pub | Vis::PubRead) {
                                 cx.error(
@@ -2454,6 +2459,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         generics: Vec::new(),
                     };
                     let id = cx.add_func(def, Source::Const { file, node: decl.clone() }, state);
+                    keep_cond(&mut cx, id, cond, false);
                     annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Constant);
                     cx.insert_item(file, name, Item::Const(id));
                 }
@@ -3588,8 +3594,13 @@ pub(crate) fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     if !declare(cx, file, &name, range) {
         return;
     }
+    let mut cond = None;
     let (ret, state) = match written_type(decl) {
-        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        Some(t) => {
+            let (t, c) = cx.resolve_with_cond(file, &t, None);
+            cond = c;
+            (t, RetState::Known)
+        }
         None => {
             if matches!(vis_of(decl), Vis::Pub | Vis::PubRead) {
                 cx.error(
@@ -3618,6 +3629,8 @@ pub(crate) fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     };
     let init = cx.add_func(def(format!("{name}.init")), Source::Lazy { file, node: decl.clone() }, state);
     let getter = cx.add_func(def(name.clone()), Source::LazyGetter { file, node: decl.clone(), init }, state);
+    keep_cond(cx, init, cond, false);
+    keep_cond(cx, getter, cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     cx.insert_item(file, name, Item::Const(getter));
 }
@@ -5081,8 +5094,13 @@ fn setter(
 /// one is; a lazy value once, on first use, as a top-level `lazy let`.
 fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: &str, lazy: bool) -> FuncId {
     let (name, range) = name_of(m).expect("checked by the caller");
+    let mut cond = None;
     let (ret, state) = match written_type(m) {
-        Some(t) => (cx.resolve_type(file, &t, Some(adt)), RetState::Known),
+        Some(t) => {
+            let (t, c) = cx.resolve_with_cond(file, &t, Some(adt));
+            cond = c;
+            (t, RetState::Known)
+        }
         None => {
             if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
                 let how = if lazy { "static lazy let" } else { "static const" };
@@ -5109,11 +5127,14 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
     let full = format!("{adt_name}.{name}");
     if !lazy {
         let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        keep_cond(cx, id, cond, false);
         annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
         return id;
     }
     let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
     let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    keep_cond(cx, init, cond, false);
+    keep_cond(cx, getter, cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     getter
 }
@@ -5124,8 +5145,13 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
 fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: bool) -> FuncId {
     let (name, range) = name_of(m).expect("checked by the caller");
     let scope = std::mem::take(&mut cx.scope);
+    let mut cond = None;
     let (ret, state) = match written_type(m) {
-        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        Some(t) => {
+            let (t, c) = cx.resolve_with_cond(file, &t, None);
+            cond = c;
+            (t, RetState::Known)
+        }
         None => {
             if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
                 let how = if lazy { "static lazy let" } else { "static const" };
@@ -5153,11 +5179,14 @@ fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: boo
     let full = format!("{tname}.{name}");
     if !lazy {
         let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        keep_cond(cx, id, cond, false);
         annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
         return id;
     }
     let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
     let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    keep_cond(cx, init, cond, false);
+    keep_cond(cx, getter, cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     getter
 }

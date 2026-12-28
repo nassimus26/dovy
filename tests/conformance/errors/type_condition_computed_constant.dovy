@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A constant whose type has a condition (32.2), computed by a function:
+// the compiler finds the value, and that it does not meet the condition.
+
+type Port = Int where 1 <= it and it <= 65535
+type Low = Port where it < 1024
+
+const MADE: Low = twice(600)
+
+fun twice(n: Int): Int {
+    var out = n
+    for i in 0..<1 {
+        out += n + i
+    }
+    return out
+}
+
+fun low(p: Low): Int = p
+
+fun main() {
+    print(low(5))
+}
