@@ -1,0 +1,10 @@
+error: lock-order cycle: `Store` → `Log` → `Store`
+  --> locks_known_functions.dovy:13:49
+   |
+13 |         let steps: List<() -> Unit> = [quiet(), adder(log)]
+   |                                                 ^^^^^^^^^^
+   |
+help: Store.all holds Store and calls adder → Log.add
+main holds Log and calls Store.add
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `locks_known_functions`: 1 error
