@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapters 11.6 and 34.9: a lambda let go of under a lock, or in a function
+// that may not allocate, counts for what it holds.
+shared class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+class Text(pub let n: Int) : Closeable {
+    pub fun close() {
+        print("closed ${n * 2}")
+    }
+}
+
+fun mk(n: Int): shared () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+fun text(n: Int): () -> Int {
+    let t = Text(n)
+    return { t.n }
+}
+
+fun ok(n: Int): shared () -> Int {
+    return { n }
+}
+
+fun zero(): Int = 0
+
+shared class Locked {
+    var f: shared () -> Int = ok(1)
+    var all: List<shared () -> Int> = []
+
+    pub fun set(g: shared () -> Int) {
+        f = g
+    }
+
+    pub fun swap(g: inout shared () -> Int) {
+        g = ok(2)
+    }
+
+    pub fun add(g: shared () -> Int) {
+        all.add(g)
+    }
+
+    pub fun clear() {
+        all.clear()
+    }
+}
+
+@NoAlloc
+fun noAlloc(f: inout () -> Int) {
+    f = zero
+}
+
+@NoAlloc
+fun noAllocList(fs: inout List<() -> Int>) {
+    fs.clear()
+}
+
+fun main() {
+    let l = Locked()
+    l.set(mk(1))
+    var f = mk(2)
+    l.swap(&f)
+    l.add(mk(3))
+    l.clear()
+    var g = text(1)
+    noAlloc(&g)
+    var fs = [text(1)]
+    noAllocList(&fs)
+}

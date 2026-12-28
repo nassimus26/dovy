@@ -14,9 +14,10 @@ use dovy_syntax::SyntaxNode;
 use super::{Flow, Key, Linear, Stamps, Unnamed, is_temp};
 use crate::check::BodyCk;
 use crate::collect::Source;
+use crate::contracts::kinds::enum_of;
 use crate::contracts::{Asks, Named};
 use crate::facts_report;
-use crate::{AdtKind, ExprId, ExprKind, FuncId, FuncKind, Lit, LocalId, Ty};
+use crate::{AdtKind, BinOp, ExprId, ExprKind, FuncId, FuncKind, Lit, LocalId, Ty};
 
 /// A part of a value, a number, a count, or a yes or a no, that is known.
 #[derive(Clone)]
@@ -50,12 +51,19 @@ impl Parts {
         let mut out = Parts::default();
         let mut ask = |l: LocalId, a: Asked| {
             let all = out.asked.entry(l).or_default();
-            if (!a.path.is_empty() || a.asks.yes_or_no()) && !all.contains(&a) {
+            if (!a.path.is_empty() || a.asks.of_kind()) && !all.contains(&a) {
                 all.push(a);
             }
         };
         for at in 0..ck.body.exprs.len() {
             let e = ExprId(at as u32);
+            if flags {
+                for (of, asks, ty) in kinds_asked(ck, e) {
+                    if let Some((l, path)) = path_of(ck, of) {
+                        ask(l, Asked { path, asks, ty });
+                    }
+                }
+            }
             if flags && let Some((of, asks, _)) = question(ck, e) {
                 if let Some((l, path)) = path_of(ck, of) {
                     ask(l, Asked { path, asks, ty: Ty::Bool });
@@ -79,7 +87,7 @@ impl Parts {
                         receiver.iter().map(|r| (on, ck.object_of(*r))).chain(args.iter().copied()).collect();
                     for n in ck.cx.hir.contracts.get(func).into_iter().flatten().flat_map(|c| &c.named) {
                         let Some(a) = all.iter().find(|a| Some(a.0) == n.param) else { continue };
-                        if let Some((l, path)) = path_of(ck, a.1) {
+                        if let Some((l, path)) = path_of(ck, seen_as(ck, a.1, n.asks)) {
                             ask(l, below(&path, n));
                         }
                     }
@@ -91,7 +99,7 @@ impl Parts {
             for n in ck.cx.hir.contracts.get(&p.func).into_iter().flatten().flat_map(|c| &c.named) {
                 let Some((l, value)) = n.param.and_then(|i| p.args[i]) else { continue };
                 ask(l, below(&[], n));
-                if let Some((l, path)) = path_of(ck, value) {
+                if let Some((l, path)) = path_of(ck, seen_as(ck, value, n.asks)) {
                     ask(l, below(&path, n));
                 }
             }
@@ -122,10 +130,42 @@ fn below(path: &[usize], n: &Named) -> Asked {
 pub(super) fn question(ck: &BodyCk, e: ExprId) -> Option<(ExprId, Asks, bool)> {
     match *ck.kind(e) {
         ExprKind::IsNull { value, negated } => Some((value, Asks::Null, negated)),
+        ExprKind::TypeTest { value, target, negated } => Some((value, Asks::Is(target), negated)),
         ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Call { .. } if ck.ty(e) == Ty::Bool => {
             Some((e, Asks::Flag, false))
         }
         _ => None,
+    }
+}
+
+/// The values whose kind the test or the `match` `e` asks for, and what it
+/// asks, with the type of the answer.
+fn kinds_asked(ck: &BodyCk, e: ExprId) -> Vec<(ExprId, Asks, Ty)> {
+    let of = |x: ExprId| {
+        let ty = ck.ty(x);
+        match ty {
+            Ty::Bool => Some((x, Asks::Flag, ty)),
+            Ty::Nullable(_) => Some((x, Asks::Null, Ty::Bool)),
+            _ => enum_of(&ck.cx.hir, ty).map(|_| (x, Asks::Variant, ty)),
+        }
+    };
+    match *ck.kind(e) {
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) => [a, b].into_iter().filter_map(of).collect(),
+        ExprKind::Match { scrutinee: Some(x), .. } | ExprKind::Matches { value: x, .. } => of(x).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What `e` is before it is seen as another type, where that changes
+/// nothing to what `asks` asks of it.
+fn seen_as(ck: &BodyCk, e: ExprId, asks: Asks) -> ExprId {
+    let mut at = e;
+    loop {
+        at = match (ck.kind(at), asks) {
+            (ExprKind::NonNull(x), Asks::Flag | Asks::Variant | Asks::Is(_)) => *x,
+            (ExprKind::Lift(x) | ExprKind::Upcast(x) | ExprKind::Downcast(x), Asks::Is(_)) => *x,
+            _ => return at,
+        };
     }
 }
 
@@ -157,7 +197,7 @@ fn path_of(ck: &BodyCk, e: ExprId) -> Option<(LocalId, Vec<usize>)> {
 impl Flow<'_, '_> {
     /// The part of the variable `l` that `n` names of what is at `path`.
     pub(super) fn part(&mut self, l: LocalId, path: &[usize], n: &Named) -> Option<Linear> {
-        if path.is_empty() && n.path.is_empty() && !n.asks.yes_or_no() {
+        if path.is_empty() && n.path.is_empty() && !n.asks.of_kind() {
             return self.read(l, self.ck.body.locals[l.0 as usize].ty);
         }
         let a = below(path, n);
@@ -178,6 +218,8 @@ impl Flow<'_, '_> {
             Asks::Count => self.place_held(Key::FieldCount(l, path), Ty::Unit, cond),
             Asks::Flag => self.place(Key::Flag(l, path), 0, 1),
             Asks::Null => self.place(Key::Null(l, path), 0, 1),
+            Asks::Variant => self.place_held(Key::Variant(l, path), a.ty, None),
+            Asks::Is(t) => self.place(Key::Is(l, path, t), 0, 1),
         };
         if self.places[p].seen.is_none() && self.places[p].named.is_empty() {
             let local = &self.ck.body.locals[l.0 as usize];
@@ -188,6 +230,7 @@ impl Flow<'_, '_> {
 
     /// The part of the value of `e` that `n` names.
     pub(super) fn part_in(&mut self, e: ExprId, n: &Named) -> Option<Linear> {
+        let e = if n.path.is_empty() { seen_as(self.ck, e, n.asks) } else { e };
         if let Some((l, path)) = path_of(self.ck, e) {
             return self.part(l, &path, n);
         }
@@ -195,8 +238,9 @@ impl Flow<'_, '_> {
             let sure = |yes: bool| Some(Linear::constant(yes.into()));
             match *self.ck.kind(e) {
                 ExprKind::Lit(Lit::Bool(b)) => return sure(b),
-                ExprKind::Lit(Lit::Null) => return sure(true),
-                ExprKind::Lift(_) => return sure(false),
+                // Null is of no type.
+                ExprKind::Lit(Lit::Null) => return sure(n.asks == Asks::Null),
+                ExprKind::Lift(_) if n.asks == Asks::Null => return sure(false),
                 _ => {}
             }
         }
@@ -213,12 +257,25 @@ impl Flow<'_, '_> {
 
     /// What `asks` says of the value of `e`.
     pub(super) fn asked_part(&mut self, e: ExprId, asks: Asks) -> Option<Linear> {
-        self.part_in(e, &whole(asks))
+        self.part_in(e, &self.whole_of(e, asks))
+    }
+
+    /// The same, or a place of its own when nothing is known of it.
+    pub(super) fn asked_or_new(&mut self, e: ExprId, asks: Asks) -> Linear {
+        self.part_or_new(e, &self.whole_of(e, asks))
+    }
+
+    fn whole_of(&self, e: ExprId, asks: Asks) -> Named {
+        if asks == Asks::Variant {
+            return named(&Asked { path: Vec::new(), asks, ty: self.ck.ty(e) });
+        }
+        whole(asks)
     }
 
     /// The value of `e`, just computed: whether it is true, or null, is
     /// kept, whatever changes after.
     pub(super) fn note_asked(&mut self, e: ExprId) {
+        self.note_kind(e);
         let asks = match self.ck.ty(e) {
             Ty::Bool => Asks::Flag,
             Ty::Nullable(_) => Asks::Null,
@@ -420,12 +477,12 @@ impl Flow<'_, '_> {
     pub(super) fn fields_given(&mut self, func: FuncId, args: &[(usize, ExprId)]) -> Vec<(Named, Linear, Stamps)> {
         let mut out: Vec<(Named, Linear, Stamps)> = Vec::new();
         for n in self.ck.clauses(func, true).into_iter().flat_map(|c| c.named) {
-            let Some(i) = n.param.filter(|_| !n.path.is_empty() || n.asks.yes_or_no()) else { continue };
+            let Some(i) = n.param.filter(|_| !n.path.is_empty() || n.asks.of_kind()) else { continue };
             let Some(&(_, a)) = args.iter().find(|a| a.0 == i) else { continue };
             if self.ck.takes_inout(func, i) || out.iter().any(|o| o.0.same(&n)) {
                 continue;
             }
-            if path_of(self.ck, a).is_some()
+            if path_of(self.ck, seen_as(self.ck, a, n.asks)).is_some()
                 && let Some(v) = self.part_in(a, &n)
             {
                 let stamps = self.stamps_of(&v);
@@ -444,10 +501,10 @@ impl Flow<'_, '_> {
         inout: bool,
         given: &[(Named, Linear, Stamps)],
     ) -> Option<Linear> {
-        if path_of(self.ck, a).is_none() {
+        if path_of(self.ck, seen_as(self.ck, a, n.asks)).is_none() {
             return if inout {
                 None
-            } else if n.asks.yes_or_no() {
+            } else if n.asks.of_kind() {
                 self.part_in(a, n)
             } else {
                 self.known(a, &n.path, n.asks)

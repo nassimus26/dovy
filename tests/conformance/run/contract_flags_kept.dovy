@@ -167,7 +167,7 @@ fun main() {
     tried("match") {
         let a = "4".toInt()
         match a {
-            null -> filled(a)
+            null -> 0
             else -> filled(a)
         }
     }

@@ -8,7 +8,7 @@
 // crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, UNIT, BOOL, STR, NEVER}
-import hir.{AdtKind, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, Within, paramWhole}
+import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, Within, paramWhole}
 
 // An argument of a constructor held in a temporary: its position, the
 // local, and its type.
@@ -445,9 +445,13 @@ extend BodyCk {
     // the name of its type.
     fun placeLets(e: Int, made: Int) {
         let call = body.exprs[made]
-        if call.kind != E_CALL or not self.asksOrMakes(made) or ck.validationFunc("__enter") < 0 {
+        if call.kind != E_CALL or program.funcs[call.a].kind != FuncKind.Ctor {
             return
         }
+        if not program.fieldConds or ck.validationFunc("__enter") < 0 {
+            return
+        }
+        let owner = types.adtOf(call.ty)
         var placed: List<Stmt> = []
         for s in body.exprs[e].stmts {
             if s.kind != S_LET or s.b < 0 or s.b == made or not self.holdsMade(s.b) {
@@ -455,15 +459,20 @@ extend BodyCk {
                 continue
             }
             let x = body.exprs[s.b]
+            // One that goes to no field: what it breaks has no path from the
+            // `owner`.
             var name = show(x.ty)
+            var of = ""
             for k in 0..<call.items.count {
                 let given = body.exprs[self.unlifted(call.items[k])]
                 if given.kind == E_LOCAL and given.a == s.a {
                     name = program.funcs[call.a].params[call.places[k]].name
+                    of = self.ownType(s.b)
                     break
                 }
             }
-            self.enter(&placed, name, x.start, x.end)
+            tellAll(s.b)
+            self.enter(&placed, name, of, owner, x.start, x.end)
             placed.add(s)
             self.leave(&placed, x.start, x.end)
         }
@@ -491,7 +500,11 @@ extend BodyCk {
         if x.kind != E_CALL or x.b >= 0 or program.funcs[x.a].kind != FuncKind.Ctor {
             return false
         }
-        return x.items.any { a -> asks.any { k -> k.target == a } or self.asksOrMakes(a) or self.returnsParts(a) }
+        return x.items.any { a ->
+            asks.any { k -> k.target == a } or self.asksOrMakes(a) or (
+                program.fieldConds and self.holdsMade(a) and self.asksInside(body.exprs[a].ty)
+            )
+        }
     }
 
     // Whether `e` calls a function that gives a value of a type with a
@@ -513,6 +526,7 @@ extend BodyCk {
     fun toldCall(e: Int, maybe: Bool): Expr {
         let x = body.exprs[e]
         let (start, end) = (x.start, x.end)
+        let owner = types.adtOf(x.ty)
         var stmts: List<Stmt> = []
         var held: List<HeldArg> = []
         var given: List<Int> = []
@@ -534,13 +548,14 @@ extend BodyCk {
                 continue
             }
             if self.asksOrMakes(a) {
+                let of = self.ownType(a)
                 let inside = self.unlifted(a)
                 let asked = body.exprs[inside].ty
                 let some = types.nullable(asked)
                 body.exprs.add(self.toldCall(inside, true))
                 let made = body.exprs.count - 1
                 let tried = temp(some)
-                self.enter(&stmts, name, arg.start, arg.end)
+                self.enter(&stmts, name, of, owner, arg.start, arg.end)
                 stmts.add(Stmt(S_LET, tried, made, -1))
                 self.leave(&stmts, arg.start, arg.end)
                 let there = Expr(E_NON_NULL, asked, arg.start, arg.end)
@@ -553,7 +568,7 @@ extend BodyCk {
                     (call.kind == E_CALL and program.funcs[call.a].kind == FuncKind.Ctor) or self.returnsParts(a)
                 let holds = isMade or self.holdsMade(a)
                 if holds {
-                    self.enter(&stmts, name, arg.start, arg.end)
+                    self.enter(&stmts, name, self.ownType(a), owner, arg.start, arg.end)
                 }
                 stmts.add(Stmt(S_LET, local, a, -1))
                 if holds {
@@ -661,11 +676,87 @@ extend BodyCk {
         return last
     }
 
-    // `__enter("name")`.
-    fun enter(stmts: inout List<Stmt>, name: String, start: Int, end: Int) {
+    // The type whose values, made while `e` is computed, are `e` itself or an
+    // element of it: what one breaks is then told under the field `e` is
+    // for. Empty when one of them may as well be a part of `e`.
+    fun ownType(of: Int): String {
+        let e = self.unlifted(of)
+        let x = body.exprs[e]
+        var t = x.ty
+        while true {
+            t = types.inner(t) ?? break
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return ""
+        }
+        // The compiler sees what a constructor is given.
+        let name = program.adts[adt].name
+        if x.kind == E_CALL and x.b < 0 and self.makesFields(x.a) and types.adtOf(program.funcs[x.a].ret) == adt {
+            return name
+        }
+        var own = adt
+        if ck.cx.adtPkg(adt) == ck.cx.preludePkg() and ["List", "Set", "Map"].contains(name) {
+            let args = types.argsOf(t)
+            own = if args.isEmpty then -1 else types.adtOf(args[args.count - 1])
+        }
+        return if own < 0 or self.mayHoldItself(own) then "" else program.adts[own].name
+    }
+
+    // Whether a value of `adt` may be a part of another one.
+    fun mayHoldItself(adt: Int): Bool {
+        let own = self.fieldsOf(adt).map { f -> f.ty }
+        return self.anyPart(own, { a -> a < 0 or a == adt or program.adts[a].open })
+    }
+
+    // Whether a type with a condition on a field is part of `t`.
+    fun asksInside(t: Type): Bool =
+        self.anyPart([t], { a -> a >= 0 and self.fieldsOf(a).any { f -> not f.whole().isNone } })
+
+    fun fieldsOf(adt: Int): List<FieldDef> {
+        var out = program.adts[adt].fields
+        for v in program.adts[adt].variants {
+            out.addAll(v.fields)
+        }
+        return out
+    }
+
+    // Whether `test` holds for one of the types that values of the types
+    // `from` are made of; it is asked of -1 for a trait's.
+    fun anyPart(from: List<Type>, test: (Int) -> Bool): Bool {
+        var seen: List<Int> = []
+        var todo = from
+        while todo.count > 0 {
+            let t = todo.removeLast() ?? break
+            let inner = types.inner(t)
+            let a = types.adtOf(t)
+            if inner != null {
+                todo.add(inner)
+            } else if t.kind == TypeKind.Dyn {
+                if test(-1) {
+                    return true
+                }
+            } else if a >= 0 {
+                todo.addAll(types.argsOf(t))
+                if not seen.contains(a) {
+                    if test(a) {
+                        return true
+                    }
+                    seen.add(a)
+                    todo.addAll(self.fieldsOf(a).map { f -> f.ty })
+                }
+            }
+        }
+        return false
+    }
+
+    // `__enter("name", "Address", "Link")`: the field `name` of an `owner` is
+    // made of an `of`.
+    fun enter(stmts: inout List<Stmt>, name: String, of: String, owner: Int, start: Int, end: Int) {
         let f = ck.validationFunc("__enter")
         if f >= 0 {
-            stmts.add(exprStmt(self.plainCall(f, [self.strExpr(name, start, end)], UNIT, start, end)))
+            let args = [name, of, program.adts[owner].name].map { n -> self.strExpr(n, start, end) }
+            stmts.add(exprStmt(self.plainCall(f, args, UNIT, start, end)))
         }
     }
 

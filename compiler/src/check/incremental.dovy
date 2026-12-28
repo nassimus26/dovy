@@ -753,6 +753,9 @@ internal fun movedBody(body: Body, delta: Int): Body {
     out.proved = body.proved
     out.settled = body.settled
     out.neverTaken = body.neverTaken
+    out.known = body.known.map { k ->
+        KnownRead(k.start + delta, k.end + delta, k.facts.map { f -> (f.0, f.1 + delta) })
+    }
     out.lateLocals = body.lateLocals
     for l in body.locals {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)

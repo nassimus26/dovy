@@ -1,0 +1,218 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: a lambda let go of by a collection, or given back by a call
+// of a function value, counts for what it holds.
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+fun reader(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+class Keeper {
+    internal var all: List<() -> Int> = []
+    internal var named: Map<String, List<() -> Int>> = [:]
+    internal var one: (() -> Int)? = null
+
+    @NoSuspend
+    internal fun clear() {
+        all = []
+    }
+
+    @NoSuspend
+    internal fun forget(name: String) {
+        let _ = named.remove(name)
+    }
+}
+
+@NoSuspend
+fun nested(): Int {
+    var fs: List<List<() -> Int>> = []
+    fs.add([reader(1)])
+    return fs.count
+}
+
+@NoSuspend
+fun wholeList(): Int {
+    var fs: List<() -> Int> = []
+    fs.addAll([reader(1)])
+    return fs.count
+}
+
+@NoSuspend
+fun replaced(): Int {
+    var fs: List<() -> Int> = [{ 0 }]
+    fs[0] = reader(1)
+    fs[0] = { 1 }
+    return fs.count
+}
+
+fun fill(fs: inout List<() -> Int>) {
+    fs.add(reader(2))
+}
+
+@NoSuspend
+fun byInout(): Int {
+    var fs: List<() -> Int> = []
+    fill(&fs)
+    return fs.count
+}
+
+fun giveAll(): List<() -> Int> = [reader(1)]
+
+@NoSuspend
+fun given(): Int = giveAll().count
+
+@NoSuspend
+fun captured(): Int {
+    var fs: List<() -> Int> = []
+    let put: @NoSuspend () -> Unit = { fs.add(reader(1)) }
+    put()
+    return fs.count
+}
+
+@NoSuspend
+fun optional(yes: Bool): Int {
+    let fs: List<() -> Int>? = if yes then [reader(1)] else null
+    return if fs == null then 0 else 1
+}
+
+@NoSuspend
+fun pairs(): Int {
+    let fs = [(1, reader(1))]
+    return fs.count
+}
+
+@NoSuspend
+fun mapped(): Int {
+    let fs = [1, 2].map { n -> reader(n) }
+    return fs.count
+}
+
+@NoSuspend
+fun looped(): Int {
+    var n = 0
+    for f in giveAll() {
+        n += 1
+    }
+    return n
+}
+
+@NoSuspend
+fun inMap(): Int {
+    var m: Map<String, () -> Int> = [:]
+    m["a"] = reader(1)
+    return m.count
+}
+
+@NoSuspend
+fun taken(): Int {
+    var fs = [reader(1)]
+    let _ = fs.removeLast()
+    return fs.count
+}
+
+enum Job {
+    Run(f: () -> Int)
+    Stop
+}
+
+@NoSuspend
+fun inEnum(): Int {
+    let j = Job.Run(reader(1))
+    return match j {
+        Job.Run(_) -> 1
+        Job.Stop   -> 0
+    }
+}
+
+@NoSuspend
+fun deep(): Int {
+    var fs: List<List<() -> Int>> = [[{ 1 }]]
+    fs[0].add(reader(1))
+    return fs.count
+}
+
+@NoSuspend
+fun toLambda(eat: @NoSuspend (List<() -> Int>) -> Int): Int = eat([reader(1)])
+
+@NoSuspend
+fun swapped(): Int {
+    var fs = [reader(1), reader(2)]
+    fs.swap(0, 1)
+    fs.clear()
+    return fs.count
+}
+
+@NoSuspend
+fun sliced(): Int {
+    let fs = [reader(1), reader(2)]
+    let some = fs.reversed()
+    return some.count
+}
+
+class Bus {
+    var handlers: Map<String, List<() -> Int>> = [:]
+
+    pub fun on(name: String, f: () -> Int) {
+        var all = handlers[name] ?? []
+        all.add(f)
+        handlers[name] = all
+    }
+
+    @NoSuspend
+    pub fun off(name: String) {
+        handlers[name] = []
+    }
+}
+
+trait Maker {
+    @NoSuspend
+    fun make(n: Int): () -> Int
+}
+
+class Kept(let one: () -> Int) : Maker {
+    @NoSuspend
+    pub fun make(n: Int): () -> Int = one
+}
+
+@NoSuspend
+fun n(f: () -> Int): Bool = true
+
+@NoSuspend
+fun byTrait(m: any Maker): Bool {
+    let f = m.make(1)
+    return n(f)
+}
+
+@NoSuspend
+fun byValue(make: @NoSuspend (Int) -> () -> Int): Int {
+    let fs = [make(1)]
+    return fs.count
+}
+
+@NoSuspend
+fun same(): Int {
+    let same: @NoSuspend (() -> Int) -> () -> Int = { f -> f }
+    let fs = [same(reader(1))]
+    return fs.count
+}
+
+fun main() {
+    let k = Keeper()
+    k.all = [reader(1)]
+    k.named["a"] = [reader(2)]
+    k.clear()
+    k.forget("a")
+    let bus = Bus()
+    bus.on("a", reader(3))
+    bus.off("a")
+    print(byTrait(Kept(reader(5))))
+    print(byValue { n -> reader(n) })
+    print(toLambda { fs -> fs.count })
+}

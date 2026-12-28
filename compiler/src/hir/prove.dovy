@@ -205,7 +205,9 @@ pub fun contraryOf(f: Form): Form = match f {
 }
 
 // `f` in normal form: what always holds is an `All` of nothing, and with
-// `drop`, so is an inequality whose numbers pass the bounds.
+// `drop`, so is an inequality whose numbers pass the bounds. An `or` loses
+// the cases that never hold with `drop`, and says nothing when one always
+// does.
 pub fun normalForm(f: Form, drop: Bool): Form {
     match f {
         Form.One(i)     -> {
@@ -238,12 +240,37 @@ pub fun normalForm(f: Form, drop: Bool): Form {
                             out.add(q)
                         }
                     }
-                    other           -> out.add(other)
+                    other           -> {
+                        if drop and saysNothing(other) and always(p) {
+                            return other
+                        }
+                        out.add(other)
+                    }
                 }
+            }
+            if drop and out.any({ f -> neverHolds(f) }) and not out.all({ f -> neverHolds(f) }) {
+                out = out.filter { f -> not neverHolds(f) }
             }
             return if out.count == 1 then out[0] else Form.Any(out)
         }
     }
+}
+
+// Whether `f` holds whatever the places are.
+fun always(f: Form): Bool = match f {
+    Form.One(i)     -> i.isTrue()
+    Form.All(parts) -> parts.all { p -> always(p) }
+    Form.Any(parts) -> parts.any { p -> always(p) }
+}
+
+fun saysNothing(f: Form): Bool = match f {
+    Form.All(parts) -> parts.isEmpty
+    else            -> false
+}
+
+fun neverHolds(f: Form): Bool = match f {
+    Form.One(i) -> i.isFalse()
+    else        -> false
 }
 
 fun formInBounds(f: Form): Bool = match f {

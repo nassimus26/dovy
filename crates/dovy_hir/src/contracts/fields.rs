@@ -8,8 +8,10 @@
 use dovy_syntax::SyntaxKind::{CONTRACT, ENSURES_KW};
 use dovy_syntax::SyntaxNode;
 
+use super::kinds::{Kind, enum_of, types_of, variant_of};
 use super::{Clause, NO_SUCH, read};
 use crate::collect::{Cx, Member, Vis};
+use crate::conds::one_line;
 use crate::{AdtId, AdtKind, FuncId, FuncKind, Param, Ty};
 
 /// The clauses of a function whose signature was read.
@@ -68,8 +70,16 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
             cx.error(u.file, node.text_range(), what, Some("give the parameter another name".into()));
             return Vec::new();
         }
+        let types = types_of(cx, u, &node, params);
         let field = |ty: Ty, name: &str| field_of(cx, u, ty, name);
-        match read(&cx.hir, &field, &counted, &node, params, u.ret) {
+        let kind = |ty: Ty, node: &SyntaxNode| match enum_of(&cx.hir, ty) {
+            Some(adt) => variant_of(cx, u, adt, node),
+            None => types.get(&node.text_range()).cloned().map(|t| t.map(Kind::Type)).unwrap_or_else(|| {
+                let what = one_line(&node.text().to_string());
+                Err((format!("`{what}` is not a type a clause can test for"), String::new()))
+            }),
+        };
+        match read(&cx.hir, (&field, &kind), &counted, &node, params, u.ret) {
             Ok(c) => out.push(c),
             Err((range, message, help)) => cx.error(u.file, range, message, Some(help)),
         }
@@ -78,7 +88,7 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
 }
 
 /// The field `name` of `ty`, or why a clause of `u` cannot read it.
-fn field_of(cx: &Cx, u: &Unread, ty: Ty, name: &str) -> Result<(usize, Ty), (String, String)> {
+pub(super) fn field_of(cx: &Cx, u: &Unread, ty: Ty, name: &str) -> Result<(usize, Ty), (String, String)> {
     let refuse = |why: &str, help: &str| Err((why.to_string(), help.to_string()));
     let Some((adt, _)) = cx.hir.adt_of(ty) else { return refuse("is not a sum a clause can state", "") };
     let def = cx.hir.adt(adt);

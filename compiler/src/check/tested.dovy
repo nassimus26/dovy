@@ -507,7 +507,7 @@ extend FactFlow {
     internal fun forget(l: Int) {
         for p in 0..<places.count {
             let k = places[p].key
-            if (k.kind == K_NULL or k.kind == K_FLAG) and k.local == l {
+            if self.isKindKey(k) and k.local == l {
                 change(p, null)
             }
         }
@@ -599,6 +599,10 @@ extend FactFlow {
         let name = shownPlace(i.places[0])
         if places[i.places[0]].asks == Asks.Null {
             return if i.coeffs[0] < 0 then "$name == null" else "$name != null"
+        }
+        match places[i.places[0]].asks {
+            Asks.Is(t) -> { return "$name is ${if i.coeffs[0] < 0 then "" else "not "}${ck.show(t)}" }
+            else       -> {}
         }
         return if i.coeffs[0] < 0 then name else "not $name"
     }
