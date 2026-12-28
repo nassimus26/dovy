@@ -182,13 +182,93 @@ fun rank(isolation: Isolation): Int = match isolation {
 // Whether `text` gives rows: a `select`, `with`, `values`, `show` or
 // `explain`, or a statement with `returning`.
 pub fun reads(text: String): Bool {
-    let t = text.trim().lower()
+    let t = bare(text)
     for word in ["select", "with", "values", "show", "explain", "table"] {
         if t.startsWith(word) {
             return true
         }
     }
     return t.contains(" returning ")
+}
+
+// The words a statement begins with, in lower case, past spaces, comments
+// and the `;` of empty statements: at most `most`, up to the first thing
+// that is not a word, given as "" (or "(") when it comes first. `dialect`
+// is asked when the text has what databases read differently: MySQL runs
+// what is inside `/*! */`, and its comments do not nest.
+pub fun leadingWords(text: String, most: Int, dialect: () -> String): List<String> {
+    let b = text.bytes()
+    var out: List<String> = []
+    var at = 0
+    while out.count < most {
+        at = pastComments(b, at, out.count == 0, dialect)
+        let from = at
+        while at < b.count and isWordByte(b.readU8(at)) {
+            at += 1
+        }
+        if at == from {
+            if out.count == 0 and at < b.count {
+                out.add(if b.readU8(at) == 40 { "(" } else { "" })
+            }
+            break
+        }
+        out.add((b.slice(from, at).decodeUtf8() ?? "").lower())
+    }
+    return out
+}
+
+fun isWordByte(c: Int): Bool = c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95 or c >= 128
+
+// Where the next word may begin in `b`, from `from`: past the spaces and
+// the comments, and with `semis` past every `;`.
+fun pastComments(b: Bytes, from: Int, semis: Bool, dialect: () -> String): Int {
+    fun byte(i: Int): Int = if i < b.count { b.readU8(i) } else { -1 }
+    var at = from
+    while at < b.count {
+        let c = byte(at)
+        if c <= 32 or semis and c == 59 {
+            at += 1
+        } else if c == 45 and byte(at + 1) == 45 or c == 35 and dialect() == "mysql" {
+            while at < b.count and byte(at) != 10 {
+                at += 1
+            }
+        } else if c == 42 and byte(at + 1) == 47 {
+            // The end of a `/*!` whose inside is read.
+            at += 2
+        } else if c == 47 and byte(at + 1) == 42 {
+            let mark = if byte(at + 2) == 77 { at + 3 } else { at + 2 }
+            if byte(mark) == 33 and dialect() == "mysql" {
+                at = mark + 1
+                while byte(at) >= 48 and byte(at) <= 57 {
+                    at += 1
+                }
+                continue
+            }
+            var open = 1
+            at += 2
+            while at < b.count and open > 0 {
+                if byte(at) == 42 and byte(at + 1) == 47 {
+                    open -= 1
+                    at += 2
+                } else if byte(at) == 47 and byte(at + 1) == 42 and dialect() != "mysql" {
+                    open += 1
+                    at += 2
+                } else {
+                    at += 1
+                }
+            }
+        } else {
+            break
+        }
+    }
+    return at
+}
+
+// `text` from its first word on, in lower case.
+fun bare(text: String): String {
+    let b = text.bytes()
+    let at = pastComments(b, 0, false) { "mysql" }
+    return (if at == 0 { text } else { text.slice(StrIndex(at)) }).trim().lower()
 }
 
 // A statement of a pipeline: its SQL and its parameters.
@@ -455,13 +535,19 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if depth == 0 {
             return Ok(())
         }
-        let words = text.lower().replace(";", " ").replace("\n", " ").replace("\t", " ").split(" ").filter { not it.isEmpty }
-        let first = words.first ?? ""
-        if first == "begin" or first == "start" and words.count > 1 and words[1] == "transaction" {
+        let words = leadingWords(text, 6) { driver.dialect() }
+        let first = words.first ?? return Ok(())
+        // `begin not atomic` is a block of statements of MariaDB.
+        if first == "begin" and not (words.count > 1 and words[1] == "not") or first == "start" and words.count > 1 and words[1] == "transaction" {
             return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`"))
         }
         if first == "commit" or first == "end" {
             return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction: it commits when its method returns `Ok`"))
+        }
+        if first == "rollback" or first == "abort" {
+            if words.join(" ").endsWith(" and chain") or words.join(" ").contains(" and chain ") {
+                return Err(DbError(DbErrorKind.Driver, "`${text.trim()}` inside a transaction, which it would replace by another: it rolls back when its method returns `Err`"))
+            }
         }
         return Ok(())
     }
@@ -1249,7 +1335,7 @@ value CachedRead(rows: Rows, until: Instant)
 value WriteTarget(kind: String, table: String)
 
 fun writeTarget(text: String): WriteTarget? {
-    let t = text.trim().lower()
+    let t = bare(text)
     for (kind, head) in [("insert", "insert into "), ("update", "update "), ("delete", "delete from ")] {
         if t.startsWith(head) {
             return WriteTarget(kind, firstWord(t.slice(StrIndex(head.byteCount)).trim()))

@@ -135,8 +135,12 @@ class Shop(db: sql.Database) {
     @Transactional
     pub fun controls(): Result<Unit> {
         add(1)?
-        for text in ["begin", "Start Transaction;", "commit", "end"] {
-            print("  $text: ${db.execute(text)}")
+        for text in [
+            "begin", "Start Transaction;", "commit", "end", "/* a */ commit", "-- a\ncommit", "commit-- a", "commit\r\n",
+            "/* a /* b */ c */ begin", "start /* a */ transaction", ";\t;begin work", "rollback and chain",
+            "ROLLBACK WORK\nAND /* a */ CHAIN", "abort and chain",
+        ] {
+            print("  ${text.replace("\r", "").replace("\n", " ")}: ${db.execute(text)}")
         }
         print("  together: ${db.pipeline([sql.Statement("begin")]).err()}")
         add(2)?
