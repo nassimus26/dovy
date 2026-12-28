@@ -15,6 +15,7 @@
 //! plus a byte offset.
 
 pub mod counts;
+mod each;
 pub mod effects;
 mod fast;
 mod held;

@@ -15,7 +15,7 @@
 //!
 //! The compiler written in Dovy has the same (`compiler/src/mir/letgo.dovy`).
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use crate::fast::{Before, HashSet};
 use crate::held::Safe;
@@ -52,7 +52,7 @@ struct Body {
     /// The blocks reached only when something failed.
     failing: Vec<bool>,
     /// The blocks each block comes from, found when first asked for.
-    from: OnceCell<Before>,
+    from: OnceLock<Before>,
     /// The places a reference was added to, sorted.
     kept: Vec<(Base, u32)>,
     /// What is written to each local, with the offset, and whether that is
@@ -61,7 +61,7 @@ struct Body {
     /// What is known of each local: [`HELD`] and those after it.
     marks: Vec<u8>,
     /// The releases that end nothing ([`crate::held`]), once asked for.
-    safe: OnceCell<Safe>,
+    safe: OnceLock<Safe>,
 }
 
 pub(crate) struct LetGo<'a> {
@@ -89,7 +89,8 @@ impl<'a> LetGo<'a> {
         };
         let keeps: HashSet<FuncId> =
             program.functions.iter().enumerate().filter(|(_, f)| swaps(f)).map(|(i, _)| FuncId(i as u32)).collect();
-        let bodies = program.functions.iter().map(|f| Body::new(f, &keeps)).collect();
+        // Each by itself: on several threads.
+        let bodies = crate::each::in_order(program.functions.len(), |i| Body::new(&program.functions[i], &keeps));
         let mut out = LetGo {
             program,
             bodies,
@@ -339,7 +340,7 @@ impl Body {
         for p in f.params.iter().filter(|p| !f.given.contains(p)) {
             marks[p.0 as usize] |= LENT;
         }
-        Body { from: OnceCell::new(), safe: OnceCell::new(), failing, kept, given, marks }
+        Body { from: OnceLock::new(), safe: OnceLock::new(), failing, kept, given, marks }
     }
 }
 
