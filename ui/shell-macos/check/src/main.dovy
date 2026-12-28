@@ -751,7 +751,14 @@ fun checkScreens(b: Bench) {
                 let hz = Int(rt.getU(screens[i], "maximumFramesPerSecond"))
                 b.r.that(b.app.pacer.interval == refreshInterval(f64(hz)), "a frame every ${b.app.pacer.interval} on a screen of $hz Hz")
             }
-            let shown = b.m.shown(b.win)
+            var shown = b.m.shown(b.win)
+            // The system may show a frame a moment after it was given.
+            var waits = 0
+            while waits < 20 and shown != null and shown.0 == frame.width and apart(shown, frame, Int(20 * density), 12) > 0 {
+                b.app.runFor(100ms)
+                shown = b.m.shown(b.win)
+                waits += 1
+            }
             if shown == null {
                 b.r.that(false, "no picture of the window")
             } else {
