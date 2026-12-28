@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function value is called only as its own type says (11.6): a lambda
+// that takes an `any Event` is none that takes another type, so what it
+// does counts for no call of those. A lambda that a method only keeps does
+// not run under the lock of its object.
+
+trait Event {
+    fun name(): String
+}
+
+value Paid(n: Int) : Event {
+    fun name(): String = "paid $n"
+}
+
+fun report(f: (any Error) -> Unit, e: any Error) = f(e)
+
+class Late : Error {
+    get message: String = "late"
+}
+
+shared class Bus {
+    var kept: (shared () -> Unit)? = null
+
+    pub fun on(f: shared () -> Unit) {
+        kept = f
+    }
+
+    pub fun last(): (shared () -> Unit)? = kept
+}
+
+fun main() {
+    let events: List<any Event> = [Paid(1), Paid(2)]
+    events.forEach { e ->
+        sleep(1ms)
+        print(e.name())
+    }
+    report({ e ->
+        sleep(1ms)
+        print(e.message)
+    }, Late())
+
+    let bus = Bus()
+    bus.on {
+        sleep(1ms)
+        print("written in the call")
+    }
+    let f = bus.last() ?? return
+    f()
+}

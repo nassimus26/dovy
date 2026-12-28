@@ -153,9 +153,9 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
             && let Some((child, _)) = &mut running
             && let Ok(Some(status)) = child.try_wait()
         {
-            let how = match status.code() {
-                Some(code) => format!("status {code}"),
-                None => "a signal".to_string(),
+            let how = match crate::signal_of(status) {
+                Some(n) => crate::signal_name(n),
+                None => format!("status {}", status.code().unwrap_or(1)),
             };
             eprintln!("[{name}] ended with {how}; waiting for a change");
             ended = true;

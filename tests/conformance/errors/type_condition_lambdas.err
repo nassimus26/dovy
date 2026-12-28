@@ -1,10 +1,10 @@
-error: this change of a `Few` is not checked yet
+error: `add` could leave in `xs[0]` what is not a `Few`
   --> type_condition_lambdas.dovy:16:33
    |
 16 | fun grow(xs: inout List<Few>) { xs[0].add(2) }
-   |                                 ^^^^^
+   |                                 ^^^^^^^^^^^^
    |
-help: assign the whole value with `=`
+help: a `Few` meets `it.count <= 3`: test first that it still will, or change a copy and assign it back
 error: this is never a `Port`: it is 0
   --> type_condition_lambdas.dovy:19:18
    |

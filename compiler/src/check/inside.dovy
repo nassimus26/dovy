@@ -13,7 +13,7 @@
 // a pass over the value, which the program writes. It follows
 // crates/dovy_hir/src/check/inside.rs.
 
-import types.{Type, TypeKind, NEVER, UNIT, ERROR}
+import types.{Type, TypeKind, NEVER, UNIT, ERROR, BOOL}
 import hir.{AdtKind, FuncDef, FuncKind, SOURCE_LAZY_GETTER, article, lastOfPath}
 import hir.{partsOf, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
@@ -162,10 +162,52 @@ class InsideWalk(ck: BodyCk) {
         if want.own >= 0 and not self.implied(got.own, want.own) {
             self.ask(e, want.own)
         }
-        if not ck.program.fitsWithin(t, got, want) {
-            self.mismatch(e, t, got, want)
+        let has = self.orNull(e, t, got, want)
+        if not ck.program.fitsWithin(t, has, want) {
+            self.mismatch(e, t, has, want)
         }
-        return filledWithin(want, got).owning(if want.own >= 0 then want.own else got.own)
+        return filledWithin(want, has).owning(if want.own >= 0 then want.own else got.own)
+    }
+
+    // `let p: Port? = "80".toInt()`: a value that may be null is tested
+    // where it is one, as any other is, `{ let v = e; if v != null { v }; v }`.
+    // What `e` has then.
+    fun orNull(e: Int, t: Type, got: Within, want: Within): Within {
+        let inner = ck.types.inner(t) ?? return got
+        let c = want.part(0).own
+        if c < 0 or self.implied(got.part(0).own, c) {
+            return got
+        }
+        let tested = within(-1, [got.part(0).owning(c)])
+        if not ck.program.fitsWithin(t, tested, want) {
+            return got
+        }
+        let old = ck.body.exprs[e]
+        let (start, end) = (old.start, old.end)
+        let v = ck.temp(t)
+        let last = around.last
+        if last != null {
+            ck.body.lateLocals[v] = last.e
+        }
+        let held = ck.alloc(E_NON_NULL, inner, start, end)
+        let heldId = ck.body.exprs.count - 1
+        held.a = ck.localExpr(v, start, end)
+        let read = ck.localExpr(v, start, end)
+        let some = ck.alloc(E_IS_NULL, BOOL, start, end)
+        let someId = ck.body.exprs.count - 1
+        some.flag = true
+        some.a = read
+        let test = ck.whenDone(someId, [exprStmt(heldId)], start, end)
+        let tail = ck.localExpr(v, start, end)
+        let moved = ck.body.exprs.count
+        ck.body.exprs.add(old)
+        let whole = Expr(E_BLOCK, t, start, end)
+        whole.stmts = [Stmt(S_LET, v, moved, -1), test]
+        whole.a = tail
+        ck.body.exprs[e] = whole
+        ck.moved(e, moved)
+        self.ask(heldId, c)
+        return tested
     }
 
     fun implied(a: Int, b: Int): Bool = a >= 0 and ck.program.impliedCond(a, b)
@@ -559,9 +601,8 @@ class InsideWalk(ck: BodyCk) {
         if x.b >= 0 {
             let got = self.infer(x.b).closed()
             let r = ck.body.exprs[x.b]
-            // What a call without an argument gives is a value of its own.
-            let own = r.kind == E_CALL and r.items.isEmpty
-            if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and not own {
+            // Any other place is known by its type, and is followed.
+            if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and r.kind == E_LOCAL {
                 ck.notChecked(x.b, got.own)
             }
             bound = self.received(def, r.ty, got)

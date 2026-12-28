@@ -129,6 +129,11 @@ types of function values and of the methods called through a table
 two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
 11.6 the function values a call hands to a function that calls them. Nothing
 is left of the design.
+A lambda given to a locked method counts under its lock only when the method may
+call it (`Pass::called`, `LockPass.called`); `Step::Value` opens what is given to
+a function value not known. One gap is left: a parameter put in a list whose
+elements the method gives to another function value (`[f].forEach(h)`) is not
+followed, since a rule by type would refuse the methods that only keep it.
 Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
 go of) are found on the lowered program: `Effect::Park` in both `effects`
 files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the

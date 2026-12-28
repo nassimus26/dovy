@@ -2876,15 +2876,13 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
 
 /// Run the program with `more` added to its environment.
 pub(crate) fn run_with(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<ExitCode, Failure> {
-    Ok(match run_status(exe, args, more)? {
-        Some(code) => ExitCode::from(code as u8),
-        None => ExitCode::from(1),
-    })
+    Ok(ExitCode::from(run_status(exe, args, more)? as u8))
 }
 
 /// Run the program with `more` added to its environment: its exit
-/// status, or `None` when a signal ended it.
-pub(crate) fn run_status(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<Option<i32>, Failure> {
+/// status. When a signal ended it, that is said, and the status is 128 and
+/// the signal's number, as a shell gives it.
+pub(crate) fn run_status(exe: &Path, args: &[String], more: &[(&str, String)]) -> Result<i32, Failure> {
     let mut command = match STARTED_BY.get().and_then(|words| words.split_first()) {
         Some((program, words)) => {
             if !args.is_empty() {
@@ -2901,7 +2899,43 @@ pub(crate) fn run_status(exe: &Path, args: &[String], more: &[(&str, String)]) -
     command.env("DOVY_PROFILE", dovy_hir::inject::profile().unwrap_or_else(|| "dev".into()));
     command.envs(more.iter().map(|(k, v)| (k, v)));
     let status = command.args(args).status().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    Ok(status.code())
+    if let Some(n) = signal_of(status) {
+        eprintln!("error: the program was stopped by {}", signal_name(n));
+        return Ok(128 + n);
+    }
+    Ok(status.code().unwrap_or(1))
+}
+
+/// The signal that ended a program, when one did.
+pub(crate) fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+/// The signal `n` as a message names it: `SIGSEGV (segmentation fault)`.
+pub(crate) fn signal_name(n: i32) -> String {
+    let (name, what) = match (n, cfg!(target_os = "macos")) {
+        (1, _) => ("SIGHUP", "its terminal closed"),
+        (2, _) => ("SIGINT", "interrupted"),
+        (3, _) => ("SIGQUIT", "asked to quit"),
+        (4, _) => ("SIGILL", "illegal instruction"),
+        (5, _) => ("SIGTRAP", "breakpoint"),
+        (6, _) => ("SIGABRT", "aborted"),
+        (7, false) | (10, true) => ("SIGBUS", "bus error"),
+        (8, _) => ("SIGFPE", "arithmetic error"),
+        (9, _) => ("SIGKILL", "killed"),
+        (11, _) => ("SIGSEGV", "segmentation fault"),
+        (13, _) => ("SIGPIPE", "its output was closed"),
+        (15, _) => ("SIGTERM", "asked to end"),
+        (24, _) => ("SIGXCPU", "out of processor time"),
+        _ => return format!("signal {n}"),
+    };
+    format!("{name} ({what})")
 }
 
 /// `dovy interpret`: run the program's MIR, unoptimized, in the

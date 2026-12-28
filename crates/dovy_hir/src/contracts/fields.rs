@@ -77,6 +77,15 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
             );
             return Vec::new();
         }
+        if !ensures && shows_itself(cx, u) {
+            cx.error(
+                u.file,
+                node.text_range(),
+                "`show()` cannot have a `requires`: `print` and text call it with no test before",
+                Some("give the method another name, or write what it needs in its body: `require(...)`".into()),
+            );
+            return Vec::new();
+        }
         if ensures && let Some(p) = params.iter().find(|p| matches!(p.name.as_str(), "result" | "old")) {
             let what = format!("a function with an `ensures` has no parameter named `{}`", p.name);
             cx.error(u.file, node.text_range(), what, Some("give the parameter another name".into()));
@@ -97,6 +106,20 @@ fn clauses_of(cx: &mut Cx, u: &Unread, params: &[Param]) -> Vec<Clause> {
         }
     }
     out
+}
+
+/// Whether the function is the `show()` of a type or of a trait, which
+/// `print`, `"${x}"`, lists and formats call where nothing names it.
+fn shows_itself(cx: &Cx, u: &Unread) -> bool {
+    let def = &cx.hir.funcs[u.func.0 as usize];
+    let is_member = match def.kind {
+        FuncKind::Method { .. } => true,
+        FuncKind::Trait { trait_, index } => {
+            cx.hir.trait_def(trait_).members.get(index).is_some_and(|m| !m.is_static && !m.getter)
+        }
+        _ => false,
+    };
+    is_member && def.params.is_empty() && u.ret == Some(Ty::Str) && def.name.rsplit('.').next() == Some("show")
 }
 
 /// The field `name` of `ty`, or why a clause of `u` cannot read it.

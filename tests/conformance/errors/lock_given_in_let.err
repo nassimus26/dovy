@@ -1,0 +1,8 @@
+error: `Box.pass` holds the lock of `Box` while it runs this lambda, and `sleep` parks
+  --> lock_given_in_let.dovy:27:5
+   |
+27 |     b.pass(slow) { g -> g() }
+   |     ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result
+error: could not compile `lock_given_in_let`: 1 error
