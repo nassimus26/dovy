@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 16:52: 2026-12-28, 18:08 Paris time, on `d0bb533d8` (main at `6236f9b15`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -113,7 +113,7 @@ fun main() {
 
 ## 2. `dovy check --compatibility` does not see the members that a public type has from one that is not public
 
-**How serious:** High. A breaking change is said to be none, so `dovy release` would give it a minor version, and callers stop compiling. **Commit:** `63beba8c1`. **Compilers:** `dovy`; `dovyc` of this commit is still being built.
+**How serious:** High. A breaking change is said to be none, so `dovy release` would give it a minor version, and callers stop compiling. **Commit:** `63beba8c1`. **Compilers:** both.
 
 [bughunt/compatibility_inherited/old.dovy](bughunt/compatibility_inherited/old.dovy):
 
@@ -153,7 +153,7 @@ fun main() {
 
 ## 3. `dovy check --compatibility` says nothing of a trait method that is given a default body
 
-**How serious:** High. A breaking change is said to be none, as above. The contrary, a default body that is lost, is reported since `2ed0fec9f`. **Commit:** `63beba8c1`. **Compilers:** `dovy`; `dovyc` of this commit is still being built.
+**How serious:** High. A breaking change is said to be none, as above. The contrary, a default body that is lost, is reported since `2ed0fec9f`. **Commit:** `63beba8c1`. **Compilers:** both.
 
 [bughunt/compatibility_default_added/old.dovy](bughunt/compatibility_default_added/old.dovy):
 
@@ -233,7 +233,7 @@ fun main() {
 
 ## 5. `dovy check --compatibility` misses what a public type does through a private one: `close`, `show`, `compare`, an iterator
 
-**How serious:** Medium. A breaking change is said to be none. **Commit:** `63beba8c1`. **Compilers:** `dovy`; `dovyc` of this commit is still being built.
+**How serious:** Medium. A breaking change is said to be none. **Commit:** `63beba8c1`. **Compilers:** both.
 
 [bughunt/compatibility_hidden_calls/old.dovy](bughunt/compatibility_hidden_calls/old.dovy):
 
@@ -1941,9 +1941,12 @@ fun main() {
   - `bughunt/tools/replays.py`: programs of 3 to 7 fibers, recorded and replayed. 28 programs, 112 recordings, in dev and release builds of `dovy`: each replay the same.
 - What is known of the parameters of a private function from its callers, with 17 ways to call it with another value: a function value, a default argument, recursion, a lambda, an annotation, `lazy let`, a type parameter. No false proof.
 - `@Hidden` in `show()`, `log`, a wrapped call and the errors of `json` and `config`.
+- On `63beba8c1`, `bughunt/tools/parks.py`: functions that reach a wait through `show`, `close`, `compare`, a getter, a guard, a default argument, an iterator, a `lazy let`, a trait, a lambda or an annotation. 28 programs of 18 functions; none that `--effects` says never parks did, in dev and release builds; on 3 of them both compilers said the same.
+- `@Hidden` after its repair: 32 ways for a secret to reach a condition, through loops, tuples, lambdas, generic functions, traits and `match`. It was printed in the two that 32.13 allows, a field and a parameter that are not `@Hidden`.
+- `--compatibility` against a client compiled with both versions: about 95 changes of a package. It missed only the three kinds of break above, and names that clash with one of the client.
 
 ## Next
 
-- `effects.py` with traits, tasks and locks, for `@NoSuspend`.
+- `--compatibility` again, once its three bugs are gone: more changes behind types that are not public.
 - Rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
