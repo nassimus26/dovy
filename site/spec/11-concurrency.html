@@ -309,7 +309,8 @@ after work()</div></div>
 <li>A task may be kept in a local collection, such as <code>List&lt;Task&lt;T&gt;&gt;</code>: the collection then holds it, and its end is the task's end.</li>
 <li>Long-lived background work uses <code>spawn</code>, which needs an explicit owner:</li>
 </ul>
-<p>A <code>TaskScope</code> is closed like any <code>Closeable</code>; closing it cancels and awaits its tasks. The program's root scope lives as long as <code>main</code>.</p>
+<p>A <code>TaskScope</code> is closed like any <code>Closeable</code>; closing it cancels and awaits its tasks. The program's root scope lives as long as <code>main</code>: when <code>main</code> returns, it closes, and so do the tasks that these start in it as they end.</p>
+<p>Tasks that start others without end, more than 100 times one after the other, end the program with a failure.</p>
 </details>
 <h3 id="every-way-out-of-a-block">Every way out of a block</h3>
 <div class="table"><table>
