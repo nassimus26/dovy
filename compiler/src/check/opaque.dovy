@@ -13,20 +13,37 @@
 // reads. It follows crates/dovy_hir/src/check/opaque.rs of the compiler
 // written in Rust.
 
-import types.{Type, TypeKind, BOOL, NEVER, UNIT}
+import types.{Type, TypeKind, BOOL, NEVER, STR, UNIT}
 import hir.{Clause, ClauseArg, ClauseCall, ClauseSaid, Form, Ineq, Known, Linear, Exact, exact, small}
-import hir.{CALLED, PURE_HELP, article, lasts, placesIn, saidTrue}
+import hir.{CALLED, PURE_HELP, article, contraryOf, lasts, placesIn, saidTrue}
 
 // The variable that stands for what an `if` or a `match` gives, where its
 // branches meet.
 const GIVEN = -2
 
+// The function that stands for `==`: its two arguments are the same text,
+// or the same variant of an enum.
+const SAME = -2
+
 // What a predicate is called with: a number, or a value by its own.
 internal value PredicateArg(internal isNumber: Bool, internal n: Exact)
 
 // How a value is named in the listing: by the variable `local`, or, where
-// it is -1, by the expression `at`.
-value ValueName(local: Int, at: Int)
+// it is -1, by the expression `at`, or by the text `written` of those
+// written in the source.
+value ValueName(local: Int, at: Int, written: Int = -1)
+
+// A text written in the source, or where `adt` is not -1 a variant without
+// fields: it differs from every other one.
+internal value WrittenValue(
+    internal text: String,
+    internal adt: Int = -1,
+    internal variant: Int = -1,
+)
+
+// What `==` says: what is known where it holds, and that the two are the
+// same, alone, when this is kept.
+internal value SameSays(internal whole: Form, internal alone: Form?)
 
 // The value that the variable `local`, or its field at `path`, holds.
 internal value HeldValue(
@@ -38,12 +55,16 @@ internal value HeldValue(
 value PredicateCall(func: Int, args: List<PredicateArg>)
 
 // The values and the calls of a body. Nothing is kept while no function is
-// called by a clause.
+// called by a clause, and no test could be settled by another `==`.
 internal class OpaqueCalls(internal isOn: Bool) {
     internal var names: List<ValueName> = []
     internal var calls: List<PredicateCall> = []
     // The value each expression gave when it was last read.
     internal var given: Map<Int, PredicateArg> = [:]
+    // The texts and the variants written in the source, and how each is
+    // written.
+    internal var written: Map<WrittenValue, PredicateArg> = [:]
+    internal var texts: List<String> = []
 
     internal fun fresh(name: ValueName): PredicateArg {
         names.add(name)
@@ -126,7 +147,7 @@ extend FactFlow {
         // The listing names a value by the first variable that holds it.
         if not v.isNumber and path.isEmpty and isNamed(l) {
             let n = small(v.n) ?? 0
-            if not isNamed(opaque.names[n].local) {
+            if not isNamed(opaque.names[n].local) and opaque.names[n].written < 0 {
                 opaque.names[n] = ValueName(l, -1)
             }
         }
@@ -206,6 +227,90 @@ extend FactFlow {
         }
         return saidTrue(opaque.called(x.a, args))
     }
+
+    // The value of `w`, written in the source.
+    internal fun writtenValue(w: WrittenValue): PredicateArg {
+        let had = opaque.written[w]
+        if had != null {
+            return had
+        }
+        // A long one, or one with an escape, is not shown.
+        var isLong = w.text.byteCount > 40
+        for c in w.text.chars() {
+            isLong = isLong or c < ' ' or (c >= '\u{7f}' and c <= '\u{9f}') or c == '"' or c == '\\' or c == '$'
+        }
+        let shown = if w.adt >= 0 then "${ck.program.adts[w.adt].name}.${ck.program.adts[w.adt].variants[w.variant].name}" else if isLong then "\u{1}" else "\"${w.text}\""
+        opaque.texts.add(shown)
+        let v = opaque.fresh(ValueName(-1, -1, opaque.texts.count - 1))
+        opaque.written[w] = v
+        return v
+    }
+
+    // That `v` is `w`, a value written in the source: it is then none of
+    // the others, which is said of the one it is known to be.
+    internal fun isWrittenAs(v: PredicateArg, w: PredicateArg): Form {
+        let same = saidTrue(opaque.called(SAME, [v, w]))
+        for f in st.said.facts {
+            match f {
+                Form.One(i) -> {
+                    let call = opaque.calls[i.places[0] - CALLED]
+                    if call.func == SAME and i.coeffs[0] < 0 and call.args[0] == v and call.args[1] != w and isOfSource(call.args[1]) {
+                        return Form.All([same, contraryOf(f)])
+                    }
+                }
+                else        -> {}
+            }
+        }
+        return same
+    }
+
+    fun isOfSource(v: PredicateArg): Bool = not v.isNumber and opaque.names[small(v.n) ?? 0].written >= 0
+
+    // What `a == b` says when it compares two texts or two enums. `one` and
+    // `two` are the lengths of two texts.
+    internal fun same(a: Int, b: Int, one: Linear?, two: Linear?): SameSays? {
+        let lengths = if one == null or two == null then null else one.equals(two)
+        if isEmptyText(a) or isEmptyText(b) {
+            let f = lengths ?? return null
+            return SameSays(f, f)
+        }
+        if not opaque.isOn {
+            return SameSays(lengths ?? return null, null)
+        }
+        let first = ck.writtenAt(a)
+        let second = ck.writtenAt(b)
+        if first != null and second != null {
+            return null
+        }
+        var alone: Form? = null
+        if second != null {
+            let w = writtenValue(second)
+            alone = isWrittenAs(opaque.given[a] ?? return null, w)
+        } else if first != null {
+            let w = writtenValue(first)
+            alone = isWrittenAs(opaque.given[b] ?? return null, w)
+        } else {
+            let x = opaque.given[a] ?? return null
+            let y = opaque.given[b] ?? return null
+            let ty = body.exprs[a].ty
+            if x.isNumber or y.isNumber or x == y or (ty != STR and not isPlain(ck.enumOf(ty))) {
+                return null
+            }
+            let isInOrder = (small(x.n) ?? 0) < (small(y.n) ?? 0)
+            alone = saidTrue(opaque.called(SAME, if isInOrder then [x, y] else [y, x]))
+        }
+        let itIs = alone ?? return null
+        // Where they are the same, so are their lengths.
+        return SameSays(if lengths != null and not st.knows(itIs) then Form.All([itIs, lengths]) else itIs, itIs)
+    }
+
+    fun isEmptyText(e: Int): Bool {
+        let x = body.exprs[e]
+        return x.kind == E_LIT and x.lit.kind == L_STR and x.lit.text == ""
+    }
+
+    // Whether no variant of the enum `a` has a field.
+    fun isPlain(a: Int): Bool = a >= 0 and ck.program.adts[a].variants.all({ v -> v.fields.isEmpty })
 
     // The places of the calls of `c`, where `value` gives what a parameter
     // or the result, -1, holds.
@@ -311,11 +416,18 @@ extend FactFlow {
     internal fun shownCall(i: Ineq): String {
         let call = opaque.calls[i.places[0] - CALLED]
         let args = call.args.map { a -> if a.isNumber then a.n.decimal() else shownValue(opaque.names[small(a.n) ?? 0]) }
-        let negated = if i.coeffs[0] > 0 then "not " else ""
+        let isNot = i.coeffs[0] > 0
+        if call.func == SAME {
+            return args.join(if isNot then " != " else " == ")
+        }
+        let negated = if isNot then "not " else ""
         return "$negated${ck.shortName(call.func)}(${args.join(", ")})"
     }
 
     fun shownValue(n: ValueName): String {
+        if n.written >= 0 {
+            return opaque.texts[n.written]
+        }
         if n.at >= 0 {
             let e = body.exprs[n.at]
             return textBetween(e.start, e.end)
@@ -392,6 +504,15 @@ extend FactFlow {
 }
 
 extend BodyCk {
+    // The text, or the variant without fields, that `e` writes.
+    internal fun writtenAt(e: Int): WrittenValue? {
+        let x = body.exprs[e]
+        if x.kind == E_LIT and x.lit.kind == L_STR {
+            return WrittenValue(x.lit.text)
+        }
+        return if x.kind == E_VARIANT and x.items.isEmpty then WrittenValue("", x.a, x.b) else null
+    }
+
     // The call `call` of a clause, where `local` gives the variable that
     // holds a parameter, or the result, -1.
     internal fun clauseCall(call: ClauseCall, local: (Int) -> Int, start: Int, end: Int): Int? {

@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a text or an enum was found to be is forgotten when it changes
+// (32.13): each of these tests has to run.
+enum Step { First, Second, Last }
+
+class Machine(pub var step: Step, pub var name: String) {
+    pub fun advance() {
+        step = match step {
+            Step.First -> Step.Second
+            else       -> Step.Last
+        }
+        name = "${name}+"
+    }
+}
+
+value Label(text: String, step: Step)
+
+fun rename(s: inout String) {
+    s = "b"
+}
+
+fun inLoop(): Int {
+    var s = "a"
+    var turns = 0
+    while turns < 3 {
+        if s == "a" { s = "b" } else if s == "b" { s = "c" }
+        turns += 1
+    }
+    return if s == "c" then turns else -1
+}
+
+fun byLambda(): String {
+    var s = "a"
+    let change: () -> Unit = { s = "z" }
+    if s == "a" {
+        change()
+        if s == "a" { return "kept" }
+    }
+    return s
+}
+
+fun byField(m: Machine): String {
+    if m.step == Step.First and m.name == "m" {
+        m.advance()
+        if m.step == Step.First { return "first" }
+        if m.name == "m" { return "m" }
+    }
+    return m.name
+}
+
+fun byInout(): String {
+    var s = "a"
+    if s == "a" {
+        rename(&s)
+        if s == "a" { return "a" }
+    }
+    return s
+}
+
+fun byLabel(first: Label, second: Label): String {
+    var at = first
+    if at.text == "x" {
+        at = second
+        if at.text == "x" { return "same" }
+    }
+    return at.text
+}
+
+fun either(a: String, b: String, flag: Bool): Int {
+    let s = if flag then a else b
+    if a == "p" {
+        if s == "p" { return 1 }
+        return 2
+    }
+    return 3
+}
+
+fun counts(xs: List<Int>): Int {
+    var ys = xs
+    if ys.isEmpty { return 0 }
+    let sorted = ys.sorted()
+    ys.clear()
+    if ys.isEmpty and not sorted.isEmpty { return sorted.count }
+    return -1
+}
+
+fun main() {
+    print(inLoop())
+    print(byLambda())
+    print(byField(Machine(Step.First, "m")))
+    print(byInout())
+    print(byLabel(Label("x", Step.First), Label("y", Step.Last)))
+    print("${either("p", "q", true)} ${either("p", "q", false)} ${either("q", "p", true)}")
+    print(counts([3, 1, 2]))
+}
