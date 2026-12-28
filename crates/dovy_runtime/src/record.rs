@@ -952,10 +952,12 @@ fn start(path: &[u8], build: &[u8]) {
         }
         let end = arg.iter().position(|b| *b == b'=').unwrap_or(arg.len());
         let option = &arg[..end];
-        let secret = i > 0 && may_be_hidden(&option[2..]);
-        hidden = (secret && end == arg.len()).then_some(option);
-        if secret && end < arg.len() {
-            put_secret_arg(b'=', option, &arg[end + 1..]);
+        let secret = i > 0 && option.len() > 2 && may_be_hidden(&option[2..]);
+        let value = arg.get(end + 1..).unwrap_or(&[]);
+        // `--password= VALUE`: the space is a slip, and what follows is one.
+        hidden = (secret && value.is_empty()).then_some(option);
+        if secret && !value.is_empty() {
+            put_secret_arg(b'=', option, value);
         } else {
             put_text(arg);
         }
@@ -982,9 +984,22 @@ fn may_be_hidden(path: &[u8]) -> bool {
     fn plain(key: &[u8]) -> impl Iterator<Item = u8> + '_ {
         key.iter().filter(|b| b.is_ascii_alphanumeric()).map(u8::to_ascii_lowercase)
     }
+    let same = |a: &[u8], b: &[u8]| plain(a).eq(plain(b));
     crate::trace::any_hidden(&mut |name| match name.split_first() {
-        Some((b'=', name)) => path.split(|b| *b == b'.').any(|key| plain(key).eq(plain(name))),
-        Some((b'~', name)) => path.rsplit(|b| *b == b'.').next().is_some_and(|key| plain(key).eq(plain(name))),
+        Some((b'=', name)) => path.split(|b| *b == b'.').any(|key| same(key, name)),
+        Some((b'~', name)) => path.rsplit(|b| *b == b'.').next().is_some_and(|key| same(key, name)),
+        Some((b'+', _)) => false,
+        // Under the root of a configuration type: is it one of its settings?
+        Some((b'@', root)) => {
+            let mut keys = path.split(|b| *b == b'.');
+            let mut root = root.split(|b| *b == b'.').filter(|key| !key.is_empty());
+            if !root.all(|r| keys.next().is_some_and(|key| same(key, r))) {
+                return false;
+            }
+            let known = |key| crate::trace::any_hidden(&mut |n| n.strip_prefix(b"+").is_some_and(|n| same(key, n)));
+            let mut keys = keys.peekable();
+            keys.peek().is_none() || !keys.all(known)
+        }
         _ => true,
     })
 }

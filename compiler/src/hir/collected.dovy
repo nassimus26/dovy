@@ -1682,6 +1682,9 @@ pub class Collected(c: Collector) {
         return not name.startsWith("std.") and not name.contains(".std.") and oneProject(from, pkg)
     }
 
+    // The types that derive `Config`.
+    pub fun configTypes(): List<Int> = c.deriveFormats.filter { it.name == "Config" }.map { it.adt }
+
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.
     pub fun derivesFormat(adt: Int): Bool {
