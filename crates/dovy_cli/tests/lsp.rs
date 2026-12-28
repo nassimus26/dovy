@@ -1594,3 +1594,66 @@ fn configuration_keys_have_usages_renames_fixes_and_profiles() {
     );
     assert_eq!(r["changes"][uri(&prod).as_str()][0]["newText"], "largest", "{r}");
 }
+
+/// A name is renamed at its declaration, where it is read, in the
+/// conditions and in the arguments given by name: the program of
+/// `lsp/renames.dovy` still checks after the rename at each of its marks,
+/// and the old name is gone from the code.
+#[test]
+fn a_rename_reaches_every_place_of_the_name() {
+    let text = include_str!("lsp/renames.dovy");
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, text).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } }),
+    );
+    let errors: Vec<Value> = c.diagnostics(&doc).into_iter().filter(|d| d["severity"] == 1).collect();
+    assert_eq!(errors, Vec::<Value>::new(), "the program checks");
+    const MARK: &str = "/*@*/";
+    let mut failed = Vec::new();
+    for (nth, (at_mark, _)) in text.match_indices(MARK).enumerate() {
+        let rest = &text[at_mark + MARK.len()..];
+        let name = &rest[..rest.find(|c: char| !c.is_alphanumeric()).unwrap()];
+        let new = if name.starts_with(char::is_uppercase) { format!("Zz{name}") } else { format!("zz{name}") };
+        let place = at(text, MARK, nth, MARK.len() as u32);
+        let r = c.request(
+            "textDocument/rename",
+            json!({ "textDocument": { "uri": doc }, "position": place, "newName": new }),
+        );
+        let mut edits: Vec<(usize, usize)> = r["changes"][doc.as_str()]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| (byte_of(text, &e["range"]["start"]), byte_of(text, &e["range"]["end"])))
+            .collect();
+        edits.sort_unstable();
+        let mut renamed = text.to_string();
+        for (s, e) in edits.iter().rev() {
+            renamed.replace_range(s..e, &new);
+        }
+        std::fs::write(&main, &renamed).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["check"]).current_dir(&root).output().unwrap();
+        if edits.is_empty() || !out.status.success() {
+            failed.push(format!(
+                "mark {nth}, `{name}`: {} edits, {r}\n{}",
+                edits.len(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
+/// The byte of `text` at a position of the protocol, in ASCII lines.
+fn byte_of(text: &str, at: &Value) -> usize {
+    let line = at["line"].as_u64().unwrap() as usize;
+    text.split_inclusive('\n').take(line).map(str::len).sum::<usize>() + at["character"].as_u64().unwrap() as usize
+}

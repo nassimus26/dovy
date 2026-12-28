@@ -1467,3 +1467,27 @@ fn configuration_files_are_checked_and_completed() {
         c.finish();
     }
 }
+
+/// The renames, the usages and the hovers at each mark of
+/// `lsp/renames.dovy`.
+#[test]
+fn a_rename_reaches_every_place_of_the_name() {
+    let text = include_str!("lsp/renames.dovy");
+    let (_dir, root) = project(text);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "renames");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("the program", &doc);
+    const MARK: &str = "/*@*/";
+    for nth in 0..text.matches(MARK).count() {
+        let place = json!({ "textDocument": { "uri": doc }, "position": at(text, MARK, nth, MARK.len() as u32) });
+        c.request("hover at a mark", "textDocument/hover", place.clone());
+        c.request("usages at a mark", "textDocument/references", place.clone());
+        c.request("prepare at a mark", "textDocument/prepareRename", place.clone());
+        let mut rename = place;
+        rename["newName"] = json!("Other");
+        c.request("rename at a mark", "textDocument/rename", rename);
+    }
+    c.finish();
+}

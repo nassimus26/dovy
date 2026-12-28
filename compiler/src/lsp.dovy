@@ -950,7 +950,7 @@ internal class Server(internal std: String, internal prelude: String) {
         let a = analysisOf(pi)
         var order: List<String> = []
         var changes: Map<String, List<JsonValue>> = [:]
-        for o in a.references(target) {
+        for o in renamedWith(a, target) {
             let uri = fileUri(a, o.file) ?? continue
             if not changes.containsKey(uri) {
                 order.add(uri)
@@ -1620,7 +1620,7 @@ internal class Server(internal std: String, internal prelude: String) {
         let declaration = asBool(jpath(params, ["context", "includeDeclaration"])) ?? true
         let a = analysisOf(found.0)
         var out: List<JsonValue> = []
-        for o in a.references(found.2) {
+        for o in sameName(a, found.2) {
             if declaration or not o.def {
                 let l = location(a, o.file, o.start, o.end) ?? continue
                 out.add(l)
@@ -1645,7 +1645,7 @@ internal class Server(internal std: String, internal prelude: String) {
         }
         let a = analysisOf(found.0)
         var out: List<JsonValue> = []
-        for o in a.references(found.2) {
+        for o in sameName(a, found.2) {
             if o.file == found.1 {
                 out.add(jobj([("range", rangeJson(a, o.file, o.start, o.end)), ("kind", jint(if o.def then 3 else 2))]))
             }
@@ -1656,7 +1656,17 @@ internal class Server(internal std: String, internal prelude: String) {
     // Whether `target` is declared in the program, not in the library.
     internal fun renamable(a: Analysis, target: Sym): Bool {
         let d = a.defOf(target) ?? return false
-        return a.files[d.file].user and a.files[d.file].path != null
+        if not a.files[d.file].user or a.files[d.file].path == null {
+            return false
+        }
+        // Nor a member that implements one of the library's.
+        for t in family(a, target) {
+            let at = a.defOf(t)
+            if at != null and (not a.files[at.file].user or a.files[at.file].path == null) {
+                return false
+            }
+        }
+        return true
     }
 
     internal fun prepareRename(params: JsonValue): Reply {

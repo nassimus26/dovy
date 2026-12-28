@@ -21,6 +21,7 @@ mod completion;
 mod known;
 mod lines;
 mod migrated;
+mod names;
 pub mod trial;
 
 use std::collections::{HashMap, HashSet};
@@ -732,7 +733,7 @@ impl Server {
     fn field_rename(&self, pi: usize, target: Target, new: &str) -> HashMap<String, Vec<Value>> {
         let a = self.analysis(pi);
         let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
-        for o in a.references(target) {
+        for o in a.renamed(target) {
             let Some(uri) = self.file_uri(a, o.file) else { continue };
             changes
                 .entry(uri)
@@ -1349,7 +1350,8 @@ impl Server {
         let declaration = params["context"]["includeDeclaration"].as_bool().unwrap_or(true);
         let a = self.analysis(pi);
         let found: Vec<Value> = a
-            .references(target)
+            .same_name(target)
+            .into_iter()
             .filter(|o| declaration || !o.def)
             .filter_map(|o| self.location(a, o.file, o.range))
             .collect();
@@ -1364,7 +1366,8 @@ impl Server {
         let Some((pi, fi, target)) = self.target_at(params)? else { return Ok(json!([])) };
         let a = self.analysis(pi);
         let found: Vec<Value> = a
-            .references(target)
+            .same_name(target)
+            .into_iter()
             .filter(|o| o.file == fi)
             .map(|o| json!({ "range": self.range_json(a, fi, o.range), "kind": if o.def { 3 } else { 2 } }))
             .collect();
@@ -1382,9 +1385,11 @@ impl Server {
         }
     }
 
-    /// Whether `target` is declared in the program, not in the library.
+    /// Whether `target` is declared in the program, not in the library, and
+    /// implements no member of the library's.
     fn renamable(&self, a: &Analysis, target: Target) -> bool {
-        a.def_of(target).is_some_and(|(f, _)| a.files[f].user && a.files[f].path.is_some())
+        let own = |(f, _): (usize, TextRange)| a.files[f].user && a.files[f].path.is_some();
+        a.def_of(target).is_some_and(own) && a.family(target).into_iter().filter_map(|t| a.def_of(t)).all(own)
     }
 
     fn rename(&mut self, params: &Value) -> Result<Value, (i64, String)> {

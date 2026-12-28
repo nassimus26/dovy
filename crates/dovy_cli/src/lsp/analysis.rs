@@ -12,6 +12,8 @@ use dovy_hir::{AdtId, AdtKind, AnnId, Body, ExprKind, FuncId, FuncKind, Hir, Loc
 use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize};
 
+use super::names;
+
 use super::lines::LineIndex;
 
 /// One file of the check.
@@ -39,6 +41,8 @@ pub enum Target {
     Adt(AdtId),
     Trait(TraitId),
     Annotation(AnnId),
+    /// A type alias: its file, and its place in the declarations there.
+    Alias(usize, usize),
 }
 
 /// A name in the source and what it refers to.
@@ -93,6 +97,13 @@ pub fn short(name: &str) -> &str {
         }
     }
     &name[cut..]
+}
+
+/// The name a function is called by: a copy of a function that reflects,
+/// `change<Dot>`, by the function's.
+pub fn bare(name: &str) -> &str {
+    let name = short(name);
+    name.find('<').filter(|at| *at > 0).map_or(name, |at| &name[..at])
 }
 
 /// A name the program wrote, as opposed to one the compiler made.
@@ -178,14 +189,14 @@ impl Analysis {
                     return self.def_of(Target::Adt(adt));
                 }
                 let span = def.span;
-                (span.file < self.files.len() && self.text(span.file, span.range) == short(&def.name))
+                (span.file < self.files.len() && self.text(span.file, span.range) == bare(&def.name))
                     .then_some((span.file, span.range))
             }
             Target::Local(f, l) => {
                 let def = self.hir.funcs.get(f.0 as usize)?;
                 let body = def.body.as_ref()?;
                 let local = body.locals.get(l.0 as usize)?;
-                if let Some(r) = local.def {
+                if let Some(r) = local.def.or_else(|| self.param_place(def, body, l)) {
                     return Some((def.span.file, r));
                 }
                 self.binding_of(f, body, l).map(|r| (def.span.file, r))
@@ -202,13 +213,16 @@ impl Analysis {
                 let span = self.hir.annotation_defs.get(a.0 as usize)?.span;
                 (span.file < self.files.len()).then_some((span.file, span.range))
             }
+            Target::Alias(f, i) => Some((f, self.decls.get(f)?.get(i)?.name_range)),
             Target::Field(a, index) => {
                 let def = self.hir.adts.get(a.0 as usize)?;
                 let name = &def.fields.get(index)?.name;
                 let mut adt = Some(a);
                 // An inherited field is declared by an ancestor.
                 while let Some(cur) = adt {
-                    if let Some((f, i)) = self.adt_decls[cur.0 as usize]
+                    // The class may have a parameter of that name too.
+                    if index >= self.hir.adt(cur).inherited
+                        && let Some((f, i)) = self.adt_decls[cur.0 as usize]
                         && let Some(d) = self.member(f, i, name, FIELD_DECLS)
                     {
                         return Some((f, d.name_range));
@@ -274,13 +288,14 @@ impl Analysis {
     /// Find every name of the program's files and what it refers to.
     fn index(&mut self) {
         let mut occs = Vec::new();
+        let mut calls = names::Calls::new();
         for (fi, f) in self.hir.funcs.iter().enumerate() {
             let fid = FuncId(fi as u32);
             let file = f.span.file;
             if !self.files.get(file).is_some_and(|x| x.user) {
                 continue;
             }
-            if !matches!(f.kind, FuncKind::Ctor { .. }) && self.text(file, f.span.range) == short(&f.name) {
+            if !matches!(f.kind, FuncKind::Ctor { .. }) && self.text(file, f.span.range) == bare(&f.name) {
                 occs.push(Occ { file, range: f.span.range, target: Target::Func(fid), def: true });
             }
             let Some(body) = &f.body else { continue };
@@ -291,15 +306,28 @@ impl Analysis {
                     occs.push(Occ { file, range: r, target: Target::Local(fid, LocalId(li as u32)), def: true });
                 }
             }
+            // A parameter of a constructor is the field it gives.
+            let ctor = matches!(f.kind, FuncKind::Ctor { .. });
+            for l in &body.params {
+                if let Some(r) = self.param_place(f, body, *l) {
+                    let target = self.param_named(fid, &body.local(*l).name).unwrap_or(Target::Local(fid, *l));
+                    occs.push(Occ { file, range: r, target, def: true });
+                }
+            }
             for (ei, e) in body.exprs.iter().enumerate() {
                 if e.span.file != file {
                     continue;
                 }
+                if let ExprKind::Call { func, .. } = &e.kind {
+                    calls.entry((file, e.span.range)).or_default().push(*func);
+                }
                 let found = match &e.kind {
                     ExprKind::Local(l) => {
                         let local = body.local(*l);
+                        let field = ctor && body.params.contains(l);
+                        let target = field.then(|| self.param_named(fid, &local.name)).flatten();
                         (!local.is_self && written(&local.name) && self.text(file, e.span.range) == local.name)
-                            .then_some((e.span.range, Target::Local(fid, *l)))
+                            .then_some((e.span.range, target.unwrap_or(Target::Local(fid, *l))))
                     }
                     ExprKind::Call { func, .. } | ExprKind::CCallback(func) => {
                         let def = self.hir.func(*func);
@@ -308,7 +336,7 @@ impl Analysis {
                             _ => Target::Func(*func),
                         };
                         let skip = self.children(body, dovy_hir::ExprId(ei as u32));
-                        self.name_in(file, e.span.range, &skip, short(&def.name)).map(|r| (r, target))
+                        self.name_in(file, e.span.range, &skip, bare(&def.name)).map(|r| (r, target))
                     }
                     ExprKind::Field { base, index } => {
                         let ty = body.expr(*base).ty;
@@ -408,13 +436,25 @@ impl Analysis {
                 by_name.entry(short(&def.name)).or_default().push(Target::Trait(TraitId(t as u32)));
             }
         }
+        for (f, decls) in self.decls.iter().enumerate() {
+            for (i, d) in decls.iter().enumerate().filter(|(_, d)| d.kind == TYPE_ALIAS) {
+                by_name.entry(&d.name).or_default().push(Target::Alias(f, i));
+                if self.files[f].user {
+                    occs.push(Occ { file: f, range: d.name_range, target: Target::Alias(f, i), def: true });
+                }
+            }
+        }
+        occs.extend(self.by_place(&calls, &by_name));
         occs.sort_by_key(|o| (o.file, o.range.start(), o.range.end()));
         occs.dedup_by_key(|o| (o.file, o.range));
         let mut extra = Vec::new();
         for (fi, file) in self.files.iter().enumerate().filter(|(_, f)| f.user) {
             let mine: Vec<&Occ> = occs.iter().filter(|o| o.file == fi).collect();
             for t in file.parse.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
-                if t.kind() != IDENT || t.parent().is_none_or(|p| p.kind() != NAME_REF) {
+                // `x is Port` and `Port -> ...`: a type, or a constant, alone
+                // in a pattern is written as a name that binds would be.
+                let tested = names::in_pattern(&t);
+                if t.kind() != IDENT || !tested && t.parent().is_none_or(|p| p.kind() != NAME_REF) {
                     continue;
                 }
                 let r = t.text_range();
@@ -422,12 +462,18 @@ impl Analysis {
                 if mine.get(at).is_some_and(|o| o.range == r) {
                     continue;
                 }
-                let mut named = by_name.get(t.text());
-                if named.is_none() && t.parent_ancestors().any(|n| n.kind() == IMPORT) {
-                    named = imported.get(t.text());
+                let mut named = names::type_named(self, &by_name, fi, t.text());
+                if !by_name.contains_key(t.text())
+                    && t.parent_ancestors().any(|n| n.kind() == IMPORT)
+                    && let Some([target]) = imported.get(t.text()).map(Vec::as_slice)
+                {
+                    named = Some(*target);
                 }
-                if let Some([target]) = named.map(Vec::as_slice) {
-                    extra.push(Occ { file: fi, range: r, target: *target, def: false });
+                if tested && named.is_none() {
+                    named = self.function(fi, t.text());
+                }
+                if let Some(target) = named {
+                    extra.push(Occ { file: fi, range: r, target, def: false });
                 }
             }
         }
@@ -693,6 +739,9 @@ impl Analysis {
                 format!("trait {}{}", short(&def.name), self.generics(&def.generics))
             }
             Target::Annotation(a) => self.annotation_text(a),
+            Target::Alias(f, i) => {
+                self.text(f, self.decls[f][i].range).split_whitespace().collect::<Vec<_>>().join(" ")
+            }
         }
     }
 
@@ -1250,7 +1299,7 @@ impl Analysis {
                 AdtKind::Enum => ENUM,
             },
             Target::Trait(_) => INTERFACE,
-            Target::Annotation(_) => TYPE,
+            Target::Annotation(_) | Target::Alias(..) => TYPE,
         }
     }
 }
