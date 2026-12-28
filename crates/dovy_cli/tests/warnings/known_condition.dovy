@@ -253,6 +253,23 @@ fun measured(s: Share, x: f64, name: Name, other: String, p: Part) {
     }
 }
 
+// A text written in the program is spared, as a number is.
+fun texts(given: String) {
+    let password = "rose"
+    if password == "tulip" { print("in") } else { print("out") }
+    if password == "rose" { print("in") }
+    if password.isEmpty { print("empty") }
+    if password.byteCount > 3 { print("long") }
+    var word = "rose"
+    if word == "tulip" { print("a tulip") } // warned
+    if given == "abc" {
+        if given.byteCount == 3 { print("three") } // warned
+        if given.isEmpty { print("never") } // warned
+    }
+    if given.isEmpty then return
+    if given == "" { print("never") } // warned
+}
+
 // A field meets the condition of its type.
 value Address(port: Port, names: Names, share: Share)
 
@@ -289,6 +306,7 @@ fun main() {
     stated(4, [1], ["Ada": 36])
     told(3)
     measured(0.5, 2.0, "a", "b", Part(3.0, "x"))
+    texts("abc")
     conditioned(Address(80, ["a"], 0.5), Listener(1, 2))
     fields(Line(Point(1, 2, u8(3)), [4]), Box(2, 3))
     Server(8080, "a").check()
