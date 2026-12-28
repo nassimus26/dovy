@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A second name of an object that is counted, whose own reference goes to
 // a result, is not a mere name of the first: both are kept in a list, a
 // tuple, a map or a field, and the object ends once, after its last use.
