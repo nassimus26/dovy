@@ -609,12 +609,18 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <p><code>dovy release</code> makes the same comparison with the last version, and refuses a breaking change without the version that chapter 12 asks for: the major one, or the minor one before 1.0 (<a href="26-evolution.html#261-what-is-versioned">26.1</a>, <a href="12-modules-and-packages.html">12</a>).</p>
 <p><strong>What is compared.</strong></p>
 <p>Every <code>pub</code> and <code>protected</code> declaration under <code>src/</code>, tests left out: functions, types and their members, properties, constants, the members of <code>extend</code> blocks, and each trait an <code>extend</code> block implements when both the type and the trait can be named from outside.</p>
-<p>A type removed is one difference, not one for each of its members. Three things are read of each:</p>
+<p>A type removed is one difference, not one for each of its members.</p>
+<p>A type that is not public counts too when a caller can hold a value of it: a public type extends it, a public function gives it, a public field holds it, or a function type a caller writes takes it.</p>
+<p>Its public members are compared as the others are, under its own name, and the report says through which public declaration callers have them.</p>
+<p>Its constructor and its other members are out of reach, and a private type that only appears as a parameter is the package's own affair. Four things are read of each:</p>
 <ul>
 <li><strong>Its signature</strong>, types and nullability included. A declaration removed or with another signature is breaking.</li>
 <li><strong>The annotations that promise or ask something</strong>, by the table below. Another annotation that differs is a changed signature. <code>@Deprecated</code> and <code>@Suppress</code> are always compatible.</li>
 <li><strong>What its body may do</strong> (<a href="11-concurrency.html#116-shared-class">11.6</a>): park, take a lock, allocate, fail, copy a buffer that <code>@NoCopy</code> would refuse, or do one of these as a parameter does.<details class="more"><summary>Read more</summary>
 <p>Both versions are checked for it from their source; the old one is written to a temporary directory, and the repository is left as it is. Locks of the standard prelude are left out, since none is held while a program's code runs.</p>
+</details></li>
+<li><strong>What a caller does with a value and writes no call for</strong>: letting go of it, which runs the <code>close()</code> of what it holds, showing it, <code>==</code> and <code>&lt;</code>, using it as the key of a map, giving it to another task, a <code>for</code> over it.<details class="more"><summary>Read more</summary>
+<p>The answer depends on types that no signature shows, so the tool asks the compiler: each version is checked with a small function for each of these. One that may newly park or take a lock is breaking, and so is one that no longer compiles.</p>
 </details></li>
 </ul>
 <p><strong>What is built.</strong> All of the above, in both compilers, and the condition of a <code>pub</code> type, for the conditions that <a href="32-facts.html#3216-what-is-built">32.16</a> reads: comparisons of <code>it</code> or <code>it.count</code> with constants, a flag, a value that may be null, a predicate.</p>
@@ -666,6 +672,8 @@ pub type Port = Int where it in 1..65535</code></pre></div>
 <tr><td><code>@Live</code> on a method (33.2)</td><td>Adding it is breaking: a caller can now be refused. Removing it is compatible</td></tr>
 <tr><td><code>@MustConsume</code> on a type, <code>@Consumes</code> on a method</td><td>Adding <code>@MustConsume</code> is breaking.<details class="more"><summary>Read more</summary><ul><li>Removing <code>@Consumes</code> from a method of a <code>@MustConsume</code> type is breaking.</li><li>Adding <code>@Consumes</code> is breaking when the type has a <code>@Live</code> method, since a call after it can now be refused, and compatible otherwise.</li><li>Removing <code>@MustConsume</code> is compatible</li></ul></details></td></tr>
 <tr><td>A method added to a <code>pub</code> trait with no default body, or one that loses its default body</td><td>Breaking: every implementation in another package that does not write it stops compiling</td></tr>
+<tr><td>A default body given to a method or a property of a <code>pub</code> trait that had none</td><td>Breaking: every implementation in another package now replaces a default, and must say <code>override</code></td></tr>
+<tr><td>What a caller does with a value and writes no call for</td><td>Breaking when it newly may park or takes a new lock, or when it no longer compiles: a type that was the key of a map and has no <code>==</code> any more. A note when it newly may allocate or fail</td></tr>
 <tr><td>A trait an <code>extend</code> block no longer implements for a type, or implements for fewer (<code>extend&lt;T&gt; List&lt;T&gt;: Show</code> becoming <code>extend&lt;T: Ord&gt; List&lt;T&gt;: Show</code>)</td><td>Breaking: a value used as that trait stops compiling. One newly implemented is compatible</td></tr>
 <tr><td>A case added to a <code>pub</code> enum</td><td>A <strong>note</strong>: a <code>match</code> in another package that names every case, with no <code>else</code>, stops compiling (<a href="08-control-flow.html#82-match">8.2</a>). It is not breaking, so that an enum can grow in a minor version, as it could before</td></tr>
 <tr><td>Any other declaration added</td><td>Compatible</td></tr>

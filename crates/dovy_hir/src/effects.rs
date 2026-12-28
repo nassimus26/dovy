@@ -720,12 +720,19 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> Report {
     Report { project: false, of, summaries: None }
 }
 
+/// The number of a function that `--compatibility` added to the project, to
+/// ask what a caller's would do (`probes.rs` of `dovy_cli`): `__probe4`.
+fn probe(name: &str) -> Option<&str> {
+    name.rsplit('.').next()?.strip_prefix("__probe").filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Each function of the project with a body, and after it what it may do:
 /// `fun FILE START`, where START is that of its name, then `parks PATH`,
 /// `as PARAM` and `lock CLASS PATH`; and `order A B HOW` for a lock taken
 /// while another is held. Then, for each function, `fun FILE START` again
 /// and, as `does LINE`, what `--effects` says of allocating and failing,
-/// where the program holds code of it, and whether it copies a buffer. The words are separated by tabs.
+/// where the program holds code of it, and whether it copies a buffer. A
+/// function added to ask something is `probe NUMBER` in place of `fun`. The words are separated by tabs.
 fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> bool) -> Report {
     let types: std::collections::HashSet<(usize, u32)> = hir
         .adts
@@ -742,7 +749,7 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
             && !derived
             && def.body.is_some()
             && !def.name.contains(['<', '$'])
-            && !def.name.contains("__")
+            && (!def.name.contains("__") || probe(&def.name).is_some())
     };
     let marks = crate::marks::Marks::of(pass, asked);
     let class = |a: AdtId| hir.adts[a.0 as usize].name.as_str();
@@ -756,7 +763,10 @@ fn summaries(hir: &Hir, pass: &Pass<'_>, edges: &[Edge], own: &dyn Fn(usize) -> 
             continue;
         }
         let n = Node::Func(f);
-        let name = format!("fun\t{}\t{}", def.span.file, u32::from(def.span.range.start()));
+        let name = match probe(&def.name) {
+            Some(n) => format!("probe\t{n}"),
+            None => format!("fun\t{}\t{}", def.span.file, u32::from(def.span.range.start())),
+        };
         out += &format!("{name}\n");
         of.push(Listed {
             func: f,

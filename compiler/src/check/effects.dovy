@@ -880,13 +880,14 @@ internal class LockPass(internal ck: Checker) {
     // do: `fun FILE START`, where START is that of its name, then `parks
     // PATH`, `as PARAM` and `lock CLASS PATH`; and `order A B HOW` for a
     // lock taken while another is held. The words are separated by tabs.
+    // A function added to ask something is `probe NUMBER` in place of `fun`.
     // `dovy check --compatibility` compares them (33.5).
     fun summaries(): EffectsReport {
         var asked: List<Int> = []
         var f = 0
         while f < program.funcs.count {
             let name = program.funcs[f].name
-            if cx.ownFile(fileOf(f)) and ck.bodies[f] != null and not name.contains("<") and not name.contains("\$") and not name.contains("__") and cx.source(f).kind != SOURCE_GENERATED {
+            if cx.ownFile(fileOf(f)) and ck.bodies[f] != null and not name.contains("<") and not name.contains("\$") and (not name.contains("__") or probeOf(name) != "") and cx.source(f).kind != SOURCE_GENERATED {
                 asked.add(f)
             }
             f += 1
@@ -898,7 +899,8 @@ internal class LockPass(internal ck: Checker) {
         var out = StringBuilder()
         let report = EffectsReport(false, "")
         for g in asked {
-            let place = "fun\t${fileOf(g)}\t${ownerStart(g)}"
+            let asks = probeOf(program.funcs[g].name)
+            let place = if asks != "" then "probe\t$asks" else "fun\t${fileOf(g)}\t${ownerStart(g)}"
             out.append("$place\n")
             report.of.add(EffectsListed(g, place, "", true))
             let s = marks.summary(g)
@@ -1935,4 +1937,15 @@ extend LockPass {
         c.walk = moved
         return true
     }
+}
+
+// The number of a function that `--compatibility` added to the project, to
+// ask what a caller's would do (`driver/probes.dovy`): `4` of `__probe4`.
+fun probeOf(name: String): String {
+    let last = name.split(".").last ?? return ""
+    if not last.startsWith("__probe") {
+        return ""
+    }
+    let n = last.__slice(7, last.byteCount)
+    return if n.toInt(10) != null then n else ""
 }

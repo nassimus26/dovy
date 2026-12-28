@@ -49,6 +49,7 @@ mod mirmutant;
 mod mirtext;
 mod openapi;
 mod pgclient;
+mod probes;
 mod project;
 mod proto;
 mod publish;
@@ -1805,7 +1806,8 @@ fn check_and_lower(
         return Err(Failure::Reported);
     }
     let errors = diags.len();
-    for d in diags.iter().take(SHOWN_ERRORS) {
+    let most = probes::shown(SHOWN_ERRORS);
+    for d in diags.iter().take(most) {
         eprint!(
             "{}",
             diag::render(&diag::Diagnostic {
@@ -1816,8 +1818,8 @@ fn check_and_lower(
             })
         );
     }
-    if errors > SHOWN_ERRORS {
-        eprintln!("... and {} more", errors - SHOWN_ERRORS);
+    if errors > most {
+        eprintln!("... and {} more", errors - most);
     }
     eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
     Err(Failure::Reported)
@@ -2006,7 +2008,9 @@ fn cache_dir(unit: &project::Unit) -> PathBuf {
 /// `dovy check --summaries`: what `--compatibility` compares of the bodies.
 fn summaries(path: Option<&Path>) -> Result<ExitCode, Failure> {
     dovy_hir::effects::request_report(dovy_hir::effects::SUMMARIES);
-    let (unit, _) = frontend(path, &std::env::temp_dir())?;
+    let mut unit = project::load(path, targets::current(), &std::env::temp_dir(), &deps_options())?;
+    probes::add(&mut unit);
+    check_and_lower(&unit, None, None)?;
     let text = dovy_hir::effects::take_report().unwrap_or_default();
     print!("{}", compat::with_paths(&text, &unit));
     Ok(ExitCode::SUCCESS)
