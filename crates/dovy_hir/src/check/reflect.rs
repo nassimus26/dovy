@@ -1976,7 +1976,8 @@ impl BodyCk<'_> {
         if let Some(c) = field.cond.filter(|_| ty != Ty::Error) {
             let cond = self.cx.hir.conds[c as usize].clone();
             let test = self.test_of(local, ty, &cond, range);
-            stmts.extend(self.note_unmet(&field.name, test, &cond, range));
+            let part = self.part(adt, &field.name);
+            stmts.extend(self.note_unmet(&part, (local, ty), test, &cond, range));
         }
         self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, range)
     }
