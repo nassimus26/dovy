@@ -1264,6 +1264,23 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         let text = |d: &tempfile::TempDir| std::fs::read_to_string(d.path().join("main.dovy")).unwrap();
         assert_eq!(text(&dirs[1]), text(&dirs[0]), "{args:?}");
     }
+    // The lint `unproved-condition` of a project, and its fixes.
+    let projects = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    for d in &projects {
+        std::fs::create_dir(d.path().join("src")).unwrap();
+        std::fs::copy(root().join("crates/dovy_cli/tests/fix/unproved.dovy"), d.path().join("src/main.dovy")).unwrap();
+        let manifest =
+            "[package]\nname = \"unproved\"\nversion = \"0.1.0\"\n\n[lints]\nunproved-condition = \"warn\"\n";
+        std::fs::write(d.path().join("dovy.toml"), manifest).unwrap();
+    }
+    for args in [&["check", "--json"][..], &["check"], &["fix", "--compiles"]] {
+        let rust = run(true, projects[0].path(), args);
+        let dovy = run(false, projects[if args[0] == "fix" { 1 } else { 0 }].path(), args);
+        assert_eq!(String::from_utf8_lossy(&dovy.stdout), String::from_utf8_lossy(&rust.stdout), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&dovy.stderr), String::from_utf8_lossy(&rust.stderr), "{args:?}");
+    }
+    let [rust, dovy] = projects.map(|d| std::fs::read_to_string(d.path().join("src/main.dovy")).unwrap());
+    assert_eq!(dovy, rust);
     // The tests whose answer is known, then those that need a choice: a
     // test that hides an error, two of which one stays, and a `return`
     // that leaves nothing to reach after it.

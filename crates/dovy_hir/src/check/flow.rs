@@ -29,7 +29,7 @@ use super::opaque::{Arg, CALLED, Opaque, is_opaque};
 use super::prove::{BY_TYPE, Fact, Facts, Form, Ineq};
 use crate::conds::{MOST, Set, Subject};
 use crate::contracts::{Clause, Named};
-use crate::facts_report::{self, Listed};
+use crate::facts_report::{self, Held, Listed};
 use crate::{
     AdtKind, BinOp, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, IntTy, Lit, LocalId, Logic, PatId, PatKind,
     Stmt, Ty, UnOp,
@@ -2389,7 +2389,30 @@ impl Flow<'_, '_> {
         facts.extend(said.iter().flatten().flat_map(|g| self.said_of(g)));
         let cond = &self.ck.cx.hir.conds[ask.cond as usize];
         let entry = self.ck.entry("type", self.ck.range(ask.value), &cond.name, cond.text.clone(), proved, facts);
-        self.ck.tell(facts_report::Entry { limit, ..entry })
+        // A test names the arguments of a type that has some.
+        let held = if proved || self.ck.cx.hir.has_params(cond.ty) { Held::Unknown } else { self.held_as(ask.value) };
+        self.ck.tell(facts_report::Entry { limit, held, ..entry })
+    }
+
+    /// How a test of the value `e` is remembered.
+    fn held_as(&self, e: ExprId) -> Held {
+        let Some((l, path)) = field_of(self.ck, e).filter(|f| self.is_place(f.0)) else { return Held::Loose };
+        let body = &self.ck.body;
+        if !path.is_empty() || body.locals[l.0 as usize].mutable {
+            return Held::Place;
+        }
+        if body.params.contains(&l) {
+            let is_free = matches!(self.ck.cx.hir.funcs[self.ck.func.0 as usize].kind, crate::FuncKind::Free);
+            return if is_free { Held::Parameter } else { Held::Place };
+        }
+        let given = body.exprs.iter().find_map(|x| match &x.kind {
+            ExprKind::Block { stmts, .. } => stmts.iter().find_map(|s| match s {
+                Stmt::Let { local, init: Some(v) } if *local == l => Some(*v),
+                _ => None,
+            }),
+            _ => None,
+        });
+        given.map_or(Held::Place, |v| Held::Let(self.ck.range(v).start().into()))
     }
 
     /// Whether `goal` is proved, with the facts of the proof, or those

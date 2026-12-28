@@ -515,6 +515,7 @@ extend BodyCk {
         facts: List<(String, Int)>,
         limit: String,
         label: String,
+        held: KeptTest = KeptTest.Unknown,
     ): Listed {
         // Code the compiler writes has no line of its own to show.
         let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
@@ -523,7 +524,7 @@ extend BodyCk {
         if made {
             return Listed()
         }
-        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit)
+        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit, held = held)
         var at = Listed()
         if isListed() {
             at.report = ck.factsListed.count
@@ -2875,7 +2876,34 @@ internal class FactFlow(internal ck: BodyCk) {
             }
         }
         let c = ck.program.conds[ask.cond]
-        lastListed = ck.listed("type", body.exprs[ask.target], c.name, c.text, proved, facts, limit)
+        let x = body.exprs[ask.target]
+        // A test names the arguments of a type that has some.
+        let how = if proved or ck.types.hasParams(c.ty) then KeptTest.Unknown else heldAs(ask.target)
+        lastListed = ck.listedAt("type", x.start, x.end, c.name, c.text, proved, facts, limit, "", how)
+    }
+
+    // How a test of the value `e` is remembered.
+    fun heldAs(e: Int): KeptTest {
+        let l = ck.rootOfField(e)
+        if l < 0 or isTemp(l) or not isPlace(l) {
+            return KeptTest.Loose
+        }
+        if body.exprs[e].kind == E_FIELD or body.locals[l].mutable {
+            return KeptTest.Place
+        }
+        if body.params.contains(l) {
+            return if ck.def.kind == FuncKind.Free then KeptTest.Parameter else KeptTest.Place
+        }
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET and s.a == l and s.b >= 0 {
+                        return KeptTest.Let(body.exprs[s.b].start)
+                    }
+                }
+            }
+        }
+        return KeptTest.Place
     }
 
     // Whether `goal` is proved, with the facts of the proof, or those that

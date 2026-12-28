@@ -1,0 +1,36 @@
+// The values that the lint `unproved-condition` reports (32.13): the fix
+// tests each before its statement, and names those that have no name.
+
+type Port = Int where it in 1..65535
+
+class Box(pub var n: Int, pub let k: Int)
+
+fun listen(p: Port) { print(p) }
+
+pub fun fields(b: Box) {
+    listen(b.n)
+    listen(b.k)
+}
+
+pub fun locals(s: String) {
+    let n = s.toInt() ?? 1
+    listen(n)
+    var m = n / 3
+    listen(m + 1)
+    m = n - 1
+    listen(m)
+    let port = 80
+    listen(port + n)
+}
+
+pub fun kept(n: Int, isOpen: Bool) {
+    if isOpen { listen(n) }
+    let ok = isOpen and Port(n) == 80
+    print(ok)
+}
+
+fun main() {
+    fields(Box(1, 2))
+    locals("9")
+    kept(80, true)
+}

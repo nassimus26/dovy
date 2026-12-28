@@ -424,6 +424,7 @@ impl BodyCk<'_> {
             limit: "",
             facts,
             given: None,
+            held: Default::default(),
         }
     }
 

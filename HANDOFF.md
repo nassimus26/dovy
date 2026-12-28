@@ -175,7 +175,7 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 `run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
-`@NoFail`. Not built: the messages of 32.13, conditions on the
+`@NoFail`. Not built: conditions on the
 parameters of a lambda, in a function type and on a part of a type (`Port?`,
 `List<Port>`). A change in place is proved from what the operation says of the count
 (`stated.rs`, `check/stated.dovy`). Parameters and results of methods,

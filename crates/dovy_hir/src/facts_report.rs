@@ -37,6 +37,55 @@ pub(crate) struct Entry {
     /// For a named fact (13.6), the package that gives it: empty for the
     /// root package.
     pub given: Option<String>,
+    /// How a test of the value is remembered.
+    pub held: Held,
+}
+
+/// Whether a test of a value says something of it later: only a place has
+/// facts (32.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// No test is proposed.
+    #[default]
+    Unknown,
+    /// What has to be put in a `let` first.
+    Loose,
+    /// A variable, or a field that only the code in sight changes.
+    Place,
+    /// A `let`, given its value there.
+    Let(u32),
+    /// A parameter of a function that is not a method: its type can say it.
+    Parameter,
+}
+
+/// What to write for `value`, the text of `e`, to be known to meet its
+/// condition: a test ready to copy, and where (32.13).
+fn remedy(e: &Entry, value: &str, line: impl Fn(u32) -> usize) -> String {
+    let is_name = value.split('.').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    let test = |x: &str| format!("`if {x} is {} {{ ... }}`", e.name);
+    match e.held {
+        Held::Unknown => "test it before, as with `if` or `require`".into(),
+        Held::Loose => own_name(&e.name, &test),
+        _ if !is_name => own_name(&e.name, &test),
+        Held::Parameter => format!("take it as `{value}: {}`, or test it first: {}", e.name, test(value)),
+        Held::Let(at) if line(at) != line(e.range.start().into()) => {
+            format!("it gets its value on line {}: test it after that, as {}", line(at), test(value))
+        }
+        Held::Place | Held::Let(_) => format!("test it first: {}", test(value)),
+    }
+}
+
+/// The test of a value that has no name, put in a `let` named after the
+/// type `name`.
+fn own_name(name: &str, test: &dyn Fn(&str) -> String) -> String {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let own: String = last.chars().take(1).map(|c| c.to_ascii_lowercase()).chain(last.chars().skip(1)).collect();
+    const TAKEN: &[&str] = &[
+        "async", "await", "break", "class", "const", "enum", "extend", "for", "fun", "if", "import", "in", "is", "let",
+        "match", "not", "or", "self", "static", "super", "test", "trait", "var", "weak", "where", "while",
+    ];
+    let own = if TAKEN.contains(&own.as_str()) { format!("{own}Value") } else { own };
+    format!("put it in a `let` and test that, as {}", test(&own))
 }
 
 /// Where a condition stands in the listing, and among those the lint
@@ -242,7 +291,8 @@ pub(crate) fn unproved(cx: &crate::collect::Cx, all: &[dovy_syntax::Parse], scop
             range: e.range,
             message: format!("{LINT}: this {what}, and that is only checked when it runs"),
             help: Some(format!(
-                "{known}; test it before, as with `if` or `require`, or write `@Suppress(\"{LINT}\")` on the function to accept its checks"
+                "{known}; {}, or write `@Suppress(\"{LINT}\")` on the function to accept its checks",
+                remedy(e, &source[e.range], line)
             )),
         }
     };
