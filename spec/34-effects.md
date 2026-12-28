@@ -170,7 +170,7 @@ Dovy is nearest to Nim here. What it takes from Koka is the inference for functi
 | `@NoSuspend` by the rule of 34.1, on functions, trait methods and `open` methods | Built (`errors/function_effects.dovy`) | Built, with the same messages |
 | `@NoSuspend` in function types | Built (`run/function_effects.dovy`, `errors/function_effects_lambdas.dovy`, `errors/function_effect_types.dovy`) | The same |
 | `@NoAlloc` and `@NoFail` by the same rule, on functions, trait methods and `open` methods, and in function types | Built, on the lowered program (`run/function_effects_alloc_fail.dovy`, `errors/function_effects_alloc_fail.dovy`) | The same |
-| Calls that are not written ([11.6](11-concurrency.md#116-shared-class)): `show()` in a string, reading a `lazy let`, `close()` when an object, or a lambda that holds one, is let go of | Count for `@NoSuspend`, `@NoAlloc`, the proof that nothing parks under a lock and the order in which locks are taken (`run/hidden_calls.dovy`, `errors/hidden_calls_locks.dovy`, `errors/hidden_calls_no_suspend.dovy`, `errors/hidden_calls_no_alloc.dovy`, `errors/hidden_calls_lock_order.dovy`, `run/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas_followed.dovy`) | The same |
+| Calls that are not written ([11.6](11-concurrency.md#116-shared-class)): `show()` in a string, reading a `lazy let`, `close()` when an object, or a lambda that holds one, is let go of | Count for `@NoSuspend`, `@NoAlloc`, the proof that nothing parks under a lock and the order in which locks are taken (`run/hidden_calls.dovy`, `errors/hidden_calls_locks.dovy`, `errors/hidden_calls_no_suspend.dovy`, `errors/hidden_calls_no_alloc.dovy`, `errors/hidden_calls_lock_order.dovy`, `run/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas_followed.dovy`, `run/hidden_calls_lambdas_collections.dovy`, `errors/hidden_calls_lambdas_collections.dovy`) | The same |
 | A trait's method called on a type parameter (`a > b` with `T : Ord`) | Counts for the type `T` stands for in each use (`run/waiting_compare.dovy`, `errors/hidden_calls_generic.dovy`) | The same |
 | `dovy check --effects` | Built, by name and for the whole project, with those calls | The same |
 
@@ -178,7 +178,7 @@ The lock proof of 11.6 counts a function value the same way: under a lock, `each
 
 A failure in the `close()` of an object let go of does not count for `@NoFail`: it is reported and the cleanup goes on ([10.12](10-memory.md#1012-owners-the-cycle-collector-and-destruction)), so the function itself does not fail (`run/close_failure.dovy`). In a `use` block, where such a failure does leave the function, it counts.
 
-What a lambda holds is not known from its type, since `() -> Unit` is the type of many lambdas that have nothing in common. So the compiler follows which lambda a value is: through variables, parameters, results, what other lambdas captured, and the fields of classes. A field counts as every lambda the program puts in that field, in any object. In the function that makes a lambda, what it captured and something else still holds does not end with it.
+What a lambda holds is not known from its type, since `() -> Unit` is the type of many lambdas that have nothing in common. So the compiler follows which lambda a value is: through variables, parameters, results, what other lambdas captured, the fields of classes, collections, and calls of function values. A field counts as every lambda the program puts in that field, in any object, and a collection as every lambda that is put in it. In the function that makes a lambda, what it captured and something else still holds does not end with it.
 
 ```dovy
 class Line(pub let n: Int) : Closeable {
@@ -194,7 +194,22 @@ fun read(line: Line): Int {
 }
 ```
 
-One case is not found yet: a lambda let go of by a collection, such as clearing a `List<() -> Unit>`, or one that came from calling a function value, counts as no `close()`.
+So clearing a list is refused only when the program puts in it a lambda that holds such an object:
+
+```dovy
+class Handlers {
+    var all: List<() -> Int> = []
+
+    pub fun on(f: () -> Int) {
+        all.add(f)
+    }
+
+    @NoSuspend
+    pub fun clear() {
+        all.clear()     // refused if the program gives `on` a lambda that holds a `Line`
+    }
+}
+```
 
 ---
 
