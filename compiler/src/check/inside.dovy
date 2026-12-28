@@ -14,7 +14,7 @@
 // crates/dovy_hir/src/check/inside.rs.
 
 import types.{Type, TypeKind, NEVER, UNIT, ERROR, BOOL}
-import hir.{AdtKind, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
+import hir.{AdtKind, RECEIVER_AT, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
 import hir.{partsOf, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
 
@@ -57,6 +57,10 @@ extend BodyCk {
             if w != null and before + i < body.params.count {
                 walk.locals[body.params[before + i]] = w
             }
+        }
+        let on = program.paramParts[func * 4096 + RECEIVER_AT]
+        if on != null and selfLocal >= 0 {
+            walk.locals[selfLocal] = on
         }
         walk.ret = program.retParts[func] ?? Within()
         walk.visit(body.root, if ty(body.root) == def.ret then walk.ret else OPEN_WITHIN)
@@ -601,7 +605,8 @@ class InsideWalk(ck: BodyCk) {
         let def = program.funcs[func]
         var bound: List<WithinBind> = []
         if x.b >= 0 {
-            let got = self.infer(x.b).closed()
+            // `extend List<Port>` asks what its parameters would.
+            let got = self.visit(x.b, program.paramParts[func * 4096 + RECEIVER_AT] ?? OPEN_WITHIN).closed()
             let r = ck.body.exprs[x.b]
             if ck.changesReceiver(func) {
                 changesPart(x.b)

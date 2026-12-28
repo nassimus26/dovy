@@ -258,6 +258,9 @@ impl BodyCk<'_> {
         };
         if let Some(r) = receiver {
             args[params.len()] = on;
+            if let (Some((local, _)), Some(&c)) = (on, self.cx.hir.param_conds.get(&(func, crate::conds::RECEIVER))) {
+                self.meets(local, c);
+            }
             if on.is_none() {
                 places[params.len()] = Some(self.object_of(r));
                 let ty = self.ty(self.object_of(r));

@@ -96,6 +96,9 @@ pub fun boundOf(bound: List<WithinBind>, param: Int): Within {
 // through an object that others hold too.
 const USE_READ: Int = 0
 pub const USE_GIVEN: Int = 1
+
+// The place, among the parameters of an extension, of what it is called on.
+pub const RECEIVER_AT: Int = 4095
 const USE_BOTH: Int = 2
 
 // What the parameter `place` of a function asks.

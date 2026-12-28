@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use super::BodyCk;
 use super::known::{Ask, article};
 use crate::collect::Source;
-use crate::conds::Subject;
+use crate::conds::{RECEIVER, Subject};
 use crate::within::{self, Bindings, Within, fits, fits_whole, only_read, parts_of, with};
 use crate::{
     AdtKind, Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind,
@@ -73,6 +73,9 @@ pub(super) fn follow(ck: &mut BodyCk) {
         if let (Some(&l), Some(w)) = (ck.body.params.get(before + i), ck.cx.hir.param_parts.get(&(ck.func, i))) {
             locals.insert(l, w.clone());
         }
+    }
+    if let (Some(l), Some(w)) = (ck.self_local, ck.cx.hir.param_parts.get(&(ck.func, RECEIVER))) {
+        locals.insert(l, w.clone());
     }
     let ret = ck.cx.hir.ret_parts.get(&ck.func).cloned().unwrap_or_default();
     let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone(), copies: HashMap::new() };
@@ -612,7 +615,9 @@ impl Walk<'_, '_> {
             if self.ck.changes_receiver(func) {
                 self.changes_part(r);
             }
-            let (got, t) = (self.infer(r).closed(), self.ty(r));
+            // `extend List<Port>` asks what its parameters would.
+            let asked = self.ck.cx.hir.param_parts.get(&(func, RECEIVER)).cloned();
+            let (got, t) = (self.visit(r, &asked.unwrap_or_else(Within::open)).closed(), self.ty(r));
             if let Some(c) = got.own
                 && self.ck.changes_receiver(func)
                 && self.ck.assigned_cond(r).is_none()

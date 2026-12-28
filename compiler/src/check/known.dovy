@@ -8,7 +8,7 @@
 // written in Rust.
 
 import types.{Type, TypeKind, NEVER, UNIT, BOOL, STR, INT}
-import hir.{AdtKind, Bounds, FuncKind, TypeCond, UNCHECKED, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, leastOf, mostOf, article}
+import hir.{AdtKind, Bounds, FuncKind, RECEIVER_AT, TypeCond, UNCHECKED, LEAST, MOST, OF_BYTES, OF_COUNT, OF_FIELDS, leastOf, mostOf, article}
 import syntax.{Kind}
 
 // `5`, `from 1 to 9`, `at most 9`, `at least 1`.
@@ -116,6 +116,10 @@ extend BodyCk {
             return out
         }
         if x.kind == E_CALL and program.paramConds.count > 0 {
+            let on = if x.b >= 0 then program.paramConds[x.a * 4096 + RECEIVER_AT] else null
+            if on != null and not settled.contains(x.b) and not meetsAlready(x.b, on) {
+                out.add(Met(x.b, on))
+            }
             for k in 0..<x.items.count {
                 let c = program.paramConds[x.a * 4096 + x.places[k]]
                 if c != null and not program.funcs[x.a].params[x.places[k]].isInout and not settled.contains(x.items[k]) and not meetsAlready(x.items[k], c) {
@@ -601,6 +605,15 @@ extend BodyCk {
                 self.partOfCall(f, places[k], items[k])
                 hold(items[k], c)
             }
+        }
+    }
+
+    // What `f`, an extension, is called on meets the condition of the type
+    // that it extends.
+    internal fun holdObject(f: Int, receiver: Int) {
+        let c = if receiver >= 0 then program.paramConds[f * 4096 + RECEIVER_AT] else null
+        if c != null {
+            hold(receiver, c)
         }
     }
 

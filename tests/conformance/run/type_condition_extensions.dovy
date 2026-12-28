@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An extension on a type with a condition: what it is called on is proved,
+// refused or checked as an argument is, and meets the condition in the body.
+
+type Port = Int where it >= 1 and it <= 65535
+type NonEmpty = List<Int> where it.count >= 1
+type Full<T> = List<T> where it.count >= 1
+type Short = String where it.byteCount <= 5
+
+extend Port {
+    fun next(): Port = if self < 65535 then self + 1 else 1
+
+    get isLow: Bool = self < 1024
+
+    fun upTo(last: Port): Int
+        requires last >= self
+    {
+        return last - self
+    }
+}
+
+extend NonEmpty {
+    fun head(): Int = self[0]
+}
+
+extend List<Port> {
+    fun lowest(): Port? = self.min()
+}
+
+fun Port.shown(): String = "port ${self}"
+
+fun Full<T>.first1<T>(): T = self[0]
+
+fun Short.padded(): String = "[${self}]"
+
+get Port.double: Int = self * 2
+
+class Kept<T>(pub var value: T)
+
+// What a `weak` field reads has the conditions its type says.
+class Watcher {
+    pub weak var seen: Kept<Port>? = null
+
+    pub fun next(): Port {
+        let k = seen ?? return 1
+        return k.value.next()
+    }
+}
+
+// What a `lazy` parameter computes meets the condition where it is read.
+fun orElse(given: Port?, other: lazy Port): Port = given ?? other
+
+fun read(text: String): Int = text.toInt() ?? 0
+
+fun main() {
+    let p: Port = 80
+    print(p.next())
+    print(p.shown())
+    print(p.isLow)
+    print(p.double)
+    print(p.upTo(90))
+    print(8080.next())
+
+    let n = read("443")
+    print(n.shown())
+    if n <= 1000 {
+        print(n.next().next())
+    }
+
+    let xs: NonEmpty = [7, 8]
+    print(xs.head())
+    let names = ["a", "b"]
+    print(names.first1())
+    print("abc".padded())
+
+    let ports: List<Port> = [443, 80]
+    print(ports.lowest() ?? 0)
+
+    let none: Port? = null
+    print(none?.next() ?? -1)
+    let watcher = Watcher()
+    print(watcher.next())
+    let kept: Kept<Port> = Kept(22)
+    watcher.seen = kept
+    print(watcher.next())
+    print(orElse(none, 21))
+    print(orElse(none, read("22")))
+    print(orElse(25, 26).next())
+}

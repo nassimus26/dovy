@@ -10,7 +10,7 @@
 // crates/dovy_hir/src/check/contract.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, Bind, UNIT, NEVER, BOOL, STR, INT, intBits, intSigned}
-import hir.{Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum, heldFields, typeLeast, typeMost}
+import hir.{RECEIVER_AT, Asks, Clause, ClauseName, ClauseSaid, Comparing, Linear, exact, small, constantSum, heldFields, typeLeast, typeMost}
 
 // The clauses a call must meet, settled where its statement stands: for
 // each parameter the temporary that holds its argument, and the argument,
@@ -166,6 +166,10 @@ extend BodyCk {
         locals.add(on.0)
         values.add(on.1)
         held.add(-1)
+        let asked = program.paramConds[f * 4096 + RECEIVER_AT]
+        if asked != null and on.0 >= 0 {
+            self.meets(on.0, asked)
+        }
         if receiver >= 0 and on.0 < 0 {
             held[params.count] = objectOf(receiver)
             holdNamed(f, params.count, ty(held[params.count]), &now)
