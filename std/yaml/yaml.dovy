@@ -378,6 +378,7 @@ internal class Flow(text: String, line: Int) {
         if c == '{' {
             i += 1
             var members: List<JsonMember> = []
+            var keys = Set<String>()
             space()
             if i < cs.count and cs[i] == '}' {
                 i += 1
@@ -391,6 +392,10 @@ internal class Flow(text: String, line: Int) {
                     return Err(fail("expected `:` in a flow mapping"))
                 }
                 i += 1
+                if keys.contains(key) {
+                    return Err(fail("the key `$key` is given twice"))
+                }
+                keys.add(key)
                 members.add(JsonMember(key, value()?))
                 space()
                 if i < cs.count and cs[i] == ',' {
