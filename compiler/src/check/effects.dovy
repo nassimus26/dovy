@@ -700,6 +700,49 @@ internal class LockPass(internal ck: Checker) {
         return out.sorted()
     }
 
+    // A function value of the program is no lambda of a prelude function that
+    // the program never calls, such as the one `raceAll` starts its tasks
+    // with. What only a call that is not written reaches is counted in the
+    // lowered program.
+    internal fun dropUnusedLambdas() {
+        var calls: Map<Int, Set<Int>> = [:]
+        var next: List<Int> = []
+        for (n, f) in facts {
+            let func = nodeFunc(n)
+            var to = calls[func] ?? Set()
+            for c in f.calls {
+                for g in c.callees {
+                    _ = to.add(g)
+                }
+            }
+            calls[func] = to
+            if not inPrelude(func) {
+                next.add(func)
+            }
+        }
+        var reached: Set<Int> = Set()
+        while true {
+            let f = next.removeLast() ?? break
+            if reached.add(f) {
+                for g in calls[f] ?? Set() {
+                    next.add(g)
+                }
+            }
+        }
+        var nodes: List<Int> = []
+        var types: List<Type> = []
+        var i = 0
+        while i < lambdaNodes.count {
+            if reached.contains(nodeFunc(lambdaNodes[i])) {
+                nodes.add(lambdaNodes[i])
+                types.add(lambdaTypes[i])
+            }
+            i += 1
+        }
+        lambdaNodes = nodes
+        lambdaTypes = types
+    }
+
     // Both facts for every node, to a fixed point.
     fun solve() {
         var nodes: List<Int> = []
@@ -1646,6 +1689,7 @@ internal class LockPass(internal ck: Checker) {
             anything[t.selfParam] = true
         }
         self.findCalled()
+        self.dropUnusedLambdas()
         let factsKey = if incr != null then self.factsFingerprint() else ""
         let priorSolved = if incr != null then incr.priorSolved else null
         if priorSolved != null and priorSolved.facts == factsKey {

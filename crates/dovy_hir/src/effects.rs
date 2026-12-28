@@ -269,6 +269,7 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             }
         }
     }
+    pass.drop_unused_lambdas();
     let facts = incremental::hash(&(&pass.facts, &pass.lambdas, &pass.shapes.values));
     match incr.prior_solved.take().filter(|s| s.facts == facts) {
         Some(s) => {
@@ -940,6 +941,29 @@ impl Pass<'_> {
             ExprKind::Upcast(x) => self.recv(func, body, Some(x)),
             _ => Recv::Other,
         }
+    }
+
+    /// A function value of the program is no lambda of a prelude function
+    /// that the program never calls, such as the one `raceAll` starts its
+    /// tasks with. What only a call that is not written reaches is counted
+    /// in the lowered program.
+    fn drop_unused_lambdas(&mut self) {
+        let mut calls: HashMap<FuncId, BTreeSet<FuncId>> = HashMap::new();
+        let mut next: Vec<FuncId> = Vec::new();
+        for (n, f) in &self.facts {
+            let func = node_func(*n);
+            calls.entry(func).or_default().extend(f.calls.iter().flat_map(|(to, _)| to));
+            if self.hir.funcs[func.0 as usize].span.file != self.hir.prelude_file {
+                next.push(func);
+            }
+        }
+        let mut reached: HashSet<FuncId> = HashSet::new();
+        while let Some(f) = next.pop() {
+            if reached.insert(f) {
+                next.extend(calls.get(&f).into_iter().flatten());
+            }
+        }
+        self.lambdas.retain(|(n, _)| reached.contains(&node_func(*n)));
     }
 
     /// Records the type arguments `ty` gives to the parameters of generic
