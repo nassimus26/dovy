@@ -6,26 +6,34 @@
 // Its type does not say what that is, `() -> Unit` being the type of many
 // lambdas that have nothing in common, so this follows which lambda a
 // value is: through variables, parameters, results, what other lambdas
-// captured, and the fields of classes. A lambda that went through a
-// collection, or through a call of a function value, is not followed. The
-// same as crates/dovy_mir/src/lambdas.rs.
+// captured, the fields of classes, and collections. One in a collection
+// may be any that was put in it: which one is not told apart, but which
+// collection is. The same as crates/dovy_mir/src/lambdas.rs.
 
 // Where the function value at a place comes from, as one number, in the
 // order of the kinds: a lambda this function makes, one that a function it
 // calls made, a parameter of a function at an offset in it, what a lambda
-// captured at an offset in its block, or the field of a class at an offset.
+// captured at an offset in its block, the field of a class at an offset, or
+// what a call of a function value gives back. With a length, every function
+// value in that many bytes there, and in the blocks they point to: those of
+// a collection or of a captured `var`, not of an object.
 const ORIGIN_LAMBDA: Int = 0
 const ORIGIN_GIVEN: Int = 1
 const ORIGIN_PARAM: Int = 2
 const ORIGIN_CAPTURE: Int = 3
 const ORIGIN_FIELD: Int = 4
+const ORIGIN_MADE: Int = 5
 
-const ORIGIN_KIND: Int = 288230376151711744
-const ORIGIN_OF: Int = 1099511627776
-const ORIGIN_PLACE: Int = 1073741824
+const ORIGIN_KIND: Int = 576460752303423488
+const ORIGIN_OF: Int = 2199023255552
+const ORIGIN_PLACE: Int = 2147483648
+const ORIGIN_LENGTH: Int = 8192
 
-fun originOf(kind: Int, of: Int, place: Int, offset: Int): Int =
-    kind * ORIGIN_KIND + of * ORIGIN_OF + place * ORIGIN_PLACE + offset
+fun originOf(kind: Int, of: Int, place: Int, offset: Int, length: Int): Int =
+    kind * ORIGIN_KIND + of * ORIGIN_OF + place * ORIGIN_PLACE + offset * ORIGIN_LENGTH + min(
+        length,
+        ORIGIN_LENGTH - 1,
+    )
 
 fun originKind(o: Int): Int = o / ORIGIN_KIND
 
@@ -33,11 +41,23 @@ fun originFunc(o: Int): Int = o % ORIGIN_KIND / ORIGIN_OF
 
 fun originPlace(o: Int): Int = o % ORIGIN_OF / ORIGIN_PLACE
 
-fun originOffset(o: Int): Int = o % ORIGIN_PLACE
+fun originOffset(o: Int): Int = o % ORIGIN_PLACE / ORIGIN_LENGTH
+
+fun originLength(o: Int): Int = o % ORIGIN_LENGTH
+
+// A place, and the length of what is asked about there.
+value Asked(internal deref: Bool, internal local: Int, internal offset: Int, internal length: Int) {
+    internal fun key(): Int =
+        ((local * 2 + (if deref then 1 else 0)) * 1048576 + offset) * ORIGIN_LENGTH + min(length, ORIGIN_LENGTH - 1)
+}
+
+fun askedAt(p: Place, by: Int, length: Int): Asked = Asked(p.deref, p.local, p.offset + by, length)
 
 // One write, by the function `maker`: `size` bytes at the offset `at`, of
 // the address of the function `code`, of what is at `from`, or of the
-// result of the function `call`, given `args`.
+// result of the function `call`, given `args`, or of the call `site` of a
+// function value. With `inside`, an address in the block that what is at
+// `from` points to.
 value LambdaWrite(
     internal maker: Int,
     internal at: Int,
@@ -46,15 +66,116 @@ value LambdaWrite(
     internal from: Place?,
     internal call: Int,
     internal args: List<Operand>,
+    internal site: Int = -1,
+    internal inside: Bool = false,
 ) {
     internal fun covers(offset: Int): Bool = offset >= at and offset < at + size
 }
 
+// What is put in a block: `write`, or what the function `by` puts in the
+// block it is given the place of, by its parameter `param`, when it is
+// called with `args`, or what the lambda `lambda` puts in the block it
+// captured at the offset `param`.
+value LambdaPut(
+    internal write: LambdaWrite?,
+    internal by: Int,
+    internal lambda: Int,
+    internal param: Int,
+    internal args: List<Operand>,
+)
+
+// What a function puts in one block, and where it has that block from: its
+// own locals, and what it was given.
+class LambdaStore(internal let put: LambdaPut) {
+    internal var slots: List<Asked> = []
+    internal var given: Set<Int> = Set()
+
+    internal fun into(kind: Int, of: Int, at: Int, end: Int): Bool {
+        for o in given {
+            if originKind(o) == kind and originFunc(o) == of and originOffset(o) < end and at < originOffset(o) + originLength(o) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// The statement `k` of the block `b`, which gives a function `args`.
+value LambdaCall(internal b: Int, internal k: Int, internal args: List<Operand>)
+
+// The places still to look at and the origins found, of one look.
+class LambdaLook {
+    internal var next: List<Asked> = []
+    internal var out: Set<Int> = Set()
+}
+
+// The origins that lead to one another, as `lambdasOf` finds them.
+class LambdaNet {
+    internal var all: List<Int> = []
+    internal var ids: Map<Int, Int> = [:]
+    // The lambdas of each, and those whose lambdas are also theirs.
+    internal var sets: List<Set<Int>> = []
+    internal var into: List<List<Int>> = []
+
+    internal fun node(o: Int): Int {
+        let known = ids[o]
+        if known != null {
+            return known
+        }
+        ids[o] = all.count
+        all.add(o)
+        into.add([])
+        return all.count - 1
+    }
+
+    // The lambdas of the node `from` are also those of `to`.
+    internal fun lead(from: Int, to: Int): Bool {
+        if into[from].contains(to) {
+            return false
+        }
+        into[from].add(to)
+        return true
+    }
+
+    internal fun spread() {
+        var todo = (0..<all.count).toList()
+        while true {
+            let n = todo.removeLast() ?? return
+            if sets[n].isEmpty {
+                continue
+            }
+            for k in into[n] {
+                var mine = sets[k]
+                let had = mine.count
+                for l in sets[n] {
+                    mine.add(l)
+                }
+                if mine.count > had {
+                    sets[k] = mine
+                    todo.add(k)
+                }
+            }
+        }
+    }
+}
+
+// What is asked of a function: what is in a place, what it returns, what it
+// puts in the block of a parameter, or, of a lambda, in one it captured.
+const ASK_AT: Int = 0
+const ASK_RESULT: Int = 1
+const ASK_STORED: Int = 2
+const ASK_CAPTURED: Int = 3
+
+value LambdaAsk(internal kind: Int, internal of: Int, internal what: Asked) {
+    internal fun key(): (Int, Int) = (of * 4 + kind, what.key())
+}
+
 // What a lambda's block holds: at an offset, what may run these functions
-// when it ends, and the offsets of the function values.
+// when it ends, and the offsets of the function values, and of what may
+// hold some, with the length of that.
 class LambdaBlock {
     internal var objects: List<(Int, List<Int>)> = []
-    internal var values: List<Int> = []
+    internal var values: List<(Int, Int)> = []
 }
 
 // The place an argument is read from.
@@ -114,9 +235,29 @@ class LambdaFlow(program: Program, var last: LetGo) {
     var drops: Map<Int, List<Int>> = [:]
     // The functions that call each one.
     var callers: List<List<Int>> = []
-    var results: Map<(Int, Int), List<Int>> = [:]
-    // The functions whose results are being looked for.
-    var within: List<Int> = []
+    // The functions that let go of what each drop function does.
+    var releasers: Map<Int, List<Int>> = [:]
+    // The answers to what was asked, those that may still grow, as
+    // functions that call each other are asked again until nothing changes,
+    // and those being found.
+    var answers: Map<(Int, Int), List<Int>> = [:]
+    var open: List<LambdaAsk> = []
+    var busy: Set<(Int, Int)> = Set()
+    var again = false
+    // The calls of function values that give something back: the function,
+    // where its code is, and what it is given.
+    var sites: List<(Int, Place, List<Operand>)> = []
+    // What each function puts in blocks, and the locals that point to the
+    // blocks of the lambdas it makes, once asked for.
+    var stores: List<List<LambdaStore>?> = []
+    var envs: List<Map<Int, Int>?> = []
+    // The functions that read or write the fields of each class.
+    var users: Map<Int, List<Int>> = [:]
+    // Whether what a function lets go of may be a function value.
+    var valued: Map<Int, Bool> = [:]
+    var valuedWhat: Map<Int, List<Int>> = [:]
+    // What each function calls, once asked for.
+    var calls: List<Map<Int, List<LambdaCall>>?> = []
     // Whether what a function lets go of may come to a `close()`.
     var closes: Set<Int> = Set()
     var known: Map<Int, Bool> = [:]
@@ -132,6 +273,9 @@ class LambdaFlow(program: Program, var last: LetGo) {
 
     fun readAll() {
         locals = program.functions.map { _ -> null }
+        stores = program.functions.map { _ -> null }
+        envs = program.functions.map { _ -> null }
+        calls = program.functions.map { _ -> null }
         callers = program.functions.map { _ -> [] }
         var me = 0
         for f in program.functions {
@@ -142,9 +286,22 @@ class LambdaFlow(program: Program, var last: LetGo) {
 
     // Reads who `f` calls, and what it writes to lambdas and to classes.
     fun readFunction(me: Int, f: Function) {
-        var envs: Map<Int, Int> = [:]
-        for (lambda, env) in closuresOf(f) {
-            envs[env] = lambda
+        let envs = envsOf(me)
+        for o in f.objects {
+            var all = users[o.class_] ?? []
+            if all.last != me {
+                all.add(me)
+                users[o.class_] = all
+            }
+        }
+        for r in f.releases {
+            for g in valuedIn(r.what) {
+                var all = releasers[g] ?? []
+                if all.last != me {
+                    all.add(me)
+                    releasers[g] = all
+                }
+            }
         }
         for block in f.blocks {
             for s in block.stmts {
@@ -183,6 +340,50 @@ class LambdaFlow(program: Program, var last: LetGo) {
         }
     }
 
+    fun envsOf(me: Int): Map<Int, Int> {
+        let before = envs[me]
+        if before != null {
+            return before
+        }
+        var mine: Map<Int, Int> = [:]
+        for (lambda, env) in closuresOf(program.functions[me]) {
+            mine[env] = lambda
+        }
+        envs[me] = mine
+        return mine
+    }
+
+    // Whether `f`, or what it lets go of, lets go of a function value.
+    fun hasValues(f: Int): Bool {
+        let before = valued[f]
+        if before != null {
+            return before
+        }
+        var seen: Set<Int> = [f]
+        var todo = [f]
+        while true {
+            let g = todo.removeLast() ?? break
+            let func = program.functions[g]
+            if not func.values.isEmpty or valued[g] == true {
+                valued[f] = true
+                return true
+            }
+            for r in func.releases {
+                for h in program.letGo[r.what] {
+                    if seen.add(h) {
+                        todo.add(h)
+                    }
+                }
+            }
+        }
+        for g in seen {
+            valued[g] = false
+        }
+        return false
+    }
+
+    fun holdsValues(what: Int): Bool = not valuedIn(what).isEmpty
+
     fun keep(me: Int, f: Function, envs: Map<Int, Int>, write: LambdaWrite, at: Place) {
         let lambda = envs[at.local]
         if lambda != null {
@@ -220,6 +421,8 @@ class LambdaFlow(program: Program, var last: LetGo) {
             -1,
             [],
         )
+        Stmt.Assign(p, Rvalue.Offset(Operand.Copy(q), _, _))         -> insideOf(me, p, q)
+        Stmt.Assign(p, Rvalue.Bin(BinOp.Add, _, Operand.Copy(q), _, _)) -> insideOf(me, p, q)
         Stmt.Copy(p, q)                                              -> LambdaWrite(
             me,
             p.offset,
@@ -235,6 +438,9 @@ class LambdaFlow(program: Program, var last: LetGo) {
         }
         else                                                         -> null
     }
+
+    fun insideOf(me: Int, p: Place, q: Place): LambdaWrite? =
+        if p.ty == MTy.Ptr then LambdaWrite(me, p.offset, program.sizeOf(p.ty), -1, q, -1, [], -1, true) else null
 
     // What is written to each local of the function `me`.
     fun localsOf(me: Int): Map<Int, List<LambdaWrite>> {
@@ -253,9 +459,21 @@ class LambdaFlow(program: Program, var last: LetGo) {
                 if to.deref {
                     continue
                 }
-                let write = writeOf(me, s.kind) ?? continue
                 var all = mine[to.local] ?? []
-                all.add(write)
+                match s.kind {
+                    Stmt.Call(_, Callee.Indirect(p), args) -> {
+                        let size = program.sizeOf(to.ty)
+                        let runs = calledBy(program, program.functions[me], Callee.Indirect(p))
+                        for g in runs {
+                            all.add(LambdaWrite(me, to.offset, size, -1, null, g, args))
+                        }
+                        if runs.isEmpty {
+                            all.add(LambdaWrite(me, to.offset, size, -1, null, -1, args, sites.count))
+                            sites.add((me, p, args))
+                        }
+                    }
+                    else                                   -> all.add(writeOf(me, s.kind) ?? continue)
+                }
                 mine[to.local] = all
             }
         }
@@ -263,23 +481,73 @@ class LambdaFlow(program: Program, var last: LetGo) {
         return mine
     }
 
-    // What the calls of `g` in the function `me` give it.
-    fun callsIn(me: Int, g: Int): List<List<Operand>> {
+    // The calls in the function `me` of each function they run, by
+    // `statementKey`.
+    fun callsOf(me: Int): Map<Int, List<LambdaCall>> {
+        let before = calls[me]
+        if before != null {
+            return before
+        }
         let f = program.functions[me]
-        var out: List<List<Operand>> = []
+        var mine: Map<Int, List<LambdaCall>> = [:]
+        var b = 0
         for block in f.blocks {
+            var k = 0
             for s in block.stmts {
                 match s.kind {
                     Stmt.Call(_, callee, args) -> {
-                        if mayCall(callee, g) and calledBy(program, f, callee).contains(g) {
-                            out.add(args)
+                        if not args.isEmpty {
+                            for g in runsAt(f, callee, args) {
+                                var all = mine[g] ?? []
+                                all.add(LambdaCall(b, k, args))
+                                mine[g] = all
+                            }
                         }
                     }
                     else                       -> {}
                 }
+                k += 1
             }
+            b += 1
         }
-        return out
+        calls[me] = mine
+        return mine
+    }
+
+    // The functions a call in `f` runs. What a collection holds is let go of
+    // by its type's drop function, which is given its block.
+    fun runsAt(f: Function, callee: Callee, args: List<Operand>): List<Int> {
+        match callee {
+            Callee.Runtime(symbol) -> {
+                if f.releases.isEmpty or not ENDS_BLOCK.contains(symbol) {
+                    return []
+                }
+                let p = copiedPlace(args[0]) ?? return []
+                var out: List<Int> = []
+                for r in f.releases {
+                    if r.deref == p.deref and r.local == p.local and r.offset == p.offset {
+                        for g in valuedIn(r.what) {
+                            if not out.contains(g) {
+                                out.add(g)
+                            }
+                        }
+                    }
+                }
+                return out
+            }
+            else                   -> return calledBy(program, f, callee)
+        }
+    }
+
+    // Those of what `what` runs that let go of function values.
+    fun valuedIn(what: Int): List<Int> {
+        let before = valuedWhat[what]
+        if before != null {
+            return before
+        }
+        let mine = program.letGo[what].filter { g -> hasValues(g) }
+        valuedWhat[what] = mine
+        return mine
     }
 
     // Whether what `f` lets go of may come to a `close()`.
@@ -352,21 +620,30 @@ class LambdaFlow(program: Program, var last: LetGo) {
                 let func = program.functions[drop]
                 for r in func.releases {
                     block.objects.add((r.offset, closingRuns(r.what)))
+                    if holdsValues(r.what) {
+                        block.values.add((r.offset, program.ptrBytes))
+                    }
                 }
                 for v in func.values {
-                    block.values.add(v.offset - program.ptrBytes)
+                    block.values.add((v.offset - program.ptrBytes, 0))
                 }
             }
             // The cell of a captured `var` is let go of where it is
             // declared too, and it is known there what it holds.
             for w in writes {
                 let p = w.from ?? continue
+                if w.inside {
+                    continue
+                }
                 if block.objects.any({ o -> o.0 == w.at }) {
                     continue
                 }
                 for r in program.functions[w.maker].releases {
                     if r.deref == p.deref and r.local == p.local and r.offset == p.offset {
                         block.objects.add((w.at, closingRuns(r.what)))
+                        if holdsValues(r.what) and not block.values.any({ v -> v.0 == w.at and v.1 > 0 }) {
+                            block.values.add((w.at, program.ptrBytes))
+                        }
                     }
                 }
             }
@@ -377,61 +654,106 @@ class LambdaFlow(program: Program, var last: LetGo) {
         }
     }
 
-    // Where the function value whose code is at `p`, in `f`, comes from.
-    fun origins(f: Int, p: Place): List<Int> {
+    // Where a function has the block of `l` from: an object, what a lambda
+    // captured, nothing for one it makes itself, or a local, `null`, which
+    // is to be looked at.
+    fun behind(f: Int, at: Asked): Int? {
         let func = program.functions[f]
+        let class_ = classAt(func, at.local, at.offset)
+        if class_ >= 0 {
+            return originOf(ORIGIN_FIELD, class_, 0, at.offset, at.length)
+        }
+        if func.lambda >= 0 and func.params.count > 0 and func.params[0] == at.local {
+            // A lambda's first parameter is the block of what it captured.
+            return originOf(ORIGIN_CAPTURE, f, 0, at.offset, at.length)
+        }
+        return if envsOf(f)[at.local] != null then -1 else null
+    }
+
+    // What the caller gave, with `args`, for what is at `offset` of the
+    // parameter `k` of `g`.
+    fun argument(g: Int, k: Int, offset: Int, length: Int, args: List<Operand>): Asked? {
+        let func = program.functions[g]
+        if k >= args.count or k >= func.params.count {
+            return null
+        }
+        match args[k] {
+            // The place itself is given, and all of it may be meant.
+            Operand.Addr(p) -> return if length > 0 and byRefLocal(func, func.params[k]) then askedAt(
+                p,
+                0,
+                program.sizeOf(p.ty),
+            ) else askedAt(p, offset, length)
+            Operand.Copy(p) -> return askedAt(p, offset, length)
+            else            -> return null
+        }
+    }
+
+    // Where the function value whose code is at `at`, in `f`, comes from, or
+    // with a length those that are there.
+    fun origins(f: Int, at: Asked): List<Int> = ask(LambdaAsk(ASK_AT, f, at))
+
+    fun ask(one: LambdaAsk): List<Int> {
+        let key = one.key()
+        let before = answers[key]
+        if before != null {
+            if busy.contains(key) {
+                again = true
+            }
+            return before
+        }
+        let first = open.isEmpty
+        if first {
+            again = false
+        }
+        open.add(one)
+        busy.add(key)
+        answers[key] = []
+        let out = answer(one)
+        answers[key] = out
+        busy.remove(key)
+        if not first {
+            return out
+        }
+        while again {
+            again = false
+            var i = 0
+            while i < open.count {
+                let asked = open[i]
+                let now = answer(asked)
+                if now.count > (answers[asked.key()] ?? []).count {
+                    answers[asked.key()] = now
+                    again = true
+                }
+                i += 1
+            }
+        }
+        open = []
+        return answers[key] ?? out
+    }
+
+    fun answer(one: LambdaAsk): List<Int> {
+        let f = one.of
+        if one.kind == ASK_AT {
+            return look(f, one.what)
+        }
+        if one.kind == ASK_RESULT {
+            let ret = program.functions[f].retLocal ?? return []
+            return look(f, Asked(false, ret, one.what.offset, one.what.length))
+        }
         var out: Set<Int> = Set()
-        var seen: Set<Int> = [slotAt(p)]
-        var todo = [p]
-        while true {
-            let at = todo.removeLast() ?? break
-            if at.deref {
-                let class_ = classAt(func, at.local, at.offset)
-                if class_ >= 0 {
-                    out.add(originOf(ORIGIN_FIELD, class_, 0, at.offset))
-                } else if func.lambda >= 0 and func.params.count > 0 and func.params[
-                    0
-                ] == at.local {
-                    // A lambda's first parameter is the block of what it
-                    // captured.
-                    out.add(originOf(ORIGIN_CAPTURE, f, 0, at.offset))
-                }
-                continue
-            }
-            var k = 0
-            for param in func.params {
-                if param == at.local and not byRefLocal(func, param) {
-                    out.add(originOf(ORIGIN_PARAM, f, k, at.offset))
-                }
-                k += 1
-            }
-            for w in localsOf(f)[at.local] ?? [] {
-                if not w.covers(at.offset) {
-                    continue
-                }
-                if w.code >= 0 {
-                    out.add(originOf(ORIGIN_LAMBDA, w.code, 0, 0))
-                }
-                let from = w.from
-                if from != null {
-                    let next = from.field(at.offset - w.at, at.ty)
-                    if seen.add(slotAt(next)) {
-                        todo.add(next)
-                    }
-                }
-                if w.call < 0 {
-                    continue
-                }
-                for o in resultOf(w.call, at.offset - w.at) {
-                    if originKind(o) == ORIGIN_PARAM and originFunc(o) == w.call {
-                        let q = givenPlace(w.args, originPlace(o)) ?? continue
-                        let next = q.field(originOffset(o), at.ty)
-                        if seen.add(slotAt(next)) {
-                            todo.add(next)
-                        }
-                    } else if originKind(o) == ORIGIN_LAMBDA {
-                        out.add(originOf(ORIGIN_GIVEN, originFunc(o), 0, 0))
-                    } else {
+        for store in storesOf(f) {
+            let wanted =
+                if one.kind == ASK_STORED then ofParam(store.given, f, one.what.local) else store.into(
+                    ORIGIN_CAPTURE,
+                    f,
+                    one.what.offset,
+                    one.what.offset + program.ptrBytes,
+                )
+            if wanted {
+                for o in putFrom(f, store.put) {
+                    // What was there before is there already.
+                    if one.kind != ASK_STORED or not isParam(o, f, one.what.local) {
                         out.add(o)
                     }
                 }
@@ -440,24 +762,251 @@ class LambdaFlow(program: Program, var last: LetGo) {
         return out.toList().sorted()
     }
 
-    // Where the function value at `offset` of what `g` returns comes from.
-    fun resultOf(g: Int, offset: Int): List<Int> {
-        let before = results[(g, offset)]
+    fun isParam(o: Int, f: Int, k: Int): Bool = originKind(o) == ORIGIN_PARAM and originFunc(o) == f and originPlace(o) == k
+
+    fun ofParam(all: Set<Int>, f: Int, k: Int): Bool {
+        for o in all {
+            if isParam(o, f, k) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun look(f: Int, from: Asked): List<Int> {
+        let func = program.functions[f]
+        let here = LambdaLook()
+        var seen: Set<Int> = [from.key()]
+        var todo = [from]
+        while true {
+            let at = todo.removeLast() ?? break
+            if at.deref {
+                let origin = behind(f, at)
+                if origin == null {
+                    let next = Asked(false, at.local, 0, program.ptrBytes)
+                    if seen.add(next.key()) {
+                        todo.add(next)
+                    }
+                } else if origin >= 0 {
+                    here.out.add(origin)
+                }
+                continue
+            }
+            var k = 0
+            for param in func.params {
+                if param == at.local and (at.length > 0 or not byRefLocal(func, param)) {
+                    here.out.add(originOf(ORIGIN_PARAM, f, k, at.offset, at.length))
+                }
+                k += 1
+            }
+            let end = at.offset + max(at.length, 1)
+            for w in localsOf(f)[at.local] ?? [] {
+                if end <= w.at or at.offset >= w.at + w.size {
+                    continue
+                }
+                let start = max(at.offset, w.at)
+                let part = if at.length == 0 then 0 else min(end, w.at + w.size) - start
+                read(w, start - w.at, part, here)
+            }
+            if at.length > 0 {
+                for store in storesOf(f) {
+                    if store.slots.any({ m -> m.local == at.local and at.offset < m.offset + m.length and m.offset < end }) {
+                        putIn(store.put, here)
+                    }
+                }
+            }
+            for next in here.next {
+                if seen.add(next.key()) {
+                    todo.add(next)
+                }
+            }
+            here.next = []
+        }
+        return here.out.toList().sorted()
+    }
+
+    // What `w` has at `offset`: more places to look at, or where it comes
+    // from.
+    fun read(w: LambdaWrite, offset: Int, length: Int, here: LambdaLook) {
+        if w.code >= 0 {
+            here.out.add(originOf(ORIGIN_LAMBDA, w.code, 0, 0, 0))
+        }
+        if w.site >= 0 {
+            here.out.add(originOf(ORIGIN_MADE, w.site, 0, offset, length))
+        }
+        let p = w.from
+        if p != null {
+            if not w.inside {
+                here.next.add(askedAt(p, offset, length))
+            } else if length > 0 {
+                here.next.add(askedAt(p, 0, program.ptrBytes))
+            }
+        }
+        if w.call >= 0 {
+            let all = ask(LambdaAsk(ASK_RESULT, w.call, Asked(false, 0, offset, length)))
+            translate(w.call, w.args, all, here)
+        }
+    }
+
+    // What `g` says of its parameters, for a call with `args`.
+    fun translate(g: Int, args: List<Operand>, all: List<Int>, here: LambdaLook) {
+        for o in all {
+            let kind = originKind(o)
+            if kind == ORIGIN_PARAM and originFunc(o) == g {
+                here.next.add(argument(g, originPlace(o), originOffset(o), originLength(o), args) ?? continue)
+            } else if kind == ORIGIN_LAMBDA {
+                here.out.add(originOf(ORIGIN_GIVEN, originFunc(o), 0, 0, 0))
+            } else {
+                here.out.add(o)
+            }
+        }
+    }
+
+    // The same for what is put in a block.
+    fun putIn(put: LambdaPut, here: LambdaLook) {
+        let w = put.write
+        if w != null {
+            read(w, 0, w.size, here)
+        } else if put.by >= 0 {
+            let all = ask(LambdaAsk(ASK_STORED, put.by, Asked(false, put.param, 0, 0)))
+            translate(put.by, put.args, all, here)
+        } else {
+            for o in ask(LambdaAsk(ASK_CAPTURED, put.lambda, Asked(false, 0, put.param, 0))) {
+                here.out.add(o)
+            }
+        }
+    }
+
+    // Where what `f` puts in a block comes from.
+    fun putFrom(f: Int, put: LambdaPut): Set<Int> {
+        let here = LambdaLook()
+        putIn(put, here)
+        return settle(f, here)
+    }
+
+    fun settle(f: Int, here: LambdaLook): Set<Int> {
+        for at in here.next {
+            for o in origins(f, at) {
+                here.out.add(o)
+            }
+        }
+        return here.out
+    }
+
+    // What `f` puts in blocks other than those of its objects and lambdas.
+    fun storesOf(f: Int): List<LambdaStore> {
+        let before = stores[f]
         if before != null {
             return before
         }
-        let ret = program.functions[g].retLocal ?? return []
-        if within.contains(g) {
-            return []
+        let func = program.functions[f]
+        let envs = envsOf(f)
+        var out: List<LambdaStore> = []
+        for block in func.blocks {
+            for s in block.stmts {
+                var to: Place? = null
+                match s.kind {
+                    Stmt.Assign(p, _)             -> {
+                        to = p
+                    }
+                    Stmt.Copy(p, _)               -> {
+                        to = p
+                    }
+                    Stmt.Call(dest, callee, args) -> {
+                        to = dest
+                        match callee {
+                            Callee.Runtime(symbol) -> {
+                                if symbol == COPY_BYTES and args.count > 1 {
+                                    let into = copiedPlace(args[0]) ?? continue
+                                    let from = copiedPlace(args[1]) ?? continue
+                                    let write = LambdaWrite(f, 0, program.ptrBytes, -1, from, -1, [])
+                                    out.add(storeAt(f, into, LambdaPut(write, -1, -1, 0, [])))
+                                }
+                                continue
+                            }
+                            else                   -> {}
+                        }
+                        if args.any({ a -> isAddress(a) }) {
+                            for g in calledBy(program, func, callee) {
+                                let target = program.functions[g]
+                                var k = 0
+                                for a in args {
+                                    match a {
+                                        Operand.Addr(p) -> {
+                                            if k < target.params.count and byRefLocal(target, target.params[k]) {
+                                                out.add(storeAt(f, p, LambdaPut(null, g, -1, k, args)))
+                                            }
+                                        }
+                                        else            -> {}
+                                    }
+                                    k += 1
+                                }
+                            }
+                        }
+                    }
+                }
+                let at = to ?? continue
+                if not at.deref {
+                    continue
+                }
+                let write = writeOf(f, s.kind) ?? continue
+                if write.inside {
+                    continue
+                }
+                let lambda = envs[at.local]
+                if lambda == null {
+                    out.add(storeAt(f, at, LambdaPut(write, -1, -1, 0, [])))
+                } else if at.ty == MTy.Ptr {
+                    out.add(storeAt(f, write.from ?? continue, LambdaPut(null, -1, lambda, at.offset, [])))
+                }
+            }
         }
-        within.add(g)
-        let out = origins(g, Place(false, ret, offset, MTy.Ptr))
-        within.removeLast()
-        // Within another, what that one gives is not all here yet.
-        if within.isEmpty {
-            results[(g, offset)] = out
-        }
+        stores[f] = out
         return out
+    }
+
+    // What is put at `to`, with where that block is from.
+    fun storeAt(f: Int, to: Place, put: LambdaPut): LambdaStore {
+        let func = program.functions[f]
+        let store = LambdaStore(put)
+        let first = askedAt(to, 0, program.sizeOf(to.ty))
+        var seen: Set<Int> = [first.key()]
+        var todo = [first]
+        while true {
+            let at = todo.removeLast() ?? break
+            if at.deref {
+                let origin = behind(f, at)
+                if origin == null {
+                    let next = Asked(false, at.local, 0, program.ptrBytes)
+                    if seen.add(next.key()) {
+                        todo.add(next)
+                    }
+                } else if origin >= 0 {
+                    store.given.add(origin)
+                }
+                continue
+            }
+            store.slots.add(at)
+            var k = 0
+            for param in func.params {
+                if param == at.local {
+                    store.given.add(originOf(ORIGIN_PARAM, f, k, at.offset, at.length))
+                }
+                k += 1
+            }
+            for w in localsOf(f)[at.local] ?? [] {
+                let p = w.from ?? continue
+                if at.offset + at.length <= w.at or at.offset >= w.at + w.size {
+                    continue
+                }
+                let inside = if w.inside then 0 else max(at.offset, w.at) - w.at
+                let next = askedAt(p, inside, min(at.length, w.size))
+                if seen.add(next.key()) {
+                    todo.add(next)
+                }
+            }
+        }
+        return store
     }
 
     // The lambdas what comes from there may be, whoever calls.
@@ -466,55 +1015,137 @@ class LambdaFlow(program: Program, var last: LetGo) {
         if before != null {
             return before
         }
-        let all = lambdasFrom(origin)
-        reached[origin] = all
-        return all
+        let net = LambdaNet()
+        net.node(origin)
+        // The calls of a function value, each with one place it comes from.
+        var calls: List<(Int, Int)> = []
+        var asked: Set<(Int, Int)> = Set()
+        while true {
+            while net.sets.count < net.all.count {
+                let n = net.sets.count
+                let o = net.all[n]
+                let kind = originKind(o)
+                let known = reached[o]
+                net.sets.add(Set())
+                if kind == ORIGIN_LAMBDA or kind == ORIGIN_GIVEN {
+                    net.sets[n] = [originFunc(o)]
+                } else if known != null {
+                    net.sets[n] = known.toSet()
+                } else if kind == ORIGIN_MADE {
+                    let (f, p, _) = sites[originFunc(o)]
+                    for c in origins(f, askedAt(p, 0, 0)) {
+                        calls.add((n, net.node(c)))
+                    }
+                } else {
+                    for c in beforeOf(o) {
+                        net.lead(net.node(c), n)
+                    }
+                }
+            }
+            net.spread()
+            // What the lambdas found so far give back.
+            var found = false
+            for (n, from) in calls {
+                for l in net.sets[from].toList().sorted() {
+                    if not asked.add((n, l)) {
+                        continue
+                    }
+                    for o in gives(l, net.all[n]) {
+                        if net.lead(net.node(o), n) {
+                            found = true
+                        }
+                    }
+                }
+            }
+            if not found {
+                break
+            }
+        }
+        var k = 0
+        for o in net.all {
+            if reached[o] == null {
+                reached[o] = net.sets[k].toList().sorted()
+            }
+            k += 1
+        }
+        return reached[origin] ?? []
+    }
+
+    // Where what the lambda `l` gives back comes from, called at `made`.
+    fun gives(l: Int, made: Int): List<Int> {
+        let (f, _, args) = sites[originFunc(made)]
+        let all = ask(LambdaAsk(ASK_RESULT, l, Asked(false, 0, originOffset(made), originLength(made))))
+        let here = LambdaLook()
+        translate(l, args, all, here)
+        return settle(f, here).toList().sorted()
     }
 
     // Whether one of them holds something that may come to a `close()`.
     fun matter(origin: Int): Bool = lambdasOf(origin).any { l -> not (holds[l] ?? Set()).isEmpty }
 
-    fun lambdasFrom(origin: Int): List<Int> {
-        var out: Set<Int> = Set()
-        var seen: Set<Int> = [origin]
-        var todo = [origin]
-        while true {
-            let o = todo.removeLast() ?? break
-            let kind = originKind(o)
-            let of = originFunc(o)
-            let offset = originOffset(o)
-            var next: List<Int> = []
-            if kind == ORIGIN_LAMBDA or kind == ORIGIN_GIVEN {
-                out.add(of)
+    // Where what comes from there comes from in turn: what the callers give,
+    // or what is written in the block or the field.
+    fun beforeOf(o: Int): List<Int> {
+        let kind = originKind(o)
+        let of = originFunc(o)
+        let offset = originOffset(o)
+        let length = originLength(o)
+        var next: Set<Int> = Set()
+        if kind == ORIGIN_PARAM {
+            for c in callersOf(of) {
+                for call in callsOf(c)[of] ?? [] {
+                    let at = argument(of, originPlace(o), offset, length, call.args) ?? continue
+                    for n in origins(c, at) {
+                        next.add(n)
+                    }
+                }
+            }
+            return next.toList().sorted()
+        }
+        let end = offset + max(length, 1)
+        for w in (if kind == ORIGIN_CAPTURE then captured[of] else fields[of]) ?? [] {
+            if end <= w.at or offset >= w.at + w.size {
                 continue
             }
-            if kind == ORIGIN_PARAM {
-                for c in callers[of] {
-                    for args in callsIn(c, of) {
-                        let p = givenPlace(args, originPlace(o)) ?? continue
-                        next.addAll(origins(c, p.field(offset, MTy.Ptr)))
-                    }
-                }
-            } else {
-                for w in (if kind == ORIGIN_CAPTURE then captured[of] else fields[of]) ?? [] {
-                    if not w.covers(offset) {
-                        continue
-                    }
-                    if w.code >= 0 {
-                        next.add(originOf(ORIGIN_LAMBDA, w.code, 0, 0))
-                    }
-                    // A result is a local's first.
-                    let p = w.from ?? continue
-                    next.addAll(origins(w.maker, p.field(offset - w.at, MTy.Ptr)))
-                }
+            if w.code >= 0 {
+                next.add(originOf(ORIGIN_LAMBDA, w.code, 0, 0, 0))
             }
-            for n in next {
-                if seen.add(n) {
-                    todo.add(n)
+            // A result is a local's first.
+            let p = w.from ?? continue
+            if w.inside {
+                continue
+            }
+            let start = max(offset, w.at)
+            let part = if length == 0 then 0 else min(end, w.at + w.size) - start
+            for n in origins(w.maker, askedAt(p, start - w.at, part)) {
+                next.add(n)
+            }
+        }
+        // And what is put in the block it points to.
+        if length > 0 {
+            for f in if kind == ORIGIN_CAPTURE then [of] else users[of] ?? [] {
+                for store in storesOf(f) {
+                    if store.into(kind, of, offset, end) {
+                        for n in putFrom(f, store.put) {
+                            next.add(n)
+                        }
+                    }
                 }
             }
         }
-        return out.toList().sorted()
+        return next.toList().sorted()
+    }
+
+    // The functions that run `g`: that call it, or let go of what it does.
+    fun callersOf(g: Int): List<Int> {
+        let more = releasers[g] ?? return callers[g]
+        var out = callers[g]
+        for f in more {
+            if not out.contains(f) {
+                out.add(f)
+            }
+        }
+        return out
     }
 
     fun findHolds() {
@@ -527,8 +1158,8 @@ class LambdaFlow(program: Program, var last: LetGo) {
                 }
             }
             holds[l] = mine
-            for at in block.values {
-                for m in lambdasOf(originOf(ORIGIN_CAPTURE, l, 0, at)) {
+            for (at, length) in block.values {
+                for m in lambdasOf(originOf(ORIGIN_CAPTURE, l, 0, at, length)) {
                     inner.add((l, m))
                 }
             }
@@ -563,9 +1194,9 @@ class LambdaFlow(program: Program, var last: LetGo) {
                 }
             }
         }
-        for at in block.values {
-            if endsAt(f, writes, at + program.ptrBytes) {
-                for m in lambdasOf(originOf(ORIGIN_CAPTURE, l, 0, at)) {
+        for (at, length) in block.values {
+            if endsAt(f, writes, if length > 0 then at else at + program.ptrBytes) {
+                for m in lambdasOf(originOf(ORIGIN_CAPTURE, l, 0, at, length)) {
                     for g in holds[m] ?? Set() {
                         out.add(g)
                     }
@@ -581,18 +1212,17 @@ class LambdaFlow(program: Program, var last: LetGo) {
                 continue
             }
             let p = w.from ?? return true
-            if not last.heldElsewhere(f, p.field(at - w.at, p.ty)) {
+            if w.inside or not last.heldElsewhere(f, p.field(at - w.at, p.ty)) {
                 return true
             }
         }
         return false
     }
 
-    // Statement `key` of `f` lets go of the function value whose code is at
-    // `p`.
-    fun letGoAt(f: Int, key: Int, p: Place) {
-        for o in origins(f, p) {
-            if originKind(o) == ORIGIN_PARAM {
+    // Statement `key` of `f` lets go of the function values at `at`.
+    fun letGoAt(f: Int, key: Int, at: Asked) {
+        for o in origins(f, at) {
+            if originKind(o) == ORIGIN_PARAM and originFunc(o) == f {
                 let param = o % ORIGIN_OF
                 if given[f].contains(param) or not matter(o) {
                     continue
@@ -676,7 +1306,7 @@ class LambdaFlow(program: Program, var last: LetGo) {
                                 let p =
                                     if args.isEmpty or not LETS_GO.contains(symbol) then null else copiedPlace(args[0])
                                 if p != null and f.values.any({ v -> v.deref == p.deref and v.local == p.local and v.offset == p.offset }) and last.mayEnd(me, b, k, p) {
-                                    letGoAt(me, statementKey(b, k), Place(p.deref, p.local, p.offset - word, MTy.Ptr))
+                                    letGoAt(me, statementKey(b, k), askedAt(p, -word, 0))
                                 }
                             }
                             else                                       -> {}
@@ -697,49 +1327,42 @@ class LambdaFlow(program: Program, var last: LetGo) {
         while true {
             let g = todo.removeLast() ?? return
             let wanted = given[g].toList().sorted()
-            for me in callers[g] {
-                let f = program.functions[me]
+            for me in callersOf(g) {
                 var all = takers[me]
                 if not all.contains(g) {
                     all.add(g)
                     takers[me] = all
                 }
-                var b = 0
-                for block in f.blocks {
-                    var k = 0
-                    for s in block.stmts {
-                        match s.kind {
-                            Stmt.Call(_, callee, args) -> {
-                                if args.isEmpty or not mayCall(callee, g) or not calledBy(program, f, callee).contains(g) {
-                                    k += 1
-                                    continue
-                                }
-                                for o in wanted {
-                                    let inside = originOffset(o)
-                                    let p = givenPlace(args, originPlace(o)) ?? continue
-                                    if last.mayEnd(me, b, k, p.field(inside + word, MTy.Ptr)) {
-                                        letGoAt(me, statementKey(b, k), p.field(inside, MTy.Ptr))
-                                    }
-                                }
-                            }
-                            else                       -> {}
+                for call in callsOf(me)[g] ?? [] {
+                    for o in wanted {
+                        let length = originLength(o)
+                        let at = argument(g, originPlace(o), originOffset(o), length, call.args) ?? continue
+                        let from = if length > 0 then at.offset else at.offset + word
+                        if last.mayEnd(me, call.b, call.k, Place(at.deref, at.local, from, MTy.Ptr)) {
+                            letGoAt(me, statementKey(call.b, call.k), at)
                         }
-                        k += 1
                     }
-                    b += 1
                 }
             }
         }
     }
 }
 
-fun mayCall(callee: Callee, g: Int): Bool = match callee {
-    Callee.Func(h)     -> h == g
-    Callee.Indirect(_) -> true
-    else               -> false
-}
-
 lazy let LETS_GO: Set<String> = [runtimeSymbol(RuntimeFn.Release), runtimeSymbol(RuntimeFn.ReleaseInto)]
+
+lazy let COPY_BYTES: String = runtimeSymbol(RuntimeFn.CopyBytes)
+
+// What lets go of a block by its type's drop function.
+lazy let ENDS_BLOCK: Set<String> = [
+    runtimeSymbol(RuntimeFn.Release),
+    runtimeSymbol(RuntimeFn.ReleaseInto),
+    RELEASE_EXACT,
+]
+
+fun isAddress(o: Operand): Bool = match o {
+    Operand.Addr(_) -> true
+    else            -> false
+}
 
 // Reads what the lambdas of `program` hold, for `followLambdas`.
 internal fun lambdaFlow(program: Program, ends: LetGo): LambdaFlow {
