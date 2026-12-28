@@ -15,6 +15,8 @@ internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Networ
 // A connection, in the clear or over TLS. It belongs to the fiber that
 // made it.
 internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
+    internal get socket: TcpStream = tcp
+
     // A server's connections and this one's number among them: a client that
     // does not read what it is sent has its time too.
     internal var served: OpenConnections? = null
@@ -121,7 +123,7 @@ const MAX_HEADERS: Int = 200
 internal class Wire(stream: Connection, internal limit: Int) {
     var pending = List<u8>()
     var at = 0
-    var ended = false
+    internal var ended = false
     // The server's connections, told of what arrives while a body is read.
     internal var watch: OpenConnections? = null
     internal var watched = 0
@@ -1438,8 +1440,12 @@ internal fun exchange(
     return result
 }
 
-internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> {
+internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> = Ok((readAnswer(wire, head)?).0)
+
+// The response, and whether its connection can take another request.
+internal fun readAnswer(wire: Wire, head: Bool): Result<(Response, Bool), HttpError> {
     var status = 100
+    var version = ""
     var headers = Headers()
     // Interim 1xx responses come before the final one.
     while status >= 100 and status < 200 {
@@ -1453,11 +1459,14 @@ internal fun readResponse(wire: Wire, head: Bool): Result<Response, HttpError> {
             return Err(HttpError(HttpErrorKind.Malformed, "the status line `$line`"))
         }
         status = code
+        version = parts[0]
         headers = wire.headers()?
     }
     let bodiless = head or status == 204 or status == 304
     let body = if bodiless { Bytes.empty() } else { wire.body(headers, true)? }
-    return Ok(Response(status, headers, body))
+    // What follows an answer nobody asked for would be read as the next one.
+    let keeps = version != "HTTP/1.0" and not (headers.get("Connection") ?? "").lower().contains("close") and not wire.ended and not wire.hasBuffered
+    return Ok((Response(status, headers, body), keeps))
 }
 
 pub fun get(url: String, headers: Headers = Headers(), tls: TlsConfig = TlsConfig(), timeout: Duration? = null): Result<Response, HttpError> =
