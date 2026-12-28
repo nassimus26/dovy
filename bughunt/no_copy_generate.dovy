@@ -1,0 +1,12 @@
+// 33.1: `List.generate` returns a fresh buffer, so `squares` is held once and
+// writing in it copies nothing.
+@NoCopy
+fun squares(n: Int): List<Int> {
+    var out = List.generate(n, { i -> i * i })
+    out[0] = 1
+    return out
+}
+
+fun main() {
+    print(squares(4))
+}
