@@ -319,6 +319,7 @@ extend BodyCk {
             flow.tests.groups = self.nearTests()
         }
         flow.inPlace = turns
+        flow.keepsKnown = ck.cx.keepsKnown and ck.cx.inProject(file) and not ck.cx.isPrelude(file)
         for a in asks {
             var here = flow.asks[a.target] ?? []
             here.add(a)
@@ -546,6 +547,7 @@ extend BodyCk {
         facts: List<(String, Int)>,
         limit: String,
         label: String,
+        held: KeptTest = KeptTest.Unknown,
     ): Listed {
         // Code the compiler writes has no line of its own to show.
         let made = ck.cx.source(func).kind == SOURCE_GENERATED or (
@@ -554,7 +556,7 @@ extend BodyCk {
         if made {
             return Listed()
         }
-        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit)
+        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit, held = held)
         var at = Listed()
         if isListed() {
             at.report = ck.factsListed.count
@@ -573,6 +575,9 @@ internal class FactFlow(internal ck: BodyCk) {
     internal var st: Point = Point(true, Known(), [], 0)
     internal var opaque: OpaqueCalls = OpaqueCalls(not ck.program.predicates.isEmpty)
     internal var places: List<PlaceDef> = []
+    // Whether what is known of each variable and field read is kept, for an
+    // editor.
+    internal var keepsKnown = false
     // The last stamp given.
     var stamp = 0
     // The values of the compiler's own temporaries.
@@ -1351,6 +1356,9 @@ internal class FactFlow(internal ck: BodyCk) {
         opaque.given.remove(e)
         var v = computed(e)
         self.noteValue(e)
+        if keepsKnown and trying == 0 {
+            noteKnown(e, v)
+        }
         if flags {
             self.noteAsked(e)
         }
@@ -2932,7 +2940,34 @@ internal class FactFlow(internal ck: BodyCk) {
             }
         }
         let c = ck.program.conds[ask.cond]
-        lastListed = ck.listed("type", body.exprs[ask.target], c.name, c.text, proved, facts, limit)
+        let x = body.exprs[ask.target]
+        // A test names the arguments of a type that has some.
+        let how = if proved or ck.types.hasParams(c.ty) then KeptTest.Unknown else heldAs(ask.target)
+        lastListed = ck.listedAt("type", x.start, x.end, c.name, c.text, proved, facts, limit, "", how)
+    }
+
+    // How a test of the value `e` is remembered.
+    fun heldAs(e: Int): KeptTest {
+        let l = ck.rootOfField(e)
+        if l < 0 or isTemp(l) or not isPlace(l) {
+            return KeptTest.Loose
+        }
+        if body.exprs[e].kind == E_FIELD or body.locals[l].mutable {
+            return KeptTest.Place
+        }
+        if body.params.contains(l) {
+            return if ck.def.kind == FuncKind.Free then KeptTest.Parameter else KeptTest.Place
+        }
+        for x in body.exprs {
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_LET and s.a == l and s.b >= 0 {
+                        return KeptTest.Let(body.exprs[s.b].start)
+                    }
+                }
+            }
+        }
+        return KeptTest.Place
     }
 
     // Whether `goal` is proved, with the facts of the proof, or those that
@@ -2958,7 +2993,41 @@ internal class FactFlow(internal ck: BodyCk) {
                 }
             }
         }
-        shownAt = shownAt.filter { k -> st.facts.lines[k] != BY_TYPE and not self.isDecided(facts[k]) }
+        return (proved, inWords(shownAt), limit)
+    }
+
+    // Keeps what is known of the variable or the field `e` where it is read,
+    // its value being `v`. Code read twice keeps what holds both times.
+    fun noteKnown(e: Int, v: Linear?) {
+        let x = body.exprs[e]
+        if v == null or (x.kind != E_LOCAL and x.kind != E_FIELD) or v.coeffs != [1] {
+            return
+        }
+        // A float is a rank from above and one from below.
+        let p = v.places[0]
+        let last = if x.ty.kind == TypeKind.Float then p + 1 else p
+        var shownAt: List<Int> = []
+        for k in 0..<st.facts.facts.count {
+            if placesIn(st.facts.facts[k]).any({ q -> p <= q and q <= last }) {
+                shownAt.add(k)
+            }
+        }
+        // What has no name is text of the program, which may move.
+        let facts = inWords(shownAt).filter { f -> not f.0.contains("\u{1}") }
+        for k in 0..<body.known.count {
+            let was = body.known[k]
+            if was.start == x.start and was.end == x.end {
+                body.known[k] = KnownRead(x.start, x.end, was.facts.filter { f -> facts.contains(f) })
+                return
+            }
+        }
+        body.known.add(KnownRead(x.start, x.end, facts))
+    }
+
+    // The facts `among` in words, each with where it was learned.
+    fun inWords(among: List<Int>): List<(String, Int)> {
+        let facts = st.facts.facts
+        let shownAt = among.filter { k -> st.facts.lines[k] != BY_TYPE and not self.isDecided(facts[k]) }
         var said: List<(String, Int)> = []
         var n = 0
         while n < shownAt.count {
@@ -2982,7 +3051,7 @@ internal class FactFlow(internal ck: BodyCk) {
                 said.add(line)
             }
         }
-        return (proved, said, limit)
+        return said
     }
 
     // `a` and `b` as one `==`, when each is the other the other way round.

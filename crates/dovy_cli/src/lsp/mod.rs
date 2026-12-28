@@ -1001,6 +1001,10 @@ impl Server {
             },
         };
         let mut value = format!("```dovy\n{code}\n```");
+        let known = a.known_at(fi, range);
+        if !known.is_empty() {
+            value.push_str(&format!("\n\nKnown here: {}", known.join(", ")));
+        }
         if let Some(d) = docs {
             value.push_str("\n\n");
             value.push_str(&d);
@@ -1639,6 +1643,7 @@ fn load(key: &Path, single: bool) -> Result<Project, String> {
     let imports = imported(&unit, &texts);
     let mut session = dovy_hir::incremental::Session::new();
     session.only_checks = true;
+    dovy_hir::facts_report::keep_known();
     Ok(Project {
         key: key.to_path_buf(),
         single,

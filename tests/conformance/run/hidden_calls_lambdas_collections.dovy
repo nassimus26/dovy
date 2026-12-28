@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: a collection let go of counts for what the lambdas put in
+// it hold, not for those of other collections, nor for those that something
+// else still holds.
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+        print("closed $n")
+    }
+}
+
+fun reader(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+class Handlers {
+    var all: List<() -> Int> = []
+
+    pub fun on(f: () -> Int) {
+        all.add(f)
+    }
+
+    @NoSuspend
+    pub fun clear() {
+        all.clear()
+    }
+}
+
+class Lines {
+    var all: List<() -> Int> = []
+
+    pub fun on(f: () -> Int) {
+        all.add(f)
+    }
+
+    pub fun clear() {
+        all.clear()
+    }
+}
+
+// The caller holds the lambdas.
+@NoSuspend
+fun kept(fs: List<() -> Int>): Int = fs.filter({ f -> true }).count
+
+@NoSuspend
+fun plain(n: Int): Int {
+    var fs: List<List<() -> Int>> = [[{ n }]]
+    fs[0].add({ n + 1 })
+    let named = ["a": { n + 2 }]
+    return fs[0].count + named.count
+}
+
+// What a caller gives counts for this function, and only that.
+@NoSuspend
+fun reset(f: inout () -> Int) {
+    f = { 0 }
+}
+
+fun made(make: (Int) -> () -> Int): Int {
+    let fs = [make(1), make(2)]
+    return fs.count
+}
+
+fun main() {
+    let handlers = Handlers()
+    handlers.on({ 1 })
+    handlers.clear()
+    let lines = Lines()
+    lines.on(reader(1))
+    lines.clear()
+    let held = [reader(2)]
+    print(kept(held))
+    print(plain(3))
+    print(made { n -> reader(n + 10) })
+    var n = 5
+    var f: () -> Int = { n }
+    reset(&f)
+    print(f())
+    print("end")
+}

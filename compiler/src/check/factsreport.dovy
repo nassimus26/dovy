@@ -29,7 +29,55 @@ pub value FactEntry(
     pub kind: String = "",
     pub limit: String = "",
     pub given: String? = null,
+    internal held: KeptTest = KeptTest.Unknown,
 )
+
+// Whether a test of a value says something of it later: only a place has
+// facts (32.1).
+internal enum KeptTest {
+    // No test is proposed.
+    Unknown
+    // What has to be put in a `let` first.
+    Loose
+    // A variable, or a field that only the code in sight changes.
+    Place
+    // A `let`, given its value there.
+    Let(at: Int)
+    // A parameter of a function that is not a method: its type can say it.
+    Parameter
+}
+
+// What to write for the text of `e` to be known to meet its condition: a
+// test ready to copy, and where (32.13).
+fun remedy(e: FactEntry, source: String): String {
+    let text = source.__slice(e.start, e.end)
+    var isName = not text.split(".").contains("")
+    for c in text.chars() {
+        isName = isName and (c.isLetter or c.isDigit or c == '_' or c == '.')
+    }
+    return match e.held {
+        KeptTest.Unknown                                                  -> "test it before, as with `if` or `require`"
+        KeptTest.Loose                                                    -> ownNameTest(e.name)
+        _ if not isName                                                   -> ownNameTest(e.name)
+        KeptTest.Parameter                                                -> "take it as `$text: ${e.name}`, or test it first: ${testOf(text, e.name)}"
+        KeptTest.Let(at) if lineAt(source, at) != lineAt(source, e.start) -> "it gets its value on line ${lineAt(source, at)}: test it after that, as ${testOf(text, e.name)}"
+        KeptTest.Place | KeptTest.Let(_)                                  -> "test it first: ${testOf(text, e.name)}"
+    }
+}
+
+const KEYWORDS_AS_NAMES: List<String> = ["async", "await", "break", "class", "const", "enum", "extend", "for", "fun", "if", "import", "in", "is", "let", "match", "not", "or", "self", "static", "super", "test", "trait", "var", "weak", "where", "while"]
+
+fun testOf(x: String, name: String): String = "`if $x is $name { ... }`"
+
+// The test of a value that has no name, put in a `let` named after the type
+// `name`.
+fun ownNameTest(name: String): String {
+    let parts = name.split(".")
+    let last = parts[parts.count - 1]
+    let word = last.__slice(0, 1).lower() + last.__slice(1, last.byteCount)
+    let own = if KEYWORDS_AS_NAMES.contains(word) then "${word}Value" else word
+    return "put it in a `let` and test that, as ${testOf(own, name)}"
+}
 
 // How much of a value is shown.
 const VALUE_WIDTH: Int = 30
@@ -161,7 +209,7 @@ fun unprovedProblem(e: FactEntry, source: String): Problem {
         e.start,
         e.end,
         "$UNPROVED: this $what, and that is only checked when it runs",
-        "$known; test it before, as with `if` or `require`, or write `@Suppress(\"$UNPROVED\")` on the function to accept its checks",
+        "$known; ${remedy(e, source)}, or write `@Suppress(\"$UNPROVED\")` on the function to accept its checks",
     )
 }
 
