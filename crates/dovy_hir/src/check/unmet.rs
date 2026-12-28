@@ -9,6 +9,7 @@
 use super::enforce::function;
 use super::*;
 use crate::conds::{Cond, LEAST, MOST, Subject};
+use crate::within::Within;
 
 /// What a decoder says of a value that does not meet `cond`, in the words
 /// of the constraints of 24.1.
@@ -45,7 +46,8 @@ pub(super) struct Part {
 /// A value held in a local, for the field `part`, which asks `cond`.
 pub(super) struct HeldPart {
     pub part: Part,
-    pub cond: u32,
+    /// The condition of its type, and those of its parts.
+    pub whole: Within,
     pub local: LocalId,
     pub ty: Ty,
 }
@@ -125,10 +127,23 @@ impl BodyCk<'_> {
         cond: &Cond,
         range: TextRange,
     ) -> Option<Stmt> {
+        let name = self.alloc(ExprKind::Lit(Lit::Str(field.name.clone())), Ty::Str, range);
+        self.note_unmet_at((name, field.hidden), (v, ty), test, cond, range)
+    }
+
+    /// The same for the place `name`, computed: `ports[$i]`.
+    pub(super) fn note_unmet_at(
+        &mut self,
+        (name, hidden): (ExprId, bool),
+        (v, ty): (LocalId, Ty),
+        test: ExprId,
+        cond: &Cond,
+        range: TextRange,
+    ) -> Option<Stmt> {
         let f = function(self.cx, "__unmet")?;
-        let words = [field.name.clone(), must(cond), cond.name.clone()];
-        let mut args = words.map(|w| self.alloc(ExprKind::Lit(Lit::Str(w)), Ty::Str, range)).to_vec();
-        let tells = !field.hidden && matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Str);
+        let mut args = vec![name];
+        args.extend([must(cond), cond.name.clone()].map(|w| self.alloc(ExprKind::Lit(Lit::Str(w)), Ty::Str, range)));
+        let tells = !hidden && matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Str);
         let refused = if tells {
             let v = self.alloc(ExprKind::Local(v), ty, range);
             ExprKind::Interp(vec![InterpPart::Expr(v)])
@@ -215,6 +230,7 @@ impl BodyCk<'_> {
                 // The call keeps the constant, which is checked while compiling.
                 let copy = self.alloc(ExprKind::Lit(l), ty, at);
                 stmts.push(Stmt::Let { local, init: Some(copy) });
+                self.trusted.insert(a);
                 given.push((i, a));
                 continue;
             }
@@ -243,6 +259,7 @@ impl BodyCk<'_> {
             for k in self.asks.iter_mut().filter(|k| k.value == a) {
                 k.value = read;
             }
+            self.trusted.insert(read);
             given.push((i, read));
         }
         for (_, a) in &args {
@@ -349,7 +366,8 @@ impl BodyCk<'_> {
     /// Whether a constructor asks a condition of one of its arguments.
     pub(super) fn asks_parts(&self, ctor: FuncId) -> bool {
         let n = self.cx.hir.funcs[ctor.0 as usize].params.len();
-        (0..n).any(|i| self.cx.hir.param_conds.contains_key(&(ctor, i)))
+        let hir = &self.cx.hir;
+        (0..n).any(|i| hir.param_conds.contains_key(&(ctor, i)) || hir.param_parts.contains_key(&(ctor, i)))
     }
 
     /// Before the constructor of `owner` is called with `held`, for a
@@ -381,8 +399,9 @@ impl BodyCk<'_> {
         let parts: Vec<HeldPart> = held
             .iter()
             .filter_map(|&(i, local, ty)| {
-                let cond = *hir.param_conds.get(&(ctor, i))?;
-                Some(HeldPart { part: self.part(adt, &hir.funcs[ctor.0 as usize].params[i].name), cond, local, ty })
+                let whole = hir.param_whole(ctor, i);
+                let part = self.part(adt, &hir.funcs[ctor.0 as usize].params[i].name);
+                (!whole.is_none()).then_some(HeldPart { part, whole, local, ty })
             })
             .collect();
         if parts.is_empty() {
@@ -420,26 +439,39 @@ impl BodyCk<'_> {
         let mut whole: Option<ExprId> = None;
         let mut runs = false;
         let mut notes = Vec::new();
-        for HeldPart { part, cond, local, ty } in parts {
+        let mut inside = false;
+        for HeldPart { part, whole: asked, local, ty } in parts {
             if ty == Ty::Error {
                 return None;
             }
-            let cond = self.cx.hir.conds[cond as usize].clone();
-            runs |= !cond.opaque.is_empty();
-            let test = self.test_of(local, ty, &cond, range);
-            whole = Some(match whole {
-                Some(w) => self.alloc(ExprKind::Logic(Logic::And, w, test), Ty::Bool, range),
-                None => test,
-            });
-            let again = self.test_of(local, ty, &cond, range);
-            notes.push(self.note_unmet(&part, (local, ty), again, &cond, range)?);
+            let mut tests = Vec::new();
+            if let Some(c) = asked.own {
+                let cond = self.cx.hir.conds[c as usize].clone();
+                runs |= !cond.opaque.is_empty();
+                tests.push(self.test_of(local, ty, &cond, range));
+                let again = self.test_of(local, ty, &cond, range);
+                notes.push(self.note_unmet(&part, (local, ty), again, &cond, range)?);
+            }
+            if !asked.parts.is_empty() {
+                inside = true;
+                let asked = asked.without_own();
+                tests.push(self.each_meets(local, ty, &asked, range)?);
+                notes.extend(self.each_noted(&part, local, ty, &asked, range));
+            }
+            for test in tests {
+                whole = Some(match whole {
+                    Some(w) => self.alloc(ExprKind::Logic(Logic::And, w, test), Ty::Bool, range),
+                    None => test,
+                });
+            }
         }
         let whole = whole?;
         notes.extend(self.parts_check(owner, held, range));
         let broken = self.alloc(ExprKind::Unary(UnOp::Not, whole), Ty::Bool, range);
         let told = self.plain_call(collects, Vec::new(), Ty::Bool, range);
-        // A predicate runs only where a decoder is told.
-        let (first, then) = if runs { (told, broken) } else { (broken, told) };
+        // A predicate runs only where a decoder is told; what is inside a
+        // value is tested here alone, told or not.
+        let (first, then) = if runs && !inside { (told, broken) } else { (broken, told) };
         Some((self.alloc(ExprKind::Logic(Logic::And, first, then), Ty::Bool, range), notes))
     }
 }

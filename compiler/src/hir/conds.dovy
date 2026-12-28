@@ -244,7 +244,7 @@ pub const NOT_BOUNDS: String =
     "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
 
 // What a type with a condition is told where this stage does not check it.
-pub const UNCHECKED: String = "for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)"
+pub const UNCHECKED: String = "for now a type with a condition is not checked as the receiver of an extension, as a type argument written at a call or of a trait that a type implements, on a `lazy` parameter or a `weak` field, or in a function with an annotation (32.16)"
 
 // Whether the fields of the type are kept in the columns of a `@Soa`,
 // public lists where any code can write an element (32.2).
@@ -661,19 +661,14 @@ extend Collector {
     }
 
     // Whether what meets `a` meets `b`, by what both say.
-    fun impliesCond(a: Int, b: Int): Bool {
-        let x = program.conds[a]
-        let y = program.conds[b]
-        let has = { c: Clause -> x.opaque.any { o -> o.text == c.text and o.calls[0].func == c.calls[0].func } }
-        return a == b or (x.subject == y.subject and x.set.within(y.set) and y.opaque.all(has))
-    }
+    fun impliesCond(a: Int, b: Int): Bool = program.impliedCond(a, b)
 
     // Holds what implements a member of a trait, or replaces a method of a
     // superclass, to the types written there (32.2): a call through the
     // trait checks what the trait says, so no parameter asks for more, and
     // the result gives no less.
     internal fun inheritConds() {
-        if program.paramConds.isEmpty and program.retConds.isEmpty {
+        if program.paramConds.isEmpty and program.retConds.isEmpty and program.paramParts.isEmpty and program.retParts.isEmpty {
             return
         }
         let stated = self.statedBy()
@@ -704,7 +699,18 @@ extend Collector {
                 if c != null and program.retConds[f] == null {
                     program.retConds[f] = c
                 }
+                for i in 0..<def.params.count {
+                    let w = program.paramParts[g * 4096 + i]
+                    if w != null and program.paramParts[f * 4096 + i] == null {
+                        program.paramParts[f * 4096 + i] = w
+                    }
+                }
+                let w = program.retParts[g]
+                if w != null and program.retParts[f] == null {
+                    program.retParts[f] = w
+                }
             }
+            self.takeParts(f, g)
             for (i, p) in def.params.indexed() {
                 self.fitsCond(f, g, i, p)
             }
@@ -720,7 +726,41 @@ extend Collector {
                 continue
             }
             let shown = program.conds[b].name
-            self.contractProblem(f, "`$up` gives ${article(shown)} `$shown`, and `${def.name}` does not say that it does", "write `$shown` as the type it gives")
+            self.contractProblem(f, "`$up` gives ${article(shown)} `$shown`, and `${self.memberName(f)}` does not say that it does", "write `$shown` as the type it gives")
+        }
+    }
+
+    // The name of `f`: what a lambda becomes where the trait is asked is
+    // not in the program.
+    fun memberName(f: Int): String {
+        let name = program.funcs[f].name
+        return if name.startsWith("__Lambda_") then name.__slice(9, name.byteCount) else name
+    }
+
+    // The same for the parts of the types: `List<Port>`.
+    fun takeParts(f: Int, g: Int) {
+        let def = program.funcs[f]
+        let me = self.memberName(f)
+        let up = program.funcs[g].name
+        for (i, p) in def.params.indexed() {
+            let own = program.paramParts[f * 4096 + i] ?? Within()
+            let said = program.paramParts[g * 4096 + i] ?? Within()
+            if program.fitsWithin(p.ty, said, own) and (not p.isInout or program.fitsWithin(p.ty, own, said)) {
+                continue
+            }
+            let b = self.shownWithin(p.ty, said)
+            self.contractProblem(f, "`$me` takes a `${self.shownWithin(p.ty, own)}` as `${p.name}`, and `$up` takes a `$b`", "write `$b`, as `$up` does")
+        }
+        let said = program.retParts[g] ?? return
+        let written = program.retParts[f]
+        if written == null and infersResult(f) {
+            program.retParts[f] = said
+            return
+        }
+        let own = written ?? Within()
+        if not program.fitsWithin(def.ret, own, said) {
+            let b = self.shownWithin(def.ret, said)
+            self.contractProblem(f, "`$me` gives a `${self.shownWithin(def.ret, own)}`, and `$up` gives a `$b`", "write `$b` as the type it gives")
         }
     }
 
@@ -728,7 +768,7 @@ extend Collector {
     fun fitsCond(f: Int, g: Int, i: Int, p: Param) {
         let own = program.paramConds[f * 4096 + i]
         let said = program.paramConds[g * 4096 + i]
-        let me = program.funcs[f].name
+        let me = self.memberName(f)
         let up = program.funcs[g].name
         if own != null {
             if said != null and (own == said or (not p.isInout and impliesCond(said, own))) {

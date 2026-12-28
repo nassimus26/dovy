@@ -2742,16 +2742,17 @@ extend BodyCk {
             }
             // As `T.construct`: all are computed before any is checked.
             var stmts: List<Stmt> = []
-            if vd.fields.any({ f -> f.cond >= 0 }) and ck.validationFunc("__unmet") >= 0 {
+            if vd.fields.any({ f -> not f.whole().isNone }) and ck.validationFunc("__unmet") >= 0 {
                 var asking: List<HeldPart> = []
                 for k in 0..<items.count {
                     let vt = ty(items[k])
                     let local = temp(vt)
                     stmts.add(Stmt(S_LET, local, items[k], -1))
-                    if vd.fields[k].cond >= 0 {
-                        asking.add(HeldPart(FieldPart(vd.fields[k].name, false), vd.fields[k].cond, local, vt))
+                    if not vd.fields[k].whole().isNone {
+                        asking.add(HeldPart(FieldPart(vd.fields[k].name, false), vd.fields[k].whole(), local, vt))
                     }
                     items[k] = self.localExpr(local, start, end)
+                    trusted.add(items[k])
                 }
                 let settling = self.settle(asking, meta.owner, [], start, end)
                 if settling != null {
@@ -2852,6 +2853,7 @@ extend BodyCk {
                 stmts.add(Stmt(S_LET, local, items[i], -1))
                 held.add(HeldArg(places[i], local, vt))
                 items[i] = self.localExpr(local, start, end)
+                trusted.add(items[i])
             }
             let settling = self.settleParts(def.ctor, t, held, start, end)
             if settling != null {

@@ -12,7 +12,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, INT, NEVER, STR, UNIT, intBits, intSigned}
 import hir.{NumSet, MOST, LEAST, allNumbers, noNumbers, between, leastOf, mostOf}
-import hir.{AdtKind, Clause, ClauseName, FuncKind, OF_FLOAT, SOURCE_GENERATED}
+import hir.{AdtKind, Clause, ClauseName, FuncKind, OF_FLOAT, SOURCE_FIELD_SETTER, SOURCE_GENERATED}
 import hir.{Known, Form, Ineq, Exact, exact, contraryOf, namesPlace, placesIn, sameForm, normalForm}
 import hir.{Linear, constantSum, placeSum, saidWith, small, nearest, quotientOf, CALLED, isOpaque}
 
@@ -281,6 +281,7 @@ extend BodyCk {
     internal fun settleAsks() {
         self.unpledged()
         moves = []
+        self.followParts()
         let turns = self.changesInPlace()
         let settled =
             asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty and gives.isEmpty
@@ -451,6 +452,10 @@ extend BodyCk {
         let of = ck.cx.source(func)
         if of.node < 0 {
             return 0
+        }
+        // The hidden setter of a field is at the trait it is made for.
+        if of.kind == SOURCE_FIELD_SETTER {
+            return max(ck.cx.getterAt(selfAdt, func, false), 0)
         }
         let n = of.tree.child(of.node, Kind.NAME)
         return of.tree.starts[if n >= 0 then n else of.node]
@@ -1345,7 +1350,7 @@ internal class FactFlow(internal ck: BodyCk) {
     // type say.
     fun resultMeets(e: Int, v: Linear?): Linear? {
         let x = body.exprs[e]
-        let c = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
+        let c = ck.knownOf[e] ?? (if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e))
         if c < 0 or ck.program.conds[c].opaque.isEmpty {
             return v
         }
@@ -1598,6 +1603,10 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // The result `v` of the operation `e` fits its type `t`.
     fun fits(e: Int, v: Linear?, t: Type) {
+        // The compiler counts the elements it tests (`each.dovy`).
+        if body.exprs[e].kind == E_LOCAL and body.locals[body.exprs[e].a].name.startsWith("<") {
+            return
+        }
         needed(e, "overflow", if v != null then inType(v, t) else null, "a result that fits the type")
     }
 
@@ -2364,7 +2373,7 @@ internal class FactFlow(internal ck: BodyCk) {
     fun ownPlace(e: Int, count: Bool, t: Type): Linear {
         let at = placeSum(placeTyped(PlaceKey(K_VALUE, e), t))
         let x = body.exprs[e]
-        let c = if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e)
+        let c = ck.knownOf[e] ?? (if x.kind == E_CALL then ck.program.retConds[x.a] ?? -1 else ck.assignedCond(e))
         if c >= 0 and ck.program.conds[c].counts == count {
             learn(asked(c, at))
         }

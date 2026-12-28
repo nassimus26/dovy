@@ -662,6 +662,7 @@ impl BodyCk<'_> {
                 // What an argument breaks is in the result, a constant too.
                 self.asks.retain(|a| !written.contains(&a.value));
                 self.settled.extend(written);
+                self.trusted.extend(tested.iter().copied());
                 self.settled.extend(tested);
                 self.alloc(ExprKind::Block { stmts: vec![first], tail: Some(body) }, ty, range)
             }
@@ -669,9 +670,10 @@ impl BodyCk<'_> {
         };
         self.body.may_break.push(inner);
         let frame = self.lambdas.pop().unwrap();
+        let end = self.body.locals.len() as u32;
         let fty = self.cx.hir.fn_(Vec::new(), ty);
         let make = self.alloc(
-            ExprKind::Lambda { params: Vec::new(), body, captures: frame.captures, locals: (start, start) },
+            ExprKind::Lambda { params: Vec::new(), body, captures: frame.captures, locals: (start, end) },
             fty,
             range,
         );

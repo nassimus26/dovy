@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A decoder and `T.checked` test what is inside a list, a map, a tuple, a
+// value or a nullable type (chapter 32.2), and refuse the rest.
+
+type Port = Int where it >= 1 and it <= 65535
+
+class Box<T>(pub var value: T)
+
+value Held(box: Box<Port>)
+
+fun main() {
+    let b: Box<Port> = Box(1)
+    print(Held.checked(b))
+}

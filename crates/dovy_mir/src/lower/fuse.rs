@@ -821,7 +821,9 @@ impl FnLower<'_, '_> {
     /// this function, uses.
     pub(super) fn give_lambda_locals(&mut self, f: ExprId) {
         let ExprKind::Lambda { locals: (start, end), .. } = self.body.expr(f).kind else { return };
-        for i in start as usize..end as usize {
+        // Those of its lambdas too, which are written here with it.
+        let late: Vec<usize> = self.body.late_locals.iter().map(|(l, _)| l.0 as usize).collect();
+        for i in (start as usize..end as usize).chain(late) {
             if self.locals[i].is_none()
                 && let Some(m) = self.l.mty(self.local_tys[i])
             {

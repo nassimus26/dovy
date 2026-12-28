@@ -1,0 +1,169 @@
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_parts_generic.dovy:24:85
+   |
+24 | fun choose(b: Bool, xs: List<Port>, ys: List<Int>): List<Port> = if b { xs } else { ys }
+   |                                                                                     ^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_parts_generic.dovy:27:26
+   |
+27 |     let ws: List<Port> = zs
+   |                          ^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: expected `Result<Port, String>`, found `Result<Int, String>`
+  --> type_condition_parts_generic.dovy:34:60
+   |
+34 | fun mapErr(r: Result<Int, String>): Result<Port, String> = r
+   |                                                            ^
+   |
+help: a condition inside a type is not checked for you: write `Result<Port, String>` where the value is made, from what is a `Port`
+error: the error that `?` gives back here is not known to be a `Port`
+  --> type_condition_parts_generic.dovy:40:13
+   |
+40 |     let x = r?
+   |             ^
+   |
+help: take the result apart with `match`, and give back an error that is one
+error: expected `(Port) -> Int`, found `(Low) -> Int`
+  --> type_condition_parts_generic.dovy:43:44
+   |
+43 | fun conv(f: (Low) -> Int): (Port) -> Int = f
+   |                                            ^
+   |
+help: this function takes only a `Low`: write `(Low) -> Int` here too, or give a lambda that checks
+error: expected `() -> Low`, found `() -> Port`
+  --> type_condition_parts_generic.dovy:46:39
+   |
+46 | fun conv4(f: () -> Port): () -> Low = f
+   |                                       ^
+   |
+help: a condition inside a type is not checked for you: write `() -> Low` where the value is made, from what is a `Low`
+error: `swap` is private to `Box`
+  --> type_condition_parts_generic.dovy:49:7
+   |
+49 |     b.swap(0)
+   |       ^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Box`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:49:12
+   |
+49 |     b.swap(0)
+   |            ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: `map` is private to `Box`
+  --> type_condition_parts_generic.dovy:50:15
+   |
+50 |     let c = b.map { it * 2 }
+   |               ^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Box`
+error: `map` is private to `Box`
+  --> type_condition_parts_generic.dovy:52:26
+   |
+52 |     let d: Box<Port> = b.map { it * 0 }
+   |                          ^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Box`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:52:32
+   |
+52 |     let d: Box<Port> = b.map { it * 0 }
+   |                                ^^^^^^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:53:29
+   |
+53 |     let w: Box<Port> = wrap(0)
+   |                             ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:55:9
+   |
+55 |     p = 0
+   |         ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:57:17
+   |
+57 |     later { p = 0 }
+   |                 ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: `List` has no member `filled`
+  --> type_condition_parts_generic.dovy:59:31
+   |
+59 |     let xs: List<Port> = List.filled(3, 0)
+   |                               ^^^^^^
+   |
+help: did you mean `filter`?
+error: expected `List<Port>`, found `List<Int>`
+  --> type_condition_parts_generic.dovy:61:26
+   |
+61 |     let zs: List<Port> = [1, 2, 3].filter { it > 0 }
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: the elements are not checked one by one for you: `xs.map { Port(it) }` does, and gives a `List<Port>`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:63:12
+   |
+63 |     f(3, { 0 })
+   |            ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:64:44
+   |
+64 |     let bs: List<Box<Port>> = [Box(1), Box(0)]
+   |                                            ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:65:19
+   |
+65 |     bs[0].value = 0
+   |                   ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: expected `List<Box<Int>>`, found `List<Box<Port>>`
+  --> type_condition_parts_generic.dovy:66:32
+   |
+66 |     let anys: List<Box<Int>> = bs
+   |                                ^^
+   |
+help: what is written or given through a `List<Box<Int>>` would not be checked: write `List<Box<Port>>` here too
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:67:37
+   |
+67 |     let nn: List<Port?> = [1, null, 0]
+   |                                     ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:69:38
+   |
+69 |     let t: (Port, List<Port>) = (1, [0])
+   |                                      ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:73:11
+   |
+73 |     fs[0](0)
+   |           ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_parts_generic.dovy:74:24
+   |
+74 |     if p != null { p = 0 }
+   |                        ^
+   |
+help: a `Port` meets `it >= 1 and it <= 65535`
+error: could not compile `type_condition_parts_generic`: 24 errors
