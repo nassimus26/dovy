@@ -155,6 +155,8 @@ impl Flow<'_, '_> {
         let mut before = self.st.clone();
         let outer = (self.tests.whole.replace(range), std::mem::take(&mut self.tests.vague));
         let needed = std::mem::take(&mut self.tests.needed);
+        // What a comparison left while a loop was tried is not of this test.
+        self.tests.told = None;
         let mut t = self.split(e);
         let vague = std::mem::replace(&mut self.tests.vague, outer.1);
         self.tests.whole = outer.0;

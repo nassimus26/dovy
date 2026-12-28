@@ -112,6 +112,25 @@ fun other(b: Bag) {
     }
 }
 
+fun whole(v: Int?): Int = v ?? 0
+
+// The loop is read twice: what the second test says is not of the first.
+fun ends(n: Int?, xs: List<String>) {
+    var count = 0
+    for file in xs {
+        if file.endsWith("abc") and whole(n) > 0 { count += 1 }
+    }
+    print("t $count")
+}
+
+fun keys(m: Map<String, Int>, xs: List<String>) {
+    var count = 1
+    for k in xs {
+        if m.containsKey(k) and whole(count) > 0 { count += 1 }
+    }
+    print("u $count")
+}
+
 fun main() {
     changed(1)
     loops()
@@ -123,4 +142,6 @@ fun main() {
     texts("", 1)
     texts("ab", 12)
     other(Bag())
+    ends(1, ["x", "yabc", "z"])
+    keys(["a": 1], ["a", "b", "c"])
 }

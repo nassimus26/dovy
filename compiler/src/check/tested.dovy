@@ -149,6 +149,8 @@ extend FactFlow {
         tests.vague = false
         let outerNeeded = tests.needed
         tests.needed = false
+        // What a comparison left while a loop was tried is not of this test.
+        tests.told = null
         let t = split(e)
         // Of a float that may be NaN, only what holds is concluded.
         let isFloatTest = x.kind == E_BINARY and body.exprs[x.a].ty.kind == TypeKind.Float
