@@ -196,9 +196,11 @@ value SignUp(
 <p>So <code>signUp.age = 200</code> fails, <code>signUp.password = "x"</code> does not compile, and <code>signUp.copy(username = u, password = p)</code> checks both together.</p>
 </details></li>
 <li><strong>Time-relative constraints are checked when the value is made or written, not kept.</strong> <code>@Past</code> and <code>@Future</code> compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call <code>validation.validate(x)</code>, which returns <code>Result&lt;Unit, ValidationErrors&gt;</code>.</li>
-<li><strong>While a decoder reads, nothing fails.</strong> A decoder, <code>T.checked</code> and a form make their values inside <code>validation.collecting { ... }</code>, where a broken constraint or rule is noted instead of failing, and report everything at the end.<details class="more"><summary>Read more</summary>
-<p>A decoder of your own does the same with <code>validation.decoded&lt;T, E&gt; { ... }</code>, which gives the value with its violations.</p>
-<p>A broken condition of a field's type (<a href="32-facts.html#322-types-with-a-condition">32.2</a>) is noted like any violation and the other fields are still read for theirs, but no value is built: <code>decoded</code> then gives the violations without a value. *(This last rule is a design, with chapter 32.)*</p>
+<li><strong>While a decoder reads, nothing fails.</strong> A decoder, <code>T.checked</code> and a form make their values where a broken constraint or rule is noted instead of failing, and report everything at the end.<details class="more"><summary>Read more</summary>
+<p>A decoder of your own does the same with <code>validation.decode&lt;T, E&gt;({ found -&gt; error }) { ... }</code>, whose first block makes your error of the violations when there are any.</p>
+<p>A broken condition of a field's type (<a href="32-facts.html#322-types-with-a-condition">32.2</a>) is noted like any violation, but no value is built.</p>
+<p><code>validation.decoded&lt;T, E&gt; { ... }</code> gives the value together with its violations, so it is for types with no such field: a broken condition fails there, as in a constructor.</p>
+<p><code>validation.attempted { Server(host, port) }</code>, which a form uses, gives the value, or null when a condition is broken, and everything broken in the order of the fields.</p>
 </details></li>
 <li><strong>Constants are checked by the compiler.</strong> A literal, a constant or a list of them given to a constrained field, by a constructor, a default or an assignment, is checked while compiling, and an assignment it proves right has no check left at run time.<details class="more"><summary>Read more</summary>
 <p>When every argument of a constructor is constant, its <code>init</code> rules are run too. <code>T.checked</code> is exempt, and what the compiler cannot run, such as <code>@Past</code>, is left to the program.</p>
@@ -456,6 +458,7 @@ shared class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 <p>Constraints of the program's own are implemented in both compilers: <code>Constraint&lt;T&gt;</code>, composed constraints with <code>@ReportAs</code>, and constraints on types over a trait.</p>
 <p>Errors have their codes, arguments, refused values, <code>{arg}</code> messages, translations and Problem Details responses in both compilers, and groups, sequences and <code>@Validated</code> are checked in both.</p>
 <p>Constraints on the parameters and the result of a function are checked in both, constants at compile time and with no allocation for a call that keeps them, and <code>Check&lt;T&gt;</code> components run in controllers and in <code>validate</code>.</p>
+<p>The condition of a field's type is validated by <code>T.checked</code> and by every decoder in both: JSON, TOML, YAML and configuration report every violation of the document with its full path, and CSV, XML, SQL, the command line and the binary formats those of the first value that could not be built.</p>
 <p><code>validation.rules&lt;T&gt;()</code> and <code>json.schemaOf&lt;T&gt;()</code> give them to other tools in both. The <code>validators</code> package is in <code>packages/validators</code>, and passes its tests.</p>
 <p>A composed constraint is written on a whole type too, when all it lists are declared <code>on Type</code>: each reports against its own <code>field</code>, and with <code>@ReportAs</code> the one message is about the value.</p>
 </details>

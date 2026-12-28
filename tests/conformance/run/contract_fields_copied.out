@@ -1,0 +1,12 @@
+`width` requires `s.lo <= s.hi`: s.lo is 5, s.hi is 1
+`width` requires `s.lo <= s.hi`: s.lo is 4, s.hi is 2
+`width` requires `s.lo <= s.hi`: s.lo is 4, s.hi is 2
+18
+6
+7
+`seven` requires `n == 7`: n is 8
+7
+1
+`width` requires `s.lo <= s.hi`: s.lo is 3, s.hi is 1
+4
+`warm` requires `h.low >= 0.5 and h.name.byteCount > 1`: h.low is 0, h.name.byteCount is 4

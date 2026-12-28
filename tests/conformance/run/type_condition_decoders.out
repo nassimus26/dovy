@@ -37,3 +37,7 @@ Err(ParquetError(detail=row 0: port: must be between 1 and 65535; tries: must be
 Err(Mapping: port: must be between 1 and 65535)
 Err(CliError(kind=Usage, detail=option --port: must be between 1 and 65535))
 Err(port: must be between 1 and 65535)
+division by zero
+Halved type_condition_decoders.dovy:58
+main.<lambda:128> type_condition_decoders.dovy:128
+main type_condition_decoders.dovy:128

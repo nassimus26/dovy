@@ -34,43 +34,90 @@ fn must(cond: &Cond) -> String {
     }
 }
 
+/// The field a value is for: its name, and whether it is `@Hidden`, whose
+/// value is told to nobody.
+#[derive(Debug, Clone)]
+pub(super) struct Part {
+    pub name: String,
+    pub hidden: bool,
+}
+
 impl BodyCk<'_> {
+    /// The field `name` of the type `adt`.
+    pub(super) fn part(&self, adt: AdtId, name: &str) -> Part {
+        let index = self.cx.hir.adts[adt.0 as usize].fields.iter().position(|f| f.name == name);
+        let hidden = index.is_some_and(|i| crate::derive::is_hidden(self.cx, adt, i));
+        Part { name: name.to_string(), hidden }
+    }
+
+    /// The type whose constructor `func` is.
+    fn made_by(&self, func: FuncId) -> Option<AdtId> {
+        match self.cx.hir.funcs[func.0 as usize].kind {
+            FuncKind::Ctor { adt } => Some(adt),
+            _ => None,
+        }
+    }
+
+    /// The argument `i` of a call of `func`, when it is a constructor, is
+    /// for one of its fields.
+    pub(super) fn part_of_call(&mut self, func: FuncId, i: usize, arg: ExprId) {
+        if let Some(adt) = self.made_by(func) {
+            let name = self.cx.hir.funcs[func.0 as usize].params[i].name.clone();
+            self.part_of(arg, adt, &name);
+        }
+    }
+
     /// The field that `value`, an argument of a constructor or a part of a
     /// new instance, is for: its check tells a decoder.
-    pub(super) fn part_of(&mut self, value: ExprId, field: String) {
+    pub(super) fn part_of(&mut self, value: ExprId, adt: AdtId, field: &str) {
         if function(self.cx, "__unmet").is_some() {
-            self.parts.insert(value, field);
+            let part = self.part(adt, field);
+            self.parts.insert(value, part);
         }
     }
 
     /// The names of the parts of `e`, a constructor's call or a new
     /// instance.
     pub(super) fn name_parts(&mut self, e: ExprId) {
-        let hir = &self.cx.hir;
-        let named: Vec<(ExprId, String)> = match self.kind(e) {
+        match self.kind(e).clone() {
             ExprKind::Call { func, args, .. } => {
-                let def = &hir.funcs[func.0 as usize];
-                if !matches!(def.kind, FuncKind::Ctor { .. }) {
-                    return;
+                for (i, a) in args {
+                    self.part_of_call(func, i, a);
                 }
-                args.iter().map(|&(i, a)| (a, def.params[i].name.clone())).collect()
             }
             ExprKind::New { adt, fields } => {
-                let of = &hir.adts[adt.0 as usize].fields;
-                of.iter().zip(fields).map(|(f, &a)| (a, f.name.clone())).collect()
+                let of = self.cx.hir.adts[adt.0 as usize].fields.clone();
+                for (f, a) in of.iter().zip(fields) {
+                    self.part_of(a, adt, &f.name);
+                }
             }
-            _ => return,
-        };
-        for (a, name) in named {
-            self.part_of(a, name);
+            _ => {}
         }
     }
 
-    /// `if test {} else { __unmet(field, "must be ...", "Port") }`.
-    pub(super) fn note_unmet(&mut self, field: &str, test: ExprId, cond: &Cond, range: TextRange) -> Option<Stmt> {
+    /// `if test {} else { __unmet(field, "must be ...", "Port", "$v", true) }`,
+    /// `v` being the value refused, which is told when it is a number or a
+    /// string of a field that is not `@Hidden`.
+    pub(super) fn note_unmet(
+        &mut self,
+        field: &Part,
+        (v, ty): (LocalId, Ty),
+        test: ExprId,
+        cond: &Cond,
+        range: TextRange,
+    ) -> Option<Stmt> {
         let f = function(self.cx, "__unmet")?;
-        let words = [field.to_string(), must(cond), cond.name.clone()];
-        let args = words.map(|w| self.alloc(ExprKind::Lit(Lit::Str(w)), Ty::Str, range)).to_vec();
+        let words = [field.name.clone(), must(cond), cond.name.clone()];
+        let mut args = words.map(|w| self.alloc(ExprKind::Lit(Lit::Str(w)), Ty::Str, range)).to_vec();
+        let tells = !field.hidden && matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Str);
+        let refused = if tells {
+            let v = self.alloc(ExprKind::Local(v), ty, range);
+            ExprKind::Interp(vec![InterpPart::Expr(v)])
+        } else {
+            ExprKind::Lit(Lit::Str(String::new()))
+        };
+        args.push(self.alloc(refused, Ty::Str, range));
+        args.push(self.alloc(ExprKind::Lit(Lit::Bool(tells)), Ty::Bool, range));
         let told = self.plain_call(f, args, Ty::Unit, range);
         let then = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
         let els = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(told)], tail: None }, Ty::Unit, range);
@@ -86,6 +133,64 @@ impl BodyCk<'_> {
         let told = self.plain_call(function(self.cx, "__collects")?, Vec::new(), Ty::Bool, range);
         let alone = self.alloc(ExprKind::Unary(UnOp::Not, told), Ty::Bool, range);
         Some(self.alloc(ExprKind::Logic(Logic::Or, alone, test), Ty::Bool, range))
+    }
+
+    /// `e` is what a lambda without parameters gives, as in `form {
+    /// Server(host, port) }`. When that is a constructor's call, whoever
+    /// runs the lambda and is told is told everything it breaks, as by
+    /// `T.checked`: the arguments are computed first, in temporaries.
+    pub(super) fn tell_all(&mut self, e: ExprId) {
+        let (func, args) = match self.kind(e).clone() {
+            ExprKind::Call { func, receiver: None, args, .. } if self.made_by(func).is_some() => (func, args),
+            ExprKind::Block { stmts, tail: Some(t) } => {
+                // `{ temporaries; let result = T(...); result }`.
+                let made = match (self.kind(t), stmts.last()) {
+                    (ExprKind::Local(l), Some(&Stmt::Let { local, init: Some(x) })) if *l == local => x,
+                    _ => t,
+                };
+                return self.tell_all(made);
+            }
+            _ => return,
+        };
+        for &(_, a) in &args {
+            self.tell_all(a);
+        }
+        let is_asked = |a: &(usize, ExprId)| self.asks.iter().any(|k| k.value == a.1);
+        if !args.iter().any(is_asked) || function(self.cx, "__unmet").is_none() {
+            return;
+        }
+        let range = self.range(e);
+        let (mut stmts, mut held, mut given) = (Vec::new(), Vec::new(), Vec::new());
+        for &(i, a) in &args {
+            let (ty, at) = (self.ty(a), self.range(a));
+            let local = self.temp(ty);
+            held.push((i, local, ty));
+            if let ExprKind::Lit(l) = self.kind(a).clone() {
+                // The call keeps the constant, which is checked while compiling.
+                let copy = self.alloc(ExprKind::Lit(l), ty, at);
+                stmts.push(Stmt::Let { local, init: Some(copy) });
+                given.push((i, a));
+                continue;
+            }
+            stmts.push(Stmt::Let { local, init: Some(a) });
+            let read = self.alloc(ExprKind::Local(local), ty, at);
+            for k in self.asks.iter_mut().filter(|k| k.value == a) {
+                k.value = read;
+            }
+            given.push((i, read));
+        }
+        for (_, a) in &args {
+            self.parts.remove(a);
+        }
+        stmts.extend(self.settle_parts(func, self.ty(e), &held, range));
+        let mut call = self.body.exprs[e.0 as usize].clone();
+        if let ExprKind::Call { args, .. } = &mut call.kind {
+            *args = given;
+        }
+        let moved = ExprId(self.body.exprs.len() as u32);
+        self.body.exprs.push(call);
+        self.body.exprs[e.0 as usize].kind = ExprKind::Block { stmts, tail: Some(moved) };
+        self.moved(e, moved);
     }
 
     /// Whether a constructor asks a condition of one of its arguments.
@@ -116,13 +221,14 @@ impl BodyCk<'_> {
             let cond = self.cx.hir.conds[c as usize].clone();
             runs |= !cond.opaque.is_empty();
             let name = self.cx.hir.funcs[ctor.0 as usize].params[i].name.clone();
+            let part = self.part(self.made_by(ctor)?, &name);
             let test = self.test_of(local, ty, &cond, range);
             whole = Some(match whole {
                 Some(w) => self.alloc(ExprKind::Logic(Logic::And, w, test), Ty::Bool, range),
                 None => test,
             });
             let again = self.test_of(local, ty, &cond, range);
-            notes.push(self.note_unmet(&name, again, &cond, range)?);
+            notes.push(self.note_unmet(&part, (local, ty), again, &cond, range)?);
         }
         let whole = whole?;
         notes.extend(self.parts_check(owner, held, range));
