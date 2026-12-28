@@ -191,6 +191,11 @@ fn next_release(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<
 /// between the retain and the release that could read a count or reach a
 /// local through its address, so the pair cancels whether or not the
 /// address of a local was taken, and nothing in between can raise.
+///
+/// The release ends the ownership of the local it names. Where that local
+/// was itself counted for another holder in between (`m = l; return m`),
+/// the pair is that count's: taken for this one, `m` would be left with a
+/// copy it does not own, and [`crate::moved`] would move it out of `m`.
 fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(usize, Vec<usize>)> {
     let local = |p: &Place| match p.base {
         Base::Local(l) if p.offset == 0 && p.ty == place.ty => Some(l),
@@ -200,7 +205,11 @@ fn among_moves(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(
     for (j, s) in rest.iter().enumerate() {
         match &s.kind {
             Stmt::Call { dest: None, callee: Callee::Runtime(f), args } if *f == release => match args.as_slice() {
-                [Operand::Copy(p)] if local(p).is_some_and(|l| holders.contains(&l)) => return Some((j, Vec::new())),
+                [Operand::Copy(p)] if local(p).is_some_and(|l| holders.contains(&l)) => {
+                    let counted = p.base != place.base
+                        && rest[..j].iter().any(|s| retained(&s.kind).is_some_and(|(q, _)| q.base == p.base));
+                    return (!counted).then(|| (j, Vec::new()));
+                }
                 _ => return None,
             },
             Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Retain | RuntimeFn::RetainStr), args }
@@ -694,6 +703,16 @@ mod tests {
         let src = "class Node(next: Node?)\nfun build(n: Int): Node {\n    var head = Node(null)\n    var i = 0\n    while i < n {\n        let node = Node(head)\n        head = node\n        i += 1\n    }\n    return head\n}\nfun main() {\n    let h = build(3)\n}\n";
         let (retains, _) = rc_calls(src, "build");
         assert_eq!(retains, 0, "storing `node` into `head` and returning `head` move their references");
+    }
+
+    /// `m` is counted for the result, and its own count ends there. The
+    /// verifier, which runs on what a test lowers, refused the program
+    /// when that end was taken for the count of `m = l`.
+    #[test]
+    fn a_count_between_two_moves_keeps_its_release() {
+        let src = "class Leaf(let n: Int)\nfun mk(): Result<Leaf, String> = Ok(Leaf(2))\nfun f(): Leaf {\n    let l = Leaf(1)\n    let r = mk()\n    let m = l\n    return m\n}\nfun main() {\n    let x = f()\n}\n";
+        let (retains, _) = rc_calls(src, "f");
+        assert_eq!(retains, 0, "`l` moves to `m`, and `m` to the result");
     }
 
     const TREE: &str = "class Node(pub let left: Node?, pub let right: Node?)\n\

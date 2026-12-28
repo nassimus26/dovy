@@ -325,6 +325,18 @@ fun constStore(s: Stmt): Place? {
     }
 }
 
+/// Whether a statement from `from` to before `end` counts what `l` holds.
+fun countedAmong(stmts: List<Statement>, from: Int, end: Int, l: Int): Bool {
+    for i in from..<end {
+        let s = stmts[i].kind
+        let p = runtimeCallOn(s, RETAIN) ?? runtimeCallOn(s, RETAIN_STR)
+        if p != null and p.local == l {
+            return true
+        }
+    }
+    return false
+}
+
 // The release of the value `place` held when it was retained, when only
 // moves between locals and other retains come between the two, as in a
 // swap (`t = a; a = b; b = t`, which retains `a` and `b` and releases
@@ -345,6 +357,11 @@ fun amongMoves(stmts: List<Statement>, from: Int, place: Place, release: String)
         let released = runtimeCallOn(s, release)
         if released != null {
             if not released.deref and released.offset == 0 and showTy(released.ty) == ty and holders.contains(released.local) {
+                // The count of `m` in `m = l; return m` is the one its release
+                // ends: without it, `m` would hold a copy it does not own.
+                if released.local != place.local and countedAmong(stmts, from, from + j, released.local) {
+                    return null
+                }
                 return Found(j)
             }
             return null
