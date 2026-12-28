@@ -3,7 +3,8 @@
 
 // A `close()` that waits runs to its end when another task of the group
 // fails, or a task of the function that lets the value go (chapter 10.12:
-// cancellation does not interrupt it), also in a collected cycle.
+// cancellation does not interrupt it), in a collected cycle, and for a
+// `use` whose block ends normally.
 
 import sync.*
 
@@ -71,11 +72,33 @@ fun cycles() {
     }
 }
 
+fun used() {
+    _ = timeout(1ms) {
+        use item = Item()
+        _ = item
+    }
+    _ = catchFailure {
+        let holder = async {
+            use item = Item()
+            _ = item
+            1
+        }
+        let failing = async {
+            sleep(1ms)
+            if true { fail("stop") }
+            0
+        }
+        await holder + await failing
+    }
+}
+
 fun main() {
     siblings()
     report("a sibling failed")
     owner()
     report("a task failed")
+    used()
+    report("used, then cancelled")
     let task = async { cycles() }
     await task
     report("cycles, cancelled")

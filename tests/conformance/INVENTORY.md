@@ -103,7 +103,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.9 Controlling layout | run/c_enums.dovy, errors/enum_backing.dovy |
 | 10.10 Allocation | run/memory_budget.dovy |
 | 10.11 Why safe code is memory safe without a borrow checker | run/memory_safety.dovy |
-| 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/context_plain_values.dovy, run/cycle_closed_while_used.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
+| 10.12 Owners, the cycle collector and destruction | run/boxed_element.dovy, run/close_failure.dovy, run/close_not_cut_short.dovy, run/context_plain_values.dovy, run/cycle_closed_while_used.dovy, run/destruction.dovy, run/dying_retain.dovy, run/task_drop_moves.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 10.14 Types that must be consumed | errors/must_consume.dovy, errors/must_consume_use.dovy |
 | 10.15 `@NoCount`: no reference counting, proved | run/entry_looked_at.dovy, run/field_moved_after_calls.dovy, run/field_moved_out.dovy, run/given_away.dovy, run/lent_and_moved.dovy, run/looked_at_any_order.dovy, run/method_looked_at.dovy, run/moved_out.dovy, run/moved_together.dovy, run/moved_twice.dovy, run/no_count.dovy, run/variant_number_kept.dovy, run/weak_looked_at.dovy, errors/no_count.dovy |

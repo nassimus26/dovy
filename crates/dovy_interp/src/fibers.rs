@@ -323,9 +323,7 @@ impl Machine<'_> {
     }
 
     fn cancel_fiber(&mut self, f: usize, reason: u64) {
-        let outside = reason == CANCELLED
-            || reason == SIBLING_FAILED
-            || reason < self.sched.fibers[f].shield_from;
+        let outside = reason == CANCELLED || reason == SIBLING_FAILED || reason < self.sched.fibers[f].shield_from;
         self.cancel_from(f, reason, outside);
     }
 
