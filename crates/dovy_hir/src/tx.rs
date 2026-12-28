@@ -7,7 +7,10 @@
 //! Every call goes through the wrapper, from inside the class too, so
 //! there is no self-call trap.
 
-use crate::collect::{Cx, Member, Source, Vis};
+use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::SyntaxNode;
+
+use crate::collect::{Cx, Member, Source, Vis, child, is_type_node, name_of, token};
 use crate::{AdtId, Annotated};
 
 /// The text of an annotation argument as written, or its default.
@@ -45,6 +48,8 @@ pub(crate) fn transactional(cx: &mut Cx) {
             }
         }
     }
+    // Those of the type parameters of the methods made: the others are done.
+    crate::collect::resolve_bounds(cx);
     // A function that is not a method has no database to run on.
     let free: Vec<crate::FuncId> = (0..cx.hir.funcs.len())
         .map(|i| crate::FuncId(i as u32))
@@ -59,6 +64,54 @@ pub(crate) fn transactional(cx: &mut Cx) {
             "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on",
             None,
         );
+    }
+}
+
+/// A method's signature as its file writes it, for the method made beside it
+/// under the same name: the package of a type, the values given when an
+/// argument is left out, `...` and the type parameters stay.
+struct Signature {
+    generics: String,
+    params: String,
+    ret: String,
+    bounds: String,
+    /// The type arguments and the arguments that give them on.
+    given: String,
+    args: String,
+}
+
+impl Signature {
+    fn of(node: &SyntaxNode, inferred: impl FnOnce() -> String) -> Signature {
+        let part = |k| child(node, k).map(|n| n.text().to_string());
+        let mut params = Vec::new();
+        let mut args = Vec::new();
+        let mut opaque = false;
+        let list = child(node, PARAM_LIST);
+        for p in list.iter().flat_map(|l| l.children()).filter(|n| n.kind() == PARAM) {
+            // The annotations stay on the function that has the body.
+            let from = p.children().filter(|n| n.kind() == ANNOTATION).map(|n| n.text_range().end()).max();
+            let skip = from.map_or(0, |e| usize::from(e - p.text_range().start()));
+            params.push(p.text().to_string()[skip..].trim().to_string());
+            opaque |= p.descendants().any(|n| n.kind() == SOME_TYPE);
+            let Some((name, _)) = name_of(&p) else { continue };
+            args.push(if token(&p, DOT3).is_some() { format!("...{name}") } else { name });
+        }
+        let names: Vec<String> = child(node, TYPE_PARAMS)
+            .iter()
+            .flat_map(|l| l.children())
+            .filter(|n| n.kind() == TYPE_PARAM)
+            .filter_map(|n| name_of(&n).map(|n| n.0))
+            .collect();
+        Signature {
+            generics: part(TYPE_PARAMS).unwrap_or_default(),
+            params: params.join(", "),
+            ret: child(node, RET_TYPE)
+                .and_then(|r| r.children().find(|n| is_type_node(n.kind())))
+                .map_or_else(inferred, |t| t.text().to_string()),
+            bounds: part(WHERE_CLAUSE).map(|w| format!(" {w}")).unwrap_or_default(),
+            given: if names.is_empty() || opaque { String::new() } else { format!("<{}>", names.join(", ")) },
+            args: args.join(", "),
+        }
     }
 }
 
@@ -128,9 +181,14 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
         ));
         cx.hir.annotations.remove(k);
     }
-    let ret = cx.hir.show(func.ret);
-    let params: Vec<String> = func.params.iter().map(|p| format!("{}: {}", p.name, cx.hir.show(p.ty))).collect();
-    let args: Vec<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
+    let Source::Fun { node, .. } = cx.sources[f.0 as usize].clone() else { return Err("not a method".into()) };
+    if let Some(p) = func.params.iter().find(|p| p.inout) {
+        return Err(format!(
+            "`{}` is `inout`, and a rollback does not undo a change of the caller's variable; give the new value back in the result",
+            p.name
+        ));
+    }
+    let written = Signature::of(&node, || cx.hir.show(func.ret));
     // The body keeps its function under a name of its own.
     let inner = format!("__tx_{name}");
     let Some(m) = cx.members[id.0 as usize].remove(name) else { return Err("not a member".into()) };
@@ -141,9 +199,8 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
         None => format!("run({propagation}, {read_only}{asked})"),
     };
     let text = format!(
-        "fun {name}({}): {ret} {{\n    return {db}.{runner} {{ {inner}({}) }}\n}}\n",
-        params.join(", "),
-        args.join(", ")
+        "fun {name}{}({}): {}{} {{\n    return self.{db}.{runner} {{ {inner}{}({}) }}\n}}\n",
+        written.generics, written.params, written.ret, written.bounds, written.given, written.args,
     );
     let span = func.span;
     crate::derive::add_member(cx, id, span.file, span.range, name, &text, false);

@@ -372,7 +372,7 @@ class CostReport(internal c: CostPass) {
     fun change(f: Int, graph: CostGraph, s: Map<Int, Int>, live: Set<Int>, x: CostNode, out: CostCollect) {
         let p = x.place
         // `["a": 1]` is written entry by entry to a local of the compiler's.
-        if p != null and out.body.locals[p.local].name.startsWith("<") {
+        if p != null and out.body.locals[p.local].name.startsWith("<") and copiedField(out.body, p.local) < 0 {
             if not out.made.contains(p.local) {
                 out.made.add(p.local)
                 let adt = c.types.adtOf(x.ty)
@@ -397,7 +397,8 @@ class CostReport(internal c: CostPass) {
             return
         }
         let why = c.reason(f, graph, s, p, x.ty, x.looped, x.why)
-        let sure = x.looped or certain(f, graph, live, state) or (isText and p == null)
+        let copied = p != null and copyOfField(out.body, graph, p, state)
+        let sure = x.looped or copied or certain(f, graph, live, state) or (isText and p == null)
         let when = if x.always {
             if sure then "always" else "if shared"
         } else if sure {

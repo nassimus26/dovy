@@ -3152,9 +3152,20 @@ p.age = 37                // runs the guard
 
 The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
 
-A write is an assignment, alone or in one that takes a tuple apart (`(p.age, n) = (38, 1)`), a change by a function that takes the field `inout` (`birthday(&p.age)`), and a change of a part of the field: `c.pair.0 = 9`, `c.point.x += 1`, `c.list.add(1)`, `c.map["a"] = 1`. For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole. A guard that fails leaves the field as it was.
+A write is an assignment, alone or in one that takes a tuple apart (`(p.age, n) = (38, 1)`), a change by a function that takes the field `inout` (`birthday(&p.age)`), and a change of a part of the field: `c.pair.0 = 9`, `c.point.x += 1`, `c.list.add(1)`, `c.map["a"] = 1`. For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole. The copy is made last, after the index, the arguments and the right side are computed: in `c.map["a"] = c.next()`, what `next()` changes in `c.map` is kept. A guard that fails leaves the field as it was.
 
-This has a cost for a collection: each change of a guarded `List`, `Map` or `Set` copies it. To make many changes, make them in a `var` and assign it once:
+A guard that only tests the count of a `List`, a `Map` or a `Set`, and then stores it, costs no copy for `add`, `list[i] = x` and `map[k] = x`: the element is added in place, and taken back where the guard refuses it. Its body is `require` calls that compare `x.count` with numbers, joined by `and`, or say `not x.isEmpty`, then `field = x`:
+
+```kotlin
+class Team(pub var names: List<String>) {
+    set names(x) {
+        require(x.count <= 1000, "a team of ${x.count} is too large")
+        field = x
+    }
+}
+```
+
+Any other guard has a cost for a collection: each change copies it, and `dovy check --costs` ([33.1](https://dovy.cc/spec/33-costs-states-compatibility.md#331-costs-made-visible)) names the copy. So does the guard of an `open class`, which a subclass may replace, that of a `shared class`, and that of a field with a constraint or a condition. To make many changes, make them in a `var` and assign it once:
 
 ```kotlin
 var names = team.names
@@ -3164,7 +3175,7 @@ for n in arrived {
 team.names = names        // the guard runs once
 ```
 
-**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. `x.name ??= v` evaluates `x` once and calls the setter only when the property is null (`run/setter_null_assign.dovy`). Not yet: modifiers (`override`, `open`) on a setter.
+**Status:** setters and guards are implemented in classes (`run/setters_lazy_fields.dovy`, `errors/setters_lazy_fields.dovy`). A setter is a method `Type.name$set` taking the new value, with the type of its property or field, which must be written. `x.name = v` calls it, and `x.name op= v` reads the property once, on `x` evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (`field`, or the field by name on `self`); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. A guard that only tests a count is run without a copy (`check/guard_count.rs`, `run/guards_count_in_place.dovy`). `x.name ??= v` evaluates `x` once and calls the setter only when the property is null (`run/setter_null_assign.dovy`). Not yet: modifiers (`override`, `open`) on a setter.
 
 A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.
 
