@@ -1359,6 +1359,58 @@ fn parking(rt: RuntimeFn, own_waits: bool) -> Option<&'static str> {
     }
 }
 
+/// The parameters of each function that run under a lock, by their places,
+/// each with what holds it: those a locked method calls, and those that a
+/// function hands on to one.
+fn run_under_locks(
+    program: &Program,
+    steps: &[Vec<(Step, Loc)>],
+    any: &Found,
+    pairs: &HashSet<FuncId>,
+) -> HashMap<FuncId, BTreeMap<usize, String>> {
+    let mut under: HashMap<FuncId, BTreeMap<usize, String>> = HashMap::new();
+    for (i, f) in program.functions.iter().enumerate() {
+        let me = FuncId(i as u32);
+        if f.marks.no_suspend.is_some() {
+            continue;
+        }
+        let who = match &f.marks.lock {
+            Some(l) if !l.parks => format!("`{}` holds the lock of `{}` while it runs this lambda,", f.name, l.class),
+            None if pairs.contains(&me) => format!("`{}` holds two locks while it runs this lambda,", f.name),
+            _ => continue,
+        };
+        for (owner, k) in any.open.get(&me).into_iter().flat_map(|open| open.keys()) {
+            if *owner == me {
+                under.entry(me).or_default().insert(*k, who.clone());
+            }
+        }
+    }
+    let mut more = !under.is_empty();
+    while more {
+        more = false;
+        for (i, f) in program.functions.iter().enumerate() {
+            let me = FuncId(i as u32);
+            if f.marks.no_suspend.is_some() {
+                continue;
+            }
+            for (s, _) in &steps[i] {
+                let Step::Call(g, args, _) = s else { continue };
+                let Some(runs) = under.get(g).cloned() else { continue };
+                for (k, who) in runs {
+                    for from in args.get(k).into_iter().flatten() {
+                        let From::Param(owner, j) = from else { continue };
+                        if *owner == me && !under.get(&me).is_some_and(|mine| mine.contains_key(j)) {
+                            under.entry(me).or_default().insert(*j, who.clone());
+                            more = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    under
+}
+
 /// The errors of what may park while it holds the lock of an object
 /// (chapter 11.6), in calls that are not written: one for each function.
 fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate::lockorder::Firsts) -> Vec<Breach> {
@@ -1371,6 +1423,7 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate:
     };
     let pairs: HashSet<FuncId> =
         program.functions.iter().enumerate().filter(|(_, f)| both(f)).map(|(i, _)| FuncId(i as u32)).collect();
+    let under = run_under_locks(program, &steps, any, &pairs);
     let mut out = Vec::new();
     for (i, f) in program.functions.iter().enumerate() {
         let me = FuncId(i as u32);
@@ -1398,22 +1451,12 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate:
             }
             // A lambda given to what holds a lock runs under it.
             let Step::Call(g, args, _) = s else { return None };
-            let to = &program.functions[g.0 as usize];
-            if to.marks.no_suspend.is_some() {
-                return None;
-            }
-            let who = match &to.marks.lock {
-                Some(l) if !l.parks => {
-                    format!("`{}` holds the lock of `{}` while it runs this lambda,", to.name, l.class)
-                }
-                None if pairs.contains(g) => format!("`{}` holds two locks while it runs this lambda,", to.name),
-                _ => return None,
-            };
-            let open = any.open.get(g)?;
-            let given = open.keys().filter(|(owner, _)| owner == g).filter_map(|(_, k)| args.get(*k));
-            let mut lambdas = given.flatten().filter_map(|x| if let From::Func(l) = x { Some(*l) } else { None });
-            let l = lambdas.find(|l| any.why.contains_key(l))?;
-            Some((who, path(program, any, l)?, false, *at))
+            under.get(g)?.iter().find_map(|(k, who)| {
+                let mut lambdas =
+                    args.get(*k)?.iter().filter_map(|x| if let From::Func(l) = x { Some(*l) } else { None });
+                let l = lambdas.find(|l| any.why.contains_key(l))?;
+                Some((who.clone(), path(program, any, l)?, false, *at))
+            })
         });
         let Some((who, path, let_go, at)) = breach else { continue };
         let first = path.split(" → ").next().unwrap_or_default();

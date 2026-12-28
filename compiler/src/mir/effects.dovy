@@ -1070,11 +1070,12 @@ fun underLocks(program: Program, ends: LetGo, any: EffectsFound, looks: inout Ma
             }
         }
     }
+    let under = runUnderLocks(program, strict, any, pairs)
     var out: List<Breach> = []
     var me = 0
     for f in program.functions {
         for s in strict.steps[me] {
-            let b = underLock(program, strict, any, pairs, me, s)
+            let b = underLock(program, strict, any, under, me, s)
             if b != null {
                 out.add(b)
                 break
@@ -1096,7 +1097,7 @@ fun underLocks(program: Program, ends: LetGo, any: EffectsFound, looks: inout Ma
     return out
 }
 
-fun underLock(program: Program, strict: EffectsFound, any: EffectsFound, pairs: List<Bool>, me: Int, s: EffectStep): Breach? {
+fun underLock(program: Program, strict: EffectsFound, any: EffectsFound, under: Map<Int, Map<Int, String>>, me: Int, s: EffectStep): Breach? {
     let f = program.functions[me]
     let own = f.lockOf != "" and not f.parksLocked
     var who = ""
@@ -1116,18 +1117,9 @@ fun underLock(program: Program, strict: EffectsFound, any: EffectsFound, pairs: 
         if s.to < 0 or s.letGo {
             return null
         }
-        let to = program.functions[s.to]
-        if to.noSuspend != null {
-            return null
-        }
-        if to.lockOf != "" and not to.parksLocked {
-            who = "`${textOf(to.name)}` holds the lock of `${to.lockOf}` while it runs this lambda,"
-        } else if to.lockOf == "" and pairs[s.to] {
-            who = "`${textOf(to.name)}` holds two locks while it runs this lambda,"
-        } else {
-            return null
-        }
-        let l = parkingLambda(any, s) ?? return null
+        let runs = under[s.to] ?? return null
+        let (l, holder) = parkingLambda(any, runs, s) ?? return null
+        who = holder
         path = any.path(l) ?? return null
         through.addAll(any.way(l))
     }
@@ -1139,16 +1131,78 @@ fun underLock(program: Program, strict: EffectsFound, any: EffectsFound, pairs: 
     return b
 }
 
-// The first lambda given to what `s` calls, which calls it, that may park.
-fun parkingLambda(any: EffectsFound, s: EffectStep): Int? {
-    for key in (any.open[s.to] ?? [:]).keys.sorted() {
-        let k = key % FROM_AT
-        if key / FROM_AT != s.to or k >= s.args.count {
+// The parameters of each function that run under a lock, by their places,
+// each with what holds it: those a locked method calls, and those that a
+// function hands on to one.
+fun runUnderLocks(program: Program, strict: EffectsFound, any: EffectsFound, pairs: List<Bool>): Map<Int, Map<Int, String>> {
+    var under: Map<Int, Map<Int, String>> = [:]
+    var me = -1
+    for f in program.functions {
+        me += 1
+        if f.noSuspend != null {
+            continue
+        }
+        let who = if f.lockOf != "" and not f.parksLocked then "`${textOf(f.name)}` holds the lock of `${f.lockOf}` while it runs this lambda," else if f.lockOf == "" and pairs[me] then "`${textOf(f.name)}` holds two locks while it runs this lambda," else ""
+        if who == "" {
+            continue
+        }
+        var mine: Map<Int, String> = [:]
+        for key in (any.open[me] ?? [:]).keys {
+            if key / FROM_AT == me {
+                mine[key % FROM_AT] = who
+            }
+        }
+        if not mine.isEmpty {
+            under[me] = mine
+        }
+    }
+    var more = not under.isEmpty
+    while more {
+        more = false
+        me = -1
+        for f in program.functions {
+            me += 1
+            if f.noSuspend != null {
+                continue
+            }
+            for s in strict.steps[me] {
+                if s.to < 0 or s.letGo {
+                    continue
+                }
+                let runs = under[s.to] ?? continue
+                for k in runs.keys.sorted() {
+                    if k >= s.args.count {
+                        continue
+                    }
+                    for from in s.args[k] {
+                        if fromKind(from) != FROM_PARAM or fromFunc(from) != me {
+                            continue
+                        }
+                        let j = from % FROM_AT
+                        var mine = under[me] ?? [:]
+                        if mine[j] == null {
+                            mine[j] = runs[k] ?? ""
+                            under[me] = mine
+                            more = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return under
+}
+
+// The first lambda given to what `s` calls, which runs it under a lock, that
+// may park, and what holds the lock.
+fun parkingLambda(any: EffectsFound, runs: Map<Int, String>, s: EffectStep): (Int, String)? {
+    for k in runs.keys.sorted() {
+        if k >= s.args.count {
             continue
         }
         for from in s.args[k] {
             if fromKind(from) == FROM_FUNC and any.why[fromFunc(from)] != null {
-                return fromFunc(from)
+                return (fromFunc(from), runs[k] ?? "")
             }
         }
     }
