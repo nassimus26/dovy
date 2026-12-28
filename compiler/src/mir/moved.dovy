@@ -14,7 +14,8 @@
 // several references, such as a `Map`, moves them together, and so does one
 // whose value says which it holds, such as a `Result`: the tests that count
 // them go with them. What a `match`, a `?` or a `??` takes out of such a
-// variable moves alone, when the rest is only let go of.
+// variable moves alone, when the rest is only let go of, and so does a
+// field of an object made here, when nothing else of it is read again.
 
 const RETAIN_ONE = "dovy_rt_retain"
 const RETAIN_TEXT = "dovy_rt_retain_str"
@@ -23,6 +24,7 @@ const RETAIN_WEAK = "dovy_rt_weak_retain"
 const RELEASE_ONE = "dovy_rt_release"
 const RELEASE_TEXT = "dovy_rt_release_str"
 const RELEASE_TRAIT = "dovy_rt_release_dyn"
+const ALLOC_ONE = "dovy_rt_alloc"
 
 pub fun lastUses(program: Program, f: Function) {
     nulls(f)
@@ -37,7 +39,7 @@ pub fun lastUses(program: Program, f: Function) {
         let block = f.blocks[b]
         var i = 0
         while i <= block.stmts.count {
-            if movesAt(program, f, seen, b, i) {
+            if movesAt(program, f, seen, b, i) or takenAt(program, f, seen, b, i) {
                 continue
             }
             i += 1
@@ -246,6 +248,216 @@ fun movesAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bo
         f.blocks[x].term = Terminator.Unreachable
     }
     return true
+}
+
+// Whether what is counted by statement `i` of block `b` became a move out
+// of an object: a field of one that was made here, that nothing but locals
+// ever held, and of which nothing is read any more, as in `return Box(t).t`.
+// The field is emptied, and the object lets go of nothing there when it ends.
+fun takenAt(program: Program, f: Function, seen: SeenLocals, b: Int, i: Int): Bool {
+    let stmts = f.blocks[b].stmts
+    if i + 1 >= stmts.count {
+        return false
+    }
+    // A trait value has a second word, which says how to let go of it.
+    let at = retainedBy(stmts[i].kind) ?? return false
+    if not at.deref or not seen.made.contains(at.local) or countsTrait(stmts[i].kind) or stmts[i + 1].unwind != null {
+        return false
+    }
+    let (dst, src) = match stmts[i + 1].kind {
+        Stmt.Assign(d, Rvalue.Use(Operand.Copy(s))) -> (d, s)
+        Stmt.Copy(d, s) -> (d, s)
+        else -> return false
+    }
+    let one = match src.ty {
+        MTy.Agg(l) -> program.layouts[l].refs.count == 1
+        else       -> src.offset == at.offset
+    }
+    let inside = at.offset >= src.offset and at.offset + program.ptrBytes <= src.offset + program.sizeOf(src.ty)
+    if not src.deref or src.local != at.local or not one or not inside {
+        return false
+    }
+    let names = ownObject(program, f, at.local) ?? return false
+    if names.contains(dst.local) {
+        return false
+    }
+    for n in names {
+        let own = [HeldRef(Place(false, n, 0, MTy.Ptr), null)]
+        if readAfter(f, seen, b, i + 2, n, own) != null {
+            return false
+        }
+        for a in aliasesOf(f, n, b, i + 1) {
+            if not names.contains(a) and readAfter(f, seen, b, i + 2, a, []) != null {
+                return false
+            }
+        }
+    }
+    let zero = Stmt.Assign(Place(true, at.local, at.offset, MTy.Ptr), Rvalue.Use(Operand.Const(Const.Int(0, MTy.Ptr))))
+    f.blocks[b].stmts.insert(i + 2, Statement(zero, stmts[i + 1].loc, null))
+    f.blocks[b].stmts.removeAt(i)
+    return true
+}
+
+// The address of the type of an object, in its header.
+const TYPE_INFO = 8
+
+// Whether `p` is a local that names an object.
+fun isWord(p: Place): Bool = not p.deref and p.offset == 0 and p.ty == MTy.Ptr
+
+// The locals given a new object, and those these are copied to.
+fun madeIn(f: Function): Set<Int> {
+    var out: Set<Int> = Set()
+    var before = -1
+    while out.count != before {
+        before = out.count
+        for block in f.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Call(d, callee, _) -> {
+                        if d != null and runs(callee, ALLOC_ONE) {
+                            out.add(d.local)
+                        }
+                    }
+                    Stmt.Assign(d, Rvalue.Use(Operand.Copy(p))) if not p.deref and out.contains(p.local) -> out.add(d.local)
+                    else -> {}
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The locals that name the object in `x`, when it was made in this
+// function, runs no `close()`, and nothing but these locals ever held it:
+// its end is where they let go of it.
+fun ownObject(program: Program, f: Function, x: Int): Set<Int>? {
+    var names: Set<Int> = Set()
+    names.add(x)
+    var before = 0
+    while names.count != before {
+        before = names.count
+        for block in f.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Assign(d, Rvalue.Use(Operand.Copy(p))) if isWord(d) and isWord(p) and (names.contains(d.local) or names.contains(p.local)) -> {
+                        names.add(d.local)
+                        names.add(p.local)
+                    }
+                    else -> {}
+                }
+            }
+        }
+    }
+    let ret = f.retLocal
+    let exn = f.exn
+    if f.params.any({ names.contains(it) }) or (ret != null and names.contains(ret)) or (exn != null and names.contains(exn)) {
+        return null
+    }
+    var made = 0
+    var typed = false
+    for block in f.blocks {
+        for s in block.stmts {
+            match s.kind {
+                Stmt.Assign(d, rv) -> {
+                    let empty = match rv {
+                        Rvalue.Use(o) -> isNull(o)
+                        else          -> false
+                    }
+                    let copied = match rv {
+                        Rvalue.Use(Operand.Copy(p)) -> namesIt(names, p)
+                        else                        -> false
+                    }
+                    // Given something else, or kept somewhere else.
+                    if (namesIt(names, d) and not empty and not copied) or (copied and not namesIt(names, d)) {
+                        return null
+                    }
+                    let tested = match rv {
+                        Rvalue.Bin(op, _, _, _, _) -> op == BinOp.Eq or op == BinOp.Ne
+                        else                       -> false
+                    }
+                    for o in operandsOf(rv) {
+                        let kept = match o {
+                            Operand.Copy(p) -> namesIt(names, p) and not copied and not tested
+                            Operand.Addr(p) -> names.contains(p.local)
+                            else            -> false
+                        }
+                        if kept {
+                            return null
+                        }
+                    }
+                    if d.deref and names.contains(d.local) and d.offset == TYPE_INFO {
+                        match rv {
+                            Rvalue.Use(Operand.Const(Const.TypeInfo(t))) -> {
+                                if closes(program, t) {
+                                    return null
+                                }
+                                typed = true
+                            }
+                            else -> {}
+                        }
+                    }
+                }
+                Stmt.Copy(d, p) -> {
+                    if namesIt(names, d) or namesIt(names, p) {
+                        return null
+                    }
+                }
+                Stmt.Call(dest, callee, args) -> {
+                    if dest != null and namesIt(names, dest) {
+                        if not runs(callee, ALLOC_ONE) {
+                            return null
+                        }
+                        made += 1
+                    }
+                    let ends = runs(callee, RELEASE_ONE)
+                    for o in args {
+                        let given = match o {
+                            Operand.Copy(p) -> namesIt(names, p) and not ends
+                            Operand.Addr(p) -> namesIt(names, p)
+                            else            -> false
+                        }
+                        if given {
+                            return null
+                        }
+                    }
+                    let through = match callee {
+                        Callee.Indirect(p)      -> p.local
+                        Callee.IndirectC(p)     -> p.local
+                        Callee.ForeignPtr(_, p) -> p.local
+                        else                    -> -1
+                    }
+                    if names.contains(through) {
+                        return null
+                    }
+                }
+            }
+        }
+        match block.term {
+            Terminator.Branch(Operand.Copy(p), _, _) if namesIt(names, p) -> return null
+            else -> {}
+        }
+    }
+    return if made == 1 and typed then names else null
+}
+
+fun namesIt(names: Set<Int>, p: Place): Bool = not p.deref and names.contains(p.local)
+
+fun runs(callee: Callee, symbol: String): Bool = match callee {
+    Callee.Runtime(name) -> name == symbol
+    else                 -> false
+}
+
+// Whether an object of this type, or of one it extends, runs a `close()`.
+fun closes(program: Program, info: Int): Bool {
+    var at = info
+    while true {
+        let t = program.typeInfos[at]
+        if t.close != null {
+            return true
+        }
+        at = t.parent ?? return false
+    }
+    return false
 }
 
 // Some of what an owner holds, retained and then copied to a new owner.
@@ -469,6 +681,8 @@ class SeenLocals {
     // The locals given a part of another local, in one place only, and the
     // block where they are.
     internal var bound: Map<Int, (Place, Int)> = [:]
+    // The locals that may name an object made here.
+    internal var made: Set<Int> = Set()
     // The blocks that go to each block.
     internal var before: List<List<Int>> = []
 }
@@ -559,6 +773,7 @@ fun ownerOf(f: Function, seen: SeenLocals, x: Int, b: Int, i: Int): Place {
 fun seenIn(f: Function): SeenLocals {
     let seen = SeenLocals()
     bindIn(seen, f)
+    seen.made = madeIn(f)
     var read: Set<Int> = Set()
     for p in f.params {
         read.add(p)
