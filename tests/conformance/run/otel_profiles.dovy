@@ -26,7 +26,8 @@ class Node(let left: Node?, let right: Node?) {
     pub fun leaf(): Bool = left == null
 }
 
-fun tree(depth: Int): Node = if depth == 0 { Node(null, null) } else { Node(tree(depth - 1), tree(depth - 1)) }
+fun tree(depth: Int): Node =
+    if depth == 0 { Node(null, null) } else { Node(tree(depth - 1), tree(depth - 1)) }
 
 fun build(time: Duration): Int {
     let start = Instant.now()
@@ -47,22 +48,24 @@ shared class Box {
         sleep(d)
         n += 1
     }
+
+    pub fun count(): Int = n
 }
 
 fun items(v: JsonValue?): List<JsonValue> = match v {
     JsonValue.Array(xs) -> xs
-    else -> []
+    else                -> []
 }
 
 fun int(v: JsonValue?): Int = match v {
-    JsonValue.Str(s) -> s.toInt() ?? -1
+    JsonValue.Str(s)     -> s.toInt() ?? -1
     JsonValue.Integer(n) -> n
-    else -> 0
+    else                 -> 0
 }
 
 fun str(v: JsonValue?): String = match v {
     JsonValue.Str(s) -> s
-    else -> ""
+    else             -> ""
 }
 
 // The names of the functions in the stacks of each kind of profile, and
@@ -103,7 +106,9 @@ class Reader(let doc: JsonValue) {
         for s in items(p.get("samples")) {
             for a in items(s.get("attributeIndices")) {
                 let attribute = table("attributeTable")[int(a)]
-                out.add("${word(attribute.get("keyStrindex"))} ${str(attribute.get("value")?.get("stringValue"))}")
+                out.add(
+                    "${word(attribute.get("keyStrindex"))} ${str(attribute.get("value")?.get("stringValue"))}",
+                )
             }
         }
         return out
@@ -122,48 +127,75 @@ class Reader(let doc: JsonValue) {
 
 fun total(p: JsonValue): Int = items(p.get("samples")).map { int(it.get("values")?.at(0)) }.sum()
 
-fun main() {
+// Waits for the lock of a box that another fiber holds. A busy machine can
+// wake this one when the lock is free again: then once more.
+fun waitForLock() {
+    let box = Box()
+    var waited = 0ms
+    while waited < 20ms {
+        let holder = async { box.hold(50ms) }
+        sleep(10ms)
+        let start = Instant.now()
+        box.count()
+        waited = start.elapsed()
+        await holder
+    }
+}
+
+// The document the collector received.
+fun exported(): JsonValue {
     let received = Received()
     let paths = Router().post("/v1development/profiles") { req ->
         received.add(req.bodyText().ok() ?? "")
         Response.jsonText("{}")
     }
     let server = match Server(host = "127.0.0.1", port = 0, workers = 1).bind() {
-        Ok(s) -> s
+        Ok(s)  -> s
         Err(e) -> fail(e.message)
     }
     let port = server.port
     let serving = async { server.serve(paths, connections = 1) }
-
-    let box = Box()
-    let holder = async { box.hold(50ms) }
-    sleep(10ms)
-    box.hold(1ms)
-    await holder
-    print(build(1500ms) > 0)
-
     {
         use exporter = otel.Exporter("http://127.0.0.1:$port", serviceName = "trees")
         let to = match exporter.exportProfiles() {
-            Ok(n) -> n
+            Ok(n)  -> n
             Err(e) -> fail(e.message)
         }
-        print("sent up to a position: ${to > 0}")
+        require(to > 0)
         // From there on, only what is new.
         match exporter.exportProfiles(to) {
-            Ok(n) -> print("then further: ${n > to}")
-            Err(e) -> print(e.message)
+            Ok(n)  -> require(n > to)
+            Err(e) -> fail(e.message)
         }
     }
     (await serving).ok()
+    return json.parse(received.all()[0]).ok() ?? JsonValue.Null
+}
 
-    let r = Reader(json.parse(received.all()[0]).ok() ?? JsonValue.Null)
-    print("zero values first: ${r.zeros()}")
-    for p in r.profiles() {
-        let kind = r.kind(p)
-        print("$kind, some: ${total(p) > 0}, build seen: ${r.names(p).contains("build")}")
+// Windows has no flight recorder yet: the export says so.
+fun refused(): JsonValue {
+    use exporter = otel.Exporter("http://127.0.0.1:1", serviceName = "trees")
+    match exporter.exportProfiles() {
+        Ok(_)  -> fail("a profile without a flight recorder")
+        Err(e) -> require(e.message.contains("a program on Windows has no flight recorder yet"))
+    }
+    return JsonValue.Null
+}
+
+const WINDOWS: Bool = Target.os() == "windows"
+
+fun main() {
+    waitForLock()
+    print(build(1500ms) > 0)
+    let r = Reader(if WINDOWS then refused() else exported())
+    print("zero values first: ${WINDOWS or r.zeros()}")
+    for kind in ["cpu in nanoseconds", "off_cpu in nanoseconds", "allocated_space in bytes"] {
+        let p = r.profiles().find { r.kind(it) == kind } ?? JsonValue.Null
+        print("$kind, some: ${WINDOWS or total(p) > 0}")
         if kind.startsWith("off_cpu") {
-            print("a wait for a lock: ${r.waits(p).contains("dovy.wait lock")}")
+            print("a wait for a lock: ${WINDOWS or r.waits(p).contains("dovy.wait lock")}")
+        } else {
+            print("build seen: ${WINDOWS or r.names(p).contains("build")}")
         }
         if kind.startsWith("cpu") {
             // It ran for 1.5 s; a busy machine gives it less.
