@@ -380,6 +380,19 @@ impl BodyCk<'_> {
         );
     }
 
+    /// The call `e` of `def` makes a value of the type `ty`, written
+    /// with the conditions `w`, in a body that knows the type without
+    /// them: `json.decode<Port>(text)`.
+    pub(super) fn makes_unchecked(&mut self, e: ExprId, def: &crate::FuncDef, ty: Ty, w: &crate::within::Within) {
+        let (one, plain) = (crate::within::show(self.cx, ty, w), self.show(ty));
+        let name = &def.name;
+        self.error_help(
+            self.range(e),
+            format!("`{name}` makes {} `{plain}`, and does not test that it is {} `{one}`", article(&plain), article(&one)),
+            format!("write `{plain}` and test what it gives, or make a type with a field that is {} `{one}`, which is tested", article(&one)),
+        );
+    }
+
     /// The type arguments at `at` name a condition that the call cannot
     /// check.
     pub(super) fn targs_not_checked(&mut self, at: TextRange) {

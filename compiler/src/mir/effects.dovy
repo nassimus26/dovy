@@ -366,7 +366,7 @@ internal const FROM_PARAM: Int = 1
 internal const FROM_LOCAL: Int = 5
 const FROM_CAPTURE: Int = 2
 internal const FROM_FREE: Int = 3 * FROM_KIND
-const FROM_ANY: Int = 4 * FROM_KIND
+internal const FROM_ANY: Int = 4 * FROM_KIND
 
 internal fun fromOf(kind: Int, func: Int, at: Int): Int = kind * FROM_KIND + func * FROM_AT + at
 

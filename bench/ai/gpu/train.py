@@ -3,6 +3,7 @@
 """The models of train.dovy in PyTorch, timed the same way on the GPU here
 (CUDA, ROCm or MPS) and on the CPU. The same variables choose what runs:
 BENCH_MODELS, BENCH_DEVICES (best, cpu, cuda, mps), BENCH_STEPS, BENCH_RUNS;
+BENCH_MIXED=1 computes under autocast in bf16;
 BENCH_COMPILE=1 also runs each model through torch.compile. The parameters
 are PyTorch's own draw, so the losses are near train.dovy's, not equal."""
 
@@ -107,16 +108,19 @@ def bench(name, device, steps, runs, compiled):
     _, classes, _, clip = SHAPES[name]
     model = model_of(name).to(device)
     parameters = list(model.parameters())
-    optimizer = torch.optim.AdamW(parameters, lr=3e-4, weight_decay=0.01, fused=True if device == "cuda" else None)
+    optimizer = torch.optim.AdamW(parameters, lr=3e-4, weight_decay=0.01, fused=True if device in ("cuda", "mps") else None)
     call = torch.compile(model) if compiled else model
     batches = [batch_of(name, i) for i in range(4)]
+    mixed = os.environ.get("BENCH_MIXED") == "1"
     done = 0
 
     def step():
         nonlocal done
         x, labels = batches[done % 4]
         # `non_blocking` as a training loop would.
-        loss = F.cross_entropy(call(x.to(device, non_blocking=True)).view(-1, classes), labels.to(device, non_blocking=True))
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
+            y = call(x.to(device, non_blocking=True)).view(-1, classes)
+            loss = F.cross_entropy(y, labels.to(device, non_blocking=True))
         loss.backward()
         if clip > 0:
             nn.utils.clip_grad_norm_(parameters, clip)
@@ -139,7 +143,7 @@ def bench(name, device, steps, runs, compiled):
         loss = step().item()
         wait(device)
         times.append((time.perf_counter() - at) * 1000 / steps)
-    on = f"pytorch {device}" + (" (torch.compile)" if compiled else "")
+    on = f"pytorch {device}" + (" (torch.compile)" if compiled else "") + (", mixed" if mixed else "")
     print(f"{name}\t{on}\t{first}\t{statistics.median(times)}\t{loss}", flush=True)
 
 

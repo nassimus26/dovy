@@ -46,6 +46,15 @@ class Node(pub let v: Int) : Closeable {
     @NoCount
     pub fun moveHit(): Int = up?.move(Step(up?.hit() ?? 0)) ?? 0
 
+    // Nothing runs after the last `return`.
+    @NoCount
+    pub fun depth(d: Int): Int {
+        if d < 0 {
+            return 1
+        }
+        return up?.depth(d - 1) ?? 1
+    }
+
     @NoCount
     pub fun addUp(): Int = up?.add(3) ?? 0
 
@@ -92,7 +101,7 @@ fun main() {
     let b = Node(3)
     b.up = a
     print(First(b).two())
-    print("${b.sum()} ${b.odd()} ${b.moveUp(1)} ${b.moveHit()} ${b.addUp()}")
+    print("${b.sum()} ${b.odd()} ${b.moveUp(1)} ${b.moveHit()} ${b.addUp()} ${b.depth(1)}")
     // The object made to reach the other closes before `bump` runs.
     print(made(10, top).up?.bump() ?? -1)
     print(made(20, top).kid?.bump() ?? -1)

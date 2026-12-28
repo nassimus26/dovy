@@ -19,7 +19,9 @@ if [ -z "$sim" ]; then
     ours=1
 fi
 set +e
-SIMCTL_CHILD_MTL_DEBUG_LAYER=1 xcrun simctl spawn "$sim" "$PWD/target/test/ios-arm64-sim/uimetal_test" 2>&1 | tr -d '\001' > target/sim-test.log
+# The program does not start in this directory there: it is told where the
+# golden images are.
+SIMCTL_CHILD_DOVY_GOLDENS="$PWD/goldens" SIMCTL_CHILD_MTL_DEBUG_LAYER=1 xcrun simctl spawn "$sim" "$PWD/target/test/ios-arm64-sim/uimetal_test" 2>&1 | tr -d '\001' > target/sim-test.log
 status=$?
 [ -n "$ours" ] && xcrun simctl shutdown "$sim"
 grep -E '^(fail|failure)' target/sim-test.log

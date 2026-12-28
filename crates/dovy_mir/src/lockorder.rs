@@ -99,6 +99,16 @@ struct Run<'a> {
     let_go: bool,
 }
 
+/// What a function that runs a parameter under locks is given.
+struct Given<'a> {
+    /// The parameter's type.
+    ty: Option<u32>,
+    froms: &'a Froms,
+    locks: Vec<Lock>,
+    /// The function, when only its type says that it is the one called.
+    by: Option<FuncId>,
+}
+
 struct Order<'a> {
     program: &'a Program,
     steps: &'a Steps,
@@ -106,6 +116,11 @@ struct Order<'a> {
     calls: &'a Found,
     lambdas: &'a HashMap<u32, Vec<FuncId>>,
 }
+
+/// From here on a class is a `lazy let`, this and the number of the function
+/// that reads it: the first fiber to read it computes it, and the others wait
+/// for that one.
+pub(crate) const LAZY: u32 = 1 << 31;
 
 /// The class whose lock `f` takes, as a method of it: one of the program or
 /// of the standard library.
@@ -289,22 +304,32 @@ impl<'a> Order<'a> {
         }
     }
 
-    /// What `me` gives to `run`, a call of a function that runs a parameter
-    /// under locks: the parameter's type, what it is given, and the locks.
-    fn given_under<'b>(
-        &self,
-        under: &Under,
-        me: FuncId,
-        s: &'b Step,
-        own: &[Lock],
-    ) -> Vec<(Option<u32>, &'b Froms, Vec<Lock>)> {
-        let Step::Call(g, args) = s else { return Vec::new() };
-        let run = Run { to: *g, args: Some(args), known: true, let_go: false };
-        let all = under[g.0 as usize].iter().filter_map(|(k, locks)| {
-            let locks = locks.iter().map(|(a, whose)| (*a, self.seen_from(me, run, *whose))).collect();
-            Some((self.calls.ty((*g, *k)), args.get(*k)?, with(locks, own)))
-        });
-        all.collect()
+    /// What `me` gives to a function that runs a parameter under locks. One
+    /// called through a function value is any of those the value may be, by
+    /// its type when `me` was given it.
+    fn given_under<'b>(&self, under: &Under, me: FuncId, s: &'b Step, own: &[Lock]) -> Vec<Given<'b>> {
+        let (args, called): (&'b [Froms], Vec<(FuncId, bool)>) = match s {
+            Step::Call(g, args) => (args, vec![(*g, true)]),
+            Step::Value(what, args, _, ty) => {
+                let mut all = self.functions(what, *ty);
+                if what.iter().any(|w| matches!(w, From::Param(..))) {
+                    all.extend(self.functions(&[From::Any].into(), *ty));
+                }
+                (args, all.iter().map(|run| (run.to, run.known)).collect())
+            }
+            Step::LetGo(_) => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for (to, known) in called {
+            let run = Run { to, args: Some(args), known, let_go: false };
+            for (k, locks) in &under[to.0 as usize] {
+                let Some(given) = args.get(*k) else { continue };
+                let locks = locks.iter().map(|(a, whose)| (*a, self.seen_from(me, run, *whose))).collect();
+                let by = (!known).then_some(to);
+                out.push(Given { ty: self.calls.ty((to, *k)), froms: given, locks: with(locks, own), by });
+            }
+        }
+        out
     }
 
     fn under(&self) -> Under {
@@ -326,7 +351,7 @@ impl<'a> Order<'a> {
                 let me = FuncId(i as u32);
                 let own = self.held_for_given(me);
                 for (s, _) in steps {
-                    for (ty, froms, locks) in self.given_under(&out, me, s, &own) {
+                    for Given { ty, froms, locks, .. } in self.given_under(&out, me, s, &own) {
                         let mut add = |param| new.push((param, locks.clone()));
                         for from in froms {
                             if let From::Param(owner, k) = from {
@@ -362,7 +387,10 @@ impl<'a> Order<'a> {
                 }
                 Take::Via(g, there) => {
                     let name = self.name(at);
-                    if !name.contains(".<lambda:") && !name.starts_with("close ") && !name.starts_with("drop ") {
+                    let made = name.starts_with("close ") || name.starts_with("drop ");
+                    // A `lazy let` says it all.
+                    let again = name.strip_suffix(".init").is_some_and(|n| parts.last() == Some(&n));
+                    if !name.contains(".<lambda:") && !made && !again {
                         parts.push(name);
                     }
                     (at, whose) = (*g, *there);
@@ -384,8 +412,15 @@ impl<'a> Order<'a> {
             let me = FuncId(i as u32);
             let own = self.held(me);
             for ((s, at), runs) in steps.iter().zip(&runs[i]) {
-                let mut add = |held: &[Lock], run: Run| {
+                let mut add = |held: &[Lock], run: Run, by: Option<FuncId>| {
+                    // Who holds the locks, and where that is said.
+                    let (who, at) = by.map_or((me, *at), |l| (l, self.program.functions[l.0 as usize].loc));
                     for (class, there) in takes[run.to.0 as usize].keys() {
+                        // One read while it is computed fails at once: no
+                        // fiber waits.
+                        if *class >= LAZY && held.iter().any(|(a, _)| a == class) {
+                            continue;
+                        }
                         let whose = self.seen_from(me, run, *there);
                         let again = |w: &Whose| held.iter().any(|(a, v)| v == w && self.alike(*a, *class));
                         // Whether another object of its class may be locked.
@@ -398,27 +433,35 @@ impl<'a> Order<'a> {
                             Whose::Guess | Whose::Ended => false,
                             Whose::One(_) | Whose::Any => true,
                         };
-                        for (from, _) in held {
+                        for (from, of) in held {
+                            // A lock known by a type says nothing of two
+                            // objects of one class either.
+                            let another = another && !matches!(of, Whose::Maybe(_) | Whose::Guess);
                             if self.alike(*from, *class) && !another || !seen.insert((*from, *class)) {
                                 continue;
                             }
                             let path = self.path(&takes, run.to, (*class, *there));
                             let how = if run.let_go { "lets go of an object, which calls" } else { "calls" };
-                            let text =
-                                format!("{} holds {} and {how} {path}", self.name(me), self.program.locks.names[from]);
+                            let name = &self.program.locks.names[from];
+                            let text = if *from >= LAZY {
+                                let path = path.strip_prefix(&format!("{name}.init → ")).unwrap_or(&path);
+                                format!("`{name}` is computed once, and {how} {path}")
+                            } else {
+                                format!("{} holds {name} and {how} {path}", self.name(who))
+                            };
                             for to in self.kin(*class) {
                                 if seen.insert((*from, *to)) {
-                                    out.push(Edge { from: *from, to: *to, func: me, at: *at, text: text.clone() });
+                                    out.push(Edge { from: *from, to: *to, func: who, at, text: text.clone() });
                                 }
                             }
-                            out.push(Edge { from: *from, to: *class, func: me, at: *at, text });
+                            out.push(Edge { from: *from, to: *class, func: who, at, text });
                         }
                     }
                 };
-                runs.iter().for_each(|run| add(&own, *run));
+                runs.iter().for_each(|run| add(&own, *run, None));
                 // A lambda given to what holds a lock runs under it.
-                for (ty, froms, locks) in self.given_under(&under, me, s, &own) {
-                    self.functions(froms, ty).into_iter().for_each(|l| add(&locks, l));
+                for Given { ty, froms, locks, by } in self.given_under(&under, me, s, &own) {
+                    self.functions(froms, ty).into_iter().for_each(|l| add(&locks, l, by));
                 }
             }
         }
@@ -546,7 +589,12 @@ pub(crate) fn cycles(
                 mine.or_else(|| locks.edges.get(&pair)).map(String::as_str)
             })
             .collect();
-        let both = if cycle.iter().any(|a| order.inner(*a)) {
+        let lazy = cycle.iter().filter(|a| **a >= LAZY).count();
+        let both = if lazy == cycle.len() {
+            "two fibers that each read one first wait for each other: compute one of them from what both need"
+        } else if lazy > 0 {
+            "a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken"
+        } else if cycle.iter().any(|a| order.inner(*a)) {
             "a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there"
         } else if cycle.len() == 1 {
             "two instances of one class: take both with `locked(a, b) { ... }`, which orders them"
@@ -556,7 +604,11 @@ pub(crate) fn cycles(
         out.push(Breach {
             func: e.func,
             effect: Effect::Park,
-            message: format!("lock-order cycle: {}", names.join(" → ")),
+            message: format!(
+                "{} cycle: {}",
+                if lazy == cycle.len() { "`lazy let`" } else { "lock-order" },
+                names.join(" → ")
+            ),
             help: format!("{}\n{both}", lines.join("\n")),
             at: Some(e.at),
         });

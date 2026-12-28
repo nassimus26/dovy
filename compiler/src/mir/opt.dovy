@@ -923,6 +923,9 @@ pub fun moveReferences(program: Program) {
     for f in program.functions {
         moveIn(program, f)
     }
+    for f in program.functions {
+        takeFields(program, f)
+    }
     uncounted(program)
 }
 

@@ -8,7 +8,7 @@
 // its parts. It follows crates/dovy_hir/src/within.rs.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, TraitRef, ERROR, marksText}
+import types.{Type, TypeKind, TraitRef, ERROR, marksText, paramType}
 
 // The condition of a type, among `Program.conds` or -1, and those of its
 // parts: one for each, or none where no part has one. `open`: nothing is
@@ -208,6 +208,23 @@ extend Program {
     // nothing is known of what it gives.
     pub fun onlyRead(param: Int): Bool =
         params[param].bounds.all { b -> traits[b.id].name in ["Eq", "Hash", "Show", "Ord", "Compare"] }
+
+    // Whether `f` only takes what is of the type `p`, `encode<Port>(x)`:
+    // what its body makes of it reaches nobody.
+    pub fun onlyTaken(f: FuncDef, p: Int): Bool =
+        f.params.any({ q -> namesParam(q.ty, p) }) and not namesParam(f.ret, p) and f.params.all { q -> if q.isInout then not namesParam(q.ty, p) else onlyReadIn(q.ty, p) }
+
+    fun onlyReadIn(ty: Type, p: Int): Bool {
+        for (i, t) in self.partsOf(ty).indexed() {
+            if not (if self.useOf(ty, i) == USE_READ then onlyReadIn(t, p) else not namesParam(t, p)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether the type parameter `p` is in the type `ty`.
+    fun namesParam(ty: Type, p: Int): Bool = ty == paramType(p) or self.partsOf(ty).any { t -> namesParam(t, p) }
 
     // What the type parameters of the type `ty` stand for, by its
     // conditions.

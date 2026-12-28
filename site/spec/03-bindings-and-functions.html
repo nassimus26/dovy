@@ -205,7 +205,8 @@ lazy let config = loadConfig()   // top-level: computed once, on first use</code
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: <code>const</code> and <code>lazy let</code> are implemented. A cycle between <code>lazy let</code>s is found at run time, not yet at compile time; reading one while holding an object's lock is not yet counted as a possible park by the lock proofs of 11.6.</p>
+<p>Status: <code>const</code> and <code>lazy let</code> are implemented.</p>
+<p>Two <code>lazy let</code>s whose values each need the other, through any functions, are a compile error, as two locks taken in both orders are (11.6, <code>errors/lazy_order.dovy</code>); one that is read while it is computed fails at run time.</p>
 </details>
 <h2 id="33-functions">3.3 Functions</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64): f64 {

@@ -164,6 +164,114 @@ Err(BadPort(text=http))
 8081
 ```
 
+## Conditions the compiler checks
+
+- `type Port = Int where it in 1..65535` is still an `Int`, with a condition. Where a `Port` is expected the compiler proves it, refuses it (`let p: Port = 0`), or checks it when the program runs. Test a value yourself with `n is Port`, `n as? Port` (null when it is not one) or `Port(n)` (fails).
+- A condition is about numbers, `it.byteCount` of a string, `it.count` of a collection, or the fields of a value: `type Ordered = Span where it.lo <= it.hi`. It is built from comparisons with `and`, `or`, `not`, `+`, `-` and `*`, `/`, `%` by a constant. A class has none, but its fields may.
+- It goes inside other types: `List<Port>`, `Port?`, `Map<String, Port>`, `NonEmpty<Int>`. A `List<Int>` is not a `List<Port>`: write `numbers.map { Port(it) }`.
+- A `var` or a field keeps its condition at every change: `span.hi = 12` is proved or checked before the write. Passing a `Port` to an `inout Int`, or `removeLast()` on a list that may then be empty, is an error: change a copy and assign it back.
+- `extend Port { fun next(): Port = ... }` adds members to the type with the condition.
+- `requires` says what the caller must respect and `ensures` what the function promises, between the signature and a body in braces: `result` is the result, `old(x)` is `x` before the call. The body may count on `requires`, so do not test it again.
+- A decoder checks the conditions of fields: `json.decode<Server>(text)` is an `Err` when `port` is 0. `json.encode<Port>(n)` works; `json.decode<Port>(text)` is an error, since it makes an `Int`: decode a type that has a `Port` field, or test the number.
+
+```kotlin dovy
+import json
+
+type Port = Int where it in 1..65535
+type NonEmpty<T> = List<T> where it.count > 0
+
+value Span(lo: Int, hi: Int)
+type Ordered = Span where it.lo <= it.hi
+
+value Server(name: String, port: Port, backups: List<Port> = [], admin: Port? = null)
+
+extend Port {
+    fun next(): Port = if self < 65535 { self + 1 } else { 1 }
+}
+
+fun average(xs: NonEmpty<Int>): Int = xs.sum() / xs.count
+
+fun take(n: Int, stock: Int): Int
+    requires 0 <= n and n <= stock
+    ensures result == stock - n
+{
+    return stock - n
+}
+
+fun main(): Result<Unit> {
+    let s = Server("api", 8080, backups = [8081, 8082])
+    print(s.port.next())
+    print(average([2, 4]))
+    print(take(2, 5))
+    let typed = "70000".toInt() ?? 0
+    print((typed as? Port) ?? 80)
+    let numbers = [22, 443]
+    let ports: List<Port> = numbers.map { Port(it) }
+    print(json.encode<List<Port>>(ports))
+    print(json.decode<Server>("""{"name": "web", "port": 0}""").ok() == null)
+    var span: Ordered = Span(1, 9)
+    span.hi = 12
+    print(span.hi - span.lo)
+    return Ok(())
+}
+```
+
+```text
+8081
+3
+3
+80
+[22,443]
+true
+11
+```
+
+- What numbers cannot say is a predicate, a `Bool` function without side effects: `type Sorted = List<Int> where isOrdered(it)`. The compiler never runs it by itself, so a plain list given where a `Sorted` is expected is an error: test it with `if xs is Sorted { ... }`, or make one with `Sorted(xs)`.
+- A named fact says what was done to a value, such as a payment: `fact Paid on Order depends id, total`. Only functions marked `@Gives`, in the package that declares it, give it; a parameter `o: Order[Paid]` asks for it, and a call without it does not compile. It is kept in a `let`, not in a `var`, and `copy` drops it when a field it depends on changes.
+
+```kotlin dovy
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+type Sorted = List<Int> where isOrdered(it)
+
+fun smallest(xs: Sorted): Int? = xs.first
+
+value Order(id: Int, total: Int)
+
+@WhenMissing("call `pay(order, amount)` first")
+fact Paid on Order depends id, total
+
+@Gives
+fun pay(o: Order, amount: Int): Result<Order[Paid], String> =
+    if amount >= o.total { Ok(o) } else { Err("${o.total} due") }
+
+fun ship(o: Order[Paid]): String = "shipped ${o.id}"
+
+fun main(): Result<Unit, String> {
+    let xs = [1, 3, 7]
+    if xs is Sorted {
+        print(smallest(xs) ?? 0)
+    }
+    let order = pay(Order(7, 50), 60)?
+    print(ship(order))
+    return Ok(())
+}
+```
+
+```text
+1
+shipped 7
+```
+
+- To see what the compiler knows: `dovy check --facts NAME` lists each condition in the functions called NAME, proved or checked, and why. `unproved-condition = "deny"` under `[lints]` in `dovy.toml` refuses the checked ones. `dovy audit` lists the named facts the program trusts and who gives them.
+
 ## Numbers
 
 - `Int` is 64 bits; `i8` to `i64`, `u8` to `u64`, `f64`, `f32`, `f16`, `bf16`. A literal takes its type from where it is used (`let x: f64 = 1` is fine), but a variable is never converted implicitly.
@@ -269,6 +377,9 @@ language
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call (no NAME: the whole project). It also goes before a function type, `f: @NoSuspend () -> Unit`, which a `@NoSuspend` function needs for a parameter or field it calls, and on a trait's method, where it binds every implementation.
 - `@NoCopy` on a function refuses a hidden copy of a list, map, set or string buffer (a change while something else holds it), through every call; write `xs.copy()` where a copy is meant, and start text you add to from `var t = ""`. `dovy check --costs NAME` shows what each line costs, `--deep` with the functions it calls, `--counts` with the reference counts and large copies that are left.
 - `@NoCount` on a function refuses to raise a reference count, through every call: read through parameters and `let` locals, make objects where they are kept, give a local away at its last use. The error names the reference that needs a count. For an `inout` list of objects, and for a `Map` or a `Set`, write `@NoCopy @NoCount`.
+- The function given to `getOrPut`, `compute`, `merge` or `removeIf` of a `ConcurrentMap`, and to `getOrPut` of a `Cache`, runs under a lock of the collection: use no other lock and change no map in it. Compute the value before the call.
+- A failure that shows once: `dovy run --record` writes a `.dovytrace` file, and `dovy replay FILE` runs the same build again with the same random numbers, times, files, network answers and task order (`--until N` stops at step N).
+- Before publishing a package, `dovy check --compatibility 1.4.0` compares its public API with that version: signatures, conditions, `requires` and `ensures`, and what functions may do (park, take a lock, allocate, fail). `dovy release` refuses a breaking change under a version number that does not say so.
 - `dovy fix` applies the fixes that keep what the program does (class `proven`) and lists those that change it (class `compiles`); `dovy check --json` gives every problem with its fixes and `cause`, the first problem the same change fixes. Apply proven fixes first, then choose once per cause.
 - `Simd` integer lanes fail on overflow like scalars; `a.wrappingAdd(b)`, `wrappingSub`, `wrappingMul` wrap and stay fast. `v.sqrt()` takes each lane's root in one vector instruction.
 - A `@Differentiable` function may take a `value` of tensors and scalars (and nested such values), such as a model's parameters: `grad(loss, wrt = (0))(params, x)` gives a value of the same type, field for field. In the body read it through its fields (`p.layer.weight`) or pass it whole to another `@Differentiable` function; `let q = p` is refused. `jvp(f)(p, x, dp, dx)` takes a tangent value of the same type, `jacobian(f)(p)` gives a value (each field the jacobian by that field), and `valueAndStep(f, opt, wrt = (0))` gives `opt` the value's tensors in field order, so build the optimizer's `Parameter` list in that order.
@@ -314,6 +425,53 @@ language
 - Inside a `@Kernel` call the math methods as anywhere (`x.exp()`, `x.tanh()`, `x.pow(y)`, `x.erf()`, `y.atan2(x)`, on `f32` and `f64`): they compile for CUDA and Metal. `gamma`, `lnGamma` and any other C call in a kernel are compile errors; Metal has no `f64`, so keep Metal kernels in `f32`.
 - A block's shared memory in a kernel is `let tile = thread.shared<f32>(256)` (a `GpuSlice`, the count a constant) and its barrier `thread.sync()`; call both in the kernel's own body, not in a helper, and launch a multiple of the block size. Not `__shared__`, `__syncthreads()` or `gpu.shared`. The `gpu` package's own `matmul`, `softmaxRows` and `layerNormRows` take row-major `f32` `GpuSlice`s and the sizes (`matmul(a.slice, b.slice, c.slice, m, k, n, on = dev)?`). Fused attention is `gpu.attention(q, k, v, out, lse, batchHeads, seqQ, seqK, dim, causal, on = dev)?` (head size up to 128; `lse` feeds `gpu.attentionBackward`).
 - Choosing code per device: `dev.has(Feature.Tma)`, `dev.cuda?.computeCapability` (`null` off CUDA), and `gpu.Op<A, R>(name, reference)` with `op.impl(Backend.Cuda, f, minCapability = Capability(9, 0))`, then `op.call(a, on = dev)`; `Device.cuda()` is `Device.openCuda()`. Declared on the functions instead: `@Kernel(variantOf = "scale", on = "Cuda", minCapability = "sm_90")` (same parameters as `scale`, run by `launchScale` on such a device), `@Op fun f(...)` with `@OpImpl(of = "f", on = "Metal")` and `@OpGrad(of = "f")`, called as `fOn(..., on = dev)` or `fOp()`; the arguments are strings. A `@BackendOnly(on = "Cuda")` function is callable only from code of that backend.
+
+## Transactions and loaded rows
+
+- `@Transactional` on a method of a class with a `sql.Database` field, returning a `Result`: it commits on `Ok` and rolls back on `Err` or a failure. A method called inside another joins its transaction; when it fails, the whole transaction rolls back, even if the caller handles the error.
+- `propagation = Propagation.RequiresNew` runs in a transaction of its own, on a second connection: what it commits stays when the caller rolls back, and it does not see what the caller has not committed. `Propagation.Nested` rolls back alone, on the caller's connection.
+- `isolation = Isolation.Serializable` (or `RepeatableRead`, `ReadCommitted`) gives that level or a stronger one, or an error: never less. `timeout = 5s` rolls back and returns an `Err` of the kind `TimedOut`. `@Retry(times = 3)` above it runs the whole transaction again after a conflict. Do not write `begin` or `commit` inside.
+- A relation read with `@Load("orders")`, `repo.load(c, "orders")` or `query().load("orders")` is its rows: `c.orders`, not `c.orders.value`. Reading one that is not loaded does not compile.
+
+```kotlin dovy
+import sql
+import sql.{SqlValue, Migration}
+
+value NoStock(message: String) : Error
+
+class Shop(db: sql.Database) {
+    fun add(what: String): Result<Unit> {
+        db.execute("insert into notes (what) values (?)", [SqlValue.Text(what)])?
+        return Ok(())
+    }
+
+    @Transactional(isolation = Isolation.Serializable, timeout = 5s)
+    pub fun order(): Result<Unit> {
+        add("order")?
+        audit("order tried")?
+        return Err(NoStock("no stock"))
+    }
+
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun audit(what: String): Result<Unit> = add(what)
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table notes (id integer primary key, what text not null)")])?
+    let shop = Shop(db)
+    print(shop.order())
+    for row in (db.query("select what from notes")?).rows {
+        print(row[0].show())
+    }
+    return Ok(())
+}
+```
+
+```text
+Err(no stock)
+'order tried'
+```
 
 ## Data shared between services
 

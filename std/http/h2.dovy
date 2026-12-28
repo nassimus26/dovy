@@ -55,9 +55,10 @@ internal value Frame(kind: Int, flags: Int, stream: Int, payload: Bytes)
 // streamed route its head, a piece of its body or its end (`PART_*`).
 internal value H2Done(stream: Int, method: String, response: Response, part: Int = 0)
 
-// How long the connection's fiber waits for a frame before it looks for
-// finished handlers again, while some run.
+// How long the connection's fiber waits for a frame, while handlers run,
+// before it looks whether one has room for more of its body; and otherwise.
 const POLL_NANOS: Int = 1000000
+const LOOK_NANOS: Int = 100000000
 
 // One stream: what arrived on it, and how much this side may still send.
 internal class H2Stream(internal var sendWindow: Int) {
@@ -173,6 +174,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     var peerMaxFrame = 16384
     internal var lastStream = 0
     internal var goingAway = false
+    // Rung by a handler that has something to send.
+    internal let bell = __Bell()
     // A header block in progress: its stream, its bytes, and whether its
     // HEADERS frame ended the stream.
     var blockStream = 0
@@ -842,8 +845,10 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 }
             }
             if running > 0 {
-                // Wait a moment for a frame, then look at the handlers again.
-                let frame = timeout(Duration(POLL_NANOS)) { readFrame() } ?? continue
+                // Wait for a frame or a handler's answer, whichever is first.
+                // A handler that takes what waits for it does not say so.
+                let behind = streams.values.any({ s -> s.started and (s.pending.count > 0 or s.endPending) })
+                let frame = __untilRung(bell, Duration(if behind { POLL_NANOS } else { LOOK_NANOS })) { readFrame() } ?? continue
                 let f = frame? ?? break
                 handle(f)?
             } else if not step()? {
@@ -931,7 +936,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             // The handler starts now, and the body follows it as it comes.
             let (handler, route, params) = streamed
             let inbox = Channel<Bytes>(16)
-            let state = ExchangeState()
+            let state = ExchangeState(bell)
             s.started = true
             s.inbox = inbox
             s.state = state
@@ -993,12 +998,14 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         let verb = method
         let known = served
+        let ring = bell
         handlers.spawn {
             let answer = router.handle(request)
             if known != null and (known.hasLarge or answer.body.count >= LARGE_ANSWER) {
                 known.noteAnswer(router.routeOf(verb, request.path), answer.body.count)
             }
             done.send(H2Done(id, verb, answer))
+            ring.ring()
         }
         return Ok(true)
     }

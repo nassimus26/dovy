@@ -228,6 +228,26 @@ pub fn only_read(hir: &Hir, p: ParamId) -> bool {
     hir.params[p.0 as usize].bounds.iter().all(reads)
 }
 
+/// Whether `func` only takes what is of the type `p`, `encode<Port>(x)`:
+/// what its body makes of it reaches nobody.
+pub fn only_taken(hir: &Hir, func: &crate::FuncDef, p: ParamId) -> bool {
+    fn read(hir: &Hir, ty: Ty, p: ParamId) -> bool {
+        let of = parts_of(hir, ty);
+        of.into_iter()
+            .enumerate()
+            .all(|(i, t)| if use_of(hir, ty, i) == Use::Read { read(hir, t, p) } else { !names(hir, t, p) })
+    }
+    let taken = func.params.iter().any(|q| names(hir, q.ty, p));
+    taken
+        && !names(hir, func.ret, p)
+        && func.params.iter().all(|q| if q.inout { !names(hir, q.ty, p) } else { read(hir, q.ty, p) })
+}
+
+/// Whether `p` is in the type `ty`.
+fn names(hir: &Hir, ty: Ty, p: ParamId) -> bool {
+    ty == Ty::Param(p) || parts_of(hir, ty).into_iter().any(|t| names(hir, t, p))
+}
+
 /// What the type parameters of the type `ty` stand for, by its conditions.
 pub fn bindings(hir: &Hir, ty: Ty, got: &Within) -> Bindings {
     let Some((adt, _)) = hir.adt_of(ty) else {
