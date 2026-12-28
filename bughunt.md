@@ -2048,7 +2048,7 @@ fun main() {
   - `bughunt/tools/live.py`: the errors and the warnings on an object used after its end (33.2), against the paths of the program: 65 programs, 826 errors and warnings, each where the chapter asks for it, 59 of them the same from both compilers.
   - `bughunt/tools/copies.py`: 39 programs of 24 functions on lists held under several names: none that keeps its `@NoCopy` mark, 438 of them in the last 36, copied a list; both compilers kept the same marks.
   - `bughunt/tools/transactions.py`: random methods with every propagation, on an embedded Dovy-DB, against a model of 24.6. 34 programs of 9 methods: the rows, the results and the `afterCommit` that the model gives.
-  - Facts over eight types of integers, mixed: `bughunt/tools/integers.py`, about 110 programs of 12 functions, against the same programs with little known: the same output, in dev and release builds of `dovy`.
+  - Facts over eight types of integers, mixed: `bughunt/tools/integers.py`, about 110 programs of 4 to 7 functions, against the same programs with little known: the same output, in dev and release builds of `dovy`.
 - 60 random programs on `Int` with objects, in the four builds: the same output, and one difference in a listing, above.
 
 ## Next
