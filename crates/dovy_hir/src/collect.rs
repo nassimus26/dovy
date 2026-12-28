@@ -3545,6 +3545,7 @@ fn push_trait(cx: &mut Cx, file: usize, decl: &SyntaxNode, name: String) -> Trai
         self_param,
         members: Vec::new(),
         supers: Vec::new(),
+        super_conds: Vec::new(),
         fields: Vec::new(),
     });
     id
@@ -5529,21 +5530,24 @@ fn trait_members(cx: &mut Cx, id: TraitId, file: usize, node: &SyntaxNode) {
         && let Some(ps) = child(node, PARENTS)
     {
         let mut supers: Vec<TraitRef> = Vec::new();
+        let mut super_conds = Vec::new();
         for parent in ps.children().filter(|n| n.kind() == PARENT) {
             if let Some(a) = child(&parent, ARG_LIST) {
                 cx.error(file, a.text_range(), "a trait extends a trait, which takes no arguments", None);
                 continue;
             }
             let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
-            let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
+            let Some((tr, conds)) = cx.resolve_trait_whole(file, &tnode, None) else { continue };
             if tr.trait_ == id || supers.iter().any(|s| s.trait_ == tr.trait_) {
                 let n = cx.hir.traits[tr.trait_.0 as usize].name.clone();
                 cx.error(file, tnode.text_range(), format!("`{tname}` extends `{n}` twice, or itself"), None);
                 continue;
             }
             supers.push(tr);
+            super_conds.push(conds);
         }
         cx.hir.traits[id.0 as usize].supers = supers;
+        cx.hir.traits[id.0 as usize].super_conds = super_conds;
     }
     where_bounds(cx, file, node);
     let mut members: Vec<TraitMember> = Vec::new();

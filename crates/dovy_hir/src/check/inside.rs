@@ -585,7 +585,7 @@ impl Walk<'_, '_> {
                 let Some(to) = hir.dyn_of(ty).map(|t| t.trait_) else { return Within::default() };
                 let args = parts_of(hir, self.ty(*x)).len();
                 let conds: Vec<Within> = (0..args).map(|i| got.part(i)).collect();
-                Within::of(None, if got.is_none() { Vec::new() } else { within::above(hir, from, &conds, to) })
+                Within::of(None, within::above(hir, from, &conds, to))
             }
             // Found to be a class with no type of its own to say, whose
             // members ask and give what the class does: `if s is Ports`.

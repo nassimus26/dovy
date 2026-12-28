@@ -240,9 +240,10 @@ extend Program {
     }
 
     // The conditions of the type arguments of `above`, a trait that `tr`
-    // extends, where those of `tr` are `conds`.
+    // extends, where those of `tr` are `conds`: `Port` for `Source` in
+    // `trait Ports : Source<Port>`, whatever `conds` are.
     pub fun condsAbove(tr: Int, conds: List<Within>, above: Int): List<Within> {
-        if conds.isEmpty or tr == above {
+        if tr == above {
             return conds
         }
         var bound: List<WithinBind> = []
@@ -251,8 +252,11 @@ extend Program {
                 bound.add(WithinBind(p, conds[i]))
             }
         }
-        for s in traits[tr].supers {
-            let of = s.args.map { a -> self.withBound(a, Within(), bound) }
+        for (k, s) in traits[tr].supers.indexed() {
+            let written = traits[tr].superConds[k]
+            let of = s.args.indexed().map { (i, a) ->
+                self.withBound(a, if i < written.count then written[i] else Within(), bound)
+            }
             let found = condsAbove(s.id, if of.all({ w -> w.isNone }) then [] else of, above)
             if not found.isEmpty {
                 return found

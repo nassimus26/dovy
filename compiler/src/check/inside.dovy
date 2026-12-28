@@ -518,9 +518,6 @@ class InsideWalk(ck: BodyCk) {
         if seen != null and to != null and k != E_DOWNCAST {
             // An `any Def<Port>` seen as its parent, an `any Source<Port>`.
             let got = self.infer(x.a)
-            if got.isNone {
-                return Within()
-            }
             var conds: List<Within> = []
             for i in 0..<ck.program.partsOf(ck.ty(x.a)).count {
                 conds.add(got.part(i))

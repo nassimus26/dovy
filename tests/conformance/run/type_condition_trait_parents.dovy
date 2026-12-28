@@ -23,6 +23,20 @@ class Named() : Def<Port> {
     fun name(): String = "named"
 }
 
+// The condition is written where the trait names its parent.
+trait Ports : Source<Port> {
+    fun both(): (Port, Port) = (self.next(), self.next())
+}
+
+trait Open : Ports {
+    fun name(): String
+}
+
+class Web() : Open {
+    fun next(): Port = 8080
+    fun name(): String = "web"
+}
+
 fun low(p: Port): Bool = p < 1024
 
 fun take(s: any Source<Port>): Port = s.next()
@@ -39,4 +53,11 @@ fun main() {
     if z is Ok1 {
         z.next()
     }
+    let o: any Open = Web()
+    let p: any Ports = o
+    print(low(o.next()))
+    print(p.both())
+    print(take(p))
+    print(take(o))
+    print(take(Web()))
 }

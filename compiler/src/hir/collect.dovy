@@ -2497,6 +2497,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         if parents >= 0 and fromParent == null {
             var supers: List<TraitRef> = []
+            var superConds: List<List<Within>> = []
             for parent in tree.nodes(parents) {
                 if tree.kinds[parent] != Kind.PARENT {
                     continue
@@ -2510,7 +2511,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if named < 0 {
                     continue
                 }
-                let tr = self.traitRef(file, tree, named, -1) ?? continue
+                let tr = self.traitWhole(file, tree, named, -1) ?? continue
+                let conds = wholeFound.parts
                 var twice = tr.id == id
                 for s in supers {
                     twice = twice or s.id == tr.id
@@ -2520,8 +2522,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 supers.add(tr)
+                superConds.add(conds)
             }
             def.supers = supers
+            def.superConds = superConds
         }
         whereBounds(file, tree, node)
         var members: List<TraitMember> = []
