@@ -149,7 +149,7 @@ fun main() {
 
 **Expected:** `breaking`, `Circle.sides` removed. 33.5: "Every `pub` and `protected` declaration under `src/`" is compared, "types and their members", and "A declaration removed or with another signature is breaking".
 
-**Real:** "no breaking change since v1.0.0"; the client then has ``error: `Circle` has no member `sides` ``. The same when the inherited method may now park, and when a `pub trait` has a parent trait that is not `pub` whose method loses its default body: every implementation stops compiling.
+**Real:** "no breaking change since v1.0.0"; the client then has ``error: `Circle` has no member `sides` ``. The same for the members of a private type that a public function gives or a public field holds (`lib.f().k()`), when a public value can no longer be a key of a map or cross to a task because of a private type inside it, when the inherited method may now park, and when a `pub trait` has a parent trait that is not `pub` whose method loses its default body: every implementation stops compiling.
 
 ## 3. `dovy check --compatibility` says nothing of a trait method that is given a default body
 
