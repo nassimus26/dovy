@@ -67,6 +67,10 @@ impl BodyCk<'_> {
     /// Tells a decoder of each value inside `v`, the field `part`, that
     /// breaks its condition.
     pub(super) fn each_noted(&mut self, part: &Part, v: LocalId, ty: Ty, w: &Within, range: TextRange) -> Vec<Stmt> {
+        // Said where the value is made.
+        if self.untested(ty, w, &mut Vec::new()).is_some() {
+            return Vec::new();
+        }
         let act = Act::Notes(vec![Step::Text(part.name.clone())], part.clone());
         self.each(v, ty, w, &act, range)
     }
@@ -162,7 +166,8 @@ impl BodyCk<'_> {
                 let keys = self.member_of(read, "keys", range, range);
                 let (keys_ty, all) = (self.ty(keys), self.temp(self.ty(keys)));
                 out.push(Stmt::Let { local: all, init: Some(keys) });
-                out.extend(self.each_element(all, keys_ty, (parts[0], &w.part(0)), None, act, range));
+                let (named, of) = (act.then(Step::Text(".keys".into())), Some((all, keys_ty, parts[0])));
+                out.extend(self.each_element(all, keys_ty, (parts[0], &w.part(0)), of, &named, range));
                 if !w.part(1).is_none() {
                     let read = self.alloc(ExprKind::Local(v), ty, range);
                     let values = self.member_of(read, "values", range, range);
@@ -171,6 +176,13 @@ impl BodyCk<'_> {
                     let keys = Some((all, keys_ty, parts[0]));
                     out.extend(self.each_element(held, values_ty, (parts[1], &w.part(1)), keys, act, range));
                 }
+            }
+            Some(a) if Some(a) == self.cx.hir.set => {
+                let held = self.member_of(read, "map", range, range);
+                let elems = self.member_of(held, "keys", range, range);
+                let (elems_ty, all) = (self.ty(elems), self.temp(self.ty(elems)));
+                out.push(Stmt::Let { local: all, init: Some(elems) });
+                out.extend(self.each_element(all, elems_ty, (parts[0], &w.part(0)), None, act, range));
             }
             // What is left is a value or a class: `untested` refused the rest.
             Some(a) => {
