@@ -46,6 +46,19 @@ def greeting(second):
     one[:240] *= f; one[-240:] *= f[::-1]; two[:240] *= f; one *= 0.84
     print("   greeting", round(a / r, 2), round(b / r, 2), "levels", round(float(level(one)), 1), round(float(level(two)), 1))
     return one, two, r
+def take(texts):
+    """Several short lines voiced in one take, parted at the longest silences between them."""
+    s, r = voice(" ".join(texts))
+    n = len(s) // 240; quiet = np.sqrt((s[:n * 240].reshape(n, 240) ** 2).mean(1)) < 0.012
+    runs, a = [], None
+    for i, q in enumerate(list(quiet) + [False]):
+        if q and a is None: a = i
+        if not q and a is not None: runs.append((a, i)); a = None
+    runs = sorted(sorted((x for x in runs if 10 < x[0] and x[1] < n - 20), key=lambda x: x[0] - x[1])[:len(texts) - 1])
+    assert all(b - a >= 10 for a, b in runs), "no silence of 0.1 s to cut at"
+    ends = [0] + [(a + b) // 2 * 240 for a, b in runs] + [len(s)]
+    print("   parted at", [(a / 100, b / 100) for a, b in runs])
+    return [s[x:y] for x, y in zip(ends, ends[1:])], r
 # scene: (seconds before the voice, seconds after it, [(name, sentence, pause after it, speed)])
 scenes = {
  "meet": (0.5, 0.9, [
@@ -73,6 +86,13 @@ scenes = {
   ("never", "This test can never be true. The compiler tells you,", 0.15, 1.0),
   ("fix", "and dovy fix removes it.", 0.5, 1.0),
   ("less", "Fewer tests at run time means faster execution.", 0, 1.0)]),
+ # The closing slide, with the compiler added at the owner's request.
+ "close": (0.5, 1.3, [
+  ("read", "Readable code.", 0.05, 1.0),
+  ("smart", "Smart compiler.", 0.05, 1.0),
+  ("speed", "Native speed.", 0.05, 1.0),
+  ("eco", "Large ecosystem.", 0.3, 1.0),
+  ("try", "Try Dovy.", 0, 1.0)]),
 }
 timing = {}
 for scene, (before, after, lines) in scenes.items():
@@ -84,6 +104,8 @@ for scene, (before, after, lines) in scenes.items():
         made["smart"], made["then"], r = pair(t3, t4)
     if scene == "gone":
         made["never"], made["fix"], r = pair(lines[2][1], lines[3][1])
+    if scene == "close":
+        cut, r = take([l[1] for l in lines]); made = {l[0]: c for l, c in zip(lines, cut)}
     for name, text, pause, speed in lines:
         s = made[name] if name in made else voice(text, speed)[0]
         r = 24000

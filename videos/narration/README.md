@@ -457,6 +457,12 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   proof." (405 frames), "The rule is in the code." (574; the owner missed something after "no
   proof to write by hand": it now ends on "the compiler finds the proof by itself, in every build"), "Proved once. Check gone." (533), which ends on
   "Fewer tests at run time means faster execution." at the owner's request.
+- "Modern ideas. One language." keeps its picture, and at "and adds new ideas of its own" a card on the left lists four
+  of them and "… more" (the owner's request). The slide stays 2.4 s longer so that it can be read (150 frames, in place
+  of 93.600-96.200; the voice there is the published one). "Hidden costs shown" is `dovy check --costs`, "Deadlocks
+  caught early" the lock-order cycle that `dovy check` refuses.
+- The closing slide gains "Smart compiler." (the owner's request) and is drawn again: 223 frames in place of
+  594.333-599.767. The published file showed two frames of an older slide at 594.333; they are gone.
 - Checked on main 3de50711: every program on screen compiles, and every message is what `dovy check`,
   `dovy check --facts` and `dovy fix` print (long ones broken over two lines). "None is left in the program" was
   read in the machine code: a `pub fun` that reads `team[0]` of a `Team` has no call to the bounds failure, and the
@@ -468,15 +474,19 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   ```bash
   python make_smart.py MODELS WORK 1.0837
   python plate_smart.py Dovy-Presentation.mp4 WORK/plate_smart.png
-  node film_smart.mjs WORK meet          # then proof, needs, gone
+  node film_smart.mjs WORK meet          # then proof, needs, gone, ideas, close
   python clip_smart.py WORK/meet clip-meet.mov Dovy-Presentation.mp4 GAPS WORK/smart-meet.wav 0.5
-  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333-88.766667=clip-smart.mov
+  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333-88.766667=clip-smart.mov \
+    93.6-96.2=clip-ideas.mov 594.333333-599.766667=clip-close.mov
+  (cd WORK && python SCENES/subs_smart.py)      # writes preview.srt
   ```
 
   `GAPS` are the music-only stretches of the published file: `[[447.1,448.4],[193.15,194.2],[448.4,449.8],
-  [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is the three clips joined with ffmpeg's concat.
+  [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is proof, needs and gone joined with ffmpeg's concat.
+  `WORK/plate_ideas.png` is the published frame at 95.0 s; the sound of `clip-ideas.mov` has no VOICE and
+  `[93.6,96.15,1]` as its first gap.
 - The scenes are cut into the published file, already at its final speed, so the voice is played 1.0837 times faster
-  and the pictures are drawn at that pace. The video is 10 min 53 s.
+  and the pictures are drawn at that pace. The video is 10 min 57 s.
 - The model picks its tone by the length of the text: "Meet Dovy." voiced alone was brighter, higher and 2 dB louder
   than the narration, and the owner heard "not the same voice". `make_smart.py` voices such short lines inside a longer
   text and cuts them out (`greeting`, `pair`). Compared with a speaker-recognition model (sherpa-onnx, wespeaker

@@ -28,11 +28,12 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
 .tick { left: 105px; font: 500 34px/44px Disp } .tick::before, .chip::before { content: ""; display: inline-block; width: 24px; height: 13px; border: solid #30D0E4; border-width: 0 0 4px 4px; transform: rotate(-45deg); margin: 0 20px 9px 4px }
 .chip { background: #0A1625; border: 2px solid #2C7C93; border-radius: 12px; font: 600 30px/66px Disp; padding-left: 26px; height: 70px; top: 770px; width: 411.75px }
 .chip::before { width: 18px; height: 9px; margin: 0 16px 7px 0 }
+.idea { font: 600 29px/44px Disp; color: #F3FBFF } .idea::before { content: "+"; color: #30E4E4; font: 700 30px/44px Mono; margin-right: 12px }
 .bar { position: absolute; left: 170px; width: 630px; height: 13px; border-radius: 7px; background: #1A2C44 } .bar i { display: block; height: 13px; border-radius: 7px }
 .bn { position: absolute; width: 148px; left: 0; text-align: right; font: 600 25px/30px Disp } .bv { position: absolute; left: 824px; font: 400 24px/30px Mono }
 .tag { position: absolute; right: 20px; background: #0E2A2A; color: #7FE0A8; border: 2px solid #7FE0A8; border-radius: 9px; font: 600 19px/30px Mono; padding: 0 12px }
 </style>
-<div id="bar"></div><div id="label"></div><div id="cap"></div>
+<div id="bar"></div><div id="label"></div><div id="cap" style="z-index:2"></div>
 <div class="scene" id="meet">
   <div class="teal" id="m0" style="left:102px;top:230px;font:700 46px/60px Disp">Meet Dovy.</div>
   <div class="h" style="left:101px;top:299px;font-size:84px;line-height:106px">Power. Clarity.
@@ -79,6 +80,24 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
   <div class="card" id="g3" style="left:860px;top:425px;width:960px;height:268px"><i class="dots"></i><div class="file">lamp.dovy</div><div class="code" id="gd"></div></div>
   <div class="row warn" id="g4" style="left:860px;top:713px;width:960px;height:112px;font-size:22px;line-height:34px"><div><b>warning:</b> this test is always false:</div><div>`0 &lt;= light` is known from line 2</div></div>
   <div class="row ok" id="g5" style="left:860px;top:713px;width:960px;height:112px;font-size:22px;line-height:34px"><div><span class="mut">$</span> dovy fix</div><div><b>fixed 1 problem in 1 file</b></div></div>
+</div>
+<div class="scene" id="ideas">
+  <div class="card" id="i0" style="left:105px;top:604px;width:800px;height:228px;border-color:#2C7C93"><div style="position:absolute;left:28px;top:16px;font:600 24px/32px Mono;color:#30D0E4;letter-spacing:1px">NEW IN DOVY</div></div>
+  <div class="idea" id="i1" style="left:133px;top:662px">Rules the compiler proves</div>
+  <div class="idea" id="i2" style="left:133px;top:716px">Useless checks removed</div>
+  <div class="idea" id="i3" style="left:545px;top:662px">Hidden costs shown</div>
+  <div class="idea" id="i4" style="left:545px;top:716px">Deadlocks caught early</div>
+  <div id="i5" style="left:133px;top:772px;font:600 28px/44px Disp;color:#30D0E4">… more</div>
+</div>
+<div class="scene" id="close">
+  <canvas id="wave" width="1920" height="1080" style="left:0;top:0"></canvas>
+  <div class="card" id="e9" style="left:97px;top:860px;width:1728px;height:165px;border-radius:26px;background:#071120"></div>
+  <div class="h" id="e0" style="top:226px;font-size:86px;font-weight:700;line-height:104px">Readable code.</div>
+  <div class="h teal" id="e1" style="top:334px;font-size:86px;font-weight:700;line-height:104px">Smart compiler.</div>
+  <div class="h" id="e2" style="top:442px;font-size:86px;font-weight:700;line-height:104px">Native speed.</div>
+  <div class="h teal" id="e3" style="top:550px;font-size:86px;font-weight:700;line-height:104px">Large ecosystem.</div>
+  <div id="e4" style="left:1135px;top:330px;width:530px;height:126px;border-radius:63px;background:#30E4E4;color:#06142A;text-align:center;font:700 58px/122px Disp">Try Dovy</div>
+  <div id="e5" style="left:1135px;top:496px;width:530px;text-align:center;font:400 54px/80px Mono">dovy.cc</div>
 </div>
 <script src="timing.js"></script>
 <script>
@@ -186,12 +205,35 @@ const DRAW = {
     caption(t, [[-9, "And what is proved is not checked again."], [A.team[0], "A team is never empty, so reading its first name\nneeds no check, and none is left in the program."],
       [A.never[0], "This test can never be true.\nThe compiler tells you, and dovy fix removes it."], [A.less[0], "Fewer tests at run time means faster execution."]])
   } }
+// The end of the published "Modern ideas. One language." (from 93.6 s), its last picture as the background: a hint
+// lists some of the new ideas when the voice says "and adds new ideas of its own".
+TIMING.ideas = { frames: 150, at: {} }
+DRAW.ideas = t => {
+  document.body.style.backgroundImage = "url(plate_ideas.png)"; $("bar").style.width = 0; $("label").textContent = $("cap").textContent = ""
+  show("i0", t, 0.4); for (let i = 1; i < 6; i++) show("i" + i, t, 0.35 + 0.25 * i) }
+DRAW.close = (t, A) => {
+  document.body.style.backgroundImage = "url(plate_smart-open.png)"
+  $("label").textContent = "GET STARTED"; $("bar").style.width = "1718px"
+  ;["read", "smart", "speed", "eco"].forEach((k, i) => show("e" + i, t, A[k][0] - 0.05))
+  show("e4", t, A.try[0] - 0.1); show("e5", t, A.try[0] + 0.15)
+  caption(t, [[-9, "Readable code. Smart compiler."], [A.speed[0], "Native speed. Large ecosystem."]])
+  const out = 1 - ease((t - A.try[0] + 0.1) / 0.3)          // the caption box leaves for the button
+  $("e9").style.opacity = out; $("cap").style.opacity *= out
+  const c = $("wave").getContext("2d"); c.clearRect(0, 0, 1920, 1080); c.lineWidth = 1.6; c.globalAlpha = ease(t / 0.8)
+  for (let i = 0; i < 34; i++) {
+    const p = i / 33
+    c.strokeStyle = `rgba(${Math.round(70 + 60 * p)},${Math.round(200 - 80 * p)},${Math.round(225 - 10 * p)},${0.75 - 0.3 * p})`
+    c.beginPath()
+    for (let x = 0; x <= 1920; x += 8) {
+      const y = 690 + i * 4.6 + (46 - 20 * p) * Math.sin(x / 290 + t * 0.55 + p * 1.1) * Math.sin(x / 610 - t * 0.3 + 0.8) + 14 * Math.sin(x / 170 - t * 0.7 + p * 2.4)
+      x ? c.lineTo(x, y) : c.moveTo(x, y) }
+    c.stroke() } }
 let last = ""
 // Draws the scene at t seconds; says whether the picture differs from the one before it.
 function draw(scene, t) {
   document.querySelectorAll(".scene").forEach(e => e.style.display = e.id == scene ? "block" : "none")
   DRAW[scene](t, TIMING[scene].at)
   const now = scene + document.body.innerHTML + $("cap").textContent, changed = now != last
-  last = now; return changed
+  last = now; return changed || scene == "close"
 }
 </script>
