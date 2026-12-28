@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The texts given to SQLite: one with no statement does nothing, one with
+// two is refused before the first runs, and a value that holds a zero byte
+// is read back whole.
+
+import sql
+import sql.{SqlValue, Statement}
+import sqlite
+
+class Service(db: sql.Database) {
+    @Transactional
+    pub fun empty(): Result<Unit> {
+        db.execute("insert into t values ('kept')")?
+        db.execute("")?
+        db.query("-- nothing")?
+        return Ok(())
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sqlite.open(":memory:")?
+    db.execute("create table t (s text)")?
+    for text in ["", " ", ";", ";;\n;", "-- nothing", "/* x */", "/* never ends", "/* a */ ; -- b"] {
+        let shown = text.replace("\n", "\\n")
+        print("[$shown] ${db.execute(text)} ${db.query(text).ok()?.count} ${db.pipeline([Statement(text)]).ok()?.count}")
+    }
+    print("in a transaction: ${Service(db).empty()}")
+    for text in [
+        "insert into t values ('a'); insert into t values ('b')",
+        "insert into t values ('a');; /* c */ insert into t values ('b')",
+        "insert into t values ('a'); /* /* */ insert into t values ('b')",
+        "insert into t values ('a') insert into t values ('b')",
+        "insert into t values ('a\0b')",
+    ] {
+        match db.execute(text) {
+            Ok(x) -> print("ran: $x")
+            Err(e) -> print("${e.kindName}: ${e.message.replace("\0", "\\0")}")
+        }
+    }
+    print("one: ${db.execute("; insert into t values ('one'); -- the end\n;")}")
+    let zero = "a\0b\0"
+    db.execute("insert into t values (?)", [SqlValue.Text(zero)])?
+    for r in (db.query("select s, length(cast(s as blob)) from t")?).rows {
+        match r[0] {
+            SqlValue.Text(s) -> print("${s.replace("\0", "\\0")}: ${r[1].show()} ${s == zero}")
+            else -> print("not text")
+        }
+    }
+    return Ok(())
+}
