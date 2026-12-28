@@ -1,0 +1,241 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `close()` that runs because the last reference to an object is
+// replaced may itself give fields other values: what is read from them
+// before is held for as long as it is used (25.5).
+
+trait Mark {
+    fun mark(): Int = 1
+}
+
+class Node(pub var v: Int) {
+    pub var text: String = "the text of node $v"
+    pub var door: Door? = null
+    pub var doors: List<Door> = []
+
+    pub fun says(k: Int): String = "$v $text $k"
+
+    pub fun shut(): String {
+        door = null
+        return "$v $text"
+    }
+}
+
+class Door(let top: Top, pub let id: Int) : Closeable, Mark {
+    pub fun close() {
+        top.lose()
+    }
+}
+
+class Box(pub let door: Door)
+
+open class Base {
+    pub var n: Int = 0
+}
+
+class Below(pub let door: Door) : Base()
+
+enum Kept {
+    Nothing
+    One(door: Door)
+}
+
+class Top {
+    pub var k: Node = Node(1)
+    pub var q: Node? = Node(2)
+    pub var s: String = ""
+    pub var door: Door? = null
+    pub var doors: List<Door> = []
+    pub var map: Map<Int, Door> = [:]
+    pub var box: Box? = null
+    pub var mark: (any Mark)? = null
+    pub var f: (() -> Int)? = null
+    pub var base: Base = Base()
+    pub var kept: Kept = Kept.Nothing
+    pub var pair: (Door?, Int) = (null, 0)
+
+    pub fun fill() {
+        door = Door(self, 1)
+        doors = [Door(self, 2), Door(self, 3)]
+        map = [1: Door(self, 4)]
+        box = Box(Door(self, 5))
+        mark = Door(self, 6)
+        let captured = Door(self, 7)
+        f = { captured.id }
+        base = Below(Door(self, 8))
+        kept = Kept.One(Door(self, 9))
+        pair = (Door(self, 10), 1)
+        k = Node(1)
+        k.door = Door(self, 11)
+        k.doors = [Door(self, 12), Door(self, 13)]
+        q = Node(2)
+        s = "the first ${1 + 1}"
+    }
+
+    pub fun lose() {
+        k.doors = []
+        k = Node(50)
+        q = null
+        s = "the second ${2 + 2}"
+        // Others take the memory that was given back.
+        let other = [Node(60), Node(61), Node(62)]
+        s += " ${other.count}"
+    }
+
+    // Lets go of everything, so that nothing is left at the end.
+    pub fun empty() {
+        door = null
+        doors = []
+        map = [:]
+        box = null
+        mark = null
+        f = null
+        base = Base()
+        kept = Kept.Nothing
+        pair = (null, 0)
+        k.door = null
+        k.doors = []
+    }
+}
+
+fun byAssignment(t: Top) {
+    let n = t.k
+    t.door = null
+    print("${n.v} ${n.text}")
+}
+
+fun byNewList(t: Top) {
+    let n = t.k
+    t.doors = []
+    print("${n.v} ${n.text}")
+}
+
+fun byClear(t: Top) {
+    let n = t.k
+    t.doors.clear()
+    print("${n.v} ${n.text}")
+}
+
+fun byRemoveAt(t: Top) {
+    let n = t.k
+    t.doors.removeAt(0)
+    print("${n.v} ${n.text}")
+}
+
+fun byRemoveLast(t: Top) {
+    let n = t.k
+    t.doors.removeLast()
+    print("${n.v} ${n.text}")
+}
+
+fun byElement(t: Top, other: Door) {
+    let n = t.k
+    t.doors[0] = other
+    print("${n.v} ${n.text}")
+}
+
+fun byMap(t: Top) {
+    let n = t.k
+    t.map.remove(1)
+    print("${n.v} ${n.text}")
+}
+
+fun byBox(t: Top) {
+    let n = t.k
+    t.box = null
+    print("${n.v} ${n.text}")
+}
+
+fun byAny(t: Top) {
+    let n = t.k
+    t.mark = null
+    print("${n.v} ${n.text}")
+}
+
+fun byLambda(t: Top) {
+    let n = t.k
+    t.f = null
+    print("${n.v} ${n.text}")
+}
+
+fun bySubclass(t: Top, plain: Base) {
+    let n = t.k
+    t.base = plain
+    print("${n.v} ${n.text}")
+}
+
+fun byEnum(t: Top) {
+    let n = t.k
+    t.kept = Kept.Nothing
+    print("${n.v} ${n.text}")
+}
+
+fun byTuple(t: Top) {
+    let n = t.k
+    t.pair = (null, 2)
+    print("${n.v} ${n.text}")
+}
+
+fun shut(t: Top): Int {
+    t.door = null
+    return 1
+}
+
+fun byCall(t: Top) {
+    let n = t.q ?? return
+    let i = shut(t)
+    print(n.says(i))
+}
+
+fun inPlace(t: Top) {
+    // What the `close()` replaces is what is being changed.
+    t.k.door = null
+    print(t.k.v)
+    t.fill()
+    t.k.doors.clear()
+    print("${t.k.v} ${t.k.doors.count}")
+    t.fill()
+    t.k.doors = []
+    print("${t.k.v} ${t.k.doors.count}")
+    t.fill()
+    print(t.k.doors.removeAt(0).id)
+    t.fill()
+    print(t.k.shut())
+    t.fill()
+    print(t.k.says(shut(t)))
+    t.fill()
+    print(t.q?.says(shut(t)))
+    t.fill()
+    print("${t.s} ${shut(t)} ${t.s}")
+}
+
+fun main() {
+    let top = Top()
+    let all: List<(Top) -> Unit> = [
+        byAssignment,
+        byNewList,
+        byClear,
+        byRemoveAt,
+        byRemoveLast,
+        byMap,
+        byBox,
+        byAny,
+        byLambda,
+        byEnum,
+        byTuple,
+        byCall,
+    ]
+    for one in all {
+        top.fill()
+        one(top)
+    }
+    top.fill()
+    let spare = Door(Top(), 20)
+    byElement(top, spare)
+    top.fill()
+    bySubclass(top, Base())
+    top.fill()
+    inPlace(top)
+    top.empty()
+}
