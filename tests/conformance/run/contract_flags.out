@@ -13,3 +13,7 @@ false
 true
 false
 3
+2
+paired: `paired` requires `a == b`: a is true, b is false
+2
+ADA

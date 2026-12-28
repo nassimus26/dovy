@@ -354,7 +354,7 @@ impl Walk<'_, '_> {
                     let back = parts_of(&self.ck.cx.hir, t).get(1).copied();
                     let (g, w) = (got.part(1), must.part(1));
                     if let Some(back) = back.filter(|b| !fits_whole(&self.ck.cx.hir, *b, &g, &w)) {
-                        let shown = within::show(&self.ck.cx, back, &w);
+                        let shown = within::show(self.ck.cx, back, &w);
                         self.ck.error_help(
                             self.ck.range(*x),
                             format!("the error that `?` gives back here is not known to be a `{shown}`"),
@@ -696,9 +696,9 @@ impl Walk<'_, '_> {
                 if let Some(c) = ask.own.filter(|c| !got.open && !got.own.is_some_and(|g| self.implied(g, *c))) {
                     self.ask(a, c);
                 }
-                if !fits(&self.ck.cx.hir, t, &got, &ask) {
-                    self.mismatch(a, t, &got, &ask);
-                } else if inout.contains(&i) && !fits(&self.ck.cx.hir, t, &ask, &got) {
+                if !fits(&self.ck.cx.hir, t, &got, &ask)
+                    || (inout.contains(&i) && !fits(&self.ck.cx.hir, t, &ask, &got))
+                {
                     self.mismatch(a, t, &got, &ask);
                 }
             }

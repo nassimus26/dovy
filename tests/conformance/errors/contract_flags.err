@@ -11,14 +11,14 @@ error: `a + b` is not a name a clause can test for null
 23 |     requires a + b == null
    |              ^^^^^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
-error: `result` is not an integer
-  --> contract_flags.dovy:29:13
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `1` is not a condition a clause can state
+  --> contract_flags.dovy:29:23
    |
-29 |     ensures result == flag
-   |             ^^^^^^
+29 |     ensures result == 1
+   |                       ^
    |
-help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true or a name is null, joined by `and`, `or` and `not` (32.16)
+help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: `off` ensures `not result`, which never holds here: `result` is true
   --> contract_flags.dovy:37:12
    |
