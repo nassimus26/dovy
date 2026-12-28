@@ -1694,7 +1694,7 @@ fn a_rename_that_breaks_the_program_is_refused() {
     assert!(c.diagnostics(&doc).iter().any(|d| d["severity"] == 1), "the program has an error");
     let found = rename(&mut c, "fun twice", "double");
     assert_eq!(found["result"]["changes"][doc.as_str()].as_array().map(Vec::len), Some(3), "{found}");
-    assert!(rename(&mut c, "fun fibonacci", "fib")["error"].is_object(), "a new error still refuses it");
+    assert!(rename(&mut c, "fun fibonacci", "main")["error"].is_object(), "a new error still refuses it");
     c.request("shutdown", Value::Null);
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
