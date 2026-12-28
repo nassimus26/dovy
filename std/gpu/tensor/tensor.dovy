@@ -504,9 +504,10 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
     let pieces = ((s.m + PART - 1) / PART) * ((s.n + PART - 1) / PART)
     let work = blocks * s.m * s.k * s.n
     let ownHardware = fitsTensors(s, on)
+    let low = ownHardware and readsLow(a, b, blocks * s.m * s.n, s.k, on)
     // The library is ahead on large gradients of weights, by more than it
-    // costs to encode.
-    let forLibrary = if ownHardware then s.aCol != 1 and pieces > FEW_PIECES and work >= TRANSPOSED_WORK else largeOnMetal(work)
+    // costs to encode, but not of products in mixed precision.
+    let forLibrary = if ownHardware then not low and s.aCol != 1 and pieces > FEW_PIECES and work >= TRANSPOSED_WORK else largeOnMetal(work)
     if on.backend == Backend.Metal and forLibrary and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
         return
     }
@@ -514,7 +515,7 @@ internal fun product(a: GpuSlice<f32>, b: GpuSlice<f32>, c: GpuSlice<f32>, bias:
         return
     }
     if ownHardware or (s.m * s.n >= 64 and fitsSimd(s, on)) {
-        simdProduct(a, b, c, shift, base, before, s, blocks, on)
+        simdProduct(a, b, c, shift, base, before, s, blocks, on, low)
         return
     }
     if on.backend != Backend.Metal and s.m * s.n >= 64 and byLibrary(a, b, c, shift, held, base, before, s, blocks, on) {
