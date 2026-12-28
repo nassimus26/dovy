@@ -2543,7 +2543,7 @@ lazy let config = loadConfig()   // top-level: computed once, on first use
 - The word is required because run-time global initialization is where hidden costs and hidden order live: the first request that touches `config` pays for loading it, and a failure in `loadConfig` surfaces wherever that first use happens to be. `lazy` puts that fact at the declaration, with the same meaning it has on a field ([4.1](https://dovy.cc/spec/04-type-members.md#body-fields)). A failure in the initializer fails the first use, and every later use fails with the same message; it is never retried.
 - There is no top-level `var`. Global mutable state is a `shared class` instance or an `Atomic<T>` held in a top-level `lazy let`, so every access is synchronized by construction.
 - Fibers that read a `lazy let` while another computes it wait for it. An initializer that reads its own binding, directly or through another `lazy let`, fails at run time naming it. Values still held when `main` returns are released then, so their `close()` runs.
-- Status: `const` and `lazy let` are implemented. A cycle between `lazy let`s is found at run time, not yet at compile time; reading one while holding an object's lock is not yet counted as a possible park by the lock proofs of 11.6.
+- Status: `const` and `lazy let` are implemented. Two `lazy let`s whose values each need the other, through any functions, are a compile error, as two locks taken in both orders are (11.6, `errors/lazy_order.dovy`); one that is read while it is computed fails at run time.
 
 ## 3.3 Functions
 
