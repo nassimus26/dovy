@@ -333,6 +333,12 @@ fun constStore(s: Stmt): Place? {
 // between the retain and the release that could read a count or reach a
 // local through its address, so the pair cancels whether or not the
 // address of a local was taken, and nothing in between can raise.
+//
+// A local that is itself counted in between keeps the reference it holds:
+// in `m = l; return m` the count taken from `m` goes with the release of
+// `m`, and the one taken from `l` belongs to `m` until then. Without it,
+// `m` would name an object that only `l` holds, and what moves out of `m`
+// later (`moved.dovy`) would leave with a reference that `l` still releases.
 fun amongMoves(stmts: List<Statement>, from: Int, place: Place, release: String): Found? {
     if place.deref or place.offset != 0 {
         return null
@@ -349,7 +355,11 @@ fun amongMoves(stmts: List<Statement>, from: Int, place: Place, release: String)
             }
             return null
         }
-        if runtimeCallOn(s, RETAIN) != null or runtimeCallOn(s, RETAIN_STR) != null {
+        let counted = runtimeCallOn(s, RETAIN) ?? runtimeCallOn(s, RETAIN_STR)
+        if counted != null {
+            if holders.contains(counted.local) {
+                return null
+            }
             j += 1
             continue
         }
