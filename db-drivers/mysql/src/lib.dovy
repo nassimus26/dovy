@@ -807,8 +807,35 @@ fun serverError(p: Bytes): DbError {
 
 // ------------------------------------------------------------- driver
 
+// How long a method that runs outside the transaction of its caller waits
+// for a second connection, and for a row that transaction holds.
+pub const PATIENCE: Duration = 5s
+
+// The statements that limit every wait for a lock on a connection, to whole
+// seconds, and those that take the limits away: a row's, and a table's
+// while its definition changes.
+fun lockLimits(d: Duration): List<String> {
+    let s = max((d.millis + 999) / 1000, 1)
+    return ["set innodb_lock_wait_timeout = $s", "set lock_wait_timeout = $s"]
+}
+
+const NO_LOCK_LIMITS: List<String> = ["set innodb_lock_wait_timeout = default", "set lock_wait_timeout = default"]
+
 // A `sql.Driver` over one connection.
 pub class MySqlDriver(pub connection: Connection) : Driver {
+    // A connection of its own, opened for the method and closed after it.
+    override fun another(): Result<any Driver, DbError> {
+        let c = Connection.open(connection.config)?
+        for text in lockLimits(PATIENCE) {
+            _ = c.run(text, [])
+        }
+        return Ok(MySqlDriver(c))
+    }
+
+    override fun letGo() {
+        connection.close()
+    }
+
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         let o = connection.run(text, params)?
         return Ok(Exec(o.changed, o.lastId))
@@ -965,7 +992,12 @@ fun applied(at: Config, dir: String): Result<Unit, DbError> {
 
 // A pool of up to `size` connections, shared by every fiber, each on a
 // fiber of its own; a transaction keeps one from `begin` to its end.
-pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
+//
+// A method that runs outside the transaction of its caller (`RequiresNew`,
+// `NotSupported`) needs a second connection while that transaction keeps
+// its own: it waits for one no longer than `patience`, nor for a row that
+// transaction holds, and is then an error.
+pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Duration = PATIENCE) : Closeable {
     let slots = Slots(size)
     let lines = Lines()
     let scope = TaskScope()
@@ -976,10 +1008,11 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 
     pub get idle: Int = slots.free()
 
-    // A connection to run on: an idle one that answers, or a new one.
-    internal fun acquire(): Result<Int, DbError> {
+    // A connection to run on: an idle one that answers, or a new one; with
+    // `limit`, an error when none is free by then.
+    internal fun acquire(limit: Duration? = null): Result<Int, DbError> {
         while true {
-            let n = slots.take()
+            let n = place(limit) ?? return Err(DbError(DbErrorKind.TimedOut, "the pool's $size connections were all in use for ${limit ?? 0s}"))
             use taking = Taking(self, n)
             if n < 0 {
                 let opened = start(taking)
@@ -992,6 +1025,34 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
             }
         }
         return Err(driverError("unreachable"))
+    }
+
+    // What `slots.take()` gives, or null once `limit` has passed. What it
+    // gave is kept outside the wait, so that none is lost when both come
+    // together.
+    fun place(limit: Duration?): Int? {
+        let d = limit ?? return slots.take()
+        var got: Int? = null
+        _ = timeout(d) { got = slots.take() }
+        return got
+    }
+
+    // Another connection for a method that runs outside the transaction
+    // open on one, or why there is none.
+    internal fun second(): Result<Int, DbError> {
+        if size < 2 {
+            return Err(driverError("the pool has one connection, which that transaction keeps: give it a `size` of 2 or more"))
+        }
+        let n = acquire(patience)?
+        use kept = Keeping(self, n)
+        for text in lockLimits(patience) {
+            _ = run(n, text, [], true)
+        }
+        if isLost(n) {
+            return Err(driverError("the second connection was lost before it was used"))
+        }
+        kept.over = true
+        return Ok(n)
     }
 
     // Whether the server still answers on connection `n`.
@@ -1123,6 +1184,18 @@ class Taking(pool: Pool, n: Int) : Closeable {
     }
 }
 
+// A second connection being made ready: given back when it is not used.
+class Keeping(pool: Pool, n: Int) : Closeable {
+    internal var over = false
+
+    pub fun close() {
+        if not over {
+            pool.lose(n)
+            pool.release(n)
+        }
+    }
+}
+
 // A pooled connection for one statement: given back once the statement is
 // over or its caller cancelled, unless the driver's transaction holds it.
 class Lease(driver: PooledDriver, n: Int) : Closeable {
@@ -1153,6 +1226,8 @@ class PooledDriver(internal pool: Pool) : Driver {
         let n = held ?? return false
         return open and not pool.isLost(n)
     }
+
+    override fun another(): Result<any Driver, DbError> = Ok(Beside(pool, pool.second()?))
 
     // Set while the connection held has the level of the transaction that
     // begins next, and none has begun: it is not given back so.
@@ -1238,4 +1313,61 @@ class PooledDriver(internal pool: Pool) : Driver {
     pub fun returnsKeys(): Bool = false
 
     override fun dialect(): String = "mysql"
+}
+
+// The second connection of a method that runs outside the transaction of
+// its caller: every statement of the method runs on it, and it goes back to
+// the pool when the method is over.
+class Beside(pool: Pool, n: Int) : Driver {
+    var open = false
+    // Set while the connection has the level of a transaction that has not
+    // begun.
+    var leveled = false
+
+    override fun transactionOpen(): Bool = open and not pool.isLost(n)
+
+    override fun dialect(): String = "mysql"
+
+    override fun another(): Result<any Driver, DbError> = Ok(Beside(pool, pool.second()?))
+
+    // A connection left in a transaction, or whose limits stay, is given up.
+    override fun letGo() {
+        var clean = not open and not leveled
+        if clean {
+            for text in NO_LOCK_LIMITS {
+                clean = clean and pool.run(n, text, [], false).out.ok() != null
+            }
+        }
+        if not clean {
+            pool.lose(n)
+        }
+        pool.release(n)
+    }
+
+    override fun begin(isolation: Isolation): Result<Isolation, DbError> {
+        if isolation != Isolation.Default {
+            leveled = true
+            send(levelStatement(isolation), [])?
+        }
+        send("begin", [])?
+        leveled = false
+        return Ok(given(isolation))
+    }
+
+    fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
+        let word = text.trim().lower()
+        let ends = word == "commit" or word == "rollback"
+        let a = pool.run(n, text, params, not ends)
+        open = a.open
+        return a.out
+    }
+
+    pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let o = send(text, params)?
+        return Ok(Exec(o.changed, o.lastId))
+    }
+
+    pub fun query(text: String, params: List<SqlValue>): Result<Rows, DbError> = Ok((send(text, params)?).rows)
+
+    pub fun returnsKeys(): Bool = false
 }

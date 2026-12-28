@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method that `NotSupported`, `Never` or `Supports` runs has no
+// transaction of its own, so it cannot call what needs one (24.6, 11.9);
+// a `RequiresNew` one has.
+
+import sql
+
+@Requires(sql.openTransaction)
+fun note(): Result<Unit> = Ok(())
+
+class Service(db: sql.Database) {
+    @Transactional(propagation = Propagation.RequiresNew)
+    pub fun apart(): Result<Unit> = note()
+
+    @Transactional(propagation = Propagation.NotSupported)
+    pub fun outside(): Result<Unit> = note()
+
+    @Transactional(propagation = Propagation.Never)
+    pub fun never(): Result<Unit> = note()
+
+    @Transactional(propagation = Propagation.Supports)
+    pub fun either(): Result<Unit> = note()
+}
+
+fun main() {
+}

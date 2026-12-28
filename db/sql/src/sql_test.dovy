@@ -225,6 +225,31 @@ test "select for update makes a concurrent update wait, and it sees the committe
     db.close()
 }
 
+test "lock_timeout ends a statement that waits for a lock" {
+    let db = open("lock-timeout")
+    let schema = Schema()
+    let a = Session(db, schema)
+    ok(a, "create table stock (item text primary key, n int)")
+    ok(a, "insert into stock values ('pen', 5), ('ink', 5)")
+    ok(a, "begin")
+    ok(a, "update stock set n = 4 where item = 'pen'")
+    let b = Session(db, schema)
+    assert code(b, "set lock_timeout = 'soon'") == "22023"
+    ok(b, "set lock_timeout = '20ms'")
+    assert q(b, "show lock_timeout") == ["20ms"]
+    assert code(b, "update stock set n = 1 where item = 'pen'") == "55P03"
+    ok(b, "begin")
+    ok(b, "update stock set n = 1 where item = 'ink'")
+    ok(b, "set lock_timeout = 30")
+    assert code(b, "select n from stock where item = 'pen' for update") == "55P03"
+    ok(b, "rollback")
+    ok(a, "commit")
+    ok(b, "reset lock_timeout")
+    ok(b, "update stock set n = n - 1 where item = 'pen'")
+    assert q(b, "select n from stock order by item") == ["5", "3"]
+    db.close()
+}
+
 test "a select for update that waited returns the row as the other transaction committed it" {
     let db = open("for-update-reread")
     let schema = Schema()
