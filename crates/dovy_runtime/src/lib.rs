@@ -424,6 +424,12 @@ static EXITING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool:
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_effect_new() {
     EFFECTFUL.fetch_add(1, Ordering::Relaxed);
+    cycles::close_waiting();
+}
+
+/// Whether any such object exists.
+pub(crate) fn to_close() -> bool {
+    EFFECTFUL.load(Ordering::Relaxed) != 0
 }
 
 /// Such an object was destroyed.

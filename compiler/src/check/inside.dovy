@@ -15,7 +15,7 @@
 
 import types.{Type, TypeKind, NEVER, UNIT, ERROR, BOOL}
 import hir.{AdtKind, RECEIVER_AT, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
-import hir.{partsOf, implementedConds, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
+import hir.{partsOf, implementedConds, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, onlyTaken, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
 
 // The members of collections that compare what they are given with what they
@@ -66,6 +66,9 @@ extend BodyCk {
         walk.visit(body.root, if ty(body.root) == def.ret then walk.ret else OPEN_WITHIN)
     }
 }
+
+// The type arguments written at a call, with their conditions.
+internal value TargsWritten(internal types: List<Type>, internal wholes: List<Within>)
 
 class InsideWalk(ck: BodyCk) {
     internal var locals: Map<Int, Within> = [:]
@@ -609,7 +612,12 @@ class InsideWalk(ck: BodyCk) {
 
     fun call(x: Expr, want: Within): Within {
         let program = ck.program
-        let func = x.a
+        let written = ck.targsWritten[(x.start, x.end, x.a)]
+        let expanded = ck.ck.reflective.containsKey(x.a) or ck.ck.expansions.containsKey(x.a)
+        // The expansion for the types written is held to what its template
+        // says of them.
+        let made = if written != null then ck.ck.expansions[x.a] else null
+        let func = made?.template ?? x.a
         let def = program.funcs[func]
         var bound: List<WithinBind> = []
         if x.b >= 0 {
@@ -626,7 +634,6 @@ class InsideWalk(ck: BodyCk) {
             bound = self.received(def, r.ty, got)
         }
         // A body expanded for each type could make a value of it.
-        let expanded = ck.ck.reflective.containsKey(func) or ck.ck.expansions.containsKey(func)
         var free: List<Int> = []
         for p in def.generics {
             if not bound.any({ b -> b.param == p }) {
@@ -636,14 +643,19 @@ class InsideWalk(ck: BodyCk) {
         // What is asked of the result says what the others stand for.
         var asked: List<WithinFound> = []
         program.bindWithin(def.ret, want, &asked, true)
-        let written = ck.targsWritten[(x.start, x.end, func)]
+        var told = false
         for p in free {
             var what = OPEN_WITHIN
             // `emit<Port>(n)`: what it stands for is written.
-            let given = written?[def.generics.indexOf(p) ?? -1]
-            if expanded or not (def.kind == FuncKind.Ctor or program.onlyRead(p)) {
+            let at = def.generics.indexOf(p) ?? -1
+            let given = written?.wholes?[at]
+            let fixed = expanded or not (def.kind == FuncKind.Ctor or program.onlyRead(p))
+            if fixed and given != null and not given.isNone and program.onlyTaken(def, p) {
+                told = true
+                what = given
+            } else if fixed {
                 if given != null and not given.isNone {
-                    ck.targsNotChecked(x.start, x.end)
+                    ck.makesUnchecked(x, def, written?.types?[at] ?? ERROR, given)
                 }
                 what = Within()
             } else if given != null {
@@ -664,7 +676,7 @@ class InsideWalk(ck: BodyCk) {
         for (i, p) in def.params.indexed() {
             // `print(box)`: the prelude only reads what it is given whole.
             // Any value can be looked for in a list of ports.
-            let shown = expanded and isStd and p.ty.kind == TypeKind.Param
+            let shown = expanded and not told and isStd and p.ty.kind == TypeKind.Param
             let isAny = shown or (isStd and self.onlyLooks(def, p.ty))
             to.add(AskedType(p.ty, if isAny then OPEN_WITHIN else program.paramParts[func * 4096 + i] ?? Within()))
             if p.isInout {

@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Handlers of an HTTP/2 connection (chapter 17.5) that end at the same
+// moment, that end while the client closes the connection, and that end one
+// after the other: each answer leaves as soon as it is there. Frames are
+// written by hand, in the clear.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+shared class Made() {
+    var count = 0
+
+    pub fun one() {
+        count += 1
+    }
+
+    pub get soFar: Int = count
+}
+
+fun frame(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(payload.count >> 16)).add(
+        u8((payload.count >> 8) & 255),
+    ).add(u8(payload.count & 255))
+    out.add(u8(kind)).add(u8(flags))
+    out.addU32(stream, true)
+    out.addBytes(payload)
+    return out.toBytes()
+}
+
+fun number(n: Int): Bytes = ByteBuffer().addU32(n, true).toBytes()
+
+// `GET` of a short path.
+fun get(stream: Int, path: String): Bytes {
+    let block = ByteBuffer()
+    block.add(u8(0x82)).add(u8(0x86)).add(u8(0x04)).add(u8(path.byteCount))
+    block.addText(path)
+    return frame(1, 5, stream, block.toBytes())
+}
+
+// Reads until `n` more streams have ended: how many did.
+fun ends(conn: TcpStream, n: Int): Result<Int, NetError> {
+    var got = Bytes.empty()
+    var ended = 0
+    while ended < n {
+        let more = conn.read()?
+        if more.isEmpty {
+            break
+        }
+        got = got + more
+        var at = 0
+        while at + 9 <= got.count and at + 9 + (got.readU32(at, true) >> 8) <= got.count {
+            let size = got.readU32(at, true) >> 8
+            if got[at + 3] == u8(0) {
+                if Int(got[at + 4]) & 1 == 1 {
+                    ended += 1
+                }
+            }
+            at += 9 + size
+        }
+        got = got.drop(at)
+    }
+    return Ok(ended)
+}
+
+// What a client sends first, then `n` requests of `path`.
+fun hello(n: Int, path: String): Bytes {
+    let out = ByteBuffer()
+    out.addText("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    out.addBytes(frame(4, 0, 0, Bytes.empty()))
+    for i in 0..<n {
+        out.addBytes(get(2 * i + 1, path))
+    }
+    return out.toBytes()
+}
+
+fun main(): Result<Unit, HttpError> {
+    let arrived = Made()
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let router = Router().get("/together") { req ->
+        // The handlers of one round end once all 100 are here.
+        arrived.one()
+        let round = (arrived.soFar + 99) / 100
+        while arrived.soFar < round * 100 {
+            sleep(1ms)
+        }
+        Response.text("all")
+    }.get("/soon") { req ->
+        sleep(3ms)
+        Response.text("soon")
+    }.get("/now") { req -> Response.text("now") }
+    let serving = async { server.serve(router, connections = 42) }
+
+    // 100 at a time, five times over one connection.
+    let conn = TcpStream.connect("127.0.0.1", port).orFail("connect")
+    conn.write(hello(100, "/together")).orFail("write")
+    var together = ends(conn, 100).orFail("read")
+    for round in 1..4 {
+        let more = ByteBuffer()
+        for i in 0..<100 {
+            more.addBytes(get(2 * (round * 100 + i) + 1, "/together"))
+        }
+        conn.write(more.toBytes()).orFail("write")
+        together += ends(conn, 100).orFail("read")
+    }
+    print("$together together")
+
+    // One after the other.
+    var alone = 0
+    for i in 500..<700 {
+        conn.write(get(2 * i + 1, "/now")).orFail("write")
+        alone += ends(conn, 1).orFail("read")
+    }
+    print("$alone alone")
+    conn.close()
+
+    // The client leaves while 20 handlers end: before, during and after.
+    for k in 0..<40 {
+        let leaving = TcpStream.connect("127.0.0.1", port).orFail("connect")
+        leaving.write(hello(20, "/soon")).orFail("write")
+        sleep(Duration(k * 150000))
+        leaving.close()
+    }
+
+    // The server still answers.
+    let last = TcpStream.connect("127.0.0.1", port).orFail("connect")
+    last.write(hello(1, "/soon")).orFail("write")
+    print("${ends(last, 1).orFail("read")} after them")
+    last.close()
+    (await serving)?
+    print("served")
+    return Ok(Unit)
+}
