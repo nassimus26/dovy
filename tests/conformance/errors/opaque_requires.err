@@ -39,7 +39,7 @@ error: `search` requires `isOrdered(xs)`, which is not known here
 51 |     print(search([2, 1], 1))
    |           ^^^^^^^^^^^^^^^^^
    |
-help: keep each argument in a `let`, and test `isOrdered(xs)` on them before the call
+help: keep each argument in a variable, and test `isOrdered(xs)` on them before the call
 error: `search` requires `isOrdered(xs)`, which only the program tests, so `search` is not used as a value
   --> opaque_requires.dovy:52:18
    |

@@ -536,6 +536,27 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7</div></div>
 <details class="deep"><summary>Read more</summary>
+<p>A trait states a clause once, for every type that implements it. It may name the fields in the trait's header:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Stock(pub count: Int) {
+    fun take(n: Int): Int
+        requires 0 &lt; n and n &lt;= count
+        ensures result &gt;= 0
+}
+
+value Shelf(count: Int) : Stock(count) {
+    fun take(n: Int): Int = count - n
+}
+
+fun halve(s: any Stock): Int
+    requires s.count &gt; 1
+{
+    return s.take(s.count / 2)
+}
+
+fun main() {
+    print(halve(Shelf(9)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+5</div></div>
 <p>A clause can also ask whether a <code>Bool</code> is true, or whether a value is <code>null</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun price(cents: Int, member: Bool, discount: Int): Int
     requires discount == 0 or member
@@ -621,6 +642,28 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 2</div></div>
 <p>The compiler never runs <code>isOrdered</code> behind your back. Calling <code>find</code> without the test is an error, so the cost of the test is always in your code.</p>
+<p>A function that puts a list in order can promise it, and then the caller needs no test:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun isOrdered(xs: List&lt;Int&gt;): Bool = xs == xs.sorted()
+
+fun order(xs: inout List&lt;Int&gt;)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+
+fun least(xs: List&lt;Int&gt;): Int?
+    requires isOrdered(xs)
+{
+    return xs.first
+}
+
+fun main() {
+    var ages = [47, 18, 31]
+    order(&amp;ages)
+    print(least(ages))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+18</div></div>
+<p>The promise is tested once, where <code>order</code> ends.</p>
 <h3 id="a-step-that-must-come-first">A step that must come first</h3>
 <p>A <strong>named fact</strong> says that something was done to a value. Here, only <code>pay</code> gives <code>Paid</code>, and <code>ship</code> asks for it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(id: Int, total: Int, note: String = "")

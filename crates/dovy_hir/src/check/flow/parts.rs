@@ -82,19 +82,15 @@ impl Parts {
                 }
                 continue;
             }
-            match ck.kind(e) {
-                ExprKind::Call { func, receiver, args, .. } => {
-                    let on = ck.cx.hir.funcs[func.0 as usize].params.len();
-                    let all: Vec<_> =
-                        receiver.iter().map(|r| (on, ck.object_of(*r))).chain(args.iter().copied()).collect();
-                    for n in ck.cx.hir.contracts.get(func).into_iter().flatten().flat_map(|c| &c.named) {
-                        let Some(a) = all.iter().find(|a| Some(a.0) == n.param) else { continue };
-                        if let Some((l, path)) = path_of(ck, seen_as(ck, a.1, n.asks)) {
-                            ask(l, below(&path, n));
-                        }
+            if let ExprKind::Call { func, receiver, args, .. } = ck.kind(e) {
+                let on = ck.cx.hir.funcs[func.0 as usize].params.len();
+                let all: Vec<_> = receiver.iter().map(|r| (on, ck.object_of(*r))).chain(args.iter().copied()).collect();
+                for n in ck.cx.hir.contracts.get(func).into_iter().flatten().flat_map(|c| &c.named) {
+                    let Some(a) = all.iter().find(|a| Some(a.0) == n.param) else { continue };
+                    if let Some((l, path)) = path_of(ck, seen_as(ck, a.1, n.asks)) {
+                        ask(l, below(&path, n));
                     }
                 }
-                _ => {}
             }
         }
         for p in ck.pledges.values() {
