@@ -64,11 +64,9 @@ value Spec(name: String, short: String, kind: Int, positional: Bool, required: B
 pub fun parse<T>(args: List<String>, program: String = "program"): Result<T, CliError> {
     let specs = specsOf<T>()
     let given = read(args, specs, program, helpOf<T>())?
-    let (out, found) = validation.decoded<T, CliError> { made(given, specs) }?
-    if found.count > 0 {
-        return Err(CliError(CliErrorKind.Usage, found.map { "${describe(specs, optionName(it.path))}: ${it.message}" }.join("; ")))
-    }
-    return Ok(out)
+    return validation.decode<T, CliError>({ found ->
+        CliError(CliErrorKind.Usage, found.map { "${describe(specs, optionName(it.path))}: ${it.message}" }.join("; "))
+    }) { made(given, specs) }
 }
 
 // A `T` of the texts given for its fields.

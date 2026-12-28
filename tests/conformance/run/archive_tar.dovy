@@ -57,7 +57,11 @@ fun main() {
     }
     print("same long path: ${back[3].path == long}; through gzip: ${(archive.readTar(compress.gunzip(compress.gzip(tar)).ok() ?? fail("gunzip")).ok() ?? fail("read")).count}")
 
-    let dest = fs.join(os.tempDir(), "dovy-archive-${__wallNanos()}")
+    // In a directory of the test's own, so that what is beside it is known.
+    let base = fs.join(os.tempDir(), "dovy-archive-${__wallNanos()}")
+    _ = fs.removeAll(base)
+    fs.createDir(base).ok() ?? fail("create $base")
+    let dest = fs.join(base, "dest")
     let n = archive.unpackTar(tar, dest, strip = 1).ok() ?? fail("unpackTar")
     print("unpacked: $n")
     print("README: ${fs.readText(fs.join(dest, "README")).ok() ?? "?"}".trim())
@@ -73,7 +77,7 @@ fun main() {
     print(refused([TarEntry("/abs.txt", data = "x".bytes())], dest))
     print(refused([TarEntry("a/b", TarKind.Link, linkTarget = "../../out")], dest))
     print(refused([TarEntry("copy", TarKind.HardLink, linkTarget = "missing")], dest))
-    print("outside: ${fs.exists(fs.join(os.tempDir(), "out.txt"))}")
+    print("outside: ${fs.exists(fs.join(base, "out.txt"))}")
     if not WINDOWS {
         // A trusted archive may link outside; still nothing is written through.
         let trusted = [TarEntry("t/tmp", TarKind.Link, linkTarget = os.tempDir()), TarEntry("t/tmp/x.txt", data = "x".bytes())]
@@ -111,4 +115,5 @@ fun main() {
 
     clear(dest)
     print("done: ${not fs.exists(dest)}")
+    fs.removeDir(base).ok() ?? fail("something is left beside $dest")
 }

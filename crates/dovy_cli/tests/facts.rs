@@ -131,8 +131,9 @@ fn the_code_behind_a_settled_test_is_left_out() {
     let built = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["build", program, "-o"]).arg(&out).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let binary = std::fs::read(&out).unwrap();
+    // The space tells the texts of the program from the runtime's `DEADLOCKED`.
     let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
-    assert!(holds("live noisy or") && !holds("DEAD"));
+    assert!(holds("live noisy or") && !holds("DEAD "));
     std::fs::remove_file(&out).unwrap();
 }
 

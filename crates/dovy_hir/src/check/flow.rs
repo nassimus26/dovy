@@ -1809,13 +1809,14 @@ impl Flow<'_, '_> {
         let number = self.measured(whole);
         let what = v.or_else(|| number.then(|| self.unnamed(ask.value, ty)));
         let goal = what.as_ref().and_then(|w| self.asked(ask.cond, w));
-        let decided = !numeric || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
+        // Code that no path reaches breaks nothing.
+        let decided = !numeric || !self.st.live || goal.as_ref().is_some_and(|g| self.st.facts.prove(g).proved);
         let given = self.opaque.given.get(&ask.value).copied();
         let said = if opaque { self.opaque_asked(ask.cond, given, what.as_ref()) } else { Vec::new() };
         let known = !self.st.live || said.iter().all(|g| g.as_ref().is_some_and(|g| self.st.knows(g)));
         let proved = decided && known;
         if self.trying == 0 && self.ck.reports() {
-            self.listed = self.list(ask, goal.as_ref().filter(|_| numeric), &said, proved);
+            self.listed = self.list(ask, goal.as_ref().filter(|_| numeric && self.st.live), &said, proved);
         }
         let never = !decided && goal.as_ref().is_some_and(|g| self.st.facts.refutes(g));
         if self.trying == 0 {
@@ -2159,9 +2160,12 @@ impl Flow<'_, '_> {
         label: &str,
     ) -> bool {
         let opaque = goal.as_ref().filter(|g| is_opaque(g));
-        let proved = goal.as_ref().is_some_and(|g| self.st.knows(g));
+        // Code that no path reaches breaks nothing.
+        let dead = !self.st.live;
+        let proved = dead || goal.as_ref().is_some_and(|g| self.st.knows(g));
         if self.trying == 0 && self.ck.reports() {
             let (proved, facts, limit) = match opaque {
+                _ if dead => (true, Vec::new(), ""),
                 Some(g) => (proved, self.said_of(g), ""),
                 None => self.reasons(goal.as_ref()),
             };

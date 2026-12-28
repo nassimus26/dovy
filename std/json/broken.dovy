@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import encoding.codec
+import validation
+import validation.{Violation}
+
+// Everything that `v` breaks, read as a `T`, once a value in it could not
+// be made (32.2): each field is read by itself, so that one that cannot be
+// made hides nothing of the others. What cannot be read at all is passed
+// over. The paths are those of a violation, under `path`.
+fun brokenIn<T, F: Int>(v: JsonValue, path: String, out: inout List<Violation>) {
+    comptime if T.kind == Nullable {
+        match v {
+            JsonValue.Null -> {}
+            else -> brokenIn<T.inner, F>(v, path, &out)
+        }
+    } else if T.name == "List" or T.name == "Set" {
+        match v {
+            JsonValue.Array(items) -> {
+                for (k, item) in items.indexed() {
+                    comptime for a in T.typeArgs {
+                        brokenIn<a.type, F>(item, "$path[$k]", &out)
+                    }
+                }
+            }
+            else -> {}
+        }
+    } else if T.name == "Map" {
+        match v {
+            JsonValue.Object(members) -> {
+                for m in members {
+                    var second = false
+                    comptime for a in T.typeArgs {
+                        if second {
+                            brokenIn<a.type, F>(m.value, "$path[${m.key}]", &out)
+                        }
+                        second = true
+                    }
+                }
+            }
+            else -> {}
+        }
+    } else if T.kind == Enum {
+        match v {
+            JsonValue.Object(members) -> {
+                comptime for variant in T.variants {
+                    comptime if variant.hasFields {
+                        if members.count == 1 and members[0].key == variant.name {
+                            comptime for f in variant.fields {
+                                let m = members[0].value.get(f.name)
+                                if m != null {
+                                    brokenIn<f.type, F>(m, validation.__join(path, f.name), &out)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {}
+        }
+    } else if T.kind == Tuple {
+        match v {
+            JsonValue.Array(items) -> {
+                var k = 0
+                comptime for f in T.fields {
+                    if k < items.count {
+                        brokenIn<f.type, F>(items[k], validation.__join(path, f.name), &out)
+                    }
+                    k += 1
+                }
+            }
+            else -> {}
+        }
+    } else if T.kind == Value or T.kind == Class {
+        comptime for f in T.fields {
+            comptime if not f.skips(F, Direction.Decode) {
+                let m = memberFor<T>(v, fieldName<T>(f.annotation<Name>()?.name ?? f.name))
+                if m != null {
+                    let from = out.count
+                    comptime if not f.hasCodec(F) {
+                        brokenIn<f.type, F>(m, validation.__join(path, f.name), &out)
+                    }
+                    if out.count == from {
+                        let (one, noted) = validation.__tried<Result<f.type, DecodeError>> {
+                            comptime if f.hasCodec(F) {
+                                coded(f.readWith(F, codec.Reader(codec.__format(F), datumOf(m))), "")
+                            } else {
+                                read<f.type, F>(m, "")
+                            }
+                        }
+                        if one == null {
+                            validation.__place(&out, path, f.name, noted)
+                        } else {
+                            match one[0] {
+                                Ok(x)  -> {
+                                    validation.__place(&out, path, "", validation.__told { f.__told(x) })
+                                    validation.__place(&out, path, "", validation.__ruled<T, f.type, f.index>(x, []))
+                                    validation.__place(&out, path, f.name, validation.violations(x))
+                                }
+                                Err(_) -> {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The member `key` of `v`, or `v` itself for a value of one field written
+// as that field.
+fun memberFor<T>(v: JsonValue, key: String): JsonValue? {
+    let m = v.get(key)
+    comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
+        return m ?? v
+    } else {
+        return m
+    }
+}
+
+// What `v` breaks as a `T`: found part by part, or as `noted` tells when
+// the parts say nothing.
+internal fun allBroken<T, F: Int>(v: JsonValue, noted: List<Violation>): List<Violation> {
+    comptime if T.hasConditions {
+        var out: List<Violation> = []
+        brokenIn<T, F>(v, "", &out)
+        return if out.count > 0 { out } else { noted }
+    } else {
+        return noted
+    }
+}

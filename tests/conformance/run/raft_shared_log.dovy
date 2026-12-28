@@ -51,6 +51,9 @@ fun open(base: String, i: Int): SharedLog =
 
 fun main() {
     let base = "/tmp/dovy-shared-${__wallNanos()}"
+    // The interpreter's clock starts at the same instant on every run, so
+    // a run that was stopped can have left this directory.
+    _ = fs.removeAll(base)
     // Node 3's group 2 first had a log of its own.
     let own = FileLog.open("$base/n3/group-2", [1, 2, 3]).ok() ?? fail("own log")
     own.close()
@@ -97,4 +100,5 @@ fun main() {
     print("an erased group comes back empty: ${(again.group(2).ok() ?? fail("erased")).lastIndex() == 0}")
     print("the other group is kept: ${(again.group(1).ok() ?? fail("kept")).lastIndex() == nodes[0].status().lastIndex}")
     again.close()
+    _ = fs.removeAll(base)
 }

@@ -302,21 +302,18 @@ fun build<T>(g: Gathered): Result<T, ConfigError> {
     let tree = without(g.tree, "dovy")
     let root = rootOf<T>()
     let inner = at(tree, root, 0) ?? JsonValue.Object([])
-    let made = validation.decoded<T, DecodeError> { json.__fromTree<T, 8>(inner, check = false) }
-    let (out, found) = match made {
-        Ok(r) -> r
-        Err(e) -> {
+    return json.__fromTreeOr<T, 8, ConfigError>(
+        inner,
+        [],
+        { found -> ConfigError(found.map { g.located(rooted(root, it.path), it.message) }) },
+        { e ->
             // The reason may quote the value, which a hidden setting never shows.
             let path = rooted(root, e.path)
             let plain = if path.startsWith("\$.") { path.drop(2) } else { path }
             let reason = if e.reason != "missing" and g.hidden(plain) { "the value cannot be read" } else { e.reason }
-            return Err(ConfigError([g.located(path, reason)]))
-        }
-    }
-    if found.count > 0 {
-        return Err(ConfigError(found.map { g.located(rooted(root, it.path), it.message) }))
-    }
-    return Ok(out)
+            ConfigError([g.located(path, reason)])
+        },
+    )
 }
 
 // A decoder's or validator's path (`$.pool.maxSize`) under the root.

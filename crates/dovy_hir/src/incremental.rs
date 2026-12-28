@@ -445,13 +445,16 @@ impl Session {
 /// previous check to mean the same.
 fn declared(hir: &Hir) -> Vec<String> {
     let mut out = identities(hir);
-    out.push(format!("{} {} {}", hir.params.len(), hir.adts.len(), hir.traits.len()));
+    // `T.hasConditions` reads whether a field has a condition, anywhere.
+    out.push(format!("{} {} {} {}", hir.params.len(), hir.adts.len(), hir.traits.len(), hir.field_conds));
     out
 }
 
-/// The types and traits a check declared, in the order of their ids.
+/// The types and traits a check declared, in the order of their ids, and
+/// whether a field of one has a condition.
 fn types(hir: &Hir) -> Vec<String> {
-    hir.adts.iter().map(|a| a.name.clone()).chain(hir.traits.iter().map(|t| format!("trait {}", t.name))).collect()
+    let traits = hir.traits.iter().map(|t| format!("trait {}", t.name));
+    hir.adts.iter().map(|a| a.name.clone()).chain(traits).chain([format!("{}", hir.field_conds)]).collect()
 }
 
 /// Each function's identity across checks: its name, and how many
