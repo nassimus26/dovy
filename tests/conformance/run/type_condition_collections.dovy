@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Aliases of types with conditions inside, variadic parameters, generic
+// functions and collections of the prelude (chapter 32.2). The last line
+// adds what is not a `Port`, which fails.
+
+type Port = Int where it >= 1 and it <= 65535
+type Ports = List<Port>
+type Few = List<Port> where it.count <= 3
+type Handler = (Port) -> Int
+type Table<K> = Map<K, Port>
+fun number(p: Port): Int = p
+fun read(t: String): Int = t.toInt() ?? 0
+fun push<T>(xs: inout List<T>, x: T) { xs.add(x) }
+fun all(ports: Port...): Int = ports.count
+fun few(xs: Few): Ports = xs
+fun run(h: Handler, xs: Ports): Int = xs.map(h).sum()
+enum Shape { Open(ports: List<Port>)
+    Closed(last: Port?)
+    None }
+value Range2(pub let from: Port, pub let rest: List<Port>)
+fun open(s: Shape): Int = match s {
+    Open(ps) -> ps.map { number(it) }.sum()
+    Closed(p) -> if p == null { 0 } else { number(p) }
+    None -> -1
+}
+fun List<T>.second<T>(): T? = if count > 1 { self[1] } else { null }
+fun this_<T>(xs: List<T>, i: Int): T = xs[i]
+fun main() {
+    var ports: List<Port> = [80]
+    push(&ports, 443)
+    print(ports.contains(read("0")))
+    print(ports.indexOf(443))
+    print(all(1, read("2"), 3))
+    print(few([1, 2]))
+    print(run({ it + 1 }, [1, 2, 3]))
+    print(open(Shape.Open([1, 2])))
+    print(open(Shape.Closed(7)))
+    print(open(Shape.None))
+    let t: Table<String> = ["a": 3]
+    print(t["a"] ?? 0)
+    let r = Range2(1, [2])
+    print(r.rest)
+    let s: Port? = ports.second()
+    print(s ?? 0)
+    let grouped = ports.groupBy { it % 2 }
+    for (k, v) in grouped { for p in v { print(number(p)) } }
+    let sorted: Ports = ports.sortedBy { -it }
+    print(sorted)
+    let task = async { let q: Port = 5
+        q }
+    print(number(await task))
+    let byPort: Map<Port, String> = [80: "http"]
+    print(byPort[read("0")] ?? "none")
+    let xs: Ports = ports.reversed()
+    print(xs)
+    match ports {
+        [first, ...rest] -> {
+            print(number(first))
+            let more: Ports = rest
+            print(more)
+        }
+        else -> print("none")
+    }
+    let set: Set<Port> = Set.of([1])
+    print(set.count)
+    push(&ports, read("0"))
+}

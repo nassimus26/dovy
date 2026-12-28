@@ -1,0 +1,265 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The values inside a value, tested one by one (chapter 32.2): a decoder
+// that reads a `List<Port>` tests each port it read before it makes the
+// value with that field, and tells which one breaks its condition. It
+// follows crates/dovy_hir/src/check/each.rs.
+
+import types.{Type, TypeKind, UNIT, BOOL, STR, INT, ERROR}
+import hir.{AdtKind, Within, partsOf, bindingsOf, withBound}
+
+// A piece of the place of a value: a text, or the value of a local between
+// brackets.
+value PlaceStep(text: String, local: Int = -1)
+
+// What is done with a value that does not meet its condition: the local
+// `met` becomes `false`, or a decoder is told of the place `path` in the
+// field `part`.
+value EachAct(met: Int, path: List<PlaceStep>, part: FieldPart?) {
+    internal fun inside(step: PlaceStep): EachAct {
+        var to = path
+        to.add(step)
+        return EachAct(met, to, part)
+    }
+}
+
+// A list held in a local, with its type and that of its elements.
+value HeldList(local: Int, ty: Type, elem: Type)
+
+extend BodyCk {
+    // `{ var met = true; for x in v { ... met = false }; met }`, which
+    // fails where no decoder is told; -1 when it cannot be made.
+    internal fun eachMeets(v: Int, t: Type, w: Within, start: Int, end: Int): Int {
+        let collects = ck.validationFunc("__collects")
+        let c = w.anyCond()
+        if collects < 0 or c < 0 {
+            return -1
+        }
+        let met = temp(BOOL)
+        body.locals[met].mutable = true
+        var stmts = [Stmt(S_LET, met, self.boolExpr(true, start, end), -1)]
+        for s in self.each(v, t, w, EachAct(met, [], null), start, end) {
+            stmts.add(s)
+        }
+        let read = self.localExpr(met, start, end)
+        let told = self.plainCall(collects, [], BOOL, start, end)
+        let either = alloc(E_LOGIC, BOOL, start, end)
+        either.c = 1
+        either.a = read
+        either.b = told
+        let fine = body.exprs.count - 1
+        let shown = ck.cx.shownWithin(t, w)
+        let text = self.strExpr(
+            "this is not a `$shown`: a value in it does not meet `${program.conds[c].text}`",
+            start,
+            end,
+        )
+        let fails = alloc(E_BUILTIN, UNIT, start, end)
+        fails.a = BI_REQUIRE
+        fails.items = [fine, text]
+        stmts.add(exprStmt(body.exprs.count - 1))
+        let tail = self.localExpr(met, start, end)
+        let whole = alloc(E_BLOCK, BOOL, start, end)
+        whole.stmts = stmts
+        whole.a = tail
+        return body.exprs.count - 1
+    }
+
+    // Tells a decoder of each value inside `v`, the field `part`, that
+    // breaks its condition.
+    internal fun eachNoted(
+        part: FieldPart,
+        v: Int,
+        t: Type,
+        w: Within,
+        start: Int,
+        end: Int,
+    ): List<Stmt> =
+        self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part), start, end)
+
+    fun each(v: Int, t: Type, w: Within, act: EachAct, start: Int, end: Int): List<Stmt> {
+        var out: List<Stmt> = []
+        if w.own >= 0 {
+            let once = self.testedOnce(v, t, w.own, act, start, end)
+            if once != null {
+                out.add(once)
+            }
+        }
+        if w.parts.isEmpty {
+            return out
+        }
+        let inner = types.inner(t)
+        if inner != null {
+            let some = alloc(E_IS_NULL, BOOL, start, end)
+            some.flag = true
+            let someId = body.exprs.count - 1
+            some.a = self.localExpr(v, start, end)
+            let of = self.localExpr(v, start, end)
+            let held = alloc(E_NON_NULL, inner, start, end)
+            held.a = of
+            let heldId = body.exprs.count - 1
+            let local = temp(inner)
+            var stmts = [Stmt(S_LET, local, heldId, -1)]
+            for s in self.each(local, inner, w.part(0), act, start, end) {
+                stmts.add(s)
+            }
+            out.add(self.whenDone(someId, stmts, start, end))
+            return out
+        }
+        let adt = types.adtOf(t)
+        let of = program.partsOf(t)
+        if adt >= 0 and adt == program.collections[0] {
+            return self.eachElement(HeldList(v, t, of[0]), w.part(0), null, act, start, end)
+        }
+        if adt >= 0 and adt == program.collections[1] {
+            let keys = self.memberOf(self.localExpr(v, start, end), "keys", start, start, end)
+            let all = HeldList(temp(ty(keys)), ty(keys), of[0])
+            out.add(Stmt(S_LET, all.local, keys, -1))
+            for s in self.eachElement(all, w.part(0), null, act, start, end) {
+                out.add(s)
+            }
+            if not w.part(1).isNone {
+                let values =
+                    self.memberOf(self.localExpr(v, start, end), "values", start, start, end)
+                let held = HeldList(temp(ty(values)), ty(values), of[1])
+                out.add(Stmt(S_LET, held.local, values, -1))
+                for s in self.eachElement(held, w.part(1), all, act, start, end) {
+                    out.add(s)
+                }
+            }
+            return out
+        }
+        if adt >= 0 and program.adts[adt].kind == AdtKind.Value {
+            let bound = program.bindingsOf(t, w)
+            for (i, f) in program.adts[adt].fields.indexed() {
+                // What the field asks for itself holds since it was made.
+                let asked = program.withBound(f.ty, Within(), bound)
+                if asked.isNone {
+                    continue
+                }
+                let ft = types.subst(f.ty, self.adtSubst(t))
+                let base = self.localExpr(v, start, end)
+                let field = alloc(E_FIELD, ft, start, end)
+                field.a = base
+                field.b = i
+                let fieldId = body.exprs.count - 1
+                let local = temp(ft)
+                out.add(Stmt(S_LET, local, fieldId, -1))
+                for s in self.each(
+                    local,
+                    ft,
+                    asked,
+                    act.inside(PlaceStep(".${f.name}")),
+                    start,
+                    end,
+                ) {
+                    out.add(s)
+                }
+            }
+            return out
+        }
+        // Said once, where the value is tested.
+        if act.met < 0 {
+            return out
+        }
+        error(
+            start,
+            "a decoder cannot test what is inside a `${ck.cx.shownWithin(t, w)}`",
+            end,
+            "it tests what is in a list, a map, a tuple, a value or a nullable type: write the base type here",
+        )
+        return out
+    }
+
+    fun countExpr(n: Int, start: Int, end: Int): Int {
+        alloc(E_LIT, INT, start, end).lit = Lit(L_INT, n, "")
+        return body.exprs.count - 1
+    }
+
+    // `if cond { stmts }`.
+    fun whenDone(cond: Int, stmts: List<Stmt>, start: Int, end: Int): Stmt {
+        let block = alloc(E_BLOCK, UNIT, start, end)
+        block.stmts = stmts
+        block.a = -1
+        let blockId = body.exprs.count - 1
+        let choice = alloc(E_IF, UNIT, start, end)
+        choice.a = cond
+        choice.b = blockId
+        choice.c = -1
+        return exprStmt(body.exprs.count - 1)
+    }
+
+    // The elements of the list `of`, with their conditions; `keys` are
+    // those of the map it is the values of.
+    fun eachElement(of: HeldList, w: Within, keys: HeldList?, act: EachAct, start: Int, end: Int): List<Stmt> {
+        if w.isNone {
+            return []
+        }
+        let item = temp(of.elem)
+        let at = temp(INT)
+        body.locals[at].mutable = true
+        var stmts: List<Stmt> = []
+        var place = at
+        let get = ck.cx.member(program.collections[0], "get")
+        if keys != null and act.met < 0 and get != null {
+            let recv = self.localExpr(keys.local, start, end)
+            let index = self.localExpr(at, start, end)
+            let read = alloc(E_CALL, keys.elem, start, end)
+            read.a = get.id
+            read.b = recv
+            read.items = [index]
+            read.places = [0]
+            read.tys = [keys.elem]
+            let readId = body.exprs.count - 1
+            place = temp(keys.elem)
+            stmts.add(Stmt(S_LET, place, readId, -1))
+        }
+        for s in self.each(item, of.elem, w, act.inside(PlaceStep("", place)), start, end) {
+            stmts.add(s)
+        }
+        let one = self.countExpr(1, start, end)
+        stmts.add(Stmt(S_COMPOUND, self.localExpr(at, start, end), one, B_ADD))
+        let block = alloc(E_BLOCK, UNIT, start, end)
+        block.stmts = stmts
+        block.a = -1
+        let blockId = body.exprs.count - 1
+        let zero = self.countExpr(0, start, end)
+        let list = self.localExpr(of.local, start, end)
+        let loop = alloc(E_FOR_EACH, UNIT, start, end)
+        loop.c = item
+        loop.a = list
+        loop.b = blockId
+        return [Stmt(S_LET, at, zero, -1), exprStmt(body.exprs.count - 1)]
+    }
+
+    fun testedOnce(v: Int, t: Type, c: Int, act: EachAct, start: Int, end: Int): Stmt? {
+        let cond = program.conds[c]
+        let test = self.testOf(v, t, cond, start, end)
+        let part = act.part
+        if part == null {
+            let no = self.boolExpr(false, start, end)
+            let target = self.localExpr(act.met, start, end)
+            let broken = alloc(E_UNARY, BOOL, start, end)
+            broken.a = test
+            broken.b = U_NOT
+            return self.whenDone(body.exprs.count - 1, [Stmt(S_ASSIGN, target, no, -1)], start, end)
+        }
+        var items: List<Int> = []
+        var texts: List<String> = []
+        for step in act.path {
+            if step.local < 0 {
+                items.add(-1)
+                texts.add(step.text)
+                continue
+            }
+            let read = self.localExpr(step.local, start, end)
+            items.addAll([-1, read, -1])
+            texts.addAll(["[", "", "]"])
+        }
+        let name = alloc(E_INTERP, STR, start, end)
+        name.items = items
+        name.texts = texts
+        return self.noteUnmetAt(body.exprs.count - 1, part, v, t, test, cond, start, end)
+    }
+}

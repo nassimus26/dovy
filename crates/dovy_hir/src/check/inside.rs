@@ -1,0 +1,793 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The conditions inside the types of a body (chapter 32.2): an element of
+//! a `List<Port>` is a `Port`, what an `(Int) -> Port` gives is one, and
+//! what is added to the first or given to a `(Port) -> Int` must be one.
+//!
+//! A type is the same with and without them, so they are followed once the
+//! body is checked, from each value to where it goes: [`Walk::visit`] is
+//! told the conditions that are asked of an expression, and gives those it
+//! has. A condition of the value itself is asked where it is missing
+//! (`Ask`), to be proved, refused or checked like every other. One inside
+//! it would need a pass over the value, which the program writes.
+
+use std::collections::HashMap;
+
+use super::BodyCk;
+use super::known::{Ask, article};
+use crate::collect::Source;
+use crate::within::{self, Bindings, Within, fits, fits_whole, only_read, parts_of, with};
+use crate::{
+    Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind, Stmt, Ty,
+};
+
+struct Walk<'c, 'a> {
+    ck: &'c mut BodyCk<'a>,
+    locals: HashMap<LocalId, Within>,
+    /// The lambdas around, innermost last, with what each must give.
+    around: Vec<(ExprId, Within)>,
+    /// What the function must give.
+    ret: Within,
+}
+
+/// Follows the conditions inside the types of the body, where the program
+/// writes some.
+pub(super) fn follow(ck: &mut BodyCk) {
+    if !(ck.cx.hir.parts || ck.written.iter().any(|(_, w)| !w.is_none()) || !ck.gives_written.is_empty()) {
+        return;
+    }
+    let source = ck.cx.sources[ck.func.0 as usize].clone();
+    // The value of a `lazy let` was checked where it was computed.
+    if matches!(source, Source::LazyGetter { .. }) || ck.cx.hir.std_files.contains(&ck.file) {
+        return;
+    }
+    let Some(root) = ck.body.root else { return };
+    let def = ck.cx.hir.funcs[ck.func.0 as usize].clone();
+    let mut locals: HashMap<LocalId, Within> = ck.written.iter().cloned().collect();
+    let before = ck.body.params.len().saturating_sub(def.params.len());
+    for i in 0..def.params.len() {
+        if let (Some(&l), Some(w)) = (ck.body.params.get(before + i), ck.cx.hir.param_parts.get(&(ck.func, i))) {
+            locals.insert(l, w.clone());
+        }
+    }
+    let ret = ck.cx.hir.ret_parts.get(&ck.func).cloned().unwrap_or_default();
+    let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone() };
+    let want = if walk.ck.ty(root) == def.ret { ret } else { Within::open() };
+    walk.visit(root, &want);
+}
+
+impl Walk<'_, '_> {
+    fn ty(&self, e: ExprId) -> Ty {
+        self.ck.ty(e)
+    }
+
+    /// The conditions `e` has, where nothing is asked of it.
+    fn infer(&mut self, e: ExprId) -> Within {
+        self.visit(e, &Within::open())
+    }
+
+    /// `e` goes where its conditions are not known: it cannot have one that
+    /// is written through it.
+    fn plain(&mut self, e: ExprId) {
+        self.visit(e, &Within::default());
+    }
+
+    /// Asks `want` of `e`, and gives the conditions it has.
+    fn visit(&mut self, e: ExprId, want: &Within) -> Within {
+        // Tested one by one where a decoder makes the value.
+        if self.ck.trusted.contains(&e) {
+            return want.clone();
+        }
+        let ty = self.ty(e);
+        let kind = self.ck.kind(e).clone();
+        // The value of these is that of a part, which is asked instead.
+        match &kind {
+            ExprKind::If { cond, then, els } => {
+                self.infer(*cond);
+                let (then, els) = (*then, *els);
+                let a = self.visit(then, want);
+                let Some(els) = els else { return Within::default() };
+                let b = self.visit(els, want);
+                return self.joined(e, &[a, b]);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let on = scrutinee.map(|s| (self.infer(s), self.ty(s)));
+                let mut gives = Vec::new();
+                for a in arms {
+                    if let (Some(p), Some((w, t))) = (a.pat, &on) {
+                        self.pattern(p, *t, w);
+                    }
+                    if let Some(g) = a.guard {
+                        self.infer(g);
+                    }
+                    gives.push(self.visit(a.body, want));
+                }
+                return self.joined(e, &gives);
+            }
+            ExprKind::Block { stmts, tail } => {
+                let made = tail.and_then(|t| self.built(stmts, t));
+                if let Some(l) = made.filter(|_| !want.open) {
+                    self.locals.insert(l, want.without_own());
+                }
+                for s in stmts {
+                    self.statement(s, made);
+                }
+                return match tail {
+                    Some(t) => self.visit(*t, want),
+                    None if ty == Ty::Never => Within::open(),
+                    None => Within::default(),
+                };
+            }
+            _ => {}
+        }
+        let got = self.computed(e, ty, &kind, want);
+        self.settle(e, ty, got, want)
+    }
+
+    /// `let map = Map(); map.set(k, v); map`, which a literal is made with:
+    /// the variable.
+    fn built(&self, stmts: &[Stmt], tail: ExprId) -> Option<LocalId> {
+        let ExprKind::Local(l) = *self.ck.kind(tail) else { return None };
+        let first = matches!(stmts.first(), Some(Stmt::Let { local, init: Some(_) }) if *local == l);
+        let named = self.ck.body.locals[l.0 as usize].name.starts_with('<');
+        let calls = stmts.iter().skip(1).all(|s| matches!(s, Stmt::Expr(_)));
+        (first && named && calls).then_some(l)
+    }
+
+    /// What `e` has, where `want` is asked: it is, or it is an error.
+    fn settle(&mut self, e: ExprId, ty: Ty, got: Within, want: &Within) -> Within {
+        if let Some(c) = got.own
+            && !matches!(self.ck.kind(e), ExprKind::Local(_))
+        {
+            self.ck.known_of.insert(e, c);
+        }
+        if want.open || got.open || matches!(ty, Ty::Error | Ty::Never) {
+            return if got.open { want.clone() } else { got };
+        }
+        if let Some(c) = want.own
+            && !got.own.is_some_and(|g| self.implied(g, c))
+        {
+            self.ask(e, c);
+        }
+        if !fits(&self.ck.cx.hir, ty, &got, want) {
+            self.mismatch(e, ty, &got, want);
+        }
+        Within { own: want.own.or(got.own), ..filled(want, &got) }
+    }
+
+    fn implied(&self, a: u32, b: u32) -> bool {
+        crate::conds::implied(&self.ck.cx.hir, a, b)
+    }
+
+    fn ask(&mut self, e: ExprId, c: u32) {
+        let ty = self.ty(e);
+        if self.ck.asks.iter().any(|a| a.value == e && a.cond == c) || self.ck.meets_already(e, c) {
+            return;
+        }
+        let tmp = self.ck.temp(ty);
+        if let Some((lambda, _)) = self.around.last() {
+            self.ck.body.late_locals.push((tmp, *lambda));
+        }
+        self.ck.asks.push(Ask { value: e, cond: c, tmp, written: false });
+    }
+
+    fn mismatch(&mut self, e: ExprId, ty: Ty, got: &Within, want: &Within) {
+        let cx = &self.ck.cx;
+        let (w, g) = (within::show(cx, ty, &want.closed().without_own()), within::show(cx, ty, &got.without_own()));
+        // Of a function's parameter, it is what the function asks.
+        let asks = |c: u32| self.asked_by(ty, got, want, c);
+        let missing = missing(&cx.hir, ty, got, want);
+        let list = cx.hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == cx.hir.list);
+        let help = match missing {
+            Some(c) if list && want.part(0).own == Some(c) => {
+                let name = &cx.hir.conds[c as usize].name;
+                format!(
+                    "the elements are not checked one by one for you: `xs.map {{ {name}(it) }}` does, and gives a `{w}`"
+                )
+            }
+            Some(c) if asks(c) => {
+                let name = &cx.hir.conds[c as usize].name;
+                format!(
+                    "this function takes only {} `{name}`: write `{g}` here too, or give a lambda that checks",
+                    article(name)
+                )
+            }
+            Some(c) => {
+                let name = &cx.hir.conds[c as usize].name;
+                format!(
+                    "a condition inside a type is not checked for you: write `{w}` where the value is made, from what is {} `{name}`",
+                    article(name)
+                )
+            }
+            None => format!("what is written or given through a `{w}` would not be checked: write `{g}` here too"),
+        };
+        self.ck.error_help(self.ck.range(e), format!("expected `{w}`, found `{g}`"), help);
+    }
+
+    /// Whether `c`, which is missing between `got` and `want`, is what a
+    /// parameter of the function `got` asks.
+    fn asked_by(&self, ty: Ty, got: &Within, want: &Within, c: u32) -> bool {
+        let hir = &self.ck.cx.hir;
+        let count = hir.fn_of(ty).map_or(0, |(p, _)| p.len());
+        (0..count).any(|i| got.part(i).own == Some(c) && want.part(i).own != Some(c))
+    }
+
+    /// What the branches of `e` have in common.
+    fn joined(&mut self, e: ExprId, gives: &[Within]) -> Within {
+        let ty = self.ty(e);
+        let mut all = Within::open();
+        for g in gives {
+            all = all.common(g);
+        }
+        if let Some(g) = gives.iter().find(|g| !fits(&self.ck.cx.hir, ty, g, &all)) {
+            self.mismatch(e, ty, &g.clone(), &all);
+        }
+        all
+    }
+
+    fn statement(&mut self, s: &Stmt, made: Option<LocalId>) {
+        match *s {
+            Stmt::Let { local, init: Some(init) } => {
+                // A local function may call itself.
+                if let Some(w) = self.signature(init) {
+                    self.locals.insert(local, w);
+                }
+                let written = self.locals.get(&local).cloned();
+                let written =
+                    written.filter(|_| !matches!(self.ck.kind(init), ExprKind::Lambda { .. }) || made.is_none());
+                let known = self.ck.written.iter().any(|(l, _)| *l == local) || made == Some(local);
+                let want = written.filter(|_| known).unwrap_or_else(Within::open);
+                let got = self.visit(init, &want.without_own()).closed();
+                if known {
+                    return;
+                }
+                let def = &self.ck.body.locals[local.0 as usize];
+                let (mutable, ty) = (def.mutable, def.ty);
+                // A `var` without a type is of the base type, where it is
+                // a value of its own.
+                let plain = Within::default();
+                if mutable && fits(&self.ck.cx.hir, ty, &got, &plain) {
+                    self.locals.insert(local, plain);
+                    return;
+                }
+                if let Some(c) = got.own.filter(|_| !mutable) {
+                    self.holds(local, c);
+                }
+                self.locals.insert(local, got.without_own());
+            }
+            Stmt::Let { init: None, .. } => {}
+            Stmt::Expr(e) => {
+                self.infer(e);
+            }
+            Stmt::Use { local, init, close } => {
+                let got = self.infer(init).closed();
+                self.locals.insert(local, got.without_own());
+                self.infer(close);
+            }
+            Stmt::Assign { target, value } => {
+                let to = self.infer(target).closed();
+                // That of a variable or a field was asked already.
+                let declared = self.ck.assigned_cond(target).is_some();
+                self.visit(value, &if declared { to.without_own() } else { to });
+            }
+            Stmt::CompoundAssign { target, value, .. } => {
+                let to = self.infer(target);
+                if let Some(c) = to.own.filter(|_| self.ck.assigned_cond(target).is_none()) {
+                    self.ck.not_checked(target, c);
+                }
+                self.infer(value);
+            }
+        }
+    }
+
+    /// `local` meets `c` for as long as it is in scope.
+    fn holds(&mut self, local: LocalId, c: u32) {
+        if !self.ck.met.contains(&(local, c)) {
+            self.ck.meets(local, c);
+        }
+    }
+
+    /// What a lambda's parameters and result are written to be, where one
+    /// is.
+    fn signature(&self, e: ExprId) -> Option<Within> {
+        let ExprKind::Lambda { params, .. } = self.ck.kind(e) else { return None };
+        let find = |l: &LocalId| self.ck.written.iter().find(|(k, _)| k == l).map(|(_, w)| w.clone());
+        let mut parts: Vec<Within> = params.iter().map(|l| find(l).unwrap_or_default()).collect();
+        parts.push(self.ck.gives_written.get(&e).cloned().unwrap_or_default());
+        Some(Within::of(None, parts)).filter(|w| !w.is_none())
+    }
+
+    fn computed(&mut self, e: ExprId, ty: Ty, kind: &ExprKind, want: &Within) -> Within {
+        match kind {
+            ExprKind::Lit(Lit::Null) | ExprKind::Error => Within::open(),
+            ExprKind::Local(l) => {
+                let own = self.ck.met.iter().find(|m| m.0 == *l).map(|m| m.1);
+                Within { own, ..self.locals.get(l).cloned().unwrap_or_default() }
+            }
+            ExprKind::Lambda { params, body, .. } => self.lambda(e, ty, params, *body, want),
+            ExprKind::Async(f) => {
+                let ft = self.ty(*f);
+                let n = parts_of(&self.ck.cx.hir, ft).len();
+                let ask = match want.open {
+                    true => Within::open(),
+                    false => Within::of(None, vec![want.part(0); n.min(1)]),
+                };
+                let got = self.visit(*f, &ask);
+                Within::of(None, vec![got.part(n.saturating_sub(1))])
+            }
+            ExprKind::Await(x) => {
+                let ask = part_asked(want);
+                self.visit(*x, &ask).part(0).closed()
+            }
+            ExprKind::Lift(x) => {
+                let got = self.visit(*x, &want.part(0));
+                if got.open { got } else { Within::of(None, vec![got]) }
+            }
+            ExprKind::NonNull(x) => {
+                let got = self.infer(*x);
+                // A variable known to hold a value.
+                if self.ty(*x) == ty { got } else { got.part(0) }
+            }
+            ExprKind::Try(x) => {
+                let (got, t) = (self.infer(*x), self.ty(*x));
+                // The error it may give back is the function's result.
+                let must = self.around.last().map_or(&self.ret, |a| &a.1).clone();
+                if self.ck.cx.hir.inner(t).is_none() && !must.open {
+                    let back = parts_of(&self.ck.cx.hir, t).get(1).copied();
+                    let (g, w) = (got.part(1), must.part(1));
+                    if let Some(back) = back.filter(|b| !fits_whole(&self.ck.cx.hir, *b, &g, &w)) {
+                        let shown = within::show(&self.ck.cx, back, &w);
+                        self.ck.error_help(
+                            self.ck.range(*x),
+                            format!("the error that `?` gives back here is not known to be a `{shown}`"),
+                            "take the result apart with `match`, and give back an error that is one",
+                        );
+                    }
+                }
+                got.part(0)
+            }
+            ExprKind::Elvis { value, default } => {
+                let got = self.infer(*value);
+                let got = if self.ty(*value) == ty { got } else { got.part(0) };
+                let other = self.visit(*default, want);
+                got.common(&other)
+            }
+            ExprKind::SafeAccess { base, tmp, access } => {
+                let got = self.infer(*base).part(0).closed();
+                if let Some(c) = got.own {
+                    self.holds(*tmp, c);
+                }
+                self.locals.insert(*tmp, got.without_own());
+                let got = self.infer(*access);
+                if self.ty(*access) == ty { got } else { Within::of(None, vec![got.closed()]) }
+            }
+            ExprKind::Field { base, index } => {
+                let (got, t) = (self.infer(*base).closed(), self.ty(*base));
+                let hir = &self.ck.cx.hir;
+                let Some((adt, _)) = hir.adt_of(t) else { return Within::default() };
+                let Some(f) = hir.adts[adt.0 as usize].fields.get(*index) else { return Within::default() };
+                with(hir, f.ty, &f.whole(), &within::bindings(hir, t, &got))
+            }
+            ExprKind::ForEach { var, list, body } => {
+                let got = self.infer(*list).part(0).closed();
+                if let Some(c) = got.own {
+                    self.holds(*var, c);
+                }
+                self.locals.insert(*var, got.without_own());
+                self.infer(*body);
+                Within::default()
+            }
+            ExprKind::ListLit(items) => {
+                if items.is_empty() {
+                    return Within::open();
+                }
+                let ask = want.part(0);
+                let gives: Vec<Within> = items.iter().map(|x| self.visit(*x, &ask)).collect();
+                if !want.open {
+                    return want.without_own();
+                }
+                let elem = self.ty(items[0]);
+                let all = gives.iter().fold(Within::open(), |a, g| a.common(g)).closed();
+                for (x, g) in items.iter().zip(&gives) {
+                    if !fits(&self.ck.cx.hir, elem, g, &all) {
+                        self.mismatch(*x, elem, g, &all);
+                    }
+                }
+                Within::of(None, vec![all.without_own()])
+            }
+            ExprKind::CallValue { callee, args } => {
+                let got = self.infer(*callee).closed();
+                for (i, a) in args.iter().enumerate() {
+                    self.visit(*a, &got.part(i));
+                }
+                got.part(args.len())
+            }
+            ExprKind::New { adt, fields } => {
+                let def = &self.ck.cx.hir.adts[adt.0 as usize];
+                let to = def.fields.iter().map(|f| (f.ty, f.parts.clone())).collect::<Vec<_>>();
+                let generics = def.generics.clone();
+                let args: Vec<(usize, ExprId)> = fields.iter().copied().enumerate().collect();
+                let bound = generics.iter().enumerate().map(|(i, p)| (*p, want.part(i))).collect();
+                let bound = self.arguments(&to, &args, bound, &generics, &[]);
+                Within::of(None, generics.iter().map(|p| of(&bound, *p)).collect())
+            }
+            ExprKind::Variant { adt, variant, fields } => {
+                let def = &self.ck.cx.hir.adts[adt.0 as usize];
+                let to = def.variants[*variant].fields.iter().map(|f| (f.ty, f.parts.clone())).collect::<Vec<_>>();
+                let generics = def.generics.clone();
+                let bound = generics.iter().enumerate().map(|(i, p)| (*p, want.part(i))).collect();
+                let bound = self.arguments(&to, fields, bound, &generics, &[]);
+                let part = |p: &ParamId| bound.iter().find(|b| b.0 == *p).map(|b| b.1.clone()).unwrap_or_default();
+                // What the variant does not hold can be anything.
+                Within { own: None, parts: generics.iter().map(part).collect(), open: false }
+            }
+            ExprKind::Call { func, receiver, args, .. } => self.call(e, *func, *receiver, args, want),
+            ExprKind::Return(value) => {
+                let must = self.around.last().map_or(&self.ret, |a| &a.1).clone();
+                if let Some(v) = value {
+                    self.visit(*v, &must);
+                }
+                Within::open()
+            }
+            ExprKind::Break(_) | ExprKind::Continue(_) => Within::open(),
+            ExprKind::Matches { value, pat } => {
+                let (got, t) = (self.infer(*value), self.ty(*value));
+                self.pattern(*pat, t, &got);
+                Within::default()
+            }
+            // The value is only read.
+            ExprKind::Builtin(b, args) => {
+                args.iter().for_each(|a| {
+                    self.infer(*a);
+                });
+                if *b == Builtin::Fail { Within::open() } else { Within::default() }
+            }
+            ExprKind::Unary(_, a) | ExprKind::IsNull { value: a, .. } | ExprKind::TypeTest { value: a, .. } => {
+                self.infer(*a);
+                Within::default()
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) | ExprKind::While { cond: a, body: b } => {
+                self.infer(*a);
+                self.infer(*b);
+                Within::default()
+            }
+            ExprKind::ForRange { start, end, body, .. } => {
+                [*start, *end, *body].into_iter().for_each(|x| {
+                    self.infer(x);
+                });
+                Within::default()
+            }
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p {
+                        self.infer(*x);
+                    }
+                }
+                Within::default()
+            }
+            // Seen as another type, it could be changed through it.
+            ExprKind::Upcast(x) | ExprKind::ToDyn(x) | ExprKind::Downcast(x) | ExprKind::Cast { value: x, .. } => {
+                self.plain(*x);
+                Within::default()
+            }
+            ExprKind::CallC { callee, args } => {
+                self.plain(*callee);
+                args.iter().for_each(|a| self.plain(*a));
+                Within::default()
+            }
+            ExprKind::Lit(_) | ExprKind::SizeParam(_) | ExprKind::CCallback(_) => Within::default(),
+            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block { .. } => Within::default(),
+        }
+    }
+
+    fn lambda(&mut self, e: ExprId, ty: Ty, params: &[LocalId], body: ExprId, want: &Within) -> Within {
+        let mut parts = Vec::new();
+        for (i, l) in params.iter().enumerate() {
+            let written = self.ck.written.iter().find(|(k, _)| k == l).map(|(_, w)| w.clone());
+            let w = written.unwrap_or_else(|| want.part(i).closed());
+            if let Some(c) = w.own {
+                self.holds(*l, c);
+            }
+            self.locals.insert(*l, w.without_own());
+            parts.push(w);
+        }
+        let ret = parts_of(&self.ck.cx.hir, ty).last().copied();
+        let must = match self.ck.gives_written.get(&e) {
+            Some(w) => w.clone(),
+            None if ret == Some(Ty::Unit) => Within::open(),
+            None => want.part(params.len()),
+        };
+        self.around.push((e, must.clone()));
+        let got = self.visit(body, &must);
+        self.around.pop();
+        parts.push(if must.open { got.closed() } else { must });
+        if ret == Some(Ty::Unit) {
+            parts.pop();
+        }
+        Within::of(None, parts)
+    }
+
+    fn call(
+        &mut self,
+        e: ExprId,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        args: &[(usize, ExprId)],
+        want: &Within,
+    ) -> Within {
+        let def = self.ck.cx.hir.funcs[func.0 as usize].clone();
+        let mut bound: Bindings = Vec::new();
+        if let Some(r) = receiver {
+            let (got, t) = (self.infer(r).closed(), self.ty(r));
+            if let Some(c) = got.own
+                && self.ck.changes_receiver(func)
+                && self.ck.assigned_cond(r).is_none()
+                // What a call without an argument gives is a value of its own.
+                && !matches!(self.ck.kind(r), ExprKind::Call { args, .. } if args.is_empty())
+            {
+                self.ck.not_checked(r, c);
+            }
+            bound = self.received(def.kind, t, &got);
+        }
+        // A body expanded for each type could make a value of it.
+        let expanded = self.ck.cx.reflect.reflective.contains(&func) || self.ck.cx.reflect.is_expansion(func);
+        let free: Vec<ParamId> = def.generics.iter().copied().filter(|p| !bound.iter().any(|b| b.0 == *p)).collect();
+        let ctor = matches!(def.kind, FuncKind::Ctor { .. });
+        let fixed: Vec<ParamId> =
+            free.iter().copied().filter(|p| expanded || !(ctor || only_read(&self.ck.cx.hir, *p))).collect();
+        bound.extend(fixed.iter().map(|p| (*p, Within::default())));
+        // What is asked of the result says what the others stand for.
+        let mut asked = Vec::new();
+        within::bind(&self.ck.cx.hir, def.ret, want, &mut asked, true);
+        for p in free.iter().filter(|p| !fixed.contains(p)) {
+            let of = asked.iter().find(|a| a.0 == *p && !a.1.has_open()).map(|a| a.1.clone());
+            bound.push((*p, of.filter(|w| !w.is_none()).unwrap_or_else(Within::open)));
+        }
+        let parts = |i: usize| self.ck.cx.hir.param_parts.get(&(func, i)).cloned().unwrap_or_default();
+        let mut to: Vec<(Ty, Within)> = def.params.iter().enumerate().map(|(i, p)| (p.ty, parts(i))).collect();
+        for (p, t) in def.params.iter().zip(&mut to) {
+            // `print(box)`: the prelude only reads what it is given whole.
+            let shown = expanded && matches!(p.ty, Ty::Param(_)) && self.ck.cx.hir.std_files.contains(&def.span.file);
+            if !shown && !self.only_looks(func, &def, p.ty) {
+                continue;
+            }
+            // Any value can be looked for in a list of ports.
+            *t = (p.ty, Within::open());
+        }
+        let inout: Vec<usize> = (0..def.params.len()).filter(|i| def.params[*i].inout).collect();
+        let bound = self.arguments(&to, args, bound, &free, &inout);
+        let hir = &self.ck.cx.hir;
+        let whole = hir.ret_parts.get(&func).cloned().unwrap_or_default();
+        let got = with(hir, def.ret, &whole, &bound);
+        let own = hir.ret_conds.get(&func).copied().or(got.own);
+        let _ = e;
+        Within { own, ..got.closed() }
+    }
+
+    /// Whether the member `func` of the prelude compares what it is given
+    /// for a parameter of the type `ty` and keeps none of it:
+    /// `ports.contains(n)`.
+    fn only_looks(&self, func: FuncId, def: &FuncDef, ty: Ty) -> bool {
+        let hir = &self.ck.cx.hir;
+        let Ty::Param(p) = ty else { return false };
+        let names = |t: Ty| {
+            let mut all = Vec::new();
+            within::bind(hir, t, &Within::default(), &mut all, false);
+            all.iter().any(|a| a.0 == p)
+        };
+        hir.std_files.contains(&def.span.file)
+            && matches!(def.kind, FuncKind::Method { .. } | FuncKind::Extension { .. })
+            && !self.ck.changes_receiver(func)
+            && !names(def.ret)
+            && !def.params.iter().any(|q| q.ty != ty && names(q.ty))
+    }
+
+    /// What the type parameters in scope stand for in a member called on a
+    /// value of the type `t`.
+    fn received(&self, kind: FuncKind, t: Ty, got: &Within) -> Bindings {
+        let hir = &self.ck.cx.hir;
+        match kind {
+            FuncKind::Extension { recv, .. } => {
+                let mut to = Vec::new();
+                within::bind(hir, recv, &got.without_own(), &mut to, true);
+                let known =
+                    |(p, w, _): (ParamId, Within, bool)| (p, if only_read(hir, p) { w } else { Within::default() });
+                to.into_iter().map(known).collect()
+            }
+            FuncKind::Method { adt, .. } => {
+                let (mut t, mut got) = (t, got.without_own());
+                // A method of a superclass, by what the class gives it.
+                while let Some((a, _)) = hir.adt_of(t).filter(|(a, _)| *a != adt) {
+                    let Some(up) = hir.adts[a.0 as usize].parent else { return Vec::new() };
+                    got = with(hir, up, &Within::default(), &within::bindings(hir, t, &got));
+                    t = up;
+                }
+                within::bindings(hir, t, &got)
+            }
+            FuncKind::Trait { trait_, .. } => {
+                let mut bound = within::bindings(hir, t, got);
+                if let Some((a, _)) = hir.adt_of(t) {
+                    let impls = &hir.adts[a.0 as usize].impls;
+                    let of = impls.iter().find(|i| i.trait_ref.trait_ == trait_);
+                    let generics = &hir.traits[trait_.0 as usize].generics;
+                    let args = of.map(|i| i.trait_ref.args.as_slice()).unwrap_or_default();
+                    let all: Bindings = generics
+                        .iter()
+                        .zip(args)
+                        .map(|(p, x)| (*p, with(hir, *x, &Within::default(), &bound)))
+                        .collect();
+                    bound = all;
+                }
+                bound.push((hir.traits[trait_.0 as usize].self_param, got.without_own()));
+                bound
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Asks of the arguments what the parameters `to` say, and gives what
+    /// each type parameter stands for: what is open in `bound` is decided
+    /// by the arguments, the lambdas last.
+    fn arguments(
+        &mut self,
+        to: &[(Ty, Within)],
+        args: &[(usize, ExprId)],
+        mut bound: Bindings,
+        free: &[ParamId],
+        inout: &[usize],
+    ) -> Bindings {
+        let lambda = |w: &Self, e: ExprId| matches!(w.ck.kind(e), ExprKind::Lambda { .. });
+        for last in [false, true] {
+            let mut found: Vec<(ParamId, Within, bool)> = Vec::new();
+            let mut later = Vec::new();
+            let these: Vec<(usize, ExprId)> = args.iter().copied().filter(|(_, a)| lambda(self, *a) == last).collect();
+            for (i, a) in these {
+                // C functions take more than they list.
+                let Some((ty, w)) = to.get(i) else {
+                    self.plain(a);
+                    continue;
+                };
+                let ask = with(&self.ck.cx.hir, *ty, w, &bound);
+                // What it holds is given back too.
+                let back = inout.contains(&i);
+                let got = if back { self.infer(a).closed() } else { self.visit(a, &ask) };
+                let t = self.ty(a);
+                let same = fits(&self.ck.cx.hir, t, &got, &ask) && fits(&self.ck.cx.hir, t, &ask, &got);
+                if back && !ask.has_open() && !same {
+                    self.mismatch(a, t, &got, &ask);
+                }
+                if ask.has_open() {
+                    within::bind(&self.ck.cx.hir, *ty, &got, &mut found, true);
+                    later.push((i, a, got));
+                }
+            }
+            for b in bound.iter_mut().filter(|b| b.1.open && free.contains(&b.0)) {
+                let of: Vec<_> = found.iter().filter(|f| f.0 == b.0 && !f.1.open).collect();
+                // A list of ports asks a port beside it, and a port alone
+                // asks nothing of the others.
+                let inner: Vec<Within> = of.iter().filter(|f| !f.2).map(|f| f.1.clone()).collect();
+                let of = if inner.is_empty() { of.iter().map(|f| f.1.without_own()).collect() } else { inner };
+                if let Some(all) = of.into_iter().reduce(|a, w| a.common(&w)) {
+                    b.1 = all;
+                }
+            }
+            for (i, a, got) in later {
+                let ask = with(&self.ck.cx.hir, to[i].0, &to[i].1, &bound);
+                let t = self.ty(a);
+                if let Some(c) = ask.own.filter(|c| !got.open && !got.own.is_some_and(|g| self.implied(g, *c))) {
+                    self.ask(a, c);
+                }
+                if !fits(&self.ck.cx.hir, t, &got, &ask) {
+                    self.mismatch(a, t, &got, &ask);
+                } else if inout.contains(&i) && !fits(&self.ck.cx.hir, t, &ask, &got) {
+                    self.mismatch(a, t, &got, &ask);
+                }
+            }
+        }
+        bound
+    }
+
+    /// Binds what the pattern `p` takes out of a value of the type `ty`.
+    fn pattern(&mut self, p: PatId, ty: Ty, got: &Within) {
+        let got = got.closed();
+        match self.ck.body.pat(p).kind.clone() {
+            PatKind::Bind(l) => self.bound(l, &got),
+            PatKind::List { before, after, rest: _, whole } => {
+                let elem = parts_of(&self.ck.cx.hir, ty).first().copied().unwrap_or(Ty::Error);
+                for q in before.into_iter().chain(after) {
+                    self.pattern(q, elem, &got.part(0));
+                }
+                if let Some(l) = whole {
+                    self.bound(l, &got);
+                }
+            }
+            PatKind::Variant { adt, variant, fields } => {
+                let bound = within::bindings(&self.ck.cx.hir, ty, &got);
+                for (i, q) in fields {
+                    let f = self.ck.cx.hir.adts[adt.0 as usize].variants[variant].fields[i].clone();
+                    let w = with(&self.ck.cx.hir, f.ty, &f.whole(), &bound);
+                    self.pattern(q, self.ck.body.pat(q).ty, &w);
+                }
+            }
+            PatKind::Fields { adt, fields } => {
+                let bound = within::bindings(&self.ck.cx.hir, ty, &got);
+                for (i, q) in fields {
+                    let f = self.ck.cx.hir.adts[adt.0 as usize].fields[i].clone();
+                    let w = with(&self.ck.cx.hir, f.ty, &f.whole(), &bound);
+                    self.pattern(q, self.ck.body.pat(q).ty, &w);
+                }
+            }
+            // Each alternative binds the same names, and holds what all do.
+            PatKind::Or(all) => {
+                let (met, mut held) = (self.ck.met.len(), Vec::new());
+                for q in all {
+                    self.pattern(q, ty, &got);
+                    held.push((self.ck.met.split_off(met), self.locals.clone()));
+                }
+                let Some((first, _)) = held.first().cloned() else { return };
+                self.ck.met.extend(first.into_iter().filter(|m| held.iter().all(|(h, _)| h.contains(m))));
+                for (l, w) in self.locals.clone() {
+                    let all = held.iter().filter_map(|(_, h)| h.get(&l)).fold(w, |a, b| a.common(b));
+                    self.locals.insert(l, all);
+                }
+            }
+            PatKind::Some(q) => {
+                let inner = self.ck.cx.hir.inner(ty).unwrap_or(ty);
+                self.pattern(q, inner, &got.part(0));
+            }
+            PatKind::Type { target, bind: Some(l) } => {
+                let w = match () {
+                    _ if target == ty => got,
+                    _ if self.ck.cx.hir.inner(ty) == Some(target) => got.part(0),
+                    _ => Within::default(),
+                };
+                self.bound(l, &w);
+            }
+            PatKind::Type { bind: None, .. } | PatKind::Wild | PatKind::Lit(_) | PatKind::Range { .. } => {}
+            PatKind::Null => {}
+        }
+    }
+
+    fn bound(&mut self, l: LocalId, w: &Within) {
+        if let Some(c) = w.own {
+            self.holds(l, c);
+        }
+        self.locals.insert(l, w.without_own());
+    }
+}
+
+fn of(bound: &Bindings, p: ParamId) -> Within {
+    bound.iter().find(|b| b.0 == p).map(|b| b.1.closed()).unwrap_or_default()
+}
+
+/// What is asked of a value whose first part must be `want`.
+fn part_asked(want: &Within) -> Within {
+    if want.open || want.is_none() { Within::open() } else { Within::of(None, vec![want.clone()]) }
+}
+
+/// `want`, with what `got` has where it asks nothing yet.
+fn filled(want: &Within, got: &Within) -> Within {
+    if want.open {
+        return got.clone();
+    }
+    if !want.has_open() {
+        return want.clone();
+    }
+    Within::of(want.own, want.parts.iter().enumerate().map(|(i, w)| filled(w, &got.part(i))).collect())
+}
+
+/// The first condition that `want` has and `got` does not.
+fn missing(hir: &crate::Hir, ty: Ty, got: &Within, want: &Within) -> Option<u32> {
+    parts_of(hir, ty).into_iter().enumerate().find_map(|(i, t)| {
+        let (g, w) = match within::use_of(hir, ty, i) {
+            within::Use::Given => (want.part(i), got.part(i)),
+            _ => (got.part(i), want.part(i)),
+        };
+        if g.open || w.open {
+            return None;
+        }
+        let own = w.own.filter(|c| !g.own.is_some_and(|a| crate::conds::implied(hir, a, *c)));
+        own.or_else(|| missing(hir, t, &g, &w))
+    })
+}

@@ -23,6 +23,8 @@ enum Shape {
     Dot(size: Port)
     At(place: Address)
 }
+value Ports(ports: List<Port>, also: Address)
+value Site(a: Address, many: Ports?)
 value Drawing(shape: Shape, also: Address)
 
 fun route(n: Int): Route = Route(1, Address("h", n))
@@ -94,6 +96,12 @@ fun main() {
     show(validation.attempted { Net(Route(ok, Address(text(""), ok)), of(bad)) }.1)
     show(validation.attempted { Drawing(Shape.At(Address("h", bad)), good) }.1)
     show(validation.attempted { route(bad) }.1)
+    print("beside a field with a condition inside its type")
+    show(validation.attempted { Site(good, Ports([1], Address("h", bad))) }.1)
+    show(validation.attempted {
+        let m = Ports([1], Address("h", bad))
+        Site(good, m)
+    }.1)
     print("a type that holds itself")
     show(validation.attempted { Node(1, Node(bad, null, null), null) }.1)
     show(validation.attempted { Node(1, Node(1, null, Node(bad, null, null)), Node(bad, null, null)) }.1)

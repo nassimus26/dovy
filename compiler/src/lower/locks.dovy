@@ -182,15 +182,19 @@ extend FnLower {
         if x.kind != E_LAMBDA {
             return
         }
-        var i = x.b
-        while i < x.c {
-            if locals[i] < 0 {
-                let m = l.mty(localTys[i])
-                if m != null {
-                    locals[i] = newLocal(m)
-                }
-            }
-            i += 1
+        for i in x.b..<x.c {
+            self.giveLocal(i)
+        }
+        // Those of its lambdas too, which are written here with it.
+        for i in body.lateLocals.keys {
+            self.giveLocal(i)
+        }
+    }
+
+    fun giveLocal(i: Int) {
+        let m = if locals[i] < 0 then l.mty(localTys[i]) else null
+        if m != null {
+            locals[i] = newLocal(m)
         }
     }
 

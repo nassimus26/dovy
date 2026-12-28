@@ -1,0 +1,809 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The conditions inside the types of a body (chapter 32.2): an element of
+// a `List<Port>` is a `Port`, what an `(Int) -> Port` gives is one, and
+// what is added to the first or given to a `(Port) -> Int` must be one.
+//
+// A type is the same with and without them, so they are followed once the
+// body is checked, from each value to where it goes: `visit` is told the
+// conditions that are asked of an expression, and gives those it has. A
+// condition of the value itself is asked where it is missing (`Ask`), to
+// be proved, refused or checked like every other. One inside it would need
+// a pass over the value, which the program writes. It follows
+// crates/dovy_hir/src/check/inside.rs.
+
+import types.{Type, TypeKind, NEVER, UNIT, ERROR}
+import hir.{AdtKind, FuncDef, FuncKind, SOURCE_LAZY_GETTER, article}
+import hir.{partsOf, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
+import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
+
+// The type of a parameter or of a field, with its conditions.
+value AskedType(ty: Type, what: Within)
+
+// An argument: its parameter, its expression, and what it has.
+value SeenArg(place: Int, arg: Int, got: Within)
+
+// A lambda, with what it must give.
+value AroundLambda(e: Int, gives: Within)
+
+extend BodyCk {
+    // Follows the conditions inside the types of the body, where the
+    // program writes some.
+    internal fun followParts() {
+        if not program.parts and givesWritten.isEmpty and not writtenOn.values.any({ w -> not w.isNone }) {
+            return
+        }
+        // The value of a `lazy let` was checked where it was computed.
+        if body.root < 0 or source.kind == SOURCE_LAZY_GETTER or isStdPkg(ck.cx, ck.cx.pkgOf(file)) {
+            return
+        }
+        let walk = InsideWalk(self)
+        for (l, w) in writtenOn {
+            walk.locals[l] = w
+        }
+        let def = program.funcs[func]
+        let before = max(body.params.count - def.params.count, 0)
+        for i in 0..<def.params.count {
+            let w = program.paramParts[func * 4096 + i]
+            if w != null and before + i < body.params.count {
+                walk.locals[body.params[before + i]] = w
+            }
+        }
+        walk.ret = program.retParts[func] ?? Within()
+        walk.visit(body.root, if ty(body.root) == def.ret then walk.ret else OPEN_WITHIN)
+    }
+}
+
+class InsideWalk(ck: BodyCk) {
+    internal var locals: Map<Int, Within> = [:]
+    // The lambdas around, innermost last.
+    var around: List<AroundLambda> = []
+    // What the function must give.
+    internal var ret: Within = Within()
+
+    fun ty(e: Int): Type = ck.body.exprs[e].ty
+
+    // What a `return` here must give.
+    fun must(): Within {
+        let last = around.last
+        return if last != null then last.gives else ret
+    }
+
+    // The conditions `e` has, where nothing is asked of it.
+    fun infer(e: Int): Within = self.visit(e, OPEN_WITHIN)
+
+    // `e` goes where its conditions are not known: it cannot have one that
+    // is written through it.
+    fun plain(e: Int) {
+        self.visit(e, Within())
+    }
+
+    // Asks `want` of `e`, and gives the conditions it has.
+    internal fun visit(e: Int, want: Within): Within {
+        // Tested one by one where a decoder makes the value.
+        if ck.trusted.contains(e) {
+            return want
+        }
+        let x = ck.body.exprs[e]
+        // The value of these is that of a part, which is asked instead.
+        if x.kind == E_IF {
+            self.infer(x.a)
+            let a = self.visit(x.b, want)
+            if x.c < 0 {
+                return Within()
+            }
+            let b = self.visit(x.c, want)
+            return self.joined(e, [a, b])
+        }
+        if x.kind == E_MATCH {
+            let on = if x.a >= 0 then self.infer(x.a) else Within()
+            var gives: List<Within> = []
+            for a in x.arms {
+                if a.pat >= 0 and x.a >= 0 {
+                    self.pattern(a.pat, self.ty(x.a), on)
+                }
+                if a.guard >= 0 {
+                    self.infer(a.guard)
+                }
+                gives.add(self.visit(a.body, want))
+            }
+            return self.joined(e, gives)
+        }
+        if x.kind == E_BLOCK {
+            let made = if x.a >= 0 then self.built(x.stmts, x.a) else -1
+            if made >= 0 and not want.open {
+                locals[made] = want.withoutOwn()
+            }
+            for s in x.stmts {
+                self.statement(s, made)
+            }
+            if x.a >= 0 {
+                return self.visit(x.a, want)
+            }
+            return if x.ty == NEVER then OPEN_WITHIN else Within()
+        }
+        let got = self.computed(e, x, want)
+        return self.settle(e, x.ty, got, want)
+    }
+
+    // `let map = Map(); map.set(k, v); map`, which a literal is made with:
+    // the variable, or -1.
+    fun built(stmts: List<Stmt>, tail: Int): Int {
+        let t = ck.body.exprs[tail]
+        if t.kind != E_LOCAL or stmts.isEmpty {
+            return -1
+        }
+        let first = stmts[0].kind == S_LET and stmts[0].a == t.a and stmts[0].b >= 0
+        let named = ck.body.locals[t.a].name.startsWith("<")
+        let calls = stmts.drop(1).all { s -> s.kind == S_EXPR }
+        return if first and named and calls then t.a else -1
+    }
+
+    // What `e` has, where `want` is asked: it is, or it is an error.
+    fun settle(e: Int, t: Type, got: Within, want: Within): Within {
+        if got.own >= 0 and ck.body.exprs[e].kind != E_LOCAL {
+            ck.knownOf[e] = got.own
+        }
+        if want.open or got.open or t.kind == TypeKind.Error or t == NEVER {
+            return if got.open then want else got
+        }
+        if want.own >= 0 and not self.implied(got.own, want.own) {
+            self.ask(e, want.own)
+        }
+        if not ck.program.fitsWithin(t, got, want) {
+            self.mismatch(e, t, got, want)
+        }
+        return filledWithin(want, got).owning(if want.own >= 0 then want.own else got.own)
+    }
+
+    fun implied(a: Int, b: Int): Bool = a >= 0 and ck.program.impliedCond(a, b)
+
+    fun ask(e: Int, c: Int) {
+        if ck.asked(e, c) or ck.meetsAlready(e, c) {
+            return
+        }
+        let tmp = ck.temp(self.ty(e))
+        let last = around.last
+        if last != null {
+            ck.body.lateLocals[tmp] = last.e
+        }
+        ck.asks.add(Ask(e, c, tmp))
+    }
+
+    fun mismatch(e: Int, t: Type, got: Within, want: Within) {
+        let w = ck.ck.cx.shownWithin(t, want.closed().withoutOwn())
+        let g = ck.ck.cx.shownWithin(t, got.withoutOwn())
+        let c = self.missing(t, got, want)
+        let name = if c >= 0 then ck.program.conds[c].name else ""
+        let isList = ck.types.adtOf(t) >= 0 and ck.types.adtOf(t) == ck.program.collections[0]
+        let help = if c >= 0 and isList and want.part(0).own == c {
+            "the elements are not checked one by one for you: `xs.map { $name(it) }` does, and gives a `$w`"
+        } else if c >= 0 and self.askedBy(t, got, want, c) {
+            // Of a function's parameter, it is what the function asks.
+            "this function takes only ${article(name)} `$name`: write `$g` here too, or give a lambda that checks"
+        } else if c >= 0 {
+            "a condition inside a type is not checked for you: write `$w` where the value is made, from what is ${article(name)} `$name`"
+        } else {
+            "what is written or given through a `$w` would not be checked: write `$g` here too"
+        }
+        let x = ck.body.exprs[e]
+        ck.error(x.start, "expected `$w`, found `$g`", x.end, help)
+    }
+
+    // Whether `c`, which is missing between `got` and `want`, is what a
+    // parameter of the function `got` asks.
+    fun askedBy(t: Type, got: Within, want: Within, c: Int): Bool {
+        if t.kind != TypeKind.Fn {
+            return false
+        }
+        for i in 0..<ck.types.paramsOf(t).count {
+            if got.part(i).own == c and want.part(i).own != c {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The first condition that `want` has and `got` does not, or -1.
+    fun missing(t: Type, got: Within, want: Within): Int {
+        for (i, of) in ck.program.partsOf(t).indexed() {
+            let isGiven = ck.program.useOf(t, i) == USE_GIVEN
+            let g = if isGiven then want.part(i) else got.part(i)
+            let w = if isGiven then got.part(i) else want.part(i)
+            if g.open or w.open {
+                continue
+            }
+            if w.own >= 0 and not self.implied(g.own, w.own) {
+                return w.own
+            }
+            let c = self.missing(of, g, w)
+            if c >= 0 {
+                return c
+            }
+        }
+        return -1
+    }
+
+    // What the branches of `e` have in common.
+    fun joined(e: Int, gives: List<Within>): Within {
+        let t = self.ty(e)
+        var all = OPEN_WITHIN
+        for g in gives {
+            all = all.common(g)
+        }
+        for g in gives {
+            if not ck.program.fitsWithin(t, g, all) {
+                self.mismatch(e, t, g, all)
+                break
+            }
+        }
+        return all
+    }
+
+    fun statement(s: Stmt, made: Int) {
+        if s.kind == S_LET {
+            if s.b >= 0 {
+                self.declared(s.a, s.b, made)
+            }
+        } else if s.kind == S_EXPR {
+            self.infer(s.a)
+        } else if s.kind == S_USE {
+            let got = self.infer(s.b).closed()
+            locals[s.a] = got.withoutOwn()
+            self.infer(s.c)
+        } else if s.kind == S_ASSIGN {
+            let to = self.infer(s.a).closed()
+            // That of a variable or a field was asked already.
+            self.visit(s.b, if ck.assignedCond(s.a) >= 0 then to.withoutOwn() else to)
+        } else {
+            let to = self.infer(s.a)
+            if to.own >= 0 and ck.assignedCond(s.a) < 0 {
+                ck.notChecked(s.a, to.own)
+            }
+            self.infer(s.b)
+        }
+    }
+
+    // `let local = init`.
+    fun declared(local: Int, init: Int, made: Int) {
+        // A local function may call itself.
+        let own = self.signature(init)
+        if not own.isNone {
+            locals[local] = own
+        }
+        let known = made == local or ck.writtenOn[local] != null
+        let isLambda = ck.body.exprs[init].kind == E_LAMBDA
+        let written = if known and (made < 0 or not isLambda) then locals[local] else null
+        let got = self.visit(init, (written ?? OPEN_WITHIN).withoutOwn()).closed()
+        if known {
+            return
+        }
+        let def = ck.body.locals[local]
+        // A `var` without a type is of the base type, where it is a value
+        // of its own.
+        if def.mutable and ck.program.fitsWithin(def.ty, got, Within()) {
+            locals[local] = Within()
+            return
+        }
+        if got.own >= 0 and not def.mutable {
+            self.holds(local, got.own)
+        }
+        locals[local] = got.withoutOwn()
+    }
+
+    // `local` meets `c` for as long as it is in scope.
+    fun holds(local: Int, c: Int) {
+        if not ck.met.any({ m -> m.local == local and m.cond == c }) {
+            ck.meets(local, c)
+        }
+    }
+
+    // What a lambda's parameters and result are written to be, where one
+    // is.
+    fun signature(e: Int): Within {
+        let x = ck.body.exprs[e]
+        if x.kind != E_LAMBDA {
+            return Within()
+        }
+        var parts = x.items.map { l -> ck.writtenOn[l] ?? Within() }
+        parts.add(ck.givesWritten[e] ?? Within())
+        return within(-1, parts)
+    }
+
+    fun computed(e: Int, x: Expr, want: Within): Within {
+        let k = x.kind
+        if k == E_LIT {
+            return if x.lit.kind == L_NULL then OPEN_WITHIN else Within()
+        }
+        if k == E_ERROR or k == E_BREAK or k == E_CONTINUE {
+            return OPEN_WITHIN
+        }
+        if k == E_LOCAL {
+            var own = -1
+            for m in ck.met {
+                if m.local == x.a {
+                    own = m.cond
+                    break
+                }
+            }
+            return (locals[x.a] ?? Within()).owning(own)
+        }
+        if k == E_LAMBDA {
+            return self.lambda(e, x, want)
+        }
+        if k == E_ASYNC {
+            let n = ck.program.partsOf(self.ty(x.a)).count
+            let ask = if want.open then OPEN_WITHIN else within(-1, if n > 0 then [want.part(0)] else [])
+            let got = self.visit(x.a, ask)
+            return within(-1, [got.part(max(n - 1, 0))])
+        }
+        if k == E_AWAIT {
+            let ask = if want.open or want.isNone then OPEN_WITHIN else within(-1, [want])
+            return self.visit(x.a, ask).part(0).closed()
+        }
+        if k == E_LIFT {
+            let got = self.visit(x.a, want.part(0))
+            return if got.open then got else within(-1, [got])
+        }
+        if k == E_NON_NULL {
+            let got = self.infer(x.a)
+            // A variable known to hold a value.
+            return if self.ty(x.a) == x.ty then got else got.part(0)
+        }
+        if k == E_TRY {
+            return self.tried(x.a)
+        }
+        if k == E_ELVIS {
+            let whole = self.infer(x.a)
+            let got = if self.ty(x.a) == x.ty then whole else whole.part(0)
+            return got.common(self.visit(x.b, want))
+        }
+        if k == E_SAFE_ACCESS {
+            self.binds(x.b, self.infer(x.a).part(0).closed())
+            let got = self.infer(x.c)
+            return if self.ty(x.c) == x.ty then got else within(-1, [got.closed()])
+        }
+        if k == E_FIELD {
+            let got = self.infer(x.a).closed()
+            let t = self.ty(x.a)
+            let adt = ck.types.adtOf(t)
+            if adt < 0 or x.b >= ck.program.adts[adt].fields.count {
+                return Within()
+            }
+            let f = ck.program.adts[adt].fields[x.b]
+            return ck.program.withBound(f.ty, f.whole(), ck.program.bindingsOf(t, got))
+        }
+        if k == E_FOR_EACH {
+            self.binds(x.c, self.infer(x.a).part(0).closed())
+            self.infer(x.b)
+            return Within()
+        }
+        if k == E_LIST_LIT {
+            return self.listed(x, want)
+        }
+        if k == E_CALL_VALUE {
+            let got = self.infer(x.a).closed()
+            for (i, a) in x.items.indexed() {
+                self.visit(a, got.part(i))
+            }
+            return got.part(x.items.count)
+        }
+        if k == E_NEW or k == E_VARIANT {
+            return self.made(x, want)
+        }
+        if k == E_CALL {
+            return self.call(x, want)
+        }
+        if k == E_RETURN {
+            if x.a >= 0 {
+                self.visit(x.a, self.must())
+            }
+            return OPEN_WITHIN
+        }
+        if k == E_MATCHES {
+            let got = self.infer(x.a)
+            self.pattern(x.b, self.ty(x.a), got)
+            return Within()
+        }
+        // The value is only read.
+        if k == E_BUILTIN or k == E_INTERP {
+            for a in x.items {
+                if a >= 0 {
+                    self.infer(a)
+                }
+            }
+            return if k == E_BUILTIN and x.a == BI_FAIL then OPEN_WITHIN else Within()
+        }
+        if k == E_UNARY or k == E_IS_NULL or k == E_TYPE_TEST {
+            self.infer(x.a)
+            return Within()
+        }
+        if k == E_BINARY or k == E_LOGIC or k == E_WHILE {
+            self.infer(x.a)
+            self.infer(x.b)
+            return Within()
+        }
+        if k == E_FOR_RANGE {
+            self.infer(x.a)
+            self.infer(x.b)
+            self.infer(x.d)
+            return Within()
+        }
+        // Seen as another type, it could be changed through it.
+        if k == E_UPCAST or k == E_TO_DYN or k == E_DOWNCAST or k == E_CAST {
+            self.plain(x.a)
+        } else if k == E_CALL_C {
+            self.plain(x.a)
+            for a in x.items {
+                self.plain(a)
+            }
+        }
+        return Within()
+    }
+
+    // `e?`: the error it may give back is the function's result.
+    fun tried(e: Int): Within {
+        let got = self.infer(e)
+        let t = self.ty(e)
+        let gives = self.must()
+        let parts = ck.program.partsOf(t)
+        if ck.types.inner(t) == null and not gives.open and parts.count > 1 {
+            let w = gives.part(1)
+            if not ck.program.fitsWhole(parts[1], got.part(1), w) {
+                let shown = ck.ck.cx.shownWithin(parts[1], w)
+                let x = ck.body.exprs[e]
+                ck.error(
+                    x.start,
+                    "the error that `?` gives back here is not known to be a `$shown`",
+                    x.end,
+                    "take the result apart with `match`, and give back an error that is one",
+                )
+            }
+        }
+        return got.part(0)
+    }
+
+    fun listed(x: Expr, want: Within): Within {
+        if x.items.isEmpty {
+            return OPEN_WITHIN
+        }
+        let ask = want.part(0)
+        var gives: List<Within> = []
+        for a in x.items {
+            gives.add(self.visit(a, ask))
+        }
+        if not want.open {
+            return want.withoutOwn()
+        }
+        let elem = self.ty(x.items[0])
+        var all = OPEN_WITHIN
+        for g in gives {
+            all = all.common(g)
+        }
+        all = all.closed()
+        for (i, a) in x.items.indexed() {
+            if not ck.program.fitsWithin(elem, gives[i], all) {
+                self.mismatch(a, elem, gives[i], all)
+            }
+        }
+        return within(-1, [all.withoutOwn()])
+    }
+
+    // A new instance, or a variant of an enum.
+    fun made(x: Expr, want: Within): Within {
+        let def = ck.program.adts[x.a]
+        let isVariant = x.kind == E_VARIANT
+        let fields = if isVariant then def.variants[x.b].fields else def.fields
+        let to = fields.map { f -> AskedType(f.ty, Within(-1, f.parts)) }
+        var bound: List<WithinBind> = []
+        for (i, p) in def.generics.indexed() {
+            bound.add(WithinBind(p, want.part(i)))
+        }
+        var places: List<Int> = []
+        for i in 0..<x.items.count {
+            places.add(if isVariant then x.places[i] else i)
+        }
+        let known = self.arguments(to, places, x.items, bound, def.generics, [])
+        if isVariant {
+            // What the variant does not hold can be anything.
+            return Within(-1, def.generics.map { p -> boundOf(known, p) })
+        }
+        return within(-1, def.generics.map { p -> boundOf(known, p).closed() })
+    }
+
+    fun lambda(e: Int, x: Expr, want: Within): Within {
+        var parts: List<Within> = []
+        for (i, l) in x.items.indexed() {
+            let w = ck.writtenOn[l] ?? want.part(i).closed()
+            self.binds(l, w)
+            parts.add(w)
+        }
+        let givesUnit = ck.types.resultOf(x.ty) == UNIT
+        let gives = ck.givesWritten[e] ?? (if givesUnit then OPEN_WITHIN else want.part(x.items.count))
+        around.add(AroundLambda(e, gives))
+        let got = self.visit(x.a, gives)
+        around.removeLast()
+        if not givesUnit {
+            parts.add(if gives.open then got.closed() else gives)
+        }
+        return within(-1, parts)
+    }
+
+    fun call(x: Expr, want: Within): Within {
+        let program = ck.program
+        let func = x.a
+        let def = program.funcs[func]
+        var bound: List<WithinBind> = []
+        if x.b >= 0 {
+            let got = self.infer(x.b).closed()
+            let r = ck.body.exprs[x.b]
+            // What a call without an argument gives is a value of its own.
+            let own = r.kind == E_CALL and r.items.isEmpty
+            if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and not own {
+                ck.notChecked(x.b, got.own)
+            }
+            bound = self.received(def, r.ty, got)
+        }
+        // A body expanded for each type could make a value of it.
+        let expanded = ck.ck.reflective.containsKey(func) or ck.ck.expansions.containsKey(func)
+        var free: List<Int> = []
+        for p in def.generics {
+            if not bound.any({ b -> b.param == p }) {
+                free.add(p)
+            }
+        }
+        // What is asked of the result says what the others stand for.
+        var asked: List<WithinFound> = []
+        program.bindWithin(def.ret, want, &asked, true)
+        for p in free {
+            var what = OPEN_WITHIN
+            if expanded or not (def.kind == FuncKind.Ctor or program.onlyRead(p)) {
+                what = Within()
+            } else {
+                for a in asked {
+                    if a.param == p and not a.what.hasOpen() {
+                        what = if a.what.isNone then OPEN_WITHIN else a.what
+                        break
+                    }
+                }
+            }
+            bound.add(WithinBind(p, what))
+        }
+        let isStd = isStdPkg(ck.ck.cx, ck.ck.cx.pkgOf(ck.ck.cx.source(func).file))
+        var to: List<AskedType> = []
+        var changed: List<Int> = []
+        for (i, p) in def.params.indexed() {
+            // `print(box)`: the prelude only reads what it is given whole.
+            // Any value can be looked for in a list of ports.
+            let shown = expanded and isStd and p.ty.kind == TypeKind.Param
+            let isAny = shown or (isStd and self.onlyLooks(func, def, p.ty))
+            to.add(AskedType(p.ty, if isAny then OPEN_WITHIN else program.paramParts[func * 4096 + i] ?? Within()))
+            if p.isInout {
+                changed.add(i)
+            }
+        }
+        let known = self.arguments(to, x.places, x.items, bound, free, changed)
+        let got = program.withBound(def.ret, program.retParts[func] ?? Within(), known)
+        return got.closed().owning(program.retConds[func] ?? got.own)
+    }
+
+    // Whether the member `func` of the prelude compares what it is given
+    // for a parameter of the type `t` and keeps none of it:
+    // `ports.contains(n)`.
+    fun onlyLooks(func: Int, def: FuncDef, t: Type): Bool {
+        if t.kind != TypeKind.Param or ck.changesReceiver(func) {
+            return false
+        }
+        if def.kind != FuncKind.Method and def.kind != FuncKind.Extension and def.kind != FuncKind.Getter {
+            return false
+        }
+        return not self.names(def.ret, t.id) and not def.params.any { q -> q.ty != t and self.names(q.ty, t.id) }
+    }
+
+    // Whether the type `t` is written with the type parameter `p`.
+    fun names(t: Type, p: Int): Bool {
+        var all: List<WithinFound> = []
+        ck.program.bindWithin(t, Within(), &all, false)
+        return all.any { a -> a.param == p }
+    }
+
+    // What the type parameters in scope stand for in a member called on a
+    // value of the type `of`.
+    fun received(def: FuncDef, of: Type, had: Within): List<WithinBind> {
+        let program = ck.program
+        let whole = had.withoutOwn()
+        if def.kind == FuncKind.Extension or def.kind == FuncKind.Getter {
+            var to: List<WithinFound> = []
+            program.bindWithin(def.recv, whole, &to, true)
+            return to.map { f -> WithinBind(f.param, if program.onlyRead(f.param) then f.what else Within()) }
+        }
+        if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
+            var t = of
+            var got = whole
+            // A method of a superclass, by what the class gives it.
+            while ck.types.adtOf(t) >= 0 and ck.types.adtOf(t) != def.owner {
+                let up = program.adts[ck.types.adtOf(t)].parent ?? return []
+                got = program.withBound(up, Within(), program.bindingsOf(t, got))
+                t = up
+            }
+            return program.bindingsOf(t, got)
+        }
+        if def.kind != FuncKind.Member {
+            return []
+        }
+        let trait_ = program.traits[def.owner]
+        var bound = program.bindingsOf(of, had)
+        let adt = ck.types.adtOf(of)
+        if adt >= 0 {
+            var all: List<WithinBind> = []
+            for i in program.adts[adt].impls {
+                if i.traitRef.id != def.owner {
+                    continue
+                }
+                for (k, p) in trait_.generics.indexed() {
+                    if k < i.traitRef.args.count {
+                        all.add(WithinBind(p, program.withBound(i.traitRef.args[k], Within(), bound)))
+                    }
+                }
+                break
+            }
+            bound = all
+        }
+        bound.add(WithinBind(trait_.selfParam, whole))
+        return bound
+    }
+
+    // Asks of the arguments what the parameters `to` say, and gives what
+    // each type parameter stands for: what is open in `known` is decided
+    // by the arguments, the lambdas last.
+    fun arguments(to: List<AskedType>, places: List<Int>, args: List<Int>, known: List<WithinBind>, free: List<Int>, changed: List<Int>): List<WithinBind> {
+        let program = ck.program
+        var bound = known
+        for last in [false, true] {
+            var found: List<WithinFound> = []
+            var later: List<SeenArg> = []
+            for (k, a) in args.indexed() {
+                if (ck.body.exprs[a].kind == E_LAMBDA) != last {
+                    continue
+                }
+                let i = places[k]
+                // C functions take more than they list.
+                if i >= to.count {
+                    self.plain(a)
+                    continue
+                }
+                let ask = program.withBound(to[i].ty, to[i].what, bound)
+                // What it holds is given back too.
+                let back = changed.contains(i)
+                let got = if back then self.infer(a).closed() else self.visit(a, ask)
+                let t = self.ty(a)
+                if ask.hasOpen() {
+                    program.bindWithin(to[i].ty, got, &found, true)
+                    later.add(SeenArg(i, a, got))
+                } else if back and not (program.fitsWithin(t, got, ask) and program.fitsWithin(t, ask, got)) {
+                    self.mismatch(a, t, got, ask)
+                }
+            }
+            let all = found
+            bound = bound.map { b -> if b.what.open and free.contains(b.param) then self.decided(b, all) else b }
+            for s in later {
+                let ask = program.withBound(to[s.place].ty, to[s.place].what, bound)
+                let t = self.ty(s.arg)
+                if ask.own >= 0 and not s.got.open and not self.implied(s.got.own, ask.own) {
+                    self.ask(s.arg, ask.own)
+                }
+                let fits = program.fitsWithin(t, s.got, ask)
+                if not fits or (changed.contains(s.place) and not program.fitsWithin(t, ask, s.got)) {
+                    self.mismatch(s.arg, t, s.got, ask)
+                }
+            }
+        }
+        return bound
+    }
+
+    // What the arguments say the open parameter of `b` stands for.
+    fun decided(b: WithinBind, found: List<WithinFound>): WithinBind {
+        let of = found.filter { f -> f.param == b.param and not f.what.open }
+        // A list of ports asks a port beside it, and a port alone asks
+        // nothing of the others.
+        let inner = of.filter { f -> not f.whole }
+        let says = if inner.isEmpty then of.map { f -> f.what.withoutOwn() } else inner.map { f -> f.what }
+        if says.isEmpty {
+            return b
+        }
+        var all = says[0]
+        for w in says.drop(1) {
+            all = all.common(w)
+        }
+        return WithinBind(b.param, all)
+    }
+
+    // Binds what the pattern `p` takes out of a value of the type `t`.
+    fun pattern(p: Int, t: Type, had: Within) {
+        let program = ck.program
+        let got = had.closed()
+        let x = ck.body.pats[p]
+        if x.kind == P_BIND {
+            self.binds(x.a, got)
+        } else if x.kind == P_LIST {
+            let of = program.partsOf(t)
+            let elem = if of.isEmpty then ERROR else of[0]
+            for q in x.items {
+                self.pattern(q, elem, got.part(0))
+            }
+            for q in x.more {
+                self.pattern(q, elem, got.part(0))
+            }
+            if x.a >= 0 {
+                self.binds(x.a, got)
+            }
+        } else if x.kind == P_VARIANT or x.kind == P_FIELDS {
+            let bound = program.bindingsOf(t, got)
+            let adt = program.adts[x.a]
+            let fields = if x.kind == P_VARIANT then adt.variants[x.b].fields else adt.fields
+            for (k, q) in x.items.indexed() {
+                let f = fields[x.places[k]]
+                self.pattern(q, ck.body.pats[q].ty, program.withBound(f.ty, f.whole(), bound))
+            }
+        } else if x.kind == P_OR {
+            self.either(x.items, t, got)
+        } else if x.kind == P_SOME {
+            self.pattern(x.a, ck.types.inner(t) ?? t, got.part(0))
+        } else if x.kind == P_TYPE and x.a >= 0 {
+            let inner = ck.types.inner(t)
+            self.binds(x.a, if x.target == t then got else if inner == x.target then got.part(0) else Within())
+        }
+    }
+
+    // Each alternative binds the same names, and holds what all do.
+    fun either(all: List<Int>, t: Type, got: Within) {
+        let before = ck.met
+        var common: List<Met>? = null
+        var held: List<Map<Int, Within>> = []
+        for q in all {
+            self.pattern(q, t, got)
+            let now = ck.met.drop(before.count)
+            let so = common
+            common = if so == null then now else so.filter { m -> now.any { n -> n.local == m.local and n.cond == m.cond } }
+            ck.met = before
+            held.add(locals)
+        }
+        for m in common ?? [] {
+            ck.met.add(m)
+        }
+        let last = locals
+        for (l, w) in last {
+            var whole = w
+            for h in held {
+                let o = h[l]
+                if o != null {
+                    whole = whole.common(o)
+                }
+            }
+            locals[l] = whole
+        }
+    }
+
+    fun binds(l: Int, w: Within) {
+        if w.own >= 0 {
+            self.holds(l, w.own)
+        }
+        locals[l] = w.withoutOwn()
+    }
+}
+
+// `want`, with what `got` has where it asks nothing yet.
+fun filledWithin(want: Within, got: Within): Within {
+    if want.open {
+        return got
+    }
+    if not want.hasOpen() {
+        return want
+    }
+    var parts: List<Within> = []
+    for (i, w) in want.parts.indexed() {
+        parts.add(filledWithin(w, got.part(i)))
+    }
+    return within(want.own, parts)
+}

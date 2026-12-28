@@ -8,7 +8,7 @@
 // crates/dovy_hir/src/check/unmet.rs of the compiler written in Rust.
 
 import types.{Type, TypeKind, UNIT, BOOL, STR, NEVER}
-import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT}
+import hir.{AdtKind, FieldDef, FuncKind, TypeCond, LEAST, MOST, OF_BYTES, OF_COUNT, Within, paramWhole}
 
 // An argument of a constructor held in a temporary: its position, the
 // local, and its type.
@@ -55,10 +55,11 @@ value Settling(cond: Int, notes: List<Stmt>)
 // that is null then, and its expression.
 value TriedArg(place: Int, local: Int, tried: Int, arg: Int)
 
-// A value held in a local, for the field `part`, which asks `cond`.
+// A value held in a local, for the field `part`, with the condition of its
+// type and those of its parts.
 internal value HeldPart(
     internal part: FieldPart,
-    internal cond: Int,
+    internal whole: Within,
     internal local: Int,
     internal ty: Type,
 )
@@ -144,13 +145,26 @@ extend BodyCk {
         cond: TypeCond,
         start: Int,
         end: Int,
+    ): Stmt? =
+        self.noteUnmetAt(self.strExpr(field.name, start, end), field, v, t, test, cond, start, end)
+
+    // The same for the place `name`, computed: `ports[$i]`.
+    internal fun noteUnmetAt(
+        name: Int,
+        field: FieldPart,
+        v: Int,
+        t: Type,
+        test: Int,
+        cond: TypeCond,
+        start: Int,
+        end: Int,
     ): Stmt? {
         let f = ck.validationFunc("__unmet")
         if f < 0 {
             return null
         }
         var args = [
-            self.strExpr(field.name, start, end),
+            name,
             self.strExpr(must(cond), start, end),
             self.strExpr(cond.name, start, end),
         ]
@@ -235,9 +249,12 @@ extend BodyCk {
     fun settling(ctor: Int, owner: Type, held: List<HeldArg>, start: Int, end: Int): Settling? {
         var asking: List<HeldPart> = []
         for h in held {
-            let c = program.paramConds[ctor * 4096 + h.place] ?? continue
+            let whole = program.paramWhole(ctor, h.place)
+            if whole.isNone {
+                continue
+            }
             let part = self.fieldPart(types.adtOf(owner), program.funcs[ctor].params[h.place].name)
-            asking.add(HeldPart(part, c, h.local, h.ty))
+            asking.add(HeldPart(part, whole, h.local, h.ty))
         }
         return if asking.isEmpty then null else self.askedAll(asking, owner, held, start, end)
     }
@@ -273,25 +290,43 @@ extend BodyCk {
         }
         var whole = -1
         var runs = false
+        var inside = false
         var notes: List<Stmt> = []
         for h in asking {
             if h.ty.kind == TypeKind.Error {
                 return null
             }
-            let cond = program.conds[h.cond]
-            runs = runs or not cond.opaque.isEmpty
-            let test = self.testOf(h.local, h.ty, cond, start, end)
-            if whole >= 0 {
+            var tests: List<Int> = []
+            if h.whole.own >= 0 {
+                let cond = program.conds[h.whole.own]
+                runs = runs or not cond.opaque.isEmpty
+                tests.add(self.testOf(h.local, h.ty, cond, start, end))
+                let again = self.testOf(h.local, h.ty, cond, start, end)
+                notes.add(self.noteUnmet(h.part, h.local, h.ty, again, cond, start, end) ?? return null)
+            }
+            if h.whole.parts.count > 0 {
+                inside = true
+                let asked = h.whole.withoutOwn()
+                let each = self.eachMeets(h.local, h.ty, asked, start, end)
+                if each < 0 {
+                    return null
+                }
+                tests.add(each)
+                for note in self.eachNoted(h.part, h.local, h.ty, asked, start, end) {
+                    notes.add(note)
+                }
+            }
+            for test in tests {
+                if whole < 0 {
+                    whole = test
+                    continue
+                }
                 let both = alloc(E_LOGIC, BOOL, start, end)
                 both.c = 0
                 both.a = whole
                 both.b = test
                 whole = body.exprs.count - 1
-            } else {
-                whole = test
             }
-            let again = self.testOf(h.local, h.ty, cond, start, end)
-            notes.add(self.noteUnmet(h.part, h.local, h.ty, again, cond, start, end) ?? return null)
         }
         if whole < 0 {
             return null
@@ -307,9 +342,11 @@ extend BodyCk {
         let told = self.plainCall(collects, [], BOOL, start, end)
         let both = alloc(E_LOGIC, BOOL, start, end)
         both.c = 0
-        // A predicate runs only where a decoder is told.
-        both.a = if runs then told else broken
-        both.b = if runs then broken else told
+        // A predicate runs only where a decoder is told; what is inside a
+        // value is tested here alone, told or not.
+        let first = runs and not inside
+        both.a = if first then told else broken
+        both.b = if first then broken else told
         return Settling(body.exprs.count - 1, notes)
     }
 
@@ -506,6 +543,7 @@ extend BodyCk {
                 let copy = alloc(E_LIT, arg.ty, arg.start, arg.end)
                 copy.lit = arg.lit
                 stmts.add(Stmt(S_LET, local, body.exprs.count - 1, -1))
+                trusted.add(a)
                 given.add(a)
                 continue
             }
@@ -542,6 +580,7 @@ extend BodyCk {
             }
             let read = self.localExpr(local, arg.start, arg.end)
             asks = asks.map { k -> if k.target == a then Ask(read, k.cond, k.tmp, k.isWritten) else k }
+            trusted.add(read)
             given.add(read)
         }
         for a in x.items {
@@ -672,7 +711,7 @@ extend BodyCk {
 
     // Whether a type with a condition on a field is part of `t`.
     fun asksInside(t: Type): Bool =
-        self.anyPart([t], { a -> a >= 0 and self.fieldsOf(a).any { f -> f.cond >= 0 } })
+        self.anyPart([t], { a -> a >= 0 and self.fieldsOf(a).any { f -> not f.whole().isNone } })
 
     fun fieldsOf(adt: Int): List<FieldDef> {
         var out = program.adts[adt].fields
@@ -741,11 +780,11 @@ extend BodyCk {
 
     // Whether a constructor asks a condition of one of its arguments.
     internal fun asksParts(ctor: Int): Bool {
-        if program.paramConds.count == 0 {
+        if program.paramConds.isEmpty and program.paramParts.isEmpty {
             return false
         }
         for k in 0..<program.funcs[ctor].params.count {
-            if program.paramConds[ctor * 4096 + k] != null {
+            if not program.paramWhole(ctor, k).isNone {
                 return true
             }
         }

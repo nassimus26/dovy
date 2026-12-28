@@ -363,7 +363,14 @@ fn checks_of(
         let def = &mut cx.hir.adts[id.0 as usize];
         let ctor = def.ctor;
         let index = def.fields.len();
-        def.fields.push(FieldDef { name: field.clone(), ty, mutable: false, weak: false, cond: None });
+        def.fields.push(FieldDef {
+            name: field.clone(),
+            ty,
+            mutable: false,
+            weak: false,
+            cond: None,
+            parts: Default::default(),
+        });
         cx.members[id.0 as usize].insert(field.clone(), Member::Field(index));
         cx.hir.funcs[ctor.0 as usize].params.push(Param {
             name: field,

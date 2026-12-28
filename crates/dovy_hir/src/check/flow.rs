@@ -232,6 +232,7 @@ pub(super) struct Flow<'c, 'a> {
 pub(super) fn settle(ck: &mut BodyCk) {
     ck.unpledged();
     ck.moves.clear();
+    super::inside::follow(ck);
     let turns = changes_in_place(ck);
     let asks = std::mem::take(&mut ck.asks);
     let contracts = !ck.pledges.is_empty() || !ck.ends.is_empty() || !ck.tries.is_empty() || !ck.gives.is_empty();
@@ -1101,6 +1102,7 @@ impl Flow<'_, '_> {
             self.note_known(e, v.as_ref());
         }
         let held = match self.ck.kind(e) {
+            _ if self.ck.known_of.contains_key(&e) => self.ck.known_of.get(&e).copied(),
             ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
             ExprKind::Field { .. } => self.ck.assigned_cond(e),
             _ => None,
@@ -1409,6 +1411,12 @@ impl Flow<'_, '_> {
 
     /// The result `v` of the operation `e` fits its type `t`.
     fn fits(&mut self, e: ExprId, v: Option<&Linear>, t: IntTy) {
+        // The compiler counts the elements it tests (`each.rs`).
+        if let ExprKind::Local(l) = *self.ck.kind(e)
+            && self.ck.body.locals[l.0 as usize].name.starts_with('<')
+        {
+            return;
+        }
         let goal = v.and_then(|v| self.between(v, t.min(), t.max()));
         self.needed(e, "overflow", goal, "a result that fits the type");
     }
@@ -2024,6 +2032,7 @@ impl Flow<'_, '_> {
         let count = !matches!(ty, Ty::Int(_)) && self.float(ty).is_none();
         let at = Linear::place(self.place_typed(Key::Value(Unnamed::At(e)), ty));
         let held = match self.ck.kind(e) {
+            _ if self.ck.known_of.contains_key(&e) => self.ck.known_of.get(&e).copied(),
             ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
             _ => self.ck.assigned_cond(e),
         };

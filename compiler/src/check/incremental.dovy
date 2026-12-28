@@ -756,6 +756,7 @@ internal fun movedBody(body: Body, delta: Int): Body {
     out.known = body.known.map { k ->
         KnownRead(k.start + delta, k.end + delta, k.facts.map { f -> (f.0, f.1 + delta) })
     }
+    out.lateLocals = body.lateLocals
     for l in body.locals {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
         c.boxed = l.boxed
@@ -992,7 +993,7 @@ extend Checker {
             var k = 0
             while k < adt.fields.count and k + 1 < c.exports.count {
                 let old = adt.fields[k]
-                adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak, old.cond)
+                adt.fields[k] = FieldDef(old.name, c.exports[k + 1], old.mutable, old.isWeak, old.cond, old.parts)
                 k += 1
             }
         }
