@@ -37,6 +37,21 @@ fun Short.padded(): String = "[$self]"
 
 get Port.double: Int = self * 2
 
+class Kept<T>(pub var value: T)
+
+// What a `weak` field reads has the conditions its type says.
+class Watcher {
+    pub weak var seen: Kept<Port>? = null
+
+    fun next(): Port {
+        let k = seen ?? return 1
+        return k.value.next()
+    }
+}
+
+// What a `lazy` parameter computes meets the condition where it is read.
+fun orElse(given: Port?, other: lazy Port): Port = given ?? other
+
 fun read(text: String): Int = text.toInt() ?? 0
 
 fun main() {
@@ -65,4 +80,12 @@ fun main() {
 
     let none: Port? = null
     print(none?.next() ?? -1)
+    let watcher = Watcher()
+    print(watcher.next())
+    let kept: Kept<Port> = Kept(22)
+    watcher.seen = kept
+    print(watcher.next())
+    print(orElse(none, 21))
+    print(orElse(none, read("22")))
+    print(orElse(25, 26).next())
 }

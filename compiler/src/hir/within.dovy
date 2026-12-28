@@ -171,8 +171,7 @@ extend Program {
     pub fun impliedCond(a: Int, b: Int): Bool {
         let x = conds[a]
         let y = conds[b]
-        let has =
-            { c: Clause -> x.opaque.any { o -> o.text == c.text and o.calls[0].func == c.calls[0].func } }
+        let has = { c: Clause -> x.opaque.any { o -> o.text == c.text and o.calls[0].func == c.calls[0].func } }
         return a == b or (x.subject == y.subject and x.set.within(y.set) and y.opaque.all(has))
     }
 

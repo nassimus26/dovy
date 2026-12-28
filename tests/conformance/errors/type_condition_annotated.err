@@ -4,14 +4,14 @@ error: `Port` has a condition, which is not checked here yet
 12 | fun open(p: Port): Result<Int, String> = Ok(p)
    |             ^^^^
    |
-help: for now a type with a condition is not checked as the receiver of an extension, as a type argument of a trait that a type implements or of a call that cannot check it, on a `lazy` parameter or a `weak` field, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_annotated.dovy:15:12
    |
 15 | fun old(p: Port): Result<Int, String> = Ok(p)
    |            ^^^^
    |
-help: for now a type with a condition is not checked as the receiver of an extension, as a type argument of a trait that a type implements or of a call that cannot check it, on a `lazy` parameter or a `weak` field, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: this is never a `Port`: it is 0
   --> type_condition_annotated.dovy:22:16
    |

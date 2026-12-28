@@ -22,17 +22,8 @@ import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_G
 // hold, and keep none of it. One that keeps it, a channel's `send`, asks for
 // what the collection holds.
 const LOOKS: List<String> = [
-    "contains",
-    "indexOf",
-    "lastIndexOf",
-    "lowerBound",
-    "binarySearch",
-    "containsKey",
-    "containsValue",
-    "get",
-    "peek",
-    "remove",
-    "invalidate",
+    "contains", "indexOf", "lastIndexOf", "lowerBound", "binarySearch", "containsKey", "containsValue", "get", "peek",
+    "remove", "invalidate",
 ]
 
 // The type of a parameter or of a field, with its conditions.

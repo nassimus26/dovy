@@ -25,6 +25,14 @@ fun NonEmpty.head(): Int = self[0]
 
 fun List<Port>.lowest(): Int = self.min() ?? 0
 
+class Kept<T>(pub var value: T)
+
+class Watcher {
+    pub weak var seen: Kept<Port>? = null
+}
+
+fun orElse(given: Port?, other: lazy Port): Port = given ?? other
+
 @Cached
 fun Port.slow(): Int = self * 2
 
@@ -37,4 +45,8 @@ fun main() {
     print(ns.lowest())
     let far = 3
     print(far.next())
+    print(orElse(null, 0))
+    let any: Kept<Int> = Kept(0)
+    let watcher = Watcher()
+    watcher.seen = any
 }

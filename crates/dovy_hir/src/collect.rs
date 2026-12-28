@@ -4361,13 +4361,14 @@ pub(crate) fn fun_signature(
         }
         cx.facts_at = written.as_ref().map(|t| (file, t.text_range()));
         let ty = match written.clone() {
-            Some(t) if lazy || !conditioned => cx.resolve_type(file, &t, self_adt),
+            Some(t) if !conditioned => cx.resolve_type(file, &t, self_adt),
             Some(t) => {
                 let (ty, cond) = cx.resolve_whole(file, &t, self_adt);
                 if !cond.is_none() {
-                    // `ports: Port...` is a list of them.
-                    let whole = if variadic { Within::of(None, vec![cond]) } else { cond };
-                    cx.hir.parts |= variadic;
+                    // `ports: Port...` is a list of them, and what a `lazy`
+                    // one computes meets it.
+                    let whole = if variadic || lazy { Within::of(None, vec![cond]) } else { cond };
+                    cx.hir.parts |= variadic || lazy;
                     param_conds.push((params.len(), whole));
                 }
                 ty
@@ -4929,7 +4930,6 @@ fn adt_members(cx: &mut Cx, adt: &AdtSyntax) {
                         cx.error(file, frange, format!("the field `{fname}` needs an initial value"), None);
                     }
                     let (ty, cond) = match written_type(&m) {
-                        Some(t) if weak => (cx.resolve_type(file, &t, Some(id)), Within::default()),
                         Some(t) => cx.resolve_whole(file, &t, Some(id)),
                         // Found when the constructor is checked.
                         None => (Ty::Error, Within::default()),
