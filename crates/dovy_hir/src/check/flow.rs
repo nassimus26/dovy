@@ -171,6 +171,13 @@ struct Frame {
     continues: Vec<State>,
 }
 
+/// What a reading found of the operations and the tests.
+struct Noted {
+    proofs: HashMap<ExprId, bool>,
+    tests: tested::Found,
+    waiting: callers::Waiting,
+}
+
 pub(super) struct Flow<'c, 'a> {
     pub ck: &'c mut BodyCk<'a>,
     pub st: State,
@@ -208,6 +215,9 @@ pub(super) struct Flow<'c, 'a> {
     /// What the ends read so far all say of the result, when that is
     /// inferred.
     results: Option<Facts>,
+    /// Nothing but operations and tests is settled: a reading leaves what
+    /// [`Noted`] holds, and changes nothing else.
+    plain: bool,
     /// How many loops are being read for their candidates only, when
     /// nothing is reported or changed.
     pub trying: usize,
@@ -251,8 +261,11 @@ pub(super) fn settle(ck: &mut BodyCk) {
         tests.near = near::Near::of(ck);
         tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
     }
-    let near = if tests.near.is_none() && only_operations && !ck.reports() { near::Near::of(ck) } else { None };
-    let narrow = near.is_some() && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
+    let only_operations = only_operations && !ck.reports();
+    // The groups also tell what a loop that is tried has to read.
+    let near = if tests.near.is_none() && (only_operations || has_loop(ck)) { near::Near::of(ck) } else { None };
+    let plain = only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
+    let narrow = plain && near.is_some();
     let groups = near.map(|mut n| {
         if narrow {
             if !tests.wanted {
@@ -272,6 +285,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let Some(root) = ck.body.root.filter(|_| needed) else { return };
     let mut order = Vec::new();
     let mut flow = begin(ck, root, tests, groups, narrow, turns);
+    flow.plain = plain;
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
         order.push(a.value);
@@ -388,6 +402,7 @@ fn begin<'c, 'a>(
         olds: Vec::new(),
         parts,
         results: None,
+        plain: false,
         trying: 0,
         opaque,
         tests,
@@ -623,6 +638,11 @@ fn can_fail(ck: &BodyCk) -> bool {
     })
 }
 
+fn has_loop(ck: &BodyCk) -> bool {
+    let is = |e: &ExprKind| matches!(e, ExprKind::While { .. } | ExprKind::ForEach { .. } | ExprKind::ForRange { .. });
+    ck.body.exprs.iter().any(|e| is(&e.kind))
+}
+
 /// Whether facts are kept of floats: without a condition on one, what is
 /// known of floats serves nothing else.
 fn keeps_floats(ck: &BodyCk) -> bool {
@@ -661,6 +681,35 @@ impl Flow<'_, '_> {
         self.required();
         self.on_entry();
         self.value(root);
+    }
+
+    /// Starts a reading that may be taken back.
+    fn set_aside(&mut self) -> Noted {
+        Noted {
+            proofs: std::mem::take(&mut self.proofs),
+            tests: self.tests.set_aside(),
+            waiting: std::mem::take(&mut self.waiting),
+        }
+    }
+
+    /// Forgets what was noted since `before` was set aside.
+    fn take_back(&mut self, before: Noted) {
+        self.proofs = before.proofs;
+        self.tests.take_back(before.tests);
+        self.waiting = before.waiting;
+    }
+
+    /// Adds what was noted since `before` was set aside to it.
+    fn join_with(&mut self, before: Noted) {
+        let since = self.set_aside();
+        self.take_back(before);
+        for (e, proved) in since.proofs {
+            *self.proofs.entry(e).or_insert(true) &= proved;
+        }
+        self.tests.add(since.tests);
+        for (e, (left, listed)) in since.waiting {
+            self.wait(ExprId(e), left, listed);
+        }
     }
 
     // ------------------------------------------------------------ places
@@ -1887,18 +1936,23 @@ impl Flow<'_, '_> {
             }
             round += 1;
             head(self, &standing);
-            self.trying += 1;
+            // The candidates that a first trial left nearly always stand, so
+            // the next one is made as the reading that counts, and taken
+            // back if one of them falls.
+            let counts = self.trying == 0 && self.plain && round > 1;
+            let kept = counts.then(|| self.set_aside());
+            self.trying += usize::from(!counts);
             self.loops.push(frame(&standing));
             // A loop inside one that is tried is read as that one is, so that
             // its last trial serves for the reading that counts.
-            let inside = self.trying > 1;
+            let inside = counts || self.trying > 1;
             let tried = if inside { None } else { self.matters_to(&standing, parts) };
             let all = tried.map(|t| std::mem::replace(&mut self.tests.matters, t));
             let end = turn(self);
             if let Some(all) = all {
                 self.tests.matters = all;
             }
-            self.trying -= 1;
+            self.trying -= usize::from(!counts);
             let Frame { continues: mut backs, breaks, .. } = self.loops.pop().unwrap_or_default();
             backs.push(std::mem::take(&mut self.st));
             let before = standing.len();
@@ -1908,10 +1962,16 @@ impl Flow<'_, '_> {
             }
             if standing.len() == before {
                 if inside {
+                    if let Some(kept) = kept {
+                        self.join_with(kept);
+                    }
                     self.st = State::default();
                     return breaks.into_iter().fold(end, |a, b| self.meet(a, b));
                 }
                 break;
+            }
+            if let Some(kept) = kept {
+                self.take_back(kept);
             }
         }
         head(self, &standing);

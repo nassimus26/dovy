@@ -27,6 +27,11 @@ pub(super) struct Near {
     whole: bool,
     /// With the operations, those that are read whatever they name.
     read: Vec<ExprId>,
+    /// The parts of their sums, read where they are: `[1, 2].count` names
+    /// no local, and is known.
+    sums: Vec<ExprId>,
+    /// The values given to locals, read where the local is followed.
+    gives: Vec<(LocalId, ExprId)>,
 }
 
 impl Near {
@@ -77,6 +82,8 @@ impl Near {
             asked: vec![false; count],
             whole: false,
             read: Vec::new(),
+            sums: Vec::new(),
+            gives: Vec::new(),
         };
         for m in &ck.met {
             near.say(&[m.0], false, 1);
@@ -261,6 +268,15 @@ impl Near {
             found[e.0 as usize] = true;
         }
         self.name(ck, root, &|l| self.has(l), &mut found);
+        let mut todo = self.sums.clone();
+        todo.extend(self.gives.iter().filter(|g| self.has(g.0)).map(|g| g.1));
+        while let Some(e) = todo.pop() {
+            if !matches!(ck.kind(e), ExprKind::Lit(_) | ExprKind::Local(_))
+                && !std::mem::replace(&mut found[e.0 as usize], true)
+            {
+                todo.extend(children(&ck.body, e));
+            }
+        }
         found
     }
 
@@ -274,8 +290,51 @@ impl Near {
         self.asked.fill(false);
     }
 
+    /// Notes the values the locals of the body are given, and puts what the
+    /// parts of a condition name in one group.
+    fn note_given(&mut self, ck: &BodyCk) {
+        for x in &ck.body.exprs {
+            match &x.kind {
+                ExprKind::Block { stmts, .. } => {
+                    for s in stmts {
+                        let (l, value) = match *s {
+                            Stmt::Let { local, init: Some(e) } => (Some(local), e),
+                            Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. } => {
+                                let l = match *ck.kind(target) {
+                                    ExprKind::Local(l) => Some(l),
+                                    _ => field_of(ck, target).map(|f| f.0),
+                                };
+                                (l, value)
+                            }
+                            _ => continue,
+                        };
+                        self.gives.extend(l.map(|l| (l, value)));
+                    }
+                }
+                // `a > 0 and n != m` that is false says one thing of all.
+                ExprKind::Logic(_, a, b) => {
+                    let mut of = Vec::new();
+                    asks(ck, *a, &mut of);
+                    asks(ck, *b, &mut of);
+                    self.say(&of, false, 0);
+                }
+                ExprKind::ForRange { var, start, end, .. } => self.gives.extend([(*var, *start), (*var, *end)]),
+                ExprKind::ForEach { var, list, .. } => self.gives.push((*var, *list)),
+                ExprKind::Match { scrutinee: Some(s), arms } => {
+                    let bound = arms.iter().filter_map(|a| match ck.body.pat(a.pat?).kind {
+                        PatKind::Bind(l) => Some((l, *s)),
+                        _ => None,
+                    });
+                    self.gives.extend(bound);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Asks the same of the calls of `asking`.
     pub fn ask_calls(&mut self, ck: &BodyCk, asking: &HashSet<FuncId>) {
+        self.note_given(ck);
         for (at, x) in ck.body.exprs.iter().enumerate() {
             let ExprKind::Call { func, args, .. } = &x.kind else { continue };
             if asking.contains(func) {
@@ -283,6 +342,7 @@ impl Near {
                 for a in args {
                     let mut of = Vec::new();
                     if reads(ck, a.1, &mut of) {
+                        self.sums.push(a.1);
                         self.say(&of, true, 2);
                     }
                 }
@@ -294,6 +354,7 @@ impl Near {
     /// proved by its own numbers, by the type of what it names, or by what
     /// else is said of that.
     pub fn ask_operations(&mut self, ck: &BodyCk) {
+        self.note_given(ck);
         let own = super::callers::asks_callers(ck.cx, ck.func);
         for (at, x) in ck.body.exprs.iter().enumerate() {
             let e = ExprId(at as u32);
@@ -338,6 +399,7 @@ impl Near {
         if !parts.iter().all(|p| reads(ck, *p, &mut of)) {
             return;
         }
+        self.sums.extend(parts);
         let twice = (1..of.len()).any(|i| of[..i].contains(&of[i]));
         let by_type = |l: &LocalId| match ck.body.locals[l.0 as usize].ty {
             Ty::Int(t) => i128::from(i64::MIN) != t.min() || own && ck.body.params.contains(l),
@@ -355,7 +417,10 @@ impl Near {
     fn division(&mut self, ck: &BodyCk, e: ExprId, a: ExprId, b: ExprId, own: bool) {
         let mut of = Vec::new();
         if reads(ck, b, &mut of) {
-            reads(ck, a, &mut of);
+            if reads(ck, a, &mut of) {
+                self.sums.push(a);
+            }
+            self.sums.push(b);
             let enough = of.is_empty() || matches!(ck.kind(b), ExprKind::Lit(_)) || own || tells(ck, b);
             if enough {
                 self.read.push(e);
@@ -425,6 +490,30 @@ fn reads_call(ck: &BodyCk, call: &ExprKind, out: &mut Vec<LocalId>) {
         if !reads(ck, a.1, out) {
             out.truncate(had);
         }
+    }
+}
+
+/// Adds the locals that the condition `e` asks something of.
+fn asks(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
+    match ck.kind(e) {
+        ExprKind::Local(l) => out.push(*l),
+        ExprKind::Unary(UnOp::Not, a) | ExprKind::Block { tail: Some(a), .. } | ExprKind::IsNull { value: a, .. } => {
+            asks(ck, *a, out);
+        }
+        ExprKind::Logic(_, a, b) => {
+            asks(ck, *a, out);
+            asks(ck, *b, out);
+        }
+        ExprKind::Binary(op, a, b) if op.is_comparison() => {
+            let had = out.len();
+            if !reads(ck, *a, out) || !reads(ck, *b, out) {
+                out.truncate(had);
+            }
+        }
+        ExprKind::Call { receiver: Some(r), .. } if has_count(ck, ck.ty(*r)) => {
+            reads(ck, *r, out);
+        }
+        _ => {}
     }
 }
 

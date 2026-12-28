@@ -49,7 +49,33 @@ pub(super) struct Tests {
     written: HashSet<u32>,
 }
 
+/// What was found of the tests read since some point.
+pub(super) struct Found {
+    found: Vec<Tested>,
+    answers: HashMap<ExprId, Verdict>,
+    arms: HashMap<PatId, Verdict>,
+}
+
 impl Tests {
+    /// Gives what was found so far, and starts again without it.
+    pub fn set_aside(&mut self) -> Found {
+        Found {
+            found: std::mem::take(&mut self.found),
+            answers: std::mem::take(&mut self.answers),
+            arms: std::mem::take(&mut self.arms),
+        }
+    }
+
+    pub fn take_back(&mut self, before: Found) {
+        (self.found, self.answers, self.arms) = (before.found, before.answers, before.arms);
+    }
+
+    pub fn add(&mut self, since: Found) {
+        self.found.extend(since.found);
+        since.answers.into_iter().for_each(|(e, v)| answered(&mut self.answers, e, v));
+        since.arms.into_iter().for_each(|(p, v)| answered(&mut self.arms, p, v));
+    }
+
     /// Only the code of the project checked is read for its tests, as it
     /// was written: not what an annotation or a type made of it.
     pub fn of(ck: &BodyCk) -> Tests {
