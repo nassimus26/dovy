@@ -556,6 +556,37 @@ fun main() {
 450
 Hello, ADA</div></div>
 <p>After <code>requires name != null</code>, the body uses <code>name</code> as a <code>String</code>. <code>greet(null)</code> does not compile.</p>
+<p>Or which case of an enum a value is, and of which type an object is:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Order {
+    Draft
+    Paid(cents: Int)
+    Sent
+}
+
+fun send(order: Order): Order
+    requires order is Paid
+    ensures result == Order.Sent
+{
+    return Order.Sent
+}
+
+open class Animal(pub let name: String)
+
+class Dog(name: String, pub let tricks: Int) : Animal(name)
+
+fun show(animal: Animal): String
+    requires animal is Dog
+{
+    return "${animal.name} knows ${animal.tricks} tricks"
+}
+
+fun main() {
+    print(send(Order.Paid(500)))
+    print(show(Dog("Rex", 3)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Sent
+Rex knows 3 tricks</div></div>
+<p><code>send(Order.Draft)</code> does not compile, and neither does <code>send(send(order))</code>: the first call ensures that its result is <code>Sent</code>. After <code>requires animal is Dog</code>, the body uses <code>animal</code> as a <code>Dog</code>.</p>
 </details>
 <h3 id="a-property-you-name">A property you name</h3>
 <p>"This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:</p>

@@ -524,6 +524,58 @@ fn actions(c: &mut Pair, label: &str, doc: &str, start: Value, end: Value) {
     );
 }
 
+/// What is known of each name of a program, on hover, before and after a
+/// line is added above.
+#[test]
+fn hover_shows_what_is_known_of_a_number() {
+    const TEXT: &str = r#"type Port = Int where it in 1..65535
+
+value Server(host: String, port: Port)
+
+fun listen(p: Port) { print(p) }
+
+fun main() {
+    let s = Server("h", 80)
+    let xs = [1, 2]
+    let n = xs[0] * 2
+    if n is Port {
+        listen(n)
+    }
+    let i = 1
+    if i < xs.count {
+        print(xs[i])
+    }
+    listen(s.port)
+    let t = 0.5
+    if t < 0.75 { print(t) }
+    var k = 0
+    while k < n {
+        k += 1
+        print(k)
+    }
+    print(k)
+}
+"#;
+    let (_dir, root) = project(TEXT);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "known numbers");
+    c.initialize(&root, json!({}));
+    c.open(&doc, TEXT);
+    let moved = TEXT.replace("fun main", "// A line more.\nfun main");
+    for (version, text) in [(1, TEXT), (2, moved.as_str())] {
+        if version > 1 {
+            c.change(&doc, version, text);
+        }
+        for (line, written) in text.lines().enumerate().skip(6) {
+            for (i, _) in written.char_indices().filter(|(_, ch)| ch.is_alphanumeric()) {
+                let at = json!({ "textDocument": { "uri": doc }, "position": pos(line as u32, i as u32) });
+                c.request("hover on a name", "textDocument/hover", at);
+            }
+        }
+    }
+    c.finish();
+}
+
 #[test]
 fn lints_and_code_actions() {
     let (_dir, root) = project(MAIN);
@@ -1264,6 +1316,23 @@ fn fix_and_check_json_as_the_rust_compiler_gives_them() {
         let text = |d: &tempfile::TempDir| std::fs::read_to_string(d.path().join("main.dovy")).unwrap();
         assert_eq!(text(&dirs[1]), text(&dirs[0]), "{args:?}");
     }
+    // The lint `unproved-condition` of a project, and its fixes.
+    let projects = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    for d in &projects {
+        std::fs::create_dir(d.path().join("src")).unwrap();
+        std::fs::copy(root().join("crates/dovy_cli/tests/fix/unproved.dovy"), d.path().join("src/main.dovy")).unwrap();
+        let manifest =
+            "[package]\nname = \"unproved\"\nversion = \"0.1.0\"\n\n[lints]\nunproved-condition = \"warn\"\n";
+        std::fs::write(d.path().join("dovy.toml"), manifest).unwrap();
+    }
+    for args in [&["check", "--json"][..], &["check"], &["fix", "--compiles"]] {
+        let rust = run(true, projects[0].path(), args);
+        let dovy = run(false, projects[if args[0] == "fix" { 1 } else { 0 }].path(), args);
+        assert_eq!(String::from_utf8_lossy(&dovy.stdout), String::from_utf8_lossy(&rust.stdout), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&dovy.stderr), String::from_utf8_lossy(&rust.stderr), "{args:?}");
+    }
+    let [rust, dovy] = projects.map(|d| std::fs::read_to_string(d.path().join("src/main.dovy")).unwrap());
+    assert_eq!(dovy, rust);
     // The tests whose answer is known, then those that need a choice: a
     // test that hides an error, two of which one stays, and a `return`
     // that leaves nothing to reach after it.

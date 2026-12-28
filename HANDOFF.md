@@ -181,7 +181,7 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 `run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
-`@NoFail`. Not built: the messages of 32.13, a condition on
+`@NoFail`. Not built: a condition on
 the type an extension is on, in a function an annotation wraps, and a change in place of
 an element, `rows[0].add(2)` on a `List<Few>`. Conditions inside a type (`List<Port>`, `Port?`,
 `(Port) -> Int`) are beside it, in `Within` (`within.rs`, `hir/within.dovy`), and followed

@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause asks of the kind of a value (chapter 32.1): the variant of
+// an enum, `c == Color.Red` or `result is Ok`, and the type of an object,
+// `s is Circle`. It follows crates/dovy_hir/src/contracts/kinds.rs of the
+// compiler written in Rust.
+
+import syntax.{Tree, Kind}
+import types.{adtType, Bind, Type, TypeKind, UNIT, primitive}
+
+// What stands after `is`, or on the other side of `==`: the number of a
+// variant of an enum, or, where that is -1, a type; or why a clause cannot
+// ask it, with a help.
+internal value KindFound(
+    internal variant: Int = -1,
+    internal ty: Type = UNIT,
+    internal why: String = "",
+    internal help: String = "",
+)
+
+fun noKind(why: String, help: String = ""): KindFound = KindFound(-1, UNIT, why, help)
+
+// The names of `node`, `Color.Red`, when it is only names, or none.
+fun namesIn(tree: Tree, node: Int): List<String> {
+    let words = tree.textOf(node).split(".").map { w -> w.trim() }
+    let isPlain = { w: String -> w != "" and w.chars().toList().all { c -> c.isAlphanumeric or c == '_' } }
+    return if words.all({ w -> isPlain(w) }) then words else []
+}
+
+fun articleOf(name: String): String =
+    if "AEIOaeio".contains(name.take(1)) and name.byteCount > 0 then "an" else "a"
+
+fun conditional(name: String): KindFound =
+    noKind("a clause does not test for `$name`, a type with a condition or another name of one, yet")
+
+extend Collector {
+    // The enum `ty` is, or -1.
+    internal fun enumOf(ty: Type): Int {
+        let adt = program.types.adtOf(ty)
+        return if adt >= 0 and program.adts[adt].kind == AdtKind.Enum then adt else -1
+    }
+
+    // Whether the enum says itself when two of its values are equal.
+    internal fun ownEq(adt: Int): Bool = program.adts[adt].impls.any({ i -> i.traitRef.id == eqTrait })
+
+    // What `node` stands for, asked of a value of the type `ty` in the
+    // clause of `u`.
+    internal fun kindAt(u: UnreadClauses, ty: Type, node: Int): KindFound {
+        let adt = enumOf(ty)
+        if adt >= 0 {
+            return variantAt(u, adt, node)
+        }
+        return typeAt(u, ty, node)
+    }
+
+    fun variantAt(u: UnreadClauses, adt: Int, node: Int): KindFound {
+        let def = program.adts[adt]
+        let words = namesIn(u.tree, node)
+        if words.isEmpty {
+            let first = if def.variants.isEmpty then "" else def.variants[0].name
+            return noKind(
+                "a clause asks which variant of `${def.name}` a value is, not what its fields hold",
+                "name the variant alone: `x is $first`",
+            )
+        }
+        let name = words[words.count - 1]
+        let m = members[adt][name]
+        if m == null or m.kind != MEMBER_VARIANT {
+            return noKind("`$name` is not a variant of `${def.name}`")
+        }
+        if words.count > 1 {
+            let at = self.itemAt(u, words.take(words.count - 1), true)
+            if at == null or at != Item(ADT, adt) {
+                let outer = words.take(words.count - 1).join(".")
+                return noKind("`$outer` is not the enum `${def.name}`", "write `${def.name}.$name`")
+            }
+        }
+        return KindFound(m.id, adtType(adt))
+    }
+
+    // The declaration that `words` name, `with` a package first or not.
+    fun itemAt(u: UnreadClauses, words: List<String>, with: Bool): Item? {
+        var at = self.lookupScoped(u.file, words[0], u.within)
+        var next = 1
+        if at == null and with {
+            let pkg = pkgs.alias(u.file, words[0])
+            if pkg >= 0 {
+                at = if words.count > 1 then pkgs.exported(pkg, words[1]) else null
+                next = 2
+            }
+        }
+        while next < words.count {
+            at = self.nestedOfItem(at ?? return null, words[next])
+            next += 1
+        }
+        return at
+    }
+
+    // The type `node` names, asked of a value of the type `from`.
+    fun typeAt(u: UnreadClauses, from: Type, node: Int): KindFound {
+        let tree = u.tree
+        for n in tree.nodes(node) {
+            if isTypeNode(tree.kinds[n]) {
+                let t = self.resolveWithCond(u.file, tree, n, u.within)
+                return if condFound >= 0 then conditional(tree.textOf(n)) else canBe(from, t)
+            }
+        }
+        let words = namesIn(tree, node)
+        let none = noKind("`${oneLine(tree.textOf(node))}` is not a type a clause can test for")
+        if words.isEmpty {
+            return none
+        }
+        let first = words[0]
+        let at = itemAt(u, words, false)
+        if at == null {
+            let t = primitive(first)
+            return if t == null or words.count > 1 then none else canBe(from, t)
+        }
+        if at.kind == ALIAS {
+            return conditional(first)
+        }
+        if at.kind != ADT {
+            return noKind("`$first` is not a type a value can be tested for")
+        }
+        if not program.adts[at.id].generics.isEmpty {
+            return noKind("`$first` takes type arguments, so the test names them", "write `x is $first<...>`")
+        }
+        return canBe(from, adtType(at.id))
+    }
+
+    // `to`, when a value of the type `from` can be one.
+    fun canBe(from: Type, to: Type): KindFound {
+        let types = program.types
+        if to.kind == TypeKind.Error or from.kind == TypeKind.Error {
+            return KindFound(-1, to)
+        }
+        let inner = types.inner(from) ?? from
+        let t = types.show(to, program.names())
+        if types.hasParams(to) {
+            return noKind("`$t` names a type parameter, which is not known at run time", "test for a type the program names")
+        }
+        if from == to {
+            return noKind("this is always ${articleOf(t)} `$t`, so the test says nothing", "leave it out")
+        }
+        // The body says whether the type implements the trait.
+        var isKnown = inner == to or inner.kind == TypeKind.Dyn or inner == adtType(preludeAdt("Dynamic"))
+        let base = types.adtOf(inner)
+        let of = types.adtOf(to)
+        if base >= 0 and of >= 0 and program.adts[base].kind == AdtKind.Class and program.adts[of].kind == AdtKind.Class {
+            isKnown = isKnown or self.aboveOf(to, base) == inner
+        }
+        if isKnown {
+            return KindFound(-1, to)
+        }
+        let f = types.show(inner, program.names())
+        return noKind(
+            "${articleOf(f)} `$f` is never ${articleOf(t)} `$t`",
+            "types are tested on classes that have subclasses and on `any` values",
+        )
+    }
+
+    // `ty`, or the type above it, that is made from `owner`.
+    fun aboveOf(ty: Type, owner: Int): Type? {
+        var t = ty
+        while true {
+            let adt = program.types.adtOf(t)
+            if adt < 0 {
+                return null
+            }
+            if adt == owner {
+                return t
+            }
+            let parent = program.adts[adt].parent ?? return null
+            let args = program.types.argsOf(t)
+            let gens = program.adts[adt].generics
+            let binds = List.generate(min(gens.count, args.count)) { i -> Bind(gens[i], args[i]) }
+            t = program.types.subst(parent, binds)
+        }
+        return null
+    }
+}
