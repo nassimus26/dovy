@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type with a condition (32.2) as a type argument of a trait: the members
+// that implement it give what meets it, and so does the value seen as the
+// trait. What a member takes is any value of the type.
+
+type Port = Int where it >= 1 and it <= 65535
+type Few = List<Int> where it.count <= 3
+
+trait Source<T> {
+    fun next(): T
+    get last: T
+    fun two(): List<T> = [next(), next()]
+}
+
+trait Sink<T> {
+    fun put(x: T)
+}
+
+trait Pipe<A> : Source<A>, Sink<A> {
+    fun drain(): Int = 0
+}
+
+class Ports(var at: Int) : Source<Port> {
+    fun next(): Port {
+        at += 1
+        return if at >= 1 and at <= 65535 then at else 1
+    }
+
+    get last: Port = 7
+}
+
+// The type of the result, not written, is that of the trait.
+class Fixed : Pipe<Port> {
+    var held: Port = 80
+
+    fun next() = held
+    get last = held
+
+    fun put(x: Int) {
+        if x >= 1 and x <= 65535 {
+            held = x
+        }
+    }
+}
+
+class Rows : Source<Few> {
+    fun next(): Few = [1, 2]
+    get last: Few = []
+}
+
+
+trait Made<T> {
+    fun made(): T
+}
+
+extend Int : Made<Port> {
+    fun made(): Port = if self >= 1 and self <= 65535 then self else 1
+}
+
+fun shown(from: any Made<Port>): String = open(from.made())
+
+fun sum<S: Source<Int>>(from: S): Int = from.next() + from.next()
+
+fun open(p: Port): String = "open $p"
+
+fun lowest(from: any Source<Port>): Port {
+    let a = from.next()
+    let b = from.last
+    return if a < b then a else b
+}
+
+fun plain(from: any Source<Int>): Int = from.next()
+
+fun first<T>(from: any Source<T>): T = from.next()
+
+fun main() {
+    let ports = Ports(0)
+    print(open(ports.next()))
+    print(lowest(ports))
+    print(plain(ports))
+    print(ports.two().map { p -> open(p) })
+    let seen: any Source<Port> = ports
+    print(open(seen.next()))
+    print(open(first(seen)))
+    let fixed = Fixed()
+    fixed.put(0)
+    fixed.put(22)
+    print(open(fixed.next()))
+    print(open(fixed.last))
+    let into: any Sink<Port> = fixed
+    into.put(23)
+    print(lowest(fixed))
+    print(sum(fixed))
+    print(open(8080.made()))
+    print(shown(0))
+    print(Rows().next().count)
+}

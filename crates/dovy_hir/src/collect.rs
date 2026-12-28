@@ -952,6 +952,22 @@ impl Cx {
         self.whole_of(file, node, |cx| cx.resolve_type(file, node, self_adt))
     }
 
+    /// The trait written at `node`, with the conditions of its type
+    /// arguments, or nothing where none has one: `Source<Port>`.
+    fn resolve_trait_whole(
+        &mut self,
+        file: usize,
+        node: &SyntaxNode,
+        self_adt: Option<AdtId>,
+    ) -> Option<(TraitRef, Vec<Within>)> {
+        let mut found = None;
+        let (_, whole) = self.whole_of(file, node, |cx| {
+            found = cx.resolve_trait_ref(file, node, self_adt);
+            Ty::Unit
+        });
+        found.map(|tr| (tr, whole.parts))
+    }
+
     /// The type argument written at `node`, as [`Cx::resolve_targ`] reads
     /// it, with its conditions: `emit<Port>(n)`.
     pub(crate) fn resolve_targ_whole(
@@ -3949,8 +3965,22 @@ fn extend_block(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
         // A trait for a declared type: joined to it with its members.
         let own = type_params(cx, file, decl);
         let outer = std::mem::replace(&mut cx.scope, own.clone());
-        let named = cx.resolve_type(file, &tnode, None);
+        let (named, whole) = cx.resolve_whole(file, &tnode, None);
         cx.scope = outer;
+        // A value seen as the trait does not say which condition it meets.
+        if !whole.is_none() {
+            let (all, one) = (cx.show(named), crate::within::show(cx, named, &whole));
+            cx.error(
+                file,
+                tnode.text_range(),
+                format!(
+                    "a trait is implemented for every `{all}`, not only for what is {} `{one}`",
+                    crate::check::known::article(&one)
+                ),
+                Some(format!("write `extend {all}`, or hold the `{one}` in a `value` type that implements the trait")),
+            );
+            return;
+        }
         if let Some((adt, args)) = cx.hir.adt_of(named) {
             let args = args.to_vec();
             let generics = cx.hir.adts[adt.0 as usize].generics.clone();
@@ -4042,18 +4072,22 @@ fn extend_builtin(cx: &mut Cx, file: usize, decl: &SyntaxNode, recv: Ty, own: Ve
     let mut traits = false;
     for parent in parents.children().filter(|n| n.kind() == PARENT) {
         let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
-        let Some(tr) = cx.resolve_trait_ref(file, &tnode, None) else { continue };
+        let Some((tr, conds)) = cx.resolve_trait_whole(file, &tnode, None) else { continue };
         let def = &cx.hir.traits[tr.trait_.0 as usize];
         let tname = def.name.clone();
         let operator = def.members.len() == 1
             && OPERATOR_METHODS.contains(&def.members[0].name.as_str())
             && cx.prelude_item(&tname) == Some(Item::Trait(tr.trait_));
         if !operator {
-            builtin_trait(cx, file, &tnode, recv, &own, tr, &methods);
+            builtin_trait(cx, file, &tnode, recv, &own, (tr, conds), &methods);
             traits = true;
             continue;
         }
         let mname = def.members[0].name.clone();
+        // An operator does not look at what it is given or gives.
+        if !conds.is_empty() {
+            cx.resolve_trait_ref(file, &tnode, None);
+        }
         let Some(m) = methods.iter().find(|m| name_of(m).is_some_and(|(n, _)| n == mname)) else {
             cx.error(
                 file,
@@ -4100,7 +4134,7 @@ fn builtin_trait(
     tnode: &SyntaxNode,
     recv: Ty,
     own: &[ParamId],
-    tr: crate::TraitRef,
+    (tr, conds): (TraitRef, Vec<Within>),
     methods: &[SyntaxNode],
 ) {
     let shown = cx.show(recv);
@@ -4184,7 +4218,7 @@ fn builtin_trait(
             None,
         );
     }
-    cx.hir.builtin_impls.push((recv, Impl { trait_ref: tr, funcs }));
+    cx.hir.builtin_impls.push((recv, Impl { trait_ref: tr, funcs, conds }));
 }
 
 /// `Show`, `Hash`, `Eq` and `Ord`, which the language gives the built-in
@@ -4243,7 +4277,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
     let mut impls = Vec::new();
     for parent in parents.children().filter(|n| n.kind() == PARENT) {
         let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
-        let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
+        let Some((tr, conds)) = cx.resolve_trait_whole(file, &tnode, Some(id)) else { continue };
         let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
         if cx.hir.adts[id.0 as usize].impls.iter().chain(&impls).any(|i: &Impl| i.trait_ref.trait_ == tr.trait_) {
             cx.error(file, tnode.text_range(), format!("`{adt_name}` implements `{tname}` already"), None);
@@ -4292,7 +4326,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
                 None,
             );
         }
-        impls.push(Impl { trait_ref: tr, funcs });
+        impls.push(Impl { trait_ref: tr, funcs, conds });
     }
     cx.members[id.0 as usize].extend(names);
     cx.hir.adts[id.0 as usize].impls.extend(impls);
@@ -6167,18 +6201,18 @@ fn adt_impls(
     // type implements with the same members.
     // A trait delegated to a part (5.5) carries the part's field, which
     // the traits it extends are delegated to as well.
-    type Entry = (Option<SyntaxNode>, Option<(TraitRef, TextRange)>, Option<(usize, String)>);
+    type Entry = (Option<SyntaxNode>, Option<(TraitRef, TextRange, Vec<Within>)>, Option<(usize, String)>);
     let mut queue: Vec<Entry> =
         parents.children().filter(|n| n.kind() == PARENT).map(|p| (Some(p), None, None)).collect();
     let mut next = 0;
     while next < queue.len() {
         let (listed, implied, mut part) = queue[next].clone();
         next += 1;
-        let (tr, trange) = if let Some((tr, r)) = implied {
+        let (tr, trange, conds) = if let Some((tr, r, conds)) = implied {
             if impls.iter().chain(inherited.iter()).any(|i| i.trait_ref.trait_ == tr.trait_) {
                 continue;
             }
-            (tr, r)
+            (tr, r, conds)
         } else {
             let Some(parent) = listed else { continue };
             if backing.as_ref() == Some(&parent) {
@@ -6210,7 +6244,7 @@ fn adt_impls(
             let stated = cx.trait_states.get(&id).filter(|(p, _)| *p == parent).map(|(_, tr)| tr.clone());
             let Some(tnode) = parent.children().find(|n| is_type_node(n.kind())) else { continue };
             if let Some(tr) = stated {
-                (tr, tnode.text_range())
+                (tr, tnode.text_range(), Vec::new())
             } else {
                 // A trait with fields not taken was reported (5.3).
                 if trait_entry(cx, file, &parent).is_some_and(|t| !cx.hir.traits[t.0 as usize].fields.is_empty()) {
@@ -6226,8 +6260,14 @@ fn adt_impls(
                     );
                     continue;
                 }
-                let Some(tr) = cx.resolve_trait_ref(file, &tnode, Some(id)) else { continue };
-                (tr, tnode.text_range())
+                // What is delegated gives what the part gives.
+                let found = if part.is_some() {
+                    cx.resolve_trait_ref(file, &tnode, Some(id)).map(|tr| (tr, Vec::new()))
+                } else {
+                    cx.resolve_trait_whole(file, &tnode, Some(id))
+                };
+                let Some((tr, conds)) = found else { continue };
+                (tr, tnode.text_range(), conds)
             }
         };
         let tname = cx.hir.traits[tr.trait_.0 as usize].name.clone();
@@ -6455,9 +6495,10 @@ fn adt_impls(
             );
         }
         for s in cx.hir.with_supers(&tr, Some(self_ty)).into_iter().skip(1) {
-            queue.push((None, Some((s, trange)), part.clone()));
+            let above = crate::within::above(&cx.hir, tr.trait_, &conds, s.trait_);
+            queue.push((None, Some((s, trange, above)), part.clone()));
         }
-        impls.push(Impl { trait_ref: tr, funcs });
+        impls.push(Impl { trait_ref: tr, funcs, conds });
     }
     for (name, range) in overrides {
         if !replaced.contains(name)

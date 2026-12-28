@@ -253,7 +253,7 @@ pub const NOT_BOUNDS: String =
     "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
 
 // What a type with a condition is told where this stage does not check it.
-pub const UNCHECKED: String = "for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)"
+pub const UNCHECKED: String = "for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an `is` (32.16)"
 
 // Whether the fields of the type are kept in the columns of a `@Soa`,
 // public lists where any code can write an element (32.2).
@@ -692,24 +692,46 @@ extend Collector {
     // trait checks what the trait says, so no parameter asks for more, and
     // the result gives no less.
     internal fun inheritConds() {
-        if program.paramConds.isEmpty and program.retConds.isEmpty and program.paramParts.isEmpty and program.retParts.isEmpty {
+        // What each member stands for in `class Ports : Source<Port>`.
+        var given: Map<(Int, Int), List<WithinBind>> = [:]
+        var impls = program.builtinImpls.map { b -> b.imp }.filter { i -> not i.conds.isEmpty }
+        for a in program.adts {
+            for i in a.impls {
+                if not i.conds.isEmpty {
+                    impls.add(i)
+                }
+            }
+        }
+        for i in impls {
+            let of = program.traits[i.traitRef.id]
+            var bound: List<WithinBind> = []
+            for (k, p) in of.generics.indexed() {
+                bound.add(WithinBind(p, if k < i.conds.count then i.conds[k] else Within()))
+            }
+            for (k, f) in i.funcs.indexed() {
+                let g = of.members[k].func
+                if f != g and given[(f, g)] == null {
+                    given[(f, g)] = bound
+                }
+            }
+        }
+        if given.isEmpty and program.paramConds.isEmpty and program.retConds.isEmpty and program.paramParts.isEmpty and program.retParts.isEmpty {
             return
         }
         let stated = self.statedBy()
         for f in stated.of.keys.sorted() {
-            takeConds(stated, f)
+            takeConds(stated, given, f)
         }
     }
 
-    fun takeConds(stated: StatedContracts, f: Int) {
+    fun takeConds(stated: StatedContracts, given: Map<(Int, Int), List<WithinBind>>, f: Int) {
         if stated.done.contains(f) {
             return
         }
         stated.done.add(f)
         let def = program.funcs[f]
         for g in stated.of[f] ?? [] {
-            takeConds(stated, g)
-            let up = program.funcs[g].name
+            takeConds(stated, given, g)
             // What the compiler writes, as for `by`, has the types it is
             // given.
             if forwarders.contains(f) {
@@ -734,24 +756,43 @@ extend Collector {
                     program.retParts[f] = w
                 }
             }
-            self.takeParts(f, g)
-            for (i, p) in def.params.indexed() {
-                self.fitsCond(f, g, i, p)
+            // Through `Source<Int>`, which `Ports` is too, a member takes
+            // any `Int`: a condition that a type argument has is one of what
+            // the members give, and is asked after what they say themselves.
+            self.holdTo(f, g, [])
+            let bound = given[(f, g)]
+            if bound != null {
+                self.holdTo(f, g, bound)
             }
-            let b = program.retConds[g] ?? continue
-            let a = program.retConds[f]
-            if a != null and impliesCond(a, b) {
-                continue
-            }
-            if a == null and infersResult(f) {
-                // A result that is not written is that of what is
-                // implemented.
-                program.retConds[f] = b
-                continue
-            }
-            let shown = program.conds[b].name
-            self.contractProblem(f, "`$up` gives ${article(shown)} `$shown`, and `${self.memberName(f)}` does not say that it does", "write `$shown` as the type it gives")
         }
+    }
+
+    // Holds `f` to what `g`, which it implements or replaces, says of its
+    // types, where the type parameters stand for `bound`.
+    fun holdTo(f: Int, g: Int, bound: List<WithinBind>) {
+        let def = program.funcs[f]
+        let of = program.funcs[g]
+        var params: List<Within> = []
+        for (i, p) in of.params.indexed() {
+            params.add(program.withBound(p.ty, program.paramWhole(g, i), bound))
+        }
+        let ret = program.withBound(of.ret, program.retWhole(g), bound)
+        self.takeParts(f, g, params, ret)
+        for (i, p) in def.params.indexed() {
+            self.fitsCond(f, g, i, p, if i < params.count then params[i].own else -1)
+        }
+        let b = ret.own
+        let a = program.retConds[f]
+        if b < 0 or (a != null and impliesCond(a, b)) {
+            return
+        }
+        if a == null and infersResult(f) {
+            // A result that is not written is that of what is implemented.
+            program.retConds[f] = b
+            return
+        }
+        let shown = program.conds[b].name
+        self.contractProblem(f, "`${of.name}` gives ${article(shown)} `$shown`, and `${self.memberName(f)}` does not say that it does", "write `$shown` as the type it gives")
     }
 
     // The name of `f`: what a lambda becomes where the trait is asked is
@@ -762,23 +803,25 @@ extend Collector {
     }
 
     // The same for the parts of the types: `List<Port>`.
-    fun takeParts(f: Int, g: Int) {
+    fun takeParts(f: Int, g: Int, params: List<Within>, ret: Within) {
         let def = program.funcs[f]
         let me = self.memberName(f)
         let up = program.funcs[g].name
         for (i, p) in def.params.indexed() {
             let own = program.paramParts[f * 4096 + i] ?? Within()
-            let said = program.paramParts[g * 4096 + i] ?? Within()
+            let said = if i < params.count then params[i].withoutOwn() else Within()
             if program.fitsWithin(p.ty, said, own) and (not p.isInout or program.fitsWithin(p.ty, own, said)) {
                 continue
             }
             let b = self.shownWithin(p.ty, said)
             self.contractProblem(f, "`$me` takes a `${self.shownWithin(p.ty, own)}` as `${p.name}`, and `$up` takes a `$b`", "write `$b`, as `$up` does")
         }
-        let said = program.retParts[g] ?? return
+        let said = ret.withoutOwn()
         let written = program.retParts[f]
         if written == null and infersResult(f) {
-            program.retParts[f] = said
+            if not said.parts.isEmpty {
+                program.retParts[f] = said
+            }
             return
         }
         let own = written ?? Within()
@@ -789,9 +832,9 @@ extend Collector {
     }
 
     // The parameter `p` of `f`, its `i`th, asks no more than that of `g`.
-    fun fitsCond(f: Int, g: Int, i: Int, p: Param) {
+    fun fitsCond(f: Int, g: Int, i: Int, p: Param, asked: Int) {
         let own = program.paramConds[f * 4096 + i]
-        let said = program.paramConds[g * 4096 + i]
+        let said: Int? = if asked >= 0 then asked else null
         let me = self.memberName(f)
         let up = program.funcs[g].name
         if own != null {

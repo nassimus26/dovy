@@ -1968,11 +1968,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         whereBounds(file, tree, decl)
         // What the block is on meets the conditions of its type: each call
         // of a member checks it (32.2), unless an annotation acts on one of
-        // them, or it implements a trait.
+        // them.
         let ofTraits = tree.child(decl, Kind.PARENTS) >= 0
         var whole = Within()
         var recv = ERROR
-        if ofTraits or self.actsInside(file, tree, decl) {
+        if not ofTraits and self.actsInside(file, tree, decl) {
             recv = self.resolveType(file, tree, written, -1)
         } else {
             recv = self.resolveWhole(file, tree, written, -1)
@@ -1980,6 +1980,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         if ofTraits {
             scope = outer
+            // A value seen as the trait does not say which condition it
+            // meets.
+            if not whole.isNone {
+                let all = program.types.show(recv, program.names())
+                let one = self.shownWithin(recv, whole)
+                problem(file, tree, written, "a trait is implemented for every `$all`, not only for what is ${article(one)} `$one`", "write `extend $all`, or hold the `$one` in a `value` type that implements the trait")
+                return
+            }
             let adt = program.types.adtOf(recv)
             if adt >= 0 {
                 // `extend<T> Box<T> : Show`: the type's own parameters,
@@ -2123,7 +2131,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             if tree.kinds[parent] != Kind.PARENT or named < 0 {
                 continue
             }
-            let tr = self.traitRef(file, tree, named, id) ?? continue
+            let tr = self.traitWhole(file, tree, named, id) ?? continue
+            let conds = wholeFound.parts
             var already = false
             for i in def.impls {
                 already = already or i.traitRef.id == tr.id
@@ -2168,7 +2177,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let s = if missing.count == 1 then "" else "s"
                 problem(file, tree, named, "`${def.name}` does not implement the member$s ${missing.join(", ")} that `${program.traits[tr.id].name}` requires")
             }
-            impls.add(Impl(tr, funcs))
+            impls.add(Impl(tr, funcs, conds))
         }
         var all = members[id]
         for name in names.keys {
@@ -2210,14 +2219,19 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             if tree.kinds[parent] != Kind.PARENT or named < 0 {
                 continue
             }
-            let tr = self.traitRef(file, tree, named, -1) ?? continue
+            let tr = self.traitWhole(file, tree, named, -1) ?? continue
+            let conds = wholeFound.parts
             let t = program.traits[tr.id]
             let found = prelude.items[t.name]
             let isOperator = t.members.count == 1 and OPERATOR_METHODS.contains(t.members[0].name) and found != null and found.kind == TRAIT and found.id == tr.id
             if not isOperator {
-                self.builtinTrait(written, named, tr, methods, shown)
+                self.builtinTrait(written, named, tr, conds, methods, shown)
                 traits = true
                 continue
+            }
+            // An operator does not look at what it is given or gives.
+            if not conds.isEmpty {
+                self.traitRef(file, tree, named, -1)
             }
             let wanted = t.members[0].name
             var m = -1
@@ -2265,7 +2279,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // any kind for a built-in type (4.7). Each member the block writes is
     // a function of the type, reached through the trait, and the trait's
     // defaults fill the rest.
-    fun builtinTrait(written: BuiltinExtend, named: Int, tr: TraitRef, methods: List<Int>, shown: String) {
+    fun builtinTrait(written: BuiltinExtend, named: Int, tr: TraitRef, conds: List<Within>, methods: List<Int>, shown: String) {
         let file = written.file
         let tree = written.tree
         let recv = written.recv
@@ -2336,7 +2350,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let s = if missing.count == 1 then "" else "s"
             problem(file, tree, named, "`$shown` does not implement the member$s ${missing.join(", ")} that `${t.name}` requires")
         }
-        program.builtinImpls.add(BuiltinImpl(recv, Impl(tr, funcs)))
+        program.builtinImpls.add(BuiltinImpl(recv, Impl(tr, funcs, conds)))
     }
 
     // The `main` of a script: its statements, with the command line as
@@ -3974,7 +3988,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 funcs.add(func)
                 k += 1
             }
-            out.add(Impl(TraitRef(imp.traitRef.id, args), funcs))
+            out.add(Impl(TraitRef(imp.traitRef.id, args), funcs, imp.conds))
         }
         return out
     }
@@ -4075,6 +4089,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         // The entries listed, then the traits they extend.
         var listed: List<Int> = []
         var implied: List<TraitRef> = []
+        var impliedConds: List<List<Within>> = []
         for p in tree.nodes(parents) {
             if tree.kinds[p] == Kind.PARENT {
                 listed.add(p)
@@ -4088,12 +4103,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var impliedPart: List<String> = []
         while next < listed.count + implied.count {
             var tr = TraitRef(-1, [])
+            var conds: List<Within> = []
             var at = -1
             var partField = -1
             var partName = ""
             if next >= listed.count {
                 at = impliedAt[next - listed.count]
                 tr = implied[next - listed.count]
+                conds = impliedConds[next - listed.count]
                 partField = impliedField[next - listed.count]
                 partName = impliedPart[next - listed.count]
                 next += 1
@@ -4161,7 +4178,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         problem(file, tree, fieldArgs, "`$shown` has no fields, so it takes no arguments", "remove the arguments: `$shown`")
                         continue
                     }
-                    tr = self.traitRef(file, tree, named, id) ?? continue
+                    // What is delegated gives what the part gives.
+                    if partField >= 0 {
+                        tr = self.traitRef(file, tree, named, id) ?? continue
+                    } else {
+                        tr = self.traitWhole(file, tree, named, id) ?? continue
+                        conds = wholeFound.parts
+                    }
                 }
                 at = named
             }
@@ -4362,13 +4385,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             for s in withSupers(tr, me) {
                 if not first {
                     implied.add(s)
+                    impliedConds.add(program.condsAbove(tr.id, conds, s.id))
                     impliedAt.add(at)
                     impliedField.add(partField)
                     impliedPart.add(partName)
                 }
                 first = false
             }
-            impls.add(Impl(tr, funcs))
+            impls.add(Impl(tr, funcs, conds))
         }
         nothingToOverride(id, replacedDefaults, impls)
         var all = inherited

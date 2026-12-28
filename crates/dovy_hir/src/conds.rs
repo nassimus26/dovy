@@ -15,7 +15,7 @@
 //! speak of. They are equal for a number. For NaN the first is above every
 //! rank and the second below every one.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
@@ -25,7 +25,7 @@ use crate::check::known::article;
 use crate::check::prove::{Exact, Form, Ineq};
 use crate::collect::{Cx, Source, is_type_node};
 use crate::contracts::Clause;
-use crate::within::fits;
+use crate::within::{self, Bindings, Within, fits};
 use crate::{BinOp, FloatTy, FuncDef, FuncId, Ty};
 
 /// The ends of a set that has none: every number a condition names lies
@@ -239,27 +239,40 @@ pub(crate) fn implied(hir: &crate::Hir, a: u32, b: u32) -> bool {
 /// result gives no less.
 pub(crate) fn inherit(cx: &mut Cx) {
     let h = &cx.hir;
-    if h.param_conds.is_empty() && h.ret_conds.is_empty() && h.param_parts.is_empty() && h.ret_parts.is_empty() {
+    // What each member stands for in `class Ports : Source<Port>`.
+    let mut given: Given = HashMap::new();
+    let impls = h.adts.iter().flat_map(|a| &a.impls).chain(h.builtin_impls.iter().map(|b| &b.1));
+    for i in impls.filter(|i| !i.conds.is_empty()) {
+        let of = &h.traits[i.trait_ref.trait_.0 as usize];
+        let bound: Bindings = of.generics.iter().copied().zip(i.conds.iter().cloned()).collect();
+        for (&f, m) in i.funcs.iter().zip(&of.members).filter(|(f, m)| **f != m.func) {
+            given.entry((f, m.func)).or_insert_with(|| bound.clone());
+        }
+    }
+    let none = h.param_conds.is_empty() && h.ret_conds.is_empty() && h.param_parts.is_empty() && h.ret_parts.is_empty();
+    if none && given.is_empty() {
         return;
     }
     let stated = crate::contracts::stated(cx);
     let mut done = HashSet::new();
     for f in stated.keys() {
-        take(cx, &stated, &mut done, *f);
+        take(cx, &stated, &given, &mut done, *f);
     }
 }
 
-fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<FuncId>, f: FuncId) {
+/// What the type parameters of a trait stand for where the first function
+/// implements the second, its member.
+type Given = HashMap<(FuncId, FuncId), Bindings>;
+
+fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, given: &Given, done: &mut HashSet<FuncId>, f: FuncId) {
     if !done.insert(f) {
         return;
     }
     let def = cx.hir.funcs[f.0 as usize].clone();
-    let shown = |cx: &Cx, c: u32| cx.hir.conds[c as usize].name.clone();
     // What a lambda becomes where the trait is asked is not in the program.
     let def = FuncDef { name: def.name.trim_start_matches("__Lambda_").to_string(), ..def };
     for &g in stated.get(&f).into_iter().flatten() {
-        take(cx, stated, done, g);
-        let up = cx.hir.funcs[g.0 as usize].name.clone();
+        take(cx, stated, given, done, g);
         // What the compiler writes, as for `by`, has the types it is given.
         if matches!(cx.sources[f.0 as usize], Source::Generated { .. }) {
             for i in 0..def.params.len() {
@@ -279,10 +292,39 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
                 cx.hir.ret_parts.entry(f).or_insert(w);
             }
         }
-        take_parts(cx, &def, f, g);
+        // Through `Source<Int>`, which `Ports` is too, a member takes any
+        // `Int`: a condition that a type argument has is one of what the
+        // members give, and is asked after what they say themselves.
+        let mut ways = vec![Vec::new()];
+        ways.extend(given.get(&(f, g)).cloned());
+        for bound in &ways {
+            hold_to(cx, &def, f, g, bound);
+        }
+    }
+}
+
+/// Holds `f` to what `g`, which it implements or replaces, says of its
+/// types, where the type parameters stand for `bound`.
+fn hold_to(cx: &mut Cx, def: &FuncDef, f: FuncId, g: FuncId, bound: &Bindings) {
+    let shown = |cx: &Cx, c: u32| cx.hir.conds[c as usize].name.clone();
+    let up = cx.hir.funcs[g.0 as usize].name.clone();
+    let params: Vec<Within> = cx.hir.funcs[g.0 as usize]
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| within::with(&cx.hir, p.ty, &cx.hir.param_whole(g, i), bound))
+        .collect();
+    let ret = {
+        let h = &cx.hir;
+        let own = h.ret_conds.get(&g).copied();
+        let whole = Within { own, ..h.ret_parts.get(&g).cloned().unwrap_or_default() };
+        within::with(h, h.funcs[g.0 as usize].ret, &whole, bound)
+    };
+    {
+        take_parts(cx, def, f, g, &params, &ret);
         for (i, p) in def.params.iter().enumerate() {
             let own = cx.hir.param_conds.get(&(f, i)).copied();
-            let said = cx.hir.param_conds.get(&(g, i)).copied();
+            let said = params.get(i).and_then(|w| w.own);
             let (what, help) = match (own, said) {
                 (Some(a), Some(b)) if a == b || (!p.inout && implies(cx, b, a)) => continue,
                 (None, None) => continue,
@@ -305,7 +347,7 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
             };
             cx.error(def.span.file, def.span.range, what, Some(help));
         }
-        let Some(b) = cx.hir.ret_conds.get(&g).copied() else { continue };
+        let Some(b) = ret.own else { return };
         match cx.hir.ret_conds.get(&f).copied() {
             Some(a) if implies(cx, a, b) => {}
             // A result that is not written is that of what is implemented.
@@ -322,11 +364,11 @@ fn take(cx: &mut Cx, stated: &BTreeMap<FuncId, Vec<FuncId>>, done: &mut HashSet<
 }
 
 /// The same for the parts of the types: `List<Port>`.
-fn take_parts(cx: &mut Cx, def: &FuncDef, f: FuncId, g: FuncId) {
+fn take_parts(cx: &mut Cx, def: &FuncDef, f: FuncId, g: FuncId, params: &[Within], ret: &Within) {
     let up = cx.hir.funcs[g.0 as usize].name.clone();
     for (i, p) in def.params.iter().enumerate() {
         let own = cx.hir.param_parts.get(&(f, i)).cloned().unwrap_or_default();
-        let said = cx.hir.param_parts.get(&(g, i)).cloned().unwrap_or_default();
+        let said = params.get(i).map(Within::without_own).unwrap_or_default();
         if fits(&cx.hir, p.ty, &said, &own) && (!p.inout || fits(&cx.hir, p.ty, &own, &said)) {
             continue;
         }
@@ -334,10 +376,12 @@ fn take_parts(cx: &mut Cx, def: &FuncDef, f: FuncId, g: FuncId) {
         let what = format!("`{}` takes a `{a}` as `{}`, and `{up}` takes a `{b}`", def.name, p.name);
         cx.error(def.span.file, def.span.range, what, Some(format!("write `{b}`, as `{up}` does")));
     }
-    let Some(said) = cx.hir.ret_parts.get(&g).cloned() else { return };
+    let said = ret.without_own();
     let own = cx.hir.ret_parts.get(&f).cloned();
     if own.is_none() && infers_result(cx, f) {
-        cx.hir.ret_parts.insert(f, said);
+        if !said.parts.is_empty() {
+            cx.hir.ret_parts.insert(f, said);
+        }
         return;
     }
     let own = own.unwrap_or_default();
@@ -360,9 +404,9 @@ fn infers_result(cx: &Cx, f: FuncId) -> bool {
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is not checked as a type argument of a \
-    trait that a type implements or of a call that cannot check it, in a block that implements a trait, in \
-    `main` or a function that an annotation wraps, or, unless it compares an integer with constants, beside `|` in \
-    a pattern or inside the pattern of an `is` (32.16)";
+    call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation \
+    wraps, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an \
+    `is` (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,
 /// public lists where any code can write an element (32.2).
