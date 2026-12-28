@@ -993,6 +993,24 @@ pub value Known(
         return not (prove(one).proved and prove(contraryOf(one)).proved)
     }
 
+    // Whether `g` is one inequality, and no fact names a place of it.
+    fun isAlone(g: Form): Bool {
+        match g {
+            Form.One(i) -> {
+                if not self.isNamed() or i.places.isEmpty or i.places.count > MOST_PLACES {
+                    return false
+                }
+                for p in i.places {
+                    if p >= CALLED or (p < named.last.count and named.last[p] >= 0) {
+                        return false
+                    }
+                }
+                return true
+            }
+            else        -> { return false }
+        }
+    }
+
     fun provePart(g: Form): Proof {
         if not formInBounds(g) {
             return Proof(false, "numbers")
@@ -1005,6 +1023,10 @@ pub value Known(
         let against = normalForm(contraryOf(g), false)
         if not formInBounds(against) {
             return Proof(false, "numbers")
+        }
+        // One inequality of places that no fact names follows from none.
+        if self.isAlone(against) {
+            return Proof(false)
         }
         let query = ProofQuery(against)
         if query.limit != "" {

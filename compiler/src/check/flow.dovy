@@ -99,9 +99,24 @@ internal value Point(
     internal stamps: List<Int>,
     internal known: Int,
     internal idle: Bool = false,
-    internal said: Known = Known(),
-    internal held: List<HeldValue> = [],
+    // What predicates said, and the values they said it of; most bodies
+    // call none, and a state is copied at every test.
+    opaque: OpaqueKnown? = null,
 ) {
+    internal fun said(): Known {
+        let all = opaque ?? return Known()
+        return all.said
+    }
+
+    internal fun held(): List<HeldValue> {
+        let all = opaque ?? return []
+        return all.held
+    }
+
+    internal mut fun says(said: Known, held: List<HeldValue>) {
+        opaque = if said.facts.isEmpty and held.isEmpty then null else OpaqueKnown(said, held)
+    }
+
     pub fun stamp(place: Int): Int = if place < stamps.count then stamps[place] else 0
 
     // Whether no place of `f` differs between the two states.
@@ -124,8 +139,10 @@ internal value Point(
             }
             else            -> {
                 if isOpaque(f) {
-                    said.now = facts.now
-                    said.add(f)
+                    var more = said()
+                    more.now = facts.now
+                    more.add(f)
+                    says(more, held())
                 } else {
                     facts.add(f)
                 }
@@ -134,7 +151,7 @@ internal value Point(
     }
 
     // Whether `goal` is known here.
-    internal fun knows(goal: Form): Bool = said.knows(goal, facts)
+    internal fun knows(goal: Form): Bool = said().knows(goal, facts)
 
     // Whether `goal` is known not to hold here.
     internal fun refutes(goal: Form): Bool =
@@ -161,6 +178,9 @@ internal value Point(
         return out
     }
 }
+
+// What is known of the calls of predicates; it is replaced, never changed.
+class OpaqueKnown(internal let said: Known, internal let held: List<HeldValue>)
 
 fun noPoint(): Point = Point(false, Known(), [], 0)
 
@@ -282,6 +302,13 @@ extend BodyCk {
         self.unpledged()
         moves = []
         let turns = self.changesInPlace()
+        // A function that says nothing of its result has only its tests.
+        let isOnlyWord =
+            asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty and not gives.isEmpty and not (reports() or provesChecks())
+        if isOnlyWord and not hasClause(func, false) and not hasClause(func, true) and self.isWordless() {
+            gives = Set()
+            ck.said.remove(func)
+        }
         let settled =
             asks.isEmpty and turns.isEmpty and pledges.isEmpty and ends.isEmpty and tries.isEmpty and gives.isEmpty
         var wanted = wantsTests()
@@ -562,6 +589,7 @@ internal class FactFlow(internal ck: BodyCk) {
     // it can change while the lambda does not run.
     internal var lambda = 0
     var loops: List<LoopRead> = []
+    var kids: List<List<Int>?> = []
     // What the `ensures` name of `inout` parameters on entry.
     var entryOlds: List<OldSum> = []
     // What is known of the fields of values.
@@ -659,6 +687,21 @@ internal class FactFlow(internal ck: BodyCk) {
         return out
     }
 
+    // The expressions directly under `e`, listed once: a loop is read
+    // several times.
+    internal fun under(e: Int): List<Int> {
+        while kids.count <= e {
+            kids.add(null)
+        }
+        let known = kids[e]
+        if known != null {
+            return known
+        }
+        let found = children(body, e)
+        kids[e] = found
+        return found
+    }
+
     fun addRoot(e: Int, out: inout List<Int>) {
         let l = rootOf(e)
         if l >= 0 {
@@ -672,14 +715,20 @@ internal class FactFlow(internal ck: BodyCk) {
             return
         }
         changedHere(e, &out)
-        for c in children(body, e) {
+        for c in self.under(e) {
             changedBy(c, &out)
         }
     }
 
     // Notes the variables that a lambda inside `e` changes and does not
     // declare.
-    pub fun changedByLambdas(e: Int) {
+    pub fun changedByLambdas(root: Int) {
+        if body.exprs.any({ x -> x.kind == E_LAMBDA }) {
+            changedInside(root)
+        }
+    }
+
+    fun changedInside(e: Int) {
         let x = body.exprs[e]
         if x.kind == E_LAMBDA {
             var inside: List<Int> = []
@@ -690,14 +739,17 @@ internal class FactFlow(internal ck: BodyCk) {
                 }
             }
         }
-        for c in children(body, e) {
-            changedByLambdas(c)
+        for c in self.under(e) {
+            changedInside(c)
         }
     }
 
     // Notes the compiler's own temporaries that `e` changes, such as the
     // one that says which arm a `select` took.
     pub fun changedTemps(e: Int) {
+        if not body.locals.any({ l -> not l.mutable and l.name == "<temp>" }) {
+            return
+        }
         var all: List<Int> = []
         changedBy(e, &all)
         for l in all {
@@ -959,6 +1011,9 @@ internal class FactFlow(internal ck: BodyCk) {
     // The values of `parts`, computed in this order. One whose places a
     // later part changes is known no more.
     fun values(parts: List<Int>): List<Linear?> {
+        if parts.count == 1 {
+            return [valueOf(parts[0])]
+        }
         var had: List<StampedSum?> = []
         for e in parts {
             let v = valueOf(e)
@@ -1093,7 +1148,11 @@ internal class FactFlow(internal ck: BodyCk) {
 
     internal fun change(place: Int, by: Exact?) {
         st.facts.change(place, by)
-        st.said.change(place, null)
+        var said = st.said()
+        if not said.facts.isEmpty {
+            said.change(place, null)
+            st.says(said, st.held())
+        }
         newStamp(place)
         sayType(place)
     }
@@ -1418,7 +1477,9 @@ internal class FactFlow(internal ck: BodyCk) {
             return called(e, x)
         }
         if k == E_LIST_LIT {
-            values(x.items)
+            for i in x.items {
+                valueOf(i)
+            }
             return if isListType(x.ty) then constantSum(exact(x.items.count)) else null
         }
         if k == E_BLOCK {
@@ -1442,10 +1503,16 @@ internal class FactFlow(internal ck: BodyCk) {
         for a in x.items {
             parts.add(a)
         }
+        let def = ck.program.funcs[x.a]
         let ensures = ck.hasClause(x.a, true)
         let fields = if ensures then self.fieldsGiven(x) else []
         var v = values(parts)
-        self.constructed(e, x, v.drop(parts.count - x.items.count))
+        let first = parts.count - x.items.count
+        if def.kind == FuncKind.Ctor {
+            self.constructed(e, x, v.drop(first))
+        } else {
+            self.parts.made.remove(e)
+        }
         let onList = x.b >= 0 and isListType(body.exprs[x.b].ty)
         if onList and v[0] == null and ["get", "set", "count"].contains(memberName(x.a)) {
             v[0] = countAt(x.b)
@@ -1453,19 +1520,21 @@ internal class FactFlow(internal ck: BodyCk) {
         if onList and parts.count > 1 and ["get", "set"].contains(memberName(x.a)) {
             indexed(e, v[0], v[1])
         }
-        calledWith(e, x, v.drop(parts.count - x.items.count))
-        let olds = if ensures then before(x, parts.count - x.items.count, &v) else []
-        let first = parts.count - x.items.count
-        let given = v.drop(first)
+        if trying == 0 and st.live and ck.ck.asksCallers(x.a) {
+            calledWith(e, x, v.drop(first))
+        }
+        let olds = if ensures then before(x, first, &v) else []
+        let given = if first == 0 then v else v.drop(first)
         // An argument is the value it had: one whose place the call changed
         // is known no more.
-        let had = v.map { n -> if n == null then null else stamped(n) }
+        let isAny = v.any { n -> n != null }
+        let had: List<StampedSum?> = if isAny then v.map { n -> if n == null then null else stamped(n) } else []
         afterCall(e, given)
-        let kept: List<Linear?> = had.map { h -> if h != null and still(h) then h.sum else null }
+        let kept: List<Linear?> = if isAny then had.map({ h -> if h != null and still(h) then h.sum else null }) else v
         if ensures {
             return promised(e, x, kept, olds, fields)
         }
-        let result = told(e, x, kept.drop(first))
+        let result = told(e, x, if first == 0 then kept else kept.drop(first))
         if result != null {
             return result
         }
@@ -1564,10 +1633,14 @@ internal class FactFlow(internal ck: BodyCk) {
             let t = self.testRequired(x.items[0], x.a == BI_REQUIRE)
             // The message is made only when the condition fails.
             goTo(t.no)
-            values(x.items.drop(1))
+            for i in 1..<x.items.count {
+                valueOf(x.items[i])
+            }
             goTo(t.yes)
         } else {
-            values(children(body, e))
+            for c in self.under(e) {
+                valueOf(c)
+            }
         }
     }
 
@@ -1952,7 +2025,9 @@ internal class FactFlow(internal ck: BodyCk) {
             assign(body.exprs[target].a, v)
             return
         }
-        values(children(body, target))
+        for c in self.under(target) {
+            valueOf(c)
+        }
         let at = readField(target, body.exprs[target].ty)
         if at != null {
             let part = fieldPath(target)
@@ -1983,8 +2058,10 @@ internal class FactFlow(internal ck: BodyCk) {
     fun lambdaBody(root: Int, first: Int) {
         let outside = st
         st.facts = lastingOf(st.facts)
-        st.said = lastingOf(st.said)
-        st.held = st.held.filter { h -> h.local >= 0 and not body.locals[h.local].mutable }
+        st.says(
+            lastingOf(st.said()),
+            st.held().filter { h -> h.local >= 0 and not body.locals[h.local].mutable },
+        )
         st.known = 0
         catchUp()
         st.live = true
@@ -2258,16 +2335,17 @@ internal class FactFlow(internal ck: BodyCk) {
         }
         let known = Known(standing.map { s -> s.form }, standing.map { s -> s.at }, entry.facts.now)
         // What a predicate said is of a value, which no turn changes.
-        var said = Known(now = entry.said.now)
-        for k in 0..<entry.said.facts.count {
-            let f = entry.said.facts[k]
+        let had = entry.said()
+        var said = Known(now = had.now)
+        for k in 0..<had.facts.count {
+            let f = had.facts[k]
             if not moved.any({ p -> namesPlace(f, p) }) {
                 said.facts.add(f)
-                said.lines.add(entry.said.lines[k])
+                said.lines.add(had.lines[k])
             }
         }
-        let held = entry.held.filter { h -> not roots.contains(h.local) }
-        st = Point(entry.live, known, entry.stamps, first, entry.idle, said, held)
+        st = Point(entry.live, known, entry.stamps, first, entry.idle)
+        st.says(said, entry.held().filter { h -> not roots.contains(h.local) })
         for p in moved {
             newStamp(p)
             sayType(p)

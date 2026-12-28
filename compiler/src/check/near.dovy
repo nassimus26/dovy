@@ -301,7 +301,7 @@ extend BodyCk {
     fun isMeasuredType(t: Type): Bool =
         t.kind == TypeKind.Int or t.kind == TypeKind.Float or self.hasCountType(t)
 
-    fun isCountedType(t: Type): Bool = self.isCollectionOf(types.adtOf(t))
+    internal fun isCountedType(t: Type): Bool = self.isCollectionOf(types.adtOf(t))
 
     fun isCollectionOf(adt: Int): Bool =
         adt >= 0 and (

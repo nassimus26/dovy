@@ -301,7 +301,7 @@ extend FactFlow {
                 }
             }
         }
-        for c in children(body, e) {
+        for c in self.under(e) {
             if markMatters(c, near, &found) {
                 yes = true
             }
