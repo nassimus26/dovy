@@ -183,6 +183,7 @@ pub fun transfer(
 - **Traits.** Constraints on a trait method's parameters apply to every implementation. An implementation cannot add constraints to its parameters, since a caller through the trait could not know them, but it can add constraints to its result. Jakarta Validation has the same rule.
 - **Where they are refused** (decided 25 December): on a parameter or a result whose type names a type parameter, since what it holds is not known where it is written; and on a C function, which could not check them. `@Validated(G)` on a parameter is for the `@Body` of a route.
 - **Routes.** A controller checks the constraints of a route's parameters before it calls the route, and answers a broken one with the 400 of [Messages, translations and errors](#messages-translations-and-errors), after the rules of `@Allow`. A parameter whose type has a condition (`@Query port: Port`, [32.2](32-facts.md#322-types-with-a-condition)) is tested there too, with the same answer.
+- **A route's `requires`** ([32.6](32-facts.md)) is tested after them: `fun list(@Query low: Int, @Query high: Int): String requires low <= high`. A request that breaks one is answered with the same 400, code `requires`, and the route is not called. The first one broken is told, since a clause may rest on those before it. A broken `ensures` is the program's mistake: a 500.
 
 ### Rules that need the outside world
 
