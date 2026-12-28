@@ -72,6 +72,21 @@ internal class LspProblem(
     internal var unnecessary: Bool = false
 }
 
+// The tests that can go together, and those that cannot because the
+// program has an error without them.
+internal class Removable {
+    internal var tests: List<Int> = []
+    internal var needed: List<Int> = []
+}
+
+// The program without some tests: `Fails` when it has an error, `Stays`
+// when one of them stays or someone has to look at the result.
+enum Trial {
+    Goes
+    Fails
+    Stays
+}
+
 // A project, or a single file outside any.
 internal class Project(internal key: String, internal single: Bool, internal var unit: BuildUnit) {
     // The path of each of the unit's files on disk, or null.
@@ -81,7 +96,7 @@ internal class Project(internal key: String, internal single: Bool, internal var
     internal var analysis: Analysis? = null
     internal var problems: List<LspProblem> = []
     // The useless tests that can go, by their file and those asked for.
-    internal var tried: Map<String, List<Int>> = [:]
+    internal var tried: Map<String, Removable> = [:]
     internal var dirty: Bool = true
     // The documents given diagnostics last time.
     internal var published: Map<String, Bool> = [:]
@@ -716,53 +731,64 @@ internal class Server(internal std: String, internal prelude: String) {
     // that surely breaks a condition may be refused only once the test is
     // gone: the program is checked without the tests first, and a test whose
     // removal brings an error stays (crates/dovy_cli/src/lsp/trial.rs).
-    fun removable(p: Project, file: Int, tests: List<Int>): List<Int> {
-        let key = "$file $tests"
-        let found = p.tried[key]
-        if found != null {
-            return found
+    // With `sure`, the program has to do surely the same after it.
+    internal fun removable(p: Project, file: Int, tests: List<Int>, sure: Bool): Removable {
+        let key = "$file $sure $tests"
+        let known = p.tried[key]
+        if known != null {
+            return known
         }
-        var kept: List<Int> = []
-        keepGoing(p, file, &kept, tests)
-        p.tried[key] = kept
-        return kept
+        let found = Removable()
+        keepGoing(p, file, found, tests, sure)
+        p.tried[key] = found
+        return found
     }
 
-    // Adds to `kept` those of `group` that can go with it.
-    fun keepGoing(p: Project, file: Int, kept: inout List<Int>, group: List<Int>) {
+    // Adds to `found` those of `group` that can go with it.
+    fun keepGoing(p: Project, file: Int, found: Removable, group: List<Int>, sure: Bool) {
         if group.isEmpty {
             return
         }
-        var all = kept
+        var all = found.tests
         for t in group {
             all.add(t)
         }
-        if goes(p, file, all) {
-            kept = all
+        let result = trial(p, file, all, sure)
+        if result == Trial.Goes {
+            found.tests = all
         } else if group.count > 1 {
             let half = group.count / 2
-            keepGoing(p, file, &kept, group.take(half))
-            keepGoing(p, file, &kept, group.drop(half))
+            keepGoing(p, file, found, group.take(half), sure)
+            keepGoing(p, file, found, group.drop(half), sure)
+        } else if result == Trial.Fails {
+            found.needed.add(group[0])
         }
     }
 
-    // Whether the program has no more errors without `tests`.
-    fun goes(p: Project, file: Int, tests: List<Int>): Bool {
-        let a = p.analysis ?? return false
+    // The program without `tests`.
+    fun trial(p: Project, file: Int, tests: List<Int>, sure: Bool): Trial {
+        let a = p.analysis ?? return Trial.Stays
+        let cleaned = withoutTests(a, file, tests.map { i -> p.problems[i] }) ?? return Trial.Stays
+        // Two tests that can each go alone may not go together: in
+        // `f() or (a and b)`, one of them has to stay.
+        if not cleaned.whole or (sure and not cleaned.same) {
+            return Trial.Stays
+        }
         var texts: List<String> = []
         for k in 0..<p.unit.files.count {
             texts.add(a.files[k].text)
         }
-        for e in without(p, file, tests).sortedBy({ e -> -e.start }) {
+        for e in cleaned.edits.sortedBy({ e -> -e.start }) {
             let t = texts[file]
             texts[file] = t.__slice(0, e.start) + e.text + t.__slice(e.end, t.byteCount)
         }
         let saved = savedOf(p, texts)
-        return checkUnitProgram(saved.files, saved.layout, saved.displays, p.unit.name, false).errors.count <= a.errors.count
+        let errors = checkUnitProgram(saved.files, saved.layout, saved.displays, p.unit.name, false).errors
+        return if errors.count <= a.errors.count then Trial.Goes else Trial.Fails
     }
 
     // The edits of `file` that remove `tests`.
-    fun without(p: Project, file: Int, tests: List<Int>): List<Edit> {
+    internal fun without(p: Project, file: Int, tests: List<Int>): List<Edit> {
         let a = p.analysis ?? return []
         let cleaned = withoutTests(a, file, tests.map { i -> p.problems[i] })
         return if cleaned == null then [] else cleaned.edits
@@ -1930,7 +1956,7 @@ internal class Server(internal std: String, internal prelude: String) {
             }
             var edits = action.edits
             if not action.tests.isEmpty {
-                let kept = removable(projects[pi], fi, action.tests)
+                let kept = removable(projects[pi], fi, action.tests, false).tests
                 if kept.count < action.tests.count {
                     edits = without(projects[pi], fi, kept)
                 }
