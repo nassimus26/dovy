@@ -237,6 +237,9 @@ fun presentValue<T>(n: Nesting, e: Element): Result<T, ParquetError> {
             return Err(ParquetError("`${e.name}` is a group, not a `${T.name}`"))
         }
         let c = e.column
+        if n.value[c] >= n.columns[c].valueCount {
+            return Err(ParquetError("the columns of a list do not have as many elements"))
+        }
         let v: T = at(n.columns[c], n.value[c])?
         n.pos[c] = n.pos[c] + 1
         n.value[c] = n.value[c] + 1

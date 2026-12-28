@@ -15,7 +15,7 @@
 // `shared class`, whose fields other fibers assign too.
 
 import check.{Body}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, S_LET, S_ASSIGN, S_COMPOUND, S_USE, L_NULL, L_INT}
+import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_CALL_VALUE, E_CALL_C, E_ASYNC, E_AWAIT, E_BLOCK, E_IF, E_NON_NULL, E_UPCAST, E_DOWNCAST, E_LIFT, E_ELVIS, E_SAFE_ACCESS, E_TO_DYN, E_BINARY, S_LET, S_ASSIGN, S_COMPOUND, S_USE, L_NULL, L_INT, E_NEW, E_INTERP, E_BUILTIN, BI_PRINT}
 import hir.{AdtKind, FuncKind}
 import types.{Bind, Type, TypeKind}
 import mir.{Kept, MTy, Operand, Place, Terminator}
@@ -66,6 +66,9 @@ extend Lower {
                 for s in x.stmts {
                     if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
                         targets.add(s.a)
+                    } else if s.kind == S_USE {
+                        // It runs a `close()`.
+                        out.unknown = true
                     }
                 }
             } else if x.kind == E_CALL {
@@ -75,13 +78,8 @@ extend Lower {
                     let t = hir.traits[def.owner]
                     mutates = def.index < t.members.count and t.members[def.index].mutates
                 }
-                if x.b >= 0 {
-                    if body.exprs[x.b].ty.kind == TypeKind.Dyn {
-                        out.unknown = true
-                    }
-                    if mutates {
-                        targets.add(x.b)
-                    }
+                if x.b >= 0 and mutates {
+                    targets.add(x.b)
                 }
                 var i = 0
                 while i < x.items.count {
@@ -104,6 +102,16 @@ extend Lower {
             } else if x.kind == E_CALL_VALUE or x.kind == E_CALL_C or x.kind == E_ASYNC or x.kind == E_AWAIT {
                 // Another fiber may run meanwhile.
                 out.unknown = true
+            } else if x.kind == E_NEW {
+                if closes(x.a) {
+                    out.unknown = true
+                }
+            } else if x.kind == E_INTERP or (x.kind == E_BUILTIN and x.a == BI_PRINT) {
+                for part in x.items {
+                    if part >= 0 and not shows(tys.subst(body.exprs[part].ty, subst), &out.calls) {
+                        out.unknown = true
+                    }
+                }
             }
         }
         while true {
@@ -152,6 +160,14 @@ extend Lower {
         } else if body.root >= 0 and isIntrinsic(body, body.root) {
             // Written by the compiler: it runs only what it is given.
             out.unknown = def.params.any { it.ty.kind == TypeKind.Fn or it.ty.kind == TypeKind.Dyn }
+            // The `show()` of a collection runs that of its elements.
+            if def.name.endsWith(".show") {
+                for t in targs {
+                    if not shows(t, &out.calls) {
+                        out.unknown = true
+                    }
+                }
+            }
         } else {
             var subst: List<Bind> = []
             var i = 0
@@ -161,7 +177,8 @@ extend Lower {
             }
             out = changesIn(body, subst)
         }
-        if isDispatched(r.func) {
+        // Reached through a method table or `any Trait`: whatever is there.
+        if isDispatched(r.func) or throughTable(r.func, targs) {
             out.unknown = true
         }
         changes[key] = out
