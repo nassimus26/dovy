@@ -429,6 +429,9 @@ impl Flow<'_, '_> {
 
     /// The local that the place `p` is about.
     pub(super) fn local_of(&self, p: usize) -> Option<LocalId> {
+        if let Key::Element(l, ..) = self.places[p].key {
+            return Some(l);
+        }
         self.places[p].key.path().map(|(l, _)| l)
     }
 

@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the functions of lists give keeps the condition of the elements (32.2).
+
+type Port = Int where 1 <= it and it <= 65535
+fun one(p: Port): Int = p
+fun all(ps: List<Port>): Int = ps.count
+fun main() {
+    let ps: List<Port> = [80, 443, 80]
+    let g = ps.groupBy { it }
+    for (k, v) in g { print("${one(k)} ${all(v)}") }
+    let h: Map<Port, List<Port>> = ps.groupBy { it }
+    print(h)
+    let i: Map<Bool, List<Port>> = ps.groupBy { it > 100 }
+    print(i)
+    let s: Set<Port> = ps.toSet()
+    print(s)
+    let (big, small) = ps.partition { it > 100 }
+    print("${all(big)} ${all(small)}")
+    print(all(ps.sorted()))
+    print(all(ps.sortedBy { -it }))
+    print(all(ps.distinct()))
+    print(all(ps.reversed()))
+    print(all(ps.filter { it > 100 }.take(1)))
+    print(one(ps.max() ?? 1))
+    print(one(ps.find { it > 100 } ?? 1))
+    print(all(ps.flatMap { [it, it] }))
+    print(ps.chunked(2).map { all(it) })
+    print(ps.zip(ps).map { one(it.0) + one(it.1) })
+}
