@@ -113,6 +113,9 @@ fun madeByBounds(program: Program, p: Int): Bool {
     return false
 }
 
+// Added to what gives a fact, where a `var` is asked for it.
+const IN_VAR: String = "; a `var` does not keep it, since it can change: keep the value in a `let`"
+
 extend BodyCk {
     // Whether a value can have a fact here at all.
     fun factsOn(): Bool = not program.namedFacts.isEmpty
@@ -121,6 +124,23 @@ extend BodyCk {
     internal fun tag(l: Int, t: Tags) {
         if not t.isPlain() and not body.locals[l].mutable {
             tagged[l] = t
+        }
+    }
+
+    // `let l: T`, which is given its value further on.
+    internal fun tagLater(l: Int) {
+        if self.factsOn() {
+            tagged[l] = NEVER_IS
+        }
+    }
+
+    // One of the places that give `l` its value: it has the facts that all
+    // those read so far give.
+    internal fun tagGiven(l: Int, e: Int) {
+        if self.factsOn() {
+            let all = (tagged[l] ?? Tags()).join(self.tagsOf(e))
+            tagged.remove(l)
+            self.tag(l, all)
         }
     }
 
@@ -631,7 +651,7 @@ extend BodyCk {
         let names = program.parameterNames(call.a)
         let place_ = if place >= names.count then "what it is called on" else if within then "what `${names[place]}` holds" else "`${names[place]}`"
         let shown = program.showFact(fact, program.parameterNames(func))
-        self.errorOnce(e, "`${self.shortName(call.a)}` needs `$shown` on ${place_}, which is not known here", self.howToHave(fact))
+        self.errorOnce(e, "`${self.shortName(call.a)}` needs `$shown` on ${place_}, which is not known here", self.howToHave(fact) + (if self.inVar(e) then IN_VAR else ""))
     }
 
     // The lines of `dovy check --facts` (32.12) for the facts `need`, that
@@ -848,6 +868,29 @@ extend BodyCk {
             return false
         }
         error(x.start, "`$field` is not loaded here", x.end, "add `@Load(\"$field\")` to the repository method that read it, call `repo.load(x, \"$field\")`, or mark the parameter `@Loaded(\"$field\")`")
+        return true
+    }
+
+    // Whether `e` is a `var`, which has no fact.
+    fun inVar(e: Int): Bool = body.exprs[e].kind == E_LOCAL and body.locals[body.exprs[e].a].mutable
+
+    // A member of the rows read on `base`, a relation that is not known to
+    // be loaded: reported.
+    internal fun unreadRows(base: Int): Bool {
+        let x = body.exprs[base]
+        if x.kind != E_FIELD or not self.isRelation(ty(base)) or queryRows >= 0 {
+            return false
+        }
+        if self.unloadedRelation(base) {
+            return true
+        }
+        let adt = types.adtOf(ty(x.a))
+        if adt < 0 {
+            return false
+        }
+        let field = program.adts[adt].fields[x.b].name
+        let help = "add `@Load(\"$field\")` to the repository method that read it, call `repo.load(x, \"$field\")`, or mark the parameter `@Loaded(\"$field\")`; `.value` reads the rows, and fails where they are not loaded"
+        error(x.start, "`$field` is not known to be loaded here", x.end, help + (if self.inVar(x.a) then IN_VAR else ""))
         return true
     }
 

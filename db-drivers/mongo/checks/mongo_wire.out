@@ -1,0 +1,34 @@
+negative: the server announced an answer of -5 bytes
+  then: ok, for `next`
+short: the server announced an answer of 10 bytes
+  then: ok, for `next`
+headless: the server announced an answer of 18 bytes
+  then: ok, for `next`
+huge: the server announced an answer of 2147483647 bytes
+  then: ok, for `next`
+text 0: malformed BSON at byte 32: a string without its end
+  then: ok, for `next`
+text -9: malformed BSON at byte 32: a length of -9
+  then: ok, for `next`
+another's: the server answered another request
+  then: ok, for `next`
+closes: the server closed the connection
+  then: ok, for `next`
+slow: no answer in time, then: ok, for `next`
+slow: no answer in time, then: ok, for `next`
+slow: no answer in time, then: ok, for `next`
+never: no answer in time, then: ok, for `next`
+never: no answer in time, then: ok, for `next`
+never: no answer in time, then: ok, for `next`
+open: 1, idle: 1
+cursor: cursor not found [43 CursorNotFound]
+cursor: cursor not found [43 CursorNotFound]
+cursor: cursor not found [43 CursorNotFound]
+no cursor: the server answered without a cursor
+open: 1, idle: 1
+unkept: the write is not confirmed: waiting for replication timed out [64 WriteConcernFailed]
+a name: the field name `a\0b` holds a zero byte
+a pattern: a pattern holds a zero byte
+sent: []
+given up: [insert kept, abortTransaction], then: ok, for `next`
+open: 1, idle: 1

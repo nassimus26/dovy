@@ -16,14 +16,14 @@ error: a type argument with a condition is not checked at this call yet
 24 |     print(make<Port>())
    |           ^^^^^^^^^^^^
    |
-help: for now a type with a condition is not checked as the receiver of an extension, as a type argument of a trait that a type implements or of a call that cannot check it, on a `lazy` parameter or a `weak` field, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: a type argument with a condition is not checked at this call yet
   --> type_condition_targs.dovy:25:22
    |
 25 |     print(json.decode<Port>("0"))
    |                      ^^^^^^
    |
-help: for now a type with a condition is not checked as the receiver of an extension, as a type argument of a trait that a type implements or of a call that cannot check it, on a `lazy` parameter or a `weak` field, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: this is never a `Port`: it is 0
   --> type_condition_targs.dovy:26:22
    |

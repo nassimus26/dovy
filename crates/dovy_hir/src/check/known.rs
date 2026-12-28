@@ -209,11 +209,14 @@ impl BodyCk<'_> {
             return Vec::new();
         }
         let parts: Vec<(ExprId, u32)> = match kind {
-            ExprKind::Call { func, args, .. } if !hir.param_conds.is_empty() => args
-                .iter()
-                .filter(|(i, _)| !hir.funcs[func.0 as usize].params.get(*i).is_some_and(|p| p.inout))
-                .filter_map(|&(i, a)| Some((a, *hir.param_conds.get(&(*func, i))?)))
-                .collect(),
+            ExprKind::Call { func, receiver, args, .. } if !hir.param_conds.is_empty() => {
+                let on = receiver.map(|r| (crate::conds::RECEIVER, r));
+                on.into_iter()
+                    .chain(args.iter().copied())
+                    .filter(|(i, _)| !hir.funcs[func.0 as usize].params.get(*i).is_some_and(|p| p.inout))
+                    .filter_map(|(i, a)| Some((a, *hir.param_conds.get(&(*func, i))?)))
+                    .collect()
+            }
             ExprKind::New { adt, fields } if hir.field_conds => {
                 let of = &hir.adts[adt.0 as usize].fields;
                 of.iter().zip(fields).filter_map(|(f, &e)| Some((e, f.cond?))).collect()
@@ -587,6 +590,16 @@ impl BodyCk<'_> {
                 self.part_of_call(func, i, arg);
                 self.hold(arg, c);
             }
+        }
+    }
+
+    /// What `func`, an extension, is called on meets the condition of the
+    /// type that it extends.
+    pub(super) fn hold_object(&mut self, func: FuncId, receiver: Option<ExprId>) {
+        if let Some(r) = receiver
+            && let Some(&c) = self.cx.hir.param_conds.get(&(func, crate::conds::RECEIVER))
+        {
+            self.hold(r, c);
         }
     }
 

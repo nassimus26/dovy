@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The MongoDB driver (chapter 24.6) and a server written here that answers
+// wrongly, late, or not at all: what it says of lengths is not believed, a
+// caller that gives up leaves no answer for the next one, a connection that
+// broke leaves its place in the pool to another, and a write the server
+// could not keep as asked is an error.
+
+import mongo
+import mongo.{Bson, Client, Config, Document, Field, MongoError, Pool}
+import net.{TcpListener, TcpStream}
+
+// What the server was asked and how often it was connected to.
+shared class Seen() {
+    var connections = 0
+    var words: List<String> = []
+
+    pub fun connected() {
+        connections += 1
+    }
+
+    pub fun add(word: String) {
+        words.add(word)
+    }
+
+    pub fun count(): Int = connections
+
+    pub fun take(): List<String> {
+        let out = words
+        words = []
+        return out
+    }
+}
+
+lazy let seen = Seen()
+
+fun framed(answers: Int, body: Bytes, length: Int? = null): Bytes {
+    let out = ByteBuffer()
+    out.addU32((length ?? (21 + body.count)) & 0xFFFFFFFF)
+    out.addU32(1)
+    out.addU32(answers)
+    out.addU32(2013)
+    out.addU32(0)
+    out.add(u8(0))
+    out.addBytes(body)
+    return out.toBytes()
+}
+
+fun ok(): Document = Document().with("ok", 1.0)
+
+fun cursor(id: Int, batch: String): Document =
+    ok().with("cursor", Document().with("id", Bson.Int64(id)).with("ns", "test.broken").with(batch, Bson.Array([Bson.Doc(Document().with("n", 1))])))
+
+// A document whose text says it is `n` bytes long.
+fun textOf(n: Int): Bytes {
+    let body = ByteBuffer()
+    body.addU32(17)
+    body.add(u8(2))
+    body.addBytes("a\0".bytes())
+    body.addU32(n & 0xFFFFFFFF)
+    body.addBytes("hello".bytes())
+    body.add(u8(0))
+    return body.toBytes()
+}
+
+fun answer(stream: TcpStream, id: Int, command: Document): Bool {
+    let first = command.fields[0]
+    let what = if first.key == "getMore" { command.get("collection")?.asString ?? "" } else { first.value.asString ?? "" }
+    if first.key != "hello" and first.key != "endSessions" and first.key != "startSession" {
+        seen.add(if what == "" { first.key } else { "${first.key} $what" })
+    }
+    let whole = mongo.encode(ok().with("for", what))
+    let bytes = match what {
+        "negative"  -> framed(id, whole, -5)
+        "short"     -> framed(id, whole, 10)
+        "headless"  -> framed(id, whole, 18)
+        "huge"      -> framed(id, whole, 0x7FFFFFFF)
+        "text 0"    -> framed(id, textOf(0))
+        "text -9"   -> framed(id, textOf(-9))
+        "another's" -> framed(id + 7, whole)
+        "closes"    -> return false
+        "never"     -> {
+            sleep(30s)
+            return false
+        }
+        "slow"      -> {
+            sleep(200ms)
+            framed(id, whole)
+        }
+        "unkept"    -> framed(id, mongo.encode(ok().with("n", 1).with("writeConcernError", Document().with("code", 64).with("codeName", "WriteConcernFailed").with("errmsg", "waiting for replication timed out"))))
+        "broken"    -> framed(id, mongo.encode(if first.key == "find" { cursor(77, "firstBatch") } else { Document().with("ok", 0.0).with("code", 43).with("codeName", "CursorNotFound").with("errmsg", "cursor not found") }))
+        else        -> framed(id, whole)
+    }
+    return stream.write(bytes).ok() != null
+}
+
+fun serve(stream: TcpStream) {
+    seen.connected()
+    var buffer = Bytes.empty()
+    while true {
+        while buffer.count < 16 or buffer.count < buffer.readI32(0) {
+            let got = stream.read(65536).ok() ?? break
+            if got.count == 0 {
+                break
+            }
+            buffer = buffer.add(got)
+        }
+        if buffer.count < 16 {
+            break
+        }
+        let n = buffer.readI32(0)
+        let id = buffer.readI32(4)
+        let command = mongo.decode(buffer.slice(0, n), 21).ok() ?? break
+        buffer = buffer.drop(n)
+        if not answer(stream, id, command) {
+            break
+        }
+    }
+    stream.close()
+}
+
+fun shown<T>(r: Result<T, MongoError>?): String = match r {
+    null   -> "no answer in time"
+    Ok(_)  -> "ok"
+    Err(e) -> "$e"
+}
+
+// `ping` with the text the server chooses its answer by, and what came.
+fun asks(client: Client, what: String, within: Duration = 2s): String {
+    let r = timeout(within) { client.command("test", Document().with("ping", what)) }
+    return match r {
+        Ok(d) -> "ok, for `${d.get("for")?.asString ?? ""}`"
+        null  -> "no answer in time"
+        Err(e) -> "$e"
+    }
+}
+
+fun main(): Result<Unit> {
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    let port = (listener.localAddress()?).port
+    let scope = TaskScope()
+    scope.spawn {
+        while true {
+            let stream = listener.accept().ok() ?? break
+            scope.spawn { serve(stream) }
+        }
+    }
+    let config = Config(port = port)
+    for what in ["negative", "short", "headless", "huge", "text 0", "text -9", "another's", "closes"] {
+        use pool = Pool(config, size = 1)
+        let client = pool.client()
+        print("$what: ${asks(client, what)}")
+        print("  then: ${asks(client, "next")}")
+    }
+
+    // Callers that give up: no answer goes to the next one, and the pool
+    // keeps its places.
+    use pool = Pool(config, size = 2)
+    let client = pool.client()
+    for what in ["slow", "slow", "slow", "never", "never", "never"] {
+        print("$what: ${asks(client, what, 30ms)}, then: ${asks(client, "next")}")
+    }
+    print("open: ${pool.open}, idle: ${pool.idle}")
+
+    // A cursor that fails gives its connection back.
+    let broken = client.database().collection("broken")
+    for i in 0..<3 {
+        print("cursor: ${shown(timeout(2s) { broken.findDocuments() })}")
+    }
+    print("no cursor: ${shown(timeout(2s) { client.database().collection("plain").findDocuments() })}")
+    print("open: ${pool.open}, idle: ${pool.idle}")
+
+    // A write that was not kept as asked.
+    print("unkept: ${shown(client.database().collection("unkept").insert(Document().with("n", 1)))}")
+
+    // A zero byte ends a name in BSON: the rest would be read as a field.
+    _ = seen.take()
+    print("a name: ${shown(client.command("test", Document().with("ping", Document([Field("a\0b", Bson.Int32(1))]))))}")
+    print("a pattern: ${shown(client.command("test", Document().with("ping", Bson.Regex("a\0b", ""))))}")
+    print("sent: ${seen.take()}")
+
+    // A transaction whose caller gives up is aborted.
+    _ = timeout(50ms) {
+        use session = client.startSession()?
+        session.transaction { s ->
+            s.database().collection("kept").insert(Document().with("n", 1))?
+            sleep(10s)
+            Ok(())
+        }
+    }
+    print("given up: ${seen.take()}, then: ${asks(client, "next")}")
+    print("open: ${pool.open}, idle: ${pool.idle}")
+    listener.close()
+    scope.close()
+    return Ok(())
+}

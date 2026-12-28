@@ -743,6 +743,7 @@ fn predicate_of(cx: &mut Cx, whole: &Named, call: &Called) -> Option<FuncId> {
     }
     if Some(func) == whole.func
         || cx.hir.contracts.contains_key(&func)
+        || cx.hir.param_conds.contains_key(&(func, crate::conds::RECEIVER))
         || (0..def.params.len()).any(|i| cx.hir.param_conds.contains_key(&(func, i)))
     {
         let what = format!("`{name}` asks something of its arguments, so a clause cannot call it yet");
