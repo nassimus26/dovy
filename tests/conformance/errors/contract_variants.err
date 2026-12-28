@@ -1,119 +1,119 @@
 error: `Blue` is not a variant of `Light`
-  --> contract_variants.dovy:26:19
+  --> contract_variants.dovy:25:19
    |
-26 |     requires c is Blue
+25 |     requires c is Blue
    |                   ^^^^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: `Left` is not a variant of `Light`
-  --> contract_variants.dovy:32:19
+  --> contract_variants.dovy:31:19
    |
-32 |     requires c == Side.Left
+31 |     requires c == Side.Left
    |                   ^^^^^^^^^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: a clause asks which variant of `Light` a value is, not what its fields hold
-  --> contract_variants.dovy:38:19
+  --> contract_variants.dovy:37:19
    |
-38 |     requires c is Orange(3)
+37 |     requires c is Orange(3)
    |                   ^^^^^^^^^
    |
 help: name the variant alone: `x is Red`
 error: a clause does not call the `==` of an enum
-  --> contract_variants.dovy:44:19
+  --> contract_variants.dovy:43:19
    |
-44 |     requires c == Light.Orange
+43 |     requires c == Light.Orange
    |                   ^^^^^^^^^^^^
    |
 help: write `c is Orange`
 error: a clause compares a value of an enum with one of its variants, not with another value
-  --> contract_variants.dovy:50:14
+  --> contract_variants.dovy:49:14
    |
-50 |     requires a == b
+49 |     requires a == b
    |              ^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: `c` may be null
-  --> contract_variants.dovy:56:14
+  --> contract_variants.dovy:55:14
    |
-56 |     requires c is Red
+55 |     requires c is Red
    |              ^
    |
 help: a clause asks for the variant of a value that is never null
 error: an `Animal` is never a `Rock`
-  --> contract_variants.dovy:62:19
+  --> contract_variants.dovy:61:19
    |
-62 |     requires a is Rock
+61 |     requires a is Rock
    |                   ^^^^
    |
 help: types are tested on classes that have subclasses and on `any` values
 error: this is always an `Animal`, so the test says nothing
-  --> contract_variants.dovy:68:19
+  --> contract_variants.dovy:67:19
    |
-68 |     requires a is Animal
+67 |     requires a is Animal
    |                   ^^^^^^
    |
 help: leave it out
 error: a `T` is never a `Dog`
-  --> contract_variants.dovy:80:19
+  --> contract_variants.dovy:79:19
    |
-80 |     requires x is Dog
+79 |     requires x is Dog
    |                   ^^^
    |
 help: types are tested on classes that have subclasses and on `any` values
 error: a clause names the function's parameters, and `d` is not one
-  --> contract_variants.dovy:86:14
+  --> contract_variants.dovy:85:14
    |
-86 |     requires d is Red
+85 |     requires d is Red
    |              ^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: a clause does not compare what a predicate says, yet
-  --> contract_variants.dovy:94:14
+  --> contract_variants.dovy:93:14
    |
-94 |     requires isEven(n) == b
+93 |     requires isEven(n) == b
    |              ^^^^^^^^^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a name is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
 error: `made` ensures `result is not Red`, which never holds here: `result` is `Red`
-   --> contract_variants.dovy:120:12
+   --> contract_variants.dovy:119:12
     |
-120 |     return Light.Red
+119 |     return Light.Red
     |            ^^^^^^^^^
     |
 help: give a result that meets the clause, or change the clause
 error: `go` requires `c == Light.Green`, which never holds here: `c` is `Red`
-   --> contract_variants.dovy:124:11
+   --> contract_variants.dovy:123:11
     |
-124 |     print(go(Light.Red))
+123 |     print(go(Light.Red))
     |           ^^^^^^^^^^^^^
     |
 help: test the values before the call, or pass others
 error: `go` requires `c == Light.Green`, which never holds here: `c` is `Orange`
-   --> contract_variants.dovy:127:15
+   --> contract_variants.dovy:126:15
     |
-127 |         print(go(c))
+126 |         print(go(c))
     |               ^^^^^
     |
 help: test the values before the call, or pass others
 error: `go` requires `c == Light.Green`, which never holds here: what is known here rules it out
-   --> contract_variants.dovy:131:23
+   --> contract_variants.dovy:130:23
     |
-131 |         else -> print(go(c))
+130 |         else -> print(go(c))
     |                       ^^^^^
     |
 help: test the values before the call, or pass others
 error: `walk` requires `a is Dog`, which never holds here: `a` is not a `Dog`
-   --> contract_variants.dovy:133:11
+   --> contract_variants.dovy:132:11
     |
-133 |     print(walk(Animal("cat")))
+132 |     print(walk(Animal("cat")))
     |           ^^^^^^^^^^^^^^^^^^^
     |
 help: test the values before the call, or pass others
 error: `pet` requires `a is Dog`, which never holds here: `a` is not a `Dog`
-   --> contract_variants.dovy:134:11
+   --> contract_variants.dovy:133:11
     |
-134 |     print(pet(null))
+133 |     print(pet(null))
     |           ^^^^^^^^^
     |
 help: test the values before the call, or pass others

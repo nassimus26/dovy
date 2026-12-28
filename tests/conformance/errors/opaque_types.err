@@ -33,46 +33,39 @@ error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
    |                                   ^^
    |
 help: test it: `if xs is Sorted { ... }`, or `Sorted(xs)`, which fails where it is not one
-error: `Odd` has a condition, which is not checked here yet
-  --> opaque_types.dovy:44:5
-   |
-44 |     Odd -> 1
-   |     ^^^
-   |
-help: for now a type with a condition is not checked as a type argument of a trait that a type implements or of a call that cannot check it, in a block that implements a trait, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
 error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
-  --> opaque_types.dovy:50:15
+  --> opaque_types.dovy:45:15
    |
-50 |     print(has(raw))
+45 |     print(has(raw))
    |               ^^^
    |
 help: test it: `if raw is Sorted { ... }`, or `Sorted(raw)`, which fails where it is not one
 error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
-  --> opaque_types.dovy:51:15
+  --> opaque_types.dovy:46:15
    |
-51 |     print(has([1, 2]))
+46 |     print(has([1, 2]))
    |               ^^^^^^
    |
 help: test it: `Sorted(...)` runs the test, and fails where it is not one
 error: this is not known to be a `Word`, which meets `isWord(it)`
-  --> opaque_types.dovy:53:17
+  --> opaque_types.dovy:48:17
    |
-53 |     print(greet("a"))
+48 |     print(greet("a"))
    |                 ^^^
    |
 help: test it: `Word(...)` runs the test, and fails where it is not one
 error: this is not known to be an `Odd`, which meets `isOdd(it)`
-  --> opaque_types.dovy:54:16
+  --> opaque_types.dovy:49:16
    |
-54 |     print(half(3))
+49 |     print(half(3))
    |                ^
    |
 help: test it: `Odd(...)` runs the test, and fails where it is not one
 error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
-  --> opaque_types.dovy:55:13
+  --> opaque_types.dovy:50:13
    |
-55 |     let f = has
+50 |     let f = has
    |             ^^^
    |
 help: test it: `if xs is Sorted { ... }`, or `Sorted(xs)`, which fails where it is not one
-error: could not compile `opaque_types`: 11 errors
+error: could not compile `opaque_types`: 10 errors
