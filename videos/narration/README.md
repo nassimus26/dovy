@@ -445,7 +445,7 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
 ## The smart compiler in the desktop video (28 December 2026)
 
 The owner asked for the latest strong features in two or three screens, and for an intro that tells of the smart
-compiler and keeps every earlier idea. Desktop first; the mobile video waits for the owner's word on this one.
+compiler and keeps every earlier idea. Desktop first; the phone's version follows, below.
 
 - "Meet Dovy" keeps its lines, code card, bars and chips, and gains "And its compiler does more than check types:
   it proves what your code already says." (the owner's choice; "its compiler is smart" was refused),
@@ -508,3 +508,34 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   0.64 before). Voice every short line this way.
 - Cut a take only at a silence of 0.1 s or more (`pair` refuses a shorter one): a cut at 0.06 s fell inside
   "developers" and the owner heard "AI devlo ... pers". A transcript does not show such a cut.
+- `film_smart.mjs` waits for the background before the first frame: without it the page is white, and three white frames
+  once reached a preview. Look at the first frames of every clip.
+
+### The same in the phone's video
+
+The scenes are `scenes/smart_mobile.html` (1080 x 1920; it shares `smart_common.js` with the desktop's), with shorter
+lines: `make_smart.py MODELS WORK 1.0 mobile` (this video was never sped up). WORK is a folder of its own, with
+`smart_mobile.html`, `smart_common.js` and `fonts/`; `film_smart.mjs` sees it and films for the phone.
+
+| Scene | Where in the published file | Frames |
+|---|---|---|
+| `more`: the compiler, at the end of "Meet Dovy" | added at 24.200 | 287 |
+| `proof`, `needs`, `gone` (joined as `clip-smart.mov`) | added at 39.700 | 337, 390, 364 |
+| `ideas`: the hint takes the place of the three ideas | 43.300-47.500 | 168 |
+| `locks` | 64.667-67.800 | 392 |
+| `tools`: "Jupyter, and many others" | 95.600-98.667 | 123 |
+| `close` | 296.633-302.600 (with two frames of an older slide) | 240 |
+
+```bash
+python plates_mobile.py presentation-mobile.mp4 WORK
+python clip_smart.py WORK/more clip-more.mov presentation-mobile.mp4 GAPS WORK/smart-more.wav 0.4   # locks 0.25, tools 0.35, others 0.5
+python cutmulti.py presentation-mobile.mp4 OUT.mp4 24.2=clip-more.mov 39.7=clip-smart.mov 43.3-47.5=clip-ideas.mov \
+  64.666667-67.8=clip-locks.mov 95.6-98.666667=clip-tools.mov 296.633333-302.6=clip-close.mov
+(cd WORK && python SCENES/subs_mobile.py)    # mobile.srt, and mobile.vtt for site/videos/fast-readable.vtt
+```
+
+`GAPS` are `[[7.3,8.6],[86,87.3],[142.6,143.9],[157.4,158.7],[179.8,181],[70.9,72.2],[232.95,234.25]]`; `ideas` has no
+VOICE and `[43.3,47.45,1]` first. The video is 6 min 3 s.
+
+The site's copies are made from the full ones: `-c:v libx264 -preset slow -tune stillimage -crf 36` for the desktop, 33 for
+the phone, `-c:a aac -b:a 80k -movflags +faststart`.

@@ -1,4 +1,4 @@
-"""The voice lines of the smart compiler's scenes (28 December 2026): make_smart.py MODELS_DIR OUT_DIR [TEMPO].
+"""The voice lines of the smart compiler's scenes (28 December 2026): make_smart.py MODELS_DIR OUT_DIR [TEMPO [mobile]].
 Each sentence is voiced on its own; the pauses are set here. TEMPO (1.0837, the desktop video's speed) is applied with
 ffmpeg's atempo, since these scenes are cut into the published file. Writes OUT_DIR/<scene>.wav and OUT_DIR/timing.js,
 which holds when each sentence starts and how long the scene lasts: `smart.html` draws from it."""
@@ -103,6 +103,31 @@ scenes = {
   ("eco", "Large ecosystem.", 0.3, 1.0),
   ("try", "Try Dovy.", 0, 1.0)]),
 }
+# The phone's shorter lines: make_smart.py MODELS WORK 1.0 mobile. `more` follows the published "Meet Dovy".
+if sys.argv[4:] == ["mobile"]:
+    scenes = {
+     "more": (0.4, 0.7, [
+      ("smart", "And its compiler does more than check types: it proves what your code already says.", 0.45, 1.0),
+      ("then", "Then it removes the useless checks, so your program runs faster.", 0, 1.0)]),
+     "proof": (0.5, 0.8, [
+      ("type", "Give a type its rule: what a port can be.", 0.45, 1.0),
+      ("test", "You test the number once, and the compiler knows it is a port.", 0.45, 1.0),
+      ("bad", "Pass one that cannot exist, and the program does not compile.", 0, 1.0)]),
+     "needs": (0.5, 0.8, [
+      ("say", "A function can say what it needs, in plain Dovy.", 0.45, 1.0),
+      ("draft", "Ship a draft, and the compiler refuses, before anything runs.", 0.45, 1.0),
+      ("finds", "You write the rule, and the compiler finds the proof by itself, in every build.", 0, 1.0)]),
+     "gone": (0.5, 1.0, [
+      ("once", "And what is proved is not checked again.", 0.45, 1.0),
+      ("never", "This test can never be true: the compiler tells you, and dovy fix removes it.", 0.45, 1.0),
+      ("less", "Fewer tests at run time means faster execution.", 0, 1.0)]),
+     "locks": (0.25, 0.8, [
+      ("trace", "The compiler even traces how your code takes its locks.", 0.35, 1.0),
+      ("cycle", "Five of these classes can wait for each other in a circle. Can you spot them?", 0.5, 1.0),
+      ("stop", "Dovy can. It shows the cycle, and refuses to compile it.", 0, 1.0)]),
+     "tools": (0.35, 0.9, [
+      ("keep", "And you keep pandas, plots, Jupyter, and many others.", 0, 1.0)]),
+     "close": (0.5, 1.5, scenes["close"][2])}
 timing = {}
 for scene, (before, after, lines) in scenes.items():
     parts, t, at = [], before, {}
@@ -111,7 +136,7 @@ for scene, (before, after, lines) in scenes.items():
         _, t2, t3, t4, _ = [l[1] for l in lines]
         made["meet"], made["what"], r = greeting(t2)
         made["smart"], made["then"], r = pair(t3, t4)
-    if scene == "gone":
+    if scene == "gone" and "fix" in [l[0] for l in lines]:
         made["never"], made["fix"], r = pair(lines[2][1], lines[3][1])
     if scene == "close":
         cut, r = take([l[1] for l in lines]); made = {l[0]: c for l, c in zip(lines, cut)}
