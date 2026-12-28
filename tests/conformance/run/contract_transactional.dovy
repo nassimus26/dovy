@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` beside `@Transactional` (24.6, 32.6): a broken
+// `requires` is found before the transaction begins, and a broken `ensures`
+// undoes what it wrote.
+
+import sql
+import sql.{Migration}
+
+fun isSmall(n: Int): Bool = n < 1000
+
+class Accounts(db: sql.Database) {
+    pub var calls: Int = 0
+
+    @Transactional
+    pub fun pay(cents: Int, note: String?): Result<Int>
+        requires cents > 0 and isSmall(cents)
+        requires note != null
+        ensures calls == old(calls) + 1
+    {
+        calls += if note.isEmpty then 2 else 1
+        db.execute("insert into t values (?)", [cents])?
+        return Ok(note.byteCount)
+    }
+
+    @Transactional
+    pub fun both(first: Int, second: Int): Result<Int>
+        requires first < second
+    {
+        // From inside the class too.
+        let a = pay(first + 1, "a")?
+        return Ok(a + pay(second, "bc")?)
+    }
+
+    pub fun rows(): Result<Int> = sql.number(db, "select count(*) from t", [])
+}
+
+fun tried(run: () -> Result<Int>) {
+    let got = catchFailure { run() }
+    print(match got {
+        Ok(r)  -> "$r"
+        Err(e) -> e.message
+    })
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table t (id integer primary key)")])?
+    let s = Accounts(db)
+    tried { s.pay(5, "five") }
+    let zero = "0".toInt() ?? 1
+    let many = "5000".toInt() ?? 1
+    tried { if isSmall(zero) { s.pay(zero, "none") } else { Ok(0) } }
+    tried { s.both(6, 8) }
+    tried { s.both(many, zero) }
+    print(s.rows()?)
+    // It writes, then breaks what it promises.
+    tried { s.pay(9, "") }
+    print(s.rows()?)
+    print(db.inTransaction)
+    return Ok(())
+}

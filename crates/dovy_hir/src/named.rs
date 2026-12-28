@@ -778,6 +778,10 @@ const COMPILED: &[&str] = &[
 /// called by the program.
 const ROUTED: &[&str] = &["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"];
 
+/// The method around the transaction has the same clauses as its body
+/// (`tx.rs`).
+const TRANSACTIONAL: &[&str] = &["Transactional"];
+
 /// The first annotation of `decl` that may change what it is called with, or
 /// who calls it. One that wraps the function, `@Timed`, does not: the
 /// function around it has the same clauses (`wrap.rs`).
@@ -788,7 +792,7 @@ pub(crate) fn changes_calls(cx: &Cx, file: usize, decl: &SyntaxNode) -> Option<S
             Some(crate::collect::Item::Annotation(id)) => name != "View" && crate::wrap::wraps(cx, id),
             _ => false,
         };
-        ![BESIDE, COMPILED, ROUTED].iter().any(|of| of.contains(&name.as_str())) && !wraps()
+        ![BESIDE, COMPILED, ROUTED, TRANSACTIONAL].iter().any(|of| of.contains(&name.as_str())) && !wraps()
     })
 }
 

@@ -277,6 +277,10 @@ const COMPILED: List<String> = ["AsWritten", "Binds", "Consumes", "Hot", "Live",
 // called by the program.
 const ROUTED: List<String> = ["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"]
 
+// The method around the transaction has the same clauses as its body
+// (`tx.dovy`).
+const TRANSACTIONAL = "Transactional"
+
 extend Collector {
     // The first annotation of `decl` that may change what it is called with,
     // or who calls it, or -1. One that wraps the function, `@Timed`, does
@@ -285,7 +289,7 @@ extend Collector {
         for a in tree.nodes(decl) {
             if tree.kinds[a] == Kind.ANNOTATION {
                 let name = annotationName(tree, a)
-                if not BESIDE.contains(name) and not COMPILED.contains(name) and not ROUTED.contains(name) and not self.wrapsHere(file, name) {
+                if not BESIDE.contains(name) and not COMPILED.contains(name) and not ROUTED.contains(name) and name != TRANSACTIONAL and not self.wrapsHere(file, name) {
                     return a
                 }
             }
