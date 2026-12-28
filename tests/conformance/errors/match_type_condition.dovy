@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What an arm of a `match` cannot ask of a type with a condition (32.8).
+
+type Full<T> = List<T> where it.count > 0
+type Sorted = List<Int> where isOrdered(it)
+
+fun isOrdered(xs: List<Int>): Bool = xs.count < 2 or xs[0] <= xs[1]
+
+fun least(xs: Sorted): Int = if xs.isEmpty then 0 else xs[0]
+
+fun bare(xs: List<Int>): Int = match xs {
+    Full -> 1
+    else -> 0
+}
+
+fun both(xs: List<Int>): Int = match xs {
+    Sorted | [_, _, _] -> 1
+    else               -> 0
+}
+
+fun other(s: String): Int = match s {
+    Sorted    -> 1
+    is Sorted -> 2
+    else      -> 0
+}
+
+// The arm does not take every list.
+fun whole(xs: List<Int>): Int = match xs {
+    Sorted -> 1
+}
+
+// Nor does what follows it know that the list is sorted.
+fun after(xs: List<Int>): Int = match xs {
+    Sorted -> 1
+    else   -> least(xs)
+}
+
+fun main() {
+    print(bare([1]) + both([1]) + other("a") + whole([1]) + after([1]))
+}

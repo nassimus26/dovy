@@ -405,7 +405,8 @@ fn infers_result(cx: &Cx, f: FuncId) -> bool {
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is not checked as a type argument of a \
     call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation \
-    wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)";
+    wraps, or, unless it compares an integer with constants, beside `|` in a pattern or inside the pattern of an \
+    `is` (32.16)";
 
 /// Whether the fields of the type are kept in the columns of a `@Soa`,
 /// public lists where any code can write an element (32.2).

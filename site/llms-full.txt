@@ -970,6 +970,7 @@ Ada
 | `let p: Port = 0` | An error when you build |
 | `let p: Port = n` | Proved, or checked when the program runs |
 | `n is Port` | A test: `n` is a `Port` where it is true |
+| `Port -> open(n)` in a `match` | The same test: `n` is a `Port` in that arm |
 | `n as? Port` | `null` when the condition is false |
 
 `team[0]` needs no check, because a `Team` is never empty. A class cannot have a condition, but its fields can.
@@ -1110,6 +1111,31 @@ fun main() {
 ```text
 450
 Hello, ADA
+```
+
+It can ask for the condition of a type, by its name:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+
+fun open(n: Int): String
+    requires n is Port
+{
+    return "open $n"
+}
+
+fun main() {
+    let n = "8080".toInt() ?? 0
+    let door = match n {
+        Port -> open(n)
+        else -> "not a port"
+    }
+    print(door)
+}
+```
+
+```text
+open 8080
 ```
 
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
@@ -2601,7 +2627,7 @@ Operator overloading is part of the language. A type gets an operator by impleme
 - **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times with different right operands: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`. `Out` is an output parameter (above), so `a * b` always selects exactly one implementation. The members of the implementations share a name (`mul`). Only the operator selects by the type of its right operand: where a type has several implementations, a direct call `m.mul(x)` is an error that says to write the operator or to name the trait ([4.7](https://dovy.cc/spec/04-type-members.md#47-extending-a-type)).
 - **The scalar may be on the left.** `2.0 * matrix` works when `f64` implements `Mul<Matrix, Matrix>`, which the package declaring `Matrix` is allowed to provide.
 - **Compound assignment** uses `AddAssign` if the type implements it, and otherwise means `a = a + b`. For value types the compiler performs that in place when the storage is not shared.
-- **`Ord` has one member**, `compare(other)`, and `a < b` on a type with `Ord` is `a.compare(b) < 0`, likewise the three others ([4.8](https://dovy.cc/spec/04-type-members.md#ordering-deriveord)). The floats are the exception: their operators follow IEEE 754 and their `compare` is the total order ([25.9](https://dovy.cc/spec/25-semantics.md#259-floating-point)).
+- **`Ord` has one member**, `compare(other)`, and `a < b` on a type with `Ord` is `a.compare(b) < 0`, likewise the three others ([4.8](https://dovy.cc/spec/04-type-members.md#ordering-deriveord)). A type that names `Ord` without writing `compare` is an error; `@Derive(Ord)` writes it from the fields. The floats are the exception: their operators follow IEEE 754 and their `compare` is the total order ([25.9](https://dovy.cc/spec/25-semantics.md#259-floating-point)).
 - **Element-wise comparison.** `Eq` and `Ord` return `Bool`. A type such as a tensor implements `Equal` and `Compare` instead, with its own result type, so `a < b` gives a tensor of booleans. A type implements one family or the other, never both.
 - **Several indices** form a tuple: `m[i, j]` calls `get((i, j))`. Ranges are valid indices, so `t[0..<3, .., 2]` is a slice.
 - There are no user-defined operator symbols, and precedence is fixed.

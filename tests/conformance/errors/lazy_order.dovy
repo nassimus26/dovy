@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Two `lazy let` that each need the other: a fiber that reads one first and a
 // fiber that reads the other first would wait for each other (chapter 11.6).
 lazy let rate: Int = readRate()

@@ -4,6 +4,7 @@
 //! The second pass: each function body, checked on its own against the
 //! signatures the first pass collected.
 
+mod arms;
 mod assigned;
 mod autoshard;
 mod compiles;
@@ -653,6 +654,8 @@ struct BodyCk<'a> {
     kept: Vec<LocalId>,
     /// Locals known not to be null here, with the type they have.
     narrow: Vec<(LocalId, Ty)>,
+    /// While the pattern of an arm is read, the tests it leaves to a guard.
+    arm_tests: Option<Vec<arms::ArmTest>>,
     /// The values that must meet a type's condition, and the locals that
     /// do (32.8): `flow.rs` settles them once the body is checked.
     asks: Vec<known::Ask>,
@@ -839,6 +842,7 @@ impl<'a> BodyCk<'a> {
             scopes: Scopes::new(),
             kept: Vec::new(),
             narrow: Vec::new(),
+            arm_tests: None,
             asks: Vec::new(),
             parts: Default::default(),
             settled: Default::default(),

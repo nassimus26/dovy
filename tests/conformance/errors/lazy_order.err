@@ -1,7 +1,7 @@
 error: `lazy let` cycle: `rate` → `price` → `rate`
- --> lazy_order.dovy:3:10
+ --> lazy_order.dovy:6:10
   |
-3 | lazy let rate: Int = readRate()
+6 | lazy let rate: Int = readRate()
   |          ^
   |
 help: `rate` is computed once, and calls readRate → price
