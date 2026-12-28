@@ -126,6 +126,11 @@ fun underBefore(a: LockUnder, b: LockUnder): Bool {
     return a.locks.count < b.locks.count
 }
 
+// The class whose lock `f` takes, as a method of it, or -1: one of the
+// program or of the standard library.
+internal fun lockTaken(program: Program, f: Function): Int =
+    if f.object >= 0 and f.of >= 0 and program.lockNames[f.object] != null then f.object else -1
+
 class LockOrder(program: Program, found: EffectsFound) {
     // What each step of each function runs.
     var runs: List<List<List<LockRun>>> = []
@@ -149,6 +154,23 @@ class LockOrder(program: Program, found: EffectsFound) {
             fromOf(FROM_PARAM, f, 0),
         ] else []
     }
+
+    // The lock `f` runs its parameters under. A generic class of the
+    // standard library, a `ConcurrentMap`, may let go of what the program
+    // gave it under a lock of its own, which `held` leaves out; a function
+    // that the program gives it runs under that lock too.
+    fun heldForGiven(f: Int): List<Int> {
+        let func = program.functions[f]
+        return if lockTaken(program, func) >= 0 then [
+            func.object,
+            fromOf(FROM_PARAM, f, 0),
+        ] else []
+    }
+
+    // Whether `class_` is one of those of the standard library, which the
+    // program has no name for.
+    fun inner(class_: Int): Bool =
+        program.functions.any { it.object == class_ and it.of >= 0 and it.lockOf == "" }
 
     // The functions among `froms`, a value of the type `ty`.
     fun functionsOf(froms: List<Int>, ty: Int): List<LockRun> {
@@ -233,7 +255,7 @@ class LockOrder(program: Program, found: EffectsFound) {
         var me = 0
         for f in program.functions {
             takes.add([])
-            if f.object >= 0 and f.of >= 0 and program.lockNames[f.object] != null {
+            if lockTaken(program, f) >= 0 {
                 self.take(me, LockTake(f.object, fromOf(FROM_PARAM, me, 0), textOf(f.name), -1, 0))
             }
             for (a, path) in program.lockTakes[f.of] ?? [] {
@@ -355,7 +377,7 @@ class LockOrder(program: Program, found: EffectsFound) {
         var me = 0
         for f in program.functions {
             under.add([])
-            var locks = self.held(me)
+            var locks = self.heldForGiven(me)
             var k = 0
             for class_ in f.both {
                 if class_ >= 0 and program.lockNames[class_] != null {
@@ -377,7 +399,7 @@ class LockOrder(program: Program, found: EffectsFound) {
             changed = false
             me = 0
             for steps in found.steps {
-                let own = self.held(me)
+                let own = self.heldForGiven(me)
                 for s in steps {
                     for g in self.givenUnder(me, s, own) {
                         for from in g.froms {
@@ -643,7 +665,7 @@ class LockOrder(program: Program, found: EffectsFound) {
                 }
             }
             names.add("`${program.lockNames[e.from] ?? ""}`")
-            lines.add(if cycle.count == 1 then "two instances of one class: take both with `locked(a, b) { ... }`, which orders them" else "take the locks in one order everywhere, or together with `locked(a, b) { ... }`")
+            lines.add(if cycle.any({ self.inner(it) }) then "a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there" else if cycle.count == 1 then "two instances of one class: take both with `locked(a, b) { ... }`, which orders them" else "take the locks in one order everywhere, or together with `locked(a, b) { ... }`")
             let b = Breach(e.func, Effect.Park, "lock-order cycle: ${names.join(" → ")}", lines.join("\n"), e.at)
             b.order = true
             b.through = through

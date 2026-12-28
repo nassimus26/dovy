@@ -520,6 +520,9 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
     /// The value for `key`; when absent, `make()` is called once and its
     /// result stored and returned. Atomic: two fibers asking for the same
     /// key get the same value. A key already there is found with no lock.
+    /// `make` runs under a lock of the map, which other writers may wait
+    /// for: it is short, may read any map but changes none, and calls no
+    /// object that changes this one.
     pub fun getOrPut(key: K, make: () -> V): V {
         let found = get(key)
         if found != null {
@@ -534,6 +537,9 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
     /// Replaces the value of `key` with `change(old)`, or puts
     /// `change(null)` when absent; a null result removes the key. Returns
     /// the new value.
+    /// `change` runs under a lock of the map, which other writers may wait
+    /// for: it is short, may read any map but changes none, and calls no
+    /// object that changes this one.
     pub fun compute(key: K, change: (V?) -> V?): V? {
         let x = spread(key.hash())
         let next = stripe(x).compute(rootAt, x, key, change)
@@ -543,6 +549,9 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
 
     /// Puts `value` when `key` is absent, and otherwise `combine(old,
     /// value)`. Returns the value stored.
+    /// `combine` runs under a lock of the map, which other writers may wait
+    /// for: it is short, may read any map but changes none, and calls no
+    /// object that changes this one.
     pub fun merge(key: K, value: V, combine: (V, V) -> V): V {
         let x = spread(key.hash())
         let next = stripe(x).merge(rootAt, x, key, value, combine)
@@ -566,6 +575,9 @@ pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<
 
     /// Removes the entries `remove` accepts and returns how many; each
     /// removal is atomic, not the whole.
+    /// `remove` runs under a lock of the map, which other writers may wait
+    /// for: it is short, may read any map but changes none, and calls no
+    /// object that changes this one.
     pub fun removeIf(remove: (K, V) -> Bool): Int {
         var n = 0
         for st in stripes {
