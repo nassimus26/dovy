@@ -2,22 +2,43 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Where a type with a condition is not checked yet (32.16): in a function
-// that an annotation wraps. One that leaves the calls as they are is fine.
+// that an annotation wraps, inside another type, on a `lazy` or an `inout`
+// parameter, or where the test calls a function of the program. A plain
+// parameter and a result are, and the caller is held to them.
 
 import metrics.Timed
 
 type Port = Int where 1 <= it and it <= 65535
+type Odd = Int where isOdd(it)
+
+fun isOdd(n: Int): Bool = n % 2 == 1
 
 @Timed
 fun open(p: Port): Result<Int, String> = Ok(p)
 
 @Deprecated @Timed
-fun old(p: Port): Result<Int, String> = Ok(p)
+fun old(p: Port): Port = p
 
 @Deprecated
 fun fine(p: Port): Int = p
 
+@Timed
+fun all(ports: List<Port>): Int = ports.count
+
+@Timed
+fun first(n: Int): Result<Port, String> = Ok(80)
+
+@Timed
+fun late(lazy p: Port): Int = p
+
+@Timed
+fun raised(p: inout Port) {}
+
+@Timed
+fun odd(n: Odd): Int = n
+
 fun main() {
     print(open(0))
+    print(old(0))
     print(fine(0))
 }
