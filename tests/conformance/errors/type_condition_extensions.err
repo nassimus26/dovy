@@ -1,10 +1,10 @@
-error: `Port` has a condition, which is not checked here yet
+error: a trait is implemented for every `Int`, not only for what is a `Port`
   --> type_condition_extensions.dovy:22:8
    |
 22 | extend Port : Shown {
    |        ^^^^
    |
-help: for now a type with a condition is not checked as a type argument of a call that cannot check it or of a trait delegated with `by`, in `main` or a function that an annotation wraps, or as an arm of a `match`, unless it compares an integer with constants (32.16)
+help: write `extend Int`, or hold the `Port` in a `value` type that implements the trait
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_extensions.dovy:39:5
    |
