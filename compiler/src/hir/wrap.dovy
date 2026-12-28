@@ -777,6 +777,8 @@ extend Collector {
             if on.uses.count > 0 {
                 if program.contracts[w.func] != null {
                     self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and its `requires` or `ensures` is not checked yet", "write `require(...)` in the body (32.16)")
+                } else if self.asksConds(w.func) {
+                    self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and the conditions of its types are not checked yet", "write the types without a condition, and test the values in the body (32.16)")
                 }
                 wrapFunction(on)
             }

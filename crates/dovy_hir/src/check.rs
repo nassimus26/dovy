@@ -6197,6 +6197,7 @@ impl<'a> BodyCk<'a> {
             })
             .collect();
         let given = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
+        self.hold_arguments(f, &args);
         let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
         let mut body = self.alloc(call, ret, range);
         if self.has_clause(f, false) {
@@ -6233,26 +6234,7 @@ impl<'a> BodyCk<'a> {
                 )
             }
             Some(Item::Func(f)) => {
-                // Nothing checks what a function value is called with (32.6).
-                if let Some(i) = (0..self.cx.hir.funcs[f.0 as usize].params.len())
-                    .find(|i| self.cx.hir.param_conds.contains_key(&(f, *i)))
-                {
-                    let c = self.cx.hir.param_conds[&(f, i)];
-                    let (pname, cname) = (
-                        self.cx.hir.funcs[f.0 as usize].params[i].name.clone(),
-                        self.cx.hir.conds[c as usize].name.clone(),
-                    );
-                    self.error_help(
-                        range,
-                        format!(
-                            "`{name}` takes {} `{cname}`, `{pname}`, whose condition a call through a function value \
-                             does not check yet",
-                            known::article(&cname)
-                        ),
-                        format!("call it in a lambda: `{{ ... -> {name}(...) }}`"),
-                    );
-                    return self.error_expr(range);
-                }
+                // A clause that only the program tests has no test here (32.6).
                 if let Some(c) = self.clauses(f, false).into_iter().find(|c| !c.calls.is_empty()) {
                     self.error_help(
                         range,

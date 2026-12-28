@@ -916,14 +916,14 @@ impl Cx {
         t
     }
 
-    /// Resolve a written type that may be an alias with a condition (32.2),
-    /// and give that condition.
     /// Whether `adt` is what a `@Builder` declared: its methods take what
     /// meets the conditions of the fields.
     pub(crate) fn builds(&self, adt: Option<AdtId>) -> bool {
         adt.is_some_and(|a| self.builders.iter().any(|b| b.0 == a))
     }
 
+    /// Resolve a written type that may be an alias with a condition (32.2),
+    /// and give that condition.
     pub fn resolve_with_cond(&mut self, file: usize, node: &SyntaxNode, self_adt: Option<AdtId>) -> (Ty, Option<u32>) {
         let outer = (self.cond_at.replace((file, node.text_range())), self.cond_found.take());
         let t = self.resolve_type(file, node, self_adt);
@@ -2430,8 +2430,13 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     if !declare(&mut cx, file, &name, range) {
                         continue;
                     }
+                    let mut cond = None;
                     let (ret, state) = match written_type(&decl) {
-                        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+                        Some(t) => {
+                            let (t, c) = cx.resolve_with_cond(file, &t, None);
+                            cond = c;
+                            (t, RetState::Known)
+                        }
                         None => {
                             if matches!(vis_of(&decl), Vis::Pub | Vis::PubRead) {
                                 cx.error(
@@ -2454,6 +2459,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         generics: Vec::new(),
                     };
                     let id = cx.add_func(def, Source::Const { file, node: decl.clone() }, state);
+                    keep_cond(&mut cx, id, cond, false);
                     annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Constant);
                     cx.insert_item(file, name, Item::Const(id));
                 }
@@ -2554,6 +2560,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     crate::contracts::fields::read_all(&mut cx);
     crate::check::opaque::resolve(&mut cx);
     crate::contracts::inherit(&mut cx);
+    crate::conds::inherit(&mut cx);
     resolve_bounds(&mut cx);
     // Defaults no reference needed are still checked.
     let mut left: Vec<ParamId> = cx.pending_defaults.keys().copied().collect();
@@ -3587,8 +3594,13 @@ pub(crate) fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     if !declare(cx, file, &name, range) {
         return;
     }
+    let mut cond = None;
     let (ret, state) = match written_type(decl) {
-        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        Some(t) => {
+            let (t, c) = cx.resolve_with_cond(file, &t, None);
+            cond = c;
+            (t, RetState::Known)
+        }
         None => {
             if matches!(vis_of(decl), Vis::Pub | Vis::PubRead) {
                 cx.error(
@@ -3617,6 +3629,8 @@ pub(crate) fn lazy_let(cx: &mut Cx, file: usize, decl: &SyntaxNode) {
     };
     let init = cx.add_func(def(format!("{name}.init")), Source::Lazy { file, node: decl.clone() }, state);
     let getter = cx.add_func(def(name.clone()), Source::LazyGetter { file, node: decl.clone(), init }, state);
+    keep_cond(cx, init, cond, false);
+    keep_cond(cx, getter, cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     cx.insert_item(file, name, Item::Const(getter));
 }
@@ -4173,14 +4187,11 @@ pub(crate) fn fun_signature(
     let mut generics = cx.scope.clone();
     let mut params = Vec::new();
     let (mut param_conds, mut ret_cond) = (Vec::new(), None);
-    // A condition is checked at the calls of a function the caller names:
-    // a top-level function with a body. A method, an operator, a member of
-    // a trait or a `@Foreign` function is reached in other ways, and so is
-    // `main` and a function with an annotation, which the compiler may
-    // call itself: a route, a test, an export to C (32.16). The methods of
-    // a `@Builder` are called only by name.
-    let conditioned = (kind == FuncKind::Free || cx.builds(self_adt))
-        && fun.body().is_some()
+    // A condition is checked at the calls: of a function with a body, or
+    // of a member of a trait, whatever stands for it. `main`, a `@Foreign`
+    // function and one with an annotation are called by the compiler or
+    // from outside: a route, a test, an export to C (32.16).
+    let conditioned = (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
         && name != "main"
         && !decl.children().any(|n| n.kind() == ANNOTATION);
     let outer_some = cx.some_params.replace(Vec::new());
@@ -5083,8 +5094,13 @@ fn setter(
 /// one is; a lazy value once, on first use, as a top-level `lazy let`.
 fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: &str, lazy: bool) -> FuncId {
     let (name, range) = name_of(m).expect("checked by the caller");
+    let mut cond = None;
     let (ret, state) = match written_type(m) {
-        Some(t) => (cx.resolve_type(file, &t, Some(adt)), RetState::Known),
+        Some(t) => {
+            let (t, c) = cx.resolve_with_cond(file, &t, Some(adt));
+            cond = c;
+            (t, RetState::Known)
+        }
         None => {
             if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
                 let how = if lazy { "static lazy let" } else { "static const" };
@@ -5111,11 +5127,14 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
     let full = format!("{adt_name}.{name}");
     if !lazy {
         let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        keep_cond(cx, id, cond, false);
         annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
         return id;
     }
     let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
     let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    keep_cond(cx, init, cond, false);
+    keep_cond(cx, getter, cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     getter
 }
@@ -5126,8 +5145,13 @@ fn static_value(cx: &mut Cx, adt: AdtId, file: usize, m: &SyntaxNode, adt_name: 
 fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: bool) -> FuncId {
     let (name, range) = name_of(m).expect("checked by the caller");
     let scope = std::mem::take(&mut cx.scope);
+    let mut cond = None;
     let (ret, state) = match written_type(m) {
-        Some(t) => (cx.resolve_type(file, &t, None), RetState::Known),
+        Some(t) => {
+            let (t, c) = cx.resolve_with_cond(file, &t, None);
+            cond = c;
+            (t, RetState::Known)
+        }
         None => {
             if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
                 let how = if lazy { "static lazy let" } else { "static const" };
@@ -5155,11 +5179,14 @@ fn trait_static(cx: &mut Cx, file: usize, m: &SyntaxNode, tname: &str, lazy: boo
     let full = format!("{tname}.{name}");
     if !lazy {
         let id = cx.add_func(def(full), Source::Const { file, node: m.clone() }, state);
+        keep_cond(cx, id, cond, false);
         annotations::note(cx, file, m, Annotated::Func(id), Target::Constant);
         return id;
     }
     let init = cx.add_func(def(format!("{full}.init")), Source::Lazy { file, node: m.clone() }, state);
     let getter = cx.add_func(def(full), Source::LazyGetter { file, node: m.clone(), init }, state);
+    keep_cond(cx, init, cond, false);
+    keep_cond(cx, getter, cond, false);
     cx.hir.lazy_lets.insert(getter, init);
     getter
 }
@@ -5207,8 +5234,16 @@ pub(crate) fn property_signature(
     let (pname, prange) = name_of(m).unwrap();
     let body = child(m, FUN_BODY);
     let expression_body = body.as_ref().is_some_and(|b| token(b, EQ).is_some());
+    let mut cond = None;
     let (ret, state) = match written_type(m) {
-        Some(t) => (cx.resolve_type(file, &t, self_adt), RetState::Known),
+        Some(t) if m.children().any(|n| n.kind() == ANNOTATION) => {
+            (cx.resolve_type(file, &t, self_adt), RetState::Known)
+        }
+        Some(t) => {
+            let (ty, c) = cx.resolve_with_cond(file, &t, self_adt);
+            cond = c;
+            (ty, RetState::Known)
+        }
         None if expression_body => {
             if matches!(vis_of(m), Vis::Pub | Vis::PubRead) {
                 cx.error(
@@ -5237,7 +5272,9 @@ pub(crate) fn property_signature(
         span: Span { file, range: prange },
         generics: cx.scope.clone(),
     };
-    cx.add_func(def, Source::Fun { file, node: m.clone() }, state)
+    let func = cx.add_func(def, Source::Fun { file, node: m.clone() }, state);
+    keep_cond(cx, func, cond, false);
+    func
 }
 
 /// The members of a trait: methods and properties, required when they

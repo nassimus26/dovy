@@ -806,6 +806,17 @@ pub(crate) fn generate(cx: &mut Cx) {
                     format!("`{name}` is wrapped by an annotation, and its `requires` or `ensures` is not checked yet"),
                     Some("write `require(...)` in the body (32.16)".into()),
                 );
+            } else if crate::conds::asks(cx, f) {
+                let def = &cx.hir.funcs[f.0 as usize];
+                let (span, name) = (def.span, def.name.clone());
+                cx.error(
+                    span.file,
+                    span.range,
+                    format!(
+                        "`{name}` is wrapped by an annotation, and the conditions of its types are not checked yet"
+                    ),
+                    Some("write the types without a condition, and test the values in the body (32.16)".into()),
+                );
             }
             wrap_function(cx, f, &list);
         }

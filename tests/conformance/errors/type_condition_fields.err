@@ -18,21 +18,21 @@ error: `Port` has a condition, which is not checked here yet
 20 | value Maybe(port: Port?)
    |                   ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_fields.dovy:21:29
    |
 21 | enum Where { At(ports: List<Port>), Nowhere }
    |                             ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: `Port` has a condition, which is not checked here yet
   --> type_condition_fields.dovy:22:17
    |
 22 | trait Has(port: Port?) {}
    |                 ^^^^
    |
-help: for now a type with a condition is the whole type of a parameter or of the result of a top-level function, of a `let` or `var` that is given its value, or of a field (32.16)
+help: for now a type with a condition is the whole type of a parameter or of the result of a function, of a `let`, a `var` or a `const` that is given its value, or of a field (32.16)
 error: this is never a `Port`: it is 0
   --> type_condition_fields.dovy:25:21
    |

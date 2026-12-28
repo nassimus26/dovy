@@ -1518,6 +1518,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if node >= 0 {
                 let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
                 let keyed = travellingKey(root, node)
+                self.holdResult(keyed)
                 finishInferred(keyed)
                 body.root = keyed
             }
@@ -4116,16 +4117,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return variantValue(program.result, item.id, start, end, expect)
         }
         if item.kind == ITEM_FUNC {
-            // Nothing checks what a function value is called with (32.6).
-            var position = 0
-            for p in program.funcs[item.id].params {
-                let c = program.paramConds[item.id * 4096 + position]
-                if c != null {
-                    error(start, "`$name` takes ${article(program.conds[c].name)} `${program.conds[c].name}`, `${p.name}`, whose condition a call through a function value does not check yet", end, "call it in a lambda: `{ ... -> $name(...) }`")
-                    return errorExpr(start, end)
-                }
-                position += 1
-            }
+            // A clause that only the program tests has no test here (32.6).
             for c in self.clausesOf(item.id, false) {
                 if not c.calls.isEmpty {
                     error(start, "`$name` requires `${c.text}`, which only the program tests, so `$name` is not used as a value", end, "call it in a lambda, where the test is known: `{ ... -> $name(...) }`")
@@ -6212,6 +6204,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             places.add(i)
             i += 1
         }
+        self.holdArguments(f, args, places)
         let c = alloc(E_CALL, r, start, end)
         c.a = f
         c.items = args

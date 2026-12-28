@@ -8,7 +8,7 @@
 import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL, BI_TO_C, BI_FROM_C}
 import check.{B_EQ, B_GE, B_LE, B_LT}
 import check.{Body, Expr, Pat, Lit}
-import check.{E_LOCAL, E_FIELD, E_BLOCK, E_CALL}
+import check.{E_LOCAL, E_FIELD, E_BLOCK, E_CALL, E_UPCAST}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
@@ -351,6 +351,43 @@ extend FnLower {
         return Val.Op(Operand.Copy(out))
     }
 
+    // The object that `base` reads from a weak field or from an entry of a
+    // map, counted for the one method that `access` calls on it: a count
+    // that `mir/lent.dovy` takes out again where nothing can let go of the
+    // object meanwhile.
+    fun peekHeld(base: Int, tmp: Int, access: Int): Val? {
+        let x = body.exprs[access]
+        if x.kind != E_CALL or x.b < 0 {
+            return null
+        }
+        let kind = l.hir.funcs[x.a].kind
+        if kind != FuncKind.Method and kind != FuncKind.MutMethod {
+            return null
+        }
+        var on = body.exprs[x.b]
+        if on.kind == E_UPCAST {
+            on = body.exprs[on.a]
+        }
+        if on.kind != E_LOCAL or on.a != tmp {
+            return null
+        }
+        for a in x.items {
+            if a >= 0 and mayWrite(a) {
+                return null
+            }
+        }
+        let t = ty(base)
+        if l.shareable(t) {
+            return null
+        }
+        let v = peek(base) ?? return null
+        let p = placeOf(v) ?? return null
+        func.peeked.add(p.local)
+        noteOrigin(v, base)
+        retain(v, t)
+        return own(v, t)
+    }
+
     // `base?.access`.
     internal fun safeAccess(t: Type, base: Int, tmp: Int, access: Int): Val {
         let bt = ty(base)
@@ -361,7 +398,7 @@ extend FnLower {
         let read = body.exprs[access]
         let direct = read.kind == E_FIELD and body.exprs[read.a].kind == E_LOCAL and body.exprs[read.a].a == tmp
         let one = direct and (l.isWeak(ty(read.a), read.b) or not l.managed(ty(access)))
-        let seen = if one then peek(base) else null
+        let seen = if one then peek(base) else peekHeld(base, tmp, access)
         let v = seen ?? subject(base, access)
         let some = someFlag(v, bt)
         let yes = newBlock()
