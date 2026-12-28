@@ -72,12 +72,22 @@ fun writtenSignature(tree: Tree, node: Int, inferred: String): WrittenSignature 
             }
         }
     }
-    let bounds = tree.child(node, Kind.WHERE_CLAUSE)
+    // One on a type parameter of the class is in force already.
+    var bounds: List<String> = []
+    let clause = tree.child(node, Kind.WHERE_CLAUSE)
+    if clause >= 0 {
+        for p in tree.nodes(clause) {
+            let nameAt = tree.child(p, Kind.NAME)
+            if tree.kinds[p] == Kind.WHERE_PRED and nameAt >= 0 and names.contains(tree.textOf(nameAt)) {
+                bounds.add(tree.textOf(p).trim())
+            }
+        }
+    }
     return WrittenSignature(
         if types >= 0 then tree.textOf(types) else "",
         params.join(", "),
         ret,
-        if bounds >= 0 then " ${tree.textOf(bounds)}" else "",
+        if bounds.isEmpty then "" else " where ${bounds.join(", ")}",
         if names.isEmpty or opaque then "" else "<${names.join(", ")}>",
         args.join(", "),
     )
@@ -253,6 +263,7 @@ extend Collector {
             "    return self.$db.$runner { $inner${written.given}(${written.args}) }\n}\n"
         let made = self.addMember(id, spot.file, name, text, false)
         if made >= 0 {
+            program.carried.add((made, f))
             // The method made is at the name of the one it runs.
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node

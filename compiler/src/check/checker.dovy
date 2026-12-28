@@ -437,6 +437,11 @@ pub class Checker(pub cx: Collected) {
                     reflective[c] = true
                 }
             }
+            for (made, body) in program.carried {
+                if reflective[body] != null {
+                    reflective[made] = true
+                }
+            }
             if reflective.count == before {
                 break
             }

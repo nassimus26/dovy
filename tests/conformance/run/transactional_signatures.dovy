@@ -47,6 +47,19 @@ class Orders(db: sql.Database) {
     pub fun again(sep: String = "-", words: String...): Result<String> = Ok(words.join(sep))
 }
 
+// The type parameters of the class: a bound that a method adds, and a method
+// that is compiled for each type, since it asks what the type is made of.
+class Repo<T: Show>(db: sql.Database) {
+    @Transactional
+    pub fun keep(x: T): Result<T> where T: Hash = Ok(x)
+
+    @Transactional
+    pub fun stored(x: T): Result<String> = Ok("${sql.toValue(x)}")
+
+    @Transactional
+    pub fun both<U>(x: T, y: U): Result<String> = Ok("${stored(x)?} ${sql.toValue(y)}")
+}
+
 fun loud(): Int {
     print("computed")
     return 4
@@ -66,5 +79,7 @@ fun main(): Result<Unit> {
     print(orders.when(true, loud())?)
     print("${orders.pair("a", 1)?} ${orders.sorted([3, 1, 2])?}")
     print(orders.again("+", "a", "b")?)
+    let repo = Repo<Int>(sql.memory())
+    print("${repo.keep(4)?} ${repo.stored(5)?} ${repo.both(6, "b")?}")
     return Ok(())
 }
