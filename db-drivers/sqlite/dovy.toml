@@ -5,7 +5,8 @@
 # A `sql.Driver`.
 [package]
 name = "sqlite"
-version = "0.1.0"
+version = "0.2.0"
+dovy = ">=0.5.4"
 description = "SQLite driver for std/sql, over the system libsqlite3"
 keywords = ["database", "sqlite", "sql", "driver"]
 license = "MIT OR Apache-2.0"
