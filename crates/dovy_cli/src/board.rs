@@ -291,8 +291,9 @@ fn bare() -> bool {
 }
 
 /// The runtime functions a `freestanding` program calls whose place others
-/// take, called `__wrap_…` in `dovy_runtime_web` (`board.rs`).
-const BARE: [&str; 11] = [
+/// take, called `__wrap_…` in `dovy_runtime_web` (`board.rs`, and `brief.rs`
+/// for the text of a failure).
+const BARE: [&str; 20] = [
     "dovy_rt_trap_value",
     "dovy_rt_fail_value",
     "dovy_rt_uncaught",
@@ -304,6 +305,15 @@ const BARE: [&str; 11] = [
     "dovy_rt_release_str",
     "dovy_rt_retain_dyn",
     "dovy_rt_release_dyn",
+    "dovy_rt_concat",
+    "dovy_rt_concat3",
+    "dovy_rt_concat4",
+    "dovy_rt_fmt_i64",
+    "dovy_rt_fmt_u64",
+    "dovy_rt_fmt_f64",
+    "dovy_rt_fmt_f32",
+    "dovy_rt_fmt_bool",
+    "dovy_rt_fmt_char",
 ];
 
 /// What the runtime takes the program's blocks with, whose place others take

@@ -2211,6 +2211,11 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::MonitorEnterOrder => {
+                self.monitor_enter(arg(0)?)?;
+                self.monitor_enter(arg(1)?)?;
+                None
+            }
             R::MonitorExitPair => {
                 let (a, b) = (arg(0)?, arg(1)?);
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };

@@ -150,7 +150,19 @@ parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
 checked program would count every type's method. The checked program's
 lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
 `lockorder.rs` / `lockorder.dovy` add the edges of these calls and report the
-cycles that need one. A failing `close()` on release never fails the function, so
+cycles that need one. They read the program a third time (`Effect::Lock`): what
+is promised not to park takes locks all the same. A lock is known by whose it
+is (`Whose`: a parameter or local of a function, any object, one that is let go
+of), so two objects of one class are a cycle and the same one is not. A lambda
+known only by its type says nothing of two objects of one class, unless a call
+of the function made it (`Origins`): else every `() -> Unit` of the program
+would count. `Under` is the parameters a function runs under locks, `locked`'s
+third included (`Marks.both`). `locked(a, b)` of two classes takes them in the
+order `Order::choose` finds in the whole graph (`dovy_rt_monitor_enter_order`,
+put in place by `settle` once the proof is done); by address, a program that
+passed the proof could deadlock. An object of a subclass has one lock under two
+names: `kin` (`Locks.kin`, `lockKin`) adds the edges of the one to the other.
+A failing `close()` on release never fails the function, so
 `@NoFail` rightly ignores it. What a lambda holds is followed by value in
 `lambdas.rs` / `lambdas.dovy` (taking every lambda of the same type refused 49
 correct programs of `run/`; this refuses none). A collection counts for every
@@ -5794,7 +5806,10 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 `compiler/src/driver/svd.dovy`, which write the same text (`tests/svd.rs`, and
 `dovyc_binds_a_chip_as_dovy_does`). `runtime = "freestanding"`
 (`facts::bare_main`, `dovy_board_bare`, the `__wrap_` functions of
-`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB. `cortex.rs` and `riscv.rs` hold what depends on
+`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB.
+The text of a failure is made in 512 static bytes there (`brief.rs`, tested by
+`dovy_cli`'s `tests/brief.rs`; the proof's list is `brief` in `effects.rs` and
+`BRIEF` in `effects.dovy`). `cortex.rs` and `riscv.rs` hold what depends on
 the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
 Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:

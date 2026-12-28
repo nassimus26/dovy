@@ -73,11 +73,13 @@ impl Lower<'_> {
         })
     }
 
-    /// The classes of the objects whose locks `locked` takes, in the
+    /// The classes of the objects whose locks `locked` takes, and what it
+    /// calls for that, in the
     /// instance `f` with the types `subst`.
     pub(super) fn both_of(&mut self, f: hir::FuncId, subst: &[(hir::ParamId, Ty)]) -> Vec<Option<u32>> {
         let def = self.hir.func(f);
-        if def.name != "locked" || def.span.file != self.hir.prelude_file {
+        if !matches!(def.name.as_str(), "locked" | "lockBoth" | "unlockBoth") || def.span.file != self.hir.prelude_file
+        {
             return Vec::new();
         }
         let of = |p: &hir::Param| {

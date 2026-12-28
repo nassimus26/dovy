@@ -77,7 +77,7 @@ fun heldTo(f: Function, effect: Effect): Held? = match effect {
 
 // Whether `effectBreaches` has something to prove.
 fun effectsToProve(program: Program, bare: Bool): Bool =
-    bare or program.functions.any { f -> f.lockOf != "" or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
+    bare or program.functions.any { f -> f.lockOf != "" or not f.both.isEmpty or f.noAlloc != null or f.noFail != null or f.noCount or f.noSuspend != null }
 
 // With `bare`, the program has no heap (`freestanding`, chapter 23.8): its
 // `main` is held to `@NoAlloc` too, and has no task to give way to.
@@ -89,7 +89,16 @@ fun effectsToProve(program: Program, bare: Bool): Bool =
 // functions on the paths found. A path that was all looked at closely is a
 // breach: the last look then reads all that could be on it, for the path
 // to show.
+//
+// The order in which `locked` takes two locks is settled here, once those
+// of the whole program are known.
 pub fun effectBreaches(program: Program, bare: Bool): List<Breach> {
+    let out = breachesFound(program, bare)
+    settlePairs(program)
+    return out
+}
+
+fun breachesFound(program: Program, bare: Bool): List<Breach> {
     if not effectsToProve(program, bare) {
         return []
     }
@@ -164,7 +173,7 @@ fun closeLook(program: Program, bare: Bool): List<Breach> {
 fun breachesWith(program: Program, ends: LetGo, looks: inout Map<Int, EffectsFound>, again: List<Bool>): List<Breach> {
     var out: List<Breach> = []
     let bare = ends.bare
-    let locks = program.functions.any { it.lockOf != "" }
+    let locks = program.functions.any { it.lockOf != "" or not it.both.isEmpty }
     for effect in [Effect.Alloc, Effect.Fail, Effect.Count, Effect.Park] {
         var marked: List<Int> = []
         var i = 0
@@ -880,12 +889,13 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
         let counted: Set<String> = if effect == Effect.Fail then countedSteps(f) else Set()
         let locked = effect == Effect.Park and f.lockOf != "" and not f.parksLocked
         let promised = if locked or effect == Effect.Lock or heldTo(f, effect) != null then ends.promised[me] else null
+        let failing = if effect == Effect.Alloc then failingBlocks(f, ends.bare) else []
         var b = 0
         for block in f.blocks {
             // The text of a failure is made once the function has failed,
             // so it says nothing of what the function does. A program with
-            // no heap cannot make it.
-            let textOnly = effect == Effect.Alloc and not ends.bare and failsHere(block.term)
+            // no heap has a place for it, for the texts of `BRIEF`.
+            let textOnly = effect == Effect.Alloc and failing[b]
             var k = 0
             for s in block.stmts {
                 if effect != Effect.Fail and me < ends.lambdas.count {
@@ -926,7 +936,7 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
                                     Effect.Park  -> parkingText(symbol, any != null and f.object >= 0)
                                     else         -> runtimeEffect(symbol, effect)
                                 }
-                                if what != "" and not (textOnly and what == NEW_STRING) {
+                                if what != "" and not (textOnly and what == NEW_STRING and (not ends.bare or BRIEF.contains(symbol))) {
                                     here = if effect == Effect.Park then what else "$what (${effectAt(program, s.loc)})"
                                 }
                             }
@@ -1581,9 +1591,50 @@ fun runtimeEffect(symbol: String, effect: Effect): String {
 }
 
 // The runtime functions that never allocate.
-lazy let ALLOC_FREE: List<RuntimeFn> = [RuntimeFn.Print, RuntimeFn.FmtI64In, RuntimeFn.FmtU64In, RuntimeFn.FfiCall, RuntimeFn.FfiRecorded, RuntimeFn.CMark, RuntimeFn.BufferHold, RuntimeFn.BufferRelease, RuntimeFn.DedicatedEnter, RuntimeFn.DedicatedLeave, RuntimeFn.CRelease, RuntimeFn.CallbackEnter, RuntimeFn.CallbackLeave, RuntimeFn.CallbackFailed, RuntimeFn.F16ToF32, RuntimeFn.Bf16ToF32, RuntimeFn.F32ToF16, RuntimeFn.F32ToBf16, RuntimeFn.F64ToF16, RuntimeFn.F64ToBf16, RuntimeFn.StrEq, RuntimeFn.StrCmp, RuntimeFn.StrCount, RuntimeFn.StrFind, RuntimeFn.StrAsciiState, RuntimeFn.SortStrs, RuntimeFn.CompareBytes, RuntimeFn.AppendWords, RuntimeFn.AddBytes, RuntimeFn.Crc32c, RuntimeFn.OrderStrs, RuntimeFn.StrCuts, RuntimeFn.SplitInto, RuntimeFn.Rehash, RuntimeFn.StrToFloat, RuntimeFn.CopyBytes, RuntimeFn.RemF64, RuntimeFn.RemF32, RuntimeFn.Retain, RuntimeFn.Release, RuntimeFn.ReleaseInto, RuntimeFn.ReleaseExact, RuntimeFn.RetainStr, RuntimeFn.ReleaseStr, RuntimeFn.RetainDyn, RuntimeFn.ReleaseDyn, RuntimeFn.HashMix, RuntimeFn.HashStr, RuntimeFn.HashF64, RuntimeFn.HashSeed, RuntimeFn.HashFinish, RuntimeFn.Prefetch, RuntimeFn.WeakRelease, RuntimeFn.WeakLoad, RuntimeFn.WeakPeek, RuntimeFn.CatchEnter, RuntimeFn.CatchLeave, RuntimeFn.TasksFailing, RuntimeFn.Shield, RuntimeFn.MonitorEnter, RuntimeFn.MonitorExit, RuntimeFn.MonitorEnterPair, RuntimeFn.MonitorExitPair, RuntimeFn.Rethrow, RuntimeFn.CheckCancelled, RuntimeFn.IsTimeout, RuntimeFn.Now, RuntimeFn.WallNow, RuntimeFn.CpuNow, RuntimeFn.ArgCount, RuntimeFn.SetExitStatus, RuntimeFn.PrintError, RuntimeFn.ErrStart, RuntimeFn.ErrPass, RuntimeFn.FsStatus, RuntimeFn.ContextGet, RuntimeFn.FiberScopeGet, RuntimeFn.IsA, RuntimeFn.Poll, RuntimeFn.MainEnd, RuntimeFn.UseCycles, RuntimeFn.Cover, RuntimeFn.AtomicLoad, RuntimeFn.AtomicStore, RuntimeFn.AtomicSwap, RuntimeFn.AtomicCas, RuntimeFn.AtomicAdd, RuntimeFn.EpochEnter, RuntimeFn.EpochLeave, RuntimeFn.Stripe, RuntimeFn.OnceBegin, RuntimeFn.OnceDone, RuntimeFn.OnceFailed, RuntimeFn.OnceValue, RuntimeFn.CloseFailed]
+lazy let ALLOC_FREE: List<RuntimeFn> = [RuntimeFn.Print, RuntimeFn.FmtI64In, RuntimeFn.FmtU64In, RuntimeFn.FfiCall, RuntimeFn.FfiRecorded, RuntimeFn.CMark, RuntimeFn.BufferHold, RuntimeFn.BufferRelease, RuntimeFn.DedicatedEnter, RuntimeFn.DedicatedLeave, RuntimeFn.CRelease, RuntimeFn.CallbackEnter, RuntimeFn.CallbackLeave, RuntimeFn.CallbackFailed, RuntimeFn.F16ToF32, RuntimeFn.Bf16ToF32, RuntimeFn.F32ToF16, RuntimeFn.F32ToBf16, RuntimeFn.F64ToF16, RuntimeFn.F64ToBf16, RuntimeFn.StrEq, RuntimeFn.StrCmp, RuntimeFn.StrCount, RuntimeFn.StrFind, RuntimeFn.StrAsciiState, RuntimeFn.SortStrs, RuntimeFn.CompareBytes, RuntimeFn.AppendWords, RuntimeFn.AddBytes, RuntimeFn.Crc32c, RuntimeFn.OrderStrs, RuntimeFn.StrCuts, RuntimeFn.SplitInto, RuntimeFn.Rehash, RuntimeFn.StrToFloat, RuntimeFn.CopyBytes, RuntimeFn.RemF64, RuntimeFn.RemF32, RuntimeFn.Retain, RuntimeFn.Release, RuntimeFn.ReleaseInto, RuntimeFn.ReleaseExact, RuntimeFn.RetainStr, RuntimeFn.ReleaseStr, RuntimeFn.RetainDyn, RuntimeFn.ReleaseDyn, RuntimeFn.HashMix, RuntimeFn.HashStr, RuntimeFn.HashF64, RuntimeFn.HashSeed, RuntimeFn.HashFinish, RuntimeFn.Prefetch, RuntimeFn.WeakRelease, RuntimeFn.WeakLoad, RuntimeFn.WeakPeek, RuntimeFn.CatchEnter, RuntimeFn.CatchLeave, RuntimeFn.TasksFailing, RuntimeFn.Shield, RuntimeFn.MonitorEnter, RuntimeFn.MonitorExit, RuntimeFn.MonitorEnterPair, RuntimeFn.MonitorEnterOrder, RuntimeFn.MonitorExitPair, RuntimeFn.Rethrow, RuntimeFn.CheckCancelled, RuntimeFn.IsTimeout, RuntimeFn.Now, RuntimeFn.WallNow, RuntimeFn.CpuNow, RuntimeFn.ArgCount, RuntimeFn.SetExitStatus, RuntimeFn.PrintError, RuntimeFn.ErrStart, RuntimeFn.ErrPass, RuntimeFn.FsStatus, RuntimeFn.ContextGet, RuntimeFn.FiberScopeGet, RuntimeFn.IsA, RuntimeFn.Poll, RuntimeFn.MainEnd, RuntimeFn.UseCycles, RuntimeFn.Cover, RuntimeFn.AtomicLoad, RuntimeFn.AtomicStore, RuntimeFn.AtomicSwap, RuntimeFn.AtomicCas, RuntimeFn.AtomicAdd, RuntimeFn.EpochEnter, RuntimeFn.EpochLeave, RuntimeFn.Stripe, RuntimeFn.OnceBegin, RuntimeFn.OnceDone, RuntimeFn.OnceFailed, RuntimeFn.OnceValue, RuntimeFn.CloseFailed]
 
 const NEW_STRING: String = "a new string"
+
+// The parts of the text of a failure that a program with no heap can make:
+// the functions of `dovy_runtime_web`'s `brief.rs`.
+lazy let BRIEF: Set<String> = [runtimeSymbol(RuntimeFn.Concat), runtimeSymbol(RuntimeFn.Concat3), runtimeSymbol(RuntimeFn.Concat4), runtimeSymbol(RuntimeFn.FmtI64), runtimeSymbol(RuntimeFn.FmtU64), runtimeSymbol(RuntimeFn.FmtF64), runtimeSymbol(RuntimeFn.FmtF32), runtimeSymbol(RuntimeFn.FmtBool), runtimeSymbol(RuntimeFn.FmtChar)]
+
+// Whether `b` neither prints nor calls a function, which may use a text for
+// something else than a failure.
+fun onlyText(b: Block): Bool = b.stmts.all { s ->
+    match s.kind {
+        Stmt.Call(_, Callee.Runtime(symbol), _) -> symbol != PRINTS
+        Stmt.Call(_, _, _)                      -> false
+        else                                    -> true
+    }
+}
+
+lazy let PRINTS: String = runtimeSymbol(RuntimeFn.Print)
+
+// The blocks that make the text of a `fail`: every way out of them leads to
+// it, and they do nothing else. Where there is a heap, all that the last one
+// does counts.
+fun failingBlocks(f: Function, bare: Bool): List<Bool> {
+    var out = f.blocks.map { failsHere(it.term) and (not bare or onlyText(it)) }
+    var changed = true
+    while changed {
+        changed = false
+        var i = 0
+        for b in f.blocks {
+            let fails = match b.term {
+                Terminator.Goto(to)           -> out[to]
+                Terminator.Branch(_, yes, no) -> out[yes] and out[no]
+                else                          -> false
+            }
+            if fails and not out[i] and onlyText(b) {
+                out[i] = true
+                changed = true
+            }
+            i += 1
+        }
+    }
+    return out
+}
 
 fun failsHere(t: Terminator): Bool = match t {
     Terminator.Fail(_, _) -> true

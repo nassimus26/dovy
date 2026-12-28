@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `locked(a, b)` of two classes that the program takes both ways, one way
+// for each subclass (chapter 11.6): no order is right for a `Car`.
+
+open shared class Car {
+    var parked: Int = 0
+
+    pub fun park() {
+        parked += 1
+    }
+}
+
+shared class Taxi : Car() {
+    var fares: Int = 0
+
+    // A taxi, then the garage.
+    pub fun leave(g: Garage) {
+        fares += 1
+        g.count()
+    }
+}
+
+shared class Van : Car() {
+    var boxes: Int = 0
+
+    pub fun load() {
+        boxes += 1
+    }
+}
+
+shared class Garage {
+    var cars: Int = 0
+
+    pub fun count() {
+        cars += 1
+    }
+
+    // The garage, then a van.
+    pub fun fill(v: Van) {
+        cars += 1
+        v.load()
+    }
+}
+
+fun swap(c: Car, g: Garage) {
+    locked(c, g) { () }
+}
+
+fun main() {
+    let g = Garage()
+    let t = Taxi()
+    let v = Van()
+    t.leave(g)
+    g.fill(v)
+    swap(t, g)
+    swap(v, g)
+}

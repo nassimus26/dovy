@@ -1,0 +1,10 @@
+error: lock-order cycle: `Car` → `Garage` → `Car`
+  --> locked_no_order.dovy:48:5
+   |
+48 |     locked(c, g) { () }
+   |     ^
+   |
+help: swap takes Car and then Garage with `locked`
+Garage.fill holds Garage and calls Van.load
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `locked_no_order`: 1 error

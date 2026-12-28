@@ -20,13 +20,17 @@
 //! as they were in the calls that method makes ([`Origins`]); one that only
 //! has the type of what is called says nothing of two objects of one class.
 //!
+//! `locked(a, b)` takes the locks of two objects of one class by address.
+//! Those of two classes it takes in the order the rest of the program does
+//! ([`Order::choose`]): by address, it could take them the other way.
+//!
 //! The compiler written in Dovy has the same (`compiler/src/mir/lockorder.dovy`).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::effects::{Breach, Effect, Found, From, Froms, Step, Steps};
-use crate::{FuncId, Loc, Program};
+use crate::{Callee, FuncId, Loc, Program, RuntimeFn, Stmt};
 
 /// The object a lock is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,6 +133,16 @@ impl<'a> Order<'a> {
         let marks = &self.program.functions[f.0 as usize].marks;
         let class = marks.object.filter(|a| marks.lock.is_some() && self.program.locks.names.contains_key(a));
         class.map(|a| (a, Whose::One(From::Param(f, 0)))).into_iter().collect()
+    }
+
+    /// The other classes an object of `class` may be of.
+    fn kin(&self, class: u32) -> &'a [u32] {
+        self.program.locks.kin.get(&class).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether one object may be of both classes.
+    fn alike(&self, a: u32, b: u32) -> bool {
+        a == b || self.kin(a).contains(&b)
     }
 
     /// The functions among `froms`, a value of the type `ty`.
@@ -351,7 +365,7 @@ impl<'a> Order<'a> {
                 let mut add = |held: &[Lock], run: Run| {
                     for (class, there) in takes[run.to.0 as usize].keys() {
                         let whose = self.seen_from(me, run, *there);
-                        let again = |w: &Whose| held.contains(&(*class, *w));
+                        let again = |w: &Whose| held.iter().any(|(a, v)| v == w && self.alike(*a, *class));
                         // Whether another object of its class may be locked.
                         let another = match &whose {
                             Whose::One(_) if again(&whose) => continue,
@@ -363,13 +377,18 @@ impl<'a> Order<'a> {
                             Whose::One(_) | Whose::Any => true,
                         };
                         for (from, _) in held {
-                            if from == class && !another || !seen.insert((*from, *class)) {
+                            if self.alike(*from, *class) && !another || !seen.insert((*from, *class)) {
                                 continue;
                             }
                             let path = self.path(&takes, run.to, (*class, *there));
                             let how = if run.let_go { "lets go of an object, which calls" } else { "calls" };
                             let text =
                                 format!("{} holds {} and {how} {path}", self.name(me), self.program.locks.names[from]);
+                            for to in self.kin(*class) {
+                                if seen.insert((*from, *to)) {
+                                    out.push(Edge { from: *from, to: *to, func: me, at: *at, text: text.clone() });
+                                }
+                            }
                             out.push(Edge { from: *from, to: *class, func: me, at: *at, text });
                         }
                     }
@@ -383,22 +402,109 @@ impl<'a> Order<'a> {
         }
         out
     }
+
+    /// The order in which `locked(a, b)` takes the locks of two classes, for
+    /// each two it is called with: the one some call takes them in already,
+    /// through any number of others, else that of their declarations. Each
+    /// is a new edge. One that some class of the program makes impossible
+    /// both ways is in a cycle.
+    fn choose(&self, graph: &mut BTreeMap<u32, BTreeSet<u32>>, edges: &mut Vec<Edge>) -> Firsts {
+        let mut firsts = Firsts::new();
+        let named = |a: &u32| self.program.locks.names.contains_key(a);
+        for (i, f) in self.program.functions.iter().enumerate() {
+            let [Some(a), Some(b)] = f.marks.both[..] else { continue };
+            if !f.name.starts_with("locked") || self.alike(a, b) || firsts.contains(&(a, b)) || firsts.contains(&(b, a))
+            {
+                continue;
+            }
+            let (first, second) = match (named(&a), named(&b)) {
+                // One of the prelude's locks is taken last: nothing is
+                // taken under it.
+                (true, false) => (a, b),
+                (false, true) => (b, a),
+                (false, false) => continue,
+                _ if self.leads(graph, a, b) => (a, b),
+                _ if self.leads(graph, b, a) => (b, a),
+                _ => (a.min(b), a.max(b)),
+            };
+            firsts.insert((first, second));
+            let (Some(one), Some(other)) =
+                (self.program.locks.names.get(&first), self.program.locks.names.get(&second))
+            else {
+                continue;
+            };
+            let me = FuncId(i as u32);
+            let mut calls = self.steps.iter().enumerate().flat_map(|(k, mine)| mine.iter().map(move |s| (k, s)));
+            let call = calls.find(|(_, (s, _))| matches!(s, Step::Call(g, _) if *g == me));
+            let (func, at) = call.map_or((me, f.loc), |(k, (_, at))| (FuncId(k as u32), *at));
+            let text = format!("{} takes {one} and then {other} with `locked`", self.name(func));
+            for to in self.kin(second).iter().chain([&second]) {
+                if graph.entry(first).or_default().insert(*to) {
+                    edges.push(Edge { from: first, to: *to, func, at, text: text.clone() });
+                }
+            }
+        }
+        firsts
+    }
+
+    /// Whether a lock of the class `to` is taken after one of `from`,
+    /// through any number of others.
+    fn leads(&self, graph: &BTreeMap<u32, BTreeSet<u32>>, from: u32, to: u32) -> bool {
+        let mut seen: BTreeSet<u32> = self.kin(from).iter().copied().chain([from]).collect();
+        let mut queue: Vec<u32> = seen.iter().copied().collect();
+        while let Some(a) = queue.pop() {
+            for b in graph.get(&a).into_iter().flatten() {
+                if *b == to {
+                    return true;
+                }
+                if seen.insert(*b) {
+                    queue.push(*b);
+                }
+            }
+        }
+        false
+    }
 }
 
-/// The errors of the cycles that go through a call that is not written.
+/// Two classes whose locks `locked` takes, the first one first.
+pub(crate) type Firsts = BTreeSet<(u32, u32)>;
+
+/// Make each `locked(a, b)` of two classes take their locks in that order.
+pub(crate) fn settle(program: &mut Program, firsts: &Firsts) {
+    for f in &mut program.functions {
+        let [Some(a), Some(b)] = f.marks.both[..] else { continue };
+        let swap = firsts.contains(&(b, a));
+        if !swap && !firsts.contains(&(a, b)) {
+            continue;
+        }
+        for s in f.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+            if let Stmt::Call { callee: Callee::Runtime(rt @ RuntimeFn::MonitorEnterPair), args, .. } = &mut s.kind {
+                *rt = RuntimeFn::MonitorEnterOrder;
+                if swap {
+                    args.reverse();
+                }
+            }
+        }
+    }
+}
+
+/// The errors of the cycles that go through a call that is not written, and
+/// the order in which `locked` takes the locks of two classes.
 pub(crate) fn cycles(
     program: &Program,
     steps: &Steps,
     calls: &Found,
     lambdas: &HashMap<u32, Vec<FuncId>>,
-) -> Vec<Breach> {
+) -> (Vec<Breach>, Firsts) {
     let locks = &program.locks;
     let mut seen: BTreeSet<(u32, u32)> = locks.edges.keys().copied().collect();
-    let edges = Order { program, steps, calls, lambdas }.edges(&mut seen);
+    let order = Order { program, steps, calls, lambdas };
+    let mut edges = order.edges(&mut seen);
     let mut graph: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for (from, to) in seen {
         graph.entry(from).or_default().insert(to);
     }
+    let firsts = order.choose(&mut graph, &mut edges);
     let mut reported: BTreeSet<Vec<u32>> = BTreeSet::new();
     let mut out = Vec::new();
     for e in &edges {
@@ -431,7 +537,7 @@ pub(crate) fn cycles(
             at: Some(e.at),
         });
     }
-    out
+    (out, firsts)
 }
 
 /// The shortest cycle that starts with `from` and then `to`, if there is one.

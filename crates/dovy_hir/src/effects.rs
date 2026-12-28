@@ -355,6 +355,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
         }
     }
     incr.effects = collected;
+    let kin = kin(hir);
+    add_kin(&mut edges, &kin);
     cycles(hir, &edges, diags);
     for f in &hir.parks_locked {
         if lock_of(hir, *f).is_none() {
@@ -420,7 +422,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             });
         }
     }
-    let locks = locks_found(&pass, &edges);
+    let mut locks = locks_found(&pass, &edges);
+    locks.kin = kin.into_iter().map(|(a, all)| (a.0, all.into_iter().map(|b| b.0).collect())).collect();
     Parking { facts: pass.facts, any: pass.any.into_keys().collect(), wide: std::cell::OnceCell::new(), locks }
 }
 
@@ -436,6 +439,34 @@ pub struct Locks {
     pub takes: BTreeMap<u32, Vec<(u32, String)>>,
     /// While the first is held the second is taken, and where that is said.
     pub edges: BTreeMap<(u32, u32), String>,
+    /// The classes an object of each may be of too, by inheritance, with
+    /// the one lock it has.
+    pub kin: BTreeMap<u32, Vec<u32>>,
+}
+
+/// The classes with a lock above or below `adt`: an object of one may be of
+/// the other. Two subclasses of one class have no object in common.
+fn kin(hir: &Hir) -> BTreeMap<AdtId, Vec<AdtId>> {
+    let mut out: BTreeMap<AdtId, Vec<AdtId>> = BTreeMap::new();
+    for i in 0..hir.adts.len() as u32 {
+        let mut above = hir.adts[i as usize].parent;
+        while let Some((a, _)) = above.and_then(|p| hir.adt_of(p))
+            && locks(hir, a)
+        {
+            out.entry(AdtId(i)).or_default().push(a);
+            out.entry(a).or_default().push(AdtId(i));
+            above = hir.adts[a.0 as usize].parent;
+        }
+    }
+    out
+}
+
+/// A lock taken as that of a `Base` may be that of a `Derived`: what is
+/// taken after the one is taken after the other.
+fn add_kin(edges: &mut Vec<Edge>, kin: &BTreeMap<AdtId, Vec<AdtId>>) {
+    let more: Vec<Edge> =
+        edges.iter().flat_map(|e| kin.get(&e.to).into_iter().flatten().map(|a| Edge { to: *a, ..e.clone() })).collect();
+    edges.extend(more);
 }
 
 fn locks_found(pass: &Pass, edges: &[Edge]) -> Locks {
@@ -892,13 +923,15 @@ impl Pass<'_> {
     }
 
     /// The receiver `e` of a call in `func`. One that holds no lock calls
-    /// its own object as anything else does.
+    /// its own object as anything else does. For an inherited method it is
+    /// the same object, as one of the superclass.
     fn recv(&self, func: FuncId, body: &Body, e: Option<ExprId>) -> Recv {
         let Some(e) = e else { return Recv::None };
         match body.expr(e).kind {
             ExprKind::Local(l) if body.local(l).is_self && self.hir.unlocked.contains(&func) => Recv::Other,
             ExprKind::Local(l) if body.local(l).is_self => Recv::SelfObj,
             ExprKind::Local(l) => Recv::Local(l),
+            ExprKind::Upcast(x) => self.recv(func, body, Some(x)),
             _ => Recv::Other,
         }
     }
