@@ -54,7 +54,8 @@ pub class LineTables(cx: Collected) {
             let replaceable = hir.virtuals.containsKey(f) or (
                 hir.adts[id].open and hir.funcs[f].kind == FuncKind.Member
             )
-            if replaceable and not own.any({ s -> not s.isTrait and s.name == n }) {
+            // The body of a `@Transactional` method is its class's own.
+            if replaceable and not n.startsWith("__tx_") and not own.any({ s -> not s.isTrait and s.name == n }) {
                 own.add(LineSlot(false, n, -1))
             }
         }

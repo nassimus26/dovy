@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `@Transactional` method runs in its transaction however it is found
+// (24.6): through a trait, from a default of the trait, in a subclass and
+// through `super`. Each write here fails afterwards, so no row may stay.
+import resilience.{Retry}
+import sql
+
+trait Many {
+    fun many(n: Int): Result<Int>
+    fun look(n: Int): Result<Int>
+    fun inside(): Result<Int>
+
+    fun twice(n: Int): Result<Int> = many(n)
+}
+
+class Store(db: sql.Database) : Many {
+    @Transactional
+    pub fun many(n: Int): Result<Int> = put(db, n)
+
+    // It writes, which `readOnly` refuses.
+    @Transactional(readOnly = true)
+    pub fun look(n: Int): Result<Int> {
+        db.execute("insert into t (id) values (7)")?
+        return Ok(n)
+    }
+
+    @Transactional(propagation = Propagation.Mandatory)
+    pub fun inside(): Result<Int> = Ok(1)
+}
+
+fun bounded<T: Many>(x: T): Result<Int> = x.many(2)
+fun opaque(x: some Many): Result<Int> = x.many(2)
+
+// For each `T`, and only for a type parameter of the class.
+trait Keeps<T> {
+    fun keep(x: T): Result<String>
+    fun count(): Int
+}
+
+class Kept<T: Show>(db: sql.Database) : Keeps<T> {
+    @Transactional
+    pub fun keep(x: T): Result<String> {
+        db.execute("insert into t (id) values (?)", [sql.toValue(x)])?
+        return Err(sql.DbError(sql.DbErrorKind.Conflict, "stop"))
+    }
+
+    pub fun count(): Int = rows(db)
+}
+
+// The annotation is on the default of the trait.
+trait Defaults {
+    fun base(): sql.Database
+    fun other(): Int
+
+    @Transactional
+    fun fill(n: Int): Result<Int> = put(base(), n)
+}
+
+open class Filled(pub let db: sql.Database) : Defaults {
+    pub fun base(): sql.Database = db
+    pub fun other(): Int = 0
+}
+
+class Below(d: sql.Database) : Filled(d) {
+}
+
+open class Base(internal let db: sql.Database) : Many {
+    @Transactional
+    pub open fun many(n: Int): Result<Int> = put(db, n)
+
+    @Transactional @Retry(times = 2, delay = 1ms)
+    pub fun tried(n: Int): Result<Int> {
+        print("try")
+        return put(db, n)
+    }
+
+    pub fun look(n: Int): Result<Int> = Ok(n)
+    pub fun inside(): Result<Int> = Ok(1)
+    pub fun through(n: Int): Result<Int> = many(n)
+}
+
+class Same(d: sql.Database) : Base(d) {
+}
+
+class Again(d: sql.Database) : Base(d) {
+    @Transactional
+    pub override fun many(n: Int): Result<Int> {
+        db.execute("insert into t (id) values (9)")?
+        return super.many(n)
+    }
+}
+
+// Not marked: its rows stay.
+class Plain(d: sql.Database) : Base(d) {
+    pub override fun many(n: Int): Result<Int> = put(db, n)
+}
+
+fun put(db: sql.Database, n: Int): Result<Int> {
+    for i in 0..<n {
+        db.execute("insert into t (id) values (?)", [sql.toValue(i)])?
+    }
+    return Err(sql.DbError(sql.DbErrorKind.Conflict, "stop"))
+}
+
+fun rows(db: sql.Database): Int = match db.query("select id from t") {
+    Ok(r) -> r.count
+    Err(e) -> -1
+}
+
+fun show(db: sql.Database, what: String, r: Result<Int>) {
+    print("$what: ${r is Ok} ${rows(db)}")
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.execute("create table t (id int)")?
+
+    let s = Store(db)
+    let a: any Many = s
+    show(db, "direct", s.many(2))
+    show(db, "any", a.many(2))
+    show(db, "bound", bounded(s))
+    show(db, "some", opaque(s))
+    show(db, "default", s.twice(2))
+    show(db, "default of any", a.twice(2))
+    show(db, "read only", s.look(1))
+    show(db, "read only, any", a.look(1))
+    show(db, "mandatory", s.inside())
+    show(db, "mandatory, any", a.inside())
+
+    let k: any Keeps<Int> = Kept<Int>(db)
+    print("generic: ${k.keep(3) is Ok} ${rows(db)}")
+
+    let f: any Defaults = Filled(db)
+    let g: any Defaults = Below(db)
+    show(db, "marked default", Filled(db).fill(2))
+    show(db, "marked default, any", f.fill(2))
+    show(db, "marked default, subclass", Below(db).fill(2))
+    show(db, "marked default, subclass, any", g.fill(2))
+
+    let b: Base = Again(db)
+    let c: any Many = Again(db)
+    show(db, "subclass", Same(db).many(2))
+    show(db, "subclass, own method", Same(db).through(2))
+    show(db, "retried", Same(db).tried(2))
+    show(db, "override", Again(db).many(2))
+    show(db, "override as base", b.many(2))
+    show(db, "override, own method", b.through(2))
+    show(db, "override, any", c.many(2))
+    let p: Base = Plain(db)
+    show(db, "plain override", p.many(2))
+    return Ok(())
+}

@@ -435,8 +435,9 @@ pub(crate) fn tables(cx: &mut Cx, adts: &[AdtSyntax]) {
         let mut fresh: Vec<String> = cx.members[id.0 as usize]
             .iter()
             .filter_map(|(n, m)| match m {
+                // The body of a `@Transactional` method is its class's own.
                 Member::Method(f) | Member::Getter(f)
-                    if replaceable(cx, id, *f) && !own.contains(&Slot::Member(n.clone())) =>
+                    if replaceable(cx, id, *f) && !n.starts_with("__tx_") && !own.contains(&Slot::Member(n.clone())) =>
                 {
                     Some(n.clone())
                 }

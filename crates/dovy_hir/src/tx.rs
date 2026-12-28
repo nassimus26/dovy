@@ -10,11 +10,11 @@
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::SyntaxNode;
 
-use crate::collect::{Cx, Member, Source, Vis, child, is_type_node, name_of, token};
-use crate::{AdtId, Annotated};
+use crate::collect::{AdtSyntax, Cx, Member, Source, Vis, child, is_type_node, name_of, token};
+use crate::{AdtId, Annotated, FuncId, FuncKind};
 
 /// The text of an annotation argument as written, or its default.
-fn arg_text(cx: &Cx, f: Option<crate::FuncId>) -> Option<String> {
+fn arg_text(cx: &Cx, f: Option<FuncId>) -> Option<String> {
     match &cx.sources[f?.0 as usize] {
         Source::Default { expr, .. } => Some(expr.text().to_string()),
         _ => None,
@@ -30,30 +30,41 @@ pub(crate) fn has_transaction(cx: &Cx, u: &crate::AnnotationUse) -> bool {
     !given.is_some_and(|p| ["Supports", "NotSupported", "Never"].contains(&p.trim().rsplit('.').next().unwrap_or("")))
 }
 
-pub(crate) fn transactional(cx: &mut Cx) {
+pub(crate) fn transactional(cx: &mut Cx, adts: &[AdtSyntax]) {
+    let mut any = false;
     for a in 0..cx.hir.adts.len() {
         let id = AdtId(a as u32);
-        let mut marked: Vec<(String, crate::FuncId)> = cx.members[a]
+        let mut marked: Vec<(String, FuncId)> = cx.members[a]
             .iter()
             .filter_map(|(n, m)| match m {
-                Member::Method(f) if cx.hir.has_builtin(Annotated::Func(*f), "Transactional") => Some((n.clone(), *f)),
+                // One it has from its superclass is made there.
+                Member::Method(f)
+                    if cx.hir.has_builtin(Annotated::Func(*f), "Transactional") && !from_superclass(cx, id, n, *f) =>
+                {
+                    Some((n.clone(), *f))
+                }
                 _ => None,
             })
             .collect();
         marked.sort_by_key(|(_, f)| f.0);
         for (name, f) in marked {
+            any = true;
             let span = cx.hir.funcs[f.0 as usize].span;
             if let Err(message) = wrap(cx, id, &name, f) {
                 cx.error(span.file, span.range, format!("`@Transactional` on `{name}`: {message}"), None);
             }
         }
     }
+    // The method tables of the classes, with the methods made.
+    if any {
+        crate::inherit::tables(cx, adts);
+    }
     // Those of the type parameters of the methods made: the others are done.
     crate::collect::resolve_bounds(cx);
     // A function that is not a method has no database to run on.
-    let free: Vec<crate::FuncId> = (0..cx.hir.funcs.len())
-        .map(|i| crate::FuncId(i as u32))
-        .filter(|f| matches!(cx.hir.funcs[f.0 as usize].kind, crate::FuncKind::Free))
+    let free: Vec<FuncId> = (0..cx.hir.funcs.len())
+        .map(|i| FuncId(i as u32))
+        .filter(|f| matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Free))
         .filter(|f| cx.hir.has_builtin(Annotated::Func(*f), "Transactional"))
         .collect();
     for f in free {
@@ -121,7 +132,66 @@ impl Signature {
     }
 }
 
-fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), String> {
+fn parent_of(cx: &Cx, id: AdtId) -> Option<AdtId> {
+    cx.hir.adts[id.0 as usize].parent.and_then(|t| cx.hir.adt_of(t)).map(|x| x.0)
+}
+
+/// Whether the member `name` of `id`, the method `f`, is its superclass's.
+fn from_superclass(cx: &Cx, id: AdtId, name: &str, f: FuncId) -> bool {
+    parent_of(cx, id).is_some_and(|p| matches!(cx.members[p.0 as usize].get(name), Some(Member::Method(g)) if *g == f))
+}
+
+/// The method `made` takes the place of the body `f` of `id` wherever a call
+/// finds a method by more than its name: in the traits the class implements,
+/// in its subclasses, and among what a subclass may replace. The body stays
+/// out of the last: a subclass's method runs in its own transaction.
+fn stand_in(cx: &mut Cx, id: AdtId, name: &str, f: FuncId, made: FuncId) {
+    let below: Vec<bool> = (0..cx.hir.adts.len())
+        .map(|a| {
+            let mut at = Some(AdtId(a as u32));
+            while let Some(x) = at.filter(|x| *x != id) {
+                at = parent_of(cx, x);
+            }
+            at.is_some()
+        })
+        .collect();
+    for a in (0..cx.hir.adts.len()).filter(|a| below[*a]) {
+        for g in cx.hir.adts[a].impls.iter_mut().flat_map(|i| &mut i.funcs) {
+            if *g == f {
+                *g = made;
+            }
+        }
+        if let Some(Member::Method(g)) = cx.members[a].get_mut(name)
+            && *g == f
+        {
+            *g = made;
+        }
+    }
+    let owner = |cx: &Cx, g: FuncId| match cx.hir.funcs[g.0 as usize].kind {
+        FuncKind::Method { adt, .. } => Some(adt),
+        _ => None,
+    };
+    let theirs: Vec<FuncId> = cx
+        .hir
+        .overrides
+        .iter()
+        .filter(|(g, of)| **of == f && owner(cx, **g).is_some_and(|a| below[a.0 as usize]))
+        .map(|(g, _)| *g)
+        .collect();
+    for g in theirs {
+        cx.hir.overrides.insert(g, made);
+    }
+    if let Some(of) = cx.hir.overrides.remove(&f) {
+        cx.hir.overrides.insert(made, of);
+    }
+    // The default of a trait is another class's too.
+    let default = matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Trait { .. });
+    if cx.hir.virtuals.remove(&f) || default && cx.hir.adts[id.0 as usize].open {
+        cx.hir.virtuals.insert(made);
+    }
+}
+
+fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: FuncId) -> Result<(), String> {
     let def = cx.hir.adts[id.0 as usize].clone();
     let db = def
         .fields
@@ -211,6 +281,7 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
     let span = func.span;
     if let Some(made) = crate::derive::add_member(cx, id, span.file, span.range, name, &text, false) {
         cx.reflect.carried.push((made, f));
+        stand_in(cx, id, name, f, made);
     }
     Ok(())
 }

@@ -108,7 +108,8 @@ extend Collector {
             var markedNames: List<String> = []
             for name in members[a].keys {
                 let m = members[a][name] ?? continue
-                if m.kind == METHOD and hasBuiltin(ON_FUNC, m.id, 0, "Transactional") {
+                // One it has from its superclass is made there.
+                if m.kind == METHOD and hasBuiltin(ON_FUNC, m.id, 0, "Transactional") and not fromSuperclass(a, name, m.id) {
                     var i = 0
                     while i < marked.count and marked[i] < m.id {
                         i += 1
@@ -162,6 +163,70 @@ extend Collector {
             }
         }
         return fallback
+    }
+
+    fun superclassOf(id: Int): Int {
+        let parent = program.adts[id].parent ?? return -1
+        return program.types.adtOf(parent)
+    }
+
+    // Whether the member `name` of `id`, the method `f`, is its
+    // superclass's.
+    fun fromSuperclass(id: Int, name: String, f: Int): Bool {
+        let p = superclassOf(id)
+        if p < 0 {
+            return false
+        }
+        let m = members[p][name] ?? return false
+        return m.kind == METHOD and m.id == f
+    }
+
+    // The method `made` takes the place of the body `f` of `id` wherever a
+    // call finds a method by more than its name: in the traits the class
+    // implements, in its subclasses, and among what a subclass may replace.
+    // The body stays out of the last: a subclass's method runs in its own
+    // transaction.
+    fun standIn(id: Int, name: String, f: Int, made: Int) {
+        var below = Set<Int>()
+        var a = 0
+        while a < program.adts.count {
+            var at = a
+            while at >= 0 and at != id {
+                at = superclassOf(at)
+            }
+            if at == id {
+                below.add(a)
+                let def = program.adts[a]
+                var impls: List<Impl> = []
+                for i in def.impls {
+                    impls.add(Impl(i.traitRef, i.funcs.map { g -> if g == f then made else g }, i.conds))
+                }
+                def.impls = impls
+                let m = members[a][name]
+                if m != null and m.kind == METHOD and m.id == f {
+                    var all = members[a]
+                    all[name] = Member(METHOD, made)
+                    members[a] = all
+                }
+            }
+            a += 1
+        }
+        for g in program.overrides.keys.sorted() {
+            if program.overrides[g] == f and below.contains(program.funcs[g].owner) {
+                program.overrides[g] = made
+            }
+        }
+        let of = program.overrides[f]
+        if of != null {
+            program.overrides.remove(f)
+            program.overrides[made] = of
+        }
+        // The default of a trait is another class's too.
+        let byDefault = program.funcs[f].kind == FuncKind.Member and program.adts[id].open
+        if program.virtuals.containsKey(f) or byDefault {
+            program.virtuals.remove(f)
+            program.virtuals[made] = true
+        }
     }
 
     // The method `name` of `id` run in a transaction, or why it cannot be.
@@ -264,6 +329,7 @@ extend Collector {
         let made = self.addMember(id, spot.file, name, text, false)
         if made >= 0 {
             program.carried.add((made, f))
+            standIn(id, name, f, made)
             // The method made is at the name of the one it runs.
             let n = spot.tree.child(spot.node, Kind.NAME)
             let at = if n >= 0 then n else spot.node
