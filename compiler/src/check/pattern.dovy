@@ -7,7 +7,7 @@
 import syntax.{Kind}
 import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
 import hir.{AdtKind, isTypeNode, closestName}
-import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED, LEAST, MOST, leastOf, mostOf}
+import hir.{FieldDef, ITEM_TRAIT, ITEM_ADT, ITEM_CONST, ITEM_ALIAS, MEMBER_VARIANT, UNCHECKED, LEAST, MOST, leastOf, mostOf}
 
 // The names a pattern binds. Inside the second and later alternatives of
 // `a | b`, `first` holds what the first alternative bound, and each name
@@ -462,11 +462,15 @@ extend BodyCk {
             let alts = patterns(node)
             let from = binds.names.count
             var out: List<Int> = []
+            // A name meets a condition when each alternative says so.
+            let before = met.count
+            var common: List<Met> = []
             var i = 0
             while i < alts.count {
                 let alt = alts[i]
                 if i == 0 {
                     out.add(pattern(alt, t, binds))
+                    common = self.metSince(before)
                 } else {
                     let first = Binds()
                     var j = from
@@ -480,6 +484,8 @@ extend BodyCk {
                     b.first = first
                     b.rests = binds.rests
                     out.add(pattern(alt, t, b))
+                    let also = self.metSince(before)
+                    common = common.filter { m -> also.any { o -> o.local == m.local and o.cond == m.cond } }
                     for name in first.names {
                         if not b.names.contains(name) {
                             errorAt(alt, "`$name` is bound in the first alternative but not in this one", "every alternative of `|` binds the same names")
@@ -488,6 +494,7 @@ extend BodyCk {
                 }
                 i += 1
             }
+            met.addAll(common)
             let p = allocPat(P_OR, t, start, end)
             p.items = out
             return patId()
@@ -1281,6 +1288,7 @@ extend BodyCk {
                 errorAt(f, "`$fname` is matched twice")
                 continue
             }
+            self.partMeets(sub, if variant >= 0 then program.adts[adt].variants[variant].fields else program.adts[adt].fields, index)
             outIdx.add(index)
             outPats.add(sub)
         }
@@ -1408,6 +1416,26 @@ extend BodyCk {
         }
     }
 
+    // What `met` says since it held `before`, which is taken back.
+    fun metSince(before: Int): List<Met> {
+        var out: List<Met> = []
+        for i in before..<met.count {
+            out.add(met[i])
+        }
+        while met.count > before {
+            _ = met.removeLast()
+        }
+        return out
+    }
+
+    // The name that the pattern `p` binds to the field `index` meets the
+    // condition of the field's type (32.2).
+    fun partMeets(p: Int, fields: List<FieldDef>, index: Int) {
+        if body.pats[p].kind == P_BIND and index < fields.count and fields[index].cond >= 0 {
+            self.meets(body.pats[p].a, fields[index].cond)
+        }
+    }
+
     // `(a, b)` in a pattern: the elements of a tuple, or the fields of a
     // value in order.
     internal fun tuplePattern(node: Int, t: Type, binds: Binds): Int {
@@ -1441,7 +1469,9 @@ extend BodyCk {
         var places: List<Int> = []
         var i = 0
         while i < inside.count {
-            pats.add(pattern(inside[i], parts[i], binds))
+            let sub = pattern(inside[i], parts[i], binds)
+            self.partMeets(sub, program.adts[a].fields, i)
+            pats.add(sub)
             places.add(i)
             i += 1
         }

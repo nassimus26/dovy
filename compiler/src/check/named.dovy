@@ -162,6 +162,14 @@ extend BodyCk {
         if k == E_AWAIT {
             return self.tagsOf(x.a).arg(0)
         }
+        // What a task gives, and what a lambda kept in a variable does.
+        if k == E_ASYNC or k == E_LAMBDA {
+            let given = self.lambdaGives(if k == E_ASYNC then x.a else e)
+            return if given.isPlain() then given else Tags(false, KNOWN_NO, [], [given])
+        }
+        if k == E_CALL_VALUE {
+            return self.lambdaGives(x.a)
+        }
         if k == E_NON_NULL or k == E_LIFT or k == E_BLOCK {
             return self.tagsOf(x.a)
         }
@@ -311,7 +319,10 @@ extend BodyCk {
     // The facts of what the lambda `e` gives, when it is written there.
     fun lambdaGives(e: Int): Tags {
         let x = body.exprs[e]
-        return if x.kind == E_LAMBDA and not leftEarly.contains(x.b) then self.tagsOf(x.a) else Tags()
+        if x.kind == E_LAMBDA {
+            return if leftEarly.contains(x.b) then Tags() else self.tagsOf(x.a)
+        }
+        return if types.resultOf(x.ty) != null then self.tagsOf(e).arg(0) else Tags()
     }
 
     // The facts of the parameters of a lambda that is about to be checked
@@ -648,7 +659,7 @@ extend BodyCk {
             }
             return -1
         }
-        if x.kind == E_TRY or x.kind == E_AWAIT or x.kind == E_NON_NULL or x.kind == E_LIFT or x.kind == E_ELVIS or x.kind == E_FIELD or (x.kind == E_BLOCK and x.a >= 0) {
+        if x.kind == E_TRY or x.kind == E_AWAIT or x.kind == E_NON_NULL or x.kind == E_LIFT or x.kind == E_ELVIS or x.kind == E_FIELD or x.kind == E_ASYNC or x.kind == E_LAMBDA or x.kind == E_CALL_VALUE or (x.kind == E_BLOCK and x.a >= 0) {
             return self.givenAt(x.a, f)
         }
         if x.kind != E_CALL {

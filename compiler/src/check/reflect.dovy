@@ -1620,7 +1620,12 @@ extend BodyCk {
                 return self.reflectAnnotation(call, start, end)
             }
             if meta.kind == META_FIELD and name == "__told" {
-                return self.reflectTold(meta.adt, meta.index, args, start, end)
+                let field = program.adts[meta.adt].fields[meta.index]
+                return self.reflectTold(self.fieldPart(meta.adt, field.name), field.cond, args, start, end)
+            }
+            if meta.kind == META_VARIANT_FIELD and name == "__told" {
+                let field = program.adts[meta.adt].variants[meta.variant].fields[meta.index]
+                return self.reflectTold(FieldPart(field.name, false), field.cond, args, start, end)
             }
             if meta.kind == META_FIELD and name == "skips" {
                 return self.reflectSkips(meta, args, start, end)
@@ -2735,11 +2740,37 @@ extend BodyCk {
                 places.add(i)
                 i += 1
             }
+            // As `T.construct`: all are computed before any is checked.
+            var stmts: List<Stmt> = []
+            if vd.fields.any({ f -> f.cond >= 0 }) and ck.validationFunc("__unmet") >= 0 {
+                var asking: List<HeldPart> = []
+                for k in 0..<items.count {
+                    let vt = ty(items[k])
+                    let local = temp(vt)
+                    stmts.add(Stmt(S_LET, local, items[k], -1))
+                    if vd.fields[k].cond >= 0 {
+                        asking.add(HeldPart(FieldPart(vd.fields[k].name, false), vd.fields[k].cond, local, vt))
+                    }
+                    items[k] = self.localExpr(local, start, end)
+                }
+                let settling = self.settle(asking, meta.owner, [], start, end)
+                if settling != null {
+                    stmts.add(settling)
+                }
+            }
             let v = alloc(E_VARIANT, meta.owner, start, end)
             v.a = meta.adt
             v.b = meta.index
             v.items = items
             v.places = places
+            let made = body.exprs.count - 1
+            self.holdParts(made, isWritten = true)
+            if stmts.isEmpty {
+                return made
+            }
+            let whole = alloc(E_BLOCK, meta.owner, start, end)
+            whole.stmts = stmts
+            whole.a = made
             return body.exprs.count - 1
         }
         if meta.kind != META_TYPE {

@@ -3034,6 +3034,7 @@ fun main() {
 - `PSoa` implements `Growable<P>`: `ps[i]` makes a `P` from the columns, `ps[i] = p` writes each field to its column, and `add`, `removeLast`, `insert`, `removeAt`, `clear`, `count`, `first`, `last` and `for p in ps` work as on a `List<P>`. `PSoa.of(list)` and `ps.toList()` convert, and `show()` prints the elements as a list does.
 - The columns have the same length as long as their lengths change only through `PSoa`'s own members, which is what those members assume. Writing an element of a column, `ps.x[i] = v`, is the point. Growing or shrinking one column on its own, `ps.x.add(v)`, is not refused by the compiler: `count` is then the first column's, and reading an element that a shorter column lacks fails as any index out of range does ([9.6](https://dovy.cc/spec/09-errors.md#96-bugs-fail-require-assert)).
 - Generic value types work: `@Soa value Tagged<T>(tag: T, weight: Int)` declares `TaggedSoa<T>`.
+- A field whose type has a condition ([32.2](https://dovy.cc/spec/32-facts.md#322-types-with-a-condition)) is an error: a column is a list any code can write to, so nothing would check its elements.
 - `@Soa` on a class or an enum is an error: a class is shared by reference and an enum's variants have different fields. A value type without fields has nothing to split.
 - Status: the companion is named `PSoa` until nested types can be named from outside (then `P.Soa`).
 

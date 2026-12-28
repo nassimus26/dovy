@@ -407,12 +407,15 @@ extend BodyCk {
                     if c < 0 {
                         continue
                     }
-                    let t = body.exprs[s.b].ty
+                    // What a constraint of the field gives back is its
+                    // argument (24.1).
+                    let given = self.constrained(s.b)
+                    let t = body.exprs[given].ty
                     let never = s.kind == S_ASSIGN and (t.kind == TypeKind.Error or t == NEVER)
                     let asked =
-                        s.kind == S_ASSIGN and asks.any { a -> a.target == s.b and a.cond == c }
+                        s.kind == S_ASSIGN and asks.any { a -> a.target == given and a.cond == c }
                     if not never and not asked and not (
-                        s.kind == S_ASSIGN and self.meetsAlready(s.b, c)
+                        s.kind == S_ASSIGN and self.meetsAlready(given, c)
                     ) {
                         broken.add(Broken(e, -1, s.a, c, -1))
                     }

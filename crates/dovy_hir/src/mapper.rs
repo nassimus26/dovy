@@ -151,6 +151,12 @@ impl Writer<'_> {
         {
             return Some(format!("{}({expr})", m.name));
         }
+        // `type Port = Int where ...` is an `Int`, and what a `Port` field
+        // is given is checked there (32.2).
+        let (a, b) = (crate::conds::unaliased(self.files, from), crate::conds::unaliased(self.files, to));
+        if (a.as_str(), b.as_str()) != (from, to) {
+            return self.convert(expr, &a, &b);
+        }
         let inner = |t: &str, c: &str| t.strip_prefix(c).and_then(|t| t.strip_suffix('>')).map(str::to_string);
         for (fc, tc) in [("List<", "List<"), ("Set<", "Set<"), ("List<", "Set<"), ("Set<", "List<")] {
             if let (Some(a), Some(b)) = (inner(from, fc), inner(to, tc)) {
