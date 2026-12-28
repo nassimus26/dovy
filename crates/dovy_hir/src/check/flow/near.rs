@@ -17,7 +17,7 @@ use super::{BodyCk, field_of, is_list, keeps_floats};
 use crate::check::opaque::written_at;
 use crate::contracts::kinds::{enum_of, own_eq};
 use crate::effects::children;
-use crate::{AdtKind, Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
+use crate::{AdtKind, Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
 
 pub(super) struct Near {
     /// The groups: a local leads to another one of its group, or is itself.
@@ -145,6 +145,11 @@ impl Near {
                 ExprKind::IsNull { value, .. } => {
                     if let ExprKind::Local(l) = *ck.kind(*value) {
                         near.say(&[l], true, 1);
+                    }
+                }
+                ExprKind::Elvis { value, .. } => {
+                    if let ExprKind::Local(l) = *ck.kind(*value) {
+                        near.say(&[l], false, 1);
                     }
                 }
                 ExprKind::Logic(_, a, b) => {
@@ -805,7 +810,17 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             None => false,
         },
         ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
-        ExprKind::Binary(_, a, b) => int && reads(ck, *a, out) && reads(ck, *b, out),
+        ExprKind::Binary(_, a, b) => (int || ty == Ty::Str) && reads(ck, *a, out) && reads(ck, *b, out),
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(x) = p
+                    && ck.ty(*x) == Ty::Str
+                {
+                    reads(ck, *x, out);
+                }
+            }
+            true
+        }
         ExprKind::Call { func, .. } if is_bound(ck, *func) => {
             reads_call(ck, ck.kind(e), out);
             int

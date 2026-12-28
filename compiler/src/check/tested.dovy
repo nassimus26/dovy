@@ -437,7 +437,7 @@ extend FactFlow {
     // The place that says whether the local `l` is null, or true.
     fun yesOrNoOf(l: Int, kind: Int): Linear? = yesOrNoAt(PlaceKey(kind, l))
 
-    fun yesOrNoAt(key: PlaceKey): Linear? {
+    internal fun yesOrNoAt(key: PlaceKey): Linear? {
         let l = key.local
         if not self.isNear(l) or isTemp(l) or ck.lazyLocals.contains(l) or captured.contains(l) or (body.locals[l].mutable and l < lambda) {
             return null
@@ -519,6 +519,37 @@ extend FactFlow {
             return constantSum(exact(1)).atMost(at, 0)
         }
         return null
+    }
+
+    // `"a$b"`, written at `e`: as long as its texts together, or longer
+    // where another value is written in it.
+    internal fun interpolated(e: Int, x: Expr): Linear? {
+        var said = 0
+        for t in x.texts {
+            said += t.byteCount
+        }
+        let each = x.items.filter { it >= 0 }
+        let v = self.values(each)
+        var least = constantSum(exact(said))
+        var isWhole = true
+        for i in 0..<each.count {
+            let n = v[i]
+            if n != null and body.exprs[each[i]].ty == STR {
+                least = least.plus(n) ?? return null
+            } else {
+                isWhole = false
+            }
+        }
+        if isWhole {
+            return least
+        }
+        if said == 0 and least.places.isEmpty {
+            return null
+        }
+        let result = self.unnamed(e, STR)
+        here(x.start)
+        learn(least.atMost(result, 0))
+        return result
     }
 
     // Whether `e` is made of comparisons.

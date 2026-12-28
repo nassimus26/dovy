@@ -1127,7 +1127,7 @@ internal class FactFlow(internal ck: BodyCk) {
 
     // The values of `parts`, computed in this order. One whose places a
     // later part changes is known no more.
-    fun values(parts: List<Int>): List<Linear?> {
+    internal fun values(parts: List<Int>): List<Linear?> {
         if parts.count == 1 {
             return [valueOf(parts[0])]
         }
@@ -1660,6 +1660,9 @@ internal class FactFlow(internal ck: BodyCk) {
             }
             return called(e, x)
         }
+        if k == E_INTERP and tests.alone {
+            return self.interpolated(e, x)
+        }
         if k == E_LIST_LIT {
             for i in x.items {
                 valueOf(i)
@@ -1796,7 +1799,16 @@ internal class FactFlow(internal ck: BodyCk) {
             self.givenByBranches(e)
         } else if k == E_ELVIS or k == E_SAFE_ACCESS {
             valueOf(x.a)
-            let without = st
+            var without = st
+            // The other value of `n ?? other` is computed for a null `n`.
+            if tests.alone and k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL {
+                let at = self.yesOrNoAt(PlaceKey(K_NULL, body.exprs[x.a].a))
+                if at != null {
+                    here(x.start)
+                    without = st.knowing(at.atMost(constantSum(exact(0)), 0))
+                    st = st.knowing(constantSum(exact(1)).atMost(at, 0))
+                }
+            }
             valueOf(if k == E_ELVIS then x.b else x.c)
             let taken = leave()
             st = meet(without, taken)

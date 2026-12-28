@@ -20,7 +20,7 @@ use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
 use crate::contracts::Asks;
 use crate::facts_report;
 use crate::tested::{Kind, Tested, Verdict};
-use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, Lit, LocalId, PatId, PatKind, Ty, UnOp};
+use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
 /// The tests of a body, as they are read.
 #[derive(Default)]
@@ -426,6 +426,40 @@ impl Flow<'_, '_> {
         {
             // Of a number below 0 it takes none.
             let f = if n.terms.is_empty() && n.k >= 0 { within } else { Form::Any(vec![within, none]) };
+            self.st.facts.add(&f);
+        }
+        Some(result)
+    }
+
+    /// `"a$b"`, written at `e`: as long as its texts together, or longer
+    /// where another value is written in it.
+    pub(super) fn interpolated(&mut self, e: ExprId, parts: &[InterpPart]) -> Option<Linear> {
+        let mut said = 0;
+        let mut each = Vec::new();
+        for p in parts {
+            match p {
+                InterpPart::Text(s) => said += s.len() as i128,
+                InterpPart::Expr(x) => each.push(*x),
+            }
+        }
+        let v = self.values(&each);
+        let mut least = Linear::constant(said);
+        let mut whole = true;
+        for (x, v) in each.iter().zip(v) {
+            match v.filter(|_| self.ck.ty(*x) == Ty::Str) {
+                Some(v) => least = least.plus(&v)?,
+                None => whole = false,
+            }
+        }
+        if whole {
+            return Some(least);
+        }
+        if said == 0 && least.terms.is_empty() {
+            return None;
+        }
+        let result = self.unnamed(e, Ty::Str);
+        self.here(self.ck.body.expr(e).span);
+        if let Some(f) = least.at_most(&result, 0) {
             self.st.facts.add(&f);
         }
         Some(result)

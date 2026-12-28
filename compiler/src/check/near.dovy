@@ -162,6 +162,10 @@ extend BodyCk {
                 if body.exprs[x.a].kind == E_LOCAL {
                     near.say([body.exprs[x.a].a], true)
                 }
+            } else if k == E_ELVIS {
+                if body.exprs[x.a].kind == E_LOCAL {
+                    near.say([body.exprs[x.a].a], false)
+                }
             } else if k == E_LOGIC {
                 self.flagNear(x.a, near)
                 self.flagNear(x.b, near)
@@ -731,10 +735,16 @@ extend BodyCk {
             return x.b == U_NEG and self.readsLocals(x.a, &out)
         }
         if k == E_BINARY {
-            return x.ty.kind == TypeKind.Int and self.readsLocals(
-                x.a,
-                &out,
-            ) and self.readsLocals(x.b, &out)
+            let isRead = x.ty.kind == TypeKind.Int or x.ty == STR
+            return isRead and self.readsLocals(x.a, &out) and self.readsLocals(x.b, &out)
+        }
+        if k == E_INTERP {
+            for i in x.items {
+                if i >= 0 and body.exprs[i].ty == STR {
+                    self.readsLocals(i, &out)
+                }
+            }
+            return true
         }
         if k == E_CALL and self.isBound(x.a) {
             self.readsCall(x, &out)

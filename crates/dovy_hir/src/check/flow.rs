@@ -1465,6 +1465,7 @@ impl Flow<'_, '_> {
                 }
                 self.arithmetic(e, op, a, b, ty)
             }
+            ExprKind::Interp(parts) if self.tests.near.is_some() => self.interpolated(e, &parts),
             ExprKind::ListLit(items) => {
                 self.values(&items);
                 self.is_list(ty).then(|| Linear::constant(items.len() as i128))
@@ -1492,7 +1493,17 @@ impl Flow<'_, '_> {
             }
             ExprKind::Elvis { value: a, default: b } | ExprKind::SafeAccess { base: a, access: b, .. } => {
                 self.value(a);
-                let without = self.st.clone();
+                let mut without = self.st.clone();
+                // The other value of `n ?? other` is computed for a null `n`.
+                if let ExprKind::Local(l) = *self.ck.kind(a)
+                    && self.tests.near.is_some()
+                    && matches!(self.ck.kind(e), ExprKind::Elvis { .. })
+                    && let Some(at) = self.yes_or_no_of(l, Key::Null(l, Vec::new()))
+                {
+                    self.here(self.ck.body.expr(e).span);
+                    without = self.st.clone().with(&at.at_most(&Linear::default(), 0));
+                    self.st = std::mem::take(&mut self.st).with(&Linear::constant(1).at_most(&at, 0));
+                }
                 self.value(b);
                 let with = std::mem::take(&mut self.st);
                 self.st = self.meet(without, with);

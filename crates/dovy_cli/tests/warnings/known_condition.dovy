@@ -92,6 +92,28 @@ fun some(xs: List<Int>, n: Int) {
     }
 }
 
+// A text made of others is as long as they are together.
+fun joined(s: String, n: Int) {
+    let line = s + "x"
+    if line.isEmpty { print("never") } // warned
+    let shown = "$s: $n"
+    if shown.byteCount < 2 { print("never") } // warned
+    if shown.byteCount > 5 { print("maybe") }
+    let same = "$s$s"
+    if same.isEmpty { print("maybe") }
+    let digits = "$n"
+    if digits.isEmpty { print("not known here") }
+}
+
+// After `n ?? return`, `n` is not null.
+fun given(n: Int?, k: Int?): Int {
+    let m = n ?? return 0
+    if n != null { print("given") } // warned
+    let j = k ?? 5
+    if k != null { print("maybe") }
+    return m + j
+}
+
 // A yes of `contains` or `startsWith` stays one while nothing changes.
 fun members(m: Map<String, Int>, xs: List<Int>, s: String, k: String, x: Int) {
     if m.containsKey(k) {
@@ -344,7 +366,9 @@ class Server(@Range(1..65535) port: Int, let name: String) {
 }
 
 fun main() {
+    joined("a", 1)
     some([1, 2], 3)
+    print(given(1, 2))
     members([:], [1], "a", "b", 1)
     print(nulls(1, 2))
     print(needed(4))
