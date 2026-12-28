@@ -39,7 +39,7 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
 <span class="teal">Speed.</span></div>
   <div class="mut" id="m1" style="left:104px;top:530px;font:600 40px/52px Disp">All three.</div>
   <div class="card" id="m2" style="left:101px;top:606px;width:765px;height:134px;border-color:#30D0E4">
-    <div class="abs" style="left:30px;top:16px;font:700 34px/42px Disp">And a smart compiler.</div>
+    <div class="abs" style="left:30px;top:16px;font:700 34px/42px Disp">More than checking types.</div>
     <div class="abs" style="left:30px;top:74px;font:400 25px/38px Mono;color:#EEF3F9"><span class="k">if</span> users.<span class="m">count</span> &gt; <span class="n">0</span> { users[<span class="n">0</span>] }</div>
     <div class="tag" id="m3" style="top:76px">✓ proved</div></div>
   <div class="card" id="m4" style="left:900px;top:212px;width:920px;height:232px"><i class="dots"></i>
@@ -66,8 +66,9 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
   <div class="row no" id="n5" style="left:860px;top:697px;width:960px;height:142px;font-size:22px;line-height:33px"><div>ship(Order.Draft)</div><div><b>error:</b> `ship` requires `order is Paid`, which never holds here:</div><div>`order` is `Draft`</div></div>
 </div>
 <div class="scene" id="gone">
-  <div class="h" id="g0" style="top:374px">Proved once.
+  <div class="h" id="g0" style="top:334px">Proved once.
 <span class="teal">Check gone.</span></div>
+  <div class="tick" id="g6" style="top:570px">Fewer tests at run time</div><div class="tick" id="g7" style="top:626px">Faster execution</div>
   <div class="card" id="g1" style="left:860px;top:213px;width:960px;height:192px"><i class="dots"></i><div class="file">team.dovy</div><div class="code" id="gc"></div><div class="tag" id="g2" style="top:143px">✓ no check left</div></div>
   <div class="card" id="g3" style="left:860px;top:425px;width:960px;height:268px"><i class="dots"></i><div class="file">lamp.dovy</div><div class="code" id="gd"></div></div>
   <div class="row warn" id="g4" style="left:860px;top:713px;width:960px;height:112px;font-size:22px;line-height:34px"><div><b>warning:</b> this test is always false:</div><div>`0 &lt;= light` is known from line 2</div></div>
@@ -137,10 +138,10 @@ const DRAW = {
     document.querySelectorAll(".bar i").forEach((e, i) => { const g = ease((t - fast - 0.1 - i * 0.12) / 0.7); e.style.width = Math.max(630 * [100, 86, 81, 4][i] / 100 * g, 10 * g) + "px" })
     const g = Math.max(on(t, A.what[0] + 0.9, fast))
     $("m4").style.borderColor = `rgb(${38 + 10 * g},${64 + 144 * g},${95 + 133 * g})`
-    show("m2", t, A.smart[0]); show("m3", t, A.smart[0] + 1.75)
+    show("m2", t, A.smart[0]); show("m3", t, A.smart[0] + 2.6)
     ;[0.55, 1.7, 2.75].forEach((d, i) => show("c" + i, t, A.who[0] + d - 0.15)); show("c3", t, A.many[0])
     caption(t, [[-9, "Meet Dovy."], [A.what[0], "Simple to write and easy to read, with the full\npower of a systems language, and the speed of C."],
-      [A.smart[0], "And its compiler is smart:\nit proves what your code already says."], [A.who[0], "Built for mathematicians, data scientists,\nAI developers, and many others."]])
+      [A.smart[0], "And its compiler does more than check types:\nit proves what your code already says."], [A.who[0], "Built for mathematicians, data scientists,\nAI developers, and many others."]])
   },
   proof(t, A) {
     $("label").textContent = "SMART COMPILER"; $("bar").style.width = "190px"
@@ -170,8 +171,9 @@ const DRAW = {
     light("gd", 2, on(t, A.never[0] + 0.3), "245,196,81")
     row.style.height = 36 * (1 - cut) + "px"; row.style.opacity = 1 - cut
     show("g4", t, A.never[0] + 1.6, A.fix[0]); show("g5", t, A.fix[0] + 0.25)
+    show("g6", t, A.less[0]); show("g7", t, A.less[0] + 1.6)
     caption(t, [[-9, "And what is proved is not checked again."], [A.team[0], "A team is never empty, so reading its first name\nneeds no check, and none is left in the program."],
-      [A.never[0], "This test can never be true.\nThe compiler tells you, and dovy fix removes it."], [A.less[0], "Safer code, and less work for the machine."]])
+      [A.never[0], "This test can never be true.\nThe compiler tells you, and dovy fix removes it."], [A.less[0], "Fewer tests at run time means faster execution."]])
   } }
 let last = ""
 // Draws the scene at t seconds; says whether the picture differs from the one before it.

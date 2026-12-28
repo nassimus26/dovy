@@ -8,14 +8,51 @@ from kokoro_onnx import Kokoro
 models, out = sys.argv[1], sys.argv[2]
 tempo = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0837
 k = Kokoro(f"{models}/kokoro-v1.0.onnx", f"{models}/voices-v1.0.bin")
+def level(x):
+    """The loudness of the words, in dB: the mean of the 20 ms windows that are not silent."""
+    n = len(x) // 480; w = np.sqrt((x[:n * 480].reshape(n, 480) ** 2).mean(1)); return 20 * np.log10(w[w > 0.02].mean())
+def voice(text, speed=1.0):
+    return k.create(text, voice="af_heart", speed=speed, lang="en-us")
+def pair(first, second):
+    """Two sentences voiced in one breath, then parted at the longest silence near the end of the first. The model
+    picks its tone by the length of the text, so a few words voiced alone are louder and higher than the narration."""
+    s, r = voice(first + " " + second)
+    n = len(s) // 240; quiet = np.sqrt((s[:n * 240].reshape(n, 240) ** 2).mean(1)) < 0.012
+    guess = len(first) / (len(first) + len(second) + 1) * n
+    runs, a = [], None
+    for i, q in enumerate(list(quiet) + [False]):
+        if q and a is None: a = i
+        if not q and a is not None: runs.append((a, i)); a = None
+    a, b = max((x for x in runs if x[0] > 10 and abs((x[0] + x[1]) / 2 - guess) < n * 0.15), key=lambda x: x[1] - x[0])
+    f = np.linspace(0, 1, 240, dtype="float32")
+    one, two = s[:(a + 3) * 240].copy(), s[max(a, b - 3) * 240:].copy()
+    one[-240:] *= f[::-1]; two[:240] *= f
+    print("   parted", first[:12], "|", round(len(one) / r, 2), "silence", round((b - a) / 100, 2), "levels", round(float(level(one)), 1), round(float(level(two)), 1))
+    return one, two, r
+def greeting(second):
+    """"Meet Dovy." and the sentence after it. Voiced alone, or first in a text, the greeting is 2 dB louder and up to
+    50 Hz higher than the narration (the owner: "i have the feeling that the Meet dovy has not been generated the same
+    voice"). Here it is voiced after the video's sentence before it, which is thrown away, with a dash after it: its
+    pitch and its loudness are then the narrator's."""
+    s, r = voice("In Dovy, the same function takes two lines, and stays fast and memory-safe. Meet Dovy \u2014 " + second)
+    e = np.convolve(np.abs(s), np.ones(480) / 480, "same")
+    quiet = lambda a, b: int(a * r) + int(e[int(a * r):int(b * r)].argmin())
+    # the end of the silence before "Meet", then the quietest moment between "Dovy" and the next word
+    a = quiet(5.0, 5.75); a += int(np.argmax(e[a:] > 0.01)) - 480
+    b = quiet(a / r + 0.45, a / r + 1.0)
+    f = np.linspace(0, 1, 240, dtype="float32")
+    one, two = s[a:b].copy(), s[b:].copy()
+    one[:240] *= f; one[-240:] *= f[::-1]; two[:240] *= f; one *= 0.84
+    print("   greeting", round(a / r, 2), round(b / r, 2), "levels", round(float(level(one)), 1), round(float(level(two)), 1))
+    return one, two, r
 # scene: (seconds before the voice, seconds after it, [(name, sentence, pause after it, speed)])
 scenes = {
  "meet": (0.5, 0.9, [
   ("meet", "Meet Dovy.", 0.6, 1.0),
   ("what", "Simple to write and easy to read, with the full power of a systems language, and the speed of C.", 0.6, 1.0),
-  ("smart", "And its compiler is smart: it proves what your code already says.", 0.7, 1.0),
+  ("smart", "And its compiler does more than check types: it proves what your code already says.", 0.7, 1.0),
   ("who", "Built for mathematicians, data scientists, AI developers,", 0.26, 1.0),
-  ("many", "and many others.", 0, 0.88)]),
+  ("many", "and many others.", 0, 1.0)]),
  "proof": (0.5, 1.1, [
   ("ask", "What if one simple test was proof enough?", 0.5, 1.0),
   ("type", "Give a type its rule: what a port can be.", 0.45, 1.0),
@@ -31,15 +68,23 @@ scenes = {
   ("team", "A team is never empty, so reading its first name needs no check, and none is left in the program.", 0.55, 1.0),
   ("never", "This test can never be true. The compiler tells you,", 0.15, 1.0),
   ("fix", "and dovy fix removes it.", 0.5, 1.0),
-  ("less", "Safer code, and less work for the machine.", 0, 1.0)]),
+  ("less", "Fewer tests at run time means faster execution.", 0, 1.0)]),
 }
 timing = {}
 for scene, (before, after, lines) in scenes.items():
     parts, t, at = [], before, {}
+    made = {}
+    if scene == "meet":
+        _, t2, _, t4, t5 = [l[1] for l in lines]
+        made["meet"], made["what"], r = greeting(t2)
+        made["who"], made["many"], r = pair(t4, t5)
+    if scene == "gone":
+        made["never"], made["fix"], r = pair(lines[2][1], lines[3][1])
     for name, text, pause, speed in lines:
-        s, r = k.create(text, voice="af_heart", speed=speed, lang="en-us")
+        s = made[name] if name in made else voice(text, speed)[0]
+        r = 24000
         sf.write(f"{out}/_1.wav", s, r)
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"{out}/_1.wav", "-af", f"atempo={tempo}", f"{out}/_2.wav"], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"{out}/_1.wav", "-af", f"atempo={1 if name == 'meet' else tempo}", f"{out}/_2.wav"], check=True)
         s, r = sf.read(f"{out}/_2.wav", dtype="float32")
         at[name] = [round(t, 3), round(t + len(s) / r, 3)]
         parts += [s, np.zeros(int(pause * r), dtype="float32")]

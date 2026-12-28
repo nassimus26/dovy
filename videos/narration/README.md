@@ -447,11 +447,12 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
 The owner asked for the latest strong features in two or three screens, and for an intro that tells of the smart
 compiler and keeps every earlier idea. Desktop first; the mobile video waits for the owner's word on this one.
 
-- "Meet Dovy" keeps its lines, code card, bars and chips, and gains "And its compiler is smart: it proves what your
-  code already says." with a card under "All three." (17.9 s, 536 frames, in place of 13.400-27.100). The three
+- "Meet Dovy" keeps its lines, code card, bars and chips, and gains "And its compiler does more than check types:
+  it proves what your code already says." (the owner's choice; "its compiler is smart" was refused) with a card under "All three." (18.2 s, 545 frames, in place of 13.400-27.100). The three
   opening slides are not touched.
-- Three scenes after the safety scene (at 83.033 of the old file, 87.200 of the new one, 45.1 s): "A simple test is a
-  proof." (405 frames), "The rule is in the code." (435), "Proved once. Check gone." (512).
+- Three scenes after the safety scene (at 83.033 of the old file, 87.500 of the new one, 45.8 s): "A simple test is a
+  proof." (405 frames), "The rule is in the code." (435), "Proved once. Check gone." (533), which ends on
+  "Fewer tests at run time means faster execution." at the owner's request.
 - Checked on main 3de50711: every program on screen compiles, and every message is what `dovy check`,
   `dovy check --facts` and `dovy fix` print (long ones broken over two lines). "None is left in the program" was
   read in the machine code: a `pub fun` that reads `team[0]` of a `Team` has no call to the bounds failure, and the
@@ -471,4 +472,9 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   `GAPS` are the music-only stretches of the published file: `[[447.1,448.4],[193.15,194.2],[448.4,449.8],
   [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is the three clips joined with ffmpeg's concat.
 - The scenes are cut into the published file, already at its final speed, so the voice is played 1.0837 times faster
-  and the pictures are drawn at that pace. The video is 10 min 49 s.
+  and the pictures are drawn at that pace. The video is 10 min 50 s.
+- The model picks its tone by the length of the text: "Meet Dovy." voiced alone was brighter, higher and 2 dB louder
+  than the narration, and the owner heard "not the same voice". `make_smart.py` voices such short lines inside a longer
+  text and cuts them out (`greeting`, `pair`). Compared with a speaker-recognition model (sherpa-onnx, wespeaker
+  ResNet34), the new take is as close to the narrator as the narrator's own clips of that length (0.71 against 0.70;
+  0.64 before). Voice every short line this way.
