@@ -145,8 +145,14 @@ lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
 cycles that need one. A failing `close()` on release never fails the function, so
 `@NoFail` rightly ignores it. What a lambda holds is followed by value in
 `lambdas.rs` / `lambdas.dovy` (taking every lambda of the same type refused 49
-correct programs of `run/`; this refuses none). Left: lambdas in a collection, or
-given back by a call of a function value.
+correct programs of `run/`; this refuses none). A collection counts for every
+lambda put in it (origins with a length look in the blocks too, `Ask::Stored` is
+what a function puts in a parameter's), and a call of a function value for what
+the lambdas it may be give back (`Origin::Made`). A lambda's own parameters are
+what the calls of its type give it (`by_type`). What a function lets go of that
+a caller gave it is a step of the caller; for the function's own promise or lock
+it is in `Found::promised`, which callers do not see. It costs 1% to 3.4% of a
+`dovyc check`.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 

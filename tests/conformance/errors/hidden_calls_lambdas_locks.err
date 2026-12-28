@@ -1,0 +1,36 @@
+error: `noAlloc` is `@NoAlloc`, but may allocate: noAlloc → Text.close → a new string (hidden_calls_lambdas_locks.dovy:14)
+  --> hidden_calls_lambdas_locks.dovy:56:5
+   |
+56 | fun noAlloc(f: inout () -> Int) {
+   |     ^^^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `noAllocList` is `@NoAlloc`, but may allocate: noAllocList → Text.close → a new string (hidden_calls_lambdas_locks.dovy:14)
+  --> hidden_calls_lambdas_locks.dovy:61:5
+   |
+61 | fun noAllocList(fs: inout List<() -> Int>) {
+   |     ^^^^^^^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `Locked.set` holds the lock of `Locked` and `Line.close`, which letting go of an object runs, may park (Line.close → `sleep`)
+  --> hidden_calls_lambdas_locks.dovy:39:9
+   |
+39 |         f = g
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Locked.swap` holds the lock of `Locked` and `Line.close`, which letting go of an object runs, may park (Line.close → `sleep`)
+  --> hidden_calls_lambdas_locks.dovy:43:9
+   |
+43 |         g = ok(2)
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: `Locked.clear` holds the lock of `Locked` and `Line.close`, which letting go of an object runs, may park (Line.close → `sleep`)
+  --> hidden_calls_lambdas_locks.dovy:51:9
+   |
+51 |         all.clear()
+   |         ^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `hidden_calls_lambdas_locks`: 5 errors

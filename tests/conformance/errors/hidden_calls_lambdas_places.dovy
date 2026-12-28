@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 34.9: a lambda let go of in a value, an enum, a `lazy let`, a
+// captured `var`, a parameter written with `inout`, and a field that a
+// lambda sets, counts for what it holds.
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+fun mk(n: Int): () -> Int {
+    let line = Line(n)
+    return { line.n }
+}
+
+fun ok(n: Int): () -> Int {
+    return { n }
+}
+
+value Pair(f: () -> Int, n: Int)
+
+enum Job {
+    Run(f: () -> Int)
+    Stop
+}
+
+class InValue(pub var v: Pair) {}
+
+class InEnum(pub var v: Job) {}
+
+class InCopy(pub var v: Pair) {}
+
+class InLazy {
+    pub lazy let f: () -> Int = mk(1)
+}
+
+class Plain(pub var f: () -> Int) {}
+
+@NoSuspend
+fun setValue(b: InValue, w: Pair) {
+    b.v = w
+}
+
+@NoSuspend
+fun setEnum(b: InEnum, w: Job) {
+    b.v = w
+}
+
+@NoSuspend
+fun setCopy(b: InCopy) {
+    b.v = b.v.copy(f = ok(1))
+}
+
+fun readLazy(): Int {
+    let b = InLazy()
+    let f = b.f
+    return f()
+}
+
+@NoSuspend
+fun endLazy(b: InLazy) {}
+
+@NoSuspend
+fun dropLazy(): Int {
+    let b = InLazy()
+    let f = b.f
+    return 1
+}
+
+@NoSuspend
+fun u(f: inout () -> Int) {
+    f = ok(1)
+}
+
+@NoSuspend
+fun setCaptured(): Int {
+    var f = ok(1)
+    let set: () -> Unit = { f = mk(2) }
+    set()
+    return 1
+}
+
+@NoSuspend
+fun resetCaptured(): Int {
+    var f = mk(1)
+    let set: @NoSuspend () -> Unit = { f = ok(2) }
+    set()
+    return 1
+}
+
+fun app(f: (() -> Int) -> () -> Unit) {
+    f(mk(1))()
+}
+
+@NoSuspend
+fun setPlain(b: Plain) {
+    b.f = ok(1)
+}
+
+class Holder(pub var l: InLazy) {}
+
+@NoSuspend
+fun setHolder(h: Holder, l: InLazy) {
+    h.l = l
+}
+
+fun main() {
+    let h = Holder(InLazy())
+    let lazyRead = h.l.f
+    print(lazyRead())
+    setHolder(h, InLazy())
+    setValue(InValue(Pair(mk(1), 1)), Pair(ok(1), 1))
+    setEnum(InEnum(Job.Run(mk(1))), Job.Stop)
+    setCopy(InCopy(Pair(mk(1), 1)))
+    print(readLazy() + dropLazy() + setCaptured() + resetCaptured())
+    endLazy(InLazy())
+    var f = mk(1)
+    u(&f)
+    let b = Plain(ok(2))
+    app { g ->
+        let set: () -> Unit = { b.f = g }
+        return set
+    }
+    setPlain(b)
+}

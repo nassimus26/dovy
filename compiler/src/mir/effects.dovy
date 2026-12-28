@@ -826,6 +826,8 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
             return mine
         }
         let counted: Set<String> = if effect == Effect.Fail then countedSteps(f) else Set()
+        let locked = effect == Effect.Park and f.lockOf != "" and not f.parksLocked
+        let promised = if locked or heldTo(f, effect) != null then ends.promised[me] else null
         var b = 0
         for block in f.blocks {
             // The text of a failure is made once the function has failed,
@@ -835,8 +837,17 @@ internal class EffectsFound(internal program: Program, ends: LetGo, internal eff
             var k = 0
             for s in block.stmts {
                 if effect != Effect.Fail and me < ends.lambdas.count {
-                    for g in ends.lambdas[me][statementKey(b, k)] ?? [] {
+                    let key = statementKey(b, k)
+                    let all = ends.lambdas[me][key] ?? []
+                    for g in all {
                         mine.add(EffectStep(g, [], [], "", -1, true, s.loc))
+                    }
+                    if promised != null {
+                        for g in promised[key] ?? [] {
+                            if not all.contains(g) {
+                                mine.add(EffectStep(g, [], [], "", -1, true, s.loc))
+                            }
+                        }
                     }
                 }
                 match s.kind {

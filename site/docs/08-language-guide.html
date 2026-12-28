@@ -535,6 +535,28 @@ fun main() {
     print(tank.level)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7</div></div>
+<details class="deep"><summary>Read more</summary>
+<p>A clause can also ask whether a <code>Bool</code> is true, or whether a value is <code>null</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun price(cents: Int, member: Bool, discount: Int): Int
+    requires discount == 0 or member
+{
+    return cents - discount
+}
+
+fun greet(name: String?): String
+    requires name != null
+{
+    return "Hello, ${name.upper()}"
+}
+
+fun main() {
+    print(price(500, true, 50))
+    print(greet("Ada"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+450
+Hello, ADA</div></div>
+<p>After <code>requires name != null</code>, the body uses <code>name</code> as a <code>String</code>. <code>greet(null)</code> does not compile.</p>
+</details>
 <h3 id="a-property-you-name">A property you name</h3>
 <p>"This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun isOrdered(xs: List&lt;Int&gt;): Bool {

@@ -140,6 +140,9 @@ internal class LetGo(program: Program) {
     // and the functions that let go of what it gives them (lambdas.dovy).
     internal var lambdas: List<Map<Int, List<Int>>> = []
     internal var takers: List<List<Int>> = []
+    // What a function runs as it lets go of a lambda that it was given, for
+    // what the function itself promises.
+    internal var promised: Map<Int, Map<Int, List<Int>>> = [:]
 
     // Adds to `out` the functions that what those in it let go of with a
     // lambda depends on.

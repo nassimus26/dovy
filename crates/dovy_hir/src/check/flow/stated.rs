@@ -5,7 +5,8 @@
 //! a list, a map or a set after an operation that changes it, and the
 //! result of `min`, `max` and `clamp` on integers.
 
-use super::{BodyCk, Flow, Form, Linear};
+use super::{BodyCk, Flow, Form, Linear, parts};
+use crate::contracts::Asks;
 use crate::{AdtId, ExprId, FuncId, FuncKind, LocalId, Ty};
 
 /// The count of a collection after an operation, from the one before it.
@@ -106,7 +107,7 @@ impl Flow<'_, '_> {
             return self.changed(at, Some(*n));
         }
         let Some(now) = self.count_of(e) else { return self.changed(at, None) };
-        let old = self.kept_as_old(at.0, self.ck.ty(e), Some(&now));
+        let old = self.kept_as_old(at.0, &parts::whole(Asks::Count), Some(&now));
         // `xs.addAll(xs)`: the argument is what `xs` was.
         let place = now.terms[0].0;
         self.places[old.terms[0].0].seen = self.places[place].seen;
