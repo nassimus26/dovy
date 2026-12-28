@@ -446,10 +446,6 @@ fn locks_found(pass: &Pass, edges: &[Edge]) -> Locks {
             out.names.insert(i as u32, a.name.clone());
         }
     }
-    // One class alone is in no order.
-    if out.names.len() < 2 {
-        return out;
-    }
     for (n, t) in &pass.takes {
         let Node::Func(f) = n else { continue };
         let mine: Vec<(u32, String)> =

@@ -517,6 +517,9 @@ extend Lower {
         func.inline = inlineHint(f)
         func.hot = cx.funcHas(f, "Hot")
         self.markFunc(func, f)
+        if def.name == "locked" and cx.source(f).file == preludeFile {
+            func.both = def.params.take(2).map { adtOf(tys.subst(it.ty, fl.subst)) }
+        }
         func.noCount = cx.funcHas(f, "NoCount")
         func.noCopy = noCopy.contains(f)
         func.dotAccumulate = cx.source(f).file == preludeFile and lastName(def.name) == "dotAccumulate"

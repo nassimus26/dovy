@@ -1340,10 +1340,6 @@ internal class LockPass(internal ck: Checker) {
                 out.names[i] = className(i)
             }
         }
-        // One class alone is in no order.
-        if out.names.count < 2 {
-            return out
-        }
         for (n, t) in takes {
             if isLambdaNode(n) {
                 continue
