@@ -35,9 +35,10 @@ fn must(cond: &Cond) -> String {
 }
 
 /// The field a value is for: its name, and whether it is `@Hidden`, whose
-/// value is told to nobody.
+/// value is told to nobody; `owner` is the type it is a field of.
 #[derive(Debug, Clone)]
 pub(super) struct Part {
+    pub owner: String,
     pub name: String,
     pub hidden: bool,
 }
@@ -55,7 +56,12 @@ impl BodyCk<'_> {
     pub(super) fn part(&self, adt: AdtId, name: &str) -> Part {
         let index = self.cx.hir.adts[adt.0 as usize].fields.iter().position(|f| f.name == name);
         let hidden = index.is_some_and(|i| crate::derive::is_hidden(self.cx, adt, i));
-        Part { name: name.to_string(), hidden }
+        Part { hidden, ..self.variant_part(adt, name.to_string()) }
+    }
+
+    /// The field `name` of a variant of `adt`.
+    pub(super) fn variant_part(&self, adt: AdtId, name: String) -> Part {
+        Part { owner: self.cx.hir.adts[adt.0 as usize].name.clone(), name, hidden: false }
     }
 
     /// The type whose fields the parameters of `func` are: the one it is
@@ -107,14 +113,15 @@ impl BodyCk<'_> {
             ExprKind::Variant { adt, variant, fields } => {
                 let of = self.cx.hir.adts[adt.0 as usize].variants[variant].fields.clone();
                 for (i, a) in fields {
-                    self.name_part(a, Part { name: of[i].name.clone(), hidden: false });
+                    let part = self.variant_part(adt, of[i].name.clone());
+                    self.name_part(a, part);
                 }
             }
             _ => {}
         }
     }
 
-    /// `if test {} else { __unmet(field, "must be ...", "Port", "$v", true) }`,
+    /// `if test {} else { __unmet(field, "must be ...", "Port", "$v", true, "Server") }`,
     /// `v` being the value refused, which is told when it is a number or a
     /// string of a field that is not `@Hidden`.
     pub(super) fn note_unmet(
@@ -137,6 +144,7 @@ impl BodyCk<'_> {
         };
         args.push(self.alloc(refused, Ty::Str, range));
         args.push(self.alloc(ExprKind::Lit(Lit::Bool(tells)), Ty::Bool, range));
+        args.push(self.alloc(ExprKind::Lit(Lit::Str(field.owner.clone())), Ty::Str, range));
         let told = self.plain_call(f, args, Ty::Unit, range);
         let then = self.alloc(ExprKind::Block { stmts: Vec::new(), tail: None }, Ty::Unit, range);
         let els = self.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(told)], tail: None }, Ty::Unit, range);
@@ -165,6 +173,7 @@ impl BodyCk<'_> {
                 (ExprKind::Local(l), Some(&Stmt::Let { local, init: Some(x) })) if *l == local => x,
                 _ => t,
             };
+            self.place_lets(e, stmts, made);
             return self.tell_all(made);
         }
         if self.tells(e) && function(self.cx, "__unmet").is_some() {
@@ -173,10 +182,57 @@ impl BodyCk<'_> {
         }
     }
 
+    /// What the variables of the block `e`, before the constructor's call
+    /// `made`, are given breaks is told under the field each is for, or
+    /// under the name of its type.
+    fn place_lets(&mut self, e: ExprId, stmts: Vec<Stmt>, made: ExprId) {
+        let ExprKind::Call { func, receiver: None, args, .. } = self.kind(made).clone() else { return };
+        if !self.tells(made) || function(self.cx, "__enter").is_none() {
+            return;
+        }
+        let mut placed = Vec::new();
+        for s in stmts {
+            let Stmt::Let { local, init: Some(a) } = s else {
+                placed.push(s);
+                continue;
+            };
+            if a == made || !self.holds_made(a) {
+                placed.push(s);
+                continue;
+            }
+            let (ty, at) = (self.ty(a), self.range(a));
+            let given =
+                args.iter().find(|(_, x)| matches!(self.kind(self.unlifted(*x)), ExprKind::Local(l) if *l == local));
+            let name = match given {
+                Some(&(i, _)) => self.cx.hir.funcs[func.0 as usize].params[i].name.clone(),
+                None => self.show(ty),
+            };
+            placed.extend(self.scope("__enter", Some(&name), at));
+            placed.push(s);
+            placed.extend(self.scope("__leave", None, at));
+        }
+        if let ExprKind::Block { stmts, .. } = &mut self.body.exprs[e.0 as usize].kind {
+            *stmts = placed;
+        }
+    }
+
+    /// `x`, given where an `X?` is expected, without the change of type.
+    fn unlifted(&self, e: ExprId) -> ExprId {
+        if let ExprKind::Lift(x) = *self.kind(e) { x } else { e }
+    }
+
+    /// Whether a value with fields may be made while `e` is computed, to be
+    /// a part of what it gives.
+    fn holds_made(&self, e: ExprId) -> bool {
+        let scalar = matches!(self.ty(e), Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit);
+        !scalar
+            && !matches!(self.kind(self.unlifted(e)), ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Field { .. })
+    }
+
     /// Whether `e` is a constructor's call that asks the condition of a
     /// field, of its own or of a value made in its arguments.
     fn tells(&self, e: ExprId) -> bool {
-        match self.kind(e) {
+        match self.kind(self.unlifted(e)) {
             ExprKind::Call { func, receiver: None, args, .. } if self.made_by(*func).is_some() => args
                 .iter()
                 .any(|a| self.asks.iter().any(|k| k.value == a.1) || self.tells(a.1) || self.returns_parts(a.1)),
@@ -188,6 +244,7 @@ impl BodyCk<'_> {
     /// condition on a field: what it breaks is told from the field `e` is
     /// for.
     fn returns_parts(&self, e: ExprId) -> bool {
+        let e = self.unlifted(e);
         let ty = self.ty(e);
         matches!(self.kind(e), ExprKind::Call { .. })
             && self.cx.hir.adt_of(ty).is_some_and(|(adt, _)| {
@@ -219,8 +276,9 @@ impl BodyCk<'_> {
                 continue;
             }
             if self.tells(a) {
+                let a = self.unlifted(a);
                 let kind = self.told_call(a, true);
-                let some = self.cx.hir.nullable(ty);
+                let some = self.nullable_of(a);
                 let made = self.alloc(kind, some, at);
                 let tried = self.temp(some);
                 stmts.extend(self.scope("__enter", Some(&name), at));
@@ -230,11 +288,13 @@ impl BodyCk<'_> {
                 self.body.exprs[a.0 as usize].kind = ExprKind::NonNull(read);
                 inner.push((i, local, tried, a));
             } else {
-                let makes = matches!(self.kind(a), ExprKind::Call { func, .. } if self.made_by(*func).is_some())
+                let call = self.kind(self.unlifted(a));
+                let makes = matches!(call, ExprKind::Call { func, .. } if self.made_by(*func).is_some())
                     || self.returns_parts(a);
-                stmts.extend(if makes { self.scope("__enter", Some(&name), at) } else { None });
+                let holds = makes || self.holds_made(a);
+                stmts.extend(if holds { self.scope("__enter", Some(&name), at) } else { None });
                 stmts.push(Stmt::Let { local, init: Some(a) });
-                stmts.extend(if makes { self.scope("__leave", None, at) } else { None });
+                stmts.extend(if holds { self.scope("__leave", None, at) } else { None });
                 if !makes {
                     stmts.extend(self.mark(&name, local, ty, at));
                 }
@@ -255,7 +315,8 @@ impl BodyCk<'_> {
         self.body.exprs.push(call);
         self.moved(e, moved);
 
-        let made: Vec<_> = inner.iter().map(|&(_, local, _, a)| Stmt::Let { local, init: Some(a) }).collect();
+        let value = |i: usize| args.iter().find(|a| a.0 == i).map(|a| a.1);
+        let made: Vec<_> = inner.iter().map(|&(i, local, ..)| Stmt::Let { local, init: value(i) }).collect();
         let settled = self.settling(func, owner, &held, range);
         let mut last = moved;
         let result = if maybe { self.cx.hir.nullable(owner) } else { owner };
@@ -327,7 +388,7 @@ impl BodyCk<'_> {
         let f = function(self.cx, "__unmade")?;
         let name = self.show(owner);
         let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
-        Some(Stmt::Expr(self.plain_call(f, vec![name], Ty::Unit, range)))
+        Some(Stmt::Expr(self.plain_call(f, vec![name], Ty::Never, range)))
     }
 
     /// `__enter("name")` or `__leave()`.

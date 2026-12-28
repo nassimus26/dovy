@@ -43,6 +43,8 @@ fun show(found: List<Violation>) {
     }
 }
 
+fun replaced(n: Int): Address = catchFailure({ Address("h", n) }).ok() ?? Address("h", 80)
+
 fun main() {
     let (a, wrongs) = validation.attempted { Address(text(" "), number("70000"), text("k")) }
     print(a == null)
@@ -114,6 +116,12 @@ fun main() {
     print(server == null)
     show(wrong)
     print(validation.attempted { Server("h", number("8")) }.1.count)
+
+    // What the program caught and replaced breaks nothing.
+    let (kept, unmet) = validation.attempted { replaced(number("0")) }
+    print("$kept ${unmet.count}")
+    show(validation.attempted { Pair(replaced(number("0")), Address("h", number("0"))) }.1)
+    show(validation.attempted { Pair(Address("h", number("0")), replaced(number("0"))) }.1)
 
     // Nobody is told here: the first broken condition is a failure.
     let make: () -> Address = { Address(text(""), number("0")) }

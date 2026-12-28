@@ -25,7 +25,8 @@ internal class FormatSpec() {
     internal var upper: Bool = false
     internal var radixText: String = ""
     internal var error: String = ""
-    internal var help: String = "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `\${x:>8.2}`"
+    internal var help: String =
+        "a specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, as in `\${x:>8.2}`"
 }
 
 fun formatAlign(c: Char): Int {
@@ -154,11 +155,21 @@ extend BodyCk {
         let number = t.kind == TypeKind.Int or t.kind == TypeKind.Float
         if not number and (spec.zero or spec.group) {
             let what = if spec.zero then "`0`" else "`,`"
-            error(start, "$what in a format specification is for numbers, and this is $shown", end, "align text with `<`, `>` or `^` and a width, as in `\${name:>10}`")
+            error(
+                start,
+                "$what in a format specification is for numbers, and this is $shown",
+                end,
+                "align text with `<`, `>` or `^` and a width, as in `\${name:>10}`",
+            )
             return errorExpr(start, end)
         }
         if spec.precision >= 0 and t.kind != TypeKind.Float {
-            error(start, "`.N` is for floats, and this is $shown", end, if number then "convert it first: `\${f64(n):.2}`" else "`.N` gives a float its decimals")
+            error(
+                start,
+                "`.N` is for floats, and this is $shown",
+                end,
+                if number then "convert it first: `\${f64(n):.2}`" else "`.N` gives a float its decimals",
+            )
             return errorExpr(start, end)
         }
         if spec.radix > 0 and t.kind != TypeKind.Int {

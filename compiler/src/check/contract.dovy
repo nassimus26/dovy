@@ -617,17 +617,17 @@ extend BodyCk {
         end: Int,
     ): Int =
         match said {
-            ClauseSaid.All(a, b)         -> bothTests(0, a, b, reads, calls, start, end)
-            ClauseSaid.Any(a, b)         -> bothTests(1, a, b, reads, calls, start, end)
-            ClauseSaid.Not(a)            -> {
+            ClauseSaid.All(a, b)           -> bothTests(0, a, b, reads, calls, start, end)
+            ClauseSaid.Any(a, b)           -> bothTests(1, a, b, reads, calls, start, end)
+            ClauseSaid.Not(a)              -> {
                 let test = saidTest(a, reads, calls, start, end)
                 let no = alloc(E_UNARY, BOOL, start, end)
                 no.b = U_NOT
                 no.a = test
                 body.exprs.count - 1
             }
-            ClauseSaid.Compare(op, a, b) -> compareSums(op, a, b, reads, start, end)
-            ClauseSaid.Call(k)           -> calls[k]
+            ClauseSaid.Compare(op, a, b)   -> compareSums(op, a, b, reads, start, end)
+            ClauseSaid.Call(k)             -> calls[k]
             ClauseSaid.Bound(op, at, than) -> {
                 let read = readNamed(reads[at], start, end)
                 let lit = alloc(E_LIT, body.locals[reads[at].local].ty, start, end)

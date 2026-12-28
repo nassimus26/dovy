@@ -11,6 +11,9 @@ import os
 
 fun main(): Result<Unit, IoError> {
     let root = fs.join(os.tempDir(), "dovy-io-streams-${__wallNanos()}")
+    // The interpreter's clock starts at the same instant on every run, so a
+    // run that was stopped can have left this directory.
+    _ = fs.removeAll(root)
     fs.createDir(root)?
     let path = fs.join(root, "in.txt")
     let text = "héllo wörld\nsecond line\r\nthird 日本語\nlast"

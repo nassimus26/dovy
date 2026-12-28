@@ -199,7 +199,9 @@ impl Flow<'_, '_> {
                 written = used.into_iter().any(|at| self.tests.written.contains(&at));
                 facts = self.reasons(Some(goal)).1;
                 // The text of a value without a name is not kept.
-                let nameless = |f: &str| f.contains('\u{1}') || f.contains("the start") || f.contains("the end");
+                let nameless = |f: &str| {
+                    f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(")
+                };
                 facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
             }
         }

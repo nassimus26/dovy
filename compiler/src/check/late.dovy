@@ -81,7 +81,10 @@ extend Checker {
 
     internal fun substOf(ty: Type): List<Bind> {
         let adt = program.types.adtOf(ty)
-        return if adt < 0 { [] } else { bound(program.adts[adt].generics, program.types.argsOf(ty)) }
+        return if adt < 0 { [] } else { bound(
+            program.adts[adt].generics,
+            program.types.argsOf(ty),
+        ) }
     }
 
     internal fun bound(generics: List<Int>, args: List<Type>): List<Bind> {
@@ -135,7 +138,9 @@ extend Checker {
     // The derived `compare` of a type, or -1.
     fun orderOf(adt: Int): Int {
         let m = cx.member(adt, "compare") ?? return -1
-        return if m.kind == MEMBER_METHOD and cx.source(m.id).kind == SOURCE_GENERATED then m.id else -1
+        return if m.kind == MEMBER_METHOD and cx.source(
+            m.id,
+        ).kind == SOURCE_GENERATED then m.id else -1
     }
 
     // The function a call of `f` with `targs` runs, and its type arguments:
@@ -220,7 +225,11 @@ extend Checker {
         // through a trait has no one place.
         let file = cx.source(f).file
         let def = program.funcs[f]
-        let site = Site(cx.pkgOf(file), if def.kind == FuncKind.Member then -1 else def.owner, cx.testAccess(file))
+        let site = Site(
+            cx.pkgOf(file),
+            if def.kind == FuncKind.Member then -1 else def.owner,
+            cx.testAccess(file),
+        )
         let x = specialize(f, targs, site)
         if x < 0 {
             let src = cx.source(f)
@@ -251,7 +260,11 @@ extend Checker {
                 let src = cx.source(f)
                 let n = if src.node >= 0 then src.tree.child(src.node, Kind.NAME) else -1
                 let at = if n >= 0 then n else src.node
-                let from = if at >= 0 then From(src.file, src.tree.starts[at], src.tree.ends[at]) else From(src.file, 0, 0)
+                let from = if at >= 0 then From(
+                    src.file,
+                    src.tree.starts[at],
+                    src.tree.ends[at],
+                ) else From(src.file, 0, 0)
                 w.add(f, [], from)
             }
         }
@@ -279,7 +292,8 @@ class LateWalk(ck: Checker) {
     var seen: Set<String> = Set()
     var met: Set<Type> = Set()
 
-    fun known(t: Type): Bool = t.kind != TypeKind.Error and not ck.program.types.hasParams(t) and ck.program.types.depth(t) <= DEEP
+    fun known(t: Type): Bool =
+        t.kind != TypeKind.Error and not ck.program.types.hasParams(t) and ck.program.types.depth(t) <= DEEP
 
     internal fun add(f: Int, targs: List<Type>, from: From) {
         if not targs.all({ t -> self.known(t) }) {

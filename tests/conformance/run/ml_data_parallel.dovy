@@ -80,7 +80,7 @@ fun main() {
     print("the caller's model after pull: ${close(mse(net.forward(x), y).value, mse(alone.forward(x), y).value)}")
 
     // A checkpoint, resumed by a new trainer on a new model.
-    let path = "${os.tempDir()}/dp-checkpoint.safetensors"
+    let path = "${os.tempDir()}/dp-checkpoint-${__wallNanos()}.safetensors"
     trainer.save(path).ok() ?? fail("save")
     let other = makeNet()
     let resumed = DataParallel(main, other, Adam(other.parameters(), rate = f32(0.5)))
