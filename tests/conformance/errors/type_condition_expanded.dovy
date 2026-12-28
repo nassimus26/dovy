@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function expanded for each type (13.5) is given values that meet the
+// condition written (32.2), and may not be the one that makes them.
+import json
+
+type Port = Int where it >= 1 and it <= 65535
+
+class Box<T>(pub var value: T)
+
+fun read<T>(text: String): Bool = json.decode<T>(text) is Ok
+
+fun first<T>(text: String, other: T): T = match json.decode<T>(text) {
+    Ok(x) -> x
+    Err(_) -> other
+}
+
+fun main() {
+    print(json.encode<Port>(0))
+    print(json.encode<List<Port>>([80, 0]))
+    let all: List<Int> = [0]
+    print(json.encode<List<Port>>(all))
+    print(json.encode<Box<Port>>(Box(0)))
+    let a = json.decode<Port>("0")
+    let b = json.decode<List<Port>>("[0]")
+    print(read<Port>("0"))
+    let c = first<Port>("0", 1)
+}
