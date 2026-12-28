@@ -151,6 +151,13 @@ fun serve(stream: TcpStream, id: Int, stops: Channel<String>) {
     }
 }
 
+// `r`, with one text for a connection the server closed: a system may also
+// tell it as an error of the network, in its own words.
+fun told(r: Result<Unit>): String {
+    let lost = r.err()?.message?.startsWith("network: ") ?? false
+    return if lost { "Err(the server closed the connection)" } else { "$r" }
+}
+
 class Service(db: sql.Database) {
     @Transactional(isolation = Isolation.RepeatableRead)
     pub fun steady(): Result<Unit> = run("set work")
@@ -169,7 +176,7 @@ class Service(db: sql.Database) {
     pub fun drops(text: String): Result<Unit> {
         run("set work")?
         print("  dropped: ${run(text)}")
-        print("  then: ${run("set work")}")
+        print("  then: ${told(run("set work"))}")
         return Ok(())
     }
 

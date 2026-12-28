@@ -409,8 +409,9 @@ fun serve(stream: TcpStream, db: MemoryDriver, n: Int, secure: TlsServerConfig?)
             return
         }
     }
-    peer.send(ok(0, 0, 2))
+    // Said before the client goes on, whose lines come after it.
     print("server: $user to $database with $plugin${if peer.secure != null { " over TLS" } else { "" }}")
+    peer.send(ok(0, 0, 2))
 
     var statements: List<String> = []
     var status = 2

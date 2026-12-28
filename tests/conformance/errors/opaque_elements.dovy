@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // What is not an element of the list (32.7), or is one no longer, is not known to
 // be of the type: a list of plain numbers, a variable that was changed, a
 // sum, and a number given to a lambda that takes the type.

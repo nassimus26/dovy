@@ -702,12 +702,21 @@ pub(crate) fn optimize(input: &std::path::Path, output: &std::path::Path, triple
         .is_ok_and(|o| o.status.success())
 }
 
+/// A directory of its own for the files of one kernel: two kernels of one
+/// name, in two files or packages, are compiled at the same time.
+pub(crate) fn fresh_dir(what: &str, name: &str) -> Result<PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dovy-{what}-{}-{n}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 /// The kernel's PTX, or `None` when no LLVM here has the NVPTX target.
 /// `Err` when LLVM refused the IR, which is a bug of this crate.
 pub fn compile(ir: &str, name: &str) -> Result<Option<String>, String> {
     let Some((tool, llc)) = tool() else { return Ok(None) };
-    let dir = std::env::temp_dir().join(format!("dovy-ptx-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let dir = fresh_dir("ptx", name)?;
     let input = dir.join("kernel.ll");
     let output = dir.join("kernel.ptx");
     std::fs::write(&input, ir).map_err(|e| format!("cannot write {}: {e}", input.display()))?;

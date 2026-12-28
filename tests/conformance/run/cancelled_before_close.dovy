@@ -57,7 +57,7 @@ fun main() {
             sleep(1ms)
         }
         let later = async {
-            sleep(20ms)
+            sleep(300ms)
             cancelled.store(true)
         }
         scope.close()
