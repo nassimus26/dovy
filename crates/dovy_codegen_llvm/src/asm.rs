@@ -556,7 +556,7 @@ fn table(
         .iter()
         .map(|f| if f.abi == Abi::C && !f.name.starts_with("drop ") { (0, 0) } else { name(&f.name) })
         .collect();
-    let file_names: Vec<(usize, usize)> = program.files.iter().map(|f| name(&f.display)).collect();
+    let file_names: Vec<(usize, usize)> = program.table_files().iter().map(|f| name(f)).collect();
     let by_symbol: HashMap<&str, usize> =
         program.functions.iter().enumerate().map(|(i, f)| (f.symbol.as_str(), i)).collect();
 

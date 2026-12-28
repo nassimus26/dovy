@@ -2661,6 +2661,13 @@ mod trace {
         tables().map(|t| t.name_from(start)).find(|n| !n.is_empty()).unwrap_or(b"")
     }
 
+    /// Whether an option of the command line that may give a secret
+    /// (`dovy_mir::Program::hidden`) is one that `f` knows.
+    pub fn any_hidden(f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        let t = first();
+        (0..t.u32_at(4)).any(|i| t.file_name(i).strip_prefix(b"<hidden>").is_some_and(&mut *f))
+    }
+
     /// How the objects were built (`dovy_codegen::built`): a bit for each
     /// backend that made one, and bit 0 when all are release builds'. A dev
     /// build may hold a part compiled as a release build's (`@Optimize`).
