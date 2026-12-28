@@ -84,7 +84,11 @@ extend Collector {
             let t = program.types.show(named.ty, program.names())
             return noKind("`$name` is a condition on `$t`, and this is ${articleOf(f)} `$f`", "test a value of the type `$t`")
         }
-        return KindFound(-1, named.ty, "", "", name, condParts[named.cond] ?? [])
+        let parts = condParts[named.cond] ?? return noKind(
+            "`$name` is a condition on the fields of a value, which a clause does not ask for yet",
+            "write what it says of the fields, `x.low <= x.high` (32.16)",
+        )
+        return KindFound(-1, named.ty, "", "", name, parts)
     }
 
     // `ty`, whose conditions are `within`, as `node` names it.

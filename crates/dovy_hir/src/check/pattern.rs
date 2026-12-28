@@ -604,7 +604,7 @@ impl BodyCk<'_> {
     fn condition_pattern(&mut self, (ty, to, c): (Ty, Ty, u32), range: TextRange) -> Option<PatKind> {
         let cond = self.cx.hir.conds[c as usize].clone();
         let Ty::Int(t) = to else { return None };
-        if !cond.opaque.is_empty() {
+        if !cond.opaque.is_empty() || !cond.sums.is_empty() {
             return None;
         }
         if !self.condition_fits(ty, to, c, range) {

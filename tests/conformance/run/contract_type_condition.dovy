@@ -79,6 +79,14 @@ fun grow(xs: inout List<Int>, by: Int)
     xs.add(by)
 }
 
+type Even = Int where it % 2 == 0
+
+fun half(n: Int): Int
+    requires n is Even
+{
+    return n / 2
+}
+
 fun part(x: f64, of: Name): String
     requires x is Ratio
     requires of is Name
@@ -146,6 +154,8 @@ fun main() {
     }
     shown("part") { part(f64(n) / 100.0, "all").byteCount }
     shown("part") { part(f64(n), "all").byteCount }
+    shown("half") { half(n) }
+    shown("half") { half(n + 1) }
     let c = if n > 3 then Color.Red else Color.Blue
     let last = grown
     shown("few") { last.few() }

@@ -18,7 +18,7 @@ error: this part of the condition of `Other` is not read yet
 25 | type Other = Int where isOdd(n)
    |                              ^
    |
-help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
 error: this is not known to be a `Some`, which meets `isOrdered(it) and it.count > 0`
   --> opaque_types.dovy:38:18
    |

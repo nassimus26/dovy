@@ -669,7 +669,7 @@ extend BodyCk {
     // `Port ->` in a `match` of an integer: the ranges of the condition `c`
     // of the type `to`; -1 for another condition.
     internal fun conditionPattern(c: Int, to: Type, t: Type, node: Int, at: Int, atEnd: Int): Int {
-        if to.kind != TypeKind.Int or not program.conds[c].opaque.isEmpty {
+        if to.kind != TypeKind.Int or not program.conds[c].opaque.isEmpty or not program.conds[c].sums.isEmpty {
             return -1
         }
         if not self.conditionFits(t, to, c, at, atEnd) {

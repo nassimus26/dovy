@@ -16,6 +16,11 @@ enum Color {
     Blue
 }
 
+type Even = Int where it % 2 == 0
+type Span = Pair where it.low <= it.high
+
+value Pair(low: Int, high: Int)
+
 value Box(items: List<Int>, name: String)
 
 fun isOrdered(xs: List<Int>): Bool {
@@ -66,6 +71,18 @@ fun door(n: Int): String = match n {
     else    -> "no port"
 }
 
+fun parity(n: Int): String = match n {
+    Even -> "even"
+    _    -> "odd"
+}
+
+fun width(s: Span): Int = s.high - s.low
+
+fun span(p: Pair): String = match p {
+    Span -> "width ${width(p)}"
+    else -> "backwards"
+}
+
 fun warmth(c: Color): String = match c {
     Warm -> "warm ${heat(c)}"
     Blue -> "blue"
@@ -92,6 +109,7 @@ fun main() {
     print(boxed(Box([1, 2], "")))
     print(boxed(Box([2, 1], "b")))
     print("${door(80)}, ${door(0)}")
+    print("${parity(4)}, ${parity(5)}, ${span(Pair(2, 9))}, ${span(Pair(9, 2))}")
     print("${warmth(Color.Red)}, ${warmth(Color.Blue)}")
     print("${changed([1, 2])}, ${changed([9])}")
 }

@@ -141,7 +141,13 @@ fn meets(cx: &Cx, from: Ty, to: Ty, c: u32, node: &SyntaxNode) -> Result<Kind, W
         let what = format!("`{name}` is a condition on `{to}`, and this is {} `{from}`", a(&from));
         return Err((what, format!("test a value of the type `{to}`")));
     }
-    Ok(Kind::Meets(Meets { name, parts: cx.cond_parts.get(&c).cloned().unwrap_or_default() }))
+    match cx.cond_parts.get(&c) {
+        Some(parts) => Ok(Kind::Meets(Meets { name, parts: parts.clone() })),
+        None => Err((
+            format!("`{name}` is a condition on the fields of a value, which a clause does not ask for yet"),
+            "write what it says of the fields, `x.low <= x.high` (32.16)".into(),
+        )),
+    }
 }
 
 /// The type `node` names, if it does, and its condition.

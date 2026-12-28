@@ -105,6 +105,15 @@ impl Parts {
                 }
             }
         }
+        // The fields that the condition of a type names.
+        let conds = &ck.cx.hir.conds;
+        for (l, c) in &ck.met {
+            conds[*c as usize].sums.iter().flat_map(|c| &c.named).for_each(|n| ask(*l, below(&[], n)));
+        }
+        for a in &ck.asks {
+            let Some((l, path)) = path_of(ck, a.value) else { continue };
+            conds[a.cond as usize].sums.iter().flat_map(|c| &c.named).for_each(|n| ask(l, below(&path, n)));
+        }
         let own = ck.clauses(ck.func, true);
         for n in own.iter().flat_map(|c| &c.named) {
             if let Some(i) = n.param {
@@ -242,6 +251,12 @@ impl Flow<'_, '_> {
         }
         match *self.ck.kind(e) {
             ExprKind::Block { tail: Some(tail), .. } => self.part_in(tail, n),
+            // `s.at.lo = 9` keeps the fields that it does not name.
+            ExprKind::New { ref fields, .. } if !n.path.is_empty() => {
+                let field = fields.get(n.path[0]).copied();
+                let inside = Named { path: n.path[1..].to_vec(), ..n.clone() };
+                self.known(e, &n.path, n.asks).or_else(|| self.part_in(field?, &inside))
+            }
             _ => self.known(e, &n.path, n.asks),
         }
     }
@@ -343,7 +358,7 @@ impl Flow<'_, '_> {
     }
 
     /// `base`, of the type `ty`, then the fields of `path`, or its count.
-    fn part_text(&self, base: String, ty: Ty, path: &[usize], asks: Asks) -> String {
+    pub(super) fn part_text(&self, base: String, ty: Ty, path: &[usize], asks: Asks) -> String {
         let (mut out, mut ty) = (base, ty);
         for &i in path {
             let Some((fields, _)) = fields_of(&self.ck.cx.hir, ty) else { break };
@@ -437,9 +452,15 @@ impl Flow<'_, '_> {
             let set = || inits.iter().any(|init| sets(init, &adt.fields[at].name));
             (at >= adt.inherited && kept && !set()).then_some(at)
         };
-        let fields: Vec<_> = args.iter().map(|a| field(a.0)).collect();
-        for ((&(_, a), v), at) in args.iter().zip(v).zip(fields) {
-            let Some(at) = at else { continue };
+        let fields = args.iter().zip(v).filter_map(|(a, v)| Some((field(a.0)?, a.1, v.clone())));
+        let fields: Vec<_> = fields.collect();
+        self.fields_are(e, &fields);
+    }
+
+    /// The value `e` was made of `fields`: the field of each, what was
+    /// written there, and its number.
+    pub(super) fn fields_are(&mut self, e: ExprId, fields: &[(usize, ExprId, Option<Linear>)]) {
+        for &(at, a, ref v) in fields {
             if let Some(v) = v {
                 let asks = if self.has_count(self.ck.ty(a)) { Asks::Count } else { Asks::Itself };
                 self.learn_part(e, vec![at], asks, v.clone());

@@ -181,8 +181,13 @@ type Refused = (TextRange, String, String);
 type FieldOf<'a> = &'a dyn Fn(Ty, &str) -> Result<(usize, Ty), (String, String)>;
 
 /// The types a condition is over, given by name, have no field to read.
-pub(crate) fn no_field(_: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
+fn no_field(_: Ty, _: &str) -> Result<(usize, Ty), (String, String)> {
     Err(Default::default())
+}
+
+/// The same, and no kind to ask for.
+pub(crate) fn nothing_inside() -> (FieldOf<'static>, KindOf<'static>) {
+    (&no_field, &no_kind)
 }
 
 /// A name of a clause, or a field reached from one.
@@ -261,14 +266,14 @@ fn read(
 /// The condition `cond` over these parameters, as a clause.
 pub(crate) fn read_condition(
     hir: &Hir,
-    field: FieldOf,
+    (field, kind): (FieldOf, KindOf),
     counted: &[Option<AdtId>],
     cond: &SyntaxNode,
     params: &[Param],
     result: Option<Ty>,
     ensures: bool,
 ) -> Result<Clause, Refused> {
-    condition_of(Reader::new(hir, field, counted, params, result, ensures), cond)
+    condition_of(Reader { kind, ..Reader::new(hir, field, counted, params, result, ensures) }, cond)
 }
 
 fn condition_of(mut r: Reader, cond: &SyntaxNode) -> Result<Clause, Refused> {

@@ -10,7 +10,14 @@ type Ratio = f64 where it <= 1.0
 type Bad = List<Int> where missing(it)
 type Full<T> = List<T> where it.count > 0
 
+type Span = Pair where it.low <= it.high
+type Near = Span where isNear(it)
+
 value Box(xs: List<Int>)
+
+value Pair(low: Int, high: Int)
+
+fun isNear(p: Pair): Bool = p.high < 9
 
 fun isOrdered(xs: List<Int>): Bool = xs.count < 2
 
@@ -39,6 +46,11 @@ fun nan(x: f64): Int requires x is not Ratio = 1
 fun bad(xs: List<Int>): Int requires xs is Bad = 1
 
 fun bare(xs: List<Int>): Int requires xs is Full = 1
+
+// The fields of a value.
+fun width(p: Pair): Int requires p is Span = 1
+
+fun near(p: Pair): Int requires p is Near = 1
 
 fun port(n: Int): Int requires n is Port = n
 

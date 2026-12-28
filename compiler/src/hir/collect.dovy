@@ -352,6 +352,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // after `where`, after those of the alias it names.
     internal var condParts: Map<Int, List<CondPart>> = [:]
     internal var unreadClauses: List<UnreadClauses> = []
+    internal var unreadConds: List<UnreadCond> = []
     var fieldsKnown: Bool = false
     var replaced: List<String> = []
     // The members of the type being read that are marked `override`, with
