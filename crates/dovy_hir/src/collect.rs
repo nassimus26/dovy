@@ -4220,6 +4220,17 @@ fn builtin_trait(
     cx.hir.builtin_impls.push((recv, Impl { trait_ref: tr, funcs, conds }));
 }
 
+/// `Ord`, whose `compare` has a body for numbers and text only: a type that
+/// names the trait writes its own.
+fn is_ord(cx: &Cx, trait_: crate::TraitId) -> bool {
+    cx.prelude_item("Ord") == Some(Item::Trait(trait_))
+}
+
+fn order_help(cx: &Cx, me: Ty, before: &str) -> String {
+    let method = format!("`{before}fun compare(other: {}): Int`", cx.show(me));
+    format!("write {method}; where the fields give the order, `@Derive(Ord)` replaces `: Ord`")
+}
+
 /// `Show`, `Hash`, `Eq` and `Ord`, which the language gives the built-in
 /// types that have them.
 fn language_trait(cx: &Cx, trait_: crate::TraitId) -> bool {
@@ -4287,6 +4298,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
             .iter()
             .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
             .collect();
+        let orders = is_ord(cx, tr.trait_);
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
         for (mname, mfunc, required, getter, is_static) in members {
@@ -4305,7 +4317,7 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
                     }
                     funcs.push(f);
                 }
-                _ if required => {
+                _ if required || orders => {
                     missing.push(mname);
                     funcs.push(mfunc);
                 }
@@ -4318,11 +4330,13 @@ fn extend_with_traits(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: AdtId) {
         if !missing.is_empty() {
             let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
             let s = if missing.len() == 1 { "" } else { "s" };
+            let me = cx.hir.self_ty(id);
+            let help = orders.then(|| order_help(cx, me, ""));
             cx.error(
                 file,
                 tnode.text_range(),
                 format!("`{adt_name}` does not implement the member{s} {list} that `{tname}` requires"),
-                None,
+                help,
             );
         }
         impls.push(Impl { trait_ref: tr, funcs, conds });
@@ -6296,6 +6310,7 @@ fn adt_impls(
             .iter()
             .map(|m| (m.name.clone(), m.func, m.required, m.getter, m.is_static))
             .collect();
+        let orders = is_ord(cx, tr.trait_);
         let mut funcs = Vec::new();
         let mut missing = Vec::new();
         for (mname, mfunc, required, getter, is_static) in members {
@@ -6458,7 +6473,7 @@ fn adt_impls(
                     }
                     funcs.push(f);
                 }
-                None if required => {
+                None if required || (orders && !defaults.contains_key(&mname)) => {
                     missing.push(mname);
                     funcs.push(mfunc);
                 }
@@ -6486,11 +6501,12 @@ fn adt_impls(
         if !missing.is_empty() {
             let list = missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
             let s = if missing.len() == 1 { "" } else { "s" };
+            let help = orders.then(|| order_help(cx, self_ty, "override "));
             cx.error(
                 file,
                 trange,
                 format!("`{adt_name}` does not implement the member{s} {list} that `{tname}` requires"),
-                None,
+                help,
             );
         }
         for s in cx.hir.with_supers(&tr, Some(self_ty)).into_iter().skip(1) {
