@@ -448,6 +448,9 @@ fun report(xs: List&lt;f64&gt;) {
 <p>Every implementation and override is held to it: it has the same <code>requires</code> and cannot write one, its body is proved or checked against the stated <code>ensures</code>, and it may add <code>ensures</code>. Nothing is inferred for an <code>open</code> method, whatever its visibility.</p>
 <p>A call through the trait or the parent proves or checks the stated <code>requires</code> at the call.</p>
 </details></li>
+<li><strong><code>show()</code> has no <code>requires</code>.</strong> <code>print</code>, <code>"${x}"</code>, a list that is shown and the formats call the <code>show(): String</code> of a type where the program names nothing, so no test could stand before that call: a <code>requires</code> on it is an error.<details class="more"><summary>Read more</summary>
+<p>The other members that an operator, a <code>for</code> or an index calls without their name are checked there like a call.</p>
+</details></li>
 <li><strong>Conditions of types follow the same direction.</strong> A parameter of an implementation or an override may drop the condition the trait or the parent states, or take a weaker one, and never asks for more; an <code>inout</code> parameter keeps the same type.<details class="more"><summary>Read more</summary>
 <p>The result gives the condition stated, or a stronger one, and a result type that is not written is the one stated. So a call through the trait, which checks what the trait says, is right for whatever it reaches.</p>
 </details></li>
