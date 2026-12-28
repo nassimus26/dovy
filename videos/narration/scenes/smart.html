@@ -83,13 +83,15 @@ body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_sm
   <div class="row ok" id="g5" style="left:860px;top:713px;width:960px;height:112px;font-size:22px;line-height:34px"><div><span class="mut">$</span> dovy fix</div><div><b>fixed 1 problem in 1 file</b></div></div>
 </div>
 <div class="scene" id="ideas">
-  <div class="card" id="i0" style="left:105px;top:604px;width:800px;height:228px;border-color:#2C7C93"><div style="position:absolute;left:28px;top:16px;font:600 24px/32px Mono;color:#30D0E4;letter-spacing:1px">NEW IN DOVY</div></div>
-  <div class="idea" id="i1" style="left:133px;top:662px">Rules the compiler proves</div>
-  <div class="idea" id="i2" style="left:133px;top:716px">Useless checks removed</div>
-  <div class="idea" id="i3" style="left:545px;top:662px">Hidden costs shown</div>
-  <div class="idea" id="i4" style="left:545px;top:716px">Deadlocks caught early</div>
-  <div class="idea" id="i5" style="left:133px;top:770px">Debuggable annotations</div>
-  <div class="idea" id="i6" style="left:545px;top:770px;color:#30D0E4">… more</div>
+  <div class="card" id="i0" style="left:105px;top:598px;width:800px;height:248px;border-color:#2C7C93"><div style="position:absolute;left:28px;top:13px;font:600 24px/32px Mono;color:#30D0E4;letter-spacing:1px">NEW IN DOVY</div></div>
+  <div class="idea" id="i1" style="left:133px;top:650px">Rules the compiler proves</div>
+  <div class="idea" id="i2" style="left:133px;top:696px">Useless checks removed</div>
+  <div class="idea" id="i3" style="left:133px;top:742px">Debuggable annotations</div>
+  <div class="idea" id="i4" style="left:133px;top:788px">Tests see private fields</div>
+  <div class="idea" id="i5" style="left:545px;top:650px">Hidden costs shown</div>
+  <div class="idea" id="i6" style="left:545px;top:696px">Deadlocks caught early</div>
+  <div class="idea" id="i7" style="left:545px;top:742px">Compile-checked SQL</div>
+  <div class="idea" id="i8" style="left:545px;top:788px;color:#30D0E4">… more</div>
 </div>
 <div class="scene" id="tools">
   <div style="left:110px;top:864px;width:1700px;height:156px;background:#030F18"></div>
@@ -218,12 +220,12 @@ const DRAW = {
     caption(t, [[-9, "And what is proved is not checked again."], [A.team[0], "A team is never empty, so reading its first name\nneeds no check, and none is left in the program."],
       [A.never[0], "This test can never be true.\nThe compiler tells you, and dovy fix removes it."], [A.less[0], "Fewer tests at run time means faster execution."]])
   } }
-// The end of the published "Modern ideas. One language." (from 93.6 s), its last picture as the background: a hint
-// lists some of the new ideas when the voice says "and adds new ideas of its own".
-TIMING.ideas = { frames: 150, at: {} }
+// The end of the published "Modern ideas. One language." (from 92.2 s), its last picture as the background: a hint
+// lists some of the new ideas, 0.4 s before the voice says "and adds new ideas of its own".
+TIMING.ideas = { frames: 162, at: {} }
 DRAW.ideas = t => {
   document.body.style.backgroundImage = "url(plate_ideas.png)"; $("bar").style.width = 0; $("label").textContent = $("cap").textContent = ""
-  show("i0", t, 0.4); for (let i = 1; i < 7; i++) show("i" + i, t, 0.35 + 0.22 * i) }
+  show("i0", t, 1.1); for (let i = 1; i < 9; i++) show("i" + i, t, 1.1 + 0.16 * i) }
 // The end of "Why Dovy for math and data?" (from 175.3 s): the published pictures, with one more chip. The times are
 // those of the words in smart-tools.wav.
 const TOOLS = [0.3, 0.3, 1.7, 2.35, 3.0, 3.65, 4.25, 4.75]
