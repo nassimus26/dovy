@@ -14,11 +14,13 @@ use std::rc::Rc;
 use smallvec::smallvec;
 
 use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::SyntaxNode;
 
 use super::{Asks, COUNTED, Named, Reader, Said, form_of, no_field, old_of};
 use crate::check::known::Linear;
 use crate::check::prove::{BY_TYPE, Exact, Fact, Facts, Form, Ineq};
-use crate::ty::IntTy;
+use crate::conds::one_line;
+use crate::ty::{IntTy, TyId};
 use crate::{AdtId, Hir, Param, Ty};
 
 /// How many assignments the search tries.
@@ -28,13 +30,21 @@ const MOST_TRIED: usize = 4096;
 #[derive(Debug, Clone, Default)]
 pub struct Whole {
     pub name: String,
-    /// `Int`, another integer type, `String` or one of [`COUNTED`]; anything
-    /// else is a type whose clauses are not decided here.
+    /// `Int`, another integer type, `Bool`, `String`, one of [`COUNTED`], the
+    /// name of a [`Shape`], or `?` for a type that has null; anything else is
+    /// a type whose clauses are not decided here.
     pub base: String,
     /// The conditions of its type, as written.
     pub conds: Vec<String>,
     /// An `inout` parameter, which can end with another value.
     pub inout: bool,
+}
+
+/// A value or a class of the package whose fields a clause may read.
+#[derive(Debug, Clone, Default)]
+pub struct Shape {
+    pub name: String,
+    pub fields: Vec<Whole>,
 }
 
 /// What is asked: the old clauses and the new ones, of one kind, and what
@@ -45,7 +55,9 @@ pub struct Question {
     pub new: Vec<String>,
     /// The old `requires`, when the clauses are `ensures`.
     pub assumed: Vec<String>,
+    /// The object of a method comes last, as `self`.
     pub params: Vec<Whole>,
+    pub shapes: Vec<Shape>,
     /// The clauses are `ensures`.
     pub ensures: bool,
     /// The result, when the clauses may name it.
@@ -79,9 +91,16 @@ fn int_of(base: &str) -> Option<(IntTy, i128, i128)> {
 /// `List`, `Map` and `Set`, as [`COUNTED`] numbers them.
 const TYPES: [Option<AdtId>; 3] = [Some(AdtId(0)), Some(AdtId(1)), Some(AdtId(2))];
 
-fn type_of(base: &str) -> Option<Ty> {
-    if base == "String" {
-        return Some(Ty::Str);
+fn type_of(base: &str, shapes: &[Shape]) -> Option<Ty> {
+    match base {
+        "String" => return Some(Ty::Str),
+        "Bool" => return Some(Ty::Bool),
+        // Only whether it is null is asked of it.
+        "?" => return Some(Ty::Nullable(TyId(0))),
+        _ => {}
+    }
+    if let Some(i) = shapes.iter().position(|s| s.name == base) {
+        return Some(Ty::Adt(AdtId((TYPES.len() + i) as u32)));
     }
     match COUNTED.iter().position(|c| *c == base) {
         Some(i) => TYPES[i].map(Ty::Adt),
@@ -96,12 +115,40 @@ fn read(r: &mut Reader, text: &str) -> Option<Said> {
     r.condition(&clause.children().next()?).ok()
 }
 
-/// Whether the clause calls a predicate (32.7): only the same text says the
-/// same of it.
-fn opaque(text: &str) -> bool {
+/// The predicates the clause calls (32.7), by their names as written.
+pub fn predicates(text: &str) -> Vec<String> {
     let tree = dovy_syntax::parse(&format!("fun f() requires {text}\n{{}}\n")).syntax();
     let clause = tree.descendants().find(|n| n.kind() == CONTRACT);
-    clause.is_some_and(|c| c.descendants().any(|n| n.kind() == CALL_EXPR && old_of(&n).is_none()))
+    let calls = clause.iter().flat_map(|c| c.descendants()).filter(|n| n.kind() == CALL_EXPR && old_of(n).is_none());
+    calls.filter_map(|n| n.children().next()).map(|n| n.text().to_string()).collect()
+}
+
+/// Whether the clause calls a predicate: only the same text says the same of
+/// it.
+fn opaque(text: &str) -> bool {
+    !predicates(text).is_empty()
+}
+
+/// The parts of the clauses that `and` joins, each as a clause.
+fn split(texts: &[String]) -> Vec<String> {
+    fn parts(n: &SyntaxNode, out: &mut Vec<String>) {
+        let has = |k| n.children_with_tokens().any(|t| t.kind() == k);
+        if n.kind() == PAREN_EXPR && n.children().count() == 1 || n.kind() == BIN_EXPR && has(AND_KW) {
+            n.children().for_each(|c| parts(&c, out));
+        } else {
+            out.push(one_line(&n.text().to_string()));
+        }
+    }
+    let mut out = Vec::new();
+    for text in texts {
+        let tree = dovy_syntax::parse(&format!("fun f() requires {text}\n{{}}\n")).syntax();
+        let clause = tree.descendants().find(|n| n.kind() == CONTRACT).and_then(|c| c.children().next());
+        match clause {
+            Some(c) => parts(&c, &mut out),
+            None => out.push(text.clone()),
+        }
+    }
+    out
 }
 
 /// The comparisons of a clause, each as `a - b`.
@@ -145,31 +192,41 @@ pub fn implied(q: &Question, back: bool) -> Answer {
 }
 
 fn ask(q: &Question, back: bool) -> Option<Answer> {
-    let (from, to) = if back { (&q.new, &q.old) } else { (&q.old, &q.new) };
-    if to.iter().any(|t| opaque(t) && !from.contains(t) && !q.assumed.contains(t)) {
-        return None;
-    }
+    let (old, new, assumed) = (split(&q.old), split(&q.new), split(&q.assumed));
+    let (from, to) = if back { (&new, &old) } else { (&old, &new) };
+    // Nothing proves a predicate that was not said already.
+    let unproved = to.iter().any(|t| opaque(t) && !from.contains(t) && !assumed.contains(t));
     // Where a predicate is part of what is assumed, numbers alone show
     // nothing to the contrary.
     let conds = q.params.iter().chain(&q.result).flat_map(|w| &w.conds);
-    let shows = !from.iter().chain(&q.assumed).chain(conds).any(|t| opaque(t));
+    let mut shows = !from.iter().chain(&assumed).chain(conds).any(|t| opaque(t));
 
     let hir = Hir::default();
     // A parameter of another type is left out: a clause that names it is
     // one that cannot be read.
-    let known: Vec<(&Whole, Param)> =
-        q.params.iter().filter_map(|w| Some((w, Param { inout: w.inout, ..param(&w.name, &w.base)? }))).collect();
+    let known: Vec<(&Whole, Param)> = q
+        .params
+        .iter()
+        .filter_map(|w| Some((w, Param { inout: w.inout, ..param(&w.name, type_of(&w.base, &q.shapes)?) })))
+        .collect();
     let params: Vec<Param> = known.iter().map(|k| k.1.clone()).collect();
-    let result = q.result.as_ref().and_then(|w| type_of(&w.base));
-    let mut r = Reader::new(&hir, &no_field, &TYPES, &params, result, q.ensures);
+    let result = q.result.as_ref().and_then(|w| type_of(&w.base, &q.shapes));
+    let shape =
+        |ty: Ty| if let Ty::Adt(a) = ty { q.shapes.get((a.0 as usize).checked_sub(TYPES.len())?) } else { None };
+    let field = |ty: Ty, name: &str| {
+        let fields = shape(ty).map_or(&[][..], |s| &s.fields);
+        let at = fields.iter().position(|f| f.name == name);
+        at.and_then(|i| Some((i, type_of(&fields[i].base, &q.shapes)?))).ok_or_else(Default::default)
+    };
+    let mut r = Reader::new(&hir, &field, &TYPES, &params, result, q.ensures);
     let all = |r: &mut Reader, texts: &[String]| {
         texts.iter().filter(|t| !opaque(t)).map(|t| read(r, t)).collect::<Option<Vec<Said>>>()
     };
     // The places are numbered in this order, whichever way is asked.
-    let (old, new) = (all(&mut r, &q.old)?, all(&mut r, &q.new)?);
+    let (old, new) = (all(&mut r, &old)?, all(&mut r, &new)?);
     // A `requires` is said of what an `inout` parameter held on entry.
     r.entry = q.ensures;
-    let assumed = all(&mut r, &q.assumed)?;
+    let assumed = all(&mut r, &assumed)?;
     let named = r.named;
     let forms = |said: &[Said]| said.iter().map(|s| form_of(s, named.len())).collect::<Option<Vec<Form>>>();
     let (from, to) = if back { (forms(&new)?, forms(&old)?) } else { (forms(&old)?, forms(&new)?) };
@@ -177,34 +234,44 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     let mut lines = Vec::new();
     old.iter().chain(&new).chain(&assumed).for_each(|s| compared(s, &mut lines));
 
-    // The conditions of the types: of the parameters, then of the result.
-    let wholes = known.iter().enumerate().map(|(i, k)| (Some(i), k.0)).chain(q.result.iter().map(|w| (None, w)));
-    for (param_at, w) in wholes {
+    // The conditions of the types: those of what each place is, which one
+    // that changes meets on entry and at the end.
+    let whole = |n: &Named| {
+        let mut w = n.param.map_or(q.result.as_ref(), |i| Some(known[i].0))?;
+        for &i in &n.path {
+            w = q.shapes.iter().find(|s| s.name == w.base)?.fields.get(i)?;
+        }
+        Some(w)
+    };
+    for (p, n) in named.iter().enumerate().filter(|(_, n)| n.part.is_none()) {
+        let w = whole(n)?;
+        shows &= !w.conds.iter().any(|t| opaque(t));
         for text in w.conds.iter().filter(|t| !opaque(t)) {
-            let it = [param("it", &w.base)?];
+            let it = [param("it", type_of(&w.base, &q.shapes)?)];
             let mut r = Reader::new(&hir, &no_field, &TYPES, &it, None, false);
             let said = read(&mut r, text)?;
             let [of] = r.named.as_slice() else { return None };
-            // A place that changes meets it on entry and at the end.
-            for (p, _) in
-                named.iter().enumerate().filter(|(_, n)| n.param == param_at && n.asks == of.asks && n.part.is_none())
-            {
-                given.push(moved(form_of(&said, 1)?, p));
-                let mut own = Vec::new();
-                compared(&said, &mut own);
-                let at = |l: Linear| Linear { terms: l.terms.iter().map(|t| (p, t.1)).collect(), k: l.k };
-                lines.extend(own.into_iter().map(at));
+            if n.asks != of.asks {
+                continue;
             }
+            given.push(moved(form_of(&said, 1)?, p));
+            let mut own = Vec::new();
+            compared(&said, &mut own);
+            let at = |l: Linear| Linear { terms: l.terms.iter().map(|t| (p, t.1)).collect(), k: l.k };
+            lines.extend(own.into_iter().map(at));
         }
     }
     let at_least = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, -1)], k: Exact::new(-n) });
     let at_most = |p: usize, n: i128| Form::One(Ineq { terms: smallvec![(p, 1)], k: Exact::new(n) });
     given.extend((0..named.len()).filter(|&p| named[p].asks == Asks::Count).map(|p| at_least(p, 0)));
 
-    let whole = |n: &Named| n.param.map_or(q.result.as_ref(), |i| Some(known[i].0));
     let ends: Vec<(i128, i128)> = named
         .iter()
-        .map(|n| int_of(if n.asks == Asks::Count { "Int" } else { &whole(n)?.base }).map(|(_, lo, hi)| (lo, hi)))
+        .map(|n| match n.asks {
+            Asks::Flag | Asks::Null => Some((0, 1)),
+            Asks::Count => int_of("Int").map(|(_, lo, hi)| (lo, hi)),
+            Asks::Itself => int_of(&whole(n)?.base).map(|(_, lo, hi)| (lo, hi)),
+        })
         .collect::<Option<_>>()?;
     let mut facts = Facts::default();
     from.iter().chain(&given).for_each(|f| facts.add(f));
@@ -213,7 +280,7 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
         facts.add_one(Rc::new(Fact { form: at_most(p, hi), at: BY_TYPE }));
     }
     if to.iter().all(|f| facts.prove(f).proved) {
-        return Some(Answer::Implied);
+        return if unproved { None } else { Some(Answer::Implied) };
     }
     if !shows {
         return None;
@@ -248,8 +315,16 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     for _ in 0..MOST_TRIED {
         let values: Vec<i128> = at.iter().zip(&tried).map(|(&i, all)| all[i]).collect();
         if from.iter().chain(&given).all(|f| holds(f, &values)) && !to.iter().all(|f| holds(f, &values)) {
-            let show = |n: &Named| n.name.clone();
-            return Some(Answer::Witness(named.iter().map(show).zip(values.iter().map(|v| v.to_string())).collect()));
+            let show = |(n, v): (&Named, &i128)| {
+                let value = match (n.asks, *v == 1) {
+                    (Asks::Flag, yes) => yes.to_string(),
+                    (Asks::Null, true) => "null".into(),
+                    (Asks::Null, false) => "a value".into(),
+                    _ => v.to_string(),
+                };
+                (n.name.clone(), value)
+            };
+            return Some(Answer::Witness(named.iter().zip(&values).map(show).collect()));
         }
         // The last place changes fastest.
         let p = (0..at.len()).rev().find(|&p| at[p] + 1 < tried[p].len())?;
@@ -259,7 +334,6 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     None
 }
 
-fn param(name: &str, base: &str) -> Option<Param> {
-    let ty = type_of(base)?;
-    Some(Param { name: name.into(), ty, default: None, inout: false, lazy: false, variadic: false })
+fn param(name: &str, ty: Ty) -> Param {
+    Param { name: name.into(), ty, default: None, inout: false, lazy: false, variadic: false }
 }
