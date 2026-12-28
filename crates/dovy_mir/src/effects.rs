@@ -273,7 +273,8 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
     ends.bare = bare;
     ends.lambdas = crate::lambdas::ends(program, &ends);
     for effect in held {
-        if raw && effect == Effect::Count {
+        // What such a program counts, and lets go of, is not what it will.
+        if raw && matches!(effect, Effect::Count | Effect::Park) {
             continue;
         }
         let bare_main = |f: FuncId| matches!(effect, Effect::Alloc | Effect::Park) && bare && program.entry == Some(f);
