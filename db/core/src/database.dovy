@@ -98,8 +98,12 @@ shared class Counter() {
 shared class Hooks() {
     var committer: (shared (Transaction) -> Result<Int, DbError>)? = null
 
-    internal fun set(c: (shared (Transaction) -> Result<Int, DbError>)?) {
+    // Gives back the one before, for the caller to let go of outside the
+    // lock: it may hold a replica, whose end waits for its tasks.
+    internal fun set(c: (shared (Transaction) -> Result<Int, DbError>)?): (shared (Transaction) -> Result<Int, DbError>)? {
+        let before = committer
         committer = c
+        return before
     }
 
     internal fun get(): (shared (Transaction) -> Result<Int, DbError>)? = committer
@@ -308,7 +312,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     // Send every commit through `c` from now on, or straight to the
     // engine again when `c` is null.
     pub fun commitThrough(c: (shared (Transaction) -> Result<Int, DbError>)?) {
-        hooks.set(c)
+        let _ = hooks.set(c)
     }
 
     internal fun committer(): (shared (Transaction) -> Result<Int, DbError>)? = hooks.get()

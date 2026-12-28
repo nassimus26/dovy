@@ -311,7 +311,7 @@ extend BodyCk {
         let part = parts.remove(ask.target)
         if part != null {
             let told = self.toldOnly(testOf(ask.tmp, t, cond, start, end), cond, start, end)
-            let noted = self.noteUnmet(part, told, cond, start, end)
+            let noted = self.noteUnmet(part, ask.tmp, t, told, cond, start, end)
             if noted != null {
                 stmts.add(noted)
             }
@@ -481,9 +481,7 @@ extend BodyCk {
             let c = program.paramConds[f * 4096 + places[k]]
             // A variable passed `inout` keeps its own condition.
             if c != null and not program.funcs[f].params[places[k]].isInout {
-                if program.funcs[f].kind == FuncKind.Ctor {
-                    self.partOf(items[k], program.funcs[f].params[places[k]].name)
-                }
+                self.partOfCall(f, places[k], items[k])
                 hold(items[k], c)
             }
         }

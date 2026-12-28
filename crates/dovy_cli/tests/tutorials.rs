@@ -2864,7 +2864,7 @@ fn the_home_page_service_runs_as_shown() {
     assert!(seen >= 2, "the home page shows its examples");
 }
 
-/// The guides of the documentation (docs/08 onwards) show only examples
+/// The guides of the documentation (docs/06, and 08 onwards) show only examples
 /// that run: conformance programs, or programs run here.
 #[test]
 fn every_guide_example_runs_as_shown() {
@@ -2873,7 +2873,7 @@ fn every_guide_example_runs_as_shown() {
         .map(|e| e.unwrap().path())
         .filter(|p| {
             let name = p.file_name().unwrap().to_string_lossy().to_string();
-            p.extension().is_some_and(|e| e == "md") && name.as_str() >= "08"
+            p.extension().is_some_and(|e| e == "md") && (name.as_str() >= "08" || name.starts_with("06"))
         })
         .collect();
     files.sort();

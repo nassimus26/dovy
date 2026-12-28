@@ -143,8 +143,10 @@ checked program would count every type's method. The checked program's
 lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
 `lockorder.rs` / `lockorder.dovy` add the edges of these calls and report the
 cycles that need one. A failing `close()` on release never fails the function, so
-`@NoFail` rightly ignores it. Left: what a lambda holds. Taking every lambda of
-the same type refused 49 correct programs of `run/`; it has to follow the value.
+`@NoFail` rightly ignores it. What a lambda holds is followed by value in
+`lambdas.rs` / `lambdas.dovy` (taking every lambda of the same type refused 49
+correct programs of `run/`; this refuses none). Left: lambdas in a collection, or
+given back by a call of a function value.
 The 15 cases for the cancellation, test-runner and replay rules, and which are
 covered in full. By case number:
 
@@ -178,8 +180,13 @@ and types an annotation builds, and changes in place of maps and sets with a con
 which are refused. A broken condition of a field in a decoder or in `T.checked` is noted
 by `__unmet` (`check/unmet.rs`, `check/unmet.dovy`) and the constructor ends by
 `__unmade`; `made` in `std/validation` catches it, and `std/json/broken.dovy` reads the
-document again for the other violations. Not built: forms (`ui/core/src/form.dovy`), which
-hold a value that may be wrong. Of the third stage, `requires` and
+document again for the other violations. A form (`ui/core/src/form.dovy`) reads its
+value with `validation.attempted`: a lambda without parameters that ends in a constructor's
+call tells everything it breaks (`tell_all` in `check/unmet.rs`, `tellAll` in
+`check/unmet.dovy`). Two gaps: while a nested value cannot be built, the constraints of the
+outer one are not told yet, and a list or a `@Hidden` field that was wrong from the start
+shows its new error only once the value can be built or a submission was tried, since its
+`Violation.rejected` is null. Of the third stage, `requires` and
 `ensures` of functions, methods and traits are built (`run/contract_*`, `errors/contract_*`,
 `contracts.rs`, `check/contract.rs`, `hir/contracts.dovy`, `check/contract.dovy`); spec
 32.16 lists what is left of 32.6. A clause names fields too (`Named.path`,

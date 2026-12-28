@@ -1,0 +1,52 @@
+error: `inherited` is `@NoSuspend`, but may park: inherited → Line.close → `sleep`
+  --> hidden_calls_lambdas_followed.dovy:43:5
+   |
+43 | fun inherited() {
+   |     ^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `viaTrait` is `@NoSuspend`, but may park: viaTrait → One.put → Line.close → `sleep`
+  --> hidden_calls_lambdas_followed.dovy:53:5
+   |
+53 | fun viaTrait(k: any Keeper) {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `alloc` is `@NoAlloc`, but may allocate: alloc → Line.close → a new string (hidden_calls_lambdas_followed.dovy:9)
+  --> hidden_calls_lambdas_followed.dovy:58:5
+   |
+58 | fun alloc(b: Base) {
+   |     ^^^^^
+   |
+help: move what allocates out of it, or remove `@NoAlloc`
+error: `tuple` is `@NoSuspend`, but may park: tuple → Line.close → `sleep`
+  --> hidden_calls_lambdas_followed.dovy:67:5
+   |
+67 | fun tuple(): Int {
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `recursive` is `@NoSuspend`, but may park: recursive → Line.close → `sleep`
+  --> hidden_calls_lambdas_followed.dovy:75:5
+   |
+75 | fun recursive() {
+   |     ^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `picked` is `@NoSuspend`, but may park: picked → Line.close → `sleep`
+  --> hidden_calls_lambdas_followed.dovy:82:5
+   |
+82 | fun picked(first: Bool) {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: lock-order cycle: `A` → `B` → `A`
+  --> hidden_calls_lambdas_followed.dovy:97:9
+   |
+97 |         make = f
+   |         ^
+   |
+help: A.swap holds A and lets go of an object, which calls B.close
+B.hit holds B and calls A.touch
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `hidden_calls_lambdas_followed`: 7 errors

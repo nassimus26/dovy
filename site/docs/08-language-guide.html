@@ -444,6 +444,137 @@ Err(BadPort(text=http))
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 build
 no target</div></div>
+<h2 id="conditions-the-compiler-checks">Conditions the compiler checks</h2>
+<p>A condition says what is true of a value. The compiler proves it where it can, refuses the program where it is false, and checks the rest when the program runs.</p>
+<h3 id="on-a-type">On a type</h3>
+<p>Write the condition after <code>where</code>; <code>it</code> is the value. It can be about a number, the length of a text or the size of a collection:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Port = Int where it in 1..65535
+type Ratio = f64 where 0.0 &lt;= it and it &lt;= 1.0
+type Name = String where it.byteCount in 1..20
+type Team = List&lt;String&gt; where it.count &gt; 0
+
+value Server(name: Name, port: Port, load: Ratio = 0.0)
+
+fun leader(team: Team): String = team[0]
+
+fun main() {
+    let s = Server("api", 8080, 0.25)
+    print("${s.name} listens on ${s.port}")
+    print(leader(["Ada", "Grace"]))
+    let typed = 70_000
+    print((typed as? Port) ?? 8080)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+api listens on 8080
+Ada
+8080</div></div>
+<div class="table"><table>
+<tr><th>You write</th><th>What happens</th></tr>
+<tr><td><code>let p: Port = 0</code></td><td>An error when you build</td></tr>
+<tr><td><code>let p: Port = n</code></td><td>Proved, or checked when the program runs</td></tr>
+<tr><td><code>n is Port</code></td><td>A test: <code>n</code> is a <code>Port</code> where it is true</td></tr>
+<tr><td><code>n as? Port</code></td><td><code>null</code> when the condition is false</td></tr>
+</table></div>
+<p><code>team[0]</code> needs no check, because a <code>Team</code> is never empty. A class cannot have a condition, but its fields can.</p>
+<h3 id="on-data-you-read">On data you read</h3>
+<p>A decoder checks the conditions of the fields, and reports every one that is broken. A <code>Server</code> with port 0 is never built:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+
+type Port = Int where it in 1..65535
+type Name = String where it.byteCount in 1..20
+
+@Derive(Json)
+value Server(name: Name, port: Port)
+
+fun main() {
+    for text in ["{\"name\": \"api\", \"port\": 8080}", "{\"name\": \"\", \"port\": 0}"] {
+        match json.decode&lt;Server&gt;(text) {
+            Ok(s)  -&gt; print("${s.name} on ${s.port}")
+            Err(e) -&gt; print(e.message)
+        }
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+api on 8080
+$.name: byteCount must be between 1 and 20; $.port: must be between 1 and 65535</div></div>
+<h3 id="on-a-function">On a function</h3>
+<p><code>requires</code> is what the caller must respect. <code>ensures</code> is what the function promises, where <code>result</code> is what it returns and <code>old(x)</code> is <code>x</code> before the call:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun average(marks: List&lt;Int&gt;): Int
+    requires marks.count &gt; 0
+{
+    return marks.sum() / marks.count
+}
+
+fun take(stock: inout Int, n: Int): Int
+    requires 0 &lt;= n and n &lt;= stock
+    ensures stock == old(stock) - result
+{
+    stock -= n
+    return n
+}
+
+fun main() {
+    print(average([12, 15, 18]))
+    var stock = 10
+    print("took ${take(&amp;stock, 4)}, $stock left")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+15
+took 4, 6 left</div></div>
+<p><code>average([])</code> does not compile. Because of <code>requires</code>, the division in <code>average</code> can never be by zero.</p>
+<h3 id="a-property-you-name">A property you name</h3>
+<p>"This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun isOrdered(xs: List&lt;Int&gt;): Bool {
+    for i in 1..&lt;xs.count {
+        if xs[i - 1] &gt; xs[i] { return false }
+    }
+    return true
+}
+
+fun find(xs: List&lt;Int&gt;, wanted: Int): Int?
+    requires isOrdered(xs)
+{
+    var low = 0
+    var high = xs.count
+    while low &lt; high {
+        let middle = (low + high) / 2
+        if xs[middle] &lt; wanted {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    return if low &lt; xs.count and xs[low] == wanted then low else null
+}
+
+fun main() {
+    let ages = [18, 25, 31, 47]
+    if isOrdered(ages) {
+        print(find(ages, 31))
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+2</div></div>
+<p>The compiler never runs <code>isOrdered</code> behind your back. Calling <code>find</code> without the test is an error, so the cost of the test is always in your code.</p>
+<h3 id="a-step-that-must-come-first">A step that must come first</h3>
+<p>A <strong>named fact</strong> says that something was done to a value. Here, only <code>pay</code> gives <code>Paid</code>, and <code>ship</code> asks for it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(id: Int, total: Int, note: String = "")
+
+fact Paid on Order depends total
+
+@Gives
+fun pay(o: Order, amount: Int): Order[Paid]? = if amount &gt;= o.total then o else null
+
+fun ship(o: Order[Paid]): String = "order ${o.id} is on its way"
+
+fun main() {
+    let order = Order(1, 30)
+    let paid = pay(order, 30)
+    if paid != null {
+        print(ship(paid))
+        print(ship(paid.copy(note = "ring twice")))
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+order 1 is on its way
+order 1 is on its way</div></div>
+<p><code>ship(order)</code> does not compile. The copy is still paid, because <code>Paid</code> depends on <code>total</code> and only <code>note</code> changed. Facts exist only in the compiler: they cost nothing when the program runs. <code>dovy audit</code> lists them, with the functions that give them.</p>
+<p><code>dovy check --facts</code> shows what was proved and what stays a check: see <a href="06-the-dovy-command.html#what-the-compiler-knows">the dovy command</a>. Read more: <a href="../spec/32-facts.html">conditions and facts</a>, <a href="../spec/13-annotations-and-comptime.html#136-annotations-that-act">named facts</a>.</p>
 <h2 id="traits-and-generics">Traits and generics</h2>
 <p>A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. <code>any Trait</code> is a value of any type that implements it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
@@ -743,6 +874,7 @@ Customer: id name
 <li><a href="#functions">Functions</a></li>
 <li><a href="#classes-values-and-enums">Classes, values and enums</a></li>
 <li><a href="#nullable-types-and-errors">Nullable types and errors</a></li>
+<li><a href="#conditions-the-compiler-checks">Conditions the compiler checks</a></li>
 <li><a href="#traits-and-generics">Traits and generics</a></li>
 <li><a href="#closures-and-collections">Closures and collections</a></li>
 <li><a href="#tuples-extensions-and-operators">Tuples, extensions and operators</a></li>

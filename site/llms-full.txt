@@ -774,6 +774,184 @@ build
 no target
 ```
 
+## Conditions the compiler checks
+
+A condition says what is true of a value. The compiler proves it where it can, refuses the program where it is false, and checks the rest when the program runs.
+
+### On a type
+
+Write the condition after `where`; `it` is the value. It can be about a number, the length of a text or the size of a collection:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+type Ratio = f64 where 0.0 <= it and it <= 1.0
+type Name = String where it.byteCount in 1..20
+type Team = List<String> where it.count > 0
+
+value Server(name: Name, port: Port, load: Ratio = 0.0)
+
+fun leader(team: Team): String = team[0]
+
+fun main() {
+    let s = Server("api", 8080, 0.25)
+    print("${s.name} listens on ${s.port}")
+    print(leader(["Ada", "Grace"]))
+    let typed = 70_000
+    print((typed as? Port) ?? 8080)
+}
+```
+
+```text
+api listens on 8080
+Ada
+8080
+```
+
+| You write | What happens |
+|---|---|
+| `let p: Port = 0` | An error when you build |
+| `let p: Port = n` | Proved, or checked when the program runs |
+| `n is Port` | A test: `n` is a `Port` where it is true |
+| `n as? Port` | `null` when the condition is false |
+
+`team[0]` needs no check, because a `Team` is never empty. A class cannot have a condition, but its fields can.
+
+### On data you read
+
+A decoder checks the conditions of the fields, and reports every one that is broken. A `Server` with port 0 is never built:
+
+```kotlin dovy
+import json
+
+type Port = Int where it in 1..65535
+type Name = String where it.byteCount in 1..20
+
+@Derive(Json)
+value Server(name: Name, port: Port)
+
+fun main() {
+    for text in ["{\"name\": \"api\", \"port\": 8080}", "{\"name\": \"\", \"port\": 0}"] {
+        match json.decode<Server>(text) {
+            Ok(s)  -> print("${s.name} on ${s.port}")
+            Err(e) -> print(e.message)
+        }
+    }
+}
+```
+
+```text
+api on 8080
+$.name: byteCount must be between 1 and 20; $.port: must be between 1 and 65535
+```
+
+### On a function
+
+`requires` is what the caller must respect. `ensures` is what the function promises, where `result` is what it returns and `old(x)` is `x` before the call:
+
+```kotlin dovy
+fun average(marks: List<Int>): Int
+    requires marks.count > 0
+{
+    return marks.sum() / marks.count
+}
+
+fun take(stock: inout Int, n: Int): Int
+    requires 0 <= n and n <= stock
+    ensures stock == old(stock) - result
+{
+    stock -= n
+    return n
+}
+
+fun main() {
+    print(average([12, 15, 18]))
+    var stock = 10
+    print("took ${take(&stock, 4)}, $stock left")
+}
+```
+
+```text
+15
+took 4, 6 left
+```
+
+`average([])` does not compile. Because of `requires`, the division in `average` can never be by zero.
+
+### A property you name
+
+"This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:
+
+```kotlin dovy
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] { return false }
+    }
+    return true
+}
+
+fun find(xs: List<Int>, wanted: Int): Int?
+    requires isOrdered(xs)
+{
+    var low = 0
+    var high = xs.count
+    while low < high {
+        let middle = (low + high) / 2
+        if xs[middle] < wanted {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    return if low < xs.count and xs[low] == wanted then low else null
+}
+
+fun main() {
+    let ages = [18, 25, 31, 47]
+    if isOrdered(ages) {
+        print(find(ages, 31))
+    }
+}
+```
+
+```text
+2
+```
+
+The compiler never runs `isOrdered` behind your back. Calling `find` without the test is an error, so the cost of the test is always in your code.
+
+### A step that must come first
+
+A **named fact** says that something was done to a value. Here, only `pay` gives `Paid`, and `ship` asks for it:
+
+```kotlin dovy
+value Order(id: Int, total: Int, note: String = "")
+
+fact Paid on Order depends total
+
+@Gives
+fun pay(o: Order, amount: Int): Order[Paid]? = if amount >= o.total then o else null
+
+fun ship(o: Order[Paid]): String = "order ${o.id} is on its way"
+
+fun main() {
+    let order = Order(1, 30)
+    let paid = pay(order, 30)
+    if paid != null {
+        print(ship(paid))
+        print(ship(paid.copy(note = "ring twice")))
+    }
+}
+```
+
+```text
+order 1 is on its way
+order 1 is on its way
+```
+
+`ship(order)` does not compile. The copy is still paid, because `Paid` depends on `total` and only `note` changed. Facts exist only in the compiler: they cost nothing when the program runs. `dovy audit` lists them, with the functions that give them.
+
+`dovy check --facts` shows what was proved and what stays a check: see [the dovy command](https://dovy.cc/docs/06-the-dovy-command.md#what-the-compiler-knows). Read more: [conditions and facts](https://dovy.cc/spec/32-facts.md), [named facts](https://dovy.cc/spec/13-annotations-and-comptime.md#136-annotations-that-act).
+
 ## Traits and generics
 
 A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. `any Trait` is a value of any type that implements it.

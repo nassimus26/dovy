@@ -8,9 +8,9 @@
 
 import check.{E_LOCAL, E_FIELD, PARKS}
 import hir.{AdtKind, FuncKind}
-import types.{Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
-import mir.{Function, Known, Place, Release, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
 import mir.Held as HeldMark
+import mir.{Function, Known, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
+import types.{Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
 
 lazy let CONTEXT_CELL: String = hexOf("ContextCell.")
 
@@ -66,6 +66,10 @@ extend Lower {
         if name == "ContextHeldValue" or name == "ContextCell" or func.name.startsWith(CONTEXT_CELL) {
             return
         }
+        if not cell and (tys.inner(t) ?? t).kind == TypeKind.Fn {
+            func.values.add(ValueAt(p.deref, p.local, p.offset))
+            return
+        }
         let key = if cell then "cell ${tkey(t)}" else tkey(t)
         var id = letGoIds[key] ?? -1
         if id < 0 {
@@ -77,6 +81,24 @@ extend Lower {
         if not func.releases.contains(one) {
             func.releases.add(one)
         }
+    }
+
+    // In `func`, `local` points to an object of the class `t`, whose field
+    // `index` is read or written at `offset`.
+    internal fun knowField(func: Function, local: Int, offset: Int, t: Type, index: Int) {
+        let fty = fieldTy(t, index)
+        let adt = adtOf(t)
+        if adt >= 0 and (tys.inner(fty) ?? fty).kind == TypeKind.Fn {
+            func.objects.add(ObjectAt(local, offset, declaringOf(adt, index)))
+        }
+    }
+
+    // The class the field `index` of `adt` is written in.
+    fun declaringOf(adt: Int, index: Int): Int {
+        let def = hir.adts[adt]
+        let parent = def.parent
+        let up = if parent != null and index < def.inherited then adtOf(parent) else -1
+        return if up >= 0 then declaringOf(up, index) else adt
     }
 
     // Once every type is known: what letting go of each kind of value may

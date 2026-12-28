@@ -571,6 +571,20 @@ fn a_program_where_every_fiber_waits_replays_its_deadlock() {
 }
 
 #[test]
+fn a_recording_without_a_name_has_the_one_of_the_program() {
+    let program = "import math.{Random}\n\nfun main() {\n    print(Random().long())\n}\n";
+    let dir = project("unnamed", program);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::rename(dir.join("t.dovy"), dir.join("src/main.dovy")).unwrap();
+    std::fs::write(dir.join("dovy.toml"), "[package]\nname = \"dice\"\nversion = \"0.1.0\"\n").unwrap();
+    let first = dovy(&dir, &["run", "--record"]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let again = dovy(&dir, &["replay", "dice.dovytrace"]);
+    assert_eq!(text(&again.stdout), text(&first.stdout), "{}", text(&again.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_task_that_fails_the_program_replays_with_its_status() {
     let program = "fun parse(text: String): Int {
     if text.byteCount > 3 {

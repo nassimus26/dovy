@@ -80,6 +80,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Dovy: build, run and check Dovy programs.
+/// A path that may be empty, as when `--record` names no file: the parser of
+/// a path refuses that.
+fn maybe_path() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::{OsStringValueParser, TypedValueParser};
+    OsStringValueParser::new().map(PathBuf::from)
+}
+
 #[derive(Parser)]
 #[command(name = "dovy", version, about, disable_help_subcommand = true)]
 struct Cli {
@@ -122,7 +129,7 @@ enum Command {
         /// Record the run (chapter 33.4): what the program takes from
         /// outside goes to FILE, `<name>.dovytrace` when none is given,
         /// and `dovy replay FILE` runs the same build again on it.
-        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "")]
+        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "", value_parser = maybe_path())]
         record: Option<PathBuf>,
         /// Stop recording, not the program, when the recording reaches
         /// this size: bytes, or a number followed by K, M or G.
