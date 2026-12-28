@@ -441,3 +441,34 @@ time", the dilemma was heard twice (the slides asked it and the answer asked it 
   clipE.mp4` (191 frames, voices at 0.79, 3.02, 4.95); mobile: `cutin.py outM11.mp4 outM11e.mp4 285.1-291.5
   clipEM.mp4` (192 frames, voices at 0.58, 2.83, 4.81). The openings are then cut into `outD15e.mp4` and
   `outM11e.mp4`. Check a change of sound with `showspectrumpic`, as was done here.
+
+## The smart compiler in the desktop video (28 December 2026)
+
+The owner asked for the latest strong features in two or three screens, and for an intro that tells of the smart
+compiler and keeps every earlier idea. Desktop first; the mobile video waits for the owner's word on this one.
+
+- "Meet Dovy" keeps its lines, code card, bars and chips, and gains "And its compiler is smart: it proves what your
+  code already says." with a card under "All three." (17.9 s, 536 frames, in place of 13.400-27.100). The three
+  opening slides are not touched.
+- Three scenes after the safety scene (at 83.033 of the old file, 87.200 of the new one, 45.1 s): "A simple test is a
+  proof." (405 frames), "The rule is in the code." (435), "Proved once. Check gone." (512).
+- Checked on main 3de50711: every program on screen compiles, and every message is what `dovy check`,
+  `dovy check --facts` and `dovy fix` print (long ones broken over two lines). "None is left in the program" was
+  read in the machine code: a `pub fun` that reads `team[0]` of a `Team` has no call to the bounds failure, and the
+  same function on a `List<String>` has one. Compare `pub` functions: a private one also takes facts from its callers.
+- These scenes are drawn by a page, so they can be made on Linux too, without the Mac: `scenes/smart.html` filmed by
+  `scenes/film_smart.mjs` (Playwright), voices by `scenes/make_smart.py`, background by `scenes/plate_smart.py`,
+  sound by `scenes/clip_smart.py`. In a work folder that holds `smart.html` and `fonts/` (both Red Hat fonts):
+
+  ```bash
+  python make_smart.py MODELS WORK 1.0837
+  python plate_smart.py Dovy-Presentation.mp4 WORK/plate_smart.png
+  node film_smart.mjs WORK meet          # then proof, needs, gone
+  python clip_smart.py WORK/meet clip-meet.mov Dovy-Presentation.mp4 GAPS WORK/smart-meet.wav 0.5
+  python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333=clip-smart.mov
+  ```
+
+  `GAPS` are the music-only stretches of the published file: `[[447.1,448.4],[193.15,194.2],[448.4,449.8],
+  [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is the three clips joined with ffmpeg's concat.
+- The scenes are cut into the published file, already at its final speed, so the voice is played 1.0837 times faster
+  and the pictures are drawn at that pace. The video is 10 min 49 s.

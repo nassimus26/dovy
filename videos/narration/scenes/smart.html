@@ -1,0 +1,184 @@
+<!doctype html><meta charset="utf-8">
+<!-- The smart compiler in the desktop video (28 December 2026): "Meet Dovy" with the compiler added, then three
+scenes. Filmed frame by frame by film_smart.mjs, which calls draw(scene, t). The Dovy code and the compiler's
+messages on screen are real: they were compiled on main that day (see ../README.md). Sizes and colours are those
+of answer.swift and memsafe.swift. -->
+<style>
+@font-face { font-family: Disp; src: url(fonts/RedHatDisplay.ttf); font-weight: 300 900 }
+@font-face { font-family: Mono; src: url(fonts/RedHatMono.ttf); font-weight: 300 700 }
+* { margin: 0; box-sizing: border-box }
+body { width: 1920px; height: 1080px; overflow: hidden; background: url(plate_smart.png); font-family: Disp; color: #F5FBFF }
+.scene { position: absolute; inset: 0; display: none }
+.scene > *, .abs { position: absolute; white-space: pre }
+#bar { position: absolute; left: 100px; top: 168px; height: 4px; background: #27CEDE }
+#label { position: absolute; right: 114px; top: 84px; font: 400 28px Mono; letter-spacing: 1.3px; color: #75C9E1 }
+#cap { position: absolute; left: 100px; width: 1720px; top: 862px; height: 162px; display: flex; align-items: center; justify-content: center; text-align: center; font: 500 38px/57px Disp; color: #F3FBFF; white-space: pre }
+.h { left: 105px; font: 700 80px/100px Disp }
+.teal { color: #30D0E4 }
+.card { background: #0A1625; border: 2px solid #26405F; border-radius: 18px; overflow: hidden }
+.dots { position: absolute; left: 26px; top: 21px; width: 80px; height: 14px; background: radial-gradient(circle 7px at 7px 7px, #FF5F57 96%, #0000), radial-gradient(circle 7px at 33px 7px, #FEBC2E 96%, #0000), radial-gradient(circle 7px at 59px 7px, #28C840 96%, #0000) }
+.file { position: absolute; left: 0; right: 0; top: 14px; text-align: center; font: 400 20px/28px Mono; color: #9FB2C8 }
+.code { position: absolute; left: 0; right: 0; top: 56px; border-top: 2px solid #26405F; padding-top: 14px; font: 400 25px/36px Mono; color: #EEF3F9 }
+.code div { height: 36px; padding-left: 32px; position: relative; border-left: 4px solid #0000; margin: 0 14px; white-space: pre; padding-left: 18px; overflow: hidden }
+.k { color: #C792EA } .t { color: #82AAFF } .f { color: #82AAFF } .s { color: #A5E3B5 } .n { color: #F5C451 } .m { color: #30D0E4 }
+.row { background: #0A1625; border-radius: 14px; border: 2.5px solid; font: 400 21px/30px Mono; padding: 0 24px; display: flex; flex-direction: column; justify-content: center }
+.ok { border-color: #7FE0A8 } .no { border-color: #FF7A7A } .warn { border-color: #F5C451 }
+.ok b { color: #7FE0A8; font-weight: 600 } .no b { color: #FF7A7A; font-weight: 600 } .warn b { color: #F5C451; font-weight: 600 }
+.mut { color: #9FB2C8 }
+.tick { left: 105px; font: 500 34px/44px Disp } .tick::before, .chip::before { content: ""; display: inline-block; width: 24px; height: 13px; border: solid #30D0E4; border-width: 0 0 4px 4px; transform: rotate(-45deg); margin: 0 20px 9px 4px }
+.chip { background: #0A1625; border: 2px solid #2C7C93; border-radius: 12px; font: 600 30px/66px Disp; padding-left: 26px; height: 70px; top: 770px; width: 411.75px }
+.chip::before { width: 18px; height: 9px; margin: 0 16px 7px 0 }
+.bar { position: absolute; left: 170px; width: 630px; height: 13px; border-radius: 7px; background: #1A2C44 } .bar i { display: block; height: 13px; border-radius: 7px }
+.bn { position: absolute; width: 148px; left: 0; text-align: right; font: 600 25px/30px Disp } .bv { position: absolute; left: 824px; font: 400 24px/30px Mono }
+.tag { position: absolute; right: 20px; background: #0E2A2A; color: #7FE0A8; border: 2px solid #7FE0A8; border-radius: 9px; font: 600 19px/30px Mono; padding: 0 12px }
+</style>
+<div id="bar"></div><div id="label"></div><div id="cap"></div>
+<div class="scene" id="meet">
+  <div class="teal" id="m0" style="left:102px;top:230px;font:700 46px/60px Disp">Meet Dovy.</div>
+  <div class="h" style="left:101px;top:299px;font-size:84px;line-height:106px">Power. Clarity.
+<span class="teal">Speed.</span></div>
+  <div class="mut" id="m1" style="left:104px;top:530px;font:600 40px/52px Disp">All three.</div>
+  <div class="card" id="m2" style="left:101px;top:606px;width:765px;height:134px;border-color:#30D0E4">
+    <div class="abs" style="left:30px;top:16px;font:700 34px/42px Disp">And a smart compiler.</div>
+    <div class="abs" style="left:30px;top:74px;font:400 25px/38px Mono;color:#EEF3F9"><span class="k">if</span> users.<span class="m">count</span> &gt; <span class="n">0</span> { users[<span class="n">0</span>] }</div>
+    <div class="tag" id="m3" style="top:76px">✓ proved</div></div>
+  <div class="card" id="m4" style="left:900px;top:212px;width:920px;height:232px"><i class="dots"></i>
+    <div class="abs" style="left:110px;top:22px;font:400 19px/24px Mono;color:#9FB2C8">users.dovy</div><div class="abs teal" style="right:34px;top:18px;font:600 22px/28px Disp">Dovy</div>
+    <div class="abs" style="left:40px;top:72px;font:400 28px/44px Mono;color:#EEF3F9"><span class="k">fun</span> <span class="f">names</span>(users: <span class="t">List</span>&lt;<span class="t">User</span>&gt;) =
+    users.<span class="f">filter</span> { it.<span class="m">active</span> }.<span class="f">map</span> { it.<span class="m">name</span> }</div></div>
+  <div class="card" id="m5" style="left:900px;top:468px;width:920px;height:272px"></div>
+  <div class="chip" id="c0" style="left:101px">Mathematicians</div><div class="chip" id="c1" style="left:536.75px">Data scientists</div>
+  <div class="chip" id="c2" style="left:972.5px">AI developers</div><div class="chip" id="c3" style="left:1408.25px">And many others</div>
+</div>
+<div class="scene" id="proof">
+  <div class="h" id="p0" style="top:374px">A simple test
+<span class="teal">is a proof.</span></div>
+  <div class="card" id="p1" style="left:860px;top:213px;width:960px;height:420px"><i class="dots"></i><div class="file">port.dovy</div><div class="code" id="pc"></div></div>
+  <div class="row ok" id="p2" style="left:860px;top:649px;width:960px;height:72px;font-size:22px"><div><b>✓ proved</b>   listen(typed)   <span class="mut">1 &lt;= typed, typed &lt;= 65535 (line 6)</span></div></div>
+  <div class="row no" id="p3" style="left:860px;top:735px;width:960px;height:104px;font-size:22px"><div>listen(70_000)</div><div><b>error:</b> this is never a `Port`: it is 70000</div></div>
+</div>
+<div class="scene" id="needs">
+  <div class="h" id="n0" style="top:334px">The rule is
+<span class="teal">in the code.</span></div>
+  <div class="tick" id="n1" style="top:570px">No second language</div><div class="tick" id="n2" style="top:626px">No proof to write by hand</div>
+  <div class="card" id="n3" style="left:860px;top:213px;width:960px;height:382px"><i class="dots"></i><div class="file">order.dovy</div><div class="code" id="nc"></div></div>
+  <div class="row ok" id="n4" style="left:860px;top:611px;width:960px;height:72px;font-size:22px"><div><b>✓ proved</b>   ship(Order.Paid(500))</div></div>
+  <div class="row no" id="n5" style="left:860px;top:697px;width:960px;height:142px;font-size:22px;line-height:33px"><div>ship(Order.Draft)</div><div><b>error:</b> `ship` requires `order is Paid`, which never holds here:</div><div>`order` is `Draft`</div></div>
+</div>
+<div class="scene" id="gone">
+  <div class="h" id="g0" style="top:374px">Proved once.
+<span class="teal">Check gone.</span></div>
+  <div class="card" id="g1" style="left:860px;top:213px;width:960px;height:192px"><i class="dots"></i><div class="file">team.dovy</div><div class="code" id="gc"></div><div class="tag" id="g2" style="top:143px">✓ no check left</div></div>
+  <div class="card" id="g3" style="left:860px;top:425px;width:960px;height:268px"><i class="dots"></i><div class="file">lamp.dovy</div><div class="code" id="gd"></div></div>
+  <div class="row warn" id="g4" style="left:860px;top:713px;width:960px;height:112px;font-size:22px;line-height:34px"><div><b>warning:</b> this test is always false:</div><div>`0 &lt;= light` is known from line 2</div></div>
+  <div class="row ok" id="g5" style="left:860px;top:713px;width:960px;height:112px;font-size:22px;line-height:34px"><div><span class="mut">$</span> dovy fix</div><div><b>fixed 1 problem in 1 file</b></div></div>
+</div>
+<script src="timing.js"></script>
+<script>
+const $ = id => document.getElementById(id)
+const clamp = x => Math.min(1, Math.max(0, x)), ease = x => 1 - (1 - clamp(x)) ** 3
+const KW = /^(type|fun|where|if|else|then|in|return|and|enum|is|requires|ensures)$/
+function paint(line) {
+  return line.replace(/"[^"]*"|[A-Za-z_]\w*|\d[\d_]*|[<>&]/g, (w, i) => {
+    const e = w.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    const c = w[0] == '"' ? "s" : KW.test(w) ? "k" : /^\d/.test(w) ? "n" : /^[A-Z]/.test(w) ? "t" : line[i + w.length] == "(" ? "f" : ""
+    return c ? `<span class="${c}">${e}</span>` : e })
+}
+const CODE = {
+  pc: `type Port = Int where it in 1..65535
+
+fun listen(port: Port) = print("listening on $port")
+
+fun start(typed: Int) {
+    if typed > 0 and typed < 65536 {
+        listen(typed)
+    }
+}`,
+  nc: `enum Order { Draft, Paid(cents: Int), Sent }
+
+fun ship(order: Order): Order
+    requires order is Paid
+    ensures result == Order.Sent
+{
+    return Order.Sent
+}`,
+  gc: `type Team = List<String> where it.count > 0
+
+fun leader(team: Team): String = team[0]`,
+  gd: `type Percent = Int where it in 0..100
+fun describe(light: Percent): String {
+    if light < 0 { return "broken" }
+    return if light == 0 then "off" else "on at $light%"
+}` }
+for (const id in CODE) $(id).innerHTML = CODE[id].split("\n").map(() => "<div></div>").join("")
+$("m5").innerHTML = [["Dovy", 100, "#30D0E4"], ["C", 86, "#7CC4FF"], ["Rust", 81, "#B79CFF"], ["Python", 4, "#F5C451"]].map(([n, v, c], i) =>
+  `<div class="bn" style="top:${41 + i * 46}px;${i == 3 ? "color:" + c : ""}">${n}</div><div class="bar" style="top:${50 + i * 46}px"><i style="background:${c}"></i></div><div class="bv" style="top:${41 + i * 46}px;color:${i == 0 || i == 3 ? c : "#9FB2C8"}">${v}</div>`).join("") +
+  `<div class="abs mut" style="left:38px;top:226px;font:500 19px/26px Disp">Speed index  ·  higher is faster  ·  24 programs, 9 languages</div><div class="abs teal" style="right:38px;top:226px;font:500 19px/26px Disp">dovy.cc/#benchmarks</div>`
+
+function show(id, t, at, out = 1e9, d = 0.4) {           // comes in by rising 18 px, leaves by fading
+  const p = ease((t - at) / d), q = 1 - ease((t - out) / 0.3)
+  $(id).style.opacity = p * q; $(id).style.transform = `translateY(${((1 - p) * 18).toFixed(2)}px)` }
+function type(id, t, from, speed = 70) {
+  let left = Math.max(0, Math.floor((t - from) * speed))
+  CODE[id].split("\n").forEach((l, i) => { $(id).children[i].innerHTML = paint(l.slice(0, left)); left = Math.max(0, left - l.length) }) }
+function light(id, i, p, rgb = "48,208,228") {
+  const e = $(id).children[i]; e.style.background = `rgba(${rgb},${0.15 * p})`; e.style.borderLeftColor = `rgba(${rgb},${p})` }
+const on = (t, a, b = 1e9) => ease((t - a) / 0.3) * (1 - ease((t - b) / 0.3))
+function caption(t, list) {
+  let k = 0; list.forEach((c, i) => { if (t >= c[0]) k = i })
+  $("cap").textContent = list[k][1]; $("cap").style.opacity = k ? ease((t - list[k][0]) / 0.25) : ease((t - 0.15) / 0.4) }
+
+const DRAW = {
+  meet(t, A) {
+    $("label").textContent = "THE LANGUAGE"; $("bar").style.width = "700px"
+    show("m0", t, 0.05); show("m1", t, A.what[0]); show("m4", t, 0)
+    const fast = A.what[1] - 1.05
+    show("m5", t, fast - 0.2)
+    document.querySelectorAll(".bar i").forEach((e, i) => { const g = ease((t - fast - 0.1 - i * 0.12) / 0.7); e.style.width = Math.max(630 * [100, 86, 81, 4][i] / 100 * g, 10 * g) + "px" })
+    const g = Math.max(on(t, A.what[0] + 0.9, fast))
+    $("m4").style.borderColor = `rgb(${38 + 10 * g},${64 + 144 * g},${95 + 133 * g})`
+    show("m2", t, A.smart[0]); show("m3", t, A.smart[0] + 1.75)
+    ;[0.55, 1.7, 2.75].forEach((d, i) => show("c" + i, t, A.who[0] + d - 0.15)); show("c3", t, A.many[0])
+    caption(t, [[-9, "Meet Dovy."], [A.what[0], "Simple to write and easy to read, with the full\npower of a systems language, and the speed of C."],
+      [A.smart[0], "And its compiler is smart:\nit proves what your code already says."], [A.who[0], "Built for mathematicians, data scientists,\nAI developers, and many others."]])
+  },
+  proof(t, A) {
+    $("label").textContent = "SMART COMPILER"; $("bar").style.width = "190px"
+    show("p0", t, 0.05); show("p1", t, 0.2); type("pc", t, 0.5)
+    light("pc", 0, on(t, A.type[0], A.test[0] - 0.1))
+    light("pc", 5, on(t, A.test[0]), "127,224,168"); light("pc", 6, on(t, A.test[0] + 1.6), "127,224,168")
+    show("p2", t, A.test[0] + 1.6); show("p3", t, A.bad[0] + 0.1)
+    caption(t, [[-9, "What if one simple test was proof enough?"], [A.type[0], "Give a type its rule: what a port can be."],
+      [A.test[0], "You test the number once,\nand the compiler knows it is a port."], [A.bad[0], "Pass one that cannot exist,\nand the program does not compile."]])
+  },
+  needs(t, A) {
+    $("label").textContent = "SMART COMPILER"; $("bar").style.width = "193px"
+    show("n0", t, 0.05); show("n3", t, 0.2); type("nc", t, 0.5)
+    light("nc", 3, on(t, A.paid[0]))
+    show("n4", t, A.paid[0] + 1.3); show("n5", t, A.draft[0] + 0.2)
+    show("n1", t, A.plain[0] + 0.1); show("n2", t, A.plain[0] + 1.6)
+    caption(t, [[-9, "A function can say what it needs, in plain Dovy."], [A.paid[0], "This one ships an order only if it is paid."],
+      [A.draft[0], "Ship a draft, and the compiler refuses,\nbefore anything runs."], [A.plain[0], "No second language to learn,\nand no proof to write by hand."]])
+  },
+  gone(t, A) {
+    $("label").textContent = "SMART COMPILER"; $("bar").style.width = "196px"
+    show("g0", t, 0.05); show("g1", t, 0.2); type("gc", t, 0.5)
+    light("gc", 0, on(t, A.team[0], A.team[0] + 1.6)); light("gc", 2, on(t, A.team[0] + 1.6, A.never[0]), "127,224,168")
+    show("g2", t, A.team[1] - 1.7)
+    show("g3", t, A.never[0] - 0.5); type("gd", t, A.never[0] - 0.4, 260)
+    const cut = ease((t - A.fix[0] - 0.7) / 0.4), row = $("gd").children[2]
+    light("gd", 2, on(t, A.never[0] + 0.3), "245,196,81")
+    row.style.height = 36 * (1 - cut) + "px"; row.style.opacity = 1 - cut
+    show("g4", t, A.never[0] + 1.6, A.fix[0]); show("g5", t, A.fix[0] + 0.25)
+    caption(t, [[-9, "And what is proved is not checked again."], [A.team[0], "A team is never empty, so reading its first name\nneeds no check, and none is left in the program."],
+      [A.never[0], "This test can never be true.\nThe compiler tells you, and dovy fix removes it."], [A.less[0], "Safer code, and less work for the machine."]])
+  } }
+let last = ""
+// Draws the scene at t seconds; says whether the picture differs from the one before it.
+function draw(scene, t) {
+  document.querySelectorAll(".scene").forEach(e => e.style.display = e.id == scene ? "block" : "none")
+  DRAW[scene](t, TIMING[scene].at)
+  const now = scene + document.body.innerHTML + $("cap").textContent, changed = now != last
+  last = now; return changed
+}
+</script>
