@@ -178,13 +178,87 @@ test "a value that was right at first shows the condition it breaks after a chan
 test "a condition broken inside a nested value shows under its own field" {
     let saved = nothingSaved()
     let screen = render { BackupForm(saved) }
-    screen.find(byLabel("Port")).type("0")
+    screen.find(byLabel("Port")).type("00")
+    screen.find(byLabel("Name")).type("ab")
+    screen.find(byLabel("Save")).click()
+    assert(screen.find(byRole(Role.Alert)).count == 2)
+    screen.find(byLabel("Name")).type("c")
     screen.find(byLabel("Save")).click()
     expect(screen.find(byRole(Role.Alert))).toHaveText("must be between 1 and 65535")
     expect(screen.find(byLabel("Port"))).toBeFocused()
     screen.find(byLabel("Port")).type("9")
-    expect(screen.find(byRole(Role.Alert))).toHaveText("length must be at least 3")
-    screen.find(byLabel("Name")).type("disk")
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
     screen.find(byLabel("Save")).click()
-    assert(saved.peek() == "disk:9")
+    assert(saved.peek() == "abc:9")
+}
+
+type Names = List<String> where it.count > 0
+type Pin = Int where it >= 1000
+
+value Team(pub names: Names, @Hidden pub pin: Pin, @Length(min = 3) pub title: String)
+
+@View
+fun TeamForm(names: State<List<String>>, pin: State<Int>) {
+    let title = state("")
+    let f = form { Team(names.value, pin.value, title.value) }
+    Column {
+        FormField(f, "names") {
+            Text("names")
+        }
+        FormField(f, "pin") {
+            Text("pin")
+        }
+        FormField(f, "title") {
+            TextField(title, label = "Title")
+        }
+    }
+}
+
+test "a list and a hidden field that were wrong at first show their error once changed" {
+    let names = State<List<String>>([], Tracker(), { a, b -> a == b })
+    let pin = State<Int>(1, Tracker(), { a, b -> a == b })
+    let screen = render { TeamForm(names, pin) }
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+    pin.value = 2
+    screen.find(byLabel("Title")).type("abc")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be at least 1000")
+    pin.value = 2000
+    names.value = ["a"]
+    screen.find(byLabel("Title")).type("d")
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+}
+
+test "the outer value tells its errors while the value inside it is wrong" {
+    let screen = render { BackupForm(nothingSaved()) }
+    screen.find(byLabel("Name")).type("a")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("length must be at least 3")
+    screen.find(byLabel("Save")).click()
+    assert(screen.find(byRole(Role.Alert)).count == 2)
+    expect(screen.find(byLabel("Name"))).toBeFocused()
+}
+
+value Route(pub start: Address, pub end: Address)
+
+@View
+fun RouteForm() {
+    let a = state("1")
+    let b = state("1")
+    let f = form { Route(Address("h", a.value.toInt() ?? 0), Address("h", b.value.toInt() ?? 0)) }
+    Column {
+        FormField(f, "start.port") {
+            TextField(a, label = "Start")
+        }
+        FormField(f, "end.port") {
+            TextField(b, label = "End")
+        }
+    }
+}
+
+test "two values of the same type each show their own error" {
+    let screen = render { RouteForm() }
+    screen.find(byLabel("End")).type("70000")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be between 1 and 65535")
 }

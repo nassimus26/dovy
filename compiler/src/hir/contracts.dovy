@@ -36,8 +36,8 @@ pub enum Comparing {
     Differs
 }
 
-// What a clause names: a parameter, by its position, or the result, -1, or
-// the field of it that `path` leads to; `ty` is the type of the number,
+// What a clause names: a parameter, by its position, the object of a method
+// being after them, or the result, -1, or the field of it that `path` leads to; `ty` is the type of the number,
 // `count` for the count of a list, or the `byteCount` of a string, `old` for
 // what an `inout` parameter held on entry, `by` for what is divided by a
 // positive constant, whose remainder it is when `isRest`, and `name` as a
@@ -164,6 +164,11 @@ fun hasBound(said: ClauseSaid): Bool = match said {
 value SizedSum(sum: Linear, size: Int)
 
 fun zeroSum(): Linear = constantSum(exact(0))
+
+const OLD_HELP: String = "`old` is for an `inout` parameter and what a `mut fun` changes: write the name alone"
+
+// How `fieldOf` begins to say that there is no field of that name.
+const NO_SUCH: String = "does not exist"
 
 // The types of the prelude whose count a condition can name.
 internal const COUNTED: List<String> = ["List", "Map", "Set"]
@@ -367,6 +372,9 @@ internal class ClauseReader(
                     at = i
                 }
             }
+            if at >= 0 and word == "self" {
+                return notCalled(e, "a clause does not call a predicate on the object of a method yet")
+            }
             if at >= 0 and params[at].isLazy {
                 return notCalled(e, "`$word` is `lazy`: a clause that names it would evaluate it")
             }
@@ -415,7 +423,16 @@ internal class ClauseReader(
                 return if p.isLazy then null else p.ty
             }
         }
-        return if name == "result" then result else null
+        if name == "result" {
+            return result
+        }
+        // A field of the object of the method.
+        let me = receiver()
+        if me < 0 {
+            return null
+        }
+        let found = fieldOf(params[me].ty, name)
+        return if found.index < 0 then null else found.ty
     }
 
     // `l op r`, one of which is a float.
@@ -480,10 +497,7 @@ internal class ClauseReader(
             let a = sum(parts[0]) ?? return null
             return SizedSum(a.sum.times(-1) ?? return tooLarge(node), a.size)
         }
-        if kind == Kind.PATH_EXPR {
-            return place(node)
-        }
-        if kind == Kind.FIELD_EXPR and isPath(node) {
+        if isPath(node) {
             return place(node)
         }
         if kind == Kind.CALL_EXPR {
@@ -628,7 +642,7 @@ internal class ClauseReader(
 
     fun namesPlaces(node: Int): Bool {
         for at in node..<tree.afters[node] {
-            if tree.kinds[at] == Kind.PATH_EXPR and not tree.isToken(at) {
+            if (tree.kinds[at] == Kind.PATH_EXPR or tree.kinds[at] == Kind.SELF_EXPR) and not tree.isToken(at) {
                 return true
             }
         }
@@ -646,7 +660,7 @@ internal class ClauseReader(
 
     // Whether `node` is a name, or a field read from one.
     fun isPath(node: Int): Bool {
-        if tree.kinds[node] == Kind.PATH_EXPR {
+        if tree.kinds[node] == Kind.PATH_EXPR or tree.kinds[node] == Kind.SELF_EXPR {
             return true
         }
         let base = tree.firstNode(node)
@@ -676,6 +690,14 @@ internal class ClauseReader(
             // A field may be named `count` too.
             if countNamed(of.ty) != "" or fieldOf(of.ty, member(node)).index < 0 {
                 return countIn(of, node, member(node))
+            }
+        }
+        // In a member of a list, `count` is that of its object.
+        let me = receiver()
+        if me >= 0 and tree.kinds[node] == Kind.PATH_EXPR {
+            let word = tree.textOf(node)
+            if countNamed(params[me].ty) == word and not params.any({ p -> p.name == word }) {
+                return countIn(ReachedPart(me, [], params[me].ty, "self"), node, word)
             }
         }
         let at = reached(node, node) ?? return null
@@ -730,6 +752,36 @@ internal class ClauseReader(
         return null
     }
 
+    // The object of the method, among the parameters, or -1.
+    fun receiver(): Int {
+        for i in 0..<params.count {
+            if params[i].name == "self" {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // The field `name` of the object of the method, by its name alone; null
+    // when it has none, or when `why` says what is wrong with it.
+    fun ownField(name: String, whole: Int): ReachedPart? {
+        let me = receiver()
+        if me < 0 {
+            return null
+        }
+        let found = fieldOf(params[me].ty, name)
+        if found.index < 0 {
+            if found.why != "" and not found.why.startsWith(NO_SUCH) {
+                refuse(whole, "`$name` ${found.why}", if found.help == "" then CLAUSE_HELP else found.help)
+            }
+            return null
+        }
+        if isOld and not params[me].isInout {
+            return notReached(whole, "`$name` never changes, so `old` says nothing of it", OLD_HELP)
+        }
+        return ReachedPart(me, [found.index], found.ty, name)
+    }
+
     // The parameter or the result `node` names, or the field it reads, in
     // `whole`.
     fun reached(node: Int, whole: Int): ReachedPart? {
@@ -764,7 +816,7 @@ internal class ClauseReader(
                 return notReached(whole, "`$name` is `lazy`: a clause that names it would evaluate it", "name a parameter that is not `lazy`")
             }
             if isOld and not p.isInout {
-                return notReached(whole, "`$name` never changes, so `old` says nothing of it", "`old` is for an `inout` parameter: write the name alone")
+                return notReached(whole, "`$name` never changes, so `old` says nothing of it", OLD_HELP)
             }
             return ReachedPart(i, [], p.ty, name)
         }
@@ -777,7 +829,16 @@ internal class ClauseReader(
             }
             return ReachedPart(-1, [], result ?? return null, name)
         }
-        refuse(whole, "a clause names the function's parameters, and `$name` is not one")
+        let own = ownField(name, whole)
+        if own != null or why != "" {
+            return own
+        }
+        let what = match {
+            name == "self"  -> "`self` is named in a clause of a method or an extension, not yet of a member of a trait"
+            receiver() >= 0 -> "a clause names the function's parameters and the fields of its object, not `$name`"
+            else            -> "a clause names the function's parameters, and `$name` is not one"
+        }
+        refuse(whole, what)
         return null
     }
 }
@@ -805,11 +866,27 @@ extend Collector {
         let all = unreadClauses
         unreadClauses = []
         for u in all {
-            let clauses = self.contractOf(u, program.funcs[u.func].params)
+            var params = program.funcs[u.func].params
+            let me = receiverOf(program.funcs[u.func])
+            if me != null {
+                params.add(me)
+            }
+            let clauses = self.contractOf(u, params)
             if not clauses.isEmpty {
                 program.contracts[u.func] = clauses
             }
         }
+    }
+
+    // The object of the method, which a clause names as a parameter: `self`.
+    fun receiverOf(def: FuncDef): Param? {
+        let ty = match def.kind {
+            FuncKind.Method    -> self.selfOf(def.owner)
+            FuncKind.MutMethod -> self.selfOf(def.owner)
+            FuncKind.Extension -> def.recv
+            else               -> return null
+        }
+        return Param("self", ty, -1, def.kind == FuncKind.MutMethod, false, false)
     }
 
     // The field `name` of `t`, or why a clause of `u` cannot read it.
@@ -820,7 +897,7 @@ extend Collector {
             return refuse("is not a sum a clause can state", "")
         }
         let def = program.adts[adt]
-        let m = members[adt][name] ?? return refuse("does not exist: `${def.name}` has no field of that name", "")
+        let m = members[adt][name] ?? return refuse("$NO_SUCH: `${def.name}` has no field of that name", "")
         if m.kind == MEMBER_GETTER {
             return refuse("is computed at each read, and a clause reads a field", "name the fields it is made from")
         }

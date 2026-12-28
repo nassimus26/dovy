@@ -1,0 +1,36 @@
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts_through.dovy:14:16
+   |
+14 |     print(ship(f(Order(1, ""))))
+   |                ^^^^^^^^^^^^^^^
+   |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts_through.dovy:17:16
+   |
+17 |     print(ship(g(Order(1, ""))))
+   |                ^^^^^^^^^^^^^^^
+   |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts_through.dovy:18:16
+   |
+18 |     print(ship(await async { Order(3, "") }))
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts_through.dovy:21:16
+   |
+21 |     print(ship(h(Order(1, ""))))
+   |                ^^^^^^^^^^^^^^^
+   |
+help: `pay` gives it
+error: `ship` needs `Paid` on `o`, which is not known here
+  --> named_facts_through.dovy:26:16
+   |
+26 |     print(ship(early(Order(1, ""))))
+   |                ^^^^^^^^^^^^^^^^^^^
+   |
+help: `pay` gives it
+error: could not compile `named_facts_through`: 5 errors

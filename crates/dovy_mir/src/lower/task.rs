@@ -319,8 +319,9 @@ impl FnLower<'_, '_> {
             self.assign(again, Rvalue::Use(no));
             let (head, wait, done) = (self.new_block(), self.new_block(), self.new_block());
             self.term_to(Terminator::Goto(head), head);
-            let ok = self.expr(body);
-            let ok = self.op(ok, MTy::I8);
+            // What a check makes is let go of before the wait: the next
+            // check makes its own.
+            let ok = self.condition(body);
             self.term_to(Terminator::Branch { cond: ok, then: done, els: wait }, wait);
             self.park_in_wait(me, key, again, head, done);
             return Val::None;

@@ -76,6 +76,10 @@ pub(crate) struct Incr {
     /// The functions whose bodies are being checked, innermost last, and
     /// of each those whose word it read (32.6).
     pub running: Vec<(FuncId, Vec<FuncId>)>,
+    /// The diagnostics of the bodies checked so far, in the order they were
+    /// done: those of a body checked while another was being checked are
+    /// not the other's.
+    pub made: Vec<Diagnostic>,
     /// The functions that call themselves, by others or not, each with the
     /// first of its cycle to be checked: they say nothing of their results.
     pub cycles: std::collections::HashMap<FuncId, FuncId>,
@@ -191,6 +195,11 @@ pub struct Session {
     scopes: Vec<crate::ProjectScope>,
     /// Checking a C library (chapter 15.2), which has no `fun main`.
     pub library: bool,
+    /// Nothing is built from the checks: which operations cannot fail is
+    /// found only while a file says `@NoFail`.
+    pub only_checks: bool,
+    /// Whether the last check left that out.
+    left_out: bool,
     /// The files that may be scripts (chapter 18.7), parsed as snippets.
     scripts: Vec<bool>,
     /// Check the test view (chapter 19.2) instead of the program: test
@@ -256,6 +265,21 @@ impl Session {
                     self.parses.push((h, p));
                 }
             }
+        }
+        if self.only_checks {
+            let marked =
+                crate::facts_report::marks_no_fail(files.iter().copied().zip(self.parses.iter().map(|p| &p.1)));
+            if marked {
+                crate::facts_report::prove_checks();
+                if self.left_out {
+                    self.cache.clear();
+                    self.effects.clear();
+                    self.solved = None;
+                }
+            } else {
+                crate::facts_report::only_check();
+            }
+            self.left_out = !marked;
         }
         let prelude = self.prelude.get_or_insert_with(crate::prelude).clone();
         let mut all: Vec<Parse> = self.parses.iter().map(|(_, p)| p.clone()).collect();

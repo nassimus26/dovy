@@ -287,7 +287,7 @@ fun main(): Result<Unit, String> {
 }
 ```
 
-`fact` is followed by its name, what it is given if anything, the type or the trait its values have after `on` (left out, it is a fact of any type), and what it speaks of after `depends`. The compiler carries facts with the value through `let`, `if`, `match`, `?`, collections, lambdas and `copy`, the way it carries a narrowed nullable type. Facts cost nothing at run time: they exist only in the compiler. A fact declared this way is an opaque condition of [chapter 32](32-facts.md#327-opaque-conditions), which gives the rules every kind of fact follows, narrowing and conditions on numbers included.
+`fact` is followed by its name, what it is given if anything, the type or the trait its values have after `on` (left out, it is a fact of any type), and what it speaks of after `depends`. The compiler carries facts with the value through `let`, `if`, `match`, `?`, collections, lambdas and what they give, tasks and `copy`, the way it carries a narrowed nullable type. Facts cost nothing at run time: they exist only in the compiler. A fact declared this way is an opaque condition of [chapter 32](32-facts.md#327-opaque-conditions), which gives the rules every kind of fact follows, narrowing and conditions on numbers included.
 
 The rules for facts:
 

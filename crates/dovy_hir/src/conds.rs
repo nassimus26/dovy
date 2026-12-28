@@ -198,36 +198,34 @@ pub(crate) const NOT_BOUNDS: &str = "a condition on a float compares `it` with c
 
 /// What a type with a condition is told where this stage does not check it.
 pub(crate) const UNCHECKED: &str = "for now a type with a condition is the whole type of a parameter or of the result of a \
-     top-level function, of a `let` or `var` that is given its value, or of a field of a value or a class that no \
-     annotation builds or changes (32.16)";
+     top-level function, of a `let` or `var` that is given its value, or of a field (32.16)";
 
-/// The annotations that change nothing of the fields of the type, or of the
-/// field, that they are on.
-const SAYING: &[&str] = &[
-    "AsObject",
-    "Data",
-    "Deprecated",
-    "Derive",
-    "Experimental",
-    "Hidden",
-    "Id",
-    "Key",
-    "MustUse",
-    "Name",
-    "Positional",
-    "Skip",
-    "Strict",
-    "Suppress",
-    "When",
-];
+/// Whether the fields of the type are kept in the columns of a `@Soa`,
+/// public lists where any code can write an element (32.2).
+pub(crate) fn columns(decl: &SyntaxNode) -> bool {
+    decl.children()
+        .filter(|n| n.kind() == ANNOTATION)
+        .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Soa"))
+}
 
-/// Whether an annotation on the declaration may have the compiler make or
-/// change the values of its fields.
-pub(crate) fn made(decl: &SyntaxNode) -> bool {
-    decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
-        let name = a.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string());
-        !SAYING.contains(&name.unwrap_or_default().as_str())
-    })
+/// The type `ty`, as written, with the type its alias stands for, for what
+/// is generated from the text of a declaration: a column, a query, a copy
+/// from one type to another. An alias with type parameters is left.
+pub(crate) fn unaliased(files: &[dovy_syntax::Parse], ty: &str) -> String {
+    let mut out = ty.trim().to_string();
+    for _ in 0..8 {
+        let base = out.trim_end_matches('?').trim();
+        let named = |d: &SyntaxNode| {
+            d.kind() == TYPE_ALIAS
+                && d.children().all(|n| n.kind() != TYPE_PARAMS)
+                && d.children().any(|n| n.kind() == NAME && n.text() == base)
+        };
+        let Some(alias) = files.iter().find_map(|f| f.tree().decls().find(named)) else { break };
+        let Some(t) = alias.children().find(|n| crate::collect::is_type_node(n.kind())) else { break };
+        let (t, nullable) = (t.text().to_string().trim().to_string(), out.ends_with('?'));
+        out = if nullable && !t.ends_with('?') { format!("{t}?") } else { t };
+    }
+    out
 }
 
 /// What the condition `node`, on a type `base`, says.
