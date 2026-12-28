@@ -381,7 +381,7 @@ pub class Migrator(
             }
         }
         let all = load()?
-        let expected = expectedOf(all.filter { it.kind == Kind.Versioned and active(it) })
+        let expected = expectedOf(all.filter { it.kind == Kind.Versioned and active(it) }, driver().dialect())
         let live = dialect().liveColumns(driver(), expected.tables.keys)?
         for p in compare(expected, live) {
             problems.add(p)
@@ -562,7 +562,7 @@ fun modelsRefused(name: String): DbError =
     DbError(DbErrorKind.Driver, "$name changes Dovy-DB's documents or another of its models: apply it on the embedded database with the `dovydb_migrate` package")
 
 fun runSql(d: any Driver, text: String): Result<Unit, DbError> {
-    for statement in statements(text) {
+    for statement in statements(text, d.dialect()) {
         if sql.reads(statement) {
             d.query(statement, [])?
         } else {
