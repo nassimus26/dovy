@@ -1,0 +1,7 @@
+warning: `Unmarked.place` has no transaction, and `Orders.place`, which it replaces, has one
+  --> transactional_override.dovy:21:22
+   |
+21 |     pub override fun place(n: Int): Result<Int> = Ok(n + 1)
+   |                      ^^^^^
+   |
+help: mark it `@Transactional`, or `@Transactional(propagation = Propagation.Supports)` to start none
