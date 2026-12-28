@@ -642,10 +642,18 @@ fn read(
             let text_only = effect == Effect::Alloc && !ends.bare && matches!(block.term, Terminator::Fail { .. });
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
-                if effect != Effect::Fail
-                    && let Some(all) = ends.lambdas.get(i).and_then(|l| l.get(&(b, k)))
-                {
-                    mine.extend(all.iter().map(|g| (Step::LetGo(*g), s.loc)));
+                if effect != Effect::Fail {
+                    let locked = effect == Effect::Park && f.marks.lock.as_ref().is_some_and(|l| !l.parks);
+                    let own = (locked || f.marks.held(effect).is_some()).then_some(&ends.lambdas.promised);
+                    let mut all: Vec<FuncId> = Vec::new();
+                    for from in [Some(&ends.lambdas.all), own].into_iter().flatten() {
+                        for g in from.get(i).and_then(|l| l.get(&(b, k))).into_iter().flatten() {
+                            if !all.contains(g) {
+                                all.push(*g);
+                            }
+                        }
+                    }
+                    mine.extend(all.into_iter().map(|g| (Step::LetGo(g), s.loc)));
                 }
                 match &s.kind {
                     Stmt::Call { callee, args, .. } => match callee {

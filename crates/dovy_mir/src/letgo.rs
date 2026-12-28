@@ -63,7 +63,7 @@ pub(crate) struct LetGo<'a> {
     /// The program has no heap (`freestanding`).
     pub(crate) bare: bool,
     /// What each function lets go of with a lambda.
-    pub(crate) lambdas: crate::lambdas::Ends,
+    pub(crate) lambdas: crate::lambdas::Found,
 }
 
 impl<'a> LetGo<'a> {
@@ -81,8 +81,13 @@ impl<'a> LetGo<'a> {
         let keeps: HashSet<FuncId> =
             program.functions.iter().enumerate().filter(|(_, f)| swaps(f)).map(|(i, _)| FuncId(i as u32)).collect();
         let bodies = program.functions.iter().map(|f| Body::new(f, &keeps)).collect();
-        let mut out =
-            LetGo { program, bodies, gives: vec![true; program.functions.len()], bare: false, lambdas: Vec::new() };
+        let mut out = LetGo {
+            program,
+            bodies,
+            gives: vec![true; program.functions.len()],
+            bare: false,
+            lambdas: Default::default(),
+        };
         // Taken to be so until one of what it returns is not.
         loop {
             let mut changed = false;
