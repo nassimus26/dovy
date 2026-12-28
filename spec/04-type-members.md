@@ -175,7 +175,7 @@ The guard runs on every write, including the value passed to the constructor. Ca
 
 A write is an assignment, alone or in one that takes a tuple apart (`(p.age, n) = (38, 1)`), a change by a function that takes the field `inout` (`birthday(&p.age)`), a write by reflection (`x.set(field, 37)`, `reflect(p).set("age", 37)`), and a change of a part of the field: `c.pair.0 = 9`, `c.point.x += 1`, `c.list.add(1)`, `c.map["a"] = 1`. For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole. The copy is made last, after the index, the arguments and the right side are computed: in `c.map["a"] = c.next()`, what `next()` changes in `c.map` is kept. A guard that fails leaves the field as it was.
 
-This has a cost for a collection: each change of a guarded `List`, `Map` or `Set` copies it. To make many changes, make them in a `var` and assign it once:
+This has a cost for a collection: each change of a guarded `List`, `Map` or `Set` copies it, and `dovy check --costs` ([33.1](33-costs-states-compatibility.md#331-costs-made-visible)) names the copy. To make many changes, make them in a `var` and assign it once:
 
 ```kotlin
 var names = team.names

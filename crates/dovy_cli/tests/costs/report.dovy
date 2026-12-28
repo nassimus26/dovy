@@ -187,3 +187,24 @@ fun below(n: Int): Port {
 }
 
 pub fun belowTwice(): Int = below(3) + below(80)
+
+class Team(pub var names: List<String> = [], pub var ages: Map<String, Int> = [:]) {
+    set names(x) {
+        field = x
+    }
+    set ages(x) {
+        field = x
+    }
+}
+
+fun guarded(team: Team, name: String) {
+    team.names.add(name)
+    team.ages[name] = 1
+    team.ages.remove(name)
+    var names = team.names
+    for i in 0..<3 {
+        team.names.add(name)
+        names.add(name)
+    }
+    team.names = names
+}
