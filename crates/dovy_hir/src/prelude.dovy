@@ -4274,6 +4274,22 @@ pub fun timeout<T>(limit: Duration, body: () -> T): T? {
     return null
 }
 
+// Runs `body` until it would wait: null if it had to. What needs no wait,
+// such as the read of bytes that have arrived, is done, however busy the
+// machine is.
+pub fun __withoutWaiting<T>(body: () -> T): T? {
+    var out = List<T>()
+    let timer = armTimeout(1 << 62)
+    fireTimeout(timer)
+    let failure = runCaught { out.add(body()) }
+    disarmTimeout(timer)
+    let f = failure ?? return out[0]
+    if not isTimeout(f, timer) {
+        raise(f)
+    }
+    return null
+}
+
 // `timeout` on a test clock: the timer is armed far ahead, and the clock
 // fires it when it is moved to the limit.
 fun __timeoutOnClock<T>(clock: ClockState, limit: Duration, body: () -> T): T? {
