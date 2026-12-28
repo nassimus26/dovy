@@ -892,11 +892,19 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Found {
     let mut given: Vec<BTreeSet<Given>> = vec![BTreeSet::new(); program.functions.len()];
     // Where each does.
     let mut places: Vec<BTreeSet<((usize, usize), Given)>> = vec![BTreeSet::new(); program.functions.len()];
+    // Those that let go of what a block holds: nothing holds that block.
+    let drops: HashSet<FuncId> = program.type_infos.iter().filter_map(|t| t.drop).collect();
     let mut add = |flow: &mut Flow, given: &mut Vec<BTreeSet<Given>>, f: FuncId, at, slot: Slot| {
         for o in flow.origins(f, slot) {
             if let Origin::Param(g, k, inside, len) = o
                 && g == f
             {
+                // Who called holds what it only lent until the call is over.
+                let me = &program.functions[f.0 as usize];
+                let lent = |l: &LocalId| !me.given.contains(l) && !me.by_ref.iter().any(|(r, _)| r == l);
+                if !drops.contains(&f) && me.params.get(k).is_some_and(lent) {
+                    continue;
+                }
                 given[f.0 as usize].insert((k, inside, len));
                 places[f.0 as usize].insert((at, (k, inside, len)));
                 continue;
@@ -936,7 +944,7 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Found {
                         for (n, inside, len) in given[g.0 as usize].clone() {
                             let Some(slot) = flow.argument(g, n, inside, len, args) else { continue };
                             let Some(Operand::Copy(p) | Operand::Addr(p)) = args.get(n) else { continue };
-                            if last.may_end(me, (b, k), &value_at(slot, p, word)) {
+                            if values_at(program, slot, p).iter().any(|p| last.may_end(me, (b, k), p)) {
                                 add(&mut flow, &mut given, me, (b, k), slot);
                             }
                         }
@@ -975,7 +983,7 @@ pub(crate) fn ends(program: &Program, last: &LetGo) -> Found {
                 for (me, at, args) in callers.get(&g).into_iter().flatten() {
                     let Some(slot) = flow.argument(g, n, inside, len, args) else { continue };
                     let Some(Operand::Copy(p) | Operand::Addr(p)) = args.get(n) else { continue };
-                    if !last.may_end(*me, *at, &value_at(slot, p, word)) {
+                    if !values_at(program, slot, p).iter().any(|p| last.may_end(*me, *at, p)) {
                         continue;
                     }
                     for o in flow.origins(*me, slot) {
@@ -1004,9 +1012,16 @@ fn promises(f: &crate::Function) -> bool {
 }
 
 /// The place of the block of the function value at `slot`, near `p`, or of
-/// what holds some.
-fn value_at((base, offset, len): Slot, p: &Place, word: u32) -> Place {
-    Place { base, offset: if len > 0 { offset } else { offset + word }, ..*p }
+/// what holds some: each reference of a whole value, as an enum has it after
+/// the number of its case.
+fn values_at(program: &Program, (base, offset, len): Slot, p: &Place) -> Vec<Place> {
+    if let crate::MTy::Agg(layout) = p.ty
+        && (base, offset, len) == (p.base, p.offset, program.size_of(p.ty))
+    {
+        let refs = program.layouts[layout.0 as usize].refs.iter().filter(|r| r.kind != crate::RcKind::Str);
+        return refs.map(|r| Place { offset: offset + r.offset, ..*p }).collect();
+    }
+    vec![Place { base, offset: if len > 0 { offset } else { offset + program.ptr_bytes }, ..*p }]
 }
 
 /// The functions a call in `f` runs. What a collection holds is let go of by

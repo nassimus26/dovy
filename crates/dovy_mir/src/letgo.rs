@@ -18,6 +18,7 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
+use crate::held::Safe;
 use crate::{
     Base, BinOp, Callee, Const, FuncId, Function, LocalId, Operand, Place, Program, RuntimeFn, Rvalue, Stmt, Terminator,
 };
@@ -27,6 +28,9 @@ use crate::{
 enum From {
     /// What this place holds.
     Place(Place),
+    /// What this place held, which is written right after: its reference
+    /// goes with it.
+    Moved(Place),
     /// The result of this function.
     Call(FuncId),
     /// A reference the fiber holds too.
@@ -53,6 +57,8 @@ struct Body {
     shown: HashSet<LocalId>,
     /// The parameters whose references the caller keeps.
     lent: HashSet<LocalId>,
+    /// The releases that end nothing ([`crate::held`]), once asked for.
+    safe: OnceCell<Safe>,
 }
 
 pub(crate) struct LetGo<'a> {
@@ -104,15 +110,22 @@ impl<'a> LetGo<'a> {
         }
     }
 
+    fn safe(&self, f: usize) -> &Safe {
+        self.bodies[f]
+            .safe
+            .get_or_init(|| crate::held::safe(self.program, &self.program.functions[f], &self.bodies[f].failing))
+    }
+
     /// Whether the release of what is at `p`, statement `k` of the block `b`
     /// of `f`, may end an object.
     pub(crate) fn may_end(&self, f: FuncId, (b, k): (usize, usize), p: &Place) -> bool {
         let i = f.0 as usize;
+        let func = &self.program.functions[i];
         !self.bodies[i].failing[b]
+            && !self.safe(i).has((b, k), p)
             && match p.base {
                 Base::Local(l) => {
                     // A local whose reference was moved holds nothing.
-                    let func = &self.program.functions[i];
                     let body = &self.bodies[i];
                     let from = || body.from.get_or_init(|| came_from(func, &body.failing));
                     !self.local(i, l, p.offset, &mut Vec::new())
@@ -143,6 +156,10 @@ impl<'a> LetGo<'a> {
         if body.held.contains(&l) {
             return true;
         }
+        // The place it was read from holds something else since.
+        if self.safe(f).owners.contains(&(l, offset)) {
+            return false;
+        }
         let writes = body.given.get(&l).into_iter().flatten();
         let mut any = body.lent.contains(&l);
         for (at, whole, from) in writes {
@@ -154,6 +171,8 @@ impl<'a> LetGo<'a> {
                 From::Held => true,
                 From::New => false,
                 From::Call(g) => self.gives[g.0 as usize],
+                From::Moved(Place { base: Base::Local(m), offset: o, .. }) => self.local(f, *m, o + offset - at, seen),
+                From::Moved(_) => false,
                 From::Place(q) => {
                     let inside = q.offset + offset - at;
                     kept(q.base, inside)
@@ -231,7 +250,12 @@ impl Body {
             }
         };
         let (mut emptied, mut shown) = (HashSet::new(), HashSet::new());
-        for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        for (s, next) in
+            f.blocks.iter().flat_map(|b| b.stmts.iter().zip(b.stmts.iter().skip(1).map(Some).chain([None])))
+        {
+            let loaded = |from: &Place| {
+                if next.is_some_and(|n| replaces(&n.kind, from)) { From::Moved(*from) } else { From::Place(*from) }
+            };
             let used = match &s.kind {
                 Stmt::Assign(_, rv) => crate::moved::operands(rv),
                 Stmt::Call { args, .. } => args.iter().collect(),
@@ -248,9 +272,9 @@ impl Body {
                         emptied.insert(l);
                     }
                 }
-                Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) => put(to, true, From::Place(*from)),
+                Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) => put(to, true, loaded(from)),
                 Stmt::Assign(to, _) => put(to, true, From::New),
-                Stmt::Copy { dst, src } => put(dst, false, From::Place(*src)),
+                Stmt::Copy { dst, src } => put(dst, false, loaded(src)),
                 Stmt::Call { dest, callee, args } => {
                     if let Callee::Func(g) = callee
                         && keeps.contains(g)
@@ -293,13 +317,19 @@ impl Body {
             }
         }
         let lent = f.params.iter().filter(|p| !f.given.contains(p)).copied().collect();
-        Body { from: OnceCell::new(), failing, kept, given, held, emptied, shown, lent }
+        Body { from: OnceCell::new(), safe: OnceCell::new(), failing, kept, given, held, emptied, shown, lent }
     }
+}
+
+/// Whether `s` writes all of `at`.
+pub(crate) fn replaces(s: &Stmt, at: &Place) -> bool {
+    let (Stmt::Assign(to, _) | Stmt::Copy { dst: to, .. }) = s else { return false };
+    (to.base, to.offset, to.ty) == (at.base, at.offset, at.ty)
 }
 
 /// The blocks that go on to each block of `f`, among those reached when
 /// nothing failed.
-fn came_from(f: &Function, failing: &[bool]) -> Vec<Vec<usize>> {
+pub(crate) fn came_from(f: &Function, failing: &[bool]) -> Vec<Vec<usize>> {
     let mut out = vec![Vec::new(); f.blocks.len()];
     for (b, block) in f.blocks.iter().enumerate().filter(|(b, _)| !failing[*b]) {
         match &block.term {

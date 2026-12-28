@@ -11,7 +11,7 @@ use dovy_hir::{ExprId, ExprKind, FnMarks, Ty};
 
 use super::closure::Slot;
 use super::{FnLower, Lower};
-use crate::effects::{Held, Known, Lock, Marks, What};
+use crate::effects::{Held, Known, ListOp, Lock, Marks, What};
 use crate::{FuncId, Function, LocalId, MTy, Operand, Place, TypeInfoId};
 
 /// What a reference let go of was to.
@@ -52,8 +52,25 @@ impl Lower<'_> {
             parks: parks.then(|| def.name.clone()),
             lock,
             object: self.object_of(f),
+            list: self.list_op(f),
             ..Marks::default()
         }
+    }
+
+    /// What `f` does with the elements, when it is an operation of `List`.
+    fn list_op(&self, f: hir::FuncId) -> Option<ListOp> {
+        let def = self.hir.func(f);
+        let hir::FuncKind::Method { adt, .. } = def.kind else { return None };
+        if def.span.file != self.hir.prelude_file || self.hir.adt(adt).name != "List" {
+            return None;
+        }
+        Some(match def.name.rsplit('.').next()? {
+            "get" | "getUnchecked" => ListOp::Get,
+            "set" | "__setUnchecked" => ListOp::Set,
+            "add" | "addAll" | "insert" | "reserve" => ListOp::Moves,
+            "swap" | "sort" | "sortBy" | "sortDescending" | "sortWith" => ListOp::Sorts,
+            _ => return None,
+        })
     }
 
     /// The class with a lock whose method `f` is.
