@@ -18,6 +18,14 @@ fn arg_text(cx: &Cx, f: Option<crate::FuncId>) -> Option<String> {
     }
 }
 
+/// Whether a use of `@Transactional` runs its method in a transaction
+/// whatever its caller does: `Supports`, `NotSupported` and `Never` do not.
+pub(crate) fn has_transaction(cx: &Cx, u: &crate::AnnotationUse) -> bool {
+    let ann = &cx.hir.annotation_defs[u.ann.0 as usize];
+    let given = ann.params.iter().position(|p| p.name == "propagation").and_then(|k| arg_text(cx, u.args.get(k).copied()));
+    !given.is_some_and(|p| ["Supports", "NotSupported", "Never"].contains(&p.trim().rsplit('.').next().unwrap_or("")))
+}
+
 pub(crate) fn transactional(cx: &mut Cx) {
     for a in 0..cx.hir.adts.len() {
         let id = AdtId(a as u32);
@@ -75,11 +83,6 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
     let arg = |p: &str| ann.params.iter().position(|x| x.name == p).and_then(|k| arg_text(cx, u.args.get(k).copied()));
     let propagation = arg("propagation").unwrap_or_else(|| "Propagation.Required".into());
     let read_only = arg("readOnly").unwrap_or_else(|| "false".into());
-    if propagation.ends_with("RequiresNew") {
-        return Err(
-            "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`".into()
-        );
-    }
     // `isolation` and `timeout` go to the runner only when they are given,
     // so that the text made names nothing the file may have hidden.
     let mut asked = String::new();

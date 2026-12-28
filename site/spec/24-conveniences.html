@@ -1675,6 +1675,7 @@ fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
 <p>The loaded paths flow through <code>let</code>, <code>if</code>, <code>match</code> and collections like a narrowed nullable type does (2.9), and <code>copy</code> keeps them.</p>
 <p><code>load(c, "orders")</code> reads the orders again: what was loaded below them, their lines, is loaded again only when the path names it, and the other relations of <code>c</code> stay.</p>
 <p>A repository written by hand, such as one that keeps its rows in a list for a test, promises the same: what it gives in place of <code>insert</code>, <code>save</code>, <code>load</code> or a method with <code>@Load</code> is tested where the method returns, unless the compiler knows it has the relations, and a row without one stops the program there, naming the method and the relation.</p>
+<p>Where the row given holds an empty list, nothing tells which relations its rows would have had, so the rows given in its place need all of theirs.</p>
 <p><strong>Writing.</strong> Values are immutable, so a change is a new value: <code>customers.save(c.copy(name = "Ada"))</code>.</p>
 <p>A value read from the database carries a snapshot of the columns it was read with, and <code>save</code> updates only the columns that differ, and only when something differs; a value never read (no snapshot) is inserted.</p>
 <p>A <code>@Version</code> field makes the update optimistic: it adds <code>where version = ?</code>, increments the field, and returns <code>Err(Conflict)</code> when another writer got there first.</p>
@@ -1930,6 +1931,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <p><code>isolation</code> asks for a level, such as <code>Isolation.Serializable</code>. If the database cannot give it, the function returns an error and nothing runs.</p>
 <p><code>timeout</code> stops the function when it takes too long, and undoes its changes.</p>
 <p>When a function called inside another's transaction fails, everything is undone, even if the caller ignores the error. With <code>Propagation.Nested</code>, only the part that failed is undone.</p>
+<p>With <code>Propagation.RequiresNew</code>, the function has a transaction of its own, on a second connection: what it saves stays, even if the caller is undone.</p>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Parameter</th><th>Values</th><th>Default</th></tr>
@@ -1946,6 +1948,12 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <li><strong>A method that joined and failed dooms the transaction.</strong> <code>Required</code>, <code>Mandatory</code> and <code>Supports</code> run inside the caller's transaction, so when such a method returns <code>Err</code>, fails, is cancelled or runs past its <code>timeout</code>, part of its work is in it.<details class="more"><summary>Read more</summary>
 <p>The caller may handle the error and go on, but the transaction can then only roll back: its commit is an <code>Err</code> that says which error doomed it and keeps that error's kind, so that <code>@Retry</code> sees a conflict. Half of a failed method's work is never kept.</p>
 <p>A method whose failure its caller means to survive is <code>Nested</code>. A joined method refused before its body ran (its <code>isolation</code>, a missing transaction) did nothing, and dooms nothing.</p>
+</details></li>
+<li><strong>Outside means on a second connection.</strong> <code>RequiresNew</code> and <code>NotSupported</code> called inside a transaction leave it open on its connection and run on another, which a pool gives or the driver opens; it is given back when the method ends, and the caller's transaction goes on.<details class="more"><summary>Read more</summary>
+<p>Such a method does not see what the caller has not committed, and what it commits stays though the caller rolls back; its failure does not touch the caller's transaction. Its events, <code>afterCommit</code> and <code>afterRollback</code> are its own, those of <code>NotSupported</code> at once.</p>
+<p>The caller cannot go on before the method returns, so no wait in it is without end: when the pool gives no second connection within its <code>patience</code> (5 seconds unless the pool says otherwise), when the pool has a <code>size</code> of 1, or when the database has one connection only (SQLite in memory), the call is an error, and the method does not run.</p>
+<p>A row the caller's transaction holds is an error of the kind <code>Conflict</code> after the same time. SQLite has one writer at a time: a write there is that error once the caller has written, so on SQLite call such a method first, or use <code>Nested</code>.</p>
+<p>Each caller inside a transaction uses two connections: give the pool more than the callers that may run together.</p>
 </details></li>
 <li><strong>A transaction the database ended is over.</strong> MySQL rolls the whole transaction back at a deadlock, and commits it before a <code>create table</code> or another change of the schema, even one that then fails; SQLite rolls it back at <code>insert or rollback</code>.<details class="more"><summary>Read more</summary>
 <p>A caller that drops that error writes nothing more: every statement after it is the same error, and so is the commit. A commit the database refuses is rolled back, and its error returned.</p>
@@ -1979,14 +1987,16 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>@Transactional</code> is implemented on methods of a class with a <code>sql.Database</code> field: the method's body moves to a private <code>__tx_&lt;name&gt;</code> and the method runs it through <code>Database.run</code>, so calls from inside the class go through the transaction too.</p>
-<p><code>Required</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
+<p><code>Required</code>, <code>RequiresNew</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors.</p>
 <p><code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it. <code>isolation</code> and <code>timeout</code> are applied.</p>
 <p>PostgreSQL takes the level with <code>begin</code> and MySQL just before it. SQLite and the database in memory run every transaction as serializable, unless SQLite was told to read uncommitted rows.</p>
 <p>Dovy-DB has the three levels from <code>ReadCommitted</code> up, and runs <code>ReadUncommitted</code> as <code>ReadCommitted</code>, as PostgreSQL does.</p>
 <p>A <code>Driver</code> sets the level in its <code>begin(isolation)</code>, and one without it starts transactions only at <code>Default</code>; its <code>transactionOpen()</code> says when the database ended a transaction by itself.</p>
 <p>A PostgreSQL connection, alone or in a pool, serves the next statement after a timeout, as a MySQL connection of a pool does; a MySQL connection used alone is closed. A statement of SQLite runs to its end.</p>
 <p>The pools of PostgreSQL and MySQL open a new connection in place of one the server closed: one idle for more than half a second is asked for an answer before it is used, a transaction that could not begin on a closed connection begins on another, and a statement cut off by the closing is an error, since it may have run.</p>
-<p>Nothing of a transaction ever moves to another connection. Not yet: <code>RequiresNew</code> (it needs a second connection, a compile error for now) and <code>db</code> (an unknown argument).</p>
+<p>Nothing of a transaction ever moves to another connection.</p>
+<p><code>RequiresNew</code> and <code>NotSupported</code> run on a second connection, which a <code>Driver</code> gives in its <code>another()</code> and takes back in its <code>letGo()</code>; one without <code>another</code> refuses them inside a transaction.</p>
+<p>The database in memory has it too: a row that the method and its caller both changed is the <code>Conflict</code>. Not yet: <code>db</code> (an unknown argument).</p>
 <p><code>@Retry</code> on a <code>@Transactional</code> method retries the whole transaction, a new one each time, when the error <code>isTransient</code> (<code>sql.DbError</code> is for a conflict, 40001 and 40P01), and joins an outer transaction without retrying; its <code>maxDelay</code> is not applied yet.</p>
 </details>
 <h3 id="replicating-between-databases">Replicating between databases</h3>

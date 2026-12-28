@@ -129,12 +129,20 @@ types of function values and of the methods called through a table
 two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
 11.6 the function values a call hands to a function that calls them. Nothing
 is left of the design.
+A lambda given to a locked method counts under its lock only when the method may
+call it (`Pass::called`, `LockPass.called`); `Step::Value` opens what is given to
+a function value not known. One gap is left: a parameter put in a list whose
+elements the method gives to another function value (`[f].forEach(h)`) is not
+followed, since a rule by type would refuse the methods that only keep it.
 Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
 go of) are found on the lowered program: `Effect::Park` in both `effects`
 files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
 checked program, which keeps its messages. `letgo.rs` and `letgo.dovy` say
 which releases may end an object: not one of a reference something else holds,
-nor of what a method takes out of a field and gives back. Locks of the
+nor of what a method takes out of a field and gives back. `held.rs`
+and `held.dovy` find those that are safe because the function holds another
+reference still, as in a swap by hand, and name the local that then ends the
+object instead. Locks of the
 prelude's own classes and of the generic classes of `std` are not reported on.
 A real wait under a lock is marked `@ParksLocked`; closing a socket is
 `__fsNow`, which never counts as waiting. A trait's method called on a type

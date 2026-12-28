@@ -1,0 +1,22 @@
+error: `note` runs only where `openTransaction` is bound, and it may not be here
+  --> transactional_requires.dovy:18:39
+   |
+18 |     pub fun outside(): Result<Unit> = note()
+   |                                       ^^^^^^
+   |
+help: call it inside `openTransaction.with(value) { ... }`, or mark the calling function `@Requires(openTransaction)`
+error: `note` runs only where `openTransaction` is bound, and it may not be here
+  --> transactional_requires.dovy:21:37
+   |
+21 |     pub fun never(): Result<Unit> = note()
+   |                                     ^^^^^^
+   |
+help: call it inside `openTransaction.with(value) { ... }`, or mark the calling function `@Requires(openTransaction)`
+error: `note` runs only where `openTransaction` is bound, and it may not be here
+  --> transactional_requires.dovy:24:38
+   |
+24 |     pub fun either(): Result<Unit> = note()
+   |                                      ^^^^^^
+   |
+help: call it inside `openTransaction.with(value) { ... }`, or mark the calling function `@Requires(openTransaction)`
+error: could not compile `transactional_requires`: 3 errors

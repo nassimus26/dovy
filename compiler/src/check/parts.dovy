@@ -315,7 +315,7 @@ extend FactFlow {
         if places[p].seen < 0 and places[p].named == "" {
             places[p].named = partText(body.locals[l].name, body.locals[l].ty, a.path, a.asks)
         }
-        return placeSum(p)
+        return places[p].sum
     }
 
     // The part of the value of `e` that `n` names.
@@ -400,7 +400,7 @@ extend FactFlow {
             let x = body.exprs[e]
             places[p].named = partText(textBetween(x.start, x.end), x.ty, path, n.asks)
         }
-        let sum = placeSum(p)
+        let sum = places[p].sum
         learnPart(e, path, n.asks, sum)
         return sum
     }

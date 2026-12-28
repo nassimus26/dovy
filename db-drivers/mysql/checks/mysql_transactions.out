@@ -272,3 +272,84 @@ drops: Ok(())
   server: kill 7
 slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
 usual: Err(the connection is closed)
+outside, a pool of two
+  server 9: begin
+  server 9: set first
+  server 10: set innodb_lock_wait_timeout = 1
+  server 10: set lock_wait_timeout = 1
+  server 10: begin
+  server 10: set record
+  server 10: commit
+  server 10: set innodb_lock_wait_timeout = default
+  server 10: set lock_wait_timeout = default
+  record: Ok(())
+  server 10: set innodb_lock_wait_timeout = 1
+  server 10: set lock_wait_timeout = 1
+  server 10: set note
+  server 10: set innodb_lock_wait_timeout = default
+  server 10: set lock_wait_timeout = default
+  note: Ok(())
+  server 9: set last
+  server 9: commit
+both: Ok(())
+  server 9: begin
+  server 9: set first
+  server 10: set innodb_lock_wait_timeout = 1
+  server 10: set lock_wait_timeout = 1
+  server 10: begin
+  server 10: set deeper
+  server 10: rollback
+  server 10: set innodb_lock_wait_timeout = default
+  server 10: set lock_wait_timeout = default
+  deeper: Err(a method that runs outside the open transaction needs a second connection: the pool's 2 connections were all in use for PT0.1S)
+  server 9: set last
+  server 9: commit
+deep: Ok(())
+open 2, idle 2
+outside, a pool of one
+  server 11: begin
+  server 11: set first
+  record: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  note: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  server 11: set last
+  server 11: commit
+both: Ok(())
+  server 11: begin
+  server 11: set first
+  deeper: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  server 11: set last
+  server 11: commit
+deep: Ok(())
+open 1, idle 1
+outside, one connection
+  server 12: begin
+  server 12: set first
+  server 13: set innodb_lock_wait_timeout = 5
+  server 13: set lock_wait_timeout = 5
+  server 13: begin
+  server 13: set record
+  server 13: commit
+  record: Ok(())
+  server 14: set innodb_lock_wait_timeout = 5
+  server 14: set lock_wait_timeout = 5
+  server 14: set note
+  note: Ok(())
+  server 12: set last
+  server 12: commit
+both: Ok(())
+  server 12: begin
+  server 12: set first
+  server 15: set innodb_lock_wait_timeout = 5
+  server 15: set lock_wait_timeout = 5
+  server 15: begin
+  server 15: set deeper
+  server 16: set innodb_lock_wait_timeout = 5
+  server 16: set lock_wait_timeout = 5
+  server 16: begin
+  server 16: set record
+  server 16: commit
+  server 15: commit
+  deeper: Ok(())
+  server 12: set last
+  server 12: commit
+deep: Ok(())

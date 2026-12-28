@@ -262,8 +262,11 @@ class LambdaFlow(program: Program, var last: LetGo) {
     var valuedWhat: Map<Int, List<Int>> = [:]
     // What each function calls, once asked for.
     var calls: List<Map<Int, List<LambdaCall>>?> = []
+    // Those of the functions whose references were moved when read.
+    var callsMoved: Set<Int> = Set()
     // Whether what a function lets go of may come to a `close()`.
     var closes: Set<Int> = Set()
+    var endings: Set<Int> = Set()
     var known: Map<Int, Bool> = [:]
     var blocks: Map<Int, LambdaBlock> = [:]
     // What each lambda lets go of, with the lambdas it captured.
@@ -515,11 +518,16 @@ class LambdaFlow(program: Program, var last: LetGo) {
     // The calls in the function `me` of each function they run, by
     // `statementKey`.
     fun callsOf(me: Int): Map<Int, List<LambdaCall>> {
+        let f = program.functions[me]
         let before = calls[me]
-        if before != null {
+        // Statements go once its references are moved, so the others have
+        // another place then.
+        if before != null and callsMoved.contains(me) == f.moved {
             return before
         }
-        let f = program.functions[me]
+        if f.moved {
+            callsMoved.add(me)
+        }
         var mine: Map<Int, List<LambdaCall>> = [:]
         var b = 0
         for block in f.blocks {
@@ -1277,6 +1285,13 @@ class LambdaFlow(program: Program, var last: LetGo) {
         for o in origins(f, at) {
             if originKind(o) == ORIGIN_PARAM and originFunc(o) == f {
                 let param = o % ORIGIN_OF
+                // Who called holds what it only lent until the call is over;
+                // nothing holds the block that a drop function is given.
+                let me = program.functions[f]
+                let local = me.params[originPlace(o)]
+                if not me.given.contains(local) and not byRefLocal(me, local) and not endings.contains(f) {
+                    continue
+                }
                 // A lambda does not own what a call through a value gives it.
                 if callersOf(f).isEmpty or not matter(o) {
                     continue
@@ -1371,7 +1386,7 @@ class LambdaFlow(program: Program, var last: LetGo) {
                 }
                 for call in callsOf(me)[g] ?? [] {
                     let at = argument(g, originPlace(o), originOffset(o), originLength(o), call.args) ?? continue
-                    if not last.mayEnd(me, call.b, call.k, valueAt(at, word)) {
+                    if not endsAny(me, call, g, originPlace(o), at, word) {
                         continue
                     }
                     for from in origins(me, at) {
@@ -1395,6 +1410,10 @@ class LambdaFlow(program: Program, var last: LetGo) {
     // the functions changes.
     internal fun prepare() {
         for t in program.typeInfos {
+            let drop = t.drop
+            if drop != null {
+                endings.add(drop)
+            }
             let close = t.close
             if close != null {
                 closes.add(close)
@@ -1455,6 +1474,26 @@ class LambdaFlow(program: Program, var last: LetGo) {
         return if promised.isEmpty and out.all({ all -> all.isEmpty }) then [] else out
     }
 
+    // Whether the call `call` in `me`, which gives `at` as the parameter `k`
+    // of what it calls, may end what is there: each reference of a whole
+    // value, as an enum has it after the number of its case.
+    fun endsAny(me: Int, call: LambdaCall, g: Int, k: Int, at: Asked, word: Int): Bool {
+        let p = addressed(call.args[k]) ?? copiedPlace(call.args[k])
+        if p != null {
+            match p.ty {
+                MTy.Agg(l) -> {
+                    if at.deref == p.deref and at.local == p.local and at.offset == p.offset and at.length == program.sizeOf(p.ty) {
+                        return program.layouts[l].refs.any { r ->
+                            r.kind != RcKind.Str and last.mayEnd(me, call.b, call.k, p.field(r.offset, MTy.Ptr))
+                        }
+                    }
+                }
+                else       -> {}
+            }
+        }
+        return last.mayEnd(me, call.b, call.k, valueAt(at, word))
+    }
+
     // Who gives a function what that one lets go of.
     fun findGiven(word: Int) {
         while true {
@@ -1470,7 +1509,7 @@ class LambdaFlow(program: Program, var last: LetGo) {
                     for o in wanted {
                         let length = originLength(o)
                         let at = argument(g, originPlace(o), originOffset(o), length, call.args) ?? continue
-                        if last.mayEnd(me, call.b, call.k, valueAt(at, word)) {
+                        if endsAny(me, call, g, originPlace(o), at, word) {
                             letGoAt(me, statementKey(call.b, call.k), at)
                         }
                     }
