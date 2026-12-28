@@ -482,7 +482,7 @@ extend BodyCk {
         let part = parts.remove(ask.target)
         if part != null {
             let told = self.toldOnly(testOf(ask.tmp, t, cond, start, end), cond, start, end)
-            let noted = self.noteUnmet(part, ask.tmp, t, told, cond, start, end)
+            let noted = self.noteUnmet(part, ask.tmp, t, told, ask.cond, start, end)
             if noted != null {
                 stmts.add(noted)
             }
@@ -490,12 +490,16 @@ extend BodyCk {
         let test = testOf(ask.tmp, t, cond, start, end)
         let text = "this is not ${article(cond.name)} `${cond.name}`, which meets `${cond.text}`"
         var messageId = -1
-        if cond.subject == OF_FIELDS {
+        let shows = cond.subject == OF_FIELDS or cond.isNumeric()
+        let why = if shows then self.notShown(ask.target, ask.cond) else null
+        if cond.subject == OF_FIELDS and why == null {
             messageId = self.shownParts(text, ask.tmp, cond.sums, start, end)
         } else {
             var items = [-1]
             var texts = [text]
-            if cond.isNumeric() {
+            if why != null {
+                texts = ["$text: $why"]
+            } else if cond.isNumeric() {
                 items.add(readSubject(ask.tmp, t, cond.subject, start, end))
                 texts = ["$text: $what is ", ""]
             }
