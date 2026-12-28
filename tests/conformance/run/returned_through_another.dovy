@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A local copied to another, which is then returned, while a value that
+// says itself what it holds (a `Result`, a `T?`, an enum) ends in between
+// (10.15): the object is counted for the one that returns it, and is not
+// let go of before.
+
+class Leaf(pub let n: Int) : Closeable {
+    fun close() {
+        print("close $n")
+    }
+}
+
+value Pair(a: Leaf, b: Leaf)
+
+enum Kept {
+    One(leaf: Leaf)
+    Text(s: String)
+    Nothing
+}
+
+fun made(n: Int): Result<Leaf, String> = if n > 0 then Ok(Leaf(n)) else Err("none of $n")
+
+fun kept(n: Int): Kept =
+    if n == 0 then Kept.Nothing else if n == 1 then Kept.One(Leaf(10)) else Kept.Text("text $n")
+
+fun first(n: Int): Leaf {
+    let l = Leaf(1)
+    let r = made(n)
+    let m = l
+    return m
+}
+
+fun caught(): Leaf {
+    let l = Leaf(3)
+    let r = catchFailure { Leaf(4) }
+    let m = l
+    return m
+}
+
+fun chained(n: Int): Leaf {
+    let l = Leaf(5)
+    let k = kept(n)
+    let m = l
+    let o = m
+    let p = o
+    return p
+}
+
+fun early(n: Int): Leaf? {
+    let l = Leaf(6)
+    let r = made(n)
+    if n > 1 {
+        let m = l
+        return m
+    }
+    let k = kept(n)
+    let m: Leaf? = l
+    return m
+}
+
+fun text(n: Int): String {
+    let s = "a text of $n, long enough to be on the heap"
+    let r = made(n)
+    let t = s
+    return t
+}
+
+fun turned(n: Int): Leaf {
+    var l = Leaf(7)
+    let r = made(n)
+    let m = l
+    l = Leaf(8)
+    let o = m
+    return o
+}
+
+fun paired(n: Int): Pair {
+    let l = Leaf(9)
+    let k = kept(n)
+    let m = l
+    let p = Pair(m, l)
+    let q = p
+    return q
+}
+
+fun put(place: inout Leaf, other: Leaf): Leaf {
+    let old = place
+    return old
+}
+
+fun through(n: Int): Leaf {
+    var a = Leaf(11)
+    let b = put(&a, Leaf(12))
+    let r = made(n)
+    let c = b
+    return c
+}
+
+fun main() {
+    for n in 0..<3 {
+        print("first ${first(n).n}")
+        print("chained ${chained(n).n}")
+        print("early ${early(n)?.n ?? 0}")
+        print(text(n))
+        print("turned ${turned(n).n}")
+        print("paired ${paired(n).a.n}")
+        print("through ${through(n).n}")
+    }
+    print("caught ${caught().n}")
+}
