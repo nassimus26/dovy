@@ -329,6 +329,9 @@ pub class SqliteDriver(pub connection: Connection) : Driver {
 
     pub fun returnsKeys(): Bool = false
 
+    // `insert or rollback`, and some errors (a full disk), end it.
+    override fun transactionOpen(): Bool = not connection.autocommit
+
     override fun dialect(): String = "sqlite"
 
     // SQLite's transactions are serializable, whatever level is asked,

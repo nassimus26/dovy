@@ -272,6 +272,10 @@ pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: D
 
     pub fun end(d: any Driver, transactional: Bool, commit: Bool): Result<Unit, DbError> {
         let done = if transactional then d.execute(if commit then "commit" else "rollback", []) else Ok(Exec(0))
+        // A commit refused leaves SQLite in the transaction.
+        if commit and done.ok() == null and d.transactionOpen() {
+            _ = d.execute("rollback", [])
+        }
         release(d)?
         done?
         return Ok(())

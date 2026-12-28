@@ -18,6 +18,9 @@ internal fun tlsError(e: TlsError): DbError = driverError("tls: ${e.message}")
 // The connection's bytes, over TCP, or TLS once the server accepts it.
 internal class Transport(internal tcp: TcpStream) {
     var secure: TlsStream? = null
+    // Set once a read or a write failed, or the server said what this
+    // driver does not know: what comes next cannot be trusted.
+    internal var broken = false
     var buffer: Bytes = Bytes.empty()
     var at = 0
 
@@ -35,6 +38,14 @@ internal class Transport(internal tcp: TcpStream) {
     }
 
     internal fun write(data: Bytes): Result<Unit, DbError> {
+        let done = written(data)
+        if done.ok() == null {
+            broken = true
+        }
+        return done
+    }
+
+    fun written(data: Bytes): Result<Unit, DbError> {
         let s = secure
         if s != null {
             match s.write(data) {
@@ -50,6 +61,14 @@ internal class Transport(internal tcp: TcpStream) {
 
     // Read until `count` bytes past `at` are buffered.
     internal fun fill(count: Int): Result<Unit, DbError> {
+        let done = filled(count)
+        if done.ok() == null {
+            broken = true
+        }
+        return done
+    }
+
+    fun filled(count: Int): Result<Unit, DbError> {
         while buffer.count - at < count {
             let s = secure
             var got = Bytes.empty()
