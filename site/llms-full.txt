@@ -1138,6 +1138,8 @@ fun main() {
 open 8080
 ```
 
+A type of another package is named by its path: `n is ports.Port`, and the arm `ports.Port ->`. On a route of a controller, a request that breaks a `requires` is answered with a 400 that says what it broke, and the route is not called.
+
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
 
 Or which case of an enum a value is, and of which type an object is:
@@ -4143,6 +4145,8 @@ match value {
 - All alternatives in `a | b` must bind the same names with the same types.
 - A guard `if cond` may use the names the pattern binds.
 - The value of a `match` joins the types of its arms. An arm that is an empty `[]` or `[:]` takes the type of the other arms, so `match n { 0 -> [], _ -> [n, n] }` needs no written type (`run/empty_branch_literals.dovy`).
+
+A path may name a type of another package, or one declared inside another type: `e is sql.DbError`, the arm `ports.Port ->`, `geo.Point(x, y) ->`.
 
 Patterns are also used in `let`, in `for` and after `is`:
 

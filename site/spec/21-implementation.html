@@ -274,6 +274,7 @@
 <li>an <code>inout</code> place is reached only through its parameter for the duration of the call;</li>
 <li>a <code>dup</code> and <code>drop</code> pair removed by an optimization had no observable effect between them: no <code>close()</code> could have run, and no count could have been observed;</li>
 <li>a count is atomic exactly where the type is shareable;</li>
+<li>a local is read only where some path has set it;</li>
 <li>every operation that can fail (overflow, bounds, conversion) has its check or a recorded proof that it cannot fail.</li>
 </ul>
 <p>A pass that breaks an invariant is a compiler bug reported with the pass, the function and the path, before any code is generated. Release builds of the compiler can run it with <code>--verify-mir</code>.</p>
