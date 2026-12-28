@@ -117,6 +117,7 @@ pub fn lower_for(
         managed_tys: HashMap::new(),
         closed_fns: HashMap::new(),
         changes: HashMap::new(),
+        ends: HashMap::new(),
         names_kept: dovy_hir::costs_report::counts_asked()
             || hir.annotations.iter().any(|u| hir.builtin_name_of(u.ann) == Some("NoCount")),
         drops: HashMap::new(),
@@ -417,6 +418,8 @@ struct Lower<'a> {
     closed_fns: HashMap<(hir::FuncId, Vec<Ty>), bool>,
     /// Per function instance: what its own body assigns and calls.
     changes: HashMap<(hir::FuncId, Vec<Ty>), std::rc::Rc<borrow::Changes>>,
+    /// What letting go of a value of each type may run ([`Lower::ends_of`]).
+    ends: HashMap<Ty, std::rc::Rc<borrow::Ends>>,
     /// A function is `@NoCount`: what is counted is named (`Function::kept`).
     names_kept: bool,
     /// The drop function of each type stored in a heap block.
@@ -711,6 +714,12 @@ impl<'a> Lower<'a> {
         self.shows(ty, &mut calls) && calls.into_iter().all(|(f, args)| self.closed_in(f, args, depth))
     }
 
+    /// Whether letting go of a `ty` runs only closed functions.
+    fn ends_quietly(&mut self, ty: Ty, depth: u32) -> bool {
+        let ends = self.ends_of(ty);
+        !ends.unknown && ends.calls.iter().all(|(f, args)| self.closed_in(*f, args.clone(), depth))
+    }
+
     fn closed_in(&mut self, f: hir::FuncId, targs: Vec<Ty>, depth: u32) -> bool {
         let (member, targs) = self.resolve(f, targs);
         let (f, targs) = self.expanded(member, targs);
@@ -744,7 +753,9 @@ impl<'a> Lower<'a> {
         let takes_fn = def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_)));
         let closed = if body.root.is_some_and(|r| is_intrinsic(body, r)) {
             // The `show()` of a collection runs that of its elements.
-            !takes_fn && (!def.name.ends_with(".show") || targs.iter().all(|t| self.shows_quietly(*t, depth + 1)))
+            !takes_fn
+                && (!def.name.ends_with(".show") || targs.iter().all(|t| self.shows_quietly(*t, depth + 1)))
+                && (!self.drops_elements(f) || targs.iter().all(|t| self.ends_quietly(*t, depth + 1)))
         } else {
             let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
             let local = |e: ExprId| matches!(body.expr(e).kind, ExprKind::Local(_));
@@ -777,6 +788,15 @@ impl<'a> Lower<'a> {
                 }
                 match &e.kind {
                     ExprKind::CallValue { .. } | ExprKind::CallC { .. } => ok = false,
+                    // What the variable had may end.
+                    ExprKind::Block { stmts, .. } => {
+                        for st in stmts {
+                            if let hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } = st {
+                                let ty = self.tys.subst(body.expr(*target).ty, &subst);
+                                ok = ok && self.ends_quietly(ty, depth + 1);
+                            }
+                        }
+                    }
                     ExprKind::Call { func, targs: ct, defaults, .. } => {
                         let ct: Vec<Ty> = ct.iter().map(|t| self.tys.subst(*t, &subst)).collect();
                         let params = &hir.func(*func).params;

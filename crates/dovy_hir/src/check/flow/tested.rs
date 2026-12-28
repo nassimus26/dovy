@@ -15,11 +15,11 @@ use smallvec::smallvec;
 use super::near::Near;
 use super::parts::question;
 use super::{BodyCk, Flow, Key, Linear, Place, State, Test, Unnamed, inferred, is_temp, stated};
-use crate::check::opaque::is_opaque;
+use crate::check::opaque::{is_opaque, shown_text};
 use crate::check::prove::{BY_TYPE, Exact, Form, Ineq};
 use crate::contracts::Asks;
 use crate::tested::{Kind, Tested, Verdict};
-use crate::{Arm, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
+use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatId, PatKind, Ty, UnOp};
 
 /// The tests of a body, as they are read.
 #[derive(Default)]
@@ -218,6 +218,8 @@ impl Flow<'_, '_> {
             let not = f.contrary();
             if is_opaque(f) {
                 (verdict, facts) = self.said_before(f, &not, exact);
+                written = facts.iter().any(|f| self.tests.written.contains(&f.1));
+                facts = self.as_written(facts);
                 leave_nameless(&mut facts);
                 self.st = here;
                 self.tests.found.push(Tested { range, kind, verdict, facts, written });
@@ -234,13 +236,66 @@ impl Flow<'_, '_> {
                 verdict = v;
                 let used = proof.used.iter().map(|&n| self.st.facts.list[n].at).filter(|&at| at != BY_TYPE);
                 written = used.into_iter().any(|at| self.tests.written.contains(&at));
-                facts = self.reasons(Some(goal)).1;
+                facts = self.as_written(self.reasons(Some(goal)).1);
                 leave_nameless(&mut facts);
             }
         }
         self.st = here;
         self.tests.found.push(Tested { range, kind, verdict, facts, written });
         verdict
+    }
+
+    /// `facts` without a `byteCount` that the program did not write: a
+    /// comparison of texts, or a text given to a variable, says how long it
+    /// is, and is itself what a reader looks for.
+    fn as_written(&self, facts: Vec<(String, u32)>) -> Vec<(String, u32)> {
+        let mut out = Vec::new();
+        for (text, at) in facts {
+            let one = if text.contains(".byteCount") { (self.text_of(&text, at), at) } else { (text, at) };
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+        out
+    }
+
+    /// `fact`, about how long a text is, as the code at `at` says it; empty
+    /// where that has no short form.
+    fn text_of(&self, fact: &str, at: u32) -> String {
+        let at_least = fact.ends_with(" != 0") || fact.starts_with("1 <= ");
+        let name = |e: ExprId| match self.ck.kind(e) {
+            ExprKind::Local(l) if !is_temp(self.ck, *l) => Some(self.ck.body.locals[l.0 as usize].name.clone()),
+            ExprKind::Lit(Lit::Str(s)) => Some(shown_text(s)),
+            _ => None,
+        };
+        let empty = |e: ExprId| matches!(self.ck.kind(e), ExprKind::Lit(Lit::Str(s)) if s.is_empty());
+        let mut whole: Option<&crate::Expr> = None;
+        for x in self.ck.body.exprs.iter().filter(|x| u32::from(x.span.range.start()) == at) {
+            match x.kind {
+                ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) if self.ck.ty(a) == Ty::Str => {
+                    let sign = if at_least && (empty(a) || empty(b)) { "!=" } else { "==" };
+                    return name(a).zip(name(b)).map_or_else(String::new, |(a, b)| format!("{a} {sign} {b}"));
+                }
+                ExprKind::Call { func, receiver: Some(r), .. } if self.is_empty_text(func, r) => {
+                    let no = if at_least { "not " } else { "" };
+                    return name(r).map_or_else(String::new, |r| format!("{no}{r}.isEmpty"));
+                }
+                _ => {}
+            }
+            if whole.is_none_or(|w| w.span.range.end() < x.span.range.end()) {
+                whole = Some(x);
+            }
+        }
+        let Some(whole) = whole else { return String::new() };
+        if let ExprKind::Lit(Lit::Str(s)) = &whole.kind {
+            let of = fact.split(".byteCount").next().unwrap_or_default();
+            let of = of.rsplit(' ').next().unwrap_or_default();
+            return format!("{of} == {}", shown_text(s));
+        }
+        let counts = |x: &crate::Expr| {
+            matches!(x.kind, ExprKind::Builtin(Builtin::ByteCount, _)) && whole.span.range.contains_range(x.span.range)
+        };
+        if self.ck.body.exprs.iter().any(counts) { fact.into() } else { String::new() }
     }
 
     /// The same of a test `f` that calls a predicate (32.7), whose contrary

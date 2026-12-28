@@ -1449,7 +1449,7 @@ internal class FactFlow(internal ck: BodyCk) {
     }
 
     // Whether the function `f` is one of the prelude's.
-    fun isOfPrelude(f: Int): Bool = ck.ck.cx.isPrelude(ck.ck.cx.source(f).file)
+    internal fun isOfPrelude(f: Int): Bool = ck.ck.cx.isPrelude(ck.ck.cx.source(f).file)
 
     internal fun compared(op: Int, a: Linear, b: Linear): Form? {
         if op == B_LT {
@@ -1473,7 +1473,7 @@ internal class FactFlow(internal ck: BodyCk) {
         return null
     }
 
-    fun memberName(f: Int): String {
+    internal fun memberName(f: Int): String {
         let parts = ck.program.funcs[f].name.split(".")
         return parts[parts.count - 1]
     }

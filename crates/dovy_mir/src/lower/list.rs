@@ -929,9 +929,12 @@ impl FnLower<'_, '_> {
                     self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
                     self.term_to(Terminator::Goto(join), join);
                 } else {
-                    self.release(Val::Op(p), lt);
+                    // Emptied first: a `close()` that an element runs may
+                    // give the variable another list.
+                    let old = self.ptr_local(p);
                     let null = self.int(0, MTy::Ptr);
                     self.assign(Place { base: Base::Deref(me), offset: 0, ty: MTy::Ptr }, Rvalue::Use(null));
+                    self.release(Val::Op(Operand::Copy(Place::local(old, MTy::Ptr))), lt);
                 }
                 Val::None
             }
