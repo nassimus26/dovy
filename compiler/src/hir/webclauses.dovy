@@ -12,22 +12,29 @@ extend Collector {
     // Gives the controller `id` a method that says which `requires` of the
     // route `f`, its method `name`, the values read from a request break:
     // the first, since one may rest on those before it. The method's name,
-    // or "".
-    internal fun routeAsks(id: Int, file: Int, name: String, f: Int): String {
-        let spot = funcSpots[f] ?? return ""
+    // or "", and that of the method which calls the route.
+    internal fun routeAsks(id: Int, file: Int, name: String, f: Int): (String, String) {
+        let spot = funcSpots[f] ?? return ("", name)
         // Those of a trait's member name its parameters: a call checks them.
         let tree = spot.tree
-        if not tree.nodes(spot.node).any({ n -> tree.kinds[n] == Kind.CONTRACT and tree.token(n, Kind.REQUIRES_KW) >= 0 }) {
-            return ""
+        if not tree.nodes(spot.node).any(
+            { n -> tree.kinds[n] == Kind.CONTRACT and tree.token(n, Kind.REQUIRES_KW) >= 0 },
+        ) {
+            return ("", name)
         }
-        let clauses = (program.contracts[f] ?? return "").filter { c -> not c.ensures }
+        let clauses = (program.contracts[f] ?? return ("", name)).filter { c -> not c.ensures }
         let params = program.funcs[f].params
         let violation = self.validationCall(file, "Violation")
         if violation == "" {
-            return ""
+            return ("", name)
         }
         var tests = ""
+        var met = ""
         for c in clauses {
+            // A call counts on a predicate that was tested just before it.
+            if not c.calls.isEmpty {
+                met += "    require(${c.text})\n"
+            }
             // A clause on one parameter is told of it.
             var of: Set<Int> = Set()
             for n in c.named {
@@ -47,6 +54,13 @@ extend Collector {
         let asks = params.map({ p -> "${p.name}: ${self.shownType(p.ty)}" }).join(", ")
         let method = "__asks_$name"
         self.addMember(id, file, method, "pub fun $method($asks): List<$violation> {\n$tests    return []\n}\n", false)
-        return method
+        if met == "" {
+            return (method, name)
+        }
+        let through = "__met_$name"
+        let ret = self.shownType(program.funcs[f].ret)
+        let given = params.map({ p -> p.name }).join(", ")
+        self.addMember(id, file, through, "fun $through($asks): $ret {\n$met    return $name($given)\n}\n", false)
+        return (method, through)
     }
 }

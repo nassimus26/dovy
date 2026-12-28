@@ -1564,11 +1564,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 body.root = keyed
             }
         } else if source.kind == SOURCE_FIELD_GETTER {
-            let start = max(ck.cx.getterAt(selfAdt, func, false), 0)
-            let end = max(ck.cx.getterAt(selfAdt, func, true), start)
-            let base = localExpr(selfLocal, start, end)
+            let base = localExpr(selfLocal, 0, 0)
             let t = fieldTy(selfAdt, source.node) ?? ERROR
-            let e = alloc(E_FIELD, t, start, end)
+            let e = alloc(E_FIELD, t, 0, 0)
             e.a = base
             e.b = source.node
             let root = body.exprs.count - 1

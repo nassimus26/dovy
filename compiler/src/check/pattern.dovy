@@ -1423,9 +1423,9 @@ extend BodyCk {
         return [id, m.id]
     }
 
-    internal fun patternMismatch(t: Type, found: Int, at: Int) {
+    internal fun patternMismatch(t: Type, found: Int, at: Int, atEnd: Int = -1) {
         if t.kind != TypeKind.Error {
-            error(at, "this pattern is ${articled(show(adtType(found)))}, but the value matched is ${articled(show(t))}")
+            error(at, "this pattern is ${articled(show(adtType(found)))}, but the value matched is ${articled(show(t))}", atEnd)
         }
     }
 

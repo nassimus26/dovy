@@ -486,7 +486,7 @@ internal class ClauseReader(
     // Whether `node` is a name, or a field read from one, in parentheses, in
     // `old(...)` or alone.
     fun isNamed(node: Int): Bool = match {
-        node < 0                             -> false
+        node < 0                            -> false
         tree.kinds[node] == Kind.PAREN_EXPR -> isNamed(tree.firstNode(node))
         tree.kinds[node] == Kind.CALL_EXPR  -> isNamed(oldOf(node))
         else                                -> isPath(node)
@@ -1140,7 +1140,7 @@ extend Collector {
             FuncKind.Method    -> self.selfOf(def.owner)
             FuncKind.MutMethod -> self.selfOf(def.owner)
             FuncKind.Extension -> def.recv
-            FuncKind.Member     -> Type(TypeKind.Param, program.traits[def.owner].selfParam)
+            FuncKind.Member    -> Type(TypeKind.Param, program.traits[def.owner].selfParam)
             else               -> return null
         }
         var changes = def.kind == FuncKind.MutMethod
@@ -1435,22 +1435,12 @@ extend Collector {
         if all.isEmpty {
             return
         }
-        // A field that is a member of the trait checks an `ensures` where it
-        // is read as one. The rest has no place for a check.
-        if spot == null and propertySpots[f] == null and not forwarders.contains(f) and not self.readsField(f) {
+        // Code the compiler writes without a source has no place for a
+        // check.
+        if spot == null and not forwarders.contains(f) {
             contractProblem(f, "the contract of `$up` is not checked yet in what stands for it here", "write the member as a function (32.16)")
         }
         program.contracts[f] = all
-    }
-
-    // Whether `f` is the property made from a field of its type.
-    fun readsField(f: Int): Bool {
-        let def = program.funcs[f]
-        if def.kind != FuncKind.Method or def.owner < 0 or def.params.count > 0 {
-            return false
-        }
-        let adt = program.adts[def.owner]
-        return adt.fields.any { x -> def.name == "${adt.name}.${x.name}" }
     }
 
     // Reported where the name of `f` is written, or its type's.

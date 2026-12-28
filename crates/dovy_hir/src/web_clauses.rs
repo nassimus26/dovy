@@ -13,8 +13,16 @@ use crate::{AdtId, FuncId};
 
 /// Gives the controller `id` a method that says which `requires` of the
 /// route `f`, its method `name`, the values read from a request break: the
-/// first, since one may rest on those before it. The method's name.
-pub(crate) fn add(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, name: &str, f: FuncId) -> Option<String> {
+/// first, since one may rest on those before it. The method's name, and
+/// that of the method which calls the route.
+pub(crate) fn add(
+    cx: &mut Cx,
+    id: AdtId,
+    file: usize,
+    at: TextRange,
+    name: &str,
+    f: FuncId,
+) -> Option<(String, String)> {
     let Source::Fun { node, .. } = &cx.sources[f.0 as usize] else { return None };
     // Those of a trait's member name its parameters: a call checks them.
     let mut written = node.children().filter(|n| n.kind() == CONTRACT);
@@ -23,7 +31,12 @@ pub(crate) fn add(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, name: &str
     let params = cx.hir.funcs[f.0 as usize].params.clone();
     let violation = crate::signatures::validation_call(cx, file, "Violation")?;
     let mut tests = String::new();
+    let mut met = String::new();
     for c in &clauses {
+        // A call counts on a predicate that was tested just before it.
+        if !c.calls.is_empty() {
+            met += &format!("    require({})\n", c.text);
+        }
         // A clause on one parameter is told of it.
         let mut of: Vec<usize> = c.named.iter().filter_map(|n| n.param).collect();
         of.extend(c.calls.iter().flat_map(|c| &c.args).filter_map(|a| match a {
@@ -46,5 +59,14 @@ pub(crate) fn add(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, name: &str
     let method = format!("__asks_{name}");
     let text = format!("pub fun {method}({}): List<{violation}> {{\n{tests}    return []\n}}\n", asks.join(", "));
     crate::derive::add_member(cx, id, file, at, &method, &text, false);
-    Some(method)
+    if met.is_empty() {
+        return Some((method, name.into()));
+    }
+    let through = format!("__met_{name}");
+    let ret = cx.hir.show(cx.hir.funcs[f.0 as usize].ret);
+    let given: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    let text =
+        format!("fun {through}({}): {ret} {{\n{met}    return {name}({})\n}}\n", asks.join(", "), given.join(", "));
+    crate::derive::add_member(cx, id, file, at, &through, &text, false);
+    Some((method, through))
 }

@@ -42,11 +42,11 @@ value Other() : Error {
 
 fun main() {
     let short = compress.CompressError("short")
-    print(isSquashed(short), isSquashed(Other()))
+    print("${isSquashed(short)} ${isSquashed(Other())}")
     let all: List<any Error> = [short, Other()]
     print(all.map(named))
-    print(detail(short), detail(compress.CompressError("cut")))
-    print(sized(Shape.Round(3)), sized(Shape.Flat(2)), sized(Shape()), sized(null))
+    print("${detail(short)}, ${detail(compress.CompressError("cut"))}")
+    print([sized(Shape.Round(3)), sized(Shape.Flat(2)), sized(Shape()), sized(null)])
     if all[1] is not compress.CompressError {
         print("not one")
     }

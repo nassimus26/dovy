@@ -395,7 +395,7 @@ fn route(
     pattern: &str,
     file: usize,
     guard: Option<&crate::security::Guard>,
-    (checks, asks): (&[Ty], Option<String>),
+    (checks, asks): (&[Ty], Option<(String, String)>),
 ) -> Result<Result<String, (TextRange, String)>, String> {
     if let Some(e) = unproduced(cx, f) {
         return Ok(Err(e));
@@ -475,7 +475,8 @@ fn route(
             args[*i] = format!("__given.{}", def.params[*i].name);
         }
     }
-    let call = format!("{name}({})", args.join(", "));
+    let called = asks.as_ref().map_or(name, |(_, through)| through);
+    let call = format!("{called}({})", args.join(", "));
     let shown = cx.hir.show(cx.hir.result_of(def.ret).map_or(def.ret, |(ok, _)| ok));
     let produced = produced(cx, f);
     // The result `x`, in the format of `@Produces` or the one asked for.
@@ -501,7 +502,7 @@ fn route(
     let mut checked: Vec<String> = given.iter().map(|g| g.line(web, &read, broken)).collect();
     checked.extend(signed.map(|s| s.1));
     // Then its `requires`, which count on both.
-    if let Some(asks) = asks {
+    if let Some((asks, _)) = &asks {
         checked.push(format!(
             "    let __asked = {asks}({})\n    if __asked.count > 0 {{\n        return {web}.invalid(__asked, request)\n    }}",
             args.join(", ")

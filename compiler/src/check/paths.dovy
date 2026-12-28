@@ -6,15 +6,17 @@
 // that names a variant, `Shape.Circle`, is read by `pattern.dovy`. It
 // follows crates/dovy_hir/src/check/paths.rs of the compiler written in Rust.
 
-import types.{ERROR, Type, TypeKind, primitive}
-import syntax.{Kind}
 import hir.{AdtKind, ITEM_ADT, ITEM_ALIAS, ITEM_CONST, ITEM_TRAIT, ItemRef, UNCHECKED}
+import syntax.{Kind}
+import types.{ERROR, Type, TypeKind, primitive}
 
 extend BodyCk {
     // The nodes of the names of the path written in the pattern `node`.
     internal fun pathNames(node: Int): List<Int> {
         let path = tree.child(node, Kind.PATH)
-        return if path < 0 then [] else tree.nodes(path).filter { n -> tree.kinds[n] == Kind.NAME_REF }
+        return if path < 0 then [] else tree.nodes(
+            path,
+        ).filter { n -> tree.kinds[n] == Kind.NAME_REF }
     }
 
     // `Outer.Inner`, as it is written.
@@ -47,7 +49,11 @@ extend BodyCk {
     // Reports each type on the way of a path that is private there.
     internal fun pathSeen(segs: List<Int>) {
         for i in 1..<segs.count {
-            let outer = if i == 1 then ck.cx.lookupScoped(file, tree.textOf(segs[0]), selfAdt) else self.pathItem(segs.take(i))
+            let outer = if i == 1 then ck.cx.lookupScoped(
+                file,
+                tree.textOf(segs[0]),
+                selfAdt,
+            ) else self.pathItem(segs.take(i))
             if outer != null {
                 _ = self.nestedItemPath(outer, segs[i])
             }
@@ -62,11 +68,15 @@ extend BodyCk {
         let atEnd = tree.ends[segs[segs.count - 1]]
         let name = self.namesOf(segs)
         if item.kind != ITEM_ADT {
-            self.error(at, "`$name` is not a value or a class, so it has no fields to take apart", atEnd)
+            self.error(
+                at,
+                "`$name` is not a value or a class, so it has no fields to take apart",
+                atEnd,
+            )
             return null
         }
         if types.adtOf(t) != item.id {
-            self.patternMismatch(t, item.id, at)
+            self.patternMismatch(t, item.id, at, atEnd)
             return null
         }
         if program.adts[item.id].kind == AdtKind.Enum {
@@ -78,7 +88,14 @@ extend BodyCk {
 
     // The pattern of the declaration `found`, written `name` from `at` to
     // `atEnd`: a constant, a type, or a type with a condition.
-    internal fun itemPattern(node: Int, found: ItemRef?, name: String, t: Type, at: Int, atEnd: Int): Int {
+    internal fun itemPattern(
+        node: Int,
+        found: ItemRef?,
+        name: String,
+        t: Type,
+        at: Int,
+        atEnd: Int,
+    ): Int {
         let start = tree.starts[node]
         let end = tree.ends[node]
         if found != null and found.kind == ITEM_CONST {
@@ -104,7 +121,12 @@ extend BodyCk {
             }
         } else if found != null and found.kind == ITEM_ALIAS and ck.cx.aliasCond(found.id) >= 0 {
             if ck.cx.aliasIsGeneric(found.id) {
-                self.error(at, "`$name` takes type arguments, so the test names them", atEnd, "in a `match` arm: `is $name<...>`")
+                self.error(
+                    at,
+                    "`$name` takes type arguments, so the test names them",
+                    atEnd,
+                    "in a `match` arm: `is $name<...>`",
+                )
                 return self.simplePat(P_WILD, t, node)
             }
             let c = ck.cx.aliasCond(found.id)
@@ -116,12 +138,27 @@ extend BodyCk {
             if p >= 0 {
                 return p
             }
-            self.error(at, "`$name` has a condition, which is not checked here yet", atEnd, UNCHECKED)
+            self.error(
+                at,
+                "`$name` has a condition, which is not checked here yet",
+                atEnd,
+                UNCHECKED,
+            )
         } else if found != null and found.kind == ITEM_TRAIT {
-            self.error(at, "`$name` is a trait: a value is tested for a type, not for a trait", atEnd, "test for the types that implement it")
+            self.error(
+                at,
+                "`$name` is a trait: a value is tested for a type, not for a trait",
+                atEnd,
+                "test for the types that implement it",
+            )
         } else if t.kind == TypeKind.Error {
         } else {
-            self.error(at, "`$name` is not a variant, constant or type of `${self.show(t)}`", atEnd, "a name that binds the value starts with a lowercase letter")
+            self.error(
+                at,
+                "`$name` is not a variant, constant or type of `${self.show(t)}`",
+                atEnd,
+                "a name that binds the value starts with a lowercase letter",
+            )
         }
         return self.simplePat(P_WILD, t, node)
     }

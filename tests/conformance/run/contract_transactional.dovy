@@ -11,29 +11,40 @@ import sql.{Migration}
 fun isSmall(n: Int): Bool = n < 1000
 
 class Accounts(db: sql.Database) {
-    pub var calls: Int = 0
-
     @Transactional
     pub fun pay(cents: Int, note: String?): Result<Int>
-        requires cents > 0 and isSmall(cents)
+        requires cents > 0
         requires note != null
-        ensures calls == old(calls) + 1
     {
-        calls += if note.isEmpty then 2 else 1
-        db.execute("insert into t values (?)", [cents])?
+        db.execute("insert into t values ($cents)")?
         return Ok(note.byteCount)
     }
 
     @Transactional
+    pub fun add(cents: Int): Result<Unit>
+        requires isSmall(cents)
+    {
+        db.execute("insert into t values ($cents)")?
+        return Ok(())
+    }
+
+    @Transactional
     pub fun both(first: Int, second: Int): Result<Int>
-        requires first < second
+        requires 0 <= first and first < second
     {
         // From inside the class too.
         let a = pay(first + 1, "a")?
         return Ok(a + pay(second, "bc")?)
     }
 
-    pub fun rows(): Result<Int> = sql.number(db, "select count(*) from t", [])
+    // It writes, then may break what it promises.
+    @Transactional
+    pub fun put(cents: Int): Result<Int>
+        ensures isSmall(cents)
+    {
+        db.execute("insert into t values ($cents)")?
+        return Ok(cents)
+    }
 }
 
 fun tried(run: () -> Result<Int>) {
@@ -50,14 +61,16 @@ fun main(): Result<Unit> {
     let s = Accounts(db)
     tried { s.pay(5, "five") }
     let zero = "0".toInt() ?? 1
-    let many = "5000".toInt() ?? 1
-    tried { if isSmall(zero) { s.pay(zero, "none") } else { Ok(0) } }
+    tried { s.pay(zero, "none") }
     tried { s.both(6, 8) }
-    tried { s.both(many, zero) }
-    print(s.rows()?)
-    // It writes, then breaks what it promises.
-    tried { s.pay(9, "") }
-    print(s.rows()?)
+    tried { s.both(9, zero) }
+    if isSmall(zero) {
+        s.add(zero)?
+    }
+    print(sql.number(db, "select count(*) from t", [])?)
+    tried { s.put(20) }
+    tried { s.put(5000) }
+    print(sql.number(db, "select count(*) from t", [])?)
     print(db.inTransaction)
     return Ok(())
 }
