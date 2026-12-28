@@ -104,10 +104,9 @@ impl Lower<'_> {
         if args.is_empty() || self.hir.locks.kin.contains_key(&adt.0) {
             return adt.0;
         }
-        match self.tys.app(adt, args) {
-            Ty::App(id) => INSTANCE + id.0,
-            _ => adt.0,
-        }
+        let ty = self.tys.app(adt, args);
+        let next = INSTANCE + self.lock_classes.len() as u32;
+        *self.lock_classes.entry(ty).or_insert(next)
     }
 
     /// The class whose lock the instance `f` with the types `subst` takes,

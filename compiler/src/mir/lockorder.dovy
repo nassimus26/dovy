@@ -1,12 +1,18 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The order in which locks are taken (chapter 11.6), in calls that are not
-// written: `show()`, reading a `lazy let`, `close()` when an object is let
-// go of. The proof on the checked program (check/effects.dovy) has the
-// graph of the calls that are written: while an object of one class is
-// locked, one of another class is. This one adds what the lowered program
-// calls besides, and refuses a cycle that goes through it.
+// The order in which locks are taken (chapter 11.6), with the calls that are
+// not written: `show()`, reading a `lazy let`, `close()` when an object is
+// let go of. The proof on the checked program (check/effects.dovy) refuses
+// the cycles of the calls that are written. This one has the graph of all
+// that the lowered program calls, where a generic function or class is apart
+// for each set of type arguments: while an object of one class is locked, one
+// of another class is.
+//
+// What is called is not always known: a function value may be any function of
+// its type, a method that of any type behind an `any Trait`. A cycle of what
+// is known is an error. One that needs what only may be called (`guess`) is a
+// warning: the program may be right.
 //
 // A function given to a call runs where it is given, unless what is called
 // never calls it: one that is only kept runs later, elsewhere, wherever a
@@ -134,6 +140,10 @@ fun underBefore(a: LockUnder, b: LockUnder): Bool {
 // for that one.
 pub const LAZY: Int = 1 << 31
 
+// From here on, and below `LAZY`, a class is a generic one with these type
+// arguments: this and a number in the order of the functions.
+pub const INSTANCE: Int = 1 << 30
+
 // `path` without the function that computes the `lazy let` `name`.
 fun afterInit(name: String, path: String): String {
     let init = "$name.init → "
@@ -143,9 +153,22 @@ fun afterInit(name: String, path: String): String {
 // The class whose lock `f` takes, as a method of it, or -1: one of the
 // program or of the standard library.
 internal fun lockTaken(program: Program, f: Function): Int =
-    if f.object >= 0 and f.of >= 0 and program.lockNames[f.object] != null then f.object else -1
+    if f.locked >= 0 and f.of >= 0 and program.lockNames[f.locked] != null then f.locked else -1
 
-class LockOrder(program: Program, found: EffectsFound) {
+// The generic classes of the standard library, which the program has no name
+// for.
+fun innerClasses(program: Program): Set<Int> {
+    var out: Set<Int> = Set()
+    for f in program.functions {
+        if f.of >= 0 and f.lockOf == "" and f.locked >= 0 {
+            out.add(f.locked)
+        }
+    }
+    return out
+}
+
+// With `guess`, what only may be called counts too.
+class LockOrder(program: Program, found: EffectsFound, inner: Set<Int>, guess: Bool) {
     // What each step of each function runs.
     var runs: List<List<List<LockRun>>> = []
     // The locks each function may take, in order, to a fixed point over the
@@ -163,8 +186,8 @@ class LockOrder(program: Program, found: EffectsFound) {
     // The lock `f` holds for the whole call.
     fun held(f: Int): List<Int> {
         let func = program.functions[f]
-        return if func.lockOf != "" and program.lockNames[func.object] != null then [
-            func.object,
+        return if func.lockOf != "" and program.lockNames[func.locked] != null then [
+            func.locked,
             fromOf(FROM_PARAM, f, 0),
         ] else []
     }
@@ -176,15 +199,10 @@ class LockOrder(program: Program, found: EffectsFound) {
     fun heldForGiven(f: Int): List<Int> {
         let func = program.functions[f]
         return if lockTaken(program, func) >= 0 then [
-            func.object,
+            func.locked,
             fromOf(FROM_PARAM, f, 0),
         ] else []
     }
-
-    // Whether `class_` is one of those of the standard library, which the
-    // program has no name for.
-    fun inner(class_: Int): Bool =
-        program.functions.any { it.object == class_ and it.of >= 0 and it.lockOf == "" }
 
     // The functions among `froms`, a value of the type `ty`.
     fun functionsOf(froms: List<Int>, ty: Int): List<LockRun> {
@@ -199,14 +217,21 @@ class LockOrder(program: Program, found: EffectsFound) {
             }
         }
         if hidden {
-            for l in found.lambdas[ty] ?? [] {
-                out.add(LockRun(l, [], false, false, false))
+            let all = found.lambdas[ty] ?? []
+            // The only one of its type is the one.
+            if guess or all.count == 1 {
+                for l in all {
+                    out.add(LockRun(l, [], false, false, false))
+                }
             }
         }
         return out
     }
 
     fun runBy(s: EffectStep): List<LockRun> {
+        if not s.sure and not guess {
+            return []
+        }
         if s.to >= 0 {
             var out = [LockRun(s.to, s.args, not s.letGo, true, s.letGo)]
             if not s.letGo {
@@ -270,10 +295,7 @@ class LockOrder(program: Program, found: EffectsFound) {
         for f in program.functions {
             takes.add([])
             if lockTaken(program, f) >= 0 {
-                self.take(me, LockTake(f.object, fromOf(FROM_PARAM, me, 0), textOf(f.name), -1, 0))
-            }
-            for (a, path) in program.lockTakes[f.of] ?? [] {
-                self.take(me, LockTake(a, ANY_ONE, path, -1, 0))
+                self.take(me, LockTake(f.locked, fromOf(FROM_PARAM, me, 0), textOf(f.name), -1, 0))
             }
             me += 1
         }
@@ -356,7 +378,7 @@ class LockOrder(program: Program, found: EffectsFound) {
     // be, by its type when `me` was given it.
     fun givenUnder(me: Int, s: EffectStep, own: List<Int>): List<GivenUnder> {
         var out: List<GivenUnder> = []
-        if s.letGo {
+        if s.letGo or (not s.sure and not guess) {
             return out
         }
         var called: List<LockRun> = []
@@ -502,12 +524,14 @@ class LockOrder(program: Program, found: EffectsFound) {
     }
 
     // The order in which `locked(a, b)` takes the locks of two classes, for
-    // each two it is called with: the one some call takes them in already,
-    // through any number of others, else that of their declarations. Each is
-    // a new edge. One that some class of the program makes impossible both
-    // ways is in a cycle.
-    fun choose(graph: inout Map<Int, List<Int>>) {
+    // each two it is called with: the one some call takes them in already
+    // (`sure`), through any number of others, else the one some call may take
+    // them in (`all`), else that of their declarations. Each is a new edge.
+    // One that some class of the program makes impossible both ways is in a
+    // cycle.
+    internal fun choose(sure: inout Map<Int, List<Int>>, all: inout Map<Int, List<Int>>): List<LockEdge> {
         program.lockFirsts = Set()
+        var out: List<LockEdge> = []
         var i = -1
         for f in program.functions {
             i += 1
@@ -525,7 +549,7 @@ class LockOrder(program: Program, found: EffectsFound) {
             }
             // One of the prelude's locks is taken last: nothing is taken
             // under it.
-            let inOrder = if one != other then one else self.leads(graph, a, b) or (not self.leads(graph, b, a) and a < b)
+            let inOrder = if one != other then one else if self.leads(sure, a, b) then true else if self.leads(sure, b, a) then false else self.leads(all, a, b) or (not self.leads(all, b, a) and a < b)
             let first = if inOrder then a else b
             let second = if inOrder then b else a
             _ = program.lockFirsts.add((first, second))
@@ -546,14 +570,12 @@ class LockOrder(program: Program, found: EffectsFound) {
             }
             let text = "${textOf(program.functions[me].name)} takes ${program.lockNames[first] ?? ""} and then ${program.lockNames[second] ?? ""} with `locked`"
             for to in self.alikes(second) {
-                var all = graph[first] ?? []
-                if not all.contains(to) {
-                    all.add(to)
-                    graph[first] = all
-                    edges.add(LockEdge(first, to, me, at, text, [me]))
-                }
+                connect(&sure, first, to)
+                connect(&all, first, to)
+                out.add(LockEdge(first, to, me, at, text, [me]))
             }
         }
+        return out
     }
 
     // Whether a lock of the class `to` is taken after one of `from`, through
@@ -587,6 +609,19 @@ class LockOrder(program: Program, found: EffectsFound) {
             }
         }
         return false
+    }
+
+    // Whether `lambda`, given to a method in the step `s`, calls one of the
+    // same object that takes a lock of `class_`:
+    // `m.compute(1) { m.remove(2) }`.
+    fun sameObject(s: EffectStep, lambda: Int, class_: Int): Bool {
+        if s.to < 0 or s.letGo or s.args.isEmpty {
+            return false
+        }
+        let whose = whoseOf(s.args[0])
+        return isOne(whose) and found.steps[lambda].any { c ->
+            c.to >= 0 and not c.letGo and not c.args.isEmpty and whoseOf(c.args[0]) == whose and takes[c.to].any { it.class_ == class_ }
+        }
     }
 
     // `run` in `me` while `locks` are held.
@@ -625,7 +660,14 @@ class LockOrder(program: Program, found: EffectsFound) {
                 // class either.
                 let of = locks[2 * i + 1]
                 let two = another and not isMaybe(of) and of != A_GUESS
-                if (self.alike(from, t.class_) and not two) or not seen.add((from, t.class_)) {
+                if self.alike(from, t.class_) and not two {
+                    continue
+                }
+                // Two maps of one type are not told from one map.
+                if from == t.class_ and not guess and inner.contains(from) and not self.sameObject(s, run.to, from) {
+                    continue
+                }
+                if not seen.add((from, t.class_)) {
                     continue
                 }
                 let (path, way) = self.path(run.to, t.class_, t.whose)
@@ -644,14 +686,12 @@ class LockOrder(program: Program, found: EffectsFound) {
         }
     }
 
-    internal fun cycles(): List<Breach> {
+    // What is taken under a lock, one for each two classes.
+    internal fun findEdges(): List<LockEdge> {
         runs = found.steps.map { mine -> mine.map { self.runBy(it) } }
         self.findTakes()
         self.findOrigins()
         self.findUnder()
-        for pair in program.lockEdges.keys {
-            seen.add(pair)
-        }
         var me = 0
         for steps in found.steps {
             let own = self.held(me)
@@ -670,13 +710,11 @@ class LockOrder(program: Program, found: EffectsFound) {
             }
             me += 1
         }
-        var graph: Map<Int, List<Int>> = [:]
-        for (from, to) in seen {
-            var all = graph[from] ?? []
-            all.add(to)
-            graph[from] = all
-        }
-        self.choose(&graph)
+        return edges
+    }
+
+    // Each cycle of the graph once, with every edge.
+    internal fun report(graph: Map<Int, List<Int>>, edges: List<LockEdge>, possible: Bool): List<Breach> {
         var reported: Set<List<Int>> = Set()
         var out: List<Breach> = []
         for e in edges {
@@ -708,15 +746,17 @@ class LockOrder(program: Program, found: EffectsFound) {
                 if mine != null {
                     lines.add(mine.text)
                     through.addAll(mine.through)
-                } else {
-                    lines.add(program.lockEdges[(from, to)] ?? "")
                 }
             }
             names.add("`${program.lockNames[e.from] ?? ""}`")
             let lazies = cycle.filter({ it >= LAZY }).count
-            lines.add(if lazies == cycle.count then "two fibers that each read one first wait for each other: compute one of them from what both need" else if lazies > 0 then "a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken" else if cycle.any({ self.inner(it) }) then "a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there" else if cycle.count == 1 then "two instances of one class: take both with `locked(a, b) { ... }`, which orders them" else "take the locks in one order everywhere, or together with `locked(a, b) { ... }`")
-            let b = Breach(e.func, Effect.Park, "${if lazies == cycle.count then "`lazy let`" else "lock-order"} cycle: ${names.join(" → ")}", lines.join("\n"), e.at)
+            lines.add(if lazies == cycle.count then "two fibers that each read one first wait for each other: compute one of them from what both need" else if lazies > 0 then "a fiber that computes the `lazy let` waits for the lock, and one that holds it waits for the `lazy let`: read it before the lock is taken" else if cycle.any({ inner.contains(it) }) then "a function given to a collection to run as one step runs under its lock: take no other lock in it, and change no collection there" else if cycle.count == 1 then "two instances of one class: take both with `locked(a, b) { ... }`, which orders them" else "take the locks in one order everywhere, or together with `locked(a, b) { ... }`")
+            if possible {
+                lines.add(MAY_BE)
+            }
+            let b = Breach(e.func, Effect.Park, "${if possible then "possible " else ""}${if lazies == cycle.count then "`lazy let`" else "lock-order"} cycle: ${names.join(" → ")}", lines.join("\n"), e.at)
             b.order = true
+            b.possible = possible
             b.through = through
             out.add(b)
         }
@@ -759,8 +799,40 @@ class LockOrder(program: Program, found: EffectsFound) {
 // object.
 fun closing(name: String): Bool = name.startsWith("close ") or name.startsWith("drop ")
 
-// The errors of the cycles that go through a call that is not written.
-internal fun lockCycles(program: Program, found: EffectsFound): List<Breach> = LockOrder(program, found).cycles()
+// The end of the help under a cycle that may be none.
+const MAY_BE: String = "it is not known here which function or object that is: where it is never the one of the cycle, the program is right"
+
+fun connect(graph: inout Map<Int, List<Int>>, from: Int, to: Int) {
+    var all = graph[from] ?? []
+    if not all.contains(to) {
+        all.add(to)
+        graph[from] = all
+    }
+}
+
+// The classes whose locks are taken while that of each is held.
+fun graphOf(edges: List<LockEdge>): Map<Int, List<Int>> {
+    var out: Map<Int, List<Int>> = [:]
+    for e in edges {
+        connect(&out, e.from, e.to)
+    }
+    return out
+}
+
+// The cycles of the locks: those that are sure, or else those that may be.
+internal fun lockCycles(program: Program, found: EffectsFound): List<Breach> {
+    let inner = innerClasses(program)
+    var sure = LockOrder(program, found, inner, false).findEdges()
+    let order = LockOrder(program, found, inner, true)
+    var all = order.findEdges()
+    var known = graphOf(sure)
+    var may = graphOf(all)
+    let both = order.choose(&known, &may)
+    sure.addAll(both)
+    all.addAll(both)
+    let out = order.report(known, sure, false)
+    return if out.isEmpty then order.report(may, all, true) else out
+}
 
 // Make each `locked(a, b)` of two classes take their locks in the order
 // chosen.

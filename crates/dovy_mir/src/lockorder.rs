@@ -130,7 +130,7 @@ struct Order<'a> {
 }
 
 /// From here on, and below [`LAZY`], a class is a generic one with these type
-/// arguments: this and the number of the type.
+/// arguments: this and a number in the order of the functions.
 pub(crate) const INSTANCE: u32 = 1 << 30;
 
 /// From here on a class is a `lazy let`, this and the number of the function
