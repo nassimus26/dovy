@@ -271,12 +271,44 @@ pub fun reason(status: Int): String = match status {
     _ -> "Status $status"
 }
 
+// Whether `text` has a space or a control character, which would end the
+// address early in a request, or start another line of it.
+internal fun hasBlank(text: String): Bool {
+    for i in 0..<text.byteCount {
+        let b = text.byteAt(i)
+        if b <= 0x20 or b == 0x7F {
+            return true
+        }
+    }
+    return false
+}
+
+// Fails on a method, or on a part of a URL given to its constructor, that
+// a request line could not hold.
+internal fun checkedLine(method: String, u: Url) {
+    require(not hasBlank(method), "a space or a control character in the method of a request")
+    require(
+        not hasBlank(u.host) and not hasBlank(u.path) and not hasBlank(u.query),
+        "a space or a control character in a URL",
+    )
+}
+
 // A URL of the `http` scheme: `http://host:port/path?query`. A setting, a
 // JSON field or a route parameter of this type is that text (24.2).
 @EncodedAs(String)
 pub value Url(pub scheme: String, pub host: String, pub port: Int, pub path: String = "/", pub query: String = "") {
-    // The URL in `text`, or the reason it is not one.
+    // The URL in `text`, or the reason it is not one. A space, a control
+    // character, and a host that others could read as another one are
+    // refused: `percentEncode` writes a space as `%20`.
     pub static fun parse(text: String): Result<Url, HttpError> {
+        if hasBlank(text) {
+            return Err(
+                HttpError(
+                    HttpErrorKind.Malformed,
+                    "a space or a control character in the URL `${oneLine(text)}`",
+                ),
+            )
+        }
         let colon = text.__find("://", 0)
         if colon <= 0 {
             return Err(HttpError(HttpErrorKind.Malformed, "no scheme in the URL `$text`"))
@@ -308,7 +340,14 @@ pub value Url(pub scheme: String, pub host: String, pub port: Int, pub path: Str
         if at >= 0 {
             host = authority.__slice(at + 1, authority.byteCount)
         }
+        // Some would end the host at a `\`, or take another `@` for its start.
+        if authority.contains("\\") or host.contains("@") {
+            return Err(HttpError(HttpErrorKind.Malformed, "the host in `$text`"))
+        }
         let close = host.__find("]", 0)
+        if close >= 0 and close + 1 < host.byteCount and host.__byte(close + 1) != 0x3A {
+            return Err(HttpError(HttpErrorKind.Malformed, "the host in `$text`"))
+        }
         let portColon = host.__find(":", if close >= 0 { close } else { 0 })
         if portColon >= 0 and (close < 0 or portColon > close) {
             let p = host.__slice(portColon + 1, host.byteCount).toInt()
