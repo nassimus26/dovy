@@ -13,7 +13,10 @@ import net.tls.{TlsConfig}
 pub value ClientRequest(pub method: String, pub url: String, pub body: Bytes = Bytes.empty(), pub headers: Headers = Headers())
 
 // An open connection to one origin, and how it speaks.
-internal class Pooled(internal origin: String, internal conn: Connection, internal wire: Wire, internal h2: H2Conn?, internal absolute: Bool = false, internal proxyAuth: String = "")
+internal class Pooled(internal origin: String, internal conn: Connection, internal wire: Wire, internal h2: H2Conn?, internal absolute: Bool = false, internal proxyAuth: String = "") {
+    // When it was given back, on the clock that never goes back.
+    internal var since: Int = 0
+}
 
 pub class Client(
     pub tls: TlsConfig = TlsConfig(),
@@ -34,8 +37,10 @@ pub class Client(
     pub var opened: Int = 0
 
     // Send a request, on a kept connection to its origin when there is
-    // one. A kept connection that the server closed meanwhile is replaced
-    // once, for a request that has not reached it.
+    // one. When a kept connection turns out to be closed, a request whose
+    // method may be repeated (`GET`, `PUT`, `DELETE`, not `POST`) is sent
+    // once more on a new one; another gives the error, since the server may
+    // have done what it asks.
     pub fun send(method: String, url: String, body: Bytes = Bytes.empty(), headers: Headers = Headers()): Result<Response, HttpError> {
         let responses = sendAll([ClientRequest(method, url, body, headers)])?
         return Ok(responses[0])
@@ -82,7 +87,7 @@ pub class Client(
             }
         }
         var reused = true
-        var p = take(origin)
+        var p = takeLive(origin)
         if p == null {
             p = connect(u)?
             reused = false
@@ -92,7 +97,8 @@ pub class Client(
             Ok(responses) -> return Ok(responses)
             Err(e) -> {
                 first.conn.close()
-                if not reused {
+                let repeats = requests.all { isRepeatable(it.method) }
+                if not reused or not repeats {
                     return Err(e)
                 }
             }
@@ -115,7 +121,7 @@ pub class Client(
     pub fun stream(method: String, url: String, headers: Headers = Headers()): Result<ClientStream, HttpError> {
         let u = Url.parse(url)?
         let origin = originOf(u)
-        var p = take(origin)
+        var p = takeLive(origin)
         if p == null {
             p = connect(u)?
         }
@@ -151,7 +157,33 @@ pub class Client(
         return null
     }
 
+    // A kept connection that still answers. After a while the server may
+    // have closed it: its end is there to read when it has, and on
+    // HTTP/1.1 nothing else can be.
+    internal fun takeLive(origin: String): Pooled? {
+        while true {
+            let p = take(origin) ?? return null
+            if __monotonicNanos() - p.since <= STALE {
+                return p
+            }
+            let heard = timeout(1ms) { p.wire.fill() }
+            if heard == null {
+                return p
+            }
+            let h2 = p.h2
+            if h2 != null and heard.ok() == true {
+                let lives = timeout(1s) { heardAll(p, h2) }
+                if lives == true {
+                    return p
+                }
+            }
+            p.conn.close()
+        }
+        return null
+    }
+
     internal fun keep(p: Pooled) {
+        p.since = __monotonicNanos()
         if idle.count >= maxIdle {
             closePooled(idle.removeAt(0))
         }
@@ -198,15 +230,22 @@ pub class Client(
         var open = true
         for r in requests {
             if not open {
+                p.conn.close()
                 let fresh = connect(Url.parse(r.url)?)?
-                responses.addAll(exchange(fresh, origin, requests.drop(responses.count))?)
+                match exchange(fresh, origin, requests.drop(responses.count)) {
+                    Ok(rest) -> responses.addAll(rest)
+                    Err(e) -> {
+                        fresh.conn.close()
+                        return Err(e)
+                    }
+                }
                 return Ok(responses)
             }
             let u = Url.parse(r.url)?
             p.conn.write(encodeRequest(r.method, u, r.headers, r.body, true, p.absolute, p.proxyAuth))?
-            let response = readResponse(p.wire, r.method == "HEAD")?
+            let (response, keeps) = readAnswer(p.wire, r.method == "HEAD")?
             responses.add(response)
-            open = (response.headers.get("connection") ?? "").lower() != "close"
+            open = keeps
         }
         if open {
             keep(p)
@@ -215,6 +254,17 @@ pub class Client(
         }
         return Ok(responses)
     }
+}
+
+// Handle the frames that came while the connection was idle: whether it can
+// take another request.
+fun heardAll(p: Pooled, h2: H2Conn): Bool {
+    while p.wire.hasBuffered {
+        if h2.step().ok() != true {
+            return false
+        }
+    }
+    return not h2.goingAway
 }
 
 internal fun originOf(u: Url): String = "${u.scheme}://${u.host}:${u.port}"
