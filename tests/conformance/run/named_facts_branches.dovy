@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `let` given its value in branches has the facts that every one of them
+// gives (13.6).
+
+import sql
+import sql.{Rel}
+
+@Table("customers")
+value Customer(@Id id: Int, name: String, @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel())
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, total: Int)
+
+fact Paid on Order depends id, total
+
+@Gives
+fun pay(o: Order): Order[Paid] = o
+
+fun ship(o: Order[Paid]): String = "order ${o.id} is on its way"
+fun count(@Loaded("orders") c: Customer): Int = c.orders.count
+
+fun pick(a: Bool, full: Customer, more: Customer): Int {
+    let x: Customer
+    if a {
+        x = full.copy(orders = sql.loaded([]))
+    } else {
+        x = more.copy(orders = sql.loaded([Order(1, 1, 5)]))
+    }
+    return count(x) + x.orders.count
+}
+
+fun main() {
+    let c = Customer(1, "Ada")
+    print(pick(true, c, c))
+    print(pick(false, c, c))
+    let p: Order
+    match c.id {
+        1 -> { p = pay(Order(1, 1, 5)) }
+        else -> { p = pay(Order(2, 1, 5)).copy(customerId = 3) }
+    }
+    print(ship(p))
+}

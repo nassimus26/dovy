@@ -23,6 +23,9 @@ use crate::{
     TraitId, Ty,
 };
 
+/// Added to what gives a fact, where a `var` is asked for it.
+const IN_VAR: &str = "; a `var` does not keep it, since it can change: keep the value in a `let`";
+
 /// The facts found for the type parameters of a call.
 #[derive(Default)]
 struct Solved(Vec<(ParamId, Tags)>);
@@ -135,6 +138,24 @@ impl BodyCk<'_> {
         if !t.is_plain() && !self.body.locals[l.0 as usize].mutable {
             self.tagged.insert(l, t);
         }
+    }
+
+    /// `let l: T`, which is given its value further on.
+    pub(super) fn tag_later(&mut self, l: LocalId) {
+        if self.facts_on() {
+            self.tagged.insert(l, Tags::never());
+        }
+    }
+
+    /// One of the places that give `l` its value: it has the facts that all
+    /// those read so far give.
+    pub(super) fn tag_given(&mut self, l: LocalId, e: ExprId) {
+        if !self.facts_on() {
+            return;
+        }
+        let t = self.tags_of(e);
+        let all = self.tagged.remove(&l).unwrap_or_default().join(t);
+        self.tag(l, all);
     }
 
     /// `l` is given what `e` gives.
@@ -644,7 +665,10 @@ impl BodyCk<'_> {
             let own: Vec<String> = self.own_names();
             let shown = self.cx.hir.show_fact(&fact, &own);
             let what = format!("`{name}` needs `{shown}` on {place}, which is not known here");
-            let help = self.how_to_have(&fact);
+            let mut help = self.how_to_have(&fact);
+            if self.in_var(e) {
+                help.push_str(IN_VAR);
+            }
             self.error_once(e, what, help);
         }
     }
@@ -792,6 +816,11 @@ impl BodyCk<'_> {
         }
     }
 
+    /// Whether `e` is a `var`, which has no fact.
+    fn in_var(&self, e: ExprId) -> bool {
+        matches!(*self.kind(e), ExprKind::Local(l) if self.body.locals[l.0 as usize].mutable)
+    }
+
     /// Reports at `e`, once for code that is checked twice.
     fn error_once(&mut self, e: ExprId, what: String, help: String) {
         let (range, file) = (self.range(e), self.file);
@@ -893,6 +922,28 @@ impl BodyCk<'_> {
                 "add `@Load(\"{name}\")` to the repository method that read it, call `repo.load(x, \"{name}\")`, or mark the parameter `@Loaded(\"{name}\")`"
             ),
         );
+        true
+    }
+
+    /// A member of the rows read on `base`, a relation that is not known to
+    /// be loaded: reported.
+    pub(super) fn unread_rows(&mut self, base: ExprId) -> bool {
+        let ExprKind::Field { base: owner, index } = *self.kind(base) else { return false };
+        if !self.is_relation(self.ty(base)) || self.query_rows.is_some() {
+            return false;
+        }
+        if self.unloaded_relation(base) {
+            return true;
+        }
+        let Some((adt, _)) = self.cx.hir.adt_of(self.ty(owner)) else { return false };
+        let name = self.cx.hir.adt(adt).fields[index].name.clone();
+        let mut help = format!(
+            "add `@Load(\"{name}\")` to the repository method that read it, call `repo.load(x, \"{name}\")`, or mark the parameter `@Loaded(\"{name}\")`; `.value` reads the rows, and fails where they are not loaded"
+        );
+        if self.in_var(owner) {
+            help.push_str(IN_VAR);
+        }
+        self.error_help(self.range(base), format!("`{name}` is not known to be loaded here"), help);
         true
     }
 

@@ -3925,6 +3925,7 @@ impl<'a> BodyCk<'a> {
         let local = self.add_local(name, held, false, false);
         self.body.locals[local.0 as usize].def = Some(nrange);
         self.deferred.push((local, ty));
+        self.tag_later(local);
         let whole = if nullable { whole } else { Within::of(None, vec![whole]) };
         self.keeps(local, whole);
         if !nullable {
@@ -3959,6 +3960,7 @@ impl<'a> BodyCk<'a> {
             return Some(None);
         }
         let value = self.expr(&rhs, Expect::Ty(ty));
+        self.tag_given(l, value);
         let held = self.body.locals[l.0 as usize].ty;
         if held != ty {
             self.coerce(value, held);
@@ -8486,6 +8488,7 @@ impl<'a> BodyCk<'a> {
                         );
                         self.error_expr(range)
                     }
+                    None if self.unread_rows(recv) => self.error_expr(range),
                     None => {
                         self.unknown_member(adt, &name, name_range);
                         self.error_expr(range)
@@ -10905,6 +10908,7 @@ impl<'a> BodyCk<'a> {
                         self.variant_on_instance(adt, &name, name_range);
                         self.error_expr(range)
                     }
+                    None if self.unread_rows(base) => self.error_expr(range),
                     None => {
                         self.unknown_member(adt, &name, name_range);
                         self.error_expr(range)

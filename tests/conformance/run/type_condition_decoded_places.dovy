@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where a document breaks the condition of a type (32.2): the element of
+// each list on the way is in the place told, in every format.
+
+import json
+import xml
+import yaml
+import toml
+
+type Port = Int where 1 <= it and it <= 65535
+value L(x: List<Port>)
+value M(l: List<L>)
+value X(p: Port)
+value N(l: List<X>, m: Map<String, X>, s: Set<Port>, t: List<List<Port>>, o: X?)
+enum Kind { One(p: Port), Many(ps: List<Port>) }
+value K(k: List<Kind>)
+value S(s: Set<Port>)
+value Ks(n: Map<String, List<Port>>)
+value Km(m: Map<Port, Int>)
+value Two(p: Port, q: Port)
+value L2(x: List<Port>, n: Port)
+value D(l: List<L2>, t: String)
+
+fun main() {
+    print(json.decode<M>("{\"l\": [{\"x\": [1]}, {\"x\": [1, 0]}]}"))
+    print(json.decode<List<L>>("[{\"x\": [1]}, {\"x\": [1, 0]}]"))
+    print(json.decode<L>("{\"x\": [1, 0]}"))
+    print(json.decode<List<X>>("[{\"p\": 1}, {\"p\": 0}]"))
+    print(json.decode<N>("{\"l\": [{\"p\": 0}], \"m\": {\"a\": {\"p\": 0}}, \"s\": [1, 0], \"t\": [[1], [1, 0]], \"o\": {\"p\": 0}}"))
+    print(json.decode<List<Kind>>("[{\"One\": {\"p\": 0}}, {\"Many\": {\"ps\": [1, 0]}}]"))
+    print(json.decode<K>("{\"k\": [{\"One\": {\"p\": 1}}, {\"Many\": {\"ps\": [1, 0]}}]}"))
+    print(json.decode<S>("{\"s\": [1, 0]}"))
+    print(json.decode<Ks>("{\"n\": {\"a\": [1, 0]}}"))
+    print(Km.checked([1: 1, 0: 2]))
+    print(xml.decode<Two>("<Two><p>0</p><q>1</q></Two>"))
+    print(xml.decode<Two>("<Two p=\"1\" q=\"0\"/>"))
+    print(xml.decode<X>("<X>0</X>"))
+    print(xml.decode<D>("<D><l><L><x><i>1</i></x><n>1</n></L><L><x><i>1</i><i>0</i></x><n>0</n></L></l><t>a</t></D>"))
+    print(yaml.decode<M>("l:\n  - x: [1]\n  - x: [1, 0]\n"))
+    print(yaml.decode<S>("s: [1, 0]\n"))
+    print(toml.decode<M>("[[l]]\nx = [1]\n[[l]]\nx = [1, 0]\n"))
+}
