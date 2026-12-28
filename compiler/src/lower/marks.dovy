@@ -88,9 +88,48 @@ extend Lower {
     internal fun knowField(func: Function, local: Int, offset: Int, t: Type, index: Int) {
         let fty = fieldTy(t, index)
         let adt = adtOf(t)
-        if adt >= 0 and (tys.inner(fty) ?? fty).kind == TypeKind.Fn {
+        if adt >= 0 and keepsFn(fty) {
             func.objects.add(ObjectAt(local, offset, declaringOf(adt, index)))
         }
+    }
+
+    // Whether a value of `ty` is a function, or has one in it that is not in
+    // an object: in a collection, an optional or a value.
+    fun keepsFn(ty: Type): Bool {
+        let k = ty.kind
+        if k == TypeKind.Fn {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return keepsFn(tys.inner(ty) ?? return false)
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        let key = tkey(ty)
+        let known = fnsKept[key]
+        if known != null {
+            return known
+        }
+        // For a type that holds itself.
+        fnsKept[key] = false
+        var parts: List<Type> = []
+        if isList(ty) {
+            parts.add(listElem(ty) ?? return false)
+        } else if not isClass(ty) {
+            let def = hir.adts[adtOf(ty)]
+            for i in 0..<def.fields.count {
+                parts.add(fieldTy(ty, i))
+            }
+            for v in 0..<def.variants.count {
+                for i in 0..<def.variants[v].fields.count {
+                    parts.add(variantValueTy(ty, v, i))
+                }
+            }
+        }
+        let keeps = parts.any { p -> keepsFn(p) }
+        fnsKept[key] = keeps
+        return keeps
     }
 
     // The class the field `index` of `adt` is written in.

@@ -1,0 +1,169 @@
+error: `nested` is `@NoSuspend`, but may park: nested → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:34:5
+   |
+34 | fun nested(): Int {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `wholeList` is `@NoSuspend`, but may park: wholeList → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:41:5
+   |
+41 | fun wholeList(): Int {
+   |     ^^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `replaced` is `@NoSuspend`, but may park: replaced → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:48:5
+   |
+48 | fun replaced(): Int {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `byInout` is `@NoSuspend`, but may park: byInout → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:60:5
+   |
+60 | fun byInout(): Int {
+   |     ^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `given` is `@NoSuspend`, but may park: given → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:69:5
+   |
+69 | fun given(): Int = giveAll().count
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `captured` is `@NoSuspend`, but may park: captured → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:72:5
+   |
+72 | fun captured(): Int {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `optional` is `@NoSuspend`, but may park: optional → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:80:5
+   |
+80 | fun optional(yes: Bool): Int {
+   |     ^^^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `pairs` is `@NoSuspend`, but may park: pairs → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:86:5
+   |
+86 | fun pairs(): Int {
+   |     ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `mapped` is `@NoSuspend`, but may park: mapped → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:92:5
+   |
+92 | fun mapped(): Int {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `looped` is `@NoSuspend`, but may park: looped → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:98:5
+   |
+98 | fun looped(): Int {
+   |     ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `inMap` is `@NoSuspend`, but may park: inMap → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:107:5
+    |
+107 | fun inMap(): Int {
+    |     ^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `taken` is `@NoSuspend`, but may park: taken → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:114:5
+    |
+114 | fun taken(): Int {
+    |     ^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `inEnum` is `@NoSuspend`, but may park: inEnum → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:126:5
+    |
+126 | fun inEnum(): Int {
+    |     ^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `deep` is `@NoSuspend`, but may park: deep → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:135:5
+    |
+135 | fun deep(): Int {
+    |     ^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `toLambda` is `@NoSuspend`, but may park: toLambda → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:142:5
+    |
+142 | fun toLambda(eat: @NoSuspend (List<() -> Int>) -> Int): Int = eat([reader(1)])
+    |     ^^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `swapped` is `@NoSuspend`, but may park: swapped → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:145:5
+    |
+145 | fun swapped(): Int {
+    |     ^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `sliced` is `@NoSuspend`, but may park: sliced → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:153:5
+    |
+153 | fun sliced(): Int {
+    |     ^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `byTrait` is `@NoSuspend`, but may park: byTrait → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:188:5
+    |
+188 | fun byTrait(m: any Maker): Bool {
+    |     ^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `byValue` is `@NoSuspend`, but may park: byValue → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:194:5
+    |
+194 | fun byValue(make: @NoSuspend (Int) -> () -> Int): Int {
+    |     ^^^^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `same` is `@NoSuspend`, but may park: same → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:200:5
+    |
+200 | fun same(): Int {
+    |     ^^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Keeper.clear` is `@NoSuspend`, but may park: Keeper.clear → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:23:18
+   |
+23 |     internal fun clear() {
+   |                  ^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Keeper.forget` is `@NoSuspend`, but may park: Keeper.forget → Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:28:18
+   |
+28 |     internal fun forget(name: String) {
+   |                  ^^^^^^
+   |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: `Bus.off` is `@NoSuspend`, but may park: Bus.off → Line.close → `sleep`
+   --> hidden_calls_lambdas_collections.dovy:169:13
+    |
+169 |     pub fun off(name: String) {
+    |             ^^^
+    |
+help: move the call that parks out of it, or remove `@NoSuspend`
+error: this function is given as `@NoSuspend () -> Unit`, but may park: Line.close → `sleep`
+  --> hidden_calls_lambdas_collections.dovy:74:38
+   |
+74 |     let put: @NoSuspend () -> Unit = { fs.add(reader(1)) }
+   |                                      ^
+   |
+help: move the call that parks out of it, or take `@NoSuspend` out of the type
+error: could not compile `hidden_calls_lambdas_collections`: 24 errors
