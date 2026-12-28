@@ -1,0 +1,36 @@
+error: this is never a `Small`: it is 12
+  --> contract_condition_parameters.dovy:26:15
+   |
+26 |     print(one(12))
+   |               ^^
+   |
+help: a `Small` meets `it < 10`
+error: `one` requires `by > 0`, which never holds here: `by` is 0
+  --> contract_condition_parameters.dovy:27:11
+   |
+27 |     print(one(0))
+   |           ^^^^^^
+   |
+help: test the values before the call, or pass others
+error: this is never a `Share`: it is 1.5
+  --> contract_condition_parameters.dovy:28:16
+   |
+28 |     print(part(1.5))
+   |                ^^^
+   |
+help: a `Share` meets `it >= 0.0 and it <= 1.0`
+error: `part` requires `share > 0.0`, which never holds here: `share` is 0
+  --> contract_condition_parameters.dovy:29:11
+   |
+29 |     print(part(0.0))
+   |           ^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: `one` requires `by > 0`, which never holds here: `by` is 0
+  --> contract_condition_parameters.dovy:31:11
+   |
+31 |     print(one(o.count))
+   |           ^^^^^^^^^^^^
+   |
+help: test the values before the call, or pass others
+error: could not compile `contract_condition_parameters`: 5 errors

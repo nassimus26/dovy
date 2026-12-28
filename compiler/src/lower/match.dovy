@@ -599,6 +599,9 @@ extend FnLower {
             while i < pat.items.count {
                 let fty = l.fieldTy(t, pat.places[i])
                 let f = l.field(t, pat.places[i])
+                if f != null {
+                    l.knowField(func, ptr.local, OBJECT_HEADER + f.offset, t, pat.places[i])
+                }
                 matchPat(pat.items[i], if f != null then Place(true, ptr.local, OBJECT_HEADER + f.offset, f.ty) else null, fty, failB)
                 i += 1
             }
