@@ -269,7 +269,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 25.2 Names and scopes | none |
 | 25.3 Types and subtyping | none |
 | 25.4 Inference | none |
-| 25.5 Order of evaluation and initialization | run/condition_temporaries.dovy, run/looked_at_any_order.dovy, run/weak_last_use.dovy |
+| 25.5 Order of evaluation and initialization | run/condition_temporaries.dovy, run/held_while_used.dovy, run/looked_at_any_order.dovy, run/weak_last_use.dovy |
 | 25.6 Memory model for concurrent code | none |
 | 25.7 What `unsafe` code must not do | none |
 | 25.8 Layout at the C boundary | run/c_structs.dovy, errors/c_structs.dovy |
