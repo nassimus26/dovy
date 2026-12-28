@@ -32,13 +32,14 @@ struct Brief {
 impl Brief {
     /// A new text, or the one of `first` going on, when it is the last.
     fn after(first: Option<&Str>) -> Brief {
+        let text = &raw mut TEXT;
         // SAFETY: one thread. An interrupt function that fails while a text
         // is made ends the program.
-        let room = unsafe { &mut *(&raw mut TEXT) };
+        let room = unsafe { &mut *text };
         let base = room.bytes.as_ptr() as usize;
         if let Some(s) = first {
             let at = (s.bytes().as_ptr() as usize).wrapping_sub(base);
-            if at < room.used && at % 8 == 0 && at + s.bytes().len() == room.used {
+            if at < room.used && at.is_multiple_of(8) && at + s.bytes().len() == room.used {
                 return Brief { room, start: at };
             }
         }

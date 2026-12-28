@@ -1,0 +1,18 @@
+9223372036854775807 true true
+-9223372036854775808 true true
+-9223372036854775807 true true
+9223372036854775806 true true
+-1 true true
+0 true true
+999999999 true true
+-1000000000 true true
+Ok(Wait(time=PT2562047H47M16.854775807S))
+Err(ProtoError(reason=9223372036 seconds are more than a `Duration` holds))
+Ok(Wait(time=-PT2562047H47M16.854775808S))
+Err(ProtoError(reason=-9223372036 seconds are more than a `Duration` holds))
+Err(ProtoError(reason=9223372036854775807 seconds are more than a `Duration` holds))
+Err(ProtoError(reason=-9223372036854775808 seconds are more than a `Duration` holds))
+Ok(Wait(time=PT0.999999999S))
+Err(line 1: the key `g` is given twice)
+Err(line 3: the key `g` is given twice)
+Ok({"c":{"g":1,"h":{"g":2}}})
