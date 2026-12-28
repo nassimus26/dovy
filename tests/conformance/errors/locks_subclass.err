@@ -1,0 +1,10 @@
+error: lock-order cycle: `LockedShelf` → `Desk` → `LockedShelf`
+  --> locks_subclass.dovy:21:9
+   |
+21 |         d.note()
+   |         ^^^^^^^^
+   |
+help: LockedShelf.lend holds LockedShelf and calls Desk.note
+Desk.receive holds Desk and calls Shelf.put
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `locks_subclass`: 1 error

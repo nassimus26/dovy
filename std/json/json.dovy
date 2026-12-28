@@ -964,7 +964,7 @@ internal class Parser(text: String) {
                 return null
             }
             i = k
-            return f64(if negative { -m } else { m })
+            return if negative { -f64(m) } else { f64(m) }
         }
         if not many and m < 9007199254740992 and scale >= -22 and scale <= 22 {
             var p = 1.0
@@ -1030,6 +1030,10 @@ internal class Parser(text: String) {
             while k < i {
                 n = n * 10 + (Int(at(k)) - 48)
                 k += 1
+            }
+            if n == 0 and digits > start {
+                // `-0`, which only a float can hold.
+                return Ok(JsonValue.Number(-0.0))
             }
             return Ok(JsonValue.Integer(if digits > start { -n } else { n }))
         }

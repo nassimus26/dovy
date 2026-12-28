@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `http.Client` and its kept connection (17.5): a `POST` whose connection
+// ends before the answer is not sent again, a `GET` is; bytes after an
+// answer are not read as the next one; a connection the server closed
+// while it rested is replaced. A WebSocket's close waits for the peer no
+// longer than asked.
+
+import http
+import http.{WebSocket}
+import net.{TcpListener, TcpStream, StreamReader}
+
+shared class Seen {
+    var lines = List<String>()
+    var connections = 0
+
+    internal fun add(line: String) {
+        lines.add(line)
+    }
+
+    internal fun connected() {
+        connections += 1
+    }
+
+    internal fun take(): String {
+        let out = "${lines.join(", ")} on $connections"
+        lines = []
+        connections = 0
+        return out
+    }
+}
+
+fun answer(body: String): String = "HTTP/1.1 200 OK\r\nContent-Length: ${body.byteCount}\r\n\r\n$body"
+
+fun serve(s: TcpStream, seen: Seen) {
+    let r = StreamReader(s)
+    var first = true
+    while true {
+        let line = (r.readLine().ok() ?? null) ?? break
+        let words = line.trim().split(" ")
+        if words.count < 2 {
+            break
+        }
+        var length = 0
+        var key = false
+        while true {
+            let h = ((r.readLine().ok() ?? null) ?? "").trim()
+            if h == "" {
+                break
+            }
+            if h.lower().startsWith("content-length:") {
+                length = h.drop(15).trim().toInt() ?? 0
+            }
+            key = key or h.lower().startsWith("sec-websocket-key:")
+        }
+        if length > 0 {
+            _ = r.read(length)
+        }
+        let path = words[1]
+        seen.add("${words[0]} $path")
+        // Breaks a kept connection after a request, without an answer.
+        if path == "/breaks" and not first {
+            break
+        }
+        first = false
+        if path == "/two" {
+            _ = s.writeText("${answer("two")}${answer("not asked for")}")
+        } else {
+            _ = s.writeText(answer(path))
+        }
+        if path == "/leaves" {
+            break
+        }
+    }
+    s.close()
+}
+
+fun shown(r: Result<http.Response, http.HttpError>): String = match r {
+    Ok(v) -> v.body.decodeUtf8() ?? "?"
+    Err(_) -> "an error"
+}
+
+fun dropped(url: String) {
+    _ = WebSocket.connect(url).ok() ?? fail("connect")
+}
+
+fun main() {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? fail("bind")
+    let port = (listener.localAddress().ok() ?? fail("address")).port
+    let base = "http://127.0.0.1:$port"
+    let seen = Seen()
+    let scope = TaskScope()
+    scope.spawn {
+        while true {
+            let s = listener.accept().ok() ?? break
+            seen.connected()
+            scope.spawn { serve(s, seen) }
+        }
+    }
+    use client = http.Client(proxy = http.Proxy.none())
+    print(shown(client.get("$base/a")))
+    print("POST: ${shown(client.send("POST", "$base/breaks", "x".bytes()))}")
+    print(seen.take())
+    print(shown(client.get("$base/a")))
+    print("GET: ${shown(client.get("$base/breaks"))}")
+    print(seen.take())
+    print(shown(client.get("$base/two")))
+    print(shown(client.get("$base/b")))
+    print(shown(client.get("$base/leaves")))
+    sleep(1100ms)
+    print("POST after a rest: ${shown(client.send("POST", "$base/c", "x".bytes()))}")
+    print(seen.take())
+    listener.close()
+    scope.close()
+
+    // A peer that never answers the close.
+    let bound = http.Server(host = "127.0.0.1", port = 0, workers = 2).bind().ok() ?? fail("bind")
+    // Or a socket nobody closes.
+    let router = http.Router().websocket("/deaf") { ws -> sleep(1s) }
+    let at = bound.port
+    let served = async { bound.serve(router, connections = 2) }
+    let ws = WebSocket.connect("ws://127.0.0.1:$at/deaf").ok() ?? fail("connect")
+    let started = __monotonicNanos()
+    ws.closeWith(1000, within = 100ms)
+    print("closed in time: ${__monotonicNanos() - started < 900_000_000}")
+    dropped("ws://127.0.0.1:$at/deaf")
+    print("dropped")
+    _ = await served
+}

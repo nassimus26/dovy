@@ -1832,6 +1832,7 @@ impl<'a> Prover<'a> {
                     | R::MonitorWait
                     | R::MonitorRewait
                     | R::MonitorEnterPair
+                    | R::MonitorEnterOrder
                     | R::MonitorExitPair
                     | R::TaskFailure
                     | R::TaskDropFailure

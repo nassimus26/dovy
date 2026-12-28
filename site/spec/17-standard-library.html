@@ -202,7 +202,7 @@
 <tr><td><code>events</code></td><td>In-process events with <code>@On</code>; <a href="24-conveniences.html#249-events">chapter 24</a></td></tr>
 <tr><td><code>grpc</code></td><td>gRPC clients and servers, generated from <code>import proto</code>; <a href="24-conveniences.html#grpc">chapter 24</a></td></tr>
 <tr><td><code>graphql</code></td><td>GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; <a href="24-conveniences.html#graphql">chapter 24</a></td></tr>
-<tr><td><code>mail</code></td><td>SMTP sending, MIME messages</td></tr>
+<tr><td><code>mail</code></td><td>SMTP sending, MIME messages. An address with a line break, <code>&lt;</code> or <code>&gt;</code> is an error; a line break in a header becomes a space; each answer of the server has a time limit (<code>Smtp.timeout</code>, 5 minutes)</td></tr>
 <tr><td><code>objectstore</code></td><td>Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4</td></tr>
 <tr><td><code>parquet</code></td><td>Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd<details class="more"><summary>Read more</summary><ul><li>rows as values by field name (<code>parquet.decode&lt;T&gt;</code>, <code>parquet.encode</code>)</li></ul></details></td></tr>
 <tr><td><code>avro</code></td><td>Apache Avro: the schema of any type by reflection (<code>avro.schemaOf&lt;T&gt;</code>), its values written and read directly (<code>avro.encode</code>, <code>avro.decode&lt;T&gt;</code>), schemas read from JSON, data of any shape as <code>AvroValue</code>, a reader's schema resolved against the writer's (<code>avro.decodeAs&lt;T&gt;</code>: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding<details class="more"><summary>Read more</summary><ul><li>messages framed with a schema id for Kafka (<code>avro.serialize</code>, <code>avro.deserialize&lt;T&gt;</code>) through <code>avro.registry.SchemaRegistry</code>, a client of the Confluent Schema Registry API.</li><li>Not yet: logical types (read as the types under them), object container files</li></ul></details></td></tr>
@@ -396,7 +396,8 @@ fun main(): Result&lt;Unit&gt; {
 <p><code>close()</code> lets the requests in flight finish.</p>
 <p>A client has <code>requestTimeout</code> (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it.</p>
 <p>A request whose body could end in two places (two lengths, a length beside <code>Transfer-Encoding</code>, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers.</p>
-<p>Of the bodies that arrive together on one connection it keeps about twice <code>maxBody</code>: the client waits to send the others. Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code>, <code>run/http2_many_bodies.dovy</code> and <code>run/http_slow_client.dovy</code>.</p>
+<p>Of the bodies that arrive together on one connection it keeps about twice <code>maxBody</code>: the client waits to send the others. It prepares about 16 MB of large answers ahead of a client that has yet to take them.</p>
+<p>Tested by <code>run/http_framing.dovy</code>, <code>run/http2_limits.dovy</code>, <code>run/http2_many_bodies.dovy</code>, <code>run/http2_large_answers.dovy</code> and <code>run/http_slow_client.dovy</code>.</p>
 </details></li>
 <li><code>Router.use(m)</code> adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling <code>next</code> refuses it.<details class="more"><summary>Read more</summary>
 <p><code>Router.websocket</code> upgrades to a WebSocket. <code>Router.events</code> streams server-sent events. <code>Router.stream</code> streams request and response bodies, over HTTP/2 and HTTP/1.1; <code>Exchange.abort</code> breaks a response off.</p>
@@ -406,7 +407,7 @@ fun main(): Result&lt;Unit&gt; {
 <p>Client:</p>
 <ul>
 <li><code>http.send</code>, <code>get</code>, <code>post</code> and <code>postText</code>, with <code>https</code> URLs and <code>timeout</code>. <code>Url.parse</code> refuses a space, a control character and a host that can be read in two ways (<code>http://a@b@c/</code>). Tested by <code>run/outside_input.dovy</code>.</li>
-<li><code>http.Client</code> keeps a connection per origin, HTTP/1.1 or HTTP/2. <code>sendAll</code> sends requests together on one HTTP/2 connection.</li>
+<li><code>http.Client</code> keeps a connection per origin, HTTP/1.1 or HTTP/2. <code>sendAll</code> sends requests together on one HTTP/2 connection. When a kept connection had been closed, only a request that may be sent twice is sent again: a <code>POST</code> gives the error.</li>
 <li><code>http.Pool</code> shares HTTP/1.1 connections between fibers: <code>send</code> for whole messages, <code>open</code> for streamed ones. A request that may be sent twice is sent again when a kept connection had been closed.</li>
 <li><code>http.tunnel</code> passes a WebSocket on to another server. Tested by <code>run/http_shared_pool.dovy</code> and <code>run/http_shared_pool_tls.dovy</code>. Not yet: HTTP/2 in a <code>Pool</code>, and a tunnel over TLS 1.2.</li>
 <li><code>WebSocket.connect</code>, <code>EventSource.open</code> and <code>Client.stream</code>.</li>
@@ -1013,7 +1014,8 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 <p><code>archive</code> reads and writes tar files, and <code>compress</code> handles gzip, zstd, brotli and zip. For a file from outside, give a <code>limit</code>: a small archive can unpack to something huge.</p>
 <details class="deep"><summary>Read more</summary>
 <p><code>archive</code> reads and writes tar archives itself: no <code>tar</code> program is needed, so the same code works on every target. With <code>compress.gunzip</code> it covers <code>.tar.gz</code>.</p>
-<p>A few bytes may unpack to thousands of times as many. <code>compress.gunzip</code>, <code>inflate</code>, <code>unzlib</code>, <code>unzstd</code> and <code>brotli.decode</code> take a <code>limit</code>, the most bytes they may give: <code>compress.gunzip(body, limit = 10_000_000)?</code> is an error past it, before the memory is taken.</p>
+<p>A few bytes may unpack to thousands of times as many.</p>
+<p><code>compress.gunzip</code>, <code>inflate</code>, <code>unzlib</code>, <code>unzstd</code>, <code>brotli.decode</code>, <code>zip.unzip</code> and <code>zip.unpackZip</code> take a <code>limit</code>, the most bytes they may give: <code>compress.gunzip(body, limit = 10_000_000)?</code> is an error past it, before the memory is taken.</p>
 <p>Give it for data that comes from outside. <code>zip</code>, <code>parquet</code> and the PNG reader pass the size the file states.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import archive
 import archive.{TarEntry, TarKind}
