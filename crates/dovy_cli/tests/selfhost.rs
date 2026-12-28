@@ -908,7 +908,14 @@ fn the_dovy_compiler_checks_bodies_as_the_rust_compiler_does() {
         sources(&root().join(part), &mut files);
     }
     files.sort();
-    assert!(files.len() > 500, "only {} sources found", files.len());
+    // `DOVY_BODIES_ONLY=contract_` reads the files whose path has one of
+    // these words.
+    if let Ok(only) = std::env::var("DOVY_BODIES_ONLY") {
+        files.retain(|f| only.split(',').any(|w| f.to_string_lossy().contains(w)));
+        assert!(!files.is_empty(), "no source matches {only}");
+    } else {
+        assert!(files.len() > 500, "only {} sources found", files.len());
+    }
     let prelude = root().join("crates/dovy_hir/src");
     let results: Vec<(usize, usize, Vec<String>)> = std::thread::scope(|scope| {
         let lots: Vec<_> = files

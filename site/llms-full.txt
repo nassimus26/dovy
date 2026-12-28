@@ -900,6 +900,34 @@ fun main() {
 7
 ```
 
+A clause can also ask whether a `Bool` is true, or whether a value is `null`:
+
+```kotlin dovy
+fun price(cents: Int, member: Bool, discount: Int): Int
+    requires discount == 0 or member
+{
+    return cents - discount
+}
+
+fun greet(name: String?): String
+    requires name != null
+{
+    return "Hello, ${name.upper()}"
+}
+
+fun main() {
+    print(price(500, true, 50))
+    print(greet("Ada"))
+}
+```
+
+```text
+450
+Hello, ADA
+```
+
+After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
+
 ### A property you name
 
 "This list is ordered" is too much for the compiler to prove. Write a function that tests it, and use it as a condition:
