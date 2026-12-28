@@ -12,12 +12,14 @@
 use std::collections::HashSet;
 
 use super::inferred::infers;
-use super::stated::{Counted, counted_after, is_bound, is_counted, keeps_count};
+use super::stated::{Counted, counted_after, is_bound, is_counted, keeps_count, keeps_some};
 use super::{BodyCk, field_of, is_list, keeps_floats};
 use crate::check::opaque::written_at;
-use crate::contracts::kinds::own_eq;
+use crate::contracts::kinds::{enum_of, own_eq};
 use crate::effects::children;
-use crate::{AdtKind, Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
+use crate::{
+    AdtKind, Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, PatKind, Stmt, Ty, UnOp,
+};
 
 pub(super) struct Near {
     /// The groups: a local leads to another one of its group, or is itself.
@@ -122,6 +124,7 @@ impl Near {
                     }
                     match (ck.cx.hir.func(*func).name.rsplit('.').next().unwrap_or_default(), args.first()) {
                         ("isEmpty", _) => near.test(&of, tells(ck, *r), false),
+                        _ if held(ck, ExprId(at as u32)).is_some() => near.test(&of, false, false),
                         ("get" | "set", Some(i)) if is_list(ck, ck.ty(*r)) => near.say_of(ck, i.1, of),
                         (_, first) => match counted_after(ck, *func) {
                             None | Some(Counted::By(0)) => {}
@@ -146,6 +149,11 @@ impl Near {
                         near.say(&[l], true, 1);
                     }
                 }
+                ExprKind::Elvis { value, .. } => {
+                    if let ExprKind::Local(l) = *ck.kind(*value) {
+                        near.say(&[l], false, 1);
+                    }
+                }
                 ExprKind::Logic(_, a, b) => {
                     near.flag(ck, *a);
                     near.flag(ck, *b);
@@ -159,6 +167,8 @@ impl Near {
                 ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
                     near.say_of(ck, args[0], Vec::new());
                 }
+                // Its body runs for an element that the list has.
+                ExprKind::ForEach { list, .. } => near.say_of(ck, *list, Vec::new()),
                 ExprKind::ForRange { var, start, end, .. } => {
                     near.say(&[*var], false, 1);
                     near.say_of(ck, *start, vec![*var]);
@@ -541,6 +551,101 @@ pub(super) fn is_same_asked(ck: &BodyCk, a: ExprId) -> bool {
     ty == Ty::Str || ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| is_enum(a))
 }
 
+/// Whether a test of the body may be settled by what is known of a field
+/// that can be null, of a comparison that a `Bool` keeps, or of the variant
+/// of an enum with fields, which the groups say nothing of: two things are
+/// asked or said of the same.
+pub(super) fn asks_parts(ck: &BodyCk) -> bool {
+    let mut nulls = Vec::new();
+    let mut given = Vec::new();
+    let mut kinds = Vec::new();
+    // How many tests ask something of each local.
+    let mut asked = vec![0u32; ck.body.locals.len()];
+    let mut equal = Vec::new();
+    let mut flags = Vec::new();
+    let mut stored = Vec::new();
+    for (at, x) in ck.body.exprs.iter().enumerate() {
+        let mut conds: [Option<ExprId>; 2] = [None, None];
+        let mut of = Vec::new();
+        match &x.kind {
+            ExprKind::Block { stmts, .. } => {
+                for s in stmts {
+                    let (l, value) = match *s {
+                        Stmt::Let { local, init: Some(e) } => (local, e),
+                        Stmt::Assign { target, value } => match *ck.kind(target) {
+                            ExprKind::Local(l) => (l, value),
+                            _ => {
+                                given.extend(field_of(ck, target).filter(|_| matches!(ck.ty(target), Ty::Nullable(_))));
+                                continue;
+                            }
+                        },
+                        _ => continue,
+                    };
+                    let decides = match ck.kind(value) {
+                        ExprKind::Unary(UnOp::Not, _) | ExprKind::Logic(..) => true,
+                        ExprKind::Binary(op, ..) => op.is_comparison(),
+                        _ => false,
+                    };
+                    if decides {
+                        stored.push((l, value));
+                    }
+                }
+            }
+            ExprKind::IsNull { value, .. } => match *ck.kind(*value) {
+                ExprKind::Local(l) => of.push(l),
+                _ => {
+                    let Some(f) = field_of(ck, *value) else { continue };
+                    if nulls.contains(&f) {
+                        return true;
+                    }
+                    nulls.push(f);
+                }
+            },
+            ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) if ck.ty(*a) == Ty::Bool => {
+                for e in [*a, *b] {
+                    if let ExprKind::Local(l) = *ck.kind(e) {
+                        equal.push(l);
+                    }
+                }
+            }
+            ExprKind::Binary(op, ..) if op.is_comparison() => asks(ck, ExprId(at as u32), &mut of),
+            ExprKind::Call { receiver: Some(_), .. } if x.ty == Ty::Bool => asks(ck, ExprId(at as u32), &mut of),
+            ExprKind::Matches { value: s, .. } | ExprKind::Match { scrutinee: Some(s), .. } => {
+                let has_fields = |a| ck.cx.hir.adt(a).variants.iter().any(|v| !v.fields.is_empty());
+                if enum_of(&ck.cx.hir, ck.ty(*s)).is_some_and(has_fields)
+                    && let Some(f) = field_of(ck, *s)
+                {
+                    if kinds.contains(&f) {
+                        return true;
+                    }
+                    kinds.push(f);
+                }
+            }
+            ExprKind::Logic(_, a, b) => conds = [Some(*a), Some(*b)],
+            ExprKind::If { cond: a, .. } | ExprKind::While { cond: a, .. } | ExprKind::Unary(UnOp::Not, a) => {
+                conds[0] = Some(*a);
+            }
+            _ => {}
+        }
+        for c in conds.into_iter().flatten() {
+            if let ExprKind::Local(l) = *ck.kind(c) {
+                of.push(l);
+                flags.push(l);
+            }
+        }
+        of.iter().for_each(|l| asked[l.0 as usize] += 1);
+    }
+    equal.iter().for_each(|l| asked[l.0 as usize] += 1);
+    given.iter().any(|f| nulls.contains(f))
+        || equal.iter().any(|l| asked[l.0 as usize] > 1)
+        || stored.iter().any(|(l, value)| {
+            let mut own = Vec::new();
+            asks(ck, *value, &mut own);
+            let times = |m: &LocalId| own.iter().filter(|o| *o == m).count() as u32;
+            flags.contains(l) && own.iter().any(|m| asked[m.0 as usize] > times(m))
+        })
+}
+
 /// Whether two tests of the body or more ask what a text or an enum is, so
 /// that one may settle another.
 pub(super) fn asks_same(ck: &BodyCk) -> bool {
@@ -629,6 +734,48 @@ fn asks(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
     }
 }
 
+/// A test whose answer stays the same while the local it asks does:
+/// `m.containsKey(k)`, `s.startsWith("ab")`.
+pub(super) struct Held {
+    pub of: LocalId,
+    pub receiver: ExprId,
+    pub func: FuncId,
+    /// The argument: a value written there, or a local nothing changes.
+    /// None for a function, which can answer otherwise each time.
+    pub arg: Option<String>,
+    /// The count that a yes says `of` has at least.
+    pub least: i128,
+}
+
+pub(super) fn held(ck: &BodyCk, e: ExprId) -> Option<Held> {
+    let ExprKind::Call { func, receiver: Some(receiver), args, .. } = ck.kind(e) else { return None };
+    let (&ExprKind::Local(of), [(_, arg)]) = (ck.kind(*receiver), args.as_slice()) else { return None };
+    let def = ck.cx.hir.func(*func);
+    let member = def.name.rsplit('.').next().unwrap_or_default();
+    // Its function can change a variable.
+    if member == "any" && def.span.file == ck.cx.hir.prelude_file && is_list(ck, ck.ty(*receiver)) {
+        let held = Held { of, receiver: *receiver, func: *func, arg: None, least: 1 };
+        return (!ck.body.locals[of.0 as usize].mutable).then_some(held);
+    }
+    // Of these types two equal values are the same.
+    if def.span.file != ck.cx.hir.prelude_file || !matches!(ck.ty(*arg), Ty::Int(_) | Ty::Str | Ty::Char | Ty::Bool) {
+        return None;
+    }
+    let text = ck.ty(*receiver) == Ty::Str;
+    match member {
+        "contains" | "startsWith" | "endsWith" if text && ck.ty(*arg) == Ty::Str => {}
+        "contains" | "containsKey" if is_counted(ck, ck.ty(*receiver)) => {}
+        _ => return None,
+    }
+    let (arg, least) = match ck.kind(*arg) {
+        ExprKind::Lit(Lit::Str(s)) if text => (format!("{s:?}"), s.len() as i128),
+        ExprKind::Lit(x) => (format!("{x:?}"), 1),
+        ExprKind::Local(l) if !ck.body.locals[l.0 as usize].mutable => (format!("local {}", l.0), i128::from(!text)),
+        _ => return None,
+    };
+    Some(Held { of, receiver: *receiver, func: *func, arg: Some(arg), least })
+}
+
 /// Whether what is known of a value of this type is its count.
 fn has_count(ck: &BodyCk, ty: Ty) -> bool {
     ty == Ty::Str || is_counted(ck, ty)
@@ -667,7 +814,17 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             None => false,
         },
         ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
-        ExprKind::Binary(_, a, b) => int && reads(ck, *a, out) && reads(ck, *b, out),
+        ExprKind::Binary(_, a, b) => (int || ty == Ty::Str) && reads(ck, *a, out) && reads(ck, *b, out),
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(x) = p
+                    && ck.ty(*x) == Ty::Str
+                {
+                    reads(ck, *x, out);
+                }
+            }
+            true
+        }
         ExprKind::Call { func, .. } if is_bound(ck, *func) => {
             reads_call(ck, ck.kind(e), out);
             int
@@ -678,6 +835,14 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
         }
         ExprKind::Call { func, receiver: Some(r), .. } if is_list(ck, ck.ty(*r)) && keeps_count(ck, *func) => {
             reads(ck, *r, out)
+        }
+        ExprKind::Call { func, receiver: Some(r), args, .. } if is_list(ck, ck.ty(*r)) && keeps_some(ck, *func) => {
+            // Of `xs.take(n)` the number says something too.
+            for (_, a) in args.iter().filter(|a| matches!(ck.ty(a.1), Ty::Int(_))) {
+                reads(ck, *a, out);
+            }
+            reads(ck, *r, out);
+            true
         }
         ExprKind::Call { func, receiver: Some(r), args, .. } => {
             args.is_empty()

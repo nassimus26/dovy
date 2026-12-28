@@ -63,6 +63,9 @@ enum Key {
     /// type (`kinds.rs`).
     Variant(LocalId, Vec<usize>),
     Is(LocalId, Vec<usize>, Ty),
+    /// Whether a member of what a local holds said yes of an argument that
+    /// does not change, as `near::Held` writes it: `m.containsKey(k)`.
+    Said(LocalId, FuncId, String),
     /// A field of a local, or of a field of it, by the numbers of the
     /// fields; or the count of the list it holds.
     Field(LocalId, Vec<usize>),
@@ -118,7 +121,7 @@ impl Key {
     /// it.
     fn path(&self) -> Option<(LocalId, &[usize])> {
         match self {
-            Key::Local(l) | Key::Count(l) => Some((*l, &[])),
+            Key::Local(l) | Key::Count(l) | Key::Said(l, ..) => Some((*l, &[])),
             Key::Field(l, path)
             | Key::FieldCount(l, path)
             | Key::Low(l, path)
@@ -291,7 +294,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
         || (facts_report::of_checks() && can_fail(ck));
     // With nothing else to prove, only what a test could be settled by is
     // followed.
-    if tests.wanted && !asked && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true) {
+    tests.parts = tests.wanted && near::asks_parts(ck);
+    if tests.wanted && !tests.parts && !asked && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true) {
         tests.near = near::Near::of(ck);
         tests.wanted = tests.near.as_ref().is_none_or(near::Near::has_any);
     }
@@ -299,7 +303,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
     // The groups also tell what a loop that is tried has to read. Every
     // value to hold to a condition says something of what it names, and
     // they say nothing of what is kept of a `Bool` or of null.
-    let grouped = tests.near.is_none() && only_operations && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
+    let grouped =
+        tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
     let near = if grouped { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
@@ -426,7 +431,7 @@ fn begin<'c, 'a>(
         tests.matters = groups.matters(ck, root);
     }
     let floats = keeps_floats(&ck.cx.hir);
-    let flags = tests.near.is_none() && keeps_flags(&ck.cx.hir);
+    let flags = tests.near.is_none() && (tests.parts || keeps_flags(&ck.cx.hir));
     let asks_callers = callers::asks_callers(ck.cx, ck.func);
     let kinds = if flags { kinds::tested_for(&ck.cx.hir) } else { Vec::new() };
     let parts = parts::Parts::of(ck, flags);
@@ -864,7 +869,7 @@ impl Flow<'_, '_> {
         let fixed = match &key {
             Key::Null(l, _) | Key::Flag(l, _) | Key::Variant(l, _) | Key::Is(l, ..) => !mutable(l),
             Key::Local(l) | Key::Count(l) | Key::Field(l, _) | Key::FieldCount(l, _) | Key::Low(l, _) => !mutable(l),
-            Key::Element(l, ..) => !mutable(l),
+            Key::Element(l, ..) | Key::Said(l, ..) => !mutable(l),
             Key::Quotient(a, ..) | Key::Remainder(a, ..) => a.terms.iter().all(|t| self.places[t.0].fixed),
             Key::Value(_) | Key::Old(..) => true,
         };
@@ -897,7 +902,7 @@ impl Flow<'_, '_> {
         }
         let asks = match key {
             Key::Null(..) => Asks::Null,
-            Key::Flag(..) => Asks::Flag,
+            Key::Flag(..) | Key::Said(..) => Asks::Flag,
             Key::Variant(..) => Asks::Variant,
             Key::Is(_, _, t) => Asks::Is(t),
             _ => Asks::Itself,
@@ -1269,6 +1274,11 @@ impl Flow<'_, '_> {
                 };
                 if op == BinOp::Eq { t } else { Test { yes: t.no, no: t.yes, holds: t.fails, fails: t.holds } }
             }
+            _ if self.tests.wanted
+                && let Some(held) = near::held(self.ck, e) =>
+            {
+                self.held_test(e, held)
+            }
             _ => {
                 let holds = self.comparison(e);
                 self.tests.told = (self.tests.wanted && near::tells(self.ck, e)).then(|| self.st.clone());
@@ -1474,6 +1484,7 @@ impl Flow<'_, '_> {
                 }
                 self.arithmetic(e, op, a, b, ty)
             }
+            ExprKind::Interp(parts) if self.tests.wanted => self.interpolated(e, &parts),
             ExprKind::ListLit(items) => {
                 self.values(&items);
                 self.is_list(ty).then(|| Linear::constant(items.len() as i128))
@@ -1501,7 +1512,17 @@ impl Flow<'_, '_> {
             }
             ExprKind::Elvis { value: a, default: b } | ExprKind::SafeAccess { base: a, access: b, .. } => {
                 self.value(a);
-                let without = self.st.clone();
+                let mut without = self.st.clone();
+                // The other value of `n ?? other` is computed for a null `n`.
+                if let ExprKind::Local(l) = *self.ck.kind(a)
+                    && self.tests.wanted
+                    && matches!(self.ck.kind(e), ExprKind::Elvis { .. })
+                    && let Some(at) = self.yes_or_no_of(l, Key::Null(l, Vec::new()))
+                {
+                    self.here(self.ck.body.expr(e).span);
+                    without = self.st.clone().with(&at.at_most(&Linear::default(), 0));
+                    self.st = std::mem::take(&mut self.st).with(&Linear::constant(1).at_most(&at, 0));
+                }
                 self.value(b);
                 let with = std::mem::take(&mut self.st);
                 self.st = self.meet(without, with);
@@ -1523,9 +1544,18 @@ impl Flow<'_, '_> {
                 None
             }
             ExprKind::ForEach { var, list, body } => {
-                self.value(list);
+                let over = self.value(list).filter(|_| self.tests.wanted);
+                let stamps = over.as_ref().map(|v| self.stamps_of(v));
+                let from = self.ck.body.expr(list).span;
                 let exit = self.turns(&[body], |f| {
                     let none = f.st.clone();
+                    // Its body runs for an element that the list has.
+                    if let Some(v) = over.as_ref().filter(|v| f.still(v, stamps.as_ref().unwrap())) {
+                        f.here(from);
+                        if let Some(some) = Linear::constant(1).at_most(v, 0) {
+                            f.st.facts.add(&some);
+                        }
+                    }
                     f.declare(var, None);
                     // An element of a list of a type is one of that type.
                     f.begun(var);
@@ -1660,6 +1690,9 @@ impl Flow<'_, '_> {
         if on_list && stated::keeps_count(self.ck, func) {
             let at = stamps[0].as_ref();
             return v.swap_remove(0).filter(|v| at.is_some_and(|s| self.still(v, s)));
+        }
+        if on_list && self.tests.wanted && stated::keeps_some(self.ck, func) {
+            return self.kept_some(e, func, &v, &stamps);
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));
         (counted && args.is_empty() && self.member(func) == "count").then(|| v.swap_remove(0))?
@@ -3024,7 +3057,9 @@ impl Flow<'_, '_> {
             {
                 self.ck.body.locals[l.0 as usize].name.clone()
             }
-            Key::Null(..) | Key::Flag(..) | Key::Variant(..) | Key::Is(..) => self.places[p].named.clone(),
+            Key::Null(..) | Key::Flag(..) | Key::Variant(..) | Key::Is(..) | Key::Said(..) => {
+                self.places[p].named.clone()
+            }
             Key::Low(..) => self.shown_place(p - 1),
             Key::Count(l) => {
                 let local = &self.ck.body.locals[l.0 as usize];
