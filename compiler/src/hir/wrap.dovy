@@ -775,8 +775,8 @@ extend Collector {
                 }
             }
             if on.uses.count > 0 {
-                if program.contracts[w.func] != null {
-                    self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and its `requires` or `ensures` is not checked yet", "write `require(...)` in the body (32.16)")
+                if (program.contracts[w.func] ?? []).any({ c -> not c.calls.isEmpty }) {
+                    self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and its `requires` or `ensures` calls a predicate, which is not checked yet", "write `require(...)` in the body (32.16)")
                 } else if not self.wrappable(w.func) {
                     self.contractProblem(w.func, "`${program.funcs[w.func].name}` is wrapped by an annotation, and a condition in its types is not checked there yet", "a wrap checks a plain parameter or a result whose type compares with constants: write the others without a condition, and test the values in the body (32.16)")
                     self.asksNothing(w.func)
@@ -1105,6 +1105,12 @@ extend Collector {
         }
         // The body as written, under a name of its own.
         var next = copied(def, "${def.name}\$body")
+        // The body has the clauses too: what is around it may give it other
+        // arguments, or give another result.
+        let clauses = program.contracts[f]
+        if clauses != null and clauses.all({ c -> c.calls.isEmpty }) {
+            program.contracts[next] = clauses
+        }
         funcSpots[next] = spot
         self.asksToo(f, next)
         // A component's `expose { }` block: its body is checked with the

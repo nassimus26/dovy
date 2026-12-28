@@ -1,0 +1,9 @@
+square of 8
+64
+64
+`square` requires `n < 100`: n is 200
+parsed 12
+12
+parsed dovy
+-1
+`parsed` requires `text.byteCount > 0`: text.byteCount is 0
