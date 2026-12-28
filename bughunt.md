@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of every program: 2026-12-28, 14:40 Paris time, on `a14047768` (main at `544e822f7`), with both compilers. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of those fixed since 14:40: 2026-12-28, 15:45 Paris time, on `3fedd94b4` (main at `559606d86`), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `bughunt/tools/fuzz.py`, which says at its top how to run it.
+The random programs are made by `bughunt/tools/fuzz.py`, and the renames of an editor are asked by `bughunt/tools/rename.py`; each says at its top how to run it.
 
 # Still there
 
@@ -172,7 +172,7 @@ fun main() {
 
 ## 4. A generic function called under a lock counts for every type, so a lock-order cycle that cannot be is an error
 
-**How serious:** Medium. A valid program is refused. It is the same through a generic class. The proof that nothing parks under a lock does keep the types apart. **Commit:** `3fedd94b4`. **Compilers:** `dovy`, dev and release; `dovyc` of this commit is still being built.
+**How serious:** Medium. A valid program is refused. It is the same through a generic class. The proof that nothing parks under a lock does keep the types apart. **Commit:** `3fedd94b4`. **Compilers:** both, dev and release.
 
 [bughunt/lock_order_generic.dovy](bughunt/lock_order_generic.dovy):
 
@@ -220,7 +220,7 @@ fun main() {
 
 ## 5. Rename in an editor breaks a program where a condition uses the name
 
-**How serious:** Medium. A command of the editors writes a program that does not compile. A type with a condition cannot be renamed at all, and nothing is shown when the pointer is on it. **Commit:** `3fedd94b4`. **Compilers:** the language servers of both, `dovyc` of `a14047768`.
+**How serious:** Medium. A command of the editors writes a program that does not compile. A type with a condition cannot be renamed at all, and nothing is shown when the pointer is on it. **Commit:** `3fedd94b4`. **Compilers:** the language servers of both.
 
 [bughunt/rename_clause.dovy](bughunt/rename_clause.dovy):
 
@@ -253,7 +253,7 @@ fun main() {
 
 ## 6. Rename in an editor leaves the declaration of a parameter and named arguments as they were
 
-**How serious:** Medium. Found while testing conditions in the editor; not new in 0.6. A command of the editors writes a program that does not compile. **Commit:** `3fedd94b4`. **Compilers:** the language servers of both, `dovyc` of `a14047768`.
+**How serious:** Medium. Found while testing conditions in the editor; not new in 0.6. A command of the editors writes a program that does not compile. **Commit:** `3fedd94b4`. **Compilers:** the language servers of both.
 
 [bughunt/rename_parameter.dovy](bughunt/rename_parameter.dovy):
 
@@ -340,7 +340,7 @@ fun main() {
 
 ## 9. In code that cannot run, a condition on another variable is refused as "never"
 
-**How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `3fedd94b4`. **Compilers:** `dovy`, dev and release; `dovyc` of this commit is still being built.
+**How serious:** Low. A valid program is refused; the code can be removed. **Commit:** `3fedd94b4`. **Compilers:** both, dev and release.
 
 [bughunt/facts_dead_code_other.dovy](bughunt/facts_dead_code_other.dovy):
 
@@ -1676,10 +1676,14 @@ fun main() {
 - Marks on function types: every way to store, pass or give back a function that breaks the mark was refused.
 - Recordings: programs with eight fibers over the thread-safe collections, `select`, timeouts, `race`, file and process operations, in dev and release builds. Each replay gave the same lines and the same status.
 - Transactions: a timeout with a swallowed cancellation, in a joined call, inside another timeout, around a task; and 1,200 transactions of 8 fibers on an embedded Dovy-DB, with phantoms, write skews and lost updates. No level was weaker than asked.
+- 25 random programs with objects on `3fedd94b4`, in the four builds: the same output, and no check removed that was needed.
+- Transactions on MariaDB 10.11, with `dovy` on `3fedd94b4`: the same program as on PostgreSQL, and a change of the schema inside a transaction, a `commit` given as text, a deadlock whose error is dropped. All as 24.6 says.
+- `dovy fix --compiles` on 25 random programs with `unproved-condition` on `3fedd94b4`: 22 compile and do the same after it. In the 3 others the tests it adds make a later call one that never holds, twice because it never does, and once by bug "In code that cannot run".
+- The quick fixes and refactorings of the editor on a program with 8 unproved conditions: each keeps what it prints, but for one, by the same bug.
+- An arm that names what it tests (`ys is Full ->`) with a guard that changes the value, the parking proof and `@NoSuspend` through generic functions, and `@Transactional` methods of a generic class, with a function parameter, and through a trait.
 
 ## Next
 
-- `dovy fix --compiles` again on random programs, once its two bugs are gone.
+- Rename, once its two bugs are gone, and completion after `is` and in clauses.
 - The lock proof across fibers, once the open bug is gone.
-- `RequiresNew` and the levels on MySQL.
-- What the editors offer (rename, quick fixes) on conditions, in both compilers.
+- Recorded runs with the changes of today in guards and locks.
