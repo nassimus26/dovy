@@ -1,0 +1,28 @@
+// 10.5, 10.12, 10.15: `s` is last used where it is given to its own handler,
+// which moves it there. Nothing lets go of it after that, so the collector
+// never looks at the two objects: they stay, and `close()` never runs.
+class Session(pub let id: Int, pub var handler: Handler? = null) : Closeable {
+    pub fun close() {
+        print("close $id")
+    }
+}
+
+class Handler(pub let session: Session)
+
+fun open(id: Int) {
+    let s = Session(id)
+    s.handler = Handler(s)
+}
+
+fun kept(id: Int) {
+    let s = Session(id)
+    s.handler = Handler(s)
+    print("opened ${s.id}")
+}
+
+fun main() {
+    open(1)
+    open(2)
+    kept(3)
+    print("end")
+}
