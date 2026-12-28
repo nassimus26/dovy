@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `@On` handlers that still run when `main` returns (24.9), one that
+// fails among them, end before what they read is released (11.2).
+
+import events.{On, publish}
+
+value Paid(cents: Int)
+
+lazy let limits: Map<String, Int> = ["low": 1, "high": 100]
+
+@On
+fun told(p: Paid) {
+    require(p.cents >= limits["low"] ?? 0)
+}
+
+@On
+fun kept(p: Paid) {
+    sleep(1ms)
+    require(p.cents <= limits["high"] ?? 0)
+}
+
+fun main() {
+    for n in 0..<30 {
+        publish(Paid(n * 10))
+    }
+    print("main ends")
+}
