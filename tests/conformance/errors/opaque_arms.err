@@ -1,42 +1,42 @@
 error: `need` requires `x is Sorted`, which is not known here
-  --> opaque_arms.dovy:24:13
+  --> opaque_arms.dovy:27:13
    |
-24 |             need(k) + need(m)
+27 |             need(k) + need(m)
    |             ^^^^^^^
    |
 help: test it before the call: `if k is Sorted { ... }`, or `require(k is Sorted)`
 error: `need` requires `x is Sorted`, which is not known here
-  --> opaque_arms.dovy:30:20
+  --> opaque_arms.dovy:33:20
    |
-30 |     m is Sorted -> need(o)
+33 |     m is Sorted -> need(o)
    |                    ^^^^^^^
    |
 help: test it before the call: `if o is Sorted { ... }`, or `require(o is Sorted)`
 error: `need` requires `x is Sorted`, which is not known here
-  --> opaque_arms.dovy:38:13
+  --> opaque_arms.dovy:41:13
    |
-38 |             need(k)
+41 |             need(k)
    |             ^^^^^^^
    |
 help: test it before the call: `if k is Sorted { ... }`, or `require(k is Sorted)`
 error: `need` requires `x is Sorted`, which is not known here
-  --> opaque_arms.dovy:40:17
+  --> opaque_arms.dovy:43:17
    |
-40 |         else -> need(l)
+43 |         else -> need(l)
    |                 ^^^^^^^
    |
 help: test it before the call: `if l is Sorted { ... }`, or `require(l is Sorted)`
 error: `need` requires `x is Sorted`, which is not known here
-  --> opaque_arms.dovy:45:10
+  --> opaque_arms.dovy:48:10
    |
-45 |     n -> need(n) + need(l)
+48 |     n -> need(n) + need(l)
    |          ^^^^^^^
    |
 help: test it before the call: `if n is Sorted { ... }`, or `require(n is Sorted)`
 error: `need` requires `x is Sorted`, which is not known here
-  --> opaque_arms.dovy:45:20
+  --> opaque_arms.dovy:48:20
    |
-45 |     n -> need(n) + need(l)
+48 |     n -> need(n) + need(l)
    |                    ^^^^^^^
    |
 help: test it before the call: `if l is Sorted { ... }`, or `require(l is Sorted)`

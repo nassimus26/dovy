@@ -139,7 +139,7 @@ fn list(f: &Function, start: LocalId) -> Option<Listed> {
                 (false, false) => {}
             },
             Stmt::Call { dest, callee, args } => {
-                if dest.as_ref().is_some_and(&ours) {
+                if dest.as_ref().is_some_and(ours) {
                     return None;
                 }
                 match callee {

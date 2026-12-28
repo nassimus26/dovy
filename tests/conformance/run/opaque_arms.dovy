@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The name an arm of a `match` gives its subject holds the subject's value:
 // what the predicate of the arm's type (32.7) says is known of both, until
 // the subject is changed.
