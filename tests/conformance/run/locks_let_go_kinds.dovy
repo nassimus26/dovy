@@ -1,0 +1,68 @@
+// spec: 11.6 — a collection keeps for later only what may close something: the object, what it holds, or a subclass
+import sync.{Atomic, AtomicInt, ConcurrentMap}
+
+lazy let closed: AtomicInt = AtomicInt(0)
+
+// What closes takes the lock of the pool, whose methods use the collections.
+shared class Pool {
+    var back = 0
+    let byId: ConcurrentMap<Int, Holder> = ConcurrentMap()
+
+    pub fun returned() {
+        back += 1
+    }
+
+    pub fun replace(id: Int, by: Holder) {
+        byId.set(id, by)
+    }
+
+    pub fun forget(id: Int) {
+        _ = byId.remove(id)
+    }
+
+    pub fun total(): Int = back
+}
+
+lazy let pool: Pool = Pool()
+
+shared class Conn : Closeable {
+    override fun close() {
+        pool.returned()
+        closed.add(1)
+    }
+}
+
+// Holds one that closes, in a field, in a collection, in a word.
+shared class Holder(pub let conn: Conn?, pub let more: ConcurrentMap<Int, Conn>, pub let last: Atomic<Conn?>)
+
+shared open class Shape
+
+shared class Drawn(let conn: Conn) : Shape()
+
+fun holder(i: Int): Holder {
+    let more: ConcurrentMap<Int, Conn> = ConcurrentMap()
+    more.set(i, Conn())
+    return Holder(Conn(), more, Atomic(Conn()))
+}
+
+fun main() {
+    scope {
+        for t in 0..<4 {
+            spawn {
+                for i in 0..<200 {
+                    pool.replace(i % 8, holder(i))
+                    if i % 3 == t % 3 {
+                        pool.forget(i % 8)
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..<8 {
+        pool.forget(i)
+    }
+    let shapes: Channel<Shape> = Channel(4)
+    shapes.send(Drawn(Conn()))
+    _ = shapes.receive()
+    print("closed ${closed.get()}, given back ${pool.total()}")
+}

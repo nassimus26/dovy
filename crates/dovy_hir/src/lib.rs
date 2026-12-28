@@ -1077,8 +1077,9 @@ impl Hir {
     }
 
     /// Whether letting go of a value of `ty`, a type in `tys`, may run code of
-    /// the program: it holds an object, a function or an `any Trait`. Numbers,
-    /// text, and values and collections of them run none.
+    /// the program: a `close()`, of the value or of something it may hold. A
+    /// function, an `any Trait` and an object of an `open class` may hold
+    /// anything.
     pub fn may_close(&self, tys: &mut TyTable, ty: Ty) -> bool {
         self.may_close_in(tys, ty, &mut Vec::new())
     }
@@ -1095,17 +1096,29 @@ impl Hir {
                     return false;
                 }
                 seen.push(ty);
-                let (id, _) = tys.adt_of(ty).unwrap();
-                if self.adt(id).kind == AdtKind::Class {
+                let (id, args) = tys.adt_of(ty).unwrap();
+                let args = args.to_vec();
+                let def = self.adt(id);
+                if def.open || def.trusted || [self.task, self.provider, self.cfn].contains(&Some(id)) || self.closes(id) {
                     return true;
                 }
-                match self.shared_parts(tys, ty) {
-                    Some(parts) => parts.into_iter().any(|t| self.may_close_in(tys, t, seen)),
-                    None => true,
-                }
+                // The type arguments too: a class may keep what it is given
+                // in words of its own, as a `ConcurrentMap` does.
+                let subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+                let fields = def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter()));
+                let mut parts = args;
+                parts.extend(fields.map(|f| tys.subst(f.ty, &subst)));
+                parts.into_iter().any(|t| self.may_close_in(tys, t, seen))
             }
             _ => false,
         }
+    }
+
+    /// Whether the type or an ancestor of it is `Closeable`.
+    fn closes(&self, id: AdtId) -> bool {
+        let def = self.adt(id);
+        def.impls.iter().any(|i| Some(i.trait_ref.trait_) == self.closeable)
+            || def.parent.and_then(|p| self.tys.adt_of(p)).is_some_and(|(p, _)| self.closes(p))
     }
 
     /// The types that decide whether the generic type `ty` is safe to share:

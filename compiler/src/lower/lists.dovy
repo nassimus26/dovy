@@ -124,9 +124,9 @@ extend Lower {
         return true
     }
 
-    // Whether letting go of a value of `t` may run code of the program: it
-    // holds an object, a function or an `any Trait`. Numbers, text, and
-    // values and collections of them run none.
+    // Whether letting go of a value of `t` may run code of the program: a
+    // `close()`, of the value or of something it may hold. A function, an
+    // `any Trait` and an object of an `open class` may hold anything.
     internal fun mayClose(t: Type): Bool {
         var seen: List<Type> = []
         return mayCloseIn(t, &seen)
@@ -149,10 +149,12 @@ extend Lower {
             return false
         }
         let def = hir.adts[id]
-        if def.kind == AdtKind.Class or id == task or id == cx.preludeAdt("Provider") or id == cx.preludeAdt("CFunction") {
+        if def.open or def.trusted or closesOrParent(id) or id == task or id == cx.preludeAdt("Provider") or id == cx.preludeAdt("CFunction") {
             return true
         }
         let subst = adtSubst(t)
+        // The type arguments too: a class may keep what it is given in words
+        // of its own, as a `ConcurrentMap` does.
         for a in tys.argsOf(t) {
             if mayCloseIn(a, &seen) {
                 return true
@@ -171,6 +173,15 @@ extend Lower {
             }
         }
         return false
+    }
+
+    // Whether the type or an ancestor of it is `Closeable`.
+    fun closesOrParent(adt: Int): Bool {
+        if closes(adt) {
+            return true
+        }
+        let up = tys.adtOf(hir.adts[adt].parent ?? return false)
+        return up >= 0 and closesOrParent(up)
     }
 
     // Whether `def` is the member `name` of `List` that the compiler
