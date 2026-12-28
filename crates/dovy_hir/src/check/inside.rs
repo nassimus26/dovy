@@ -54,7 +54,8 @@ struct Walk<'c, 'a> {
 /// Follows the conditions inside the types of the body, where the program
 /// writes some.
 pub(super) fn follow(ck: &mut BodyCk) {
-    if !(ck.cx.hir.parts || ck.written.iter().any(|(_, w)| !w.is_none()) || !ck.gives_written.is_empty()) {
+    let written = ck.written.iter().any(|(_, w)| !w.is_none());
+    if !(ck.cx.hir.parts || written || !ck.gives_written.is_empty() || !ck.targs_written.is_empty()) {
         return;
     }
     let source = ck.cx.sources[ck.func.0 as usize].clone();
@@ -574,6 +575,16 @@ impl Walk<'_, '_> {
             let of = asked.iter().find(|a| a.0 == *p && !a.1.has_open()).map(|a| a.1.clone());
             bound.push((*p, of.filter(|w| !w.is_none()).unwrap_or_else(Within::open)));
         }
+        // `emit<Port>(n)`: what it stands for is written.
+        if let Some(written) = self.ck.targs_written.get(&(self.ck.range(e), func)).cloned() {
+            for (p, w) in def.generics.iter().zip(written) {
+                if fixed.contains(p) && !w.is_none() {
+                    self.ck.targs_not_checked(self.ck.range(e));
+                } else if let Some(b) = bound.iter_mut().find(|b| b.0 == *p) {
+                    b.1 = w;
+                }
+            }
+        }
         let parts = |i: usize| self.ck.cx.hir.param_parts.get(&(func, i)).cloned().unwrap_or_default();
         let mut to: Vec<(Ty, Within)> = def.params.iter().enumerate().map(|(i, p)| (p.ty, parts(i))).collect();
         for (p, t) in def.params.iter().zip(&mut to) {
@@ -601,7 +612,6 @@ impl Walk<'_, '_> {
         let whole = hir.ret_parts.get(&func).cloned().unwrap_or_default();
         let got = with(hir, def.ret, &whole, &bound);
         let own = hir.ret_conds.get(&func).copied().or(got.own);
-        let _ = e;
         Within { own, ..got.closed() }
     }
 
