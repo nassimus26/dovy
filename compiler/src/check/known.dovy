@@ -99,6 +99,10 @@ extend BodyCk {
     internal fun askedParts(e: Int): List<Met> {
         var out: List<Met> = []
         let x = body.exprs[e]
+        // What a `@Builder` holds was given to its methods, which ask.
+        if x.kind == E_CALL and x.b < 0 and ck.cx.builds(selfAdt) {
+            return out
+        }
         if x.kind == E_CALL and program.paramConds.count > 0 {
             for k in 0..<x.items.count {
                 let c = program.paramConds[x.a * 4096 + x.places[k]]
@@ -111,6 +115,14 @@ extend BodyCk {
             for k in 0..<x.items.count {
                 if k < of.count and of[k].cond >= 0 and not settled.contains(x.items[k]) and not meetsAlready(x.items[k], of[k].cond) {
                     out.add(Met(x.items[k], of[k].cond))
+                }
+            }
+        } else if x.kind == E_VARIANT and program.fieldConds {
+            let of = program.adts[x.a].variants[x.b].fields
+            for k in 0..<x.items.count {
+                let c = of[x.places[k]].cond
+                if c >= 0 and not settled.contains(x.items[k]) and not meetsAlready(x.items[k], c) {
+                    out.add(Met(x.items[k], c))
                 }
             }
         }
@@ -286,6 +298,9 @@ extend BodyCk {
 
     // `target` cannot meet the condition: `why` says what is known.
     internal fun neverMeets(target: Int, c: Int, why: String) {
+        if self.repeatsDefault() {
+            return
+        }
         let cond = program.conds[c]
         let a = article(cond.name)
         let x = body.exprs[target]
@@ -474,7 +489,7 @@ extend BodyCk {
     // The arguments written in a call of `f`, at the positions `places`,
     // meet the conditions of its parameters.
     internal fun holdArguments(f: Int, items: List<Int>, places: List<Int>) {
-        if program.paramConds.count == 0 {
+        if program.paramConds.count == 0 or ck.cx.builds(selfAdt) {
             return
         }
         for k in 0..<items.count {

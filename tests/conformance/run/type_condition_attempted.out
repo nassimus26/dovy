@@ -8,7 +8,29 @@ Address(host=h, port=80) []
   to.host: must not be blank, given 
   to.port: must be between 1 and 65535, given 0
   name: length must be at least 3, given a
-  port: must be between 1 and 65535, given 0
+  second.port: must be between 1 and 65535, given 0
+  first.host: must not be blank, given 
+  first.port: must be between 1 and 65535, given 0
+  second.host: must not be blank, given 
+  second.port: must be between 1 and 65535, given 0
+  level: must be between 1 and 65535, given 0
+  backup.name: length must be at least 3, given a
+  backup.to.host: must not be blank, given 
+  backup.to.port: must be between 1 and 65535, given 0
+  level: must be between 1 and 65535, given 0
+  backup.name: length must be at least 3, given a
+  backup.to.host: must not be blank, given 
+Deep(level=1, backup=Backup(name=abc, to=Address(host=h, port=1), copies=1))
+computed 0
+computed 0
+computed 3
+null
+computed 1
+computed 2
+computed 3
+Deep(level=1, backup=Backup(name=abc, to=Address(host=h, port=2), copies=3))
+  to.port: must be between 1 and 65535, given 0
+  second.port: must be between 1 and 65535, given 0
   share: must meet `0.0 <= it and it <= 1.0`, given 2
   tag: byteCount must be between 1 and 5, given abcdef
   names: must not be empty, given nothing to show

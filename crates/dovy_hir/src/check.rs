@@ -247,6 +247,7 @@ fn check_body(cx: &mut Cx, id: FuncId) {
     }
     // This body's diagnostics, apart from those of bodies it makes check.
     let outer_diags = std::mem::take(&mut cx.diags);
+    let made = cx.incr.made.len();
     cx.incr.reading.push(Vec::new());
     // An expansion is checked with its template's type parameters bound
     // to its type arguments (chapter 13.5).
@@ -262,8 +263,16 @@ fn check_body(cx: &mut Cx, id: FuncId) {
     cx.scope = scope;
     cx.reflect.bindings = bindings;
     let mut reads = cx.incr.reading.pop().unwrap_or_default();
-    let diags = std::mem::replace(&mut cx.diags, outer_diags);
+    let mut diags = std::mem::replace(&mut cx.diags, outer_diags);
     cx.diags.extend(diags.iter().cloned());
+    // What is kept with this body is its own diagnostics: those of a body
+    // it made check are kept with that one, and would be said twice.
+    for d in &cx.incr.made[made..] {
+        if let Some(at) = diags.iter().position(|x| x == d) {
+            diags.remove(at);
+        }
+    }
+    cx.incr.made.extend(diags.iter().cloned());
     cx.incr.stats.checked += 1;
     cx.ret_state[i] = RetState::Known;
     cx.checked[i] = Progress::Done;
@@ -272,9 +281,12 @@ fn check_body(cx: &mut Cx, id: FuncId) {
         reads.dedup();
         reads.retain(|g| *g != id);
         // A body read before its turn, such as a constructor whose field a
-        // method read, is checked now, so its facts are there to compare.
+        // method read, is checked now, so its facts are there to compare;
+        // not while a type it may need is being inferred, and this body is
+        // then checked again next time.
+        let early = !inferring(cx, id);
         for g in reads.clone() {
-            if cx.checked[g.0 as usize] == Progress::NotStarted && !generic_only(cx, g) {
+            if early && cx.checked[g.0 as usize] == Progress::NotStarted && !generic_only(cx, g) {
                 ensure_body(cx, g);
             }
         }
@@ -336,6 +348,18 @@ fn check_body(cx: &mut Cx, id: FuncId) {
     cx.hir.funcs[i].body = Some(body);
 }
 
+/// Whether a type is being inferred: the result type of a function, or the
+/// types of the fields of a constructor that made `id`'s body check.
+fn inferring(cx: &Cx, id: FuncId) -> bool {
+    cx.incr.running.iter().any(|(f, _)| {
+        let i = f.0 as usize;
+        cx.ret_state[i] == RetState::Inferring
+            || *f != id
+                && cx.checked[i] == Progress::Running
+                && matches!(cx.hir.funcs[i].kind, FuncKind::Ctor { adt } if cx.incr.inferred_fields.contains(&(adt.0 as usize)))
+    })
+}
+
 /// What other bodies may learn from checking `f`: its result type, and for
 /// a constructor the types of its type's fields.
 fn exports(cx: &Cx, f: FuncId) -> Vec<Ty> {
@@ -393,12 +417,12 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
             }
         }
     }
-    // A function whose result type is being inferred would make the
-    // bodies it read check now, before their turn, and one of them may
-    // need that result type (a constructor and the getter of a `lazy`
-    // field without a type): checked afresh, it reads them only as a check
-    // from scratch would.
-    if cx.ret_state[i] == RetState::Inferring
+    // While a type is being inferred, here or in a body that made this one
+    // check, the bodies this one read are not made to check before their
+    // turn: one of them may need that type (a constructor and the getter
+    // of a `lazy` field without a type). Checked afresh, it reads them
+    // only as a check from scratch would.
+    if inferring(cx, id)
         && c.reads.iter().any(|(g, _)| !generic_only(cx, *g) && cx.checked[g.0 as usize] == Progress::NotStarted)
     {
         return false;
@@ -446,6 +470,7 @@ fn reuse_body(cx: &mut Cx, id: FuncId) -> bool {
     }
     cx.hir.funcs[i].body = Some(c.body.clone());
     cx.diags.extend(c.diags.iter().cloned());
+    cx.incr.made.extend(c.diags.iter().cloned());
     cx.incr.stats.reused += 1;
     cx.incr.reused.insert(id);
     cx.incr.produced.insert(id, c);
@@ -991,6 +1016,10 @@ impl<'a> BodyCk<'a> {
                 let ty = ck.field_ty(adt, index);
                 let v = ck.add_local("value".into(), ty, false, false);
                 ck.body.params.push(v);
+                // Its callers give what meets the condition (32.2).
+                if let Some(&c) = ck.cx.hir.param_conds.get(&(func, 0)) {
+                    ck.meets(v, c);
+                }
                 let self_ty = ck.body.locals[s.0 as usize].ty;
                 let base = ck.alloc(ExprKind::Local(s), self_ty, range);
                 let target = ck.alloc(ExprKind::Field { base, index }, ty, range);
@@ -2894,7 +2923,9 @@ impl<'a> BodyCk<'a> {
             targs.push(rt);
             let call =
                 ExprKind::Call { func: f, receiver: Some(recv), args: vec![(0, value)], defaults: Vec::new(), targs };
-            return self.alloc(call, Ty::Unit, range);
+            let call = self.alloc(call, Ty::Unit, range);
+            self.hold_parts(call);
+            return call;
         }
         let FuncKind::Method { adt: owner, .. } = self.cx.hir.funcs[f.0 as usize].kind else { unreachable!() };
         let rt = self.ty(recv);
@@ -3079,6 +3110,10 @@ impl<'a> BodyCk<'a> {
             None => self.expr(&init, Expect::Infer),
         };
         self.finish_inferred(value);
+        // Checked once, where it is computed.
+        if let Some(&c) = self.cx.hir.ret_conds.get(&self.func) {
+            self.hold(value, c);
+        }
         let t = self.cx.hir.funcs[self.func.0 as usize].ret;
         let (Some(adt), Some(s), Some(list)) = (self.self_adt, self.self_local, self.cx.hir.list) else { return };
         if t == Ty::Error {
@@ -3140,6 +3175,9 @@ impl<'a> BodyCk<'a> {
         let mut locals = Vec::new();
         for (p, f) in params.iter().zip(&fields) {
             let l = self.add_local(p.name.clone(), p.ty, f.mutable, false);
+            if let Some(c) = f.cond {
+                self.meets(l, c);
+            }
             self.body.params.push(l);
             locals.push(l);
         }
@@ -3156,6 +3194,7 @@ impl<'a> BodyCk<'a> {
             locals.iter().map(|l| self.alloc(ExprKind::Local(*l), self.body.locals[l.0 as usize].ty, range)).collect();
         let ty = self.cx.hir.self_ty(state);
         let new = self.alloc(ExprKind::New { adt: state, fields: values }, ty, range);
+        self.hold_parts(new);
         let root = self.alloc(ExprKind::Block { stmts, tail: Some(new) }, ty, range);
         self.body.root = Some(root);
     }
@@ -3185,10 +3224,13 @@ impl<'a> BodyCk<'a> {
             // The type's fields and `init` read the trait's fields by name,
             // unless a header parameter has the name.
             let field = &self.cx.hir.adts[adt.0 as usize].fields[i];
-            let (name, mutable) = (field.name.clone(), field.mutable);
+            let (name, mutable, cond) = (field.name.clone(), field.mutable, field.cond);
             let named = self.lookup_local(&name).is_none();
             let shown = if named { name } else { "<inherited>".into() };
             let l = self.add_local(shown, ty, named && mutable, false);
+            if let Some(c) = cond {
+                self.meets(l, c);
+            }
             stmts.push(Stmt::Let { local: l, init: Some(value) });
             out.push(l);
         }
@@ -6463,7 +6505,11 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         };
         match self.enum_type(adt, v, &inf, range) {
-            Some(ty) => self.alloc(ExprKind::Variant { adt, variant: v, fields }, ty, range),
+            Some(ty) => {
+                let made = self.alloc(ExprKind::Variant { adt, variant: v, fields }, ty, range);
+                self.hold_parts(made);
+                made
+            }
             None => self.error_expr(range),
         }
     }

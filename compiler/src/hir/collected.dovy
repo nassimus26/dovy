@@ -1319,6 +1319,12 @@ pub class Collected(c: Collector) {
         return ty
     }
 
+    // Whether `adt` is what a `@Builder` declared.
+    pub fun builds(adt: Int): Bool = c.builds(adt)
+
+    // Whether `name` is that of a type a `@Builder` declared.
+    pub fun buildsNamed(name: String): Bool = c.builders.any { b -> c.program.adts[b.builder].name == name }
+
     // The condition of the alias the last held type named, or -1.
     pub fun condFound(): Int = c.condFound
 

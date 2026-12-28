@@ -42,6 +42,14 @@ pub(super) struct Part {
     pub hidden: bool,
 }
 
+/// A value held in a local, for the field `part`, which asks `cond`.
+pub(super) struct HeldPart {
+    pub part: Part,
+    pub cond: u32,
+    pub local: LocalId,
+    pub ty: Ty,
+}
+
 impl BodyCk<'_> {
     /// The field `name` of the type `adt`.
     pub(super) fn part(&self, adt: AdtId, name: &str) -> Part {
@@ -50,16 +58,17 @@ impl BodyCk<'_> {
         Part { name: name.to_string(), hidden }
     }
 
-    /// The type whose constructor `func` is.
+    /// The type whose fields the parameters of `func` are: the one it is
+    /// the constructor of, or the fields a trait gives.
     fn made_by(&self, func: FuncId) -> Option<AdtId> {
         match self.cx.hir.funcs[func.0 as usize].kind {
             FuncKind::Ctor { adt } => Some(adt),
-            _ => None,
+            _ => self.cx.hir.trait_inits.values().find(|t| t.0 == func).map(|t| t.1),
         }
     }
 
-    /// The argument `i` of a call of `func`, when it is a constructor, is
-    /// for one of its fields.
+    /// The argument `i` of a call of `func`, when it makes fields, is for
+    /// one of them.
     pub(super) fn part_of_call(&mut self, func: FuncId, i: usize, arg: ExprId) {
         if let Some(adt) = self.made_by(func) {
             let name = self.cx.hir.funcs[func.0 as usize].params[i].name.clone();
@@ -70,8 +79,12 @@ impl BodyCk<'_> {
     /// The field that `value`, an argument of a constructor or a part of a
     /// new instance, is for: its check tells a decoder.
     pub(super) fn part_of(&mut self, value: ExprId, adt: AdtId, field: &str) {
+        let part = self.part(adt, field);
+        self.name_part(value, part);
+    }
+
+    fn name_part(&mut self, value: ExprId, part: Part) {
         if function(self.cx, "__unmet").is_some() {
-            let part = self.part(adt, field);
             self.parts.insert(value, part);
         }
     }
@@ -89,6 +102,12 @@ impl BodyCk<'_> {
                 let of = self.cx.hir.adts[adt.0 as usize].fields.clone();
                 for (f, a) in of.iter().zip(fields) {
                     self.part_of(a, adt, &f.name);
+                }
+            }
+            ExprKind::Variant { adt, variant, fields } => {
+                let of = self.cx.hir.adts[adt.0 as usize].variants[variant].fields.clone();
+                for (i, a) in fields {
+                    self.name_part(a, Part { name: of[i].name.clone(), hidden: false });
                 }
             }
             _ => {}
@@ -140,29 +159,56 @@ impl BodyCk<'_> {
     /// runs the lambda and is told is told everything it breaks, as by
     /// `T.checked`: the arguments are computed first, in temporaries.
     pub(super) fn tell_all(&mut self, e: ExprId) {
-        let (func, args) = match self.kind(e).clone() {
-            ExprKind::Call { func, receiver: None, args, .. } if self.made_by(func).is_some() => (func, args),
-            ExprKind::Block { stmts, tail: Some(t) } => {
-                // `{ temporaries; let result = T(...); result }`.
-                let made = match (self.kind(t), stmts.last()) {
-                    (ExprKind::Local(l), Some(&Stmt::Let { local, init: Some(x) })) if *l == local => x,
-                    _ => t,
-                };
-                return self.tell_all(made);
-            }
-            _ => return,
-        };
-        for &(_, a) in &args {
-            self.tell_all(a);
+        if let ExprKind::Block { stmts, tail: Some(t) } = self.kind(e).clone() {
+            // `{ temporaries; let result = T(...); result }`.
+            let made = match (self.kind(t), stmts.last()) {
+                (ExprKind::Local(l), Some(&Stmt::Let { local, init: Some(x) })) if *l == local => x,
+                _ => t,
+            };
+            return self.tell_all(made);
         }
-        let is_asked = |a: &(usize, ExprId)| self.asks.iter().any(|k| k.value == a.1);
-        if !args.iter().any(is_asked) || function(self.cx, "__unmet").is_none() {
-            return;
+        if self.tells(e) && function(self.cx, "__unmet").is_some() {
+            let call = self.told_call(e, false);
+            self.body.exprs[e.0 as usize].kind = call;
         }
-        let range = self.range(e);
+    }
+
+    /// Whether `e` is a constructor's call that asks the condition of a
+    /// field, of its own or of a value made in its arguments.
+    fn tells(&self, e: ExprId) -> bool {
+        match self.kind(e) {
+            ExprKind::Call { func, receiver: None, args, .. } if self.made_by(*func).is_some() => args
+                .iter()
+                .any(|a| self.asks.iter().any(|k| k.value == a.1) || self.tells(a.1) || self.returns_parts(a.1)),
+            _ => false,
+        }
+    }
+
+    /// Whether `e` calls a function that gives a value of a type with a
+    /// condition on a field: what it breaks is told from the field `e` is
+    /// for.
+    fn returns_parts(&self, e: ExprId) -> bool {
+        let ty = self.ty(e);
+        matches!(self.kind(e), ExprKind::Call { .. })
+            && self.cx.hir.adt_of(ty).is_some_and(|(adt, _)| {
+                let adt = &self.cx.hir.adts[adt.0 as usize];
+                matches!(adt.kind, AdtKind::Value | AdtKind::Class) && self.asks_parts(adt.ctor)
+            })
+    }
+
+    /// The constructor's call `e`, its arguments computed first. With
+    /// `maybe`, it is null when a condition is broken and someone is told,
+    /// for the call around it to tell what its other arguments break.
+    fn told_call(&mut self, e: ExprId, maybe: bool) -> ExprKind {
+        let mut call = self.body.exprs[e.0 as usize].clone();
+        let ExprKind::Call { func, args, .. } = call.kind.clone() else { return call.kind };
+        let (owner, range) = (self.ty(e), self.range(e));
         let (mut stmts, mut held, mut given) = (Vec::new(), Vec::new(), Vec::new());
+        // Those that may not be made.
+        let mut inner = Vec::new();
         for &(i, a) in &args {
             let (ty, at) = (self.ty(a), self.range(a));
+            let name = self.cx.hir.funcs[func.0 as usize].params[i].name.clone();
             let local = self.temp(ty);
             held.push((i, local, ty));
             if let ExprKind::Lit(l) = self.kind(a).clone() {
@@ -172,7 +218,27 @@ impl BodyCk<'_> {
                 given.push((i, a));
                 continue;
             }
-            stmts.push(Stmt::Let { local, init: Some(a) });
+            if self.tells(a) {
+                let kind = self.told_call(a, true);
+                let some = self.cx.hir.nullable(ty);
+                let made = self.alloc(kind, some, at);
+                let tried = self.temp(some);
+                stmts.extend(self.scope("__enter", Some(&name), at));
+                stmts.push(Stmt::Let { local: tried, init: Some(made) });
+                stmts.extend(self.scope("__leave", None, at));
+                let read = self.alloc(ExprKind::Local(tried), some, at);
+                self.body.exprs[a.0 as usize].kind = ExprKind::NonNull(read);
+                inner.push((i, local, tried, a));
+            } else {
+                let makes = matches!(self.kind(a), ExprKind::Call { func, .. } if self.made_by(*func).is_some())
+                    || self.returns_parts(a);
+                stmts.extend(if makes { self.scope("__enter", Some(&name), at) } else { None });
+                stmts.push(Stmt::Let { local, init: Some(a) });
+                stmts.extend(if makes { self.scope("__leave", None, at) } else { None });
+                if !makes {
+                    stmts.extend(self.mark(&name, local, ty, at));
+                }
+            }
             let read = self.alloc(ExprKind::Local(local), ty, at);
             for k in self.asks.iter_mut().filter(|k| k.value == a) {
                 k.value = read;
@@ -182,15 +248,102 @@ impl BodyCk<'_> {
         for (_, a) in &args {
             self.parts.remove(a);
         }
-        stmts.extend(self.settle_parts(func, self.ty(e), &held, range));
-        let mut call = self.body.exprs[e.0 as usize].clone();
         if let ExprKind::Call { args, .. } = &mut call.kind {
             *args = given;
         }
         let moved = ExprId(self.body.exprs.len() as u32);
         self.body.exprs.push(call);
-        self.body.exprs[e.0 as usize].kind = ExprKind::Block { stmts, tail: Some(moved) };
         self.moved(e, moved);
+
+        let made: Vec<_> = inner.iter().map(|&(_, local, _, a)| Stmt::Let { local, init: Some(a) }).collect();
+        let settled = self.settling(func, owner, &held, range);
+        let mut last = moved;
+        let result = if maybe { self.cx.hir.nullable(owner) } else { owner };
+        if maybe {
+            last = self.alloc(ExprKind::Lift(moved), result, range);
+        }
+        let mut then = made;
+        if let Some((cond, notes)) = settled {
+            last = self.given_up(cond, notes, (owner, result), &mut then, last, range);
+        }
+        // Without the values that are not made, what the others break.
+        let mut missing: Option<ExprId> = None;
+        for &(_, _, tried, a) in &inner {
+            let some = self.nullable_of(a);
+            let read = self.alloc(ExprKind::Local(tried), some, range);
+            let none = self.alloc(ExprKind::IsNull { value: read, negated: false }, Ty::Bool, range);
+            missing = Some(match missing {
+                Some(m) => self.alloc(ExprKind::Logic(Logic::Or, m, none), Ty::Bool, range),
+                None => none,
+            });
+        }
+        if let Some(missing) = missing {
+            held.retain(|h| !inner.iter().any(|x| x.0 == h.0));
+            let notes = match self.settling(func, owner, &held, range) {
+                Some((_, notes)) => notes,
+                None => self.parts_check(owner, &held, range).into_iter().collect(),
+            };
+            last = if then.is_empty() {
+                last
+            } else {
+                self.alloc(ExprKind::Block { stmts: then, tail: Some(last) }, result, range)
+            };
+            then = Vec::new();
+            last = self.given_up(missing, notes, (owner, result), &mut then, last, range);
+        }
+        stmts.extend(then);
+        ExprKind::Block { stmts, tail: Some(last) }
+    }
+
+    fn nullable_of(&mut self, e: ExprId) -> Ty {
+        let ty = self.ty(e);
+        self.cx.hir.nullable(ty)
+    }
+
+    /// `last`, unless `cond`: then `notes` run and the value is given up,
+    /// by null when the call gives a nullable value, or by a failure.
+    fn given_up(
+        &mut self,
+        cond: ExprId,
+        mut notes: Vec<Stmt>,
+        (owner, result): (Ty, Ty),
+        stmts: &mut Vec<Stmt>,
+        last: ExprId,
+        range: TextRange,
+    ) -> ExprId {
+        if owner != result {
+            let null = self.alloc(ExprKind::Lit(Lit::Null), result, range);
+            let then = self.alloc(ExprKind::Block { stmts: notes, tail: Some(null) }, result, range);
+            return self.alloc(ExprKind::If { cond, then, els: Some(last) }, result, range);
+        }
+        notes.extend(self.unmade(owner, range));
+        let then = self.alloc(ExprKind::Block { stmts: notes, tail: None }, Ty::Unit, range);
+        stmts.push(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)));
+        last
+    }
+
+    /// `__unmade("Port")`, which ends the call.
+    fn unmade(&mut self, owner: Ty, range: TextRange) -> Option<Stmt> {
+        let f = function(self.cx, "__unmade")?;
+        let name = self.show(owner);
+        let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
+        Some(Stmt::Expr(self.plain_call(f, vec![name], Ty::Unit, range)))
+    }
+
+    /// `__enter("name")` or `__leave()`.
+    fn scope(&mut self, f: &str, name: Option<&str>, range: TextRange) -> Option<Stmt> {
+        let f = function(self.cx, f)?;
+        let args = name.map(|n| self.alloc(ExprKind::Lit(Lit::Str(n.to_string())), Ty::Str, range));
+        Some(Stmt::Expr(self.plain_call(f, args.into_iter().collect(), Ty::Unit, range)))
+    }
+
+    /// `__mark("name", v)`, for a form to know when the argument changes.
+    fn mark(&mut self, name: &str, v: LocalId, ty: Ty, range: TextRange) -> Option<Stmt> {
+        let f = function(self.cx, "__mark")?;
+        let x = self.expand(f, &[ty], range)??;
+        let name = self.alloc(ExprKind::Lit(Lit::Str(name.to_string())), Ty::Str, range);
+        let v = self.alloc(ExprKind::Local(v), ty, range);
+        Some(Stmt::Expr(self.plain_call(x, vec![name, v], Ty::Unit, range)))
     }
 
     /// Whether a constructor asks a condition of one of its arguments.
@@ -209,19 +362,70 @@ impl BodyCk<'_> {
         held: &[(usize, LocalId, Ty)],
         range: TextRange,
     ) -> Option<Stmt> {
-        let (collects, unmade) = (function(self.cx, "__collects")?, function(self.cx, "__unmade")?);
+        let (cond, mut notes) = self.settling(ctor, owner, held, range)?;
+        notes.push(self.unmade(owner, range)?);
+        let then = self.alloc(ExprKind::Block { stmts: notes, tail: None }, Ty::Unit, range);
+        Some(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)))
+    }
+
+    /// Whether someone is told and one of `held` breaks the condition of
+    /// its field, and what tells all they break.
+    fn settling(
+        &mut self,
+        ctor: FuncId,
+        owner: Ty,
+        held: &[(usize, LocalId, Ty)],
+        range: TextRange,
+    ) -> Option<(ExprId, Vec<Stmt>)> {
+        let (hir, adt) = (&self.cx.hir, self.made_by(ctor)?);
+        let parts: Vec<HeldPart> = held
+            .iter()
+            .filter_map(|&(i, local, ty)| {
+                let cond = *hir.param_conds.get(&(ctor, i))?;
+                Some(HeldPart { part: self.part(adt, &hir.funcs[ctor.0 as usize].params[i].name), cond, local, ty })
+            })
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        self.asked_all(parts, owner, held, range)
+    }
+
+    /// The same before a variant is made of `parts`, the values of those of
+    /// its fields that ask a condition; `held` are the arguments of a
+    /// constructor, whose constraints are noted too.
+    pub(super) fn settle(
+        &mut self,
+        parts: Vec<HeldPart>,
+        owner: Ty,
+        held: &[(usize, LocalId, Ty)],
+        range: TextRange,
+    ) -> Option<Stmt> {
+        let (cond, mut notes) = self.asked_all(parts, owner, held, range)?;
+        notes.push(self.unmade(owner, range)?);
+        let then = self.alloc(ExprKind::Block { stmts: notes, tail: None }, Ty::Unit, range);
+        Some(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)))
+    }
+
+    /// Whether someone is told and one of `parts` is broken, and what tells
+    /// all they break.
+    fn asked_all(
+        &mut self,
+        parts: Vec<HeldPart>,
+        owner: Ty,
+        held: &[(usize, LocalId, Ty)],
+        range: TextRange,
+    ) -> Option<(ExprId, Vec<Stmt>)> {
+        let collects = function(self.cx, "__collects")?;
         let mut whole: Option<ExprId> = None;
         let mut runs = false;
         let mut notes = Vec::new();
-        for &(i, local, ty) in held {
-            let Some(&c) = self.cx.hir.param_conds.get(&(ctor, i)) else { continue };
+        for HeldPart { part, cond, local, ty } in parts {
             if ty == Ty::Error {
                 return None;
             }
-            let cond = self.cx.hir.conds[c as usize].clone();
+            let cond = self.cx.hir.conds[cond as usize].clone();
             runs |= !cond.opaque.is_empty();
-            let name = self.cx.hir.funcs[ctor.0 as usize].params[i].name.clone();
-            let part = self.part(self.made_by(ctor)?, &name);
             let test = self.test_of(local, ty, &cond, range);
             whole = Some(match whole {
                 Some(w) => self.alloc(ExprKind::Logic(Logic::And, w, test), Ty::Bool, range),
@@ -232,15 +436,10 @@ impl BodyCk<'_> {
         }
         let whole = whole?;
         notes.extend(self.parts_check(owner, held, range));
-        let name = self.show(owner);
-        let name = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
-        notes.push(Stmt::Expr(self.plain_call(unmade, vec![name], Ty::Unit, range)));
         let broken = self.alloc(ExprKind::Unary(UnOp::Not, whole), Ty::Bool, range);
         let told = self.plain_call(collects, Vec::new(), Ty::Bool, range);
         // A predicate runs only where a decoder is told.
         let (first, then) = if runs { (told, broken) } else { (broken, told) };
-        let cond = self.alloc(ExprKind::Logic(Logic::And, first, then), Ty::Bool, range);
-        let then = self.alloc(ExprKind::Block { stmts: notes, tail: None }, Ty::Unit, range);
-        Some(Stmt::Expr(self.alloc(ExprKind::If { cond, then, els: None }, Ty::Unit, range)))
+        Some((self.alloc(ExprKind::Logic(Logic::And, first, then), Ty::Bool, range), notes))
     }
 }

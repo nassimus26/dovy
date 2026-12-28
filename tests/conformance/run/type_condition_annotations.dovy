@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fields whose type has a condition (32.2) in types that annotations build,
+// store, copy or change: a builder, a constraint, a table, a mapper, names
+// of a document, an annotation of the program.
+
+import json
+import sql
+import sql.{Crud, Migration}
+
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+type Sorted = List<Int> where isOrdered(it)
+
+fun isOrdered(xs: List<Int>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+@Builder
+value Plan(port: Port, rows: Sorted, name: String = "x", second: Port = 3, tags: NonEmpty = [1])
+
+class Dial(@Range(1..5) pub var port: Port)
+
+@Table("hosts")
+value Host(@Id(generated = true) id: Int, port: Port, @Version v: Port = 1)
+
+@Repository
+trait Hosts : Crud<Host, Int> {
+    fun findByPort(port: Int): Result<List<Host>, sql.DbError>
+}
+
+value HostDto(port: Int)
+
+@Mapper
+trait ToHost {
+    fun from(d: HostDto): Shown
+    fun back(s: Shown): HostDto
+}
+
+@Noted
+@Naming(NamingStyle.Snake)
+value Shown(@Noted port: Port)
+
+annotation Noted on Type, Field
+
+/// Whether `f` fails.
+fun fails<T>(f: () -> T): Bool {
+    let r = catchFailure { f() }
+    return match r {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+}
+
+fun main(): Result<Unit> {
+    let one = "1".toInt() ?? 0
+    let rows = [1, 2]
+    if rows is Sorted {
+        print(Plan.builder().port(5).rows(rows).build())
+        print(Plan.builder().port(5).build())
+    }
+    print(fails { Plan.builder().port(one - 1) })
+
+    print(Shown.checked(one - 1))
+    let d = Dial(3)
+    print(fails { d.port = one - 1 })
+    print(fails { d.port = 7 + one })
+    d.port += 1
+    print(fails { d.port -= 4 })
+    print(d.port)
+
+    let db = sql.memory()
+    let create = "create table hosts (id integer primary key, port integer, v integer)"
+    db.apply([Migration("0001.sql", create)])?
+    let hosts: any Hosts = HostsImpl(db)
+    let saved = hosts.insert(Host(0, 80))?
+    hosts.update(saved)?
+    print(hosts.findByPort(80)?)
+    db.execute("update hosts set port = 0", [])?
+    match hosts.findByPort(0) {
+        Ok(found) -> print(found)
+        Err(e) -> print(e)
+    }
+
+    let m = ToHostImpl()
+    print(m.from(HostDto(4)))
+    print(m.back(Shown(4)))
+    print(fails { m.from(HostDto(one - 1)) })
+    print(json.decode<Shown>("{\"port\":0}"))
+    return Ok(())
+}

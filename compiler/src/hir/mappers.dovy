@@ -201,6 +201,12 @@ internal class MapWriter(internal files: List<Tree>, internal methods: List<MapM
                 return "${m.name}($expr)"
             }
         }
+        // `type Port = Int where ...` is an `Int`, and what a `Port` field
+        // is given is checked there (32.2).
+        let (plainFrom, plainTo) = (unaliased(files, from), unaliased(files, to))
+        if plainFrom != from or plainTo != to {
+            return convert(expr, plainFrom, plainTo)
+        }
         for pair in [["List<", "List<"], ["Set<", "Set<"], ["List<", "Set<"], ["Set<", "List<"]] {
             let a = elementOf(from, pair[0])
             let b = elementOf(to, pair[1])

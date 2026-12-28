@@ -131,10 +131,10 @@ error: `a` is not a condition a clause can state
    |                                 ^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
-error: a clause names the function's parameters, and `x` is not one
+error: a clause names the function's parameters and the fields of its object, not `y`
   --> contract_clause.dovy:49:40
    |
-49 |     fun up(by: Int): Int requires by > x = x + by
+49 |     fun up(by: Int): Int requires by > y = x + by
    |                                        ^
    |
 help: for now a clause compares sums of the function's integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, joined by `and`, `or` and `not` (32.16)
