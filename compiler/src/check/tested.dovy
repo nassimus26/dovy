@@ -19,7 +19,7 @@
 
 import hir.{Asks, Problem, Form, Ineq, Linear, exact, contraryOf, placesIn, constantSum, isYesOrNoAsked, placeSum, isOpaque}
 import syntax.{Kind, Tree}
-import types.{TypeKind, BOOL, NEVER}
+import types.{TypeKind, BOOL, NEVER, STR}
 
 const KNOWN: String = "known-condition"
 
@@ -238,7 +238,8 @@ extend FactFlow {
             if isOpaque(holds) {
                 let (said, why) = saidBefore(holds, other, exact)
                 st = here
-                tests.found.add(KnownTest(start, end, kind, said, why.map { f -> named(f) }, false))
+                let given = why.any({ f -> tests.written.contains(f.1) })
+                tests.found.add(KnownTest(start, end, kind, said, asWritten(why).map { f -> named(f) }, given))
                 return said
             }
             let yes = st.facts.prove(holds)
@@ -258,12 +259,70 @@ extend FactFlow {
                     written = written or tests.written.contains(st.facts.lines[k])
                 }
                 // The text of a value without a name is not kept.
-                facts = reasons(if verdict == ALWAYS then holds else other).1.map { f -> named(f) }
+                facts = asWritten(reasons(if verdict == ALWAYS then holds else other).1).map { f -> named(f) }
             }
         }
         st = here
         tests.found.add(KnownTest(start, end, kind, verdict, facts, written))
         return verdict
+    }
+
+    // `facts` without a `byteCount` that the program did not write: a
+    // comparison of texts, or a text given to a variable, says how long it
+    // is, and is itself what a reader looks for.
+    fun asWritten(facts: List<(String, Int)>): List<(String, Int)> {
+        var out: List<(String, Int)> = []
+        for (text, at) in facts {
+            let one = (if text.contains(".byteCount") then textOf(text, at) else text, at)
+            if not out.contains(one) {
+                out.add(one)
+            }
+        }
+        return out
+    }
+
+    // `fact`, about how long a text is, as the code at `at` says it; empty
+    // where that has no short form.
+    fun textOf(fact: String, at: Int): String {
+        let atLeast = fact.endsWith(" != 0") or fact.startsWith("1 <= ")
+        var whole = -1
+        for i in 0..<body.exprs.count {
+            let x = body.exprs[i]
+            if x.start != at {
+                continue
+            }
+            if x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE) and body.exprs[x.a].ty == STR {
+                let a = textName(x.a) ?? return ""
+                let b = textName(x.b) ?? return ""
+                return "$a ${if atLeast and (a == "\"\"" or b == "\"\"") then "!=" else "=="} $b"
+            }
+            if x.kind == E_CALL and x.b >= 0 and body.exprs[x.b].ty == STR and self.isOfPrelude(x.a) and self.memberName(x.a) == "isEmpty" {
+                let of = textName(x.b) ?? return ""
+                return "${if atLeast then "not " else ""}$of.isEmpty"
+            }
+            if whole < 0 or body.exprs[whole].end < x.end {
+                whole = i
+            }
+        }
+        if whole < 0 {
+            return ""
+        }
+        let w = body.exprs[whole]
+        if w.kind == E_LIT and w.lit.kind == L_STR {
+            let before = fact.split(".byteCount")[0].split(" ")
+            return "${before[before.count - 1]} == ${shownText(w.lit.text)}"
+        }
+        let counts = body.exprs.any({ x -> x.kind == E_BUILTIN and x.a == BI_BYTE_COUNT and x.start >= w.start and x.end <= w.end })
+        return if counts then fact else ""
+    }
+
+    // A variable, or a text written in the source, as a message writes it.
+    fun textName(e: Int): String? {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL and not isTemp(x.a) {
+            return body.locals[x.a].name
+        }
+        return if x.kind == E_LIT and x.lit.kind == L_STR then shownText(x.lit.text) else null
     }
 
     // The same of a test `f` that calls a predicate (32.7), whose contrary
