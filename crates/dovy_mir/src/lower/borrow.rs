@@ -57,8 +57,13 @@ impl Lower<'_> {
             match &x.kind {
                 ExprKind::Block { stmts, .. } => {
                     for s in stmts {
-                        if let hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } = s {
-                            targets.push(*target);
+                        match s {
+                            hir::Stmt::Assign { target, .. } | hir::Stmt::CompoundAssign { target, .. } => {
+                                targets.push(*target);
+                            }
+                            // It runs a `close()`.
+                            hir::Stmt::Use { .. } => out.unknown = true,
+                            _ => {}
                         }
                     }
                 }
@@ -71,11 +76,10 @@ impl Lower<'_> {
                         }
                         _ => false,
                     };
-                    if let Some(r) = receiver {
-                        out.unknown |= matches!(body.expr(*r).ty, Ty::Dyn(_));
-                        if mutates {
-                            targets.push(*r);
-                        }
+                    if let Some(r) = receiver
+                        && mutates
+                    {
+                        targets.push(*r);
                     }
                     let inout = |i: usize| def.params.get(i).is_none_or(|p| p.inout);
                     targets.extend(args.iter().filter(|(i, _)| inout(*i)).map(|(_, a)| *a));
@@ -87,6 +91,13 @@ impl Lower<'_> {
                 // Another fiber may run meanwhile.
                 ExprKind::CallValue { .. } | ExprKind::CallC { .. } | ExprKind::Async(_) | ExprKind::Await(_) => {
                     out.unknown = true;
+                }
+                ExprKind::New { adt, .. } => out.unknown |= self.closes(*adt),
+                ExprKind::Interp(_) | ExprKind::Builtin(hir::Builtin::Print, _) => {
+                    for e in super::shown_by(&x.kind) {
+                        let ty = self.tys.subst(body.expr(e).ty, subst);
+                        out.unknown |= !self.shows(ty, &mut out.calls);
+                    }
                 }
                 _ => {}
             }
@@ -128,10 +139,17 @@ impl Lower<'_> {
         let mut out = match &def.body {
             Some(body) if body.root.is_some_and(|r| super::is_intrinsic(body, r)) => {
                 // Written by the compiler: it runs only what it is given.
-                Changes {
+                let mut out = Changes {
                     unknown: def.params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_))),
                     ..Changes::default()
+                };
+                // The `show()` of a collection runs that of its elements.
+                if def.name.ends_with(".show") {
+                    for t in &key.1 {
+                        out.unknown |= !self.shows(*t, &mut out.calls);
+                    }
                 }
+                out
             }
             Some(body) => {
                 let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(key.1.iter().copied()).collect();
@@ -140,7 +158,8 @@ impl Lower<'_> {
             // A built-in operator has no body, nor has foreign code.
             None => Changes { unknown: !self.closed(f, &key.1), ..Changes::default() },
         };
-        out.unknown |= hir.dispatch.keys().any(|(_, g)| *g == member);
+        // Reached through a method table or `any Trait`: whatever is there.
+        out.unknown |= hir.dispatch.keys().any(|(_, g)| *g == member) || self.through_table(member, &key.1);
         let out = Rc::new(out);
         self.changes.insert(key, out.clone());
         out

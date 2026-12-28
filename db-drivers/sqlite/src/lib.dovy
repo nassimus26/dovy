@@ -10,7 +10,7 @@
 // values come typed as SQLite stores them: integers, reals, text, and
 // blobs as text.
 
-import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
+import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue, leadingWords}
 
 @Foreign
 unsafe fun malloc(size: c.Size): Ptr<u8>?
@@ -97,6 +97,9 @@ unsafe fun sqlite3_column_double(statement: Ptr<Unit>?, index: c.Int): f64
 unsafe fun sqlite3_column_text(statement: Ptr<Unit>?, index: c.Int): Ptr<u8>?
 
 @Foreign
+unsafe fun sqlite3_column_bytes(statement: Ptr<Unit>?, index: c.Int): c.Int
+
+@Foreign
 unsafe fun sqlite3_changes(db: Ptr<Unit>?): c.Int
 
 @Foreign
@@ -107,6 +110,20 @@ unsafe fun sqlite3_get_autocommit(db: Ptr<Unit>?): c.Int
 
 const ROW = 100
 const DONE = 101
+
+// The `n` bytes of text at `p`, which may hold a zero byte, where a C
+// string ends.
+unsafe fun textOf(p: Ptr<u8>, n: Int): String {
+    let whole = unsafe { String.fromC(p) }
+    if whole.byteCount == n {
+        return whole
+    }
+    let out = ByteBuffer()
+    for i in 0..<n {
+        out.add(unsafe { p.offset(i).read() })
+    }
+    return out.toBytes().decodeUtf8() ?? whole
+}
 
 // The version of the SQLite library linked, as `3.45.1`.
 pub fun version(): String = unsafe { String.fromC(sqlite3_libversion()) }
@@ -160,20 +177,41 @@ pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable 
     // Whether no transaction is open.
     pub get autocommit: Bool = unsafe { sqlite3_get_autocommit(handle) != 0 }
 
+    // The statement `text` holds, prepared; null when it holds none, only
+    // spaces and comments. SQLite prepares the first statement of a text and
+    // says where it ends: what is left would not run, so it is an error.
     fun prepare(text: String): Result<Ptr<Unit>?, DbError> {
         let known = statements.get(text)
         if known != null {
             return Ok(known)
         }
         unsafe {
-            let slot = malloc(8) ?? return Err(DbError(DbErrorKind.Driver, "out of memory"))
+            if text.contains("\0") {
+                return Err(DbError(DbErrorKind.Syntax, "the statement holds a zero byte, where SQLite would end it"))
+            }
+            let slot = malloc(16) ?? return Err(DbError(DbErrorKind.Driver, "out of memory"))
             let p = slot.cast<Ptr<Unit>?>()
             p.write(null)
-            let rc = Int(sqlite3_prepare_v2(handle, text.toC(), -1, p, null))
+            p.offset(1).write(null)
+            let c = text.toC()
+            let rc = Int(sqlite3_prepare_v2(handle, c, -1, p, p.offset(1).cast<Unit>()))
             let s = p.read()
+            let tail = p.offset(1).read()
+            let ends = if tail != null { tail.address - c.address } else { text.byteCount }
             free(slot)
             if rc != 0 {
                 return Err(failure(handle, Int(sqlite3_extended_errcode(handle))))
+            }
+            let left = text.slice(StrIndex(ends))
+            if not leadingWords(left, 1, { "sqlite" }).isEmpty {
+                if s == null and ends > 0 {
+                    return prepare(left)
+                }
+                sqlite3_finalize(s)
+                return Err(DbError(DbErrorKind.Syntax, "one statement at a time: `${left.trim()}` comes after the first"))
+            }
+            if s == null {
+                return Ok(null)
             }
             statements[text] = s
             return Ok(s)
@@ -188,6 +226,9 @@ pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable 
         }
         let (sqlText, values) = expanded(text, params)
         let s = prepare(sqlText)?
+        if s == null {
+            return Ok((Rows([], []), Exec(0)))
+        }
         unsafe {
             let wanted = Int(sqlite3_bind_parameter_count(s))
             if wanted != values.count {
@@ -237,7 +278,7 @@ pub class Connection(internal handle: Ptr<Unit>?, pub path: String) : Closeable 
                         row.add(SqlValue.Null)
                     } else {
                         let t = sqlite3_column_text(s, i32(c))
-                        row.add(if t != null { SqlValue.Text(String.fromC(t)) } else { SqlValue.Null })
+                        row.add(if t != null { SqlValue.Text(textOf(t, Int(sqlite3_column_bytes(s, i32(c))))) } else { SqlValue.Null })
                     }
                     c += 1
                 }
