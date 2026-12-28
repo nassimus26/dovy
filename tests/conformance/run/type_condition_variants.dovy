@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fields of an enum's variants whose type has a condition (32.2): what
+// is given is proved or checked, a pattern gives back what is known, and a
+// decoder reports what a text breaks.
+
+import json
+
+type Port = Int where 1 <= it and it <= 65535
+type NonEmpty = List<Int> where it.count > 0
+
+enum Target {
+    None
+    At(host: String, port: Port)
+    Many(Port, NonEmpty)
+    Plain(n: Int)
+}
+
+value Route(name: String, to: Target)
+
+fun use(p: Port): Int = 65535 / p
+
+fun shown(t: Target): Int = match t {
+    None -> 0
+    At(_, p) -> use(p)
+    Many(p, xs) -> use(p) + xs[0]
+    Plain(n) -> n
+}
+
+fun either(t: Target): Int = match t {
+    At(_, p) | Plain(p) -> if p is Port { use(p) } else { -1 }
+    else -> 0
+}
+
+value Address(port: Port, names: NonEmpty)
+
+fun apart(a: Address): Int {
+    let (p, names) = a
+    let Address(q, _) = a
+    var (r, _) = a
+    r = 0
+    return use(p) + use(q) + names[0] + r
+}
+
+/// Whether `f` fails.
+fun fails<T>(f: () -> T): Bool {
+    let r = catchFailure { f() }
+    return match r {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+}
+
+fun main() {
+    let one = "1".toInt() ?? 0
+    print(shown(Target.At("a", 80)))
+    print(shown(Target.Many(5, [3])))
+    print(either(Target.Plain(one)))
+    print(apart(Address(5, [2])))
+    print(fails { Target.At("a", one - 1) })
+    print(fails { Target.At("a", one) })
+    print(json.decode<Target>("{\"At\":{\"host\":\"h\",\"port\":0}}"))
+    print(json.decode<Target>("{\"At\":{\"host\":\"h\",\"port\":9}}"))
+    let two = "[{\"name\":\"r\",\"to\":{\"At\":{\"host\":\"h\",\"port\":0}}},{\"name\":\"s\",\"to\":{\"At\":{\"host\":\"h\",\"port\":-1}}}]"
+    print(json.decode<List<Route>>(two))
+}

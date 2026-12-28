@@ -404,6 +404,9 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                         Stmt::CompoundAssign { target, .. } => (*target, None),
                         _ => continue,
                     };
+                    // What a constraint of the field gives back is its
+                    // argument (24.1).
+                    let value = value.map(|v| ck.constrained(v).unwrap_or(v));
                     if let Some(c) = ck.assigned_cond(target) {
                         let held = |a: &super::known::Ask| Some(a.value) == value && a.cond == c;
                         let never = value.is_some_and(|v| matches!(ck.ty(v), Ty::Error | Ty::Never));

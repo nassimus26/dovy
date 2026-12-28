@@ -34,7 +34,22 @@ fn must(cond: &Cond) -> String {
     }
 }
 
+/// A value held in a local, for the field `field`, which asks `cond`.
+pub(super) struct Part {
+    pub field: String,
+    pub cond: u32,
+    pub local: LocalId,
+    pub ty: Ty,
+}
+
 impl BodyCk<'_> {
+    /// Whether the parameters of `func` are fields of what it makes: a
+    /// constructor, or what computes the fields a trait gives.
+    pub(super) fn makes_fields(&self, func: FuncId) -> bool {
+        matches!(self.cx.hir.funcs[func.0 as usize].kind, FuncKind::Ctor { .. })
+            || self.cx.hir.trait_inits.values().any(|t| t.0 == func)
+    }
+
     /// The field that `value`, an argument of a constructor or a part of a
     /// new instance, is for: its check tells a decoder.
     pub(super) fn part_of(&mut self, value: ExprId, field: String) {
@@ -50,7 +65,7 @@ impl BodyCk<'_> {
         let named: Vec<(ExprId, String)> = match self.kind(e) {
             ExprKind::Call { func, args, .. } => {
                 let def = &hir.funcs[func.0 as usize];
-                if !matches!(def.kind, FuncKind::Ctor { .. }) {
+                if !self.makes_fields(*func) {
                     return;
                 }
                 args.iter().map(|&(i, a)| (a, def.params[i].name.clone())).collect()
@@ -58,6 +73,10 @@ impl BodyCk<'_> {
             ExprKind::New { adt, fields } => {
                 let of = &hir.adts[adt.0 as usize].fields;
                 of.iter().zip(fields).map(|(f, &a)| (a, f.name.clone())).collect()
+            }
+            ExprKind::Variant { adt, variant, fields } => {
+                let of = &hir.adts[adt.0 as usize].variants[*variant].fields;
+                fields.iter().map(|&(i, a)| (a, of[i].name.clone())).collect()
             }
             _ => return,
         };
@@ -104,25 +123,47 @@ impl BodyCk<'_> {
         held: &[(usize, LocalId, Ty)],
         range: TextRange,
     ) -> Option<Stmt> {
+        let hir = &self.cx.hir;
+        let parts: Vec<Part> = held
+            .iter()
+            .filter_map(|&(i, local, ty)| {
+                let cond = *hir.param_conds.get(&(ctor, i))?;
+                Some(Part { field: hir.funcs[ctor.0 as usize].params[i].name.clone(), cond, local, ty })
+            })
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        self.settle(parts, owner, held, range)
+    }
+
+    /// The same before a variant is made of `parts`, the values of those of
+    /// its fields that ask a condition; `held` are the arguments of a
+    /// constructor, whose constraints are noted too.
+    pub(super) fn settle(
+        &mut self,
+        parts: Vec<Part>,
+        owner: Ty,
+        held: &[(usize, LocalId, Ty)],
+        range: TextRange,
+    ) -> Option<Stmt> {
         let (collects, unmade) = (function(self.cx, "__collects")?, function(self.cx, "__unmade")?);
         let mut whole: Option<ExprId> = None;
         let mut runs = false;
         let mut notes = Vec::new();
-        for &(i, local, ty) in held {
-            let Some(&c) = self.cx.hir.param_conds.get(&(ctor, i)) else { continue };
+        for Part { field, cond, local, ty } in parts {
             if ty == Ty::Error {
                 return None;
             }
-            let cond = self.cx.hir.conds[c as usize].clone();
+            let cond = self.cx.hir.conds[cond as usize].clone();
             runs |= !cond.opaque.is_empty();
-            let name = self.cx.hir.funcs[ctor.0 as usize].params[i].name.clone();
             let test = self.test_of(local, ty, &cond, range);
             whole = Some(match whole {
                 Some(w) => self.alloc(ExprKind::Logic(Logic::And, w, test), Ty::Bool, range),
                 None => test,
             });
             let again = self.test_of(local, ty, &cond, range);
-            notes.push(self.note_unmet(&name, again, &cond, range)?);
+            notes.push(self.note_unmet(&field, again, &cond, range)?);
         }
         let whole = whole?;
         notes.extend(self.parts_check(owner, held, range));

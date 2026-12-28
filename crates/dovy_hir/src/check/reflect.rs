@@ -1462,7 +1462,14 @@ impl BodyCk<'_> {
                 }
                 (Meta::Type(t), "fromText") => self.read_text(t, args, range),
                 (_, "annotation") => return self.reflect_annotation(call),
-                (Meta::Field { adt, index, .. }, "__told") => self.reflect_told(adt, index, args, range),
+                (Meta::Field { adt, index, .. }, "__told") => {
+                    let field = self.cx.hir.adts[adt.0 as usize].fields[index].clone();
+                    self.reflect_told(field, args, range)
+                }
+                (Meta::VariantField { adt, variant, index, .. }, "__told") => {
+                    let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].clone();
+                    self.reflect_told(field, args, range)
+                }
                 (Meta::Field { adt, index, .. }, "skips") => self.reflect_skips(adt, index, args, range),
                 (Meta::Rule { at }, _) => self.own_rule(at, &name_node, args, range),
                 (m, "error" | "warning") if !matches!(m, Meta::Type(t) if self.cx.hir.adt_of(t).is_none()) => {
@@ -1819,7 +1826,30 @@ impl BodyCk<'_> {
             self.metas.pop();
             fields.push((index, e));
         }
-        self.alloc(ExprKind::Variant { adt, variant, fields }, owner, range)
+        // As `T.construct`: all are computed before any is checked.
+        let asks: Vec<Option<u32>> =
+            self.cx.hir.adts[adt.0 as usize].variants[variant].fields.iter().map(|f| f.cond).collect();
+        let mut stmts = Vec::new();
+        if asks.iter().any(Option::is_some) && super::enforce::function(self.cx, "__unmet").is_some() {
+            let mut parts = Vec::new();
+            for (index, e) in &mut fields {
+                let ty = self.ty(*e);
+                let local = self.temp(ty);
+                stmts.push(Stmt::Let { local, init: Some(*e) });
+                if let Some(cond) = asks[*index] {
+                    let field = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[*index].name.clone();
+                    parts.push(super::unmet::Part { field, cond, local, ty });
+                }
+                *e = self.alloc(ExprKind::Local(local), ty, range);
+            }
+            stmts.extend(self.settle(parts, owner, &[], range));
+        }
+        let made = self.alloc(ExprKind::Variant { adt, variant, fields }, owner, range);
+        self.hold_constructed(made);
+        if stmts.is_empty() {
+            return made;
+        }
+        self.alloc(ExprKind::Block { stmts, tail: Some(made) }, owner, range)
     }
 
     /// `T.construct(args...)`, a typed call of `T`'s constructor, and
@@ -1966,8 +1996,7 @@ impl BodyCk<'_> {
 
     /// `f.__told(v)`: tells the decoder whether `v` breaks the condition
     /// of the type of the field `f` (32.2).
-    fn reflect_told(&mut self, adt: AdtId, index: usize, args: &[ast::Arg], range: TextRange) -> ExprId {
-        let field = self.cx.hir.adts[adt.0 as usize].fields[index].clone();
+    fn reflect_told(&mut self, field: crate::FieldDef, args: &[ast::Arg], range: TextRange) -> ExprId {
         let Some(value) = args.first().and_then(|a| a.expr()) else { return self.error_expr(range) };
         let value = self.expr(&value, Expect::Infer);
         let ty = self.ty(value);

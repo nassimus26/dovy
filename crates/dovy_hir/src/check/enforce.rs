@@ -465,6 +465,14 @@ impl BodyCk<'_> {
         }
     }
 
+    /// The value that `e` checks against the constraints of a field, which
+    /// it gives back.
+    pub(super) fn constrained(&self, e: ExprId) -> Option<ExprId> {
+        let ExprKind::Call { func, receiver: None, args, .. } = self.kind(e) else { return None };
+        let kept = self.cx.hir.funcs[func.0 as usize].name.starts_with("__kept");
+        args.first().filter(|_| kept).map(|a| a.1)
+    }
+
     /// Report a write to `place` that changes alone a field that a rule of
     /// `init` reads: the rule would no longer be known to hold.
     fn refuse_ruled(&mut self, place: ExprId) {
@@ -514,6 +522,7 @@ impl BodyCk<'_> {
         let read = self.reread(target)?;
         let ty = self.ty(target);
         let value = self.alloc(ExprKind::Binary(op, read, value), ty, range);
+        self.hold_assigned(target, value);
         if stmts.is_empty() {
             return Some(Stmt::Assign { target, value });
         }
@@ -578,6 +587,7 @@ impl BodyCk<'_> {
         pre.push(Stmt::Let { local: copy, init: Some(read) });
         let changed = self.alloc(ExprKind::Local(copy), ty, range);
         self.body.exprs[field.0 as usize].kind = self.kind(changed).clone();
+        self.hold_assigned(target, changed);
         self.inout_copies.0.extend(pre);
         self.inout_copies.1.push(Stmt::Assign { target, value: changed });
     }

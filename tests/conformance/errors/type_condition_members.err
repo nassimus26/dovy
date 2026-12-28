@@ -1,0 +1,149 @@
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_members.dovy:23:57
+   |
+23 | trait Entity(pub var id: Port, pub var tags: NonEmpty = [], pub var rows: Sorted = []) {
+   |                                                         ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> type_condition_members.dovy:23:84
+   |
+23 | trait Entity(pub var id: Port, pub var tags: NonEmpty = [], pub var rows: Sorted = []) {
+   |                                                                                    ^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: `clear` is a `mut fun`: this cannot be assigned to
+  --> type_condition_members.dovy:25:19
+   |
+25 |         self.tags.clear()
+   |                   ^^^^^
+error: `removeLast` is a `mut fun`: this cannot be assigned to
+  --> type_condition_members.dovy:26:19
+   |
+26 |         self.tags.removeLast()
+   |                   ^^^^^^^^^^
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:27:19
+   |
+27 |         self.id = 0
+   |                   ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: only a `var`, or a field reached through one, can be passed `inout`
+  --> type_condition_members.dovy:29:15
+   |
+29 |         zero(&self.id)
+   |               ^^^^^^^
+   |
+help: store the value in a `var` first, then pass `&` that variable
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> type_condition_members.dovy:30:21
+   |
+30 |         self.rows = [2, 1]
+   |                     ^^^^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: `add` is a `mut fun`: this cannot be assigned to
+  --> type_condition_members.dovy:31:19
+   |
+31 |         self.rows.add(1)
+   |                   ^^^
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:35:29
+   |
+35 | class User(n: Int) : Entity(0) {
+   |                             ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:36:27
+   |
+36 |     lazy let port: Port = 0
+   |                           ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:47:53
+   |
+47 | value Plan(port: Port, rows: Sorted, second: Port = 0)
+   |                                                     ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: `port` is a column of `PointSoa`, a list whose elements may be any, and `Port` has a condition
+  --> type_condition_members.dovy:50:13
+   |
+50 | value Point(port: Port, y: f64)
+   |             ^^^^
+   |
+help: write the field's type without the condition, or keep a `List<Point>`, without `@Soa`
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:53:26
+   |
+53 |     print(Target.At("a", 0))
+   |                          ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> type_condition_members.dovy:54:23
+   |
+54 |     print(Target.Rows([2, 1]))
+   |                       ^^^^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:56:12
+   |
+56 |     u.id = 0
+   |            ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is never a `NonEmpty`: its count is 0
+  --> type_condition_members.dovy:57:14
+   |
+57 |     u.tags = []
+   |              ^^
+   |
+help: a `NonEmpty` meets `it.count > 0`
+error: `zero` could leave what is not a `Port`
+  --> type_condition_members.dovy:58:5
+   |
+58 |     zero(&u.id)
+   |     ^^^^^^^^^^^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`: change a copy and assign it back
+error: `clear` could leave in `u.tags` what is not a `NonEmpty`
+  --> type_condition_members.dovy:59:5
+   |
+59 |     u.tags.clear()
+   |     ^^^^^^^^^^^^^^
+   |
+help: a `NonEmpty` meets `it.count > 0`: test first that it still will, or change a copy and assign it back
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> type_condition_members.dovy:60:14
+   |
+60 |     u.rows = [1]
+   |              ^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:62:31
+   |
+62 |     print(Plan.builder().port(0).rows([2, 1]).second(0).build())
+   |                               ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: this is not known to be a `Sorted`, which meets `isOrdered(it)`
+  --> type_condition_members.dovy:62:39
+   |
+62 |     print(Plan.builder().port(0).rows([2, 1]).second(0).build())
+   |                                       ^^^^^^
+   |
+help: test it: `Sorted(...)` runs the test, and fails where it is not one
+error: this is never a `Port`: it is 0
+  --> type_condition_members.dovy:62:54
+   |
+62 |     print(Plan.builder().port(0).rows([2, 1]).second(0).build())
+   |                                                      ^
+   |
+help: a `Port` meets `1 <= it and it <= 65535`
+error: could not compile `type_condition_members`: 22 errors
