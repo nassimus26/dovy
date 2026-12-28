@@ -85,7 +85,7 @@ In Rust, shared ownership is opt-in with `Rc` or `Arc`. In Dovy, every class ins
 
 Counting alone leaks cycles, as with `Rc` in Rust. Dovy gives three answers ([10.5](../spec/10-memory.md#105-cycles)):
 
-- `weak var` for a known back-pointer, like Rust's `Weak`: it does not count and reads as null once the object is gone.
+- `weak var` for a known back-pointer, like Rust's `Weak`: it does not count and reads as null once the object is gone. A variable may let go of its object at its last use, before the end of the block; `use` keeps it to the end.
 - The compiler proves most classes **acyclic by type** and gives them no cycle handling at all.
 - For the rest, a **cycle collector** runs per fiber, over that fiber's own objects only, with no locks and no pause for other fibers. Rust has no equivalent: there, a cycle without `Weak` is a leak.
 
