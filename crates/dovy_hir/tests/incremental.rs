@@ -175,6 +175,8 @@ fn incremental_check_equals_a_check_from_scratch() {
     let (reused, signatures) = (AtomicUsize::new(0), AtomicUsize::new(0));
     // `DOVY_INCR_PROGRAM=name` runs that program alone, printing each
     // check's work.
+    // `DOVY_INCR_AT=number` edits it as when it had that place among the
+    // programs, to see again what a run found before more were added.
     let only = std::env::var("DOVY_INCR_PROGRAM").ok();
     // The runners check a program on each of their processors; a
     // developer's machine checks one at a time.
@@ -186,6 +188,7 @@ fn incremental_check_equals_a_check_from_scratch() {
         loop {
             let n = next.fetch_add(1, Ordering::Relaxed);
             let Some((path, original)) = programs.get(n) else { break };
+            let n: usize = std::env::var("DOVY_INCR_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(n);
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (n as u64 + 1));
             if only.as_ref().is_some_and(|o| !path.contains(o.as_str())) {
                 continue;
@@ -228,8 +231,25 @@ fn incremental_check_equals_a_check_from_scratch() {
         }
     });
     let (reused, signatures) = (reused.into_inner(), signatures.into_inner());
-    assert!(reused > 0, "no body was ever reused");
+    assert!(reused > 0 || only.is_some(), "no body was ever reused");
     eprintln!("checks after a signature-only change: {signatures}");
+}
+
+#[test]
+fn a_clause_that_comes_or_goes_reads_every_body_again() {
+    // What the clauses of a program ask decides what is followed in every
+    // body, those of the prelude too (chapter 32).
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/errors");
+    let before = std::fs::read_to_string(root.join("contract_type_condition.dovy")).unwrap();
+    let after = before.replace("fun bad(xs: List<Int>)", "fun bad(xs: t<Int>)");
+    assert_ne!(before, after);
+    let mut s = Session::new();
+    for text in [&before, &after, &before] {
+        let (hir, diags) = s.check(&[text]);
+        let incremental = summary(&hir, &diags);
+        let (hir, diags) = s.check_from_scratch(&[text]);
+        assert!(incremental == summary(&hir, &diags), "the incremental check differs");
+    }
 }
 
 /// The bodies every check makes afresh, whatever changed: the expansions
