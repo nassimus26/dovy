@@ -118,7 +118,9 @@ impl BodyCk<'_> {
     /// Before the change: the object that holds the field, computed once.
     pub(super) fn before_in_place(&mut self, c: InPlace) {
         let ExprKind::Field { base, index } = *self.kind(c.field) else { return };
-        if c.most.is_none() || matches!(self.kind(base), ExprKind::Local(_)) {
+        // A `var` is given another object by what an argument does.
+        let kept = matches!(*self.kind(base), ExprKind::Local(l) if !self.body.locals[l.0 as usize].mutable);
+        if c.most.is_none() || kept {
             return;
         }
         let (ty, range) = (self.ty(base), self.range(c.field));
@@ -145,15 +147,23 @@ impl BodyCk<'_> {
         let mut key = Vec::new();
         if back == "remove" {
             let Some(at) = args.iter().position(|a| a.0 == 0) else { return };
-            let of = args[at].1;
-            let (kt, kr) = (self.ty(of), self.range(of));
-            let kept = self.temp(kt);
-            self.inout_copies.0.push(Stmt::Let { local: kept, init: Some(of) });
-            let given = self.alloc(ExprKind::Local(kept), kt, kr);
-            if let ExprKind::Call { args, .. } = &mut self.body.exprs[call.0 as usize].kind {
-                args[at].1 = given;
+            // The arguments written before it, `set(value = f(), key = g())`,
+            // are computed before it.
+            for (i, &(_, of)) in args[..=at].iter().enumerate() {
+                if i < at && self.fixed(of) {
+                    continue;
+                }
+                let (kt, kr) = (self.ty(of), self.range(of));
+                let kept = self.temp(kt);
+                self.inout_copies.0.push(Stmt::Let { local: kept, init: Some(of) });
+                let given = self.alloc(ExprKind::Local(kept), kt, kr);
+                if let ExprKind::Call { args, .. } = &mut self.body.exprs[call.0 as usize].kind {
+                    args[i].1 = given;
+                }
+                if i == at {
+                    key.push((0, self.alloc(ExprKind::Local(kept), kt, range)));
+                }
             }
-            key.push((0, self.alloc(ExprKind::Local(kept), kt, range)));
         }
         let read = |ck: &mut Self, range: TextRange| {
             let from = ck.alloc(ExprKind::Local(held), bt, range);
