@@ -1637,13 +1637,15 @@ fn load(key: &Path, single: bool) -> Result<Project, String> {
         unit.files.iter().map(|f| (!f.display.starts_with('<')).then(|| canonical(&f.path))).collect();
     let texts: Vec<String> = unit.files.iter().map(|f| f.text.clone()).collect();
     let imports = imported(&unit, &texts);
+    let mut session = dovy_hir::incremental::Session::new();
+    session.only_checks = true;
     Ok(Project {
         key: key.to_path_buf(),
         single,
         unit,
         paths,
         imports,
-        session: dovy_hir::incremental::Session::new(),
+        session,
         analysis: None,
         problems: Vec::new(),
         tried: HashMap::new(),

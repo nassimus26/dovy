@@ -877,6 +877,7 @@ fun grow(raw: List&lt;Int&gt;, target: Int): Int? {
 </details></li>
 <li>When a function has no condition to prove, the tests of 32.13 are all that is left to look for.<details class="more"><summary>Read more</summary>
 <p>Only the names that a test could be settled by are followed then, and most functions have none, so they are not read at all. On the compiler written in Dovy, this lint adds about 7% to the instructions of <code>dovy check</code>.</p>
+<p>Which operations cannot fail (32.10) is not looked for either when nothing is built, by <code>dovy check</code>, <code>dovy check --watch</code> and the editor, unless a file writes <code>@NoFail</code>.</p>
 </details></li>
 <li>The cost at run time is measured apart: the checks that remain in the benchmark programs, by kind, with the time they take.</li>
 </ul>
