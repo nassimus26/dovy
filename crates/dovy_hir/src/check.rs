@@ -6314,7 +6314,7 @@ impl<'a> BodyCk<'a> {
             })
             .collect();
         let given: Vec<_> = args.iter().zip(&locals).map(|(a, l)| Some((*l, a.1))).collect();
-        self.hold_arguments(f, &args);
+        self.hold_arguments(f, None, &args);
         let call = ExprKind::Call { func: f, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
         let mut body = self.alloc(call, ret, range);
         if self.ensured_by_caller(f) {
@@ -9050,6 +9050,18 @@ impl<'a> BodyCk<'a> {
         range: TextRange,
         expect: Expect,
     ) -> ExprId {
+        self.with_copies(func, receiver, range, |ck| ck.finish_call_args(func, receiver, args, range, expect))
+    }
+
+    /// The call of `func` that `make` gives, between what copies and holds
+    /// its arguments first and what stores them back.
+    fn with_copies(
+        &mut self,
+        func: FuncId,
+        receiver: Option<ExprId>,
+        range: TextRange,
+        make: impl FnOnce(&mut Self) -> ExprId,
+    ) -> ExprId {
         let outer = std::mem::take(&mut self.inout_copies);
         let changed = receiver.filter(|_| self.changes_receiver(func));
         let in_place = changed.and_then(|r| self.in_place(func, r));
@@ -9059,7 +9071,7 @@ impl<'a> BodyCk<'a> {
             _ => {}
         }
         let copies = self.inout_copies.0.len();
-        let call = self.finish_call_args(func, receiver, args, range, expect);
+        let call = make(self);
         if let Some(c) = in_place {
             self.after_in_place(c, call);
         } else if let Some(r) = receiver.filter(|_| copies > 0) {
@@ -9254,7 +9266,7 @@ impl<'a> BodyCk<'a> {
         // A reflective function: its expansion for these types.
         } else if let Some(found) = self.expand(func, &targs, range) {
             let Some(x) = found else { return self.error_expr(range) };
-            self.hold_arguments(func, &written);
+            self.hold_arguments(func, receiver, &written);
             self.refuse_reflective(func, &fname, range);
             return self.alloc(
                 ExprKind::Call { func: x, receiver, args: written, defaults, targs: Vec::new() },
@@ -9262,7 +9274,10 @@ impl<'a> BodyCk<'a> {
                 range,
             );
         }
-        self.hold_arguments(func, &written);
+        if self.calls_by_name() {
+            self.test_parts_of(func, &mut written);
+        }
+        self.hold_arguments(func, receiver, &written);
         let after = self.ensured_by_caller(func);
         let mut held = Vec::new();
         if after || self.has_clause(func, false) {
