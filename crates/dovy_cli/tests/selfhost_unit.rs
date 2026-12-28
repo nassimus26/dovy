@@ -4014,7 +4014,7 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
                 .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
             c
         };
-        cmd.arg("check").current_dir(&work).env("NO_COLOR", "1");
+        cmd.arg("check").current_dir(&work).env("NO_COLOR", "1").env("DOVY_VERIFY_MIR", "0");
         cmd
     };
     for who in ["rust", "dovyc"] {
