@@ -9,10 +9,12 @@
 import check.{E_LOCAL, E_FIELD, PARKS}
 import hir.{AdtKind, FuncKind}
 import mir.Held as HeldMark
-import mir.{Function, Known, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
+import mir.{Function, Known, ListOp, ObjectAt, Place, Release, ValueAt, hexOf, MTy, localPlace, KNOWN_VALUE, KNOWN_TRAIT, KNOWN_CLASS}
 import types.{Type, TypeKind, NO_ALLOC, NO_FAIL, NO_SUSPEND}
 
 lazy let CONTEXT_CELL: String = hexOf("ContextCell.")
+lazy let LIST_MOVES: Set<String> = ["add", "addAll", "insert", "reserve"]
+lazy let LIST_SORTS: Set<String> = ["swap", "sort", "sortBy", "sortDescending", "sortWith"]
 
 extend Lower {
     fun heldBy(f: Int, by: Int?): HeldMark? {
@@ -32,10 +34,31 @@ extend Lower {
         if cx.source(f).file == preludeFile and PARKS.contains(name) {
             func.parks = name
         }
+        func.list = listOp(f)
         func.object = objectOf(f)
         if func.object >= 0 and not ownLock(func.object) {
             func.lockOf = hir.adts[func.object].name
             func.parksLocked = hir.parksLocked.contains(f)
+        }
+    }
+
+    // What `f` does with the elements, when it is an operation of `List`.
+    fun listOp(f: Int): ListOp {
+        let def = hir.funcs[f]
+        if def.owner < 0 or cx.source(f).file != preludeFile or hir.adts[def.owner].name != "List" {
+            return ListOp.Other
+        }
+        let name = def.name.split(".").last ?? ""
+        return if name == "get" or name == "getUnchecked" {
+            ListOp.Get
+        } else if name == "set" or name == "__setUnchecked" {
+            ListOp.Set
+        } else if LIST_MOVES.contains(name) {
+            ListOp.Moves
+        } else if LIST_SORTS.contains(name) {
+            ListOp.Sorts
+        } else {
+            ListOp.Other
         }
     }
 

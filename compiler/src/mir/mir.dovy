@@ -321,6 +321,12 @@ pub value ValueAt(pub deref: Bool, pub local: Int, pub offset: Int)
 // function value, and the class the field is written in.
 pub value ObjectAt(pub local: Int, pub offset: Int, pub class_: Int)
 
+// What an operation of the prelude's `List` does with the elements: gives
+// the one at an index, which the list keeps; puts one at an index, in place
+// of another; adds some, and holds all it held; or changes their order only,
+// where what it is given to compare them with is not one of them.
+pub enum ListOp { Other, Get, Set, Moves, Sorts }
+
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
     pub var inline: Inline = Inline.Default
@@ -351,6 +357,7 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var objects: List<ObjectAt> = []
     pub var known: List<Known> = []
     pub var loose: List<Int> = []
+    pub var list: ListOp = ListOp.Other
     // `@NoCount` (chapter 10.15): proved with them.
     pub var noCount: Bool = false
     // `@NoCopy` (chapter 33.1): the checker proved that it copies the

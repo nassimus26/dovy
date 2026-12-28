@@ -16,6 +16,7 @@
 
 pub mod counts;
 pub mod effects;
+mod held;
 mod lambdas;
 mod lent;
 mod letgo;
@@ -790,7 +791,7 @@ pub enum Operand {
     Const(Const),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Add,
     /// Integer addition that wraps around instead of failing: only for

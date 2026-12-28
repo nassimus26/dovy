@@ -9,14 +9,15 @@
 // It follows crates/dovy_hir/src/contracts/compat.rs.
 
 import syntax.{Kind, Tree, parse}
-import types.{Type, TypeKind, STR, I8, I16, I32, I64, U8, U16, U32, U64}
+import types.{BOOL, Type, TypeKind, STR, I8, I16, I32, I64, U8, U16, U32, U64}
 
 // How many assignments the search tries.
 const MOST_TRIED: Int = 4096
 
 // A parameter or the result, as the public surface gives it. `base` is
-// `Int`, another integer type, `String` or one of `COUNTED`; anything else is
-// a type whose clauses are not decided here. `conds` are the conditions of
+// `Int`, another integer type, `Bool`, `String`, one of `COUNTED`, the name of
+// a `FieldShape`, or `?` for a type that has null; anything else is a type whose
+// clauses are not decided here. `conds` are the conditions of
 // its type, as written, and an `inout` parameter can end with another value.
 pub value Whole(
     pub name: String,
@@ -25,17 +26,22 @@ pub value Whole(
     pub isInout: Bool = false,
 )
 
+// A value or a class of the package whose fields a clause may read.
+pub value FieldShape(pub name: String, pub fields: List<Whole>)
+
 // What is asked: the old clauses and the new ones, of one kind, and what is
 // assumed of both: the old `requires`, when the clauses are `ensures`.
 pub value Question(
     pub old: List<String>,
     pub new: List<String>,
     pub assumed: List<String>,
+    // The object of a method comes last, as `self`.
     pub params: List<Whole>,
     // The result, when the clauses may name it.
     pub result: Whole? = null,
     // The clauses are `ensures`.
     pub ensures: Bool = false,
+    pub shapes: List<FieldShape> = [],
 )
 
 pub enum Answer {
@@ -68,7 +74,19 @@ fun wholeNumbers(base: String): WholeNumbers? = match base {
     else  -> null
 }
 
-fun typeNamed(base: String): Type? {
+fun typeNamed(base: String, shapes: List<FieldShape>): Type? {
+    for i in 0..<shapes.count {
+        if shapes[i].name == base {
+            return Type(TypeKind.Adt, COUNTED.count + i)
+        }
+    }
+    if base == "Bool" {
+        return BOOL
+    }
+    // Only whether it is null is asked of it.
+    if base == "?" {
+        return Type(TypeKind.Nullable, 0)
+    }
     for i in 0..<COUNTED.count {
         if COUNTED[i] == base {
             return Type(TypeKind.Adt, i)
@@ -82,7 +100,12 @@ fun typeNamed(base: String): Type? {
 }
 
 // The clauses given as text, over the places of one numbering.
-class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
+class ClauseTexts(
+    params: List<Param>,
+    result: Type?,
+    ensures: Bool = false,
+    shapes: List<FieldShape> = [],
+) {
     pub var named: List<ClauseName> = []
     // An `inout` parameter is what it held on entry.
     pub var entry = false
@@ -100,6 +123,7 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
                     params,
                     [0, 1, 2],
                     { t: Type -> if t.kind == TypeKind.Adt then t.id else -1 },
+                    { t: Type, name: String -> fieldNamed(t, name) },
                 )
                 reader.result = result
                 reader.named = named
@@ -114,6 +138,21 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
         return null
     }
 
+    // The field `name` of `t`, when it is one of `shapes`.
+    fun fieldNamed(t: Type, name: String): FieldFound {
+        let at = if t.kind == TypeKind.Adt then t.id - COUNTED.count else -1
+        if at >= 0 and at < shapes.count {
+            let fields = shapes[at].fields
+            for i in 0..<fields.count {
+                let ty = if fields[i].name == name then typeNamed(fields[i].base, shapes) else null
+                if ty != null {
+                    return FieldFound(i, ty)
+                }
+            }
+        }
+        return FieldFound(-1, t)
+    }
+
     pub fun readAll(texts: List<String>): List<ClauseSaid>? {
         var out: List<ClauseSaid> = []
         for t in texts {
@@ -126,17 +165,46 @@ class ClauseTexts(params: List<Param>, result: Type?, ensures: Bool = false) {
     }
 }
 
-// Whether the clause calls a predicate (32.7): only the same text says the
-// same of it.
-fun callsPredicate(text: String): Bool {
+// The predicates the clause calls (32.7), by their names as written.
+pub fun predicatesOf(text: String): List<String> {
     let tree = parse("fun f() requires $text\n{}\n")
     let reader = ClauseReader(tree, [], [], { _ -> -1 })
+    var out: List<String> = []
     for n in 0..<tree.kinds.count {
-        if tree.kinds[n] == Kind.CALL_EXPR and reader.oldOf(n) < 0 {
-            return true
+        if tree.kinds[n] == Kind.CALL_EXPR and reader.oldOf(n) < 0 and tree.firstNode(n) >= 0 {
+            out.add(tree.textOf(tree.firstNode(n)))
         }
     }
-    return false
+    return out
+}
+
+// Whether the clause calls a predicate: only the same text says the same of
+// it.
+fun callsPredicate(text: String): Bool = not predicatesOf(text).isEmpty
+
+// The parts of the clauses that `and` joins, each as a clause.
+fun splitClauses(texts: List<String>): List<String> {
+    var out: List<String> = []
+    for text in texts {
+        let tree = parse("fun f() requires $text\n{}\n")
+        for n in 0..<tree.kinds.count {
+            if tree.kinds[n] == Kind.CONTRACT and tree.firstNode(n) >= 0 {
+                addParts(tree, tree.firstNode(n), &out)
+            }
+        }
+    }
+    return out
+}
+
+fun addParts(tree: Tree, n: Int, out: inout List<String>) {
+    let isJoined = tree.kinds[n] == Kind.BIN_EXPR and tree.token(n, Kind.AND_KW) >= 0
+    if isJoined or tree.kinds[n] == Kind.PAREN_EXPR and tree.nodes(n).count == 1 {
+        for c in tree.nodes(n) {
+            addParts(tree, c, &out)
+        }
+    } else {
+        out.add(oneLine(tree.textOf(n)))
+    }
 }
 
 fun formsOf(all: List<ClauseSaid>, count: Int): List<Form>? {
@@ -197,15 +265,17 @@ fun atMostNumber(p: Int, n: Exact): Form = Form.One(Ineq([p], [1], n))
 pub fun implied(q: Question, back: Bool): Answer = askImplied(q, back) ?? Answer.NotDecided
 
 fun askImplied(q: Question, back: Bool): Answer? {
-    let before = if back then q.new else q.old
-    for t in if back then q.old else q.new {
-        if callsPredicate(t) and not before.contains(t) and not q.assumed.contains(t) {
-            return null
-        }
+    let oldParts = splitClauses(q.old)
+    let newParts = splitClauses(q.new)
+    let assumedParts = splitClauses(q.assumed)
+    let before = if back then newParts else oldParts
+    // Nothing proves a predicate that was not said already.
+    let unproved = (if back then oldParts else newParts).any {
+        callsPredicate(it) and not before.contains(it) and not assumedParts.contains(it)
     }
     // Where a predicate is part of what is assumed, numbers alone show
     // nothing to the contrary.
-    var shows = not before.any(callsPredicate) and not q.assumed.any(callsPredicate)
+    var shows = not before.any(callsPredicate) and not assumedParts.any(callsPredicate)
     for w in q.params {
         shows = shows and not w.conds.any(callsPredicate)
     }
@@ -214,7 +284,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
     var known: List<Whole> = []
     var params: List<Param> = []
     for w in q.params {
-        let ty = typeNamed(w.base) ?? continue
+        let ty = typeNamed(w.base, q.shapes) ?? continue
         known.add(w)
         params.add(Param(w.name, ty, -1, w.isInout, false, false))
     }
@@ -222,14 +292,14 @@ fun askImplied(q: Question, back: Bool): Answer? {
     if result != null {
         shows = shows and not result.conds.any(callsPredicate)
     }
-    let texts =
-        ClauseTexts(params, if result != null then typeNamed(result.base) else null, q.ensures)
+    let resultType = if result != null then typeNamed(result.base, q.shapes) else null
+    let texts = ClauseTexts(params, resultType, q.ensures, q.shapes)
     // The places are numbered in this order, whichever way is asked.
-    let old = texts.readAll(q.old) ?? return null
-    let new = texts.readAll(q.new) ?? return null
+    let old = texts.readAll(oldParts) ?? return null
+    let new = texts.readAll(newParts) ?? return null
     // A `requires` is said of what an `inout` parameter held on entry.
     texts.entry = q.ensures
-    let assumed = texts.readAll(q.assumed) ?? return null
+    let assumed = texts.readAll(assumedParts) ?? return null
     let named = texts.named
     let from = formsOf(if back then new else old, named.count) ?? return null
     let to = formsOf(if back then old else new, named.count) ?? return null
@@ -241,30 +311,33 @@ fun askImplied(q: Question, back: Bool): Answer? {
         }
     }
 
-    // The conditions of the types: of the parameters, then of the result.
-    for i in 0..known.count {
-        let w = if i < known.count then known[i] else result ?? continue
+    // The conditions of the types: those of what each place is, which one
+    // that changes meets on entry and at the end.
+    for p in 0..<named.count {
+        if named[p].by > 0 {
+            continue
+        }
+        let w = wholeAt(named[p], known, result, q.shapes) ?? return null
+        shows = shows and not w.conds.any(callsPredicate)
         for text in w.conds {
             if callsPredicate(text) {
                 continue
             }
-            let it = Param("it", typeNamed(w.base) ?? return null, -1, false, false, false)
+            let it =
+                Param("it", typeNamed(w.base, q.shapes) ?? return null, -1, false, false, false)
             let own = ClauseTexts([it], null)
             let said = own.read(text) ?? return null
             if own.named.count != 1 {
                 return null
             }
-            let of = if i < known.count then i else -1
-            // A place that changes meets it on entry and at the end.
-            for p in 0..<named.count {
-                if named[p].param == of and named[p].asks == own.named[0].asks and named[p].by == 0 {
-                    given.add(saidOf(clauseForm(said, 1) ?? return null, placeSum(p)) ?? return null)
-                    var its: List<Linear> = []
-                    differences(said, &its)
-                    for l in its {
-                        lines.add(Linear(l.places.map { p }, l.coeffs, l.k))
-                    }
-                }
+            if named[p].asks != own.named[0].asks {
+                continue
+            }
+            given.add(saidOf(clauseForm(said, 1) ?? return null, placeSum(p)) ?? return null)
+            var its: List<Linear> = []
+            differences(said, &its)
+            for l in its {
+                lines.add(Linear(l.places.map { p }, l.coeffs, l.k))
             }
         }
     }
@@ -282,20 +355,29 @@ fun askImplied(q: Question, back: Bool): Answer? {
     }
     var tried: List<List<Exact>> = []
     for p in 0..<named.count {
-        let w = if named[p].param >= 0 then known[named[p].param] else result ?? return null
-        let ends = wholeNumbers(if named[p].asks == Asks.Count then "Int" else w.base) ?? return null
+        let ends = match named[p].asks {
+            Asks.Flag   -> WholeNumbers(U8, exact(0), exact(1))
+            Asks.Null   -> WholeNumbers(U8, exact(0), exact(1))
+            Asks.Is(_)  -> WholeNumbers(U8, exact(0), exact(1))
+            Asks.Variant -> WholeNumbers(U32, exact(0), exact(4294967295))
+            Asks.Count  -> signedOf(I64, 64)
+            Asks.Itself -> wholeNumbers(
+                (wholeAt(named[p], known, result, q.shapes) ?? return null).base,
+            ) ?? return null
+        }
         facts.addOne(atLeastNumber(p, ends.lo), 0)
         facts.addOne(atMostNumber(p, ends.hi), 0)
         tried.add(candidates(p, ends, lines))
     }
     if to.all({ facts.prove(it).proved }) {
-        return Answer.Implied
+        return if unproved then null else Answer.Implied
     }
     if not shows {
         return null
     }
-    // A quotient is not a number to choose.
-    if named.any({ it.by > 0 }) {
+    // A quotient is not a number to choose, nor is which variant or type a
+    // value is.
+    if named.any({ it.by > 0 or it.asks == Asks.Variant or (isYesOrNoAsked(it.asks) and it.asks != Asks.Flag and it.asks != Asks.Null) }) {
         return null
     }
 
@@ -308,7 +390,7 @@ fun askImplied(q: Question, back: Bool): Answer? {
         if from.all({ holdsAt(it, values) }) and given.all({ holdsAt(it, values) }) and not to.all({ holdsAt(it, values) }) {
             var shown: List<(String, String)> = []
             for p in 0..<named.count {
-                shown.add((named[p].name, values[p].decimal()))
+                shown.add((named[p].name, shownValue(named[p].asks, values[p])))
             }
             return Answer.Witness(shown)
         }
@@ -324,6 +406,24 @@ fun askImplied(q: Question, back: Bool): Answer? {
         at[p] += 1
     }
     return null
+}
+
+// What a witness says that a place holds.
+fun shownValue(asks: Asks, n: Exact): String = match asks {
+    Asks.Flag -> if n == exact(1) then "true" else "false"
+    Asks.Null -> if n == exact(1) then "null" else "a value"
+    else      -> n.decimal()
+}
+
+// The parameter, the result or the field that `n` is.
+fun wholeAt(n: ClauseName, known: List<Whole>, result: Whole?, shapes: List<FieldShape>): Whole? {
+    var w = if n.param >= 0 then known[n.param] else result ?? return null
+    for i in n.path {
+        let base = w.base
+        let shape = shapes.filter({ it.name == base }).first ?? return null
+        w = shape.fields[i]
+    }
+    return w
 }
 
 // What a place may hold: the numbers it is compared with and their

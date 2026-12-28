@@ -134,6 +134,21 @@ pub struct Marks {
     /// The variables that may be assigned again: what one holds is not
     /// known where it is called.
     pub vars: Vec<LocalId>,
+    /// What an operation of the prelude's `List` does with the elements.
+    pub list: Option<ListOp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListOp {
+    /// Gives the element at an index, which the list keeps.
+    Get,
+    /// Puts one at an index, in place of another.
+    Set,
+    /// Adds some: the list holds all it held, and those.
+    Moves,
+    /// Changes their order only. What it is given to compare them with is
+    /// not one of them.
+    Sorts,
 }
 
 /// The lock of its object that a method of a `shared class` holds.
@@ -842,6 +857,16 @@ impl<'a> Run<'a> {
             Step::LetGo(g) => self.call(*g, None),
             Step::Call(g, args) => self.call(*g, Some(args)),
             Step::Value(what, args, text, ty) => {
+                // What a function not known here is given it may call; for
+                // the other effects, it may do anything already.
+                let hidden = what.iter().any(|w| !matches!(w, From::Func(_) | From::Free));
+                if hidden && self.effect == Effect::Park {
+                    for from in args.iter().flatten() {
+                        if let From::Param(f, k) = from {
+                            self.opens.push(((*f, *k), Why::Here(text.clone())));
+                        }
+                    }
+                }
                 for w in what {
                     match w {
                         From::Func(g) => self.call(*g, Some(args)),
