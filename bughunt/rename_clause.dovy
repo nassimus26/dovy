@@ -1,0 +1,18 @@
+// 18.5, 32.2, 32.6: the rename of an editor, at each mark
+// (bughunt/tools/rename.py), of names that a condition uses.
+value Span(pub /*@*/lo: Int, pub hi: Int)
+type Ordered = Span where it.lo <= it.hi
+
+fun /*@*/even(n: Int): Bool = n % 2 == 0
+
+type /*@*/Half = Int where it in 0..50
+
+fun half(n: Int): /*@*/Half requires even(n) and n in 0..100 = n / 2
+
+fun main() {
+    let s: Ordered = Span(2, 4)
+    let n = s.lo + s.hi
+    if even(n) {
+        print(half(n))
+    }
+}

@@ -1,0 +1,11 @@
+// 18.5: the rename of an editor, at each mark (bughunt/tools/rename.py).
+value Span(pub /*@*/lo: Int, pub hi: Int)
+
+fun half(/*@*/a: Int): Int {
+    return /*@*/a / 2
+}
+
+fun main() {
+    let s = Span(lo = 1, hi = 9)
+    print(s.lo + half(a = s.hi))
+}
