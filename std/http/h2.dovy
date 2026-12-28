@@ -75,6 +75,12 @@ internal class H2Stream(internal var sendWindow: Int) {
     internal var state: ExchangeState? = null
     internal var pending = List<Bytes>()
     internal var endPending = false
+    // Its handler has started, whole body in hand.
+    internal var answered = false
+    // How much the peer may still send on it, and how much of what it sent
+    // waits to be given back: the connection holds enough bodies.
+    internal var window = DEFAULT_WINDOW
+    internal var owed = 0
 }
 
 internal fun frameBytes(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
@@ -139,6 +145,12 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     internal var opened = List<Int>()
     // Client: streams the server reset, kept for their `ClientStream`.
     internal var gone = Map<Int, H2Stream>()
+    // Server: the bodies it holds whole, by stream, until their handler is
+    // done, and their bytes. Past `limit` together, the client may only go
+    // on with the oldest one, and only once no other is being answered.
+    var bodies = Map<Int, Int>()
+    var held = 0
+    var owing = false
 
     internal fun send(kind: Int, flags: Int, stream: Int, payload: Bytes): Result<Unit, H2Failure> {
         return match conn.write(frameBytes(kind, flags, stream, payload)) {
@@ -275,6 +287,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 let s = streams.remove(f.stream)
                 if s != null {
                     s.reset = true
+                    if not s.answered {
+                        release(f.stream)?
+                    }
                     let inbox = s.inbox
                     if inbox != null {
                         inbox.close()
@@ -336,22 +351,28 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 return Err(H2Failure(PROTOCOL_ERROR, "DATA on stream ${f.stream}, which is not open"))
             }
         }
-        // The whole frame counts against the windows, padding included. A
-        // streamed handler that is behind gets its stream's window back
-        // only as it takes the body.
-        let behind = s != null and s.started and not deliver(s, data)
-        if f.payload.count > 0 {
+        // The whole frame counts against the windows, padding included.
+        let size = f.payload.count
+        if s != null and not s.ended and size > s.window {
+            return Err(H2Failure(FLOW_CONTROL_ERROR, "more DATA on stream ${f.stream} than its window"))
+        }
+        if size > 0 {
             var p = ByteBuffer()
-            p.addU32(f.payload.count, true)
+            p.addU32(size, true)
             send(WINDOW_UPDATE, 0, 0, p.toBytes())?
-            if s != null and f.flags & END_STREAM == 0 and not behind {
-                send(WINDOW_UPDATE, 0, f.stream, p.toBytes())?
-            }
         }
         if s == null or s.ended {
             return Ok(Unit)
         }
+        s.window -= size
+        let ends = f.flags & END_STREAM != 0
         if s.started {
+            // A handler that is behind gives its stream's window back only
+            // as it takes the body.
+            let free = if deliver(s, data) { size } else { size - data.count }
+            if not ends {
+                giveBack(f.stream, s, free)?
+            }
             if f.flags & END_STREAM != 0 {
                 s.ended = true
                 s.endPending = true
@@ -363,11 +384,67 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             return Err(H2Failure(PROTOCOL_ERROR, "a body of more than $limit bytes"))
         }
         s.body.addAll(data.toList())
-        if f.flags & END_STREAM != 0 {
+        if isServer {
+            bodies[f.stream] = s.body.count
+            held += data.count
+        }
+        if ends {
             s.ended = true
             ready.add(f.stream)
         }
+        if not isServer or (held <= limit and not owing) {
+            return if ends { Ok(Unit) } else { giveBack(f.stream, s, size) }
+        }
+        s.owed += size
+        owing = true
+        return giveOwed()
+    }
+
+    // Let the peer send `n` more bytes on stream `id`.
+    internal fun giveBack(id: Int, s: H2Stream, n: Int): Result<Unit, H2Failure> {
+        if n == 0 {
+            return Ok(Unit)
+        }
+        s.window += n
+        var p = ByteBuffer()
+        p.addU32(n, true)
+        return send(WINDOW_UPDATE, 0, id, p.toBytes())
+    }
+
+    // Give back what the bodies still coming in wait for: all of it when
+    // the connection holds few bytes again, else that of the oldest one
+    // when none is being answered, so that one at least comes to its end.
+    internal fun giveOwed(): Result<Unit, H2Failure> {
+        let all = held <= limit
+        var oldest = 0
+        for id in bodies.keys {
+            let s = streams.get(id)
+            if s == null or s.ended {
+                if not all {
+                    return Ok(Unit)
+                }
+            } else if oldest == 0 or id < oldest {
+                oldest = id
+            }
+        }
+        for (id, s) in streams.entries {
+            if s.owed > 0 and not s.ended and (all or id == oldest) {
+                let n = s.owed
+                s.owed = 0
+                giveBack(id, s, n)?
+            }
+        }
+        if all {
+            owing = false
+        }
         return Ok(Unit)
+    }
+
+    // The body of stream `id` is held no more.
+    internal fun release(id: Int): Result<Unit, H2Failure> {
+        let n = bodies.remove(id) ?? return Ok(Unit)
+        held -= n
+        return if owing { giveOwed() } else { Ok(Unit) }
     }
 
     internal fun onHeaders(f: Frame): Result<Unit, H2Failure> {
@@ -424,6 +501,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 return Err(H2Failure(PROTOCOL_ERROR, "a header with a line break or no name"))
             }
             _ = streams.remove(id)
+            if not s.answered {
+                release(id)?
+            }
             let inbox = s.inbox
             if inbox != null {
                 inbox.close()
@@ -493,9 +573,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             freed += s.pending.removeAt(0).count
         }
         if freed > 0 and not s.ended and streams.get(id) != null {
-            var p = ByteBuffer()
-            p.addU32(freed, true)
-            send(WINDOW_UPDATE, 0, id, p.toBytes())?
+            giveBack(id, s, freed)?
         }
         if s.pending.isEmpty and s.endPending {
             s.endPending = false
@@ -670,6 +748,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 let d = done.tryReceive() ?? break
                 if d.part == PART_WHOLE or d.part == PART_END or d.part == PART_BROKEN {
                     running -= 1
+                    release(d.stream)?
                 }
                 // What it is sent may take its time: that is not idling.
                 served?.rest(id)
@@ -728,6 +807,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             p.addU32(PROTOCOL_ERROR, true)
             _ = streams.remove(id)
             send(RST_STREAM, 0, id, p.toBytes())?
+            release(id)?
             return Ok(false)
         }
         if authority != "" and headers.get("host") == null {
@@ -752,6 +832,12 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             s.endPending = s.ended
             flushStream(id, s)?
+            if not s.ended {
+                let n = s.owed
+                s.owed = 0
+                giveBack(id, s, n)?
+            }
+            release(id)?
             let most = limit
             handlers.spawn {
                 runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state, maxBody = most))
@@ -762,6 +848,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             // A route that takes its body whole waits for the end of it.
             return Ok(false)
         }
+        s.answered = true
+        s.body = List<u8>()
         let stream = router.eventsFor(request)
         if stream != null {
             let (handler, route, params) = stream
@@ -769,6 +857,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             let admitted = admission.request
             if admitted == null {
                 finish(id, method, admission.answer)?
+                release(id)?
                 return Ok(false)
             }
             var head = [Header(":status", "200")]
@@ -790,6 +879,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 send(DATA, END_STREAM, id, Bytes.empty())?
             }
             _ = streams.remove(id)
+            release(id)?
             return Ok(false)
         }
         let verb = method

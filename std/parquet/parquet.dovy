@@ -242,12 +242,18 @@ pub fun read(data: Bytes, columns: List<String>? = null, rowGroups: List<Int>? =
     for k in picked {
         let leaf = m.leaves[k]
         let b = Builder(leaf.field)
+        var rows = 0
         for g in groups {
             let group = m.groups[g]
             if k >= group.chunks.count {
                 return Err(ParquetError("row group $g has ${group.chunks.count} columns, not ${m.leaves.count}"))
             }
             readChunk(data, leaf, group.chunks[k], b, room)?
+            // Every column has a value for each row of the file.
+            rows += group.rows
+            if b.rows != rows {
+                return Err(ParquetError("`${leaf.field.name}` has ${b.rows} rows, not $rows"))
+            }
         }
         out.add(b.column())
     }
@@ -849,6 +855,11 @@ internal class Builder(internal let field: Field) {
 
     internal get count: Int = nulls.count
 
+    // The rows of a column with a path.
+    internal var starts = 0
+
+    internal get rows: Int = if field.path.count > 0 { starts } else if field.repeated { offsets.count } else { nulls.count }
+
     internal fun present() {
         nulls.add(false)
     }
@@ -1399,7 +1410,11 @@ fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, given: Levels, dictiona
         while j < n {
             let l = if leaf.maxDef > 0 { levels[j] } else { 0 }
             into.defs.add(l)
-            into.reps.add(if leaf.maxRep > 0 { given.reps[j] } else { 0 })
+            let rep = if leaf.maxRep > 0 { given.reps[j] } else { 0 }
+            into.reps.add(rep)
+            if rep == 0 {
+                into.starts += 1
+            }
             if l == leaf.maxDef {
                 into.addFrom(got, k)
                 k += 1
@@ -1427,6 +1442,8 @@ fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, given: Levels, dictiona
             }
             j += 1
         }
+    } else if leaf.maxDef > 0 and levels.count != n {
+        return Err(ParquetError("a page of `${leaf.field.name}` has levels for ${levels.count} of $n values"))
     } else if levels.count == 0 {
         var k = 0
         while k < count {

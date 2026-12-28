@@ -671,6 +671,7 @@ internal fun responseHead(wire: Wire): Result<(Int, Headers, String), HttpError>
 // A request's first line and headers, for a body of `length` bytes, or in
 // chunks when it is -1; `upgrade` names the protocol to change to.
 internal fun requestHead(method: String, u: Url, headers: Headers, length: Int, absolute: Bool, auth: String, upgrade: String = ""): Bytes {
+    checkedLine(method, u)
     let standard = (u.scheme == "http" and u.port == 80) or (u.scheme == "https" and u.port == 443)
     let host = if standard { u.host } else { "${u.host}:${u.port}" }
     let out = StringBuilder()

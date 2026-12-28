@@ -157,21 +157,29 @@ internal class Reader(var lines: List<Line>) {
         }
         // A scalar or flow node over one or more lines.
         let first = k
-        var text = content
-        k += 1
-        while k < lines.count and (lines[k].indent < 0 or lines[k].indent > indent) {
-            if lines[k].indent >= 0 {
-                text = text + " " + lines[k].text.trim()
-            }
-            k += 1
-        }
-        let f = Flow(text.trim(), lines[first].number)
+        let f = Flow(joined(content, indent).trim(), lines[first].number)
         let v = f.value()?
         f.space()
         if f.i < f.cs.count {
             return Err(DecodeError("", "line ${lines[first].number}: unexpected text after the value"))
         }
         return Ok(v)
+    }
+
+    // `start`, from the current line, and the lines under it, which are
+    // indented more than `indent`, as one line.
+    fun joined(start: String, indent: Int): String {
+        let out = StringBuilder()
+        out.append(start)
+        k += 1
+        while k < lines.count and (lines[k].indent < 0 or lines[k].indent > indent) {
+            if lines[k].indent >= 0 {
+                out.append(" ")
+                out.append(lines[k].text.trim())
+            }
+            k += 1
+        }
+        return out.build()
     }
 
     // `key:` at the start of `s`: the key, and what follows the colon.
@@ -238,6 +246,7 @@ internal class Reader(var lines: List<Line>) {
 
     fun mapping(indent: Int): Result<JsonValue, DecodeError> {
         var members: List<JsonMember> = []
+        var keys = Set<String>()
         while true {
             skipBlank()
             if k >= lines.count or lines[k].indent != indent {
@@ -246,10 +255,8 @@ internal class Reader(var lines: List<Line>) {
             let content = lines[k].text.drop(indent)
             let pair = keyOf(content) ?? return Err(fail("expected `key: value`"))
             let key = pair.0
-            for m in members {
-                if m.key == key {
-                    return Err(fail("the key `$key` is given twice"))
-                }
+            if not keys.add(key) {
+                return Err(fail("the key `$key` is given twice"))
             }
             let rest = pair.1.trim()
             if rest == "" {
@@ -265,15 +272,7 @@ internal class Reader(var lines: List<Line>) {
                 members.add(JsonMember(key, JsonValue.Str(blockScalar(indent, rest))))
             } else {
                 let first = k
-                var text = rest
-                k += 1
-                while k < lines.count and (lines[k].indent < 0 or lines[k].indent > indent) {
-                    if lines[k].indent >= 0 {
-                        text = text + " " + lines[k].text.trim()
-                    }
-                    k += 1
-                }
-                let f = Flow(text, lines[first].number)
+                let f = Flow(joined(rest, indent), lines[first].number)
                 let v = f.value()?
                 f.space()
                 if f.i < f.cs.count {
