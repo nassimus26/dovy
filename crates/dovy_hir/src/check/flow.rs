@@ -471,7 +471,7 @@ fn receiver_of(ck: &BodyCk, e: ExprId) -> Option<(ExprId, FuncId)> {
 /// given back. Every other one is an error.
 fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
     let mut turns = HashMap::new();
-    let none = ck.cx.hir.param_conds.is_empty() && !ck.cx.hir.field_conds;
+    let none = ck.cx.hir.param_conds.is_empty() && !ck.cx.hir.field_conds && ck.known_of.is_empty();
     if none && !ck.met.iter().any(|m| ck.body.locals[m.0.0 as usize].mutable) {
         return turns;
     }
@@ -486,7 +486,8 @@ fn changes_in_place(ck: &mut BodyCk) -> HashMap<ExprId, u32> {
                         continue;
                     }
                     let asked = ck.cx.hir.param_conds.get(&(func, i)).copied();
-                    let held = ck.assigned_cond(a);
+                    // `b.v` of a `Box<Port>` has the condition by its type.
+                    let held = ck.assigned_cond(a).or_else(|| ck.known_of.get(&a).copied());
                     if asked != held {
                         broken.push((e, func, a, held, asked));
                     }

@@ -16,7 +16,7 @@
 // (check/named.rs of the compiler written in Rust).
 
 import types.{Type, TypeKind, NULL, NEVER, UNIT, paramType}
-import hir.{Program, FuncKind, AdtKind, SOURCE_FUN, annotationNamed, annotationStrings}
+import hir.{FuncDef, Program, FuncKind, AdtKind, SOURCE_FUN, annotationNamed, annotationStrings}
 import hir.{Tags, NamedFact, FactArg, NEVER_IS, RECEIVER_FACTS, KNOWN_NO, KNOWN_HERE, KNOWN_WHOLE, loadedFacts, positionOf}
 import hir.{GIVEN_TEXT, GIVEN_NUMBER, GIVEN_FLAG, GIVEN_PARAM}
 
@@ -243,6 +243,10 @@ extend BodyCk {
         if loads != null {
             return program.onRows(fd.ret, loads)
         }
+        let queried = self.queryLoads(fd, x)
+        if queried != null {
+            return program.onRows(fd.ret, queried)
+        }
         let solved = self.receiverFacts(f, x.b)
         for (i, a) in x.items.indexed() {
             let at = x.places[i]
@@ -251,6 +255,11 @@ extend BodyCk {
                 continue
             }
             let pt = fd.params[at].ty
+            // A condition on the rows of a query is not a row.
+            let of = types.adtOf(pt)
+            if of >= 0 and (self.isSql(of, "Where") or self.isSql(of, "Column")) {
+                continue
+            }
             if types.isFunction(pt) {
                 solved.unify(types.resultOf(pt) ?? UNIT, self.lambdaGives(a))
             } else {
@@ -757,11 +766,11 @@ extend BodyCk {
     // Whether `t` is the `sql` package's `Rel<T>`.
     fun isRelation(t: Type): Bool {
         let adt = types.adtOf(t)
-        if adt < 0 or program.adts[adt].name != "Rel" {
-            return false
-        }
-        return ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.sql"
+        return adt >= 0 and self.isSql(adt, "Rel")
     }
+
+    // Whether `adt` is the type `name` of the package `sql`.
+    fun isSql(adt: Int, name: String): Bool = program.adts[adt].name == name and ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.sql"
 
     // The paths loaded on a value with the facts `t`.
     fun loadedPathsOf(t: Tags): List<String> {
@@ -777,7 +786,16 @@ extend BodyCk {
     // `base.name` read as `field`: when it is a relation loaded on `base`,
     // its rows, which carry the paths loaded below it.
     internal fun relationRead(base: Int, field: Int, name: String, start: Int, end: Int): Int {
-        if not self.factsOn() or not self.isRelation(ty(field)) {
+        if not self.isRelation(ty(field)) {
+            return field
+        }
+        // A typed query asks the database, which has them all.
+        if queryRows >= 0 and self.readsRow(base, queryRows) {
+            let rows = memberOf(field, "value", start, start, end)
+            unwrapped[rows] = name
+            return rows
+        }
+        if not self.factsOn() {
             return field
         }
         let t = self.tagsOf(base)
@@ -793,6 +811,19 @@ extend BodyCk {
         unwrapped[rows] = name
         return rows
     }
+
+    // In a typed query, the relation whose rows `e` reads, or `e`: only the
+    // relation knows whether it is loaded, which no query can ask.
+    internal fun relationOf(e: Int): Int {
+        if queryRows < 0 or not self.isRowsOf(e) {
+            return e
+        }
+        let x = body.exprs[e]
+        return if x.kind == E_FIELD then x.a else if x.kind == E_CALL and x.b >= 0 then x.b else e
+    }
+
+    // Whether `e` is a relation read as its rows.
+    internal fun isRowsOf(e: Int): Bool = unwrapped.containsKey(e)
 
     // `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
     // or knows it is, so that `x.rel` already is the rows: reported.
@@ -819,6 +850,34 @@ extend BodyCk {
         return true
     }
 
+    // The facts of a row that has those of `had`, once `path` is loaded: the
+    // rows of its first relation are read again, without what was loaded
+    // below them.
+    fun loadedToo(had: Tags, path: String): Tags {
+        let fact = program.loadedFact
+        let below = "${path.split(".")[0]}."
+        let kept = had.own.filter { f -> not (f.fact == fact and f.args.count == 1 and f.args[0].kind == GIVEN_TEXT and f.args[0].text.startsWith(below)) }
+        return had.copy(own = kept).also(loadedFacts(fact, [path], KNOWN_WHOLE))
+    }
+
+    // What `query.load(path)` loads on the rows of the query, beside what it
+    // loaded before. Null for any other call.
+    fun queryLoads(def: FuncDef, x: Expr): Tags? {
+        if program.loadedFact < 0 or x.b < 0 or def.kind != FuncKind.Method or def.name.split(".").last != "load" {
+            return null
+        }
+        let adt = types.adtOf(ty(x.b))
+        if adt < 0 or not self.isSql(adt, "Query") or x.items.isEmpty {
+            return null
+        }
+        let path = body.exprs[x.items[0]]
+        // Which relation it loads is not known.
+        if path.kind != E_LIT or path.lit.kind != L_STR {
+            return Tags()
+        }
+        return self.loadedToo(self.tagsOf(x.b).arg(0), path.lit.text)
+    }
+
     // What a call of a `@Repository` trait's method loads on its rows: the
     // paths of its `@Load`; for `load(x, path)`, `path` and those of `x` that
     // it does not read again;
@@ -837,14 +896,9 @@ extend BodyCk {
             if path.kind != E_LIT or path.lit.kind != L_STR {
                 return Tags()
             }
-            let new = loadedFacts(fact, [path.lit.text], KNOWN_WHOLE)
-            let x = positionOf(places, 0) ?? return new
-            // The rows of the first relation are read again, without what
-            // was loaded below them.
-            let below = "${path.lit.text.split(".")[0]}."
-            let had = self.innermost(ty(items[x]), self.tagsOf(items[x]))
-            let kept = had.own.filter { f -> not (f.fact == fact and f.args.count == 1 and f.args[0].kind == GIVEN_TEXT and f.args[0].text.startsWith(below)) }
-            return had.copy(own = kept).also(new)
+            let x = positionOf(places, 0)
+            let had = if x == null { Tags() } else { self.innermost(ty(items[x]), self.tagsOf(items[x])) }
+            return self.loadedToo(had, path.lit.text)
         }
         // The row given back has the relations of the one given.
         if (last == "insert" or last == "save" or last == "insertAll") and items.count == 1 {
