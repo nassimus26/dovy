@@ -88,16 +88,20 @@ pub(crate) unsafe fn grow(old: *mut u8, size: usize) -> *mut u8 {
 
 /// Check every block still kept back: the program ends.
 pub(crate) fn check_all() {
+    // SAFETY: `each_kept` gives blocks of the ring.
+    each_kept(|b| unsafe { check(b) });
+}
+
+/// Every block kept back now.
+pub(crate) fn each_kept(mut f: impl FnMut(*mut u8)) {
     while BUSY.swap(true, Ordering::Acquire) {
         core::hint::spin_loop();
     }
     for i in 0..KEPT {
         // SAFETY: `BUSY` is held; the ring holds blocks of the pool.
-        unsafe {
-            let block = (&raw const RING).cast::<*mut u8>().add(i).read();
-            if !block.is_null() {
-                check(block);
-            }
+        let block = unsafe { (&raw const RING).cast::<*mut u8>().add(i).read() };
+        if !block.is_null() {
+            f(block);
         }
     }
     BUSY.store(false, Ordering::Release);
