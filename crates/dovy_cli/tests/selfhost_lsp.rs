@@ -524,6 +524,58 @@ fn actions(c: &mut Pair, label: &str, doc: &str, start: Value, end: Value) {
     );
 }
 
+/// What is known of each name of a program, on hover, before and after a
+/// line is added above.
+#[test]
+fn hover_shows_what_is_known_of_a_number() {
+    const TEXT: &str = r#"type Port = Int where it in 1..65535
+
+value Server(host: String, port: Port)
+
+fun listen(p: Port) { print(p) }
+
+fun main() {
+    let s = Server("h", 80)
+    let xs = [1, 2]
+    let n = xs[0] * 2
+    if n is Port {
+        listen(n)
+    }
+    let i = 1
+    if i < xs.count {
+        print(xs[i])
+    }
+    listen(s.port)
+    let t = 0.5
+    if t < 0.75 { print(t) }
+    var k = 0
+    while k < n {
+        k += 1
+        print(k)
+    }
+    print(k)
+}
+"#;
+    let (_dir, root) = project(TEXT);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "known numbers");
+    c.initialize(&root, json!({}));
+    c.open(&doc, TEXT);
+    let moved = TEXT.replace("fun main", "// A line more.\nfun main");
+    for (version, text) in [(1, TEXT), (2, moved.as_str())] {
+        if version > 1 {
+            c.change(&doc, version, text);
+        }
+        for (line, written) in text.lines().enumerate().skip(6) {
+            for (i, _) in written.char_indices().filter(|(_, ch)| ch.is_alphanumeric()) {
+                let at = json!({ "textDocument": { "uri": doc }, "position": pos(line as u32, i as u32) });
+                c.request("hover on a name", "textDocument/hover", at);
+            }
+        }
+    }
+    c.finish();
+}
+
 #[test]
 fn lints_and_code_actions() {
     let (_dir, root) = project(MAIN);

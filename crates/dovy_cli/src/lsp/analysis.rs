@@ -619,6 +619,18 @@ impl Analysis {
         None
     }
 
+    /// What the facts of chapter 32 say of the variable or the field read
+    /// at `range`, the name alone: `` `1 <= port` (line 3) ``.
+    pub fn known_at(&self, file: usize, range: TextRange) -> Vec<String> {
+        let func = self.func_at(file, range.start().into());
+        let Some(body) = func.and_then(|f| self.hir.func(f).body.as_ref()) else { return Vec::new() };
+        let of = body.known.iter().find(|k| k.range.end() == range.end() && k.range.contains_range(range));
+        let text = &self.files[file].text;
+        let line = |at: u32| text[..(at as usize).min(text.len())].matches('\n').count() + 1;
+        let shown = |f: &(String, u32)| format!("`{}` (line {})", f.0, line(f.1));
+        of.map(|k| k.facts.iter().map(shown).collect()).unwrap_or_default()
+    }
+
     /// How `target` is shown on hover, in Dovy.
     pub fn describe(&self, target: Target) -> String {
         let hir = &self.hir;

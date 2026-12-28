@@ -159,6 +159,8 @@ pub class Layout {
     // Whether nothing is lowered: which operations are proved then
     // matters to that listing alone.
     pub var onlyChecked: Bool = false
+    // Whether what is known of each variable read is kept, for an editor.
+    pub var keepsKnown: Bool = false
     // Whether with the reference counts and large copies that are left.
     pub var costsCounts: Bool = false
     // The bytes of `Simd<T, auto>` (27.5): 16 unless `--cpu` names a

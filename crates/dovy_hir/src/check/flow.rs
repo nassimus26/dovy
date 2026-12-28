@@ -224,6 +224,8 @@ pub(super) struct Flow<'c, 'a> {
     waiting: callers::Waiting,
     /// Where the last clause stands in the listing.
     listed: Listed,
+    /// What is known of each variable and field read, for an editor.
+    known: Option<Vec<crate::Known>>,
 }
 
 /// Settles every value of the body that must meet a condition.
@@ -274,6 +276,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let floats = keeps_floats(ck);
     let asks_callers = callers::asks_callers(ck.cx, ck.func);
     let parts = parts::Parts::of(ck);
+    let known = (facts_report::keeps_known() && !ck.cx.hir.std_files.contains(&ck.file)).then(Vec::new);
     let mut flow = Flow {
         ck,
         floats,
@@ -298,6 +301,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
         asks_callers,
         waiting: callers::Waiting::new(),
         listed: Listed::default(),
+        known,
     };
     for a in asks {
         flow.asks.entry(a.value).or_default().push(a);
@@ -317,6 +321,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let (settled, never_taken) = flow.tests.settled();
     flow.ask_callers();
     let mut proofs = std::mem::take(&mut flow.proofs);
+    let known = flow.known.take().unwrap_or_default();
     let mut unread: Vec<(ExprId, u32)> = flow.turns.into_iter().collect();
     unread.sort_unstable_by_key(|t| t.0.0);
     // Code kept beside the body, which was not read, is checked as it runs.
@@ -357,6 +362,7 @@ pub(super) fn settle(ck: &mut BodyCk) {
     ck.body.tested = tested;
     ck.body.settled = settled;
     ck.body.never_taken = never_taken;
+    ck.body.known = known;
 }
 
 /// Whether `b` is `a` the other way round: together they say `==`.
@@ -1091,6 +1097,9 @@ impl Flow<'_, '_> {
         }
         let mut v = self.computed(e);
         self.note_value(e);
+        if self.known.is_some() && self.trying == 0 {
+            self.note_known(e, v.as_ref());
+        }
         let held = match self.ck.kind(e) {
             ExprKind::Call { func, .. } => self.ck.cx.hir.ret_conds.get(func).copied(),
             ExprKind::Field { .. } => self.ck.assigned_cond(e),
@@ -2431,6 +2440,34 @@ impl Flow<'_, '_> {
             }
             (None, None) => Vec::new(),
         };
+        (proof.is_some(), self.in_words(shown), limit)
+    }
+
+    /// Keeps what is known of the variable or the field `e` where it is
+    /// read, its value being `v`. Code read twice keeps what holds both
+    /// times.
+    fn note_known(&mut self, e: ExprId, v: Option<&Linear>) {
+        if !matches!(self.ck.kind(e), ExprKind::Local(_) | ExprKind::Field { .. }) {
+            return;
+        }
+        let Some(&[(p, 1)]) = v.map(|v| v.terms.as_slice()) else { return };
+        // A float is a rank from above and one from below.
+        let is_float = self.float(self.ck.ty(e)).is_some();
+        let named = |q: &usize| *q == p || is_float && *q == p + 1;
+        let shown = self.st.facts.list.iter().filter(|f| f.places().iter().any(named)).collect();
+        let mut facts = self.in_words(shown);
+        // What has no name is text of the program, which may move.
+        facts.retain(|f| !f.0.contains('\u{1}'));
+        let range = self.ck.range(e);
+        let known = self.known.as_mut().unwrap();
+        match known.iter_mut().find(|k| k.range == range) {
+            Some(k) => k.facts.retain(|f| facts.contains(f)),
+            None => known.push(crate::Known { range, facts }),
+        }
+    }
+
+    /// `shown` in words, each with where it was learned.
+    fn in_words(&self, shown: Vec<&Rc<Fact>>) -> Vec<(String, u32)> {
         let mut said: Vec<(String, u32)> = Vec::new();
         let mut from = shown.into_iter().filter(|f| f.at != BY_TYPE).peekable();
         while let Some(f) = from.next() {
@@ -2450,7 +2487,7 @@ impl Flow<'_, '_> {
                 said.push(line);
             }
         }
-        (proof.is_some(), said, limit)
+        said
     }
 
     pub(super) fn shown(&self, f: &Form) -> String {

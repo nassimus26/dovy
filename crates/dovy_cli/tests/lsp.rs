@@ -737,6 +737,66 @@ fun main() {
 }
 "#;
 
+/// What the facts of chapter 32 say of a variable shows on hover, where it
+/// is read, and moves with the code.
+const KNOWN_NUMBERS: &str = r#"type Port = Int where it in 1..65535
+
+value Server(host: String, port: Port)
+
+fun listen(p: Port) { print(p) }
+
+fun main() {
+    let s = Server("h", 80)
+    let xs = [1, 2]
+    let n = xs[0] * 2
+    if n is Port {
+        listen(n)
+    }
+    let i = 1
+    if i < xs.count {
+        print(xs[i])
+    }
+    listen(s.port)
+    let t = 0.5
+    if t < 0.75 { print(t) }
+    var k = 0
+    while k < n {
+        k += 1
+        print(k)
+    }
+    print(k)
+}
+"#;
+
+#[test]
+fn hover_shows_what_is_known_of_a_number() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, KNOWN_NUMBERS).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    let open = json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": KNOWN_NUMBERS } });
+    c.notify("textDocument/didOpen", open);
+    let hover = |c: &mut Client, at: Value| -> String {
+        let r = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": at }));
+        r["contents"]["value"].as_str().unwrap_or("").to_string()
+    };
+    let at_n = at(KNOWN_NUMBERS, "listen(n)", 0, 7);
+    assert_eq!(
+        hover(&mut c, at_n.clone()),
+        "```dovy\nlet n: Int\n```\n\nKnown here: `1 <= n` (line 11), `n <= 65535` (line 11)"
+    );
+    // Where it is given its value, nothing is said.
+    let given = hover(&mut c, at(KNOWN_NUMBERS, "let n", 0, 4));
+    assert_eq!(given, "```dovy\nlet n: Int\n```");
+    let moved = KNOWN_NUMBERS.replace("fun main", "// A line more.\nfun main");
+    let change = json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": moved }] });
+    c.notify("textDocument/didChange", change);
+    let n = hover(&mut c, at(&moved, "listen(n)", 0, 7));
+    assert!(n.ends_with("Known here: `1 <= n` (line 12), `n <= 65535` (line 12)"), "{n}");
+}
+
 /// The actions offered at a position, by title, with their edits.
 fn actions(c: &mut Client, doc: &str, start: Value, end: Value) -> Vec<(String, Vec<(Value, String)>)> {
     let r = c.request(

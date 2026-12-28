@@ -169,6 +169,10 @@ pub const S_COMPOUND: Int = 4  // a: target, b: value, c: operator
 
 pub value Stmt(pub kind: Int, pub a: Int, pub b: Int, pub c: Int)
 
+// What is known of what is read at `start..end`, each with where it was
+// learned.
+pub value KnownRead(pub start: Int, pub end: Int, pub facts: List<(String, Int)>)
+
 pub fun exprStmt(e: Int): Stmt = Stmt(S_EXPR, e, -1, -1)
 
 // An arm of a `match`: its pattern and guard, or -1.
@@ -255,6 +259,9 @@ pub class Body {
     // that never match, which are not in the program made (32.10).
     pub var settled: Map<Int, Int> = [:]
     pub var neverTaken: Set<Int> = Set<Int>()
+    // What the facts of chapter 32 say of the variables and the fields
+    // read, for the language server.
+    pub var known: List<KnownRead> = []
     // The named facts (13.6) of the variables that have any, for the
     // language server.
     pub var facts: Map<Int, Tags> = [:]

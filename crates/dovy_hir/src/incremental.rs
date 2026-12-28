@@ -923,6 +923,12 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
     for t in &mut body.tested {
         t.shift(delta);
     }
+    for k in &mut body.known {
+        k.range = mv(k.range);
+        for f in &mut k.facts {
+            f.1 = (i64::from(f.1) + delta) as u32;
+        }
+    }
     for d in diags {
         d.range = mv(d.range);
     }

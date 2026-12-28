@@ -137,6 +137,18 @@ pub fn only_check() {
     ONLY_CHECKED.store(true, Ordering::Relaxed);
 }
 
+/// Whether what is known of each variable read is kept, for an editor.
+static KEEPS_KNOWN: AtomicBool = AtomicBool::new(false);
+
+/// Keeps it in every check from now on (`Body::known`).
+pub fn keep_known() {
+    KEEPS_KNOWN.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn keeps_known() -> bool {
+    KEEPS_KNOWN.load(Ordering::Relaxed)
+}
+
 /// Says that the next check needs them after all.
 pub fn prove_checks() {
     ONLY_CHECKED.store(false, Ordering::Relaxed);

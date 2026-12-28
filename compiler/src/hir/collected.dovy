@@ -1891,6 +1891,8 @@ pub class Collected(c: Collector) {
 
     pub get onlyChecked: Bool = c.layout.onlyChecked
 
+    pub get keepsKnown: Bool = c.layout.keepsKnown
+
     pub get costsCounts: Bool = c.layout.costsCounts
 
     // Whether the build enables the feature `name` (chapter 12.7).

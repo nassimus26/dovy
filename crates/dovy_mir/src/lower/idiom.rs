@@ -106,6 +106,7 @@ fn call_body(body: &hir::Body, root: ExprId, target: hir::FuncId) -> hir::Body {
         never_taken: Vec::new(),
         may_break: Vec::new(),
         facts: Vec::new(),
+        known: Vec::new(),
     }
 }
 

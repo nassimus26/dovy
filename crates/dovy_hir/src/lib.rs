@@ -1684,6 +1684,16 @@ pub struct Body {
     /// The named facts (13.6) of the variables that have any, for the
     /// language server.
     pub facts: Vec<(LocalId, named::Tags)>,
+    /// What the facts of chapter 32 say of the variables and the fields
+    /// read, each with where it was learned, for the language server.
+    pub known: Vec<Known>,
+}
+
+/// What is known of what is read at `range`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub range: TextRange,
+    pub facts: Vec<(String, u32)>,
 }
 
 impl Body {
