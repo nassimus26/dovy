@@ -194,7 +194,7 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
         .map(|f| dovy_mir::SourceFile { display: f.display.clone(), path: f.path.display().to_string() })
         .chain([dovy_mir::SourceFile { display: PRELUDE_NAME.into(), path: PRELUDE_NAME.into() }])
         .collect();
-    let program = dovy_mir::lower::lower_for(&hir, &[unit.name.as_str()], 8, files, &locate, None);
+    let mut program = dovy_mir::lower::lower_for(&hir, &[unit.name.as_str()], 8, files, &locate, None);
 
     // The name of the function at `loc`, where its position is.
     let named = |loc: &dovy_mir::Loc, name: &str| {
@@ -224,7 +224,7 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
         return Err(());
     }
     // `@NoAlloc` and `@NoFail` (11.6), proved on the lowered program.
-    let breaches = dovy_mir::effects::check(&program, dovy_hir::facts::bare_main());
+    let breaches = dovy_mir::effects::check(&mut program, dovy_hir::facts::bare_main());
     if !breaches.is_empty() {
         for b in &breaches {
             let f = &program.functions[b.func.0 as usize];

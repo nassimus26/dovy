@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What each format writes, it reads back the same: awkward texts and
+// numbers in JSON, YAML and TOML (24.2), items that take no byte in the
+// binary format (29.3), and the longest durations. An archive or a schema
+// from outside that asks for too much is an `Err`.
+
+import compress.zip.{unzip, unpackZip, writeZip}
+import encoding.binary
+import fs
+import graphql
+import json
+import os
+import toml
+import yaml
+
+value Text(text: String, n: Int = 1)
+
+value Real(x: f64, n: Int = 1)
+
+value Nothing()
+
+value Hidden(@Skip a: Int = 7)
+
+value Holder(items: List<Nothing>, hidden: List<Hidden>, after: Int)
+
+fun sign(x: f64): String = if 1.0 / x < 0.0 then "-" else "+"
+
+fun main() {
+    let texts = [
+        "a\r\nb",
+        "\ttab",
+        "tab\t",
+        "a\tb",
+        " a",
+        "a ",
+        "\u{0}",
+        "\u{8}\u{C}\u{1F}",
+        "é😀",
+        "\\",
+        "'\"",
+        "- a",
+        "a: b",
+        "a #b",
+        "~",
+        "1e5",
+        "10000000000000000000",
+        "-0",
+        "",
+    ]
+    for s in texts {
+        let j = json.decode<Text>(json.encode(Text(s))).ok()?.text == s
+        let y = yaml.decode<Text>(yaml.encode(Text(s))).ok()?.text == s
+        let t = toml.decode<Text>(toml.encode(Text(s))).ok()?.text == s
+        if not (j and y and t) {
+            print("${json.encode(s)} is lost: json $j, yaml $y, toml $t")
+        }
+    }
+    for x in [-0.0, 0.0, 1e19, -1e19, 1e22, 1.5e300, 5e-324, 0.1] {
+        let j = json.decode<Real>(json.encode(Real(x))).orFail("json").x
+        let y = yaml.decode<Real>(yaml.encode(Real(x))).orFail("yaml").x
+        let t = toml.decode<Real>(toml.encode(Real(x))).orFail("toml").x
+        let back = [j, y, t]
+        if back.any({ b -> b != x or (x == 0.0 and sign(b) != sign(x)) }) {
+            print("$x is lost: $back")
+        }
+    }
+    print(json.parse("[-0, 0, -1]"))
+    for bad in ["\"\\ud83d\"", "\"\\ud83d\\ud83d\"", "\"\\uZZZZ\"", "\"\\ud83d\\ude00\""] {
+        print(yaml.parse(bad))
+    }
+
+    let held = Holder([Nothing(), Nothing()], [Hidden(), Hidden(), Hidden()], 5)
+    print(binary.decode<Holder>(binary.encode(held)))
+    // A count of a billion, and nothing after it.
+    print(binary.decode<List<Nothing>>(Bytes.fromHex("8094ebdc03") ?? fail("hex")))
+
+    for d in [Duration(9223372036854775807), Duration(-9223372036854775807 - 1), Duration(-1), 1s] {
+        print("$d ${Duration.parse("$d") == d}")
+    }
+    for d in [
+        "PT2562047H47M16.854775808S",
+        "-PT2562047H47M16.854775809S",
+        "PT99999999999999999999H",
+        "PT-6H3M",
+        "-P1DT1H",
+    ] {
+        print("$d ${Duration.parse(d)}")
+    }
+
+    let archive = writeZip([("a", "a".repeat(100000).bytes()), ("b", "b".repeat(100000).bytes())])
+    print(archive.count < 20000)
+    print(unzip(archive, limit = 200000).ok()?.count)
+    print(unzip(archive, limit = 199999).err()?.message)
+    let dir = fs.join(os.tempDir(), "dovy-zip-limit-${__wallNanos()}")
+    print(unpackZip(archive, fs.join(dir, "out"), limit = 1000).err()?.message)
+    print(fs.exists(fs.join(dir, "out")))
+
+    let deep = 200000
+    print(
+        graphql.parseSchema(
+            "type Query { a: ${"[".repeat(deep)}Int${"]".repeat(deep)} }",
+        ).err()?.message,
+    )
+    print(graphql.parseSchema("type Query { a: [[Int!]!]! }").err()?.message)
+}

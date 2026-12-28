@@ -5595,10 +5595,26 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter_pair(a: *mut u8, b: *mut u8) {
     }
 }
 
-/// Give back what [`dovy_rt_monitor_enter_pair`] took, in reverse order.
+/// `locked(a, b) { ... }` of two classes: take the two locks in the order
+/// the compiler chose, the one the rest of the program takes them in.
 ///
 /// # Safety
-/// The current fiber holds both locks, taken by `dovy_rt_monitor_enter_pair`.
+/// As for [`dovy_rt_monitor_enter_pair`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_monitor_enter_order(first: *mut u8, second: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        dovy_rt_monitor_enter(first);
+        dovy_rt_monitor_enter(second);
+    }
+}
+
+/// Give back what [`dovy_rt_monitor_enter_pair`] or
+/// [`dovy_rt_monitor_enter_order`] took. The order says nothing here:
+/// giving back a lock waits for nothing.
+///
+/// # Safety
+/// The current fiber holds both locks, taken by one of the two.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_monitor_exit_pair(a: *mut u8, b: *mut u8) {
     let (lo, hi) = if pair_swapped(a, b) { (b, a) } else { (a, b) };

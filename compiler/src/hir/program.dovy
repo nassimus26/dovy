@@ -271,6 +271,9 @@ pub class LocksFound {
     pub var takes: Map<Int, List<(Int, String)>> = [:]
     // While the first is held the second is taken, and where that is said.
     pub var edges: Map<(Int, Int), String> = [:]
+    // The classes an object of each may be of too, by inheritance, with the
+    // one lock it has.
+    pub var kin: Map<Int, List<Int>> = [:]
 }
 
 pub class Program {

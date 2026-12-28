@@ -30,6 +30,8 @@ extern crate alloc;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod blocks;
+#[cfg(any(target_arch = "arm", target_arch = "riscv32"))]
+mod brief;
 mod fail;
 mod fiber;
 #[path = "../../dovy_runtime/src/half.rs"]

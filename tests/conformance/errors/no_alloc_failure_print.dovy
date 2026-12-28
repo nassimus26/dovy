@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: the text of a failure does not count for `@NoAlloc`, and one
+// that is printed on the way to it does.
+
+@NoAlloc
+fun half(n: Int, loud: Bool): Int {
+    if n % 2 != 0 {
+        print("$n is odd")
+        fail(if loud then "ODD: $n" else "odd")
+    }
+    return n / 2
+}
+
+fun main() {
+    print("${half(4, false)}")
+}
