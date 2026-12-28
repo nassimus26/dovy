@@ -381,6 +381,9 @@ pub struct Fiber {
     shield_from: u64,
     /// A cancellation held back until the `close()` calls end, or 0.
     held_cancel: u64,
+    /// The one that waits behind `held_cancel`, as `queued_cancel` behind
+    /// `cancel`: a timeout that ends inside the `close()` leaves it alone.
+    held_queued: u64,
     /// Someone writes `cancel` or `held_cancel`, by whether the fiber is in
     /// a `close()`: set before looking at `shield`, which the fiber writes
     /// before it looks here. One of the two sees the other ([`shield`]).
@@ -1017,6 +1020,7 @@ const fn thread_fiber() -> Fiber {
         shield: 0,
         shield_from: 0,
         held_cancel: 0,
+        held_queued: 0,
         cancelling: AtomicBool::new(false),
         failing: 0,
         queued_cancel: 0,
@@ -1855,7 +1859,8 @@ pub fn shield(by: i32) {
     };
     if by > 0 && depth > 0 || by < 0 && depth > 1 {
         // Inside another one, which holds cancellations back already.
-        now.store(depth.wrapping_add_signed(by), Ordering::Relaxed);
+        // `Release`: whoever reads this depth reads `shield_from` next.
+        now.store(depth.wrapping_add_signed(by), Ordering::Release);
         return;
     }
     // In a recorded run, entering the outermost `close()` and leaving it
@@ -1883,19 +1888,15 @@ pub fn shield(by: i32) {
             if !recorded {
                 lock();
             }
-            if by > 0 {
-                let (first, then) = ((*me).cancel, (*me).held_cancel);
-                if first != 0 {
-                    (*me).cancel = 0;
-                    (*me).held_cancel = first;
-                    // One that came since, held back at once.
-                    queue_behind(me, first, then);
-                }
-            } else if (*me).held_cancel != 0 {
-                let first = core::mem::replace(&mut (*me).held_cancel, 0);
-                let then = core::mem::replace(&mut (*me).cancel, first);
-                queue_behind(me, first, then);
-            }
+            // Entering, those that came before are held back, before one
+            // held back since. Leaving, those held back come first.
+            let seen = (&raw mut (*me).cancel, &raw mut (*me).queued_cancel);
+            let held = (&raw mut (*me).held_cancel, &raw mut (*me).held_queued);
+            let (from, to) = if by > 0 { (seen, held) } else { (held, seen) };
+            let first = (from.0.replace(0), from.1.replace(0));
+            let then = (to.0.replace(first.0), to.1.replace(first.1));
+            add_reason(to, then.0);
+            add_reason(to, then.1);
             if recorded {
                 let moved = if by > 0 { (*me).held_cancel } else { (*me).cancel };
                 crate::record::result(kind, 0, moved, want);
@@ -3032,8 +3033,6 @@ unsafe fn forget_timer(t: *mut Timer) {
     }
 }
 
-/// Cancel `f` for `reason`: mark it, and wake it if it is parked where
-/// it can leave. `LOCK` held.
 /// Whether cancellation `a` goes further than `b` (0: none): a scope's
 /// or a task's over a timeout's, and an outer timeout (armed earlier, a
 /// smaller number) over an inner one.
@@ -3050,21 +3049,27 @@ fn outranks(a: u64, b: u64) -> bool {
     rank(a) > rank(b)
 }
 
-/// Keep `reason`, which cancels `f` behind `first`, for when `first` ends:
-/// a timeout's reason is forgotten with that timeout, and a stronger one
-/// that came meanwhile is not dropped.
+/// Add `reason` to a fiber's cancellation, `at`: the reason it has, and the
+/// one that follows when that one ends. A timeout's reason is forgotten
+/// with that timeout, and a stronger one that came meanwhile is not
+/// dropped.
 ///
 /// # Safety
-/// `LOCK` is held; `f` is a live fiber.
-unsafe fn queue_behind(f: *mut Fiber, first: u64, reason: u64) {
+/// `LOCK` is held; `at` are two fields of a live fiber.
+unsafe fn add_reason(at: (*mut u64, *mut u64), reason: u64) {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        if first < TASK_FAILED && outranks(reason, first) && outranks(reason, (*f).queued_cancel) {
-            (*f).queued_cancel = reason;
+        let first = *at.0;
+        if first == 0 {
+            AtomicU64::from_ptr(at.0).store(reason, Ordering::SeqCst);
+        } else if first < TASK_FAILED && outranks(reason, first) && outranks(reason, *at.1) {
+            *at.1 = reason;
         }
     }
 }
 
+/// Cancel `f` for `reason`: mark it, and wake it if it is parked where
+/// it can leave. `LOCK` held.
 fn cancel_locked(f: *mut Fiber, reason: u64) {
     cancel_from(f, reason, reason == CANCELLED || reason == SIBLING_FAILED);
 }
@@ -3084,19 +3089,11 @@ fn cancel_from(f: *mut Fiber, reason: u64, outside: bool) {
         if shielded && (outside || reason < (*f).shield_from) {
             // From outside the cleanup it is in: it fails at its first
             // parking point after.
-            if (*f).held_cancel == 0 {
-                AtomicU64::from_ptr(&raw mut (*f).held_cancel).store(reason, Ordering::SeqCst);
-            } else {
-                queue_behind(f, (*f).held_cancel, reason);
-            }
+            add_reason((&raw mut (*f).held_cancel, &raw mut (*f).held_queued), reason);
             (*f).cancelling.store(false, Ordering::SeqCst);
             return;
         }
-        if (*f).cancel == 0 {
-            AtomicU64::from_ptr(&raw mut (*f).cancel).store(reason, Ordering::SeqCst);
-        } else {
-            queue_behind(f, (*f).cancel, reason);
-        }
+        add_reason((&raw mut (*f).cancel, &raw mut (*f).queued_cancel), reason);
         (*f).cancelling.store(false, Ordering::SeqCst);
         // A fiber waiting on a condition says so in `cond`, which it sets
         // under the lock of the object's queues before it looks at
@@ -4871,7 +4868,8 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
     // SAFETY: `LOCK` is held; `t` is fresh memory for a timer.
     let id = unsafe {
         let id = NEXT_TIMER;
-        NEXT_TIMER += 1;
+        // `shield` reads it without `LOCK`.
+        AtomicU64::from_ptr(&raw mut NEXT_TIMER).store(id + 1, Ordering::Relaxed);
         let w = (*me).worker;
         let at = clock(w).saturating_add(nanos.max(0) as u64);
         t.write(Timer {

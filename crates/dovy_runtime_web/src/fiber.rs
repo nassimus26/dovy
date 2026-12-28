@@ -89,7 +89,8 @@ pub struct Fiber {
     /// closes an object.
     cancel: u64,
     queued: u64,
-    held: u64,
+    /// Both are a reason and the one that follows it.
+    held: (u64, u64),
     shield: u32,
     shield_from: u64,
     /// As in the native runtime: `shield` plus 1 while a handler lets go
@@ -130,7 +131,7 @@ impl Fiber {
             scope: 0,
             cancel: 0,
             queued: 0,
-            held: 0,
+            held: (0, 0),
             shield: 0,
             shield_from: 0,
             failing: 0,
@@ -396,6 +397,16 @@ fn outranks(a: u64, b: u64) -> bool {
     rank(a) > rank(b)
 }
 
+/// Add `reason` to a cancellation: the reason a fiber has, and the one that
+/// follows when that one, a timeout's, ends.
+fn add_reason(at: &mut (u64, u64), reason: u64) {
+    if at.0 == 0 {
+        at.0 = reason;
+    } else if at.0 < TASK_FAILED && outranks(reason, at.0) && outranks(reason, at.1) {
+        at.1 = reason;
+    }
+}
+
 fn cancel(at: *mut Fiber, reason: u64) {
     // SAFETY: a live fiber.
     let from = unsafe { (*at).shield_from };
@@ -410,18 +421,12 @@ fn cancel_from(at: *mut Fiber, reason: u64, outside: bool) {
         return;
     }
     if f.shield > 0 && outside {
-        if f.held == 0 {
-            f.held = reason;
-        } else if f.held < TASK_FAILED && outranks(reason, f.held) && outranks(reason, f.queued) {
-            f.queued = reason;
-        }
+        add_reason(&mut f.held, reason);
         return;
     }
-    if f.cancel == 0 {
-        f.cancel = reason;
-    } else if f.cancel < TASK_FAILED && outranks(reason, f.cancel) && outranks(reason, f.queued) {
-        f.queued = reason;
-    }
+    let mut seen = (f.cancel, f.queued);
+    add_reason(&mut seen, reason);
+    (f.cancel, f.queued) = seen;
     match f.parked {
         Park::None | Park::Lock => {}
         Park::Sleep(_) => {
@@ -453,15 +458,19 @@ pub fn shield(on: bool) {
     let f = current();
     if on {
         if f.shield == 0 {
-            f.held = core::mem::take(&mut f.cancel);
+            f.held = (core::mem::take(&mut f.cancel), core::mem::take(&mut f.queued));
             // SAFETY: one thread.
             f.shield_from = unsafe { NEXT_TIMER };
         }
         f.shield += 1;
     } else if f.shield > 0 {
         f.shield -= 1;
-        if f.shield == 0 && f.held != 0 {
-            f.cancel = core::mem::take(&mut f.held);
+        if f.shield == 0 {
+            // Those held back come first, then what came inside.
+            let mut all = core::mem::take(&mut f.held);
+            add_reason(&mut all, f.cancel);
+            add_reason(&mut all, f.queued);
+            (f.cancel, f.queued) = all;
         }
     }
 }

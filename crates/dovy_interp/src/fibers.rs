@@ -76,10 +76,11 @@ pub(crate) struct Fiber {
     /// As in the runtime: how many `close()` calls of dying objects, and
     /// of `use` bindings of failing blocks, it is inside, the first timer
     /// armed inside the outermost, and the cancellation from outside that
-    /// waits for its end (chapter 11.4); 0 if none.
+    /// waits for its end (chapter 11.4), with the one that follows it, as
+    /// `cancel` and `queued_cancel`; 0 if none.
     shield: u32,
     shield_from: u64,
-    held_cancel: u64,
+    held: (u64, u64),
     /// The lock depth to restore when it gets a lock back.
     depth: u64,
     /// Its state while another fiber runs.
@@ -262,6 +263,32 @@ fn handle(id: usize) -> u64 {
     (FIBER_BLOCKS + id as u64) << 32
 }
 
+/// Whether cancellation `a` goes further than `b` (0: none). As in the
+/// runtime: a scope's or a task's goes further than a timeout's, and an
+/// outer timeout's (a smaller number) than an inner one's.
+fn outranks(a: u64, b: u64) -> bool {
+    let rank = |r: u64| {
+        if r == 0 {
+            0
+        } else if r >= TASK_FAILED {
+            r
+        } else {
+            (1 << 62) - r.min(1 << 61)
+        }
+    };
+    rank(a) > rank(b)
+}
+
+/// Add `reason` to a cancellation: the reason a fiber has, and the one that
+/// follows when that one, a timeout's, ends.
+fn add_reason(at: &mut (u64, u64), reason: u64) {
+    if at.0 == 0 {
+        at.0 = reason;
+    } else if at.0 < TASK_FAILED && outranks(reason, at.0) && outranks(reason, at.1) {
+        at.1 = reason;
+    }
+}
+
 impl Machine<'_> {
     pub(crate) fn now(&self) -> u64 {
         match self.sched.sim_skip {
@@ -331,41 +358,17 @@ impl Machine<'_> {
 
     /// Cancel `f`; from `outside` it waits while `f` is shielded.
     fn cancel_from(&mut self, f: usize, reason: u64, outside: bool) {
-        // As in the runtime: a scope's or a task's cancellation goes further
-        // than a timeout's, and an outer timeout's (a smaller number) than
-        // an inner one's.
-        fn outranks(a: u64, b: u64) -> bool {
-            let rank = |r: u64| {
-                if r == 0 {
-                    0
-                } else if r >= TASK_FAILED {
-                    r
-                } else {
-                    (1 << 62) - r.min(1 << 61)
-                }
-            };
-            rank(a) > rank(b)
-        }
         let fb = &mut self.sched.fibers[f];
         if fb.done {
             return;
         }
         if fb.shield > 0 && outside {
-            if fb.held_cancel == 0 {
-                fb.held_cancel = reason;
-            } else if fb.held_cancel < TASK_FAILED
-                && outranks(reason, fb.held_cancel)
-                && outranks(reason, fb.queued_cancel)
-            {
-                fb.queued_cancel = reason;
-            }
+            add_reason(&mut fb.held, reason);
             return;
         }
-        if fb.cancel == 0 {
-            fb.cancel = reason;
-        } else if fb.cancel < TASK_FAILED && outranks(reason, fb.cancel) && outranks(reason, fb.queued_cancel) {
-            fb.queued_cancel = reason;
-        }
+        let mut seen = (fb.cancel, fb.queued_cancel);
+        add_reason(&mut seen, reason);
+        (fb.cancel, fb.queued_cancel) = seen;
         match fb.parked {
             None | Some(Park::None) | Some(Park::Lock) => {}
             Some(Park::Sleep(_)) => self.make_ready(f),
@@ -748,14 +751,18 @@ impl Machine<'_> {
         let fb = &mut self.sched.fibers[self.sched.cur];
         if on {
             if fb.shield == 0 {
-                fb.held_cancel = std::mem::take(&mut fb.cancel);
+                fb.held = (std::mem::take(&mut fb.cancel), std::mem::take(&mut fb.queued_cancel));
                 fb.shield_from = from;
             }
             fb.shield += 1;
         } else if fb.shield > 0 {
             fb.shield -= 1;
-            if fb.shield == 0 && fb.held_cancel != 0 {
-                fb.cancel = std::mem::take(&mut fb.held_cancel);
+            if fb.shield == 0 {
+                // Those held back come first, then what came inside.
+                let mut all = std::mem::take(&mut fb.held);
+                add_reason(&mut all, fb.cancel);
+                add_reason(&mut all, fb.queued_cancel);
+                (fb.cancel, fb.queued_cancel) = all;
             }
         }
     }
