@@ -1,0 +1,33 @@
+// 11.6: a generic function counts apart for each type. `High.over` holds its
+// lock and calls `go` with a `Low`; `go` with a `High` runs with no lock held.
+trait Hit {
+    fun strike()
+}
+
+shared class Low(var n: Int = 0) : Hit {
+    pub fun strike() {
+        n += 1
+    }
+}
+
+shared class High(var n: Int = 0) : Hit {
+    pub fun strike() {
+        n += 1
+    }
+
+    pub fun over(low: Low) {
+        n += 1
+        go(low)
+    }
+}
+
+fun go<T: Hit>(x: T) {
+    x.strike()
+}
+
+fun main() {
+    let high = High()
+    high.over(Low())
+    go(high)
+    print("done")
+}

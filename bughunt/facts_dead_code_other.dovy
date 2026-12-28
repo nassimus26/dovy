@@ -1,0 +1,19 @@
+// 32.8: `x > 3 and x < 2` never holds, so `big(y)` cannot run: its condition
+// is proved, not disproved. What is known of `x` contradicts itself, and not
+// what is known of `y`.
+type Big = Int where it >= 5
+
+fun big(n: Big): Int = n
+
+fun pick(x: Int, y: Int): Int {
+    if y == 0 {
+        if x > 3 and x < 2 {
+            return big(y)
+        }
+    }
+    return 1
+}
+
+fun main() {
+    print(pick(4, 0))
+}
