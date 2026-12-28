@@ -30,7 +30,7 @@ enum From {
     Place(Place),
     /// What this place held, which is written right after: its reference
     /// goes with it.
-    Moved(Place),
+    Moved,
     /// The result of this function.
     Call(FuncId),
     /// A reference the fiber holds too.
@@ -169,10 +169,8 @@ impl<'a> LetGo<'a> {
             any = true;
             let ok = match from {
                 From::Held => true,
-                From::New => false,
+                From::New | From::Moved => false,
                 From::Call(g) => self.gives[g.0 as usize],
-                From::Moved(Place { base: Base::Local(m), offset: o, .. }) => self.local(f, *m, o + offset - at, seen),
-                From::Moved(_) => false,
                 From::Place(q) => {
                     let inside = q.offset + offset - at;
                     kept(q.base, inside)
@@ -254,7 +252,8 @@ impl Body {
             f.blocks.iter().flat_map(|b| b.stmts.iter().zip(b.stmts.iter().skip(1).map(Some).chain([None])))
         {
             let loaded = |from: &Place| {
-                if next.is_some_and(|n| replaces(&n.kind, from)) { From::Moved(*from) } else { From::Place(*from) }
+                let moved = matches!(from.base, Base::Deref(_)) && next.is_some_and(|n| replaces(&n.kind, from));
+                if moved { From::Moved } else { From::Place(*from) }
             };
             let used = match &s.kind {
                 Stmt::Assign(_, rv) => crate::moved::operands(rv),

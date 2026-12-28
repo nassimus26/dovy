@@ -268,7 +268,8 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
     let ends: Vec<(i128, i128)> = named
         .iter()
         .map(|n| match n.asks {
-            Asks::Flag | Asks::Null => Some((0, 1)),
+            Asks::Flag | Asks::Null | Asks::Is(_) => Some((0, 1)),
+            Asks::Variant => Some((0, i128::from(u32::MAX))),
             Asks::Count => int_of("Int").map(|(_, lo, hi)| (lo, hi)),
             Asks::Itself => int_of(&whole(n)?.base).map(|(_, lo, hi)| (lo, hi)),
         })
@@ -286,8 +287,9 @@ fn ask(q: &Question, back: bool) -> Option<Answer> {
         return None;
     }
 
-    // A quotient is not a number to choose.
-    if named.iter().any(|n| n.part.is_some()) {
+    // A quotient is not a number to choose, nor is which variant or type a
+    // value is.
+    if named.iter().any(|n| n.part.is_some() || matches!(n.asks, Asks::Variant | Asks::Is(_))) {
         return None;
     }
 

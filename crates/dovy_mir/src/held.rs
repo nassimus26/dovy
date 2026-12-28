@@ -26,7 +26,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::effects::ListOp;
 use crate::{
-    Base, Callee, Const, Function, LocalId, MTy, Operand, Place, Program, RcKind, RuntimeFn, Rvalue, Stmt, Terminator,
+    Base, BinOp, Callee, Const, Function, LocalId, MTy, Operand, Place, Program, RcKind, RuntimeFn, Rvalue, Stmt,
+    Terminator,
 };
 
 /// Where the elements of a list start in its block.
@@ -43,7 +44,7 @@ enum At {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Same {
     Int(i64),
-    Bin(String, u32, u32),
+    Bin(BinOp, u32, u32),
     /// The address of an element: of the list, its index, and its size.
     Element(u32, u32, u32),
 }
@@ -75,6 +76,8 @@ struct State {
     elements: HashMap<u32, (u32, u32, u32)>,
     /// Those that lose a reference once what was replaced is let go of.
     late: Vec<u32>,
+    /// The locals that hold a list for a whole loop, and its place.
+    cached: Vec<(LocalId, Place)>,
     /// The locals whose address is kept: anything may write to them.
     shown: HashSet<u32>,
     owners: HashSet<(LocalId, u32)>,
@@ -87,13 +90,21 @@ pub(crate) fn safe(program: &Program, f: &Function, failing: &[bool]) -> Safe {
         Callee::Func(g) => program.functions[g.0 as usize].marks.list,
         _ => None,
     };
-    // Most blocks let go of nothing.
-    let lets_go = |s: &crate::Statement| match &s.kind {
-        Stmt::Call { callee: Callee::Runtime(r), .. } => matches!(r, RuntimeFn::Release | RuntimeFn::ReleaseDyn),
+    // Most functions replace nothing they have just read, and change no list.
+    let changes = |s: &crate::Statement| match &s.kind {
         Stmt::Call { callee, .. } => list(callee).is_some_and(|l| l != ListOp::Get),
         _ => false,
     };
-    if !f.blocks.iter().any(|b| b.stmts.iter().any(lets_go)) {
+    let replaced = |two: &[crate::Statement]| {
+        let (Stmt::Assign(to, Rvalue::Use(Operand::Copy(from))) | Stmt::Copy { dst: to, src: from }) = &two[0].kind
+        else {
+            return false;
+        };
+        matches!((to.base, from.base), (Base::Local(_), Base::Deref(_)))
+            && crate::letgo::replaces(&two[1].kind, from)
+            && reference(program, from.ty).is_some()
+    };
+    if !f.blocks.iter().any(|b| b.stmts.iter().any(changes) || b.stmts.windows(2).any(replaced)) {
         return out;
     }
     let (cached, shown) = whole(f);
@@ -105,11 +116,8 @@ pub(crate) fn safe(program: &Program, f: &Function, failing: &[bool]) -> Safe {
         let mut state = match from[b][..] {
             [one] => ended.get(&one).cloned().unwrap_or_default(),
             _ => {
-                let mut new = State { shown: shown.clone(), ..State::default() };
-                for (l, p) in &cached {
-                    let n = new.operand(&Operand::Copy(*p));
-                    new.slots.insert(At::Local(l.0, 0), n);
-                }
+                let mut new = State { cached: cached.clone(), shown: shown.clone(), ..State::default() };
+                new.name_lists();
                 new
             }
         };
@@ -301,6 +309,17 @@ impl State {
             }
             mine
         });
+        self.name_lists();
+    }
+
+    /// A list that a loop holds in a local is the one at its place, whatever
+    /// runs in the loop.
+    fn name_lists(&mut self) {
+        for (l, p) in self.cached.clone() {
+            let n = self.read(At::Local(l.0, 0));
+            let at = self.address(p.base, p.offset);
+            self.slots.insert(at, n);
+        }
     }
 
     /// The bytes of a local are written, so what was there is not known.
@@ -322,9 +341,14 @@ impl State {
             Stmt::Assign(to, rv) => {
                 let n = match rv {
                     Rvalue::Use(o) => self.operand(o),
-                    Rvalue::Bin(op, num, a, b, _) => {
+                    Rvalue::Bin(op, _, a, b, _) => {
                         let (a, b) = (self.operand(a), self.operand(b));
-                        self.numbered(Same::Bin(format!("{op:?} {num:?}"), a, b))
+                        match op {
+                            BinOp::Add | BinOp::AddWrap | BinOp::Sub | BinOp::SubWrap | BinOp::Mul => {
+                                self.numbered(Same::Bin(*op, a, b))
+                            }
+                            _ => self.fresh(),
+                        }
                     }
                     Rvalue::Offset(list, index, size) => {
                         let (list, index) = (self.operand(list), self.operand(index));

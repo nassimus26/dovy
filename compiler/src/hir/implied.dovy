@@ -357,6 +357,8 @@ fun askImplied(q: Question, back: Bool): Answer? {
         let ends = match named[p].asks {
             Asks.Flag   -> WholeNumbers(U8, exact(0), exact(1))
             Asks.Null   -> WholeNumbers(U8, exact(0), exact(1))
+            Asks.Is(_)  -> WholeNumbers(U8, exact(0), exact(1))
+            Asks.Variant -> WholeNumbers(U32, exact(0), exact(4294967295))
             Asks.Count  -> signedOf(I64, 64)
             Asks.Itself -> wholeNumbers(
                 (wholeAt(named[p], known, result, q.shapes) ?? return null).base,
@@ -372,8 +374,9 @@ fun askImplied(q: Question, back: Bool): Answer? {
     if not shows {
         return null
     }
-    // A quotient is not a number to choose.
-    if named.any({ it.by > 0 }) {
+    // A quotient is not a number to choose, nor is which variant or type a
+    // value is.
+    if named.any({ it.by > 0 or it.asks == Asks.Variant or (isYesOrNoAsked(it.asks) and it.asks != Asks.Flag and it.asks != Asks.Null) }) {
         return null
     }
 
