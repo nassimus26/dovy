@@ -8,14 +8,14 @@
 // crates/dovy_hir/src/check/flow/parts.rs of the compiler written in Rust.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, INT, UNIT}
-import hir.{AdtKind, ClauseName, FuncKind, Linear, SOURCE_CTOR, exact, placeSum}
+import types.{Type, TypeKind, BOOL, INT, UNIT}
+import hir.{AdtKind, Asks, ClauseName, FuncKind, Linear, SOURCE_CTOR, constantSum, exact, isYesOrNoAsked, placeSum}
 
-// A part of a value, a number or a count, that is known.
-internal value KnownPart(path: List<Int>, count: Bool, held: StampedSum)
+// A part of a value, a number, a count, or a yes or a no, that is known.
+internal value KnownPart(path: List<Int>, asks: Asks, held: StampedSum)
 
 // A part a clause or the body reads.
-internal value AskedPart(path: List<Int>, count: Bool, ty: Type)
+internal value AskedPart(path: List<Int>, asks: Asks, ty: Type)
 
 // A variable, and the fields that lead to a place in it.
 internal value PlacePath(internal local: Int, internal path: List<Int>)
@@ -31,7 +31,7 @@ internal class FactParts {
     internal var asked: Map<Int, List<AskedPart>> = [:]
 
     internal fun ask(l: Int, a: AskedPart) {
-        if a.path.isEmpty {
+        if a.path.isEmpty and not isYesOrNoAsked(a.asks) {
             return
         }
         var all = asked[l] ?? []
@@ -50,7 +50,20 @@ fun joinedPath(a: List<Int>, b: List<Int>): List<Int> {
 
 // What `n` reads of a parameter given the part at `path` of a variable.
 fun partBelow(path: List<Int>, n: ClauseName): AskedPart =
-    AskedPart(joinedPath(path, n.path), n.count, n.ty)
+    AskedPart(joinedPath(path, n.path), n.asks, n.ty)
+
+// What a condition asks: of the value `of`, whether it is true, or null,
+// or with `negated` whether it is not.
+internal value Question(internal of: Int, internal asks: Asks, internal negated: Bool)
+
+// The type that says what the place of `n` can hold: a count is an `Int`.
+internal fun heldType(n: ClauseName): Type = if n.asks == Asks.Count then UNIT else n.ty
+
+// What `asks` says of a whole value.
+internal fun wholeName(asks: Asks): ClauseName =
+    ClauseName(-1, asks, false, "", if isYesOrNoAsked(asks) then BOOL else INT)
+
+fun countOrNumber(count: Bool): Asks = if count then Asks.Count else Asks.Itself
 
 // Whether an `init` of these words may change the field `name`: it assigns
 // it or a part of it, gives it with `&`, or calls a method on it.
@@ -77,14 +90,24 @@ fun setsField(words: List<String>, name: String): Bool {
 
 extend BodyCk {
     // The parts of its variables that the body, or a clause, reads.
-    internal fun partsRead(): FactParts {
+    internal fun partsRead(flags: Bool = false): FactParts {
         let out = FactParts()
         for e in 0..<body.exprs.count {
             let x = body.exprs[e]
+            let asked = if flags then question(e) else null
+            if asked != null {
+                let of = placePath(asked.of)
+                if of != null {
+                    out.ask(of.local, AskedPart(of.path, asked.asks, BOOL))
+                }
+                if x.kind != E_CALL {
+                    continue
+                }
+            }
             if x.kind == E_FIELD {
                 let count = x.ty.kind != TypeKind.Int and x.ty.kind != TypeKind.Float
                 let of = placePath(e) ?? continue
-                out.ask(of.local, AskedPart(of.path, count, if count then INT else x.ty))
+                out.ask(of.local, AskedPart(of.path, countOrNumber(count), if count then INT else x.ty))
             } else if x.kind == E_CALL {
                 for c in program.contracts[x.a] ?? [] {
                     for n in c.named {
@@ -132,6 +155,16 @@ extend BodyCk {
             }
         }
         return out
+    }
+
+    // What `e` asks, when it is a `Bool` that is read, or a null test.
+    internal fun question(e: Int): Question? {
+        let x = body.exprs[e]
+        if x.kind == E_IS_NULL {
+            return Question(x.a, Asks.Null, x.flag)
+        }
+        let isRead = x.kind == E_LOCAL or x.kind == E_FIELD or x.kind == E_CALL
+        return if isRead and x.ty == BOOL then Question(e, Asks.Flag, false) else null
     }
 
     // The variable `e` is, or is a field of, where each field on the way is
@@ -189,13 +222,13 @@ extend BodyCk {
 extend FactFlow {
     // The part of the variable `l` that `n` names of what is at `path`.
     internal fun part(l: Int, path: List<Int>, n: ClauseName): Linear? {
-        if path.isEmpty and n.path.isEmpty {
+        if path.isEmpty and n.path.isEmpty and not isYesOrNoAsked(n.asks) {
             return read(l, body.locals[l].ty)
         }
         let a = partBelow(path, n)
         let from = parts.temps[l]
         if from != null {
-            return knownPart(from, a.path, a.count) ?? newPart(from, a.path, n)
+            return knownPart(from, a.path, a.asks) ?? newPart(from, a.path, n)
         }
         return fieldPlace(l, a)
     }
@@ -204,14 +237,19 @@ extend FactFlow {
         if not isPlace(l) or isTemp(l) {
             return null
         }
-        let kind = if a.count then K_COUNT else K_LOCAL
+        let kind = match a.asks {
+            Asks.Itself -> K_LOCAL
+            Asks.Count  -> K_COUNT
+            Asks.Flag   -> K_FLAG
+            Asks.Null   -> K_NULL
+        }
         let p = placeTyped(
             PlaceKey(kind, l, path = a.path),
-            if a.count then UNIT else a.ty,
+            if a.asks == Asks.Count then UNIT else a.ty,
             condAt(body.locals[l].ty, a.path),
         )
         if places[p].seen < 0 and places[p].named == "" {
-            places[p].named = partText(body.locals[l].name, body.locals[l].ty, a.path, a.count)
+            places[p].named = partText(body.locals[l].name, body.locals[l].ty, a.path, a.asks)
         }
         return placeSum(p)
     }
@@ -223,20 +261,49 @@ extend FactFlow {
             return part(of.local, of.path, n)
         }
         let x = body.exprs[e]
+        if isYesOrNoAsked(n.asks) and n.path.isEmpty {
+            if x.kind == E_LIT and x.lit.kind == L_BOOL {
+                return constantSum(exact(if x.lit.int != 0 then 1 else 0))
+            }
+            if x.kind == E_LIFT or (x.kind == E_LIT and x.lit.kind == L_NULL) {
+                return constantSum(exact(if x.kind == E_LIFT then 0 else 1))
+            }
+        }
         return if x.kind == E_BLOCK and x.a >= 0 then partIn(x.a, n) else knownPart(
             e,
             n.path,
-            n.count,
+            n.asks,
         )
+    }
+
+    // A place for whether `e` is true.
+    internal fun newFlag(e: Int): Linear = newPart(e, [], wholeName(Asks.Flag))
+
+    // What `asks` says of the value of `e`.
+    internal fun askedPart(e: Int, asks: Asks): Linear? = partIn(e, wholeName(asks))
+
+    // The value of `e`, just computed: whether it is true, or null, is kept,
+    // whatever changes after.
+    internal fun noteAsked(e: Int) {
+        let x = body.exprs[e]
+        let isNullable = x.ty.kind == TypeKind.Nullable
+        if x.ty != BOOL and not isNullable {
+            return
+        }
+        let asks = if isNullable then Asks.Null else Asks.Flag
+        let isTest = x.kind == E_IS_NULL
+        let v = askedPart(if isTest then x.a else e, if isTest then Asks.Null else asks) ?? return
+        let isTurned = isTest and x.flag
+        learnPart(e, [], asks, if isTurned then constantSum(exact(1)).minus(v) ?? return else v)
     }
 
     // The same, or a place of its own when nothing is known of it.
     internal fun partOrNew(e: Int, n: ClauseName): Linear =
-        partIn(e, n) ?? knownPart(e, n.path, n.count) ?? newPart(e, n.path, n)
+        partIn(e, n) ?? knownPart(e, n.path, n.asks) ?? newPart(e, n.path, n)
 
-    fun knownPart(e: Int, path: List<Int>, count: Bool): Linear? {
+    fun knownPart(e: Int, path: List<Int>, asks: Asks): Linear? {
         for k in parts.made[e] ?? [] {
-            if k.path == path and k.count == count {
+            if k.path == path and k.asks == asks {
                 return if still(k.held) then k.held.sum else null
             }
         }
@@ -248,22 +315,23 @@ extend FactFlow {
     fun newPart(e: Int, path: List<Int>, n: ClauseName): Linear {
         let p = placeTyped(
             PlaceKey(K_VALUE, e),
-            if n.count then UNIT else n.ty,
+            heldType(n),
             condAt(body.exprs[e].ty, path),
         )
-        if not path.isEmpty or n.count {
+        places[p].asks = n.asks
+        if not path.isEmpty or n.asks == Asks.Count {
             let x = body.exprs[e]
-            places[p].named = partText(textBetween(x.start, x.end), x.ty, path, n.count)
+            places[p].named = partText(textBetween(x.start, x.end), x.ty, path, n.asks)
         }
         let sum = placeSum(p)
-        learnPart(e, path, n.count, sum)
+        learnPart(e, path, n.asks, sum)
         return sum
     }
 
     // The part at `path` of the value of `e` is `sum`.
-    fun learnPart(e: Int, path: List<Int>, count: Bool, sum: Linear) {
-        var all = (parts.made[e] ?? []).filter { k -> k.path != path or k.count != count }
-        all.add(KnownPart(path, count, stamped(sum)))
+    internal fun learnPart(e: Int, path: List<Int>, asks: Asks, sum: Linear) {
+        var all = (parts.made[e] ?? []).filter { k -> k.path != path or k.asks != asks }
+        all.add(KnownPart(path, asks, stamped(sum)))
         parts.made[e] = all
     }
 
@@ -289,7 +357,7 @@ extend FactFlow {
 
     // `base`, of the type `t`, then the fields of `path`, or its
     // count.
-    fun partText(base: String, t: Type, path: List<Int>, count: Bool): String {
+    fun partText(base: String, t: Type, path: List<Int>, asks: Asks): String {
         var out = base
         var ty = t
         for i in path {
@@ -301,7 +369,7 @@ extend FactFlow {
             out = "$out.${f.name}"
             ty = f.ty
         }
-        return if count then "$out.${countName(ck.strip(ty))}" else out
+        return if asks == Asks.Count then "$out.${countName(ck.strip(ty))}" else out
     }
 
     // `l` begins with the value of `init`, just computed.
@@ -315,8 +383,8 @@ extend FactFlow {
         }
         parts.temps[l] = init
         for a in parts.asked[l] ?? [] {
-            let v = partOrNew(init, ClauseName(-1, a.count, false, "", a.ty, a.path))
-            learnPart(init, a.path, a.count, v)
+            let v = partOrNew(init, ClauseName(-1, a.asks, false, "", a.ty, a.path))
+            learnPart(init, a.path, a.asks, v)
         }
     }
 
@@ -337,7 +405,7 @@ extend FactFlow {
             }
             for a in all {
                 if beginsWith(a.path, path) {
-                    let whole = AskedPart(joinedPath(of.path, a.path.drop(path.count)), a.count, a.ty)
+                    let whole = AskedPart(joinedPath(of.path, a.path.drop(path.count)), a.asks, a.ty)
                     let held = parts.temps[of.local]
                     keepPart(l, a, if held == null then fieldPlace(of.local, whole) else partHeld(held, whole))
                 }
@@ -347,7 +415,7 @@ extend FactFlow {
         for k in parts.made[from] ?? [] {
             let full = joinedPath(path, k.path)
             for a in all {
-                if a.path != full or a.count != k.count {
+                if a.path != full or a.asks != k.asks {
                     continue
                 }
                 if still(k.held) {
@@ -362,7 +430,7 @@ extend FactFlow {
     // `e`.
     fun partHeld(e: Int, a: AskedPart): Linear? {
         let x = body.exprs[e]
-        return if x.kind == E_BLOCK and x.a >= 0 then partHeld(x.a, a) else knownPart(e, a.path, a.count)
+        return if x.kind == E_BLOCK and x.a >= 0 then partHeld(x.a, a) else knownPart(e, a.path, a.asks)
     }
 
     // The part `a` of `l` is `sum`, when that is known.
@@ -404,12 +472,12 @@ extend FactFlow {
             let a = x.items[k]
             let given = v[k]
             if given != null {
-                learnPart(e, [at], hasCount(body.exprs[a].ty), given)
+                learnPart(e, [at], countOrNumber(hasCount(body.exprs[a].ty)), given)
                 continue
             }
             for p in parts.made[a] ?? [] {
                 if still(p.held) {
-                    learnPart(e, joinedPath([at], p.path), p.count, p.held.sum)
+                    learnPart(e, joinedPath([at], p.path), p.asks, p.held.sum)
                 }
             }
         }
@@ -421,7 +489,7 @@ extend FactFlow {
         var out: List<NamedSum> = []
         for c in ck.clausesOf(x.a, true) {
             for n in c.named {
-                if n.param < 0 or n.path.isEmpty or ck.takesInout(x.a, n.param) or out.any({ o -> o.name.same(n) }) {
+                if n.param < 0 or (n.path.isEmpty and not isYesOrNoAsked(n.asks)) or ck.takesInout(x.a, n.param) or out.any({ o -> o.name.same(n) }) {
                     continue
                 }
                 for (i, a) in ck.givenTo(x) {
@@ -445,7 +513,7 @@ extend FactFlow {
     // what `fieldsGiven` found.
     internal fun fieldAfter(a: Int, n: ClauseName, isInout: Bool, given: List<NamedSum>): Linear? {
         if ck.placePath(a) == null {
-            return if isInout then null else knownPart(a, n.path, n.count)
+            return if isInout then null else if isYesOrNoAsked(n.asks) then partIn(a, n) else knownPart(a, n.path, n.asks)
         }
         if isInout {
             return partIn(a, n)

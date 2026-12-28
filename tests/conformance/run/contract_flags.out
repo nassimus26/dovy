@@ -1,0 +1,14 @@
+5
+0
+share: `share` requires `not strict or people > 0`: strict is true, people is 0
+4
+first: `first` requires `a != null or b != null`: a is null, b is null
+2
+4
+3
+limited: `limited` requires `not mode.strict or mode.limit != null`: mode.strict is true, mode.limit is null
+2
+mixed: 1
+false
+true
+false

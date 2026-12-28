@@ -2601,6 +2601,7 @@ impl<'a> BodyCk<'a> {
             }
         }
         self.own_facts();
+        self.required_types();
         let Some(body) = child(decl, FUN_BODY) else { return };
         // A reflective function is checked in each of its expansions only.
         // The names its body reads still use their imports, expanded or
