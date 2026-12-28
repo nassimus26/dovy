@@ -15,4 +15,4 @@ license = "MIT OR Apache-2.0"
 
 # `datasource.migrate` applies the pending migrations.
 [dependencies]
-migrate = { path = "../migrate" }
+migrate = { version = "0.2" }
