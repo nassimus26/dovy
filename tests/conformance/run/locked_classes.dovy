@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `locked(a, b) { ... }` of two classes (chapter 11.6) takes their locks in
+// the order the rest of the program does, whichever is written first and
+// wherever the objects are: these fibers never block each other.
+
+shared class Till {
+    var total: Int = 0
+
+    pub fun add(n: Int): Int {
+        total += n
+        return total
+    }
+}
+
+shared class Shop {
+    var sales: Int = 0
+
+    // A shop, then a till.
+    pub fun sell(t: Till) {
+        sales += 1
+        _ = t.add(1)
+    }
+
+    pub fun sold(): Int = sales
+}
+
+shared class Street {
+    var visits: Int = 0
+
+    // A street, then a sign, in a call that is not written.
+    pub fun visit(s: Sign): String {
+        visits += 1
+        return "$s"
+    }
+}
+
+shared class Sign {
+    var shown: Int = 0
+
+    pub fun show(): String {
+        shown += 1
+        return "sign"
+    }
+}
+
+const TIMES: Int = 20_000
+
+fun main() {
+    // The till is made before the shop, and the other way round.
+    let early = Till()
+    let shop = Shop()
+    let late = Till()
+    let sign = Sign()
+    let street = Street()
+    for till in [early, late] {
+        let a = async {
+            for _ in 0..<TIMES {
+                shop.sell(till)
+            }
+        }
+        let b = async {
+            for _ in 0..<TIMES {
+                locked(till, shop) { _ = till.add(1) }
+            }
+        }
+        let c = async {
+            for _ in 0..<TIMES {
+                locked(shop, till) { _ = till.add(1) }
+            }
+        }
+        await a
+        await b
+        await c
+        print("${till.add(0)}")
+    }
+    let d = async {
+        for _ in 0..<TIMES {
+            _ = street.visit(sign)
+        }
+    }
+    let e = async {
+        for _ in 0..<TIMES {
+            locked(sign, street) { () }
+        }
+    }
+    await d
+    await e
+    print("${shop.sold()} $sign")
+}

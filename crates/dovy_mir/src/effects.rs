@@ -279,19 +279,28 @@ impl Found {
 /// effect, in the order of the functions. Instances of one generic
 /// function share its position and are reported once. With `bare`, the
 /// program has no heap (`freestanding`, chapter 23.8): its `main` is held
-/// to `@NoAlloc` too, and has no task to give way to.
-pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
+/// to `@NoAlloc` too, and has no task to give way to. The order in which
+/// `locked` takes two locks is settled here, once those of the whole
+/// program are known.
+pub fn check(program: &mut Program, bare: bool) -> Vec<Breach> {
+    let (out, firsts) = proved(program, bare);
+    crate::lockorder::settle(program, &firsts);
+    out
+}
+
+fn proved(program: &Program, bare: bool) -> (Vec<Breach>, crate::lockorder::Firsts) {
     let mut out = Vec::new();
+    let mut firsts = crate::lockorder::Firsts::new();
     // A program shown as it was lowered, for a test of the passes: its
     // references were not moved, and what a function gives back is still
     // retained and let go of there. No program is built from it.
     if std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1") {
-        return out;
+        return (out, firsts);
     }
-    let locks = program.functions.iter().any(|f| f.marks.lock.is_some());
+    let locks = program.functions.iter().any(|f| f.marks.lock.is_some() || !f.marks.both.is_empty());
     let held = [Effect::Alloc, Effect::Fail, Effect::Count, Effect::Park];
     if !bare && !locks && !program.functions.iter().any(|f| held.iter().any(|e| f.marks.held(*e).is_some())) {
-        return out;
+        return (out, firsts);
     }
     let mut ends = LetGo::new(program);
     ends.bare = bare;
@@ -310,7 +319,7 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
         let once = (effect == Effect::Count).then(|| solve(program, &ends, effect, false, None, None));
         let all = solve(program, &ends, effect, true, once.as_ref(), None);
         if effect == Effect::Park && locks {
-            out.extend(under_locks(program, &ends, &all));
+            out.extend(under_locks(program, &ends, &all, &mut firsts));
         }
         out.extend(marked.into_iter().filter_map(|f| {
             let found = once.as_ref().filter(|_| program.functions[f.0 as usize].marks.no_copy).unwrap_or(&all);
@@ -324,7 +333,7 @@ pub fn check(program: &Program, bare: bool) -> Vec<Breach> {
         let loc = program.functions[b.func.0 as usize].loc;
         seen.insert((loc.file, loc.line, loc.col, b.effect, b.at.is_some()))
     });
-    out
+    (out, firsts)
 }
 
 fn breach(program: &Program, found: &Found, effect: Effect, f: FuncId) -> Option<Breach> {
@@ -672,12 +681,13 @@ fn read(
             steps.push(mine);
             continue;
         }
+        let doomed = if effect == Effect::Alloc { failing_blocks(f, ends.bare) } else { Vec::new() };
         let counted = if effect == Effect::Fail { counted_steps(f) } else { HashSet::new() };
         for (b, block) in f.blocks.iter().enumerate() {
             // The text of a failure is made once the function has failed,
             // so it says nothing of what the function does. A program with
-            // no heap cannot make it.
-            let text_only = effect == Effect::Alloc && !ends.bare && matches!(block.term, Terminator::Fail { .. });
+            // no heap has a place for it, for the texts of [`brief`].
+            let text_only = doomed.get(b).copied().unwrap_or(false);
             for (k, s) in block.stmts.iter().enumerate() {
                 let at = || at(program, s.loc);
                 if effect != Effect::Fail {
@@ -726,7 +736,9 @@ fn read(
                                         parking(*rt, own_waits && f.marks.object.is_some()).map(str::to_string)
                                     }
                                     _ => runtime(*rt, effect)
-                                        .filter(|what| !text_only || *what != "a new string")
+                                        .filter(|what| {
+                                            !(text_only && *what == "a new string" && (!ends.bare || brief(*rt)))
+                                        })
                                         .map(str::to_string),
                                 }
                             {
@@ -1221,6 +1233,43 @@ fn holds(from: Num, to: Num) -> bool {
     }
 }
 
+/// The blocks that make the text of a `fail`: every way out of them leads to
+/// it, and they neither print nor call a function, which may use a text for
+/// something else. Where there is a heap, all that the last one does counts.
+fn failing_blocks(f: &crate::Function, bare: bool) -> Vec<bool> {
+    let only_text = |b: &crate::Block| {
+        b.stmts.iter().all(|s| match &s.kind {
+            Stmt::Call { callee: Callee::Runtime(rt), .. } => *rt != RuntimeFn::Print,
+            Stmt::Call { .. } => false,
+            _ => true,
+        })
+    };
+    let only: Vec<bool> = f.blocks.iter().map(only_text).collect();
+    let mut out: Vec<bool> =
+        f.blocks.iter().zip(&only).map(|(b, o)| matches!(b.term, Terminator::Fail { .. }) && (*o || !bare)).collect();
+    loop {
+        let mut changed = false;
+        for (i, b) in f.blocks.iter().enumerate() {
+            let fails = match &b.term {
+                Terminator::Goto(to) => out[to.0 as usize],
+                Terminator::Branch { then, els, .. } => out[then.0 as usize] && out[els.0 as usize],
+                _ => false,
+            };
+            changed |= fails && only[i] && !std::mem::replace(&mut out[i], true);
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// Whether a program with no heap can make this part of the text of a
+/// failure: the functions of `dovy_runtime_web`'s `brief.rs`.
+fn brief(rt: RuntimeFn) -> bool {
+    use RuntimeFn::*;
+    matches!(rt, Concat | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtF64 | FmtF32 | FmtBool | FmtChar)
+}
+
 /// What a runtime function does that has the effect, or `None` when it
 /// cannot. Functions not known to be free of it count as having it.
 fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
@@ -1234,7 +1283,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | OrderStrs | StrCuts | SplitInto | Rehash | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain
             | Release | ReleaseInto | ReleaseExact | RetainStr | ReleaseStr | RetainDyn | ReleaseDyn | HashMix
             | HashStr | HashF64 | HashSeed | HashFinish | WeakRelease | WeakLoad | WeakPeek | CatchEnter
-            | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorExitPair
+            | CatchLeave | TasksFailing | Shield | MonitorEnter | MonitorExit | MonitorEnterPair | MonitorEnterOrder | MonitorExitPair
             | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount | SetExitStatus | PrintError
             | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover
             | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe
@@ -1275,7 +1324,7 @@ fn parking(rt: RuntimeFn, own_waits: bool) -> Option<&'static str> {
 
 /// The errors of what may park while it holds the lock of an object
 /// (chapter 11.6), in calls that are not written: one for each function.
-fn under_locks(program: &Program, ends: &LetGo, any: &Found) -> Vec<Breach> {
+fn under_locks(program: &Program, ends: &LetGo, any: &Found, firsts: &mut crate::lockorder::Firsts) -> Vec<Breach> {
     let (steps, found) = read(program, ends, Effect::Park, true, None, true);
     let strict = settle(program, Effect::Park, &steps, found, Some(any));
     let lambdas = lambdas(program);
@@ -1346,7 +1395,9 @@ fn under_locks(program: &Program, ends: &LetGo, any: &Found) -> Vec<Breach> {
     if !program.locks.names.is_empty() {
         let (steps, found) = read(program, ends, Effect::Lock, true, None, false);
         let calls = settle(program, Effect::Lock, &steps, found, None);
-        out.extend(crate::lockorder::cycles(program, &steps, &calls, &lambdas));
+        let (cycles, order) = crate::lockorder::cycles(program, &steps, &calls, &lambdas);
+        out.extend(cycles);
+        *firsts = order;
     }
     out
 }

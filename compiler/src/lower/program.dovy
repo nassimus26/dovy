@@ -445,7 +445,7 @@ extend Lower {
         func.inline = inlineHint(f)
         func.hot = cx.funcHas(f, "Hot")
         self.markFunc(func, f)
-        if def.name == "locked" and cx.source(f).file == preludeFile {
+        if (def.name == "locked" or def.name == "lockBoth" or def.name == "unlockBoth") and cx.source(f).file == preludeFile {
             func.both = def.params.take(2).map { adtOf(tys.subst(it.ty, fl.subst)) }
         }
         func.noCount = cx.funcHas(f, "NoCount")
@@ -1142,6 +1142,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         l.program.lockNames = locks.names
         l.program.lockTakes = locks.takes
         l.program.lockEdges = locks.edges
+        l.program.lockKin = locks.kin
     }
     if cx.recorded {
         l.program.recorded = true

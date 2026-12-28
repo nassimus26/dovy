@@ -282,6 +282,8 @@ internal class LockPass(internal ck: Checker) {
     internal var shapes: Map<Int, List<Type>> = [:]
     internal var anything: Map<Int, Bool> = [:]
     internal var edges: List<Edge> = []
+    // The classes an object of each may be of too, with the one lock it has.
+    var kin: Map<Int, List<Int>> = [:]
     internal var errors: List<BodyError> = []
     // The function being walked, its body and file, and the method whose
     // lambda is walked under its lock.
@@ -383,7 +385,8 @@ internal class LockPass(internal ck: Checker) {
         not direct and receiver >= 0 and b.exprs[receiver].ty.kind == TypeKind.Param and program.funcs[f].kind == FuncKind.Member
 
     // The receiver `e` of a call in `f`. One that holds no lock calls its
-    // own object as anything else does.
+    // own object as anything else does. For an inherited method it is the
+    // same object, as one of the superclass.
     fun recv(f: Int, b: Body, e: Int): Int {
         if e < 0 {
             return R_NONE
@@ -392,7 +395,7 @@ internal class LockPass(internal ck: Checker) {
         if x.kind == E_LOCAL {
             return if not b.locals[x.a].isSelf then x.a else if program.unlocked.contains(f) then R_OTHER else R_SELF
         }
-        return R_OTHER
+        return if x.kind == E_UPCAST then self.recv(f, b, x.a) else R_OTHER
     }
 
     fun inst(p: Int, t: Type) {
@@ -1335,6 +1338,7 @@ internal class LockPass(internal ck: Checker) {
     // What was found of the order of locks, for the lowered program.
     internal fun locksFound(): LocksFound {
         let out = LocksFound()
+        out.kin = kin
         for i in 0..<program.adts.count {
             if locks(i) and not cx.isPrelude(cx.adtFile(i)) {
                 out.names[i] = className(i)
@@ -1360,6 +1364,44 @@ internal class LockPass(internal ck: Checker) {
             }
         }
         return out
+    }
+
+    fun noteKin(a: Int, b: Int) {
+        var all = kin[a] ?? []
+        all.add(b)
+        kin[a] = all
+    }
+
+    // The classes with a lock above or below each: an object of one may be
+    // of the other. Two subclasses of one class have no object in common.
+    fun findKin() {
+        for i in 0..<program.adts.count {
+            var at = i
+            while true {
+                let above = program.adts[at].parent ?? break
+                at = types.adtOf(above)
+                if at < 0 or not locks(at) {
+                    break
+                }
+                self.noteKin(i, at)
+                self.noteKin(at, i)
+            }
+        }
+    }
+
+    // A lock taken as that of a `Base` may be that of a `Derived`: what is
+    // taken after the one is taken after the other.
+    fun addKin() {
+        findKin()
+        if kin.isEmpty {
+            return
+        }
+        for k in 0..<edges.count {
+            let e = edges[k]
+            for a in kin[e.to] ?? [] {
+                edges.add(Edge(e.from, a, e.file, e.start, e.text))
+            }
+        }
     }
 
     // Report each cycle of the lock-order graph once, with every edge.
@@ -1652,6 +1694,7 @@ internal class LockPass(internal ck: Checker) {
             }
             f += 1
         }
+        addKin()
         cycles()
         f = 0
         while f < program.funcs.count {

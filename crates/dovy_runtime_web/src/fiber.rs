@@ -1181,6 +1181,13 @@ pub extern "C" fn dovy_rt_monitor_enter_pair(a: W, b: W) {
     }
 }
 
+/// `locked(a, b)` of two classes, in the order the compiler chose.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_monitor_enter_order(first: W, second: W) {
+    dovy_rt_monitor_enter(first);
+    dovy_rt_monitor_enter(second);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_monitor_exit_pair(a: W, b: W) {
     if a != b {

@@ -18,7 +18,11 @@
 // nothing. A lambda has the objects of the function that wrote it. One that
 // comes back in what a method calls, an object that keeps it, has them as
 // they were in the calls that method makes (`origins`); one that only has
-// the type of what is called says nothing of two objects of one class. The
+// the type of what is called says nothing of two objects of one class.
+//
+// `locked(a, b)` takes the locks of two objects of one class by address.
+// Those of two classes it takes in the order the rest of the program does
+// (`choose`): by address, it could take them the other way. The
 // same as crates/dovy_mir/src/lockorder.rs.
 
 // Whose a lock is, as one number: what a parameter or a local holds, as
@@ -425,6 +429,108 @@ class LockOrder(program: Program, found: EffectsFound) {
         return (parts.join(" → "), way)
     }
 
+    // The other classes an object of `class_` may be of.
+    fun kin(class_: Int): List<Int> = program.lockKin[class_] ?? []
+
+    // The classes an object of `class_` may be of, itself last.
+    fun alikes(class_: Int): List<Int> {
+        var out = self.kin(class_)
+        out.add(class_)
+        return out
+    }
+
+    // Whether one object may be of both classes.
+    fun alike(a: Int, b: Int): Bool = a == b or self.kin(a).contains(b)
+
+    // Whether `locks` has that of this very object.
+    fun again(locks: List<Int>, class_: Int, whose: Int): Bool {
+        for i in 0..<locks.count / 2 {
+            if locks[2 * i + 1] == whose and self.alike(locks[2 * i], class_) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The order in which `locked(a, b)` takes the locks of two classes, for
+    // each two it is called with: the one some call takes them in already,
+    // through any number of others, else that of their declarations. Each is
+    // a new edge. One that some class of the program makes impossible both
+    // ways is in a cycle.
+    fun choose(graph: inout Map<Int, List<Int>>) {
+        program.lockFirsts = Set()
+        var i = -1
+        for f in program.functions {
+            i += 1
+            if f.both.count != 2 or not textOf(f.name).startsWith("locked") {
+                continue
+            }
+            let (a, b) = (f.both[0], f.both[1])
+            if a < 0 or b < 0 or self.alike(a, b) or program.lockFirsts.contains((a, b)) or program.lockFirsts.contains((b, a)) {
+                continue
+            }
+            let one = program.lockNames[a] != null
+            let other = program.lockNames[b] != null
+            if not one and not other {
+                continue
+            }
+            // One of the prelude's locks is taken last: nothing is taken
+            // under it.
+            let inOrder = if one != other then one else self.leads(graph, a, b) or (not self.leads(graph, b, a) and a < b)
+            let first = if inOrder then a else b
+            let second = if inOrder then b else a
+            _ = program.lockFirsts.add((first, second))
+            if one != other {
+                continue
+            }
+            var me = i
+            var at = f.loc
+            var k = 0
+            for mine in found.steps {
+                let s = mine.find { it.to == i and not it.letGo }
+                if s != null {
+                    me = k
+                    at = s.at
+                    break
+                }
+                k += 1
+            }
+            let text = "${textOf(program.functions[me].name)} takes ${program.lockNames[first] ?? ""} and then ${program.lockNames[second] ?? ""} with `locked`"
+            for to in self.alikes(second) {
+                var all = graph[first] ?? []
+                if not all.contains(to) {
+                    all.add(to)
+                    graph[first] = all
+                    edges.add(LockEdge(first, to, me, at, text, [me]))
+                }
+            }
+        }
+    }
+
+    // Whether a lock of the class `to` is taken after one of `from`, through
+    // any number of others.
+    fun leads(graph: Map<Int, List<Int>>, from: Int, to: Int): Bool {
+        var queue = self.alikes(from)
+        var been: Set<Int> = Set()
+        for a in queue {
+            been.add(a)
+        }
+        var head = 0
+        while head < queue.count {
+            let a = queue[head]
+            head += 1
+            for b in graph[a] ?? [] {
+                if b == to {
+                    return true
+                }
+                if been.add(b) {
+                    queue.add(b)
+                }
+            }
+        }
+        return false
+    }
+
     // `run` in `me` while `locks` are held.
     fun add(locks: List<Int>, run: LockRun, me: Int, s: EffectStep) {
         if locks.isEmpty {
@@ -435,14 +541,14 @@ class LockOrder(program: Program, found: EffectsFound) {
             // Whether another object of its class may be locked.
             var another = whose == ANY_ONE
             if isOne(whose) {
-                if holds(locks, t.class_, whose) {
+                if self.again(locks, t.class_, whose) {
                     continue
                 }
                 another = true
             } else if isMaybe(whose) {
                 let was = origins[me][whose - MAYBE]
                 if was != null {
-                    if was.all({ isOne(it) and holds(locks, t.class_, it) }) {
+                    if was.all({ isOne(it) and self.again(locks, t.class_, it) }) {
                         continue
                     }
                     another = true
@@ -450,23 +556,20 @@ class LockOrder(program: Program, found: EffectsFound) {
             }
             for i in 0..<locks.count / 2 {
                 let from = locks[2 * i]
-                if (from == t.class_ and not another) or not seen.add((from, t.class_)) {
+                if (self.alike(from, t.class_) and not another) or not seen.add((from, t.class_)) {
                     continue
                 }
                 let (path, way) = self.path(run.to, t.class_, t.whose)
                 let how = if run.letGo then "lets go of an object, which calls" else "calls"
                 var through = [me]
                 through.addAll(way)
-                edges.add(
-                    LockEdge(
-                        from,
-                        t.class_,
-                        me,
-                        s.at,
-                        "${textOf(program.functions[me].name)} holds ${program.lockNames[from] ?? ""} and $how $path",
-                        through,
-                    ),
-                )
+                let text = "${textOf(program.functions[me].name)} holds ${program.lockNames[from] ?? ""} and $how $path"
+                for to in self.kin(t.class_) {
+                    if seen.add((from, to)) {
+                        edges.add(LockEdge(from, to, me, s.at, text, through))
+                    }
+                }
+                edges.add(LockEdge(from, t.class_, me, s.at, text, through))
             }
         }
     }
@@ -503,6 +606,7 @@ class LockOrder(program: Program, found: EffectsFound) {
             all.add(to)
             graph[from] = all
         }
+        self.choose(&graph)
         var reported: Set<List<Int>> = Set()
         var out: List<Breach> = []
         for e in edges {
@@ -586,3 +690,34 @@ fun closing(name: String): Bool = name.startsWith("close ") or name.startsWith("
 
 // The errors of the cycles that go through a call that is not written.
 internal fun lockCycles(program: Program, found: EffectsFound): List<Breach> = LockOrder(program, found).cycles()
+
+// Make each `locked(a, b)` of two classes take their locks in the order
+// chosen.
+internal fun settlePairs(program: Program) {
+    if program.lockFirsts.isEmpty {
+        return
+    }
+    let pair = runtimeSymbol(RuntimeFn.MonitorEnterPair)
+    let order = runtimeSymbol(RuntimeFn.MonitorEnterOrder)
+    for f in program.functions {
+        if f.both.count != 2 {
+            continue
+        }
+        let swap = program.lockFirsts.contains((f.both[1], f.both[0]))
+        if not swap and not program.lockFirsts.contains((f.both[0], f.both[1])) {
+            continue
+        }
+        for block in f.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Call(dest, Callee.Runtime(symbol), args) -> {
+                        if symbol == pair {
+                            s.kind = Stmt.Call(dest, Callee.Runtime(order), if swap then args.reversed() else args)
+                        }
+                    }
+                    else                                          -> {}
+                }
+            }
+        }
+    }
+}

@@ -644,8 +644,11 @@ urls.parMap { url -&gt;
   Ledger.post holds Ledger and calls Account.apply (ledger.dovy:14)
   Account.apply holds Account and calls Ledger.audit (account.dovy:31)</code></pre></div>
 <p>Two instances of the same class form a cycle with themselves (<code>a.transferTo(b)</code> taking <code>a</code>'s lock, then <code>b</code>'s).</p>
-<p>Code that needs both takes them together, <code>locked(a, b) { ... }</code>, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders.</p>
-<p>A lock taken by a call that is not written, such as <code>show()</code> in a string, reading a <code>lazy let</code> or <code>close()</code> when an object is let go of, is in the graph too; there, one class that takes its own lock again is not reported.</p>
+<p>Code that needs both takes them together, <code>locked(a, b) { ... }</code>, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders: two objects of one class by address, and objects of two classes in the order the rest of the program takes the locks of those classes, whichever is written first.</p>
+<p>An object of a subclass has one lock: what a method takes as the lock of a <code>Shelf</code> may be that of a <code>LockedShelf</code>, and the graph counts it as both. When a program takes two classes in both orders, <code>locked</code> on them is part of the cycle that is reported.</p>
+<p>A lock taken by a call that is not written, such as <code>show()</code> in a string, reading a <code>lazy let</code> or <code>close()</code> when an object is let go of, is in the graph too: <code>"paid to $to"</code> in a method of <code>Account</code> that holds its lock, where <code>to</code> is another <code>Account</code>, is a cycle, and <code>"${self}"</code> is not, since a fiber that takes again the lock it holds waits for nothing.</p>
+<p>A lambda runs under the lock of what calls it, also when a function in between hands it on, under <code>locked(a, b)</code>, and when its type is marked <code>@NoSuspend</code>: taking a lock is not parking.</p>
+<p>One case is not reported between two objects of one class: a lambda read from an object that keeps it, when nothing the locked method calls made it.</p>
 <p><strong>Hidden calls count.</strong> The call graph the proofs read includes every call the language makes for the program, not only those written:</p>
 <ul>
 <li>releasing the last reference to an object runs its <code>close()</code> and drop (<a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>), so assigning a field, ending a scope or a last use under a lock is a call to the <code>close()</code> of every <code>Closeable</code> type the released value can hold;</li>
@@ -685,7 +688,10 @@ urls.parMap { url -&gt;
 <p><code>@NoAlloc</code> and <code>@NoFail</code> make the same claim for allocation and failure (below).</p>
 <p><strong><code>@NoAlloc</code> and <code>@NoFail</code>.</strong> Marked <code>@NoAlloc</code>, a function must not allocate on Dovy's heap, through any call it may make. Marked <code>@NoFail</code>, it must not fail. Both are proved on the lowered program, after the compiler's own proofs.</p>
 <ul>
-<li>An allocation is a new string, instance, closure or block, a list growing, or a new task. The text of a failure (<code>fail("$n is odd")</code>, the check of a condition) does not count: it is made once the function has failed. In a <code>freestanding</code> program, which has no heap to make it in, it does.</li>
+<li>An allocation is a new string, instance, closure or block, a list growing, or a new task.<details class="more"><summary>Read more</summary>
+<p>The text of a failure (<code>fail("$n is odd")</code>, the check of a condition) does not count: it is made once the function has failed.</p>
+<p>A <code>freestanding</code> program, which has no heap, makes it in a place of 512 bytes that it keeps for that: numbers, <code>Bool</code>, <code>Char</code> and constant texts joined together, and what does not fit is left out. A part that needs more, such as the <code>show()</code> of a class, counts there.</p>
+</details></li>
 <li>A failure is <code>fail</code>, <code>require</code>, <code>assert</code>, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.</li>
 <li>A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.</li>
 <li>A call of a function a parameter gives counts for what is given: <code>change { it + 1 }</code> does what that lambda does. A lambda that captures is a new block.<details class="more"><summary>Read more</summary>
