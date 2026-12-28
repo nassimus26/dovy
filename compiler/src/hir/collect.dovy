@@ -1880,7 +1880,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.known = known
         // The compiler calls `main`, the functions of an annotation and most
         // of those with an annotation itself. A C function has no body.
-        let stated = isForeignDecl(tree, decl) or ((tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and not (kind == FuncKind.Free and name == "main") and not name.startsWith("@") and changesCalls(tree, decl) < 0)
+        let stated = isForeignDecl(tree, decl) or ((tree.child(decl, Kind.FUN_BODY) >= 0 or how == FuncKind.Member) and not (kind == FuncKind.Free and name == "main") and not name.startsWith("@"))
         let id = addFunc(def)
         funcSpots[id] = Spot(file, tree, decl)
         if not program.namedFacts.isEmpty {

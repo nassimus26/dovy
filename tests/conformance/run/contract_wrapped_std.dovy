@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` beside the standard library's annotations that
+// wrap a function (32.6).
+
+import cache.{Cached}
+import metrics.{Timed}
+import resilience.{Retry}
+
+@Cached
+fun square(n: Int): Int
+    requires n < 100
+{
+    print("square of $n")
+    return n * n
+}
+
+value BadNumber(text: String) : Error {
+    get message = "not a number: $text"
+}
+
+@Timed
+@Retry(times = 2, delay = 1ms)
+fun parsed(text: String): Result<Int, BadNumber>
+    requires text.byteCount > 0
+{
+    print("parsed $text")
+    let n = text.toInt() ?? return Err(BadNumber(text))
+    return Ok(n)
+}
+
+fun shown(run: () -> Int) {
+    let got = catchFailure { run() }
+    match got {
+        Ok(v) -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let ns = [8, 200]
+    shown { square(ns[0]) }
+    shown { square(ns[0]) }
+    shown { square(ns[1]) }
+    let words = ["12", "dovy", ""]
+    for w in words {
+        shown { parsed(w).ok() ?? -1 }
+    }
+}

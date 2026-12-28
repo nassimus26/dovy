@@ -86,12 +86,27 @@ extend BodyCk {
         let made = self.copyGuarded(g)
         var stmts = made.pre
         var write = self.assignTo(target, op, rhs) ?? return null
-        if write.kind == S_ASSIGN {
-            // The value first: computing it may change the field.
-            let value = write.b
-            let local = temp(ty(value))
-            stmts.insert(stmts.count - 1, Stmt(S_LET, local, value, -1))
-            write = Stmt(S_ASSIGN, target, localExpr(local, start, end), -1)
+        if write.kind == S_ASSIGN and tree.textOf(op) == "=" {
+            // The value first: computing it may change the field. It is in
+            // what `assignHeld` made around it.
+            var written = write.b
+            var around = -1
+            var part = target
+            while true {
+                let whole = self.wholeHeld(part) ?? break
+                around = written
+                written = body.exprs[around].stmts[0].b
+                part = whole.local
+            }
+            let local = temp(ty(written))
+            stmts.insert(stmts.count - 1, Stmt(S_LET, local, written, -1))
+            let read = localExpr(local, start, end)
+            if around < 0 {
+                write = Stmt(S_ASSIGN, write.a, read, -1)
+            } else {
+                let made = body.exprs[around].stmts[0]
+                body.exprs[around].stmts[0] = Stmt(S_LET, made.a, read, made.c)
+            }
         }
         stmts.add(write)
         stmts.add(made.after)

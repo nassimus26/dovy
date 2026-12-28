@@ -4608,8 +4608,7 @@ pub(crate) fn fun_signature(
     let stated = foreign
         || (fun.body().is_some() || matches!(kind, FuncKind::Trait { .. }))
             && !(kind == FuncKind::Free && name == "main")
-            && !name.starts_with('@')
-            && crate::named::changes_calls(decl).is_none();
+            && !name.starts_with('@');
     if body.is_none() && !body_optional && !foreign {
         cx.error(file, range, format!("the function `{name}` has no body"), None);
     }

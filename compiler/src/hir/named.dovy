@@ -270,23 +270,30 @@ const BESIDE: List<String> = ["Gives", "Deprecated", "Inline", "NoInline", "Cold
 
 // Those beside which a function has a `requires` or an `ensures` (32.6):
 // what checks the code of the function, or says how it is compiled.
-const COMPILED: List<String> = ["AsWritten", "Hot", "MustUse", "NoCopy", "NoCount"]
-
-// The first annotation of `decl` that may change what it is called with, or
-// who calls it, or -1.
-internal fun changesCalls(tree: Tree, decl: Int): Int {
-    for a in tree.nodes(decl) {
-        if tree.kinds[a] == Kind.ANNOTATION {
-            let name = annotationName(tree, a)
-            if not BESIDE.contains(name) and not COMPILED.contains(name) {
-                return a
-            }
-        }
-    }
-    return -1
-}
+const COMPILED: List<String> = ["AsWritten", "Binds", "Consumes", "Hot", "Live", "MustUse", "NoCopy", "NoCount", "Optimize", "ParksLocked", "Suppress"]
 
 extend Collector {
+    // The first annotation of `decl` that may change what it is called with,
+    // or who calls it, or -1. One that wraps the function, `@Timed`, does
+    // not: the function around it has the same clauses (`wrap.dovy`).
+    internal fun changesCalls(file: Int, tree: Tree, decl: Int): Int {
+        for a in tree.nodes(decl) {
+            if tree.kinds[a] == Kind.ANNOTATION {
+                let name = annotationName(tree, a)
+                if not BESIDE.contains(name) and not COMPILED.contains(name) and not self.wrapsHere(file, name) {
+                    return a
+                }
+            }
+        }
+        return -1
+    }
+
+    // Whether `@name` in this file is an annotation that wraps functions.
+    fun wrapsHere(file: Int, name: String): Bool {
+        let got = lookup(file, "@$name") ?? return false
+        return name != "View" and got.kind == ANNOTATION and applies.any({ a -> a.ann == got.id and a.isWrap })
+    }
+
     // `fact Paid on Order depends total`: the names first.
     internal fun declareFacts() {
         for file in self.order() {

@@ -1,0 +1,27 @@
+> half
+4
+> half
+`half` ensures `result > 0`: result is 0
+`half` requires `n > 0`: n is 0
+> half
+100
+ana 1
+> long
+long gave 4
+4
+`long` requires `text != null`: text is null
+> first
+8
+`first` requires `xs.count > 0`: xs.count is 0
+> grow
+8
+> grow
+`grow` ensures `xs.count > old(xs.count)`: xs.count is 1, old(xs.count) is 1
+> opened
+8
+`opened` requires `p <= most`: p is 8, most is 1
+> room
+7
+`room` requires `level <= size`: level is 8, size is 1
+`full` requires `size > 0`: size is 0
+`half` requires `n > 0`: n is 0
