@@ -495,45 +495,73 @@ fun isHex(c: u8): Bool = (c >= 0x30 and c <= 0x39) or (c >= 0x61 and c <= 0x66) 
 fun hexValue(c: u8): Int = if c <= 0x39 { Int(c) - 0x30 } else if c >= 0x61 { Int(c) - 0x61 + 10 } else { Int(c) - 0x41 + 10 }
 
 // Reads one reply, as a client does: for the client of this package and
-// the tests. Null when more bytes are needed.
-pub fun parseReply(buf: Bytes, at: Int): (Reply, Int)? {
+// the tests. Null when more bytes are needed; what is no reply is an error
+// that takes all there is (`replyAt` tells it apart).
+pub fun parseReply(buf: Bytes, at: Int): (Reply, Int)? = match replyAt(buf, at) {
+    Ok(got) -> got
+    Err(why) -> (Reply.Error("ERR $why"), buf.count)
+}
+
+// The longest line of a reply, and its deepest nesting: more than any of
+// Redis's.
+const MAX_LINE: Int = 65536
+const MAX_DEPTH: Int = 64
+
+// The reply at `at` and where it ends, null when more bytes are needed, or
+// why the bytes are no reply: nothing after them can be believed then.
+pub fun replyAt(buf: Bytes, at: Int, depth: Int = 0): Result<(Reply, Int)?, String> {
     if at >= buf.count {
-        return null
+        return Ok(null)
     }
-    let end = buf.indexOf(13, at) ?? return null
-    if end + 1 >= buf.count {
-        return null
+    let end = buf.indexOf(13, at)
+    if end == null or end + 1 >= buf.count {
+        return if buf.count - at > MAX_LINE and (end == null or end - at > MAX_LINE) { Err("a reply's line without an end") } else { Ok(null) }
     }
-    let kind = buf[at]
-    let head = buf.slice(at + 1, end).decodeUtf8() ?? ""
+    if Int(buf[end + 1]) != 10 {
+        return Err("a reply's line without its line feed")
+    }
+    let kind = Int(buf[at])
+    let head = buf.slice(at + 1, end).decodeUtf8()
     let next = end + 2
-    return match Int(kind) {
-        0x2B -> (Reply.Simple(head), next)
-        0x2D -> (Reply.Error(head), next)
-        0x3A -> (Reply.Integer(head.toInt() ?? 0), next)
-        0x2C -> (Reply.Double(parseDouble(head.bytes()) ?? 0.0), next)
-        0x23 -> (Reply.Boolean(head == "t"), next)
-        0x5F -> (Reply.Nil, next)
+    return match kind {
+        0x2B -> Ok((Reply.Simple(head ?? ""), next))
+        0x2D -> Ok((Reply.Error(head ?? "ERR"), next))
+        0x3A -> Ok((Reply.Integer(head?.toInt() ?? return Err("a reply that is no number")), next))
+        0x2C -> Ok((Reply.Double(parseDouble((head ?? "").bytes()) ?? return Err("a reply that is no number")), next))
+        0x23 -> if head == "t" or head == "f" { Ok((Reply.Boolean(head == "t"), next)) } else { Err("a reply that is neither true nor false") }
+        0x5F -> Ok((Reply.Nil, next))
         0x24 | 0x3D -> {
-            let size = head.toInt() ?? -1
-            if size < 0 {
-                return (Reply.Nil, next)
+            let size = head?.toInt() ?? return Err("a text without a length")
+            if size == -1 {
+                return Ok((Reply.Nil, next))
+            }
+            if size < 0 or size > MAX_BULK {
+                return Err("a text of $size bytes")
             }
             if next + size + 2 > buf.count {
-                return null
+                return Ok(null)
             }
-            (Reply.Bulk(buf.slice(next, next + size)), next + size + 2)
+            if Int(buf[next + size]) != 13 or Int(buf[next + size + 1]) != 10 {
+                return Err("a text that does not end where its length says")
+            }
+            Ok((Reply.Bulk(buf.slice(next, next + size)), next + size + 2))
         }
         0x2A | 0x7E | 0x3E | 0x25 -> {
-            let n = head.toInt() ?? -1
-            if n < 0 {
-                return (Reply.NilArray, next)
+            let n = head?.toInt() ?? return Err("a list without a length")
+            if n == -1 {
+                return Ok((Reply.NilArray, next))
+            }
+            if n < 0 or n > MAX_BULK {
+                return Err("a list of $n replies")
+            }
+            if depth == MAX_DEPTH {
+                return Err("lists nested more than $MAX_DEPTH deep")
             }
             let total = if kind == 0x25 { n * 2 } else { n }
             var items: List<Reply> = []
             var p = next
             for _ in 0..<total {
-                let (r, q) = parseReply(buf, p) ?? return null
+                let (r, q) = replyAt(buf, p, depth + 1)? ?? return Ok(null)
                 items.add(r)
                 p = q
             }
@@ -542,16 +570,16 @@ pub fun parseReply(buf: Bytes, at: Int): (Reply, Int)? {
                 for i in 0..<n {
                     pairs.add((items[2 * i], items[2 * i + 1]))
                 }
-                (Reply.MapReply(pairs), p)
+                Ok((Reply.MapReply(pairs), p))
             } else if kind == 0x7E {
-                (Reply.SetReply(items), p)
+                Ok((Reply.SetReply(items), p))
             } else if kind == 0x3E {
-                (Reply.Push(items), p)
+                Ok((Reply.Push(items), p))
             } else {
-                (Reply.Array(items), p)
+                Ok((Reply.Array(items), p))
             }
         }
-        else -> (Reply.Error("ERR unknown reply type"), next)
+        else -> Err("a reply of an unknown type")
     }
 }
 

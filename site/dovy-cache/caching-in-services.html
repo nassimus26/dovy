@@ -165,14 +165,13 @@ fun main() {
 </details></li>
 <li>Of a function returning <code>Result</code>, only <code>Ok</code> values are kept.</li>
 <li>Until a store is registered under the name, and after <code>cache.dropStore(name)</code>, the function keeps its results in the process, as without <code>store</code>.</li>
-</ul>
-<details class="deep"><summary>Read more</summary>
-<ul>
-<li><code>CacheClient</code> sends each command to the node that owns the key's slot, learned from <code>MOVED</code> answers, waits out <code>TRYAGAIN</code>, and keeps its connections for the next call. It speaks RESP2, so it works against a Redis server or cluster too.</li>
+<li><code>CacheClient</code> sends each command to the node that owns the key's slot, learned from <code>MOVED</code> answers, waits out <code>TRYAGAIN</code>, and keeps its connections for the next call.<details class="more"><summary>Read more</summary>
+<p>It speaks RESP2, so it works against a Redis server or cluster too. It waits for a connection and for each answer up to <code>patience</code> (10 seconds; <code>null</code> for no limit).</p>
+<p>A command whose connection is lost before the answer is sent again only when running it twice changes nothing: a read, or a <code>SET</code> without conditions. Any other gives an error that starts with <code>UNKNOWN</code>, since it may have run.</p>
+</details></li>
 <li>A store is a <code>cache.CacheStore</code>: three functions, <code>get</code>, <code>put</code> and <code>remove</code>, safe to share between fibers, so any client can be one.</li>
 </ul>
 <p>Tested by <code>cache/core/src/cluster_test.dovy</code> (a three-node cluster shared by two clients) and the conformance program <code>tests/conformance/run/cache_store.dovy</code>.</p>
-</details>
 <h3 id="invalidating-a-functions-results">Invalidating a function's results</h3>
 <p><code>cache.invalidate(exchangeRate)</code> forgets every result kept for <code>exchangeRate</code>: the cache it has in this process, and, in every store registered with <code>cache.useStore</code>, the results every other process kept.</p>
 <details class="more"><summary>Read more</summary>
