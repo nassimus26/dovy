@@ -102,8 +102,8 @@ impl Lower<'_> {
                     return;
                 }
                 self.add_close(ty, out);
-                for i in 0..def.fields.len() {
-                    if !def.fields[i].weak {
+                for (i, field) in def.fields.iter().enumerate() {
+                    if !field.weak {
                         parts.push(self.field_ty(ty, i));
                     }
                 }
