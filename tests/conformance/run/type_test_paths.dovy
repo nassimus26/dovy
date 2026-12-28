@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A type of another package named after `is` and in an arm, and a type
+// declared inside another one (22.7).
+
+import compress
+import net
+
+open class Shape {
+    pub class Round(pub size: Int) : Shape()
+    pub class Flat(pub size: Int) : Shape()
+}
+
+fun isSquashed(e: any Error): Bool = e is compress.CompressError
+
+fun named(e: any Error): String = match e {
+    compress.CompressError -> "compress"
+    is net.NetError        -> "net"
+    else                   -> "other"
+}
+
+fun detail(e: compress.CompressError): String = match e {
+    compress.CompressError("short") -> "too short"
+    compress.CompressError(detail)  -> detail
+}
+
+fun sized(s: Shape?): String {
+    if s is Shape.Round {
+        return "round ${s.size}"
+    }
+    return match s {
+        Shape.Flat -> "flat"
+        null       -> "none"
+        else       -> "shape"
+    }
+}
+
+value Other() : Error {
+    get message = "other"
+}
+
+fun main() {
+    let short = compress.CompressError("short")
+    print(isSquashed(short), isSquashed(Other()))
+    let all: List<any Error> = [short, Other()]
+    print(all.map(named))
+    print(detail(short), detail(compress.CompressError("cut")))
+    print(sized(Shape.Round(3)), sized(Shape.Flat(2)), sized(Shape()), sized(null))
+    if all[1] is not compress.CompressError {
+        print("not one")
+    }
+}

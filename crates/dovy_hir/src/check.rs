@@ -22,6 +22,7 @@ mod lanes;
 mod late;
 mod named;
 pub(crate) mod opaque;
+mod paths;
 mod pattern;
 pub(crate) mod prove;
 mod reflect;

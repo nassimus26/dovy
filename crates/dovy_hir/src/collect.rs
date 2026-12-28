@@ -733,17 +733,19 @@ impl Cx {
         self.pkgs.items[pkg].insert(name, item);
     }
 
+    /// The item `name` of the package `pkg` that `file` may name.
+    pub(crate) fn seen_item(&self, file: usize, pkg: usize, name: &str) -> Option<Item> {
+        self.pkgs.facade_item(pkg, name).or_else(|| {
+            let own = self.test_access(file) && self.pkgs.same_project(file, pkg);
+            self.pkgs.items[pkg].get(name).copied().filter(|_| own)
+        })
+    }
+
     /// `pkg.name`, written in `file` with `pkg` an imported package,
     /// reporting it when the package has no such public declaration.
     pub fn qualified_item(&mut self, file: usize, pkg: usize, name: &str, range: TextRange) -> Option<Item> {
-        if let Some(item) = self.pkgs.facade_item(pkg, name) {
+        if let Some(item) = self.seen_item(file, pkg, name) {
             return Some(item);
-        }
-        if self.test_access(file)
-            && self.pkgs.same_project(file, pkg)
-            && let Some(item) = self.pkgs.items[pkg].get(name)
-        {
-            return Some(*item);
         }
         let shown = self.pkgs.shown(pkg);
         match self.pkgs.vis[pkg].get(name) {

@@ -773,6 +773,11 @@ const COMPILED: &[&str] = &[
     "Suppress",
 ];
 
+/// Those of a route (24.5): the call that a controller makes for a request
+/// tests the `requires` first (`web_clauses.rs`), and an `@HttpClient` is
+/// called by the program.
+const ROUTED: &[&str] = &["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"];
+
 /// The first annotation of `decl` that may change what it is called with, or
 /// who calls it. One that wraps the function, `@Timed`, does not: the
 /// function around it has the same clauses (`wrap.rs`).
@@ -783,7 +788,7 @@ pub(crate) fn changes_calls(cx: &Cx, file: usize, decl: &SyntaxNode) -> Option<S
             Some(crate::collect::Item::Annotation(id)) => name != "View" && crate::wrap::wraps(cx, id),
             _ => false,
         };
-        !BESIDE.contains(&name.as_str()) && !COMPILED.contains(&name.as_str()) && !wraps()
+        ![BESIDE, COMPILED, ROUTED].iter().any(|of| of.contains(&name.as_str())) && !wraps()
     })
 }
 

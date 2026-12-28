@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import ports
+
+fun open(n: Int): ports.Port {
+    require(n is ports.Port)
+    return n
+}
+
+fun close(n: Int): Int
+    requires n is ports.Port
+{
+    return n
+}
+
+fun kind(n: Int): String = match n {
+    ports.LAST -> "last"
+    ports.Port -> "port"
+    else       -> "none"
+}
+
+fun crew(names: List<String>): String = match names {
+    ports.Names -> "crew of ${names.count}"
+    else        -> "nobody"
+}
+
+fun depth(b: ports.Berth): Int = match b {
+    ports.Berth(1, _) -> 0
+    ports.Berth(_, d) -> d
+}
+
+fun wet(t: ports.Tide): Bool
+    requires t is ports.Tide.High
+{
+    return t is ports.Tide.High
+}
+
+fun main() {
+    print(open(80), close(81))
+    print(kind(65535), kind(8), kind(0))
+    print(crew(["ana"]), crew([]))
+    print(depth(ports.Berth(1, 9)), depth(ports.Berth(2, 9)))
+    print(wet(ports.Tide.High))
+    for n in [8, 0] {
+        if n is ports.Port {
+            print("$n is a port")
+        }
+        print(catchFailure { close(n) }.ok() ?? -1)
+    }
+}

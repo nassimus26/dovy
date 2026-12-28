@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `requires` and `ensures` on the routes of a controller (24.5, 32.6): a
+// request that breaks a `requires` is answered with a 400 that says it, and
+// the route is not called. A broken `ensures` is the program's mistake.
+
+import http.{Request, Response}
+import web
+
+type Port = Int where 1 <= it and it <= 65535
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+value Range(low: Int, high: Int)
+
+@Controller("/items")
+shared class Items() {
+    @Get
+    fun list(@Query low: Int, @Query high: Int = 10): String
+        requires low <= high
+    {
+        return "$low to $high"
+    }
+
+    @Get("/at/{n}")
+    fun at(n: Int): Int
+        requires n > 0
+        requires 100 / n >= 2
+    {
+        return 100 / n
+    }
+
+    @Post
+    fun add(@Body range: Range): Int
+        requires range.low < range.high
+    {
+        return range.high - range.low
+    }
+
+    @Get("/named")
+    fun named(@Query name: String, @Query port: Port): String
+        requires name != "" and port >= 1024
+    {
+        return "$name:$port"
+    }
+
+    @Get("/even")
+    fun even(@Query n: Int): Int
+        requires isEven(n)
+    {
+        return n / 2
+    }
+
+    @Get("/some")
+    fun some(@Query n: Int): Int
+        ensures result <= 5
+    {
+        return n
+    }
+
+    // A call written in the program is checked as any other.
+    pub fun first(n: Int): Int = at(n)
+}
+
+@HttpClient
+trait Remote {
+    @Get("/at/{n}")
+    fun at(n: Int): Result<Int>
+        requires n > 0
+}
+
+fun show(r: Response) {
+    print("${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun main() {
+    let items = Items()
+    let r = items.router()
+    let get = { path: String, query: String -> show(r.handle(Request("GET", "/items$path", query = query))) }
+    get("", "low=1&high=4")
+    get("", "low=12")
+    get("/at/50", "")
+    get("/at/0", "")
+    get("/at/51", "")
+    show(r.handle(Request("POST", "/items", body = "{\"low\":1,\"high\":4}".bytes())))
+    show(r.handle(Request("POST", "/items", body = "{\"low\":4,\"high\":4}".bytes())))
+    get("/named", "name=a&port=8080")
+    get("/named", "name=a&port=80")
+    get("/named", "name=a&port=0")
+    get("/even", "n=8")
+    get("/even", "n=7")
+    get("/some", "n=5")
+    get("/some", "n=6")
+    print(catchFailure { items.first(0) }.err()?.message)
+    let n = "0".toInt() ?? 1
+    print(catchFailure { RemoteClient("http://127.0.0.1:1").at(n) }.err()?.message)
+}

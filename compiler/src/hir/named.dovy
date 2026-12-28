@@ -272,6 +272,11 @@ const BESIDE: List<String> = ["Gives", "Deprecated", "Inline", "NoInline", "Cold
 // what checks the code of the function, or says how it is compiled.
 const COMPILED: List<String> = ["AsWritten", "Binds", "Consumes", "Hot", "Live", "MustUse", "NoCopy", "NoCount", "Optimize", "ParksLocked", "Suppress"]
 
+// Those of a route (24.5): the call that a controller makes for a request
+// tests the `requires` first (`webclauses.dovy`), and an `@HttpClient` is
+// called by the program.
+const ROUTED: List<String> = ["Get", "Post", "Put", "Patch", "Delete", "Produces", "Auth", "Allow", "Public"]
+
 extend Collector {
     // The first annotation of `decl` that may change what it is called with,
     // or who calls it, or -1. One that wraps the function, `@Timed`, does
@@ -280,7 +285,7 @@ extend Collector {
         for a in tree.nodes(decl) {
             if tree.kinds[a] == Kind.ANNOTATION {
                 let name = annotationName(tree, a)
-                if not BESIDE.contains(name) and not COMPILED.contains(name) and not self.wrapsHere(file, name) {
+                if not BESIDE.contains(name) and not COMPILED.contains(name) and not ROUTED.contains(name) and not self.wrapsHere(file, name) {
                     return a
                 }
             }
