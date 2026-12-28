@@ -1,0 +1,28 @@
+error: lock-order cycle: `A` → `B` → `A`
+  --> hidden_calls_lock_lambdas.dovy:51:11
+   |
+51 |     print(handed(a) { b.get() })
+   |           ^
+   |
+help: first holds A and calls B.get
+B.back holds B and calls A.get
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: lock-order cycle: `C` → `D` → `C`
+  --> hidden_calls_lock_lambdas.dovy:57:5
+   |
+57 |     locked(c, C()) { print("$d") }
+   |     ^
+   |
+help: second holds C and calls D.show
+D.back holds D and calls C.get
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: lock-order cycle: `E` → `F` → `E`
+  --> hidden_calls_lock_lambdas.dovy:63:11
+   |
+63 |     print(e.update { "$f".byteCount })
+   |           ^
+   |
+help: third holds E and calls F.show
+F.back holds F and calls E.get
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `hidden_calls_lock_lambdas`: 3 errors

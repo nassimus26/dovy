@@ -1,0 +1,13 @@
+/a
+POST: an error
+GET /a, POST /breaks on 1
+/a
+GET: /breaks
+GET /a, GET /breaks, GET /breaks on 2
+two
+/b
+/leaves
+POST after a rest: /c
+GET /two, GET /b, GET /leaves, POST /c on 2
+closed in time: true
+dropped
