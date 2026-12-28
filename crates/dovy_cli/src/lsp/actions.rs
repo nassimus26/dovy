@@ -765,14 +765,7 @@ pub fn named_apart(a: &Analysis, p: &Problem, fix: &Action, used: &[String]) -> 
 /// that statement runs. With `named`, the value has no name yet: it is put
 /// in a `let` first, called as `test` calls it, or with a number after it
 /// where a local of the function or `used` has that name.
-fn require_before(
-    a: &Analysis,
-    file: usize,
-    range: TextRange,
-    test: &str,
-    named: bool,
-    used: &[String],
-) -> Vec<Edit> {
+fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named: bool, used: &[String]) -> Vec<Edit> {
     let Some((name, ty)) = test.split_once(" is ") else { return Vec::new() };
     let mut at = node_at(a, file, range);
     let stmt = loop {
