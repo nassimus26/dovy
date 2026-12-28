@@ -251,7 +251,7 @@ fun bareText(written: String): String {
     return t
 }
 
-fun annotationName(tree: Tree, a: Int): String {
+internal fun annotationName(tree: Tree, a: Int): String {
     let p = tree.child(a, Kind.PATH)
     return if p >= 0 then tree.textOf(p) else ""
 }
@@ -267,6 +267,24 @@ internal value FactGives(ann: Int, file: Int, tree: Tree, call: Int, params: Lis
 // The annotations beside which a parameter may name facts: they change
 // neither what a function is called with nor who calls it.
 const BESIDE: List<String> = ["Gives", "Deprecated", "Inline", "NoInline", "Cold", "NoAlloc", "NoFail", "NoSuspend", "Requires", "Unwrapped", "Experimental"]
+
+// Those beside which a function has a `requires` or an `ensures` (32.6):
+// what checks the code of the function, or says how it is compiled.
+const COMPILED: List<String> = ["AsWritten", "Hot", "MustUse", "NoCopy", "NoCount"]
+
+// The first annotation of `decl` that may change what it is called with, or
+// who calls it, or -1.
+internal fun changesCalls(tree: Tree, decl: Int): Int {
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            let name = annotationName(tree, a)
+            if not BESIDE.contains(name) and not COMPILED.contains(name) {
+                return a
+            }
+        }
+    }
+    return -1
+}
 
 extend Collector {
     // `fact Paid on Order depends total`: the names first.

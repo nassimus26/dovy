@@ -544,6 +544,34 @@ fun main() {
 7
 ```
 
+A trait states a clause once, for every type that implements it. It may name the fields in the trait's header:
+
+```kotlin dovy
+trait Stock(pub count: Int) {
+    fun take(n: Int): Int
+        requires 0 < n and n <= count
+        ensures result >= 0
+}
+
+value Shelf(count: Int) : Stock(count) {
+    fun take(n: Int): Int = count - n
+}
+
+fun halve(s: any Stock): Int
+    requires s.count > 1
+{
+    return s.take(s.count / 2)
+}
+
+fun main() {
+    print(halve(Shelf(9)))
+}
+```
+
+```text
+5
+```
+
 A clause can also ask whether a `Bool` is true, or whether a value is `null`:
 
 ```kotlin dovy
@@ -652,6 +680,36 @@ fun main() {
 ```
 
 The compiler never runs `isOrdered` behind your back. Calling `find` without the test is an error, so the cost of the test is always in your code.
+
+A function that puts a list in order can promise it, and then the caller needs no test:
+
+```kotlin dovy
+fun isOrdered(xs: List<Int>): Bool = xs == xs.sorted()
+
+fun order(xs: inout List<Int>)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+
+fun least(xs: List<Int>): Int?
+    requires isOrdered(xs)
+{
+    return xs.first
+}
+
+fun main() {
+    var ages = [47, 18, 31]
+    order(&ages)
+    print(least(ages))
+}
+```
+
+```text
+18
+```
+
+The promise is tested once, where `order` ends.
 
 ### A step that must come first
 

@@ -3827,30 +3827,39 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// The object that `base` reads from a weak field or from an entry of a
     /// map, counted for the one method that `access` calls on it: a count
     /// that [`crate::lent`] takes out again where nothing can let go of the
-    /// object meanwhile.
+    /// object meanwhile. What was made to reach the object is let go of
+    /// before a method that may change it (chapter 25.5).
     fn peek_held(&mut self, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Option<Val> {
         let body = self.body;
-        let ExprKind::Call { func, receiver: Some(on), args, .. } = &body.expr(access).kind else { return None };
+        let ExprKind::Call { func, receiver: Some(on), .. } = &body.expr(access).kind else { return None };
         let on = match body.expr(*on).kind {
             ExprKind::Upcast(x) => x,
             _ => *on,
         };
-        let method = matches!(self.l.hir.func(*func).kind, FuncKind::Method { .. });
         let ty = self.ty(base);
-        if !method
+        if !matches!(self.l.hir.func(*func).kind, FuncKind::Method { .. } | FuncKind::Extension { .. })
             || !matches!(body.expr(on).kind, ExprKind::Local(l) if l == tmp)
-            || args.iter().any(|(_, a)| self.may_write(*a))
             || self.l.hir.shareable_with(&mut self.l.tys, ty)
         {
             return None;
         }
-        let v = self.peek(base)?;
+        self.open_temps();
+        let Some(v) = self.peek(base) else {
+            self.close_temps();
+            return None;
+        };
         if let Val::Op(Operand::Copy(Place { base: Base::Local(l), .. })) = v {
             self.func.marks.peeked.push(l);
         }
         self.note_origin(v, base);
         self.retain(v, ty);
-        Some(self.own(v, ty))
+        let v = self.own(v, ty);
+        if self.may_write(access) {
+            return Some(self.settle(v, ty));
+        }
+        // They stay, for the statement to let go of.
+        self.temp_scopes.pop();
+        Some(v)
     }
 
     fn safe_access(&mut self, ty: Ty, base: ExprId, tmp: hir::LocalId, access: ExprId) -> Val {

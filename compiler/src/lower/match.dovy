@@ -354,14 +354,15 @@ extend FnLower {
     // The object that `base` reads from a weak field or from an entry of a
     // map, counted for the one method that `access` calls on it: a count
     // that `mir/lent.dovy` takes out again where nothing can let go of the
-    // object meanwhile.
+    // object meanwhile. What was made to reach the object is let go of
+    // before a method that may change it (chapter 25.5).
     fun peekHeld(base: Int, tmp: Int, access: Int): Val? {
         let x = body.exprs[access]
         if x.kind != E_CALL or x.b < 0 {
             return null
         }
         let kind = l.hir.funcs[x.a].kind
-        if kind != FuncKind.Method and kind != FuncKind.MutMethod {
+        if not [FuncKind.Method, FuncKind.MutMethod, FuncKind.Extension, FuncKind.Getter].contains(kind) {
             return null
         }
         var on = body.exprs[x.b]
@@ -371,21 +372,28 @@ extend FnLower {
         if on.kind != E_LOCAL or on.a != tmp {
             return null
         }
-        for a in x.items {
-            if a >= 0 and mayWrite(a) {
-                return null
-            }
-        }
         let t = ty(base)
         if l.shareable(t) {
             return null
         }
-        let v = peek(base) ?? return null
-        let p = placeOf(v) ?? return null
-        func.peeked.add(p.local)
+        openTemps()
+        let v = peek(base) ?? {
+            closeTemps()
+            return null
+        }
+        let p = placeOf(v)
+        if p != null {
+            func.peeked.add(p.local)
+        }
         noteOrigin(v, base)
         retain(v, t)
-        return own(v, t)
+        let held = own(v, t)
+        if mayWrite(access) {
+            return settle(held, t)
+        }
+        // They stay, for the statement to let go of.
+        tempScopes.removeLast()
+        return held
     }
 
     // `base?.access`.
