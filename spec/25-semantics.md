@@ -60,7 +60,7 @@ The subtype relation `A <: B` is the smallest relation closed under these rules:
 ## 25.5 Order of evaluation and initialization
 
 - **Expressions** evaluate left to right, operands before the operator, arguments in the order written (named arguments in the order written, not the order of the parameters), then the call ([chapter 7](07-expressions.md#715-evaluation-order)).
-- **Assignment** evaluates the target's sub-expressions (the receiver, the index) before the right-hand side, and stores last. In `a[i] += f()`, `a` and `i` are evaluated once.
+- **Assignment** evaluates the target's sub-expressions (the receiver, the index) before the right-hand side, and stores last. In `a[i] += f()`, `a` and `i` are evaluated once. In `ns[e()].v = 5` with `ns` a list of objects, `ns` is read before `e()` runs, so the object that changes is one of the list `ns` had then. Status: implemented (`run/element_before_index.dovy`).
 - **What is in use is held.** The object that a method is called on, whose text is made, or that is stored into lives until that is done, even when an argument, the right-hand side or the method itself gives the place it was read from another value. `item.count = next()` stores into the object that `item` held before `next` ran, and `kid?.leave()` may empty `kid`. The same holds for a `close()` that runs because the last reference to another object goes meanwhile. The parts of an interpolation are read in order too: `"$name ${rename()}"` has the name from before the call. Status: implemented (`run/held_while_used.dovy`, `run/closed_while_used.dovy`).
 - **Default arguments** are evaluated at the call, after the explicit arguments, in parameter order.
 - **Construction** follows [chapter 4](04-type-members.md#order-of-construction).

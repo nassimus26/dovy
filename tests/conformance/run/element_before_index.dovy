@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ns[e()].v = 5` evaluates `ns` first, as reading `ns[e()].v` does: when
+// `e()` gives `ns` another list, the object of the first one changes
+// (25.5).
+
+class N(pub var v: Int) {
+    pub var at: Spot = Spot(0)
+}
+
+value Spot(pub x: Int)
+
+class Holder {
+    pub var ns: List<N> = [N(1), N(2)]
+    pub var calls: Int = 0
+
+    pub fun e(): Int {
+        ns = [N(7), N(8)]
+        calls += 1
+        return calls % 2
+    }
+}
+
+fun main() {
+    var h = Holder()
+    var first = h.ns
+    print(h.ns[h.e()].v)
+
+    h = Holder()
+    first = h.ns
+    h.ns[h.e()].v = 5
+    print("${first[1].v} ${h.ns[1].v} ${h.calls}")
+
+    h = Holder()
+    first = h.ns
+    h.ns[h.e()].v += 5
+    print("${first[1].v} ${h.ns[1].v} ${h.calls}")
+
+    h = Holder()
+    first = h.ns
+    h.ns[h.e()].at.x = 3
+    print("${first[1].at.x} ${h.ns[1].at.x} ${h.calls}")
+
+    // Nothing else holds the first list: the object lives until the store.
+    h = Holder()
+    h.ns[h.e()].v += h.ns[h.e()].v
+    print("${h.ns[0].v} ${h.calls}")
+
+    var ns = [N(1)]
+    let kept = ns
+    let f: () -> Int = {
+        ns = [N(7)]
+        0
+    }
+    ns[f()].v = 5
+    print("${kept[0].v} ${ns[0].v}")
+    ns = kept
+    ns[f()].v += 5
+    print("${kept[0].v} ${ns[0].v}")
+}
