@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `mail` (17.2) and text that would leave its place: an address that holds
+// a line break or a `>` is refused before anything is sent, a line break in
+// a subject or a field stays in its field, a `\r` alone is encoded, and a
+// server that stops answering, or answers without end, is an error.
+
+import mail
+import mail.{Message, Address, Attachment, Smtp, Security}
+import net.{TcpListener}
+
+fun why(server: Smtp, from: String, to: String): String {
+    let m = Message(Address(from), [Address(to)], "Hello", text = "Hi")
+    return match mail.send(server, m) {
+        Ok(_) -> "sent"
+        Err(e) -> e.message
+    }
+}
+
+fun main() {
+    let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? fail("bind")
+    let port = (listener.localAddress().ok() ?? fail("address")).port
+    let scope = TaskScope()
+    scope.spawn {
+        // The first connection gets no greeting, the second one no end of it.
+        let silent = listener.accept().ok() ?? fail("accept")
+        let endless = listener.accept().ok() ?? fail("accept")
+        while endless.writeText("220-and more\r\n".repeat(1000)).ok() != null {}
+        endless.close()
+        silent.close()
+    }
+    let server = Smtp("127.0.0.1", port, Security.None, timeout = 200ms)
+    print(why(server, "shop@example.com", "ann@example.com>\r\nRCPT TO:<eve@example.com"))
+    print(why(server, "shop@example.com> SIZE=1", "ann@example.com"))
+    print(why(server, "shop@example.com", ""))
+    print(why(server, "shop@example.com", "ann@example.com"))
+    print(why(server, "shop@example.com", "ann@example.com"))
+    listener.close()
+    scope.close()
+
+    let m = Message(
+        Address("shop@example.com", "Shop\r\nBcc: eve@example.com"),
+        [Address("ann@example.com")],
+        "Your order\r\n\r\nnot the body",
+        text = "one\rtwo",
+        attachments = [Attachment("a\r\nX-A: 1.txt", "text/plain\r\nX-B: 1", "x".bytes())],
+        headers = [("X-Id", "1\r\nX-C: 2"), ("X-Folded", "a\r\n b")],
+    )
+    for line in mail.mime(m).split("\r\n") {
+        if not line.startsWith("Date:") and not line.startsWith("Message-ID:") and not line.contains("=_mixed_") {
+            print(line)
+        }
+    }
+}

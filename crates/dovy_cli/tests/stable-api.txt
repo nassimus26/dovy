@@ -3054,7 +3054,7 @@ mail/Security	pub enum Security
 mail/Security.None	None
 mail/Security.StartTls	StartTls
 mail/Security.Tls	Tls
-mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , )
+mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , pub timeout : Duration = 5 min , )
 mail/base64	pub fun base64 ( data : Bytes ) : String
 mail/mime	pub fun mime ( message : Message , date : Instant = Instant . now ( ) ) : String
 mail/quotedPrintable	pub fun quotedPrintable ( text : String ) : String
