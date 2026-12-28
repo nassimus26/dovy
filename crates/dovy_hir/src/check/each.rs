@@ -181,8 +181,8 @@ impl BodyCk<'_> {
         if w.parts.is_empty() {
             return out;
         }
-        let read = self.alloc(ExprKind::Local(v), ty, range);
         if let Some(inner) = self.cx.hir.inner(ty) {
+            let read = self.alloc(ExprKind::Local(v), ty, range);
             let some = self.alloc(ExprKind::IsNull { value: read, negated: true }, Ty::Bool, range);
             let read = self.alloc(ExprKind::Local(v), ty, range);
             let (held, local) = (self.alloc(ExprKind::NonNull(read), inner, range), self.temp(inner));
@@ -199,6 +199,7 @@ impl BodyCk<'_> {
                 out.extend(self.each_element(v, ty, (parts[0], &w.part(0)), None, act, range));
             }
             Some(a) if Some(a) == self.cx.hir.map => {
+                let read = self.alloc(ExprKind::Local(v), ty, range);
                 let keys = self.member_of(read, "keys", range, range);
                 let (keys_ty, all) = (self.ty(keys), self.temp(self.ty(keys)));
                 out.push(Stmt::Let { local: all, init: Some(keys) });
@@ -214,6 +215,7 @@ impl BodyCk<'_> {
                 }
             }
             Some(a) if Some(a) == self.cx.hir.set => {
+                let read = self.alloc(ExprKind::Local(v), ty, range);
                 let held = self.member_of(read, "map", range, range);
                 let elems = self.member_of(held, "keys", range, range);
                 let (elems_ty, all) = (self.ty(elems), self.temp(self.ty(elems)));
