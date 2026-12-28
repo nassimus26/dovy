@@ -2385,6 +2385,16 @@ that compares their dumps.
    (`ui/metal/sim-test.sh`; the Simulator's Metal asserts on binary
    archives, so `openArchive` skips them when SIMULATOR_UDID is set).
 
+   The macOS shell draws with Metal by default (28 December);
+   `DOVY_UI_RENDERER=cpu` keeps the CPU for a run, and a Mac where Metal
+   does not start falls back to it. `AppWindow` paces at the screen's
+   `maximumFramesPerSecond` with Metal, at 60 on the CPU. Memory, hello-mac
+   (release, 520x320, 1x): about 35 MB settled against 24 on the CPU, and
+   about 124 MB for the first second. That start is the system's Metal
+   driver: a Swift window that only clears a CAMetalLayer has the same
+   85 MB of "owned unmapped (graphics)" (107 MB in all, then 21), and a
+   command queue of 2 buffers instead of 64 does not change it.
+
    iOS (21 Dec). Targets `ios-arm64` (aarch64-apple-ios) and
    `ios-arm64-sim` (aarch64-apple-ios-sim), `os == "ios"` in `@When`
    (both compilers' lists). Linking uses Xcode's clang (`xcrun --sdk
