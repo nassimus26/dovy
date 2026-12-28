@@ -472,6 +472,7 @@ Ada
 <tr><td><code>let p: Port = 0</code></td><td>An error when you build</td></tr>
 <tr><td><code>let p: Port = n</code></td><td>Proved, or checked when the program runs</td></tr>
 <tr><td><code>n is Port</code></td><td>A test: <code>n</code> is a <code>Port</code> where it is true</td></tr>
+<tr><td><code>Port -&gt; open(n)</code> in a <code>match</code></td><td>The same test: <code>n</code> is a <code>Port</code> in that arm</td></tr>
 <tr><td><code>n as? Port</code></td><td><code>null</code> when the condition is false</td></tr>
 </table></div>
 <p><code>team[0]</code> needs no check, because a <code>Team</code> is never empty. A class cannot have a condition, but its fields can.</p>
@@ -576,6 +577,24 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 450
 Hello, ADA</div></div>
+<p>It can ask for the condition of a type, by its name:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">type Port = Int where it in 1..65535
+
+fun open(n: Int): String
+    requires n is Port
+{
+    return "open $n"
+}
+
+fun main() {
+    let n = "8080".toInt() ?? 0
+    let door = match n {
+        Port -&gt; open(n)
+        else -&gt; "not a port"
+    }
+    print(door)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+open 8080</div></div>
 <p>After <code>requires name != null</code>, the body uses <code>name</code> as a <code>String</code>. <code>greet(null)</code> does not compile.</p>
 <p>Or which case of an enum a value is, and of which type an object is:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Order {
