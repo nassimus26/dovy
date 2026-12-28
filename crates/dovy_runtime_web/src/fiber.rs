@@ -1265,6 +1265,10 @@ static mut ONCES: Vec<*mut Once> = Vec::new();
 /// in the prelude: see `release_onces`.
 static mut ROOT_SCOPE: *mut Once = core::ptr::null_mut();
 const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
+/// How many root scopes the end of the program closes in a row, and how
+/// many it has: more are tasks that never stop starting others.
+const ROOT_SCOPES: u32 = 100;
+static mut ROOT_ENDS: u32 = 0;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_once_begin(o: W, name: W) -> u8 {
@@ -1360,9 +1364,20 @@ fn release_once(root_alone: bool) -> bool {
     let next = unsafe {
         let all = &mut *(&raw mut ONCES);
         match all.iter().position(|o| *o == ROOT_SCOPE) {
-            Some(at) => Some(all.remove(at)),
+            Some(at) => {
+                ROOT_ENDS += 1;
+                if ROOT_ENDS > ROOT_SCOPES {
+                    fail::fail_plain(
+                        b"the root scope does not end: a task that is cancelled starts another one each time",
+                    );
+                }
+                Some(all.remove(at))
+            }
             None if root_alone => None,
-            None => all.pop(),
+            None => {
+                ROOT_ENDS = 0;
+                all.pop()
+            }
         }
     };
     let Some(o) = next else { return false };
@@ -1381,7 +1396,7 @@ fn release_once(root_alone: bool) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_web_end() -> i32 {
     // The tasks that still run read what is released below.
-    release_once(true);
+    while release_once(true) {}
     loop {
         rc::collect_if_linked();
         if !release_onces() {

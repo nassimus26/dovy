@@ -179,7 +179,7 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
         let scope = std::mem::take(&mut m.sched.fibers[m.sched.cur].scope);
         m.release(scope)?;
         // The tasks that still run read what is released below.
-        m.release_once(true)?;
+        while m.release_once(true)? {}
         m.epoch_depth = 0;
         m.adopt_ended();
         loop {
@@ -372,6 +372,8 @@ struct Machine<'p> {
     onces: Vec<u64>,
     /// The one that holds the program's root scope, once it is computed.
     root_scope: Option<u64>,
+    /// The root scopes closed in a row at the end of the program.
+    root_ends: u32,
     /// The text of each live failure block, by address.
     failure_texts: HashMap<u64, Vec<u8>>,
     /// Failures an owner raises itself, or attached to the first failure
@@ -437,6 +439,7 @@ impl<'p> Machine<'p> {
             found: Vec::new(),
             onces: Vec::new(),
             root_scope: None,
+            root_ends: 0,
             failure_texts: HashMap::new(),
             owned_failures: Default::default(),
             dying: Vec::new(),
@@ -2514,9 +2517,19 @@ impl<'p> Machine<'p> {
     /// there was one.
     fn release_once(&mut self, root_alone: bool) -> Result<bool, Raise> {
         let next = match self.onces.iter().position(|c| Some(*c) == self.root_scope) {
-            Some(at) => Some(self.onces.remove(at)),
+            Some(at) => {
+                self.root_ends += 1;
+                if self.root_ends > ROOT_SCOPES {
+                    self.out.stderr.extend_from_slice(b"failure: the root scope does not end: a task that is cancelled starts another one each time\n");
+                    return Err(Raise::Exit(FAILURE_STATUS));
+                }
+                Some(self.onces.remove(at))
+            }
             None if root_alone => None,
-            None => self.onces.pop(),
+            None => {
+                self.root_ends = 0;
+                self.onces.pop()
+            }
         };
         let Some(cell) = next else { return Ok(false) };
         let state = self.load(cell, MTy::I64)?;
@@ -2528,6 +2541,10 @@ impl<'p> Machine<'p> {
         Ok(true)
     }
 }
+
+/// How many root scopes the end of the program closes in a row: more are
+/// tasks that never stop starting others.
+const ROOT_SCOPES: u32 = 100;
 
 fn err(r: Raise) -> Error {
     match r {

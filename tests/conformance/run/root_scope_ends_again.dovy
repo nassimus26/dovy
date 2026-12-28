@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tasks that are cancelled when `main` returns start others in the root
+// scope as they end (11.2): these end too before what they read is freed.
+
+import sync.{Atomic, ConcurrentMap}
+
+value Box(name: String, parts: List<Int>)
+
+lazy let cell: Atomic<Box> = Atomic(Box("a", [1, 2]))
+lazy let seen: ConcurrentMap<Int, String> = ConcurrentMap<Int, String>()
+
+class Ended(n: Int) : Closeable {
+    pub fun close() {
+        let k = n
+        TaskScope.root.spawn { store(k) }
+    }
+}
+
+fun store(n: Int) {
+    for i in 0..<3000 {
+        cell.store(Box("name of the box $i", [i, n]))
+        seen.set(i % 50, "a long text for the entry $i")
+        checkCancelled()
+    }
+}
+
+fun work(n: Int) {
+    use end = Ended(n)
+    while true {
+        cell.store(Box("name of the box $n", [n, n]))
+        checkCancelled()
+    }
+}
+
+fun main() {
+    for n in 0..<8 {
+        TaskScope.root.spawn { work(n) }
+    }
+    sleep(1ms)
+    print("main ends")
+}

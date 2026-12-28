@@ -175,8 +175,8 @@ export async function load(options = {}) {
       outside(() => x.dovy_web_free(at));
       return r;
     },
-    /** End it: the number of blocks it leaked (tests). */
-    end: () => outside(() => x.dovy_web_end()),
+    /** End it, once the tasks of its root scope have ended: the number of blocks it leaked (tests). */
+    end: () => enter("dovy_web_end"),
   };
 
   function exit(status) {

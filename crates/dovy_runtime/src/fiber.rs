@@ -27,7 +27,7 @@
 //! wakes another, and takes `LOCK` when it has nothing to run.
 
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::counters::C;
 use crate::stats::{self, Stat};
@@ -4380,6 +4380,12 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     lock();
     // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
     unsafe {
+        // Cancelled since the look above, when it slept nowhere yet: no
+        // one would wake it, so it does not sleep.
+        if (*me).cancel != 0 {
+            unlock();
+            return cancelled();
+        }
         let w = (*me).worker;
         (*me).wake_at = clock(w).saturating_add(nanos as u64);
         (*me).wake_turn = NEXT_TURN;
@@ -7374,6 +7380,14 @@ pub unsafe extern "C" fn dovy_rt_once_value(o: *mut Once) -> *mut u8 {
 /// computed it.
 static ROOT_SCOPE: AtomicPtr<Once> = AtomicPtr::new(null_mut());
 
+/// How many times in a row the end of the program closes a root scope that
+/// the tasks of the last one computed again, before it says that they never
+/// stop.
+const ROOT_SCOPES: u32 = 100;
+
+/// The root scopes closed in a row at the end of the program.
+static ROOT_ENDS: AtomicU32 = AtomicU32::new(0);
+
 /// The name of the `lazy let` that holds the root scope, in the prelude.
 const ROOT_SCOPE_NAME: &[u8] = b"__rootScope";
 
@@ -7390,15 +7404,20 @@ unsafe fn note_root_scope(o: *mut Once, name: *const u8) {
 
 /// At the end of the program: close the root scope, whose tasks may still
 /// run, and wait for them. They read `lazy let`s, those computed after the
-/// root scope too, so it ends before any other value is released.
+/// root scope too, so it ends before any other value is released. A task
+/// that starts another one as it ends computes the root scope again: that
+/// one is closed too, until there is none.
 pub fn release_root_scope() {
-    lock();
-    // SAFETY: `LOCK` is held; the cells live for the whole program.
-    unsafe { first_root_scope() };
-    // SAFETY: as above.
-    let first = unsafe { !ONCES.is_null() && ONCES == ROOT_SCOPE.load(Ordering::Relaxed) };
-    unlock();
-    if first {
+    loop {
+        lock();
+        // SAFETY: `LOCK` is held; the cells live for the whole program.
+        unsafe { first_root_scope() };
+        // SAFETY: as above.
+        let first = unsafe { !ONCES.is_null() && ONCES == ROOT_SCOPE.load(Ordering::Relaxed) };
+        unlock();
+        if !first {
+            return;
+        }
         release_once();
     }
 }
@@ -7447,6 +7466,13 @@ fn release_once() -> bool {
     let v = unsafe {
         first_root_scope();
         let o = ONCES;
+        let root = !o.is_null() && o == ROOT_SCOPE.load(Ordering::Relaxed);
+        let row = if root { ROOT_ENDS.load(Ordering::Relaxed) + 1 } else { 0 };
+        ROOT_ENDS.store(row, Ordering::Relaxed);
+        if row > ROOT_SCOPES {
+            unlock();
+            crate::fail_plain(b"the root scope does not end: a task that is cancelled starts another one each time");
+        }
         if o.is_null() {
             None
         } else {
