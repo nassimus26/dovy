@@ -15,6 +15,23 @@ import net.{TcpListener, TcpStream}
 shared class Seen() {
     var connections = 0
     var words: List<String> = []
+    // Transactions the server holds open.
+    var open = 0
+
+    pub fun starts() {
+        open += 1
+    }
+
+    // Whether there was one to abort.
+    pub fun aborts(): Bool {
+        if open == 0 {
+            return false
+        }
+        open -= 1
+        return true
+    }
+
+    pub fun held(): Int = open
 
     pub fun connected() {
         connections += 1
@@ -35,6 +52,19 @@ shared class Seen() {
 
 lazy let seen = Seen()
 
+// Whether an abort needs a transaction that is open.
+shared class Strict() {
+    var set = false
+
+    pub fun turn() {
+        set = true
+    }
+
+    pub fun on(): Bool = set
+}
+
+lazy let strict = Strict()
+
 fun framed(answers: Int, body: Bytes, length: Int? = null): Bytes {
     let out = ByteBuffer()
     out.addU32((length ?? (21 + body.count)) & 0xFFFFFFFF)
@@ -50,7 +80,13 @@ fun framed(answers: Int, body: Bytes, length: Int? = null): Bytes {
 fun ok(): Document = Document().with("ok", 1.0)
 
 fun cursor(id: Int, batch: String): Document =
-    ok().with("cursor", Document().with("id", Bson.Int64(id)).with("ns", "test.broken").with(batch, Bson.Array([Bson.Doc(Document().with("n", 1))])))
+    ok().with(
+        "cursor",
+        Document().with("id", Bson.Int64(id)).with("ns", "test.broken").with(
+            batch,
+            Bson.Array([Bson.Doc(Document().with("n", 1))]),
+        ),
+    )
 
 // A document whose text says it is `n` bytes long.
 fun textOf(n: Int): Bytes {
@@ -66,9 +102,19 @@ fun textOf(n: Int): Bytes {
 
 fun answer(stream: TcpStream, id: Int, command: Document): Bool {
     let first = command.fields[0]
-    let what = if first.key == "getMore" { command.get("collection")?.asString ?? "" } else { first.value.asString ?? "" }
+    let what =
+        if first.key == "getMore" { command.get("collection")?.asString ?? "" } else { first.value.asString ?? "" }
     if first.key != "hello" and first.key != "endSessions" and first.key != "startSession" {
         seen.add(if what == "" { first.key } else { "${first.key} $what" })
+    }
+    // A server that takes its time to start a transaction, and to know it.
+    if what == "late" {
+        sleep(150ms)
+        seen.starts()
+    } else if first.key == "abortTransaction" and command.get("lsid") != null {
+        let found = seen.aborts() or not strict.on()
+        let none = Document().with("ok", 0.0).with("code", 251).with("codeName", "NoSuchTransaction").with("errmsg", "no such transaction")
+        return stream.write(framed(id, mongo.encode(if found { ok() } else { none }))).ok() != null
     }
     let whole = mongo.encode(ok().with("for", what))
     let bytes = match what {
@@ -130,8 +176,8 @@ fun shown<T>(r: Result<T, MongoError>?): String = match r {
 fun asks(client: Client, what: String, within: Duration = 2s): String {
     let r = timeout(within) { client.command("test", Document().with("ping", what)) }
     return match r {
-        Ok(d) -> "ok, for `${d.get("for")?.asString ?? ""}`"
-        null  -> "no answer in time"
+        Ok(d)  -> "ok, for `${d.get("for")?.asString ?? ""}`"
+        null   -> "no answer in time"
         Err(e) -> "$e"
     }
 }
@@ -203,6 +249,24 @@ fun main(): Result<Unit> {
     dropped(client)?
     print("dropped: ${seen.take()}")
     print("open: ${pool.open}, idle: ${pool.idle}")
+
+    // The caller gives up while the command that starts the transaction is on
+    // its way: the abort finds it, over a pool and over one connection.
+    strict.turn()
+    let own = Client.connect(config)?
+    for (name, one) in [("pool", client), ("one connection", own)] {
+        _ = seen.take()
+        _ = timeout(30ms) {
+            use session = one.startSession()?
+            session.transaction { s ->
+                s.database().collection("late").insert(Document().with("n", 1))?
+                Ok(())
+            }
+        }
+        sleep(200ms)
+        print("$name: open on the server: ${seen.held()}, first ${seen.take().take(2)}")
+    }
+    print("open: ${pool.open}, idle: ${pool.idle}, then: ${asks(client, "next")}")
     listener.close()
     scope.close()
     return Ok(())

@@ -14,6 +14,8 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
     // The server's `maxBody`. A streamed body is not held to it: a handler
     // that gathers one, or a part of it, applies it itself.
     pub let maxBody: Int = 16777216,
+    // Tells the connection's fiber that `out` has something.
+    internal bell: __Bell? = null,
 ) {
     var headSent = false
     var ended = false
@@ -93,6 +95,7 @@ pub class Exchange(pub request: Request, internal inbox: Channel<Bytes>, interna
         let d = direct
         if d == null {
             out.send(part)
+            bell?.ring()
         } else if not d.give(part) {
             state.cancel()
         }
@@ -293,7 +296,7 @@ internal fun runAdmitted(router: Router, route: Route, params: Map<String, Strin
         exchange.finish()
         return
     }
-    let through = Exchange(admitted, exchange.inbox, exchange.out, exchange.stream, exchange.state, admission.answer.headers, exchange.direct, exchange.maxBody)
+    let through = Exchange(admitted, exchange.inbox, exchange.out, exchange.stream, exchange.state, admission.answer.headers, exchange.direct, exchange.maxBody, exchange.bell)
     admission.context.run { runExchange(handler, through) }
 }
 

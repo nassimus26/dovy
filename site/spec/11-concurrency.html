@@ -647,6 +647,7 @@ urls.parMap { url -&gt;
 <p>An object of a subclass has one lock: what a method takes as the lock of a <code>Shelf</code> may be that of a <code>LockedShelf</code>, and the graph counts it as both. When a program takes two classes in both orders, <code>locked</code> on them is part of the cycle that is reported.</p>
 <p>A lock taken by a call that is not written, such as <code>show()</code> in a string, reading a <code>lazy let</code> or <code>close()</code> when an object is let go of, is in the graph too: <code>"paid to $to"</code> in a method of <code>Account</code> that holds its lock, where <code>to</code> is another <code>Account</code>, is a cycle, and <code>"${self}"</code> is not, since a fiber that takes again the lock it holds waits for nothing.</p>
 <p>A lambda runs under the lock of what calls it, also when a function in between hands it on, under <code>locked(a, b)</code>, and when its type is marked <code>@NoSuspend</code>: taking a lock is not parking.</p>
+<p>The same holds for one given to a collection that runs it as one step under a lock of its own, such as <code>getOrPut</code>, <code>compute</code>, <code>merge</code> and <code>removeIf</code> of a <code>ConcurrentMap</code>: it may read any map, and changes none.</p>
 <p>One case is not reported between two objects of one class: a lambda read from an object that keeps it, when nothing the locked method calls made it.</p>
 <p><strong>Hidden calls count.</strong> The call graph the proofs read includes every call the language makes for the program, not only those written:</p>
 <ul>

@@ -55,9 +55,10 @@ internal value Frame(kind: Int, flags: Int, stream: Int, payload: Bytes)
 // streamed route its head, a piece of its body or its end (`PART_*`).
 internal value H2Done(stream: Int, method: String, response: Response, part: Int = 0)
 
-// How long the connection's fiber waits for a frame before it looks for
-// finished handlers again, while some run.
+// How long the connection's fiber waits for a frame, while handlers run,
+// before it looks whether one has room for more of its body; and otherwise.
 const POLL_NANOS: Int = 1000000
+const LOOK_NANOS: Int = 100000000
 
 // One stream: what arrived on it, and how much this side may still send.
 internal class H2Stream(internal var sendWindow: Int) {
@@ -85,6 +86,38 @@ internal class H2Stream(internal var sendWindow: Int) {
     // to be small.
     internal var route: String? = null
     internal var small = false
+    // The bytes its body has by its `content-length`, or -1, and those that
+    // came; whether an answer has no body whatever its length says.
+    internal var length = -1
+    internal var received = 0
+    internal var bodiless = false
+
+    // Whether the body that came is not the one announced, now that it has
+    // ended or not.
+    internal fun isMisstated(ends: Bool): Bool {
+        if length < 0 or (bodiless and received == 0) {
+            return false
+        }
+        return received > length or (ends and received != length)
+    }
+}
+
+// The length that `headers` give the body: -1 without one, null for one
+// that is no number, or two that differ.
+fun announcedLength(headers: List<Header>): Int? {
+    var length = -1
+    for h in headers {
+        if h.name == "content-length" {
+            for part in h.value.split(",") {
+                let n = digitsOf(part.trim())
+                if n < 0 or (length >= 0 and n != length) {
+                    return null
+                }
+                length = n
+            }
+        }
+    }
+    return length
 }
 
 internal fun frameBytes(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
@@ -149,6 +182,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
     var peerMaxFrame = 16384
     internal var lastStream = 0
     internal var goingAway = false
+    // Rung by a handler that has something to send.
+    internal let bell = __Bell()
     // A header block in progress: its stream, its bytes, and whether its
     // HEADERS frame ended the stream.
     var blockStream = 0
@@ -387,6 +422,10 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         s.window -= size
         let ends = f.flags & END_STREAM != 0
+        s.received += data.count
+        if s.isMisstated(ends) {
+            return refuse(f.stream, s, "a body that is not of its content-length")
+        }
         if s.started {
             // A handler that is behind gives its stream's window back only
             // as it takes the body.
@@ -518,21 +557,7 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             return Ok(Unit)
         }
         if not wellFormed(headers) {
-            if not isServer {
-                return Err(H2Failure(PROTOCOL_ERROR, "a header with a line break or no name"))
-            }
-            _ = streams.remove(id)
-            if not s.answered {
-                release(id)?
-            }
-            let inbox = s.inbox
-            if inbox != null {
-                inbox.close()
-            }
-            s.state?.cancel()
-            var p = ByteBuffer()
-            p.addU32(PROTOCOL_ERROR, true)
-            return send(RST_STREAM, 0, id, p.toBytes())
+            return refuse(id, s, "a header with a line break or no name")
         }
         if not s.gotHeaders {
             // An informational response comes before the real one.
@@ -545,6 +570,10 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             if informational {
                 return Ok(Unit)
             }
+            s.length = announcedLength(headers) ?? return refuse(id, s, "a content-length that is not a number")
+            if not isServer and headers.any({ h -> h.name == ":status" and (h.value == "304" or h.value == "204") }) {
+                s.bodiless = true
+            }
             s.headers = headers
             s.gotHeaders = true
             if isServer and not blockEnds {
@@ -556,6 +585,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             s.trailers = headers
         }
         if blockEnds {
+            if s.isMisstated(true) {
+                return refuse(id, s, "a body that is not of its content-length")
+            }
             s.ended = true
             if s.started {
                 s.endPending = true
@@ -565,6 +597,26 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
         }
         return Ok(Unit)
+    }
+
+    // What came on stream `id` is not HTTP: a server resets the stream, and
+    // a client, whose answers would be in doubt, ends the connection.
+    fun refuse(id: Int, s: H2Stream, why: String): Result<Unit, H2Failure> {
+        if not isServer {
+            return Err(H2Failure(PROTOCOL_ERROR, why))
+        }
+        _ = streams.remove(id)
+        if not s.answered {
+            release(id)?
+        }
+        let inbox = s.inbox
+        if inbox != null {
+            inbox.close()
+        }
+        s.state?.cancel()
+        var p = ByteBuffer()
+        p.addU32(PROTOCOL_ERROR, true)
+        return send(RST_STREAM, 0, id, p.toBytes())
     }
 
     // Hand `data` to a streamed handler: false if it is behind and the
@@ -804,8 +856,10 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                 }
             }
             if running > 0 {
-                // Wait a moment for a frame, then look at the handlers again.
-                let frame = timeout(Duration(POLL_NANOS)) { readFrame() } ?? continue
+                // Wait for a frame or a handler's answer, whichever is first.
+                // A handler that takes what waits for it does not say so.
+                let behind = streams.values.any({ s -> s.started and (s.pending.count > 0 or s.endPending) })
+                let frame = __untilRung(bell, Duration(if behind { POLL_NANOS } else { LOOK_NANOS })) { readFrame() } ?? continue
                 let f = frame? ?? break
                 handle(f)?
             } else if not step()? {
@@ -928,8 +982,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             release(id)?
             let most = limit
+            let ring = bell
             handlers.spawn {
-                runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state, maxBody = most))
+                runAdmitted(router, route, params, handler, Exchange(request, inbox, done, id, state, maxBody = most, bell = ring))
             }
             return Ok(true)
         }
@@ -975,12 +1030,14 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         let known = served
         let route = s.route
         let small = s.small
+        let ring = bell
         handlers.spawn {
             let answer = router.handle(request)
             if known != null and route != null and (not small or answer.body.count >= LARGE_ANSWER) {
                 known.noteAnswer(route, answer.body.count)
             }
             done.send(H2Done(id, verb, answer))
+            ring.ring()
         }
         return Ok(true)
     }
@@ -1090,7 +1147,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
         }
         let id = if lastStream == 0 { 1 } else { lastStream + 2 }
         lastStream = id
-        streams.set(id, H2Stream(peerInitialWindow))
+        let s = H2Stream(peerInitialWindow)
+        s.bodiless = method == "HEAD"
+        streams.set(id, s)
         sendHeaders(id, out, false)?
         return Ok(id)
     }
@@ -1143,7 +1202,9 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             }
             let id = if lastStream == 0 { 1 } else { lastStream + 2 }
             lastStream = id
-            streams.set(id, H2Stream(peerInitialWindow))
+            let s = H2Stream(peerInitialWindow)
+            s.bodiless = r.method == "HEAD"
+            streams.set(id, s)
             sendHeaders(id, out, r.body.isEmpty)?
             if not r.body.isEmpty {
                 sendBody(id, r.body)?

@@ -846,14 +846,18 @@ extend BodyCk {
     // Whether `e` is a relation read as its rows.
     internal fun isRowsOf(e: Int): Bool = unwrapped.containsKey(e)
 
-    // `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
-    // or knows it is, so that `x.rel` already is the rows: reported.
+    // Whether `base`, read as `base.value` up to `end`, already is the rows
+    // of a loaded relation. `.value` is of no use there, which is a warning
+    // on it.
+    internal fun alreadyRows(base: Int, end: Int): Bool {
+        let name = unwrapped[base] ?? return false
+        ck.cx.warnOnce(file, body.exprs[base].end, end, "`$name` is loaded here, so this already is its rows", "drop `.value`")
+        return true
+    }
+
+    // `x.rel.value` where the compiler knows `rel` is not loaded on `x`:
+    // reported.
     internal fun unloadedRelation(base: Int): Bool {
-        let name = unwrapped[base]
-        if name != null {
-            error(body.exprs[base].start, "`$name` is loaded here, so this already is its rows", body.exprs[base].end, "drop `.value`")
-            return true
-        }
         let x = body.exprs[base]
         if x.kind != E_FIELD or not self.isRelation(ty(base)) {
             return false

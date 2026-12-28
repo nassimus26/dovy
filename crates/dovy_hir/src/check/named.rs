@@ -894,17 +894,26 @@ impl BodyCk<'_> {
         }
     }
 
-    /// `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
-    /// or knows it is, so that `x.rel` already is the rows: reported.
-    pub(super) fn unloaded_relation(&mut self, base: ExprId) -> bool {
-        if let Some(name) = self.unwrapped.get(&base).cloned() {
-            self.error_help(
-                self.range(base),
-                format!("`{name}` is loaded here, so this already is its rows"),
-                "drop `.value`",
-            );
-            return true;
+    /// Whether `base`, read as `base.value` at `range`, already is the rows
+    /// of a loaded relation. `.value` is of no use there, which is a warning
+    /// on it.
+    pub(super) fn already_rows(&mut self, base: ExprId, range: TextRange) -> bool {
+        let Some(name) = self.unwrapped.get(&base).cloned() else { return false };
+        let (file, range) = (self.file, TextRange::new(self.range(base).end(), range.end()));
+        if !self.cx.hir.warnings.iter().any(|w| w.file == file && w.range == range) {
+            self.cx.hir.warnings.push(crate::Diagnostic {
+                file,
+                range,
+                message: format!("`{name}` is loaded here, so this already is its rows"),
+                help: Some("drop `.value`".into()),
+            });
         }
+        true
+    }
+
+    /// `x.rel.value` where the compiler knows `rel` is not loaded on `x`:
+    /// reported.
+    pub(super) fn unloaded_relation(&mut self, base: ExprId) -> bool {
         let ExprKind::Field { base: owner, index } = self.body.exprs[base.0 as usize].kind else { return false };
         if !self.is_relation(self.ty(base)) {
             return false;
