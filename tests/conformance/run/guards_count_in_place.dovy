@@ -11,7 +11,7 @@ class Box(pub var l: List<String> = [], pub var m: Map<String, Int> = [:], pub v
         field = x
     }
     set m(new) {
-        require(new.count <= 2 and 3 > new.count, "m would have ${new.count}: $new")
+        require(3 > new.count, "m would have ${new.count}: $new")
         field = new
     }
     set s(x) {

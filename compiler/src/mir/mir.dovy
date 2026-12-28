@@ -358,6 +358,8 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var both: List<Int> = []
     pub var parksLocked: Bool = false
     pub var object: Int = -1
+    // The class whose lock the function takes, by its type arguments, or -1.
+    pub var locked: Int = -1
     pub var lambda: Int = -1
     pub var releases: List<Release> = []
     pub var values: List<ValueAt> = []
@@ -435,6 +437,8 @@ pub class Program(pub var ptrBytes: Int) {
     // What letting go of each kind of value may run, by the numbers the
     // functions' `releases` have for them.
     pub var letGo: List<List<Int>> = []
+    // Those of `letGo` that run for one of several types.
+    pub var letGoSeveral: List<Int> = []
     // The order of the locks taken in calls that are written (chapter
     // 11.6): the classes whose objects have a lock, the locks each function
     // of the checked program may take, with how, and those taken while

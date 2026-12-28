@@ -8626,9 +8626,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if changed {
             self.copyConstrained(receiver)
         }
+        let copies = inoutPre.count
         let call = self.finishCallArgs(f, receiver, args, start, end, expect)
         if kept != null {
             self.afterInPlace(kept, call)
+        } else if copies > 0 {
+            self.copyLast(receiver, f, call, copies)
         }
         var stmts = inoutPre
         let post = inoutPost
