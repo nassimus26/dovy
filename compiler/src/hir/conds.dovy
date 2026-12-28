@@ -248,6 +248,10 @@ internal fun turned(op: Kind): Kind = match op {
 pub const UNREAD: String =
     "for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)"
 
+// What a condition on the fields of a class is told (32.2).
+pub const ON_CLASS: String =
+    "a condition says something of a value, and a class can change while another name points at it: give the condition to the type of a field, `pub var port: Port`, or write `requires` on the function that needs it (32.2)"
+
 // What a condition on a float that is not made of bounds is told (32.1).
 pub const NOT_BOUNDS: String =
     "a condition on a float compares `it` with constants by `<`, `<=`, `>` and `>=`, joined by `and` and `or`: each is false for NaN, so NaN never meets it (32.1)"
