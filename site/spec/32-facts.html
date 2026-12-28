@@ -705,6 +705,7 @@ help: nothing is known of it here; it gets its value on line 16: test it after t
 <li>"Known" lists the facts about the places of the condition, each with the line that gave it.</li>
 <li>What to write depends on the value. A parameter can take the type itself: <code></code>take it as <code>port: Port</code> <code></code>. A <code>let</code> is tested after the line that gives it its value. A field that other code can change, an element of a list or a computed value is first put in a <code>let</code>, since a test says nothing of it later.</li>
 <li>The editors offer the same as quick fixes: <em>Declare it <code>port: Port</code></em>, and <em>Test it first with <code>require</code></em>, which writes <code>require(port is Port)</code> before the statement, and the <code>let</code> where one is needed. <code>dovy fix --compiles</code> applies the second. <code>dovy check --json</code> gives the warning the code <code>unproved-condition</code>.</li>
+<li>On hover, the editors show what is known of a variable or a field where it is read, with the lines: <code></code>Known here: <code>1 &lt;= port</code> (line 12), <code>port &lt;= 65535</code> (line 12)<code></code>.</li>
 <li>The value of a <code>@Hidden</code> field (<a href="24-conveniences.html">24.3</a>) is never printed: the message gives the condition and the field's name.</li>
 <li>A check that fails at run time prints the condition, the values and the call: <code></code> <code>slice</code> requires <code>to &lt;= xs.count</code>: to is 12, xs.count is 9 (main.dovy:40) <code></code>.</li>
 </ul>
