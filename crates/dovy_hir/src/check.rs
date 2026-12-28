@@ -29,7 +29,7 @@ mod select;
 mod sqlq;
 mod supers;
 mod tuple;
-mod typetest;
+pub(crate) mod typetest;
 mod unmet;
 mod unsafe_code;
 

@@ -110,7 +110,7 @@ fn compared(said: &Said, out: &mut Vec<Linear>) {
         Said::All(parts) | Said::Any(parts) => parts.iter().for_each(|p| compared(p, out)),
         Said::Not(a) => compared(a, out),
         Said::Compare(_, a, b) => out.extend(a.minus(b)),
-        Said::Yes(_) | Said::Call(_) => {}
+        Said::Yes(_) | Said::Variant(..) | Said::Call(_) => {}
         // No type of a float is read here.
         Said::Bound(..) => {}
     }

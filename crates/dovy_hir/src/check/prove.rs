@@ -196,7 +196,9 @@ impl Form {
     }
 
     /// In normal form: what always holds is an `All` of nothing, and with
-    /// `drop`, so is an inequality whose numbers pass the bounds.
+    /// `drop`, so is an inequality whose numbers pass the bounds. An `or`
+    /// loses the cases that never hold with `drop`, and says nothing when
+    /// one always does.
     pub(crate) fn normal(&self, drop: bool) -> Form {
         let one = |mut out: Vec<Form>, join: fn(Vec<Form>) -> Form| {
             if out.len() == 1 { out.remove(0) } else { join(out) }
@@ -221,11 +223,25 @@ impl Form {
                 for p in parts {
                     match p.normal(drop) {
                         Form::Any(inner) => out.extend(inner),
+                        Form::All(all) if drop && all.is_empty() && p.always() => return Form::All(all),
                         other => out.push(other),
                     }
                 }
+                let never = |f: &Form| matches!(f, Form::One(i) if i.is_false());
+                if drop && !out.iter().all(never) {
+                    out.retain(|f| !never(f));
+                }
                 one(out, Form::Any)
             }
+        }
+    }
+
+    /// Whether it holds whatever the places are.
+    fn always(&self) -> bool {
+        match self {
+            Form::One(i) => i.is_true(),
+            Form::All(parts) => parts.iter().all(Form::always),
+            Form::Any(parts) => parts.iter().any(Form::always),
         }
     }
 

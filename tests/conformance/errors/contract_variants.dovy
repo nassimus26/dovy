@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a clause cannot ask of the kind of a value, and calls that can never
+// meet one that asks it.
+
+enum Light {
+    Red
+    Green
+    Orange(seconds: Int)
+}
+
+enum Side {
+    Left
+    Right
+}
+
+open class Animal(pub let name: String)
+
+class Dog(name: String) : Animal(name)
+
+class Rock(let weight: Int)
+
+type Port = Int where it in 1..65535
+
+fun unknown(c: Light): Int
+    requires c is Blue
+{
+    return 1
+}
+
+fun other(c: Light): Int
+    requires c == Side.Left
+{
+    return 1
+}
+
+fun fields(c: Light): Int
+    requires c is Orange(3)
+{
+    return 1
+}
+
+fun equal(c: Light): Int
+    requires c == Light.Orange
+{
+    return 1
+}
+
+fun both(a: Side, b: Side): Int
+    requires a == b
+{
+    return 1
+}
+
+fun nullable(c: Light?): Int
+    requires c is Red
+{
+    return 1
+}
+
+fun never(a: Animal): Int
+    requires a is Rock
+{
+    return 1
+}
+
+fun always(a: Animal): Int
+    requires a is Animal
+{
+    return 1
+}
+
+fun filled(a: Animal?): Int
+    requires a is Animal
+{
+    return a.name.byteCount
+}
+
+fun number(n: Int): Int
+    requires n is Port
+{
+    return 1
+}
+
+fun generic<T>(x: T): Int
+    requires x is Dog
+{
+    return 1
+}
+
+fun missing(c: Light): Int
+    requires d is Red
+{
+    return 1
+}
+
+fun isEven(n: Int): Bool = n % 2 == 0
+
+fun compared(n: Int, b: Bool): Int
+    requires isEven(n) == b
+{
+    return 1
+}
+
+fun go(c: Light): Int
+    requires c == Light.Green
+{
+    return 1
+}
+
+fun walk(a: Animal): Int
+    requires a is Dog
+{
+    return a.name.byteCount
+}
+
+fun pet(a: Animal?): Int
+    requires a is Dog
+{
+    return a.name.byteCount
+}
+
+fun made(): Light
+    ensures result is not Red
+{
+    return Light.Red
+}
+
+fun main() {
+    print(go(Light.Red))
+    let c = made()
+    if c is Orange {
+        print(go(c))
+    }
+    match c {
+        Green -> print(go(c))
+        else -> print(go(c))
+    }
+    print(walk(Animal("cat")))
+    print(pet(null))
+}

@@ -1,0 +1,33 @@
+crossed
+3
+next: crossed
+orange: `cross` requires `light == Light.Green`: light is Orange
+choice: 3
+test: 3
+match: 3
+copy: crossed 30
+loop: crossed
+inout: 31
+stop: `stop` requires `light is Orange`: light is Green
+turn: false
+parse: 2
+fields: 3
+cars: `pass` requires `c.light == Light.Green or c.cars == 0`: c.light is Orange, c.cars is 3
+shape: 7
+lifted: 9
+object: 3
+maybe: 5
+known: 5
+maybe: `gap` requires `s is Ring`: s is not a `Ring`
+known: none
+maybe: `gap` requires `s is Ring`: s is not a `Ring`
+known: none
+any: 2
+tested: 2
+matched: 2
+any: `radius` requires `s is Round`: s is not a `Round`
+tested: 25
+matched: neither
+any: 9
+tested: 9
+matched: 9
