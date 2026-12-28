@@ -826,10 +826,6 @@ extend FnLower {
         assign(obj.field(0, MTy.I64), Rvalue.Use(intOp(if shared then 1 + ATOMIC else 1, MTy.I64)))
         let i = l.typeInfo(t)
         assign(obj.field(8, MTy.Ptr), Rvalue.Use(if i != null then Operand.Const(Const.TypeInfo(i)) else intOp(0, MTy.Ptr)))
-        if l.closeFn(t) != null {
-            // The runtime counts the objects that `close()` must reach.
-            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.EffectNew)), []))
-        }
     }
 
     internal fun newInstance(adt: Int, t: Type, fields: List<Int>): Val {
@@ -926,6 +922,13 @@ extend FnLower {
         if closed >= 0 {
             zero(obj.field(OBJECT_HEADER + closed, MTy.I8))
         }
-        return own(Val.Op(Operand.Copy(ptr)), t)
+        let object = own(Val.Op(Operand.Copy(ptr)), t)
+        if l.closeFn(t) != null {
+            // The runtime counts the objects that `close()` must reach, and
+            // may run the `close()` of garbage cycles here: the new object
+            // already holds its fields.
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.EffectNew)), []))
+        }
+        return object
     }
 }

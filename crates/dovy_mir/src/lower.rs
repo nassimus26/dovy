@@ -3680,10 +3680,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
             None => self.int(0, MTy::Ptr),
         };
         self.assign(obj.field(8, MTy::Ptr), Rvalue::Use(info));
-        if self.l.close_fn(ty).is_some() {
-            // The runtime counts the objects that `close()` must reach.
-            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::EffectNew), args: Vec::new() });
-        }
     }
 
     fn arg(&mut self, v: Val, mty: MTy) -> Operand {
@@ -3774,7 +3770,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 if let Some(off) = self.l.closed_flag(ty) {
                     self.zero(obj.field(OBJECT_HEADER + off, MTy::I8));
                 }
-                self.own(Val::Op(Operand::Copy(ptr)), ty)
+                let object = self.own(Val::Op(Operand::Copy(ptr)), ty);
+                if self.l.close_fn(ty).is_some() {
+                    // The runtime counts the objects that `close()` must
+                    // reach, and may run the `close()` of garbage cycles
+                    // here: the new object already holds its fields.
+                    self.push(Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::EffectNew),
+                        args: Vec::new(),
+                    });
+                }
+                object
             }
         }
     }

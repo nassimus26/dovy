@@ -393,7 +393,7 @@ root</div></div>
 <details class="deep"><summary>Read more</summary>
 <p><strong>Invariant C1 (cycles stay in one fiber).</strong> By O1 and O2, a cycle of references is either made only of objects owned by one fiber, or made only of shared objects. A cycle of shared objects is rejected at compile time unless one link is <code>weak</code> (<a href="#105-cycles">10.5</a>).</p>
 <p>Every cycle the native runtime can meet is therefore inside one fiber, and that fiber's own collector can find it.</p>
-<p><strong>Invariant C2 (no hidden references).</strong> The collector of a fiber runs only on that fiber, at a scheduling point: when it parks or yields, or at an allocation past its threshold.</p>
+<p><strong>Invariant C2 (no hidden references).</strong> The collector of a fiber runs only on that fiber, when a release leaves more candidates than its threshold, when the fiber takes the result of a task, or when the program ends.</p>
 <p>At that moment every reference the fiber holds is in a stack slot or in an object, and every reference in a stack slot either holds a count or is borrowed from one that does (<a href="#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11</a>).</p>
 <p>Trial deletion treats the counts that come from stack slots and from shared objects as external, so an object still reachable from the stack, or from anything outside the candidate graph, is never collected.</p>
 <p><strong>Invariant C3 (one collector per object).</strong> Only the owning fiber's collector looks at an object, and no other fiber can reach the object to change its references meanwhile (O1). The collector takes no lock and stops no other fiber.</p>
@@ -415,6 +415,10 @@ root</div></div>
 <p>Every <code>close()</code> still runs through the work list in the same order. A block that holds nothing to close or release, such as a string, is freed at its last release without entering the work list.</p>
 </details></li>
 <li><strong>Garbage cycles close first, then free.</strong> For a cycle the collector found, every member's <code>close()</code> runs before any member's fields are released, so a <code>close()</code> may still read the other members. The order of the <code>close()</code> calls within one cycle is unspecified.</li>
+<li><strong>A cycle to close waits for a safe point.</strong> A release may start the collector in the middle of any function, and a <code>close()</code> run there could replace what the function is reading.<details class="more"><summary>Read more</summary>
+<p>So a collection started by a release frees only the garbage that reaches no object to close. The rest is closed and freed where the program makes its next object to close, takes the result of a task, or ends.</p>
+<p><em>Status: implemented.</em></p>
+</details></li>
 <li><strong>Where it runs.</strong> On the fiber that released the last reference: the owner for an owned object, any fiber for a shared one. A shared object's <code>close()</code> therefore must not depend on which fiber runs it.</li>
 <li><strong>A <code>close()</code> that fails</strong> (it cannot return an error, but a bug can fail) is reported with its stack trace and the destruction goes on: the remaining fields are still released and the remaining objects of the cascade still destroyed.<details class="more"><summary>Read more</summary>
 <p>If the release was itself part of unwinding another failure, the first failure keeps unwinding and the second is attached to it as suppressed (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>).</p>

@@ -69,11 +69,17 @@ pub struct State {
     /// Where `visit` puts the blocks a block references.
     found: Blocks,
     collecting: bool,
+    /// Garbage cycles that hold an object to close were found, and wait for
+    /// a place where a `close()` may run (`collect`).
+    waiting: bool,
+    /// How many candidates start a collection: more than `THRESHOLD` when
+    /// that many wait.
+    limit: usize,
 }
 
 impl State {
     pub const fn new() -> Self {
-        State { roots: Blocks::new(), found: Blocks::new(), collecting: false }
+        State { roots: Blocks::new(), found: Blocks::new(), collecting: false, waiting: false, limit: THRESHOLD }
     }
 }
 
@@ -99,7 +105,9 @@ pub(crate) unsafe fn adopt(from: *mut State) {
     }
     from.roots = Blocks::new();
     from.found = Blocks::new();
-    if st.roots.len >= THRESHOLD && !st.collecting {
+    st.waiting |= from.waiting;
+    // The program waits for a task here: any code may run.
+    if (st.waiting || st.roots.len >= st.limit) && !st.collecting {
         collect_if_linked();
     }
 }
@@ -222,10 +230,10 @@ pub(crate) fn candidate(b: *mut u8) {
             let st = state();
             st.roots.push(b);
             if st.roots.len % PURGE_EVERY == 0 && !st.collecting {
-                purge_if_linked();
+                run(Run::Purge);
             }
-            if st.roots.len >= THRESHOLD && !st.collecting {
-                collect_if_linked();
+            if st.roots.len >= st.limit && !st.collecting {
+                run(Run::NoClose);
             }
         }
     }
@@ -242,46 +250,69 @@ static COLLECT: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPt
 pub extern "C" fn dovy_rt_use_cycles() {
     // Opaque to the optimizer: seeing the one value ever stored, it would
     // call `collect` directly, and link it into every program.
-    let f = core::hint::black_box(work as fn(bool) as *mut ());
+    let f = core::hint::black_box(work as fn(Run) as *mut ());
     COLLECT.store(f, core::sync::atomic::Ordering::Release);
 }
 
-/// Run the collector, if the program linked it.
+/// What the collector is asked for.
+enum Run {
+    /// Drop the candidates that need no collection.
+    Purge,
+    /// A collection in the middle of a release: the program goes on
+    /// reading what it read before, so no `close()` may run, which could
+    /// change it. Cycles that hold an object to close wait.
+    NoClose,
+    /// A collection where the program expects that any code may run.
+    All,
+}
+
+/// Run the collector, if the program linked it: one that did not has no
+/// type whose blocks are candidates.
+fn run(what: Run) {
+    let f = COLLECT.load(core::sync::atomic::Ordering::Acquire);
+    if !f.is_null() {
+        // SAFETY: only `dovy_rt_use_cycles` stores here, a `fn(Run)`.
+        let f: fn(Run) = unsafe { core::mem::transmute(f) };
+        f(what);
+    }
+}
+
+/// Run a whole collection, if the program linked the collector.
 pub(crate) fn collect_if_linked() {
-    let f = COLLECT.load(core::sync::atomic::Ordering::Acquire);
-    if !f.is_null() {
-        // SAFETY: only `dovy_rt_use_cycles` stores here, a `fn(bool)`.
-        let f: fn(bool) = unsafe { core::mem::transmute(f) };
-        f(true);
+    run(Run::All);
+}
+
+/// The program makes an object that must be closed, which the compiler
+/// takes for code that may do anything: the cycles that wait for such a
+/// place are closed and freed.
+#[inline]
+pub(crate) fn close_waiting() {
+    if state().waiting {
+        run(Run::All);
     }
 }
 
-/// Drop the candidates that need no collection, if the program linked the
-/// collector: one that did not has no type whose blocks are candidates.
-fn purge_if_linked() {
-    let f = COLLECT.load(core::sync::atomic::Ordering::Acquire);
-    if !f.is_null() {
-        // SAFETY: as in `collect_if_linked`.
-        let f: fn(bool) = unsafe { core::mem::transmute(f) };
-        f(false);
+/// What `COLLECT` holds.
+fn work(what: Run) {
+    match what {
+        Run::Purge => purge(),
+        Run::NoClose => collect(false),
+        Run::All => collect(true),
     }
 }
 
-/// What `COLLECT` holds: a collection, or `purge` alone.
-fn work(all: bool) {
-    if all {
-        collect();
-    } else {
-        purge();
-    }
-}
-
-/// Free every garbage cycle reachable from the candidates.
-pub(crate) fn collect() {
+/// Free every garbage cycle reachable from the candidates; those that hold
+/// an object to close only when `closes`.
+fn collect(closes: bool) {
     // SAFETY: every block handled is live, or kept by the candidate's weak
     // reference.
     unsafe {
-        if state().collecting || state().roots.len == 0 {
+        if state().collecting {
+            return;
+        }
+        if state().roots.len == 0 {
+            // What waited was used again, or died.
+            state().waiting = false;
             return;
         }
         state().collecting = true;
@@ -305,24 +336,50 @@ pub(crate) fn collect() {
         for i in 0..candidates.len {
             scan(candidates.get(i), &mut stack);
         }
+        let mut kept = Blocks::new();
+        let garbage = if closes || !crate::to_close() {
+            WHITE
+        } else {
+            for i in 0..candidates.len {
+                let b = candidates.get(i);
+                if keep_closing(b, &mut stack) {
+                    crate::dovy_rt_weak_retain(b);
+                    kept.push(b);
+                }
+            }
+            GRAY
+        };
         for i in 0..candidates.len {
             (*header(candidates.get(i))).count &= !BUFFERED;
         }
         let mut white = Blocks::new();
         for i in 0..candidates.len {
-            collect_white(candidates.get(i), &mut white, &mut stack);
+            collect_garbage(candidates.get(i), garbage, &mut white, &mut stack);
         }
         let freed = white.len as u64;
         free_white(&white, &mut stack);
         for i in 0..candidates.len {
             crate::dovy_rt_weak_release(candidates.get(i));
         }
-        state().collecting = false;
+        state().waiting = kept.len > 0;
+        while let Some(b) = kept.pop() {
+            if strong(b) > 0 && (*header(b)).count & BUFFERED == 0 {
+                // A candidate still.
+                set_color(b, PURPLE);
+                (*header(b)).count |= BUFFERED;
+                state().roots.push(b);
+            } else {
+                crate::dovy_rt_weak_release(b);
+            }
+        }
+        let st = state();
+        st.limit = if st.waiting { THRESHOLD.max(2 * st.roots.len) } else { THRESHOLD };
+        st.collecting = false;
         crate::counters::cycle_run(candidates.len as u64, freed, crate::sys::now().saturating_sub(since));
     }
     // Releases while freeing may have found new candidates.
-    if state().roots.len >= THRESHOLD {
-        collect();
+    if state().roots.len >= state().limit {
+        collect(closes);
     }
 }
 
@@ -377,11 +434,35 @@ fn scan_black(root: *mut u8) {
     }
 }
 
-fn collect_white(root: *mut u8, white: &mut Blocks, stack: &mut Blocks) {
+/// Whether `root` is garbage that reaches an object to close: then all it
+/// reaches gets its references back. What is garbage and reaches none ends
+/// gray.
+fn keep_closing(root: *mut u8, stack: &mut Blocks) -> bool {
+    let mut found = false;
+    stack.push(root);
+    while let Some(b) = stack.pop() {
+        if found || color(b) != WHITE {
+            // Black: kept already, with all it reaches. Gray: reaches none.
+            continue;
+        }
+        // SAFETY: `b` is live, and its type information is the compiler's.
+        let info = unsafe { (*header(b)).info };
+        // SAFETY: as above.
+        found = !info.is_null() && unsafe { (*info).close.is_some() };
+        set_color(b, GRAY);
+        children(b, stack);
+    }
+    if found {
+        scan_black(root);
+    }
+    found
+}
+
+fn collect_garbage(root: *mut u8, garbage: u64, white: &mut Blocks, stack: &mut Blocks) {
     stack.push(root);
     while let Some(b) = stack.pop() {
         // SAFETY: `b` is live.
-        if color(b) != WHITE || unsafe { (*header(b)).count } & BUFFERED != 0 {
+        if color(b) != garbage || unsafe { (*header(b)).count } & BUFFERED != 0 {
             continue;
         }
         set_color(b, BLACK);
