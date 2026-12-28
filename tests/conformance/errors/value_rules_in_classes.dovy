@@ -4,8 +4,6 @@
 // A field that a rule of `init` reads does not change on its own, passed
 // `inout` through a class that holds the value either (24.1).
 
-import validation.{Range, Length}
-
 value I(k: Int, top: Int) {
     init { check(k <= top, "k is over") }
 }

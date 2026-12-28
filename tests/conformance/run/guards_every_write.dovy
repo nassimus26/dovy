@@ -7,7 +7,7 @@
 
 value Pt(x: Int, y: Int)
 
-class C(var g: Int = 1, var t: (Int, Int) = (1, 2), var v: Pt = Pt(1, 2), var l: List<Int> = [1], var m: Map<String, Int> = [:], var n: Pt? = Pt(3, 4)) {
+class C(pub var g: Int = 1, pub var t: (Int, Int) = (1, 2), pub var v: Pt = Pt(1, 2), pub var l: List<Int> = [1], pub var m: Map<String, Int> = [:], pub var n: Pt? = Pt(3, 4)) {
     set g(x) {
         print("g $x")
         require(x < 9, "g is $x")
@@ -34,7 +34,7 @@ class C(var g: Int = 1, var t: (Int, Int) = (1, 2), var v: Pt = Pt(1, 2), var l:
         field = x
     }
 
-    fun inside() {
+    pub fun inside() {
         var a = 0
         (g, a) = (7, 1)
         t.0 = 6
@@ -42,7 +42,7 @@ class C(var g: Int = 1, var t: (Int, Int) = (1, 2), var v: Pt = Pt(1, 2), var l:
         inc(&g)
     }
 
-    fun bump(): Int {
+    pub fun bump(): Int {
         v.y += 10
         return 5
     }

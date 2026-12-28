@@ -4,8 +4,6 @@
 // The constraints of a value held by a class (24.1) are checked when one of
 // its fields is passed `inout`, as they are for a value in a variable.
 
-import validation.{Range, Length}
-
 value I(k: Int, top: Int) {
     init { check(k <= top, "k is over") }
 }
