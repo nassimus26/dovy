@@ -131,6 +131,17 @@ pub(crate) fn totals() -> Totals {
     t.frees[0] = n[C::LargeFrees as usize];
     t.large_bytes = n[C::LargeAllocBytes as usize];
     t.large_freed_bytes = n[C::LargeFreeBytes as usize];
+    if crate::counts_live() {
+        // Freed for the program, and kept back by the leak check.
+        crate::freed::each_kept(|b| match class_of(b) {
+            Some(c) => t.frees[c] += 1,
+            None => {
+                t.frees[0] += 1;
+                // SAFETY: a block kept back came from the pool.
+                t.large_freed_bytes += unsafe { big_extent(b) }.1 as u64;
+            }
+        });
+    }
     t
 }
 

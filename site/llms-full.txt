@@ -970,6 +970,7 @@ Ada
 | `let p: Port = 0` | An error when you build |
 | `let p: Port = n` | Proved, or checked when the program runs |
 | `n is Port` | A test: `n` is a `Port` where it is true |
+| `Port -> open(n)` in a `match` | The same test: `n` is a `Port` in that arm |
 | `n as? Port` | `null` when the condition is false |
 
 `team[0]` needs no check, because a `Team` is never empty. A class cannot have a condition, but its fields can.
@@ -1110,6 +1111,31 @@ fun main() {
 ```text
 450
 Hello, ADA
+```
+
+It can ask for the condition of a type, by its name:
+
+```kotlin dovy
+type Port = Int where it in 1..65535
+
+fun open(n: Int): String
+    requires n is Port
+{
+    return "open $n"
+}
+
+fun main() {
+    let n = "8080".toInt() ?? 0
+    let door = match n {
+        Port -> open(n)
+        else -> "not a port"
+    }
+    print(door)
+}
+```
+
+```text
+open 8080
 ```
 
 After `requires name != null`, the body uses `name` as a `String`. `greet(null)` does not compile.
@@ -2601,7 +2627,7 @@ Operator overloading is part of the language. A type gets an operator by impleme
 - **Binary operator traits take the right operand and the result as parameters**, both defaulting to `Self`: `Add<Rhs = Self, Out = Self>`. A type may implement one several times with different right operands: `Mul<Matrix, Matrix>` and `Mul<f64, Matrix>`. `Out` is an output parameter (above), so `a * b` always selects exactly one implementation. The members of the implementations share a name (`mul`). Only the operator selects by the type of its right operand: where a type has several implementations, a direct call `m.mul(x)` is an error that says to write the operator or to name the trait ([4.7](https://dovy.cc/spec/04-type-members.md#47-extending-a-type)).
 - **The scalar may be on the left.** `2.0 * matrix` works when `f64` implements `Mul<Matrix, Matrix>`, which the package declaring `Matrix` is allowed to provide.
 - **Compound assignment** uses `AddAssign` if the type implements it, and otherwise means `a = a + b`. For value types the compiler performs that in place when the storage is not shared.
-- **`Ord` has one member**, `compare(other)`, and `a < b` on a type with `Ord` is `a.compare(b) < 0`, likewise the three others ([4.8](https://dovy.cc/spec/04-type-members.md#ordering-deriveord)). The floats are the exception: their operators follow IEEE 754 and their `compare` is the total order ([25.9](https://dovy.cc/spec/25-semantics.md#259-floating-point)).
+- **`Ord` has one member**, `compare(other)`, and `a < b` on a type with `Ord` is `a.compare(b) < 0`, likewise the three others ([4.8](https://dovy.cc/spec/04-type-members.md#ordering-deriveord)). A type that names `Ord` without writing `compare` is an error; `@Derive(Ord)` writes it from the fields. The floats are the exception: their operators follow IEEE 754 and their `compare` is the total order ([25.9](https://dovy.cc/spec/25-semantics.md#259-floating-point)).
 - **Element-wise comparison.** `Eq` and `Ord` return `Bool`. A type such as a tensor implements `Equal` and `Compare` instead, with its own result type, so `a < b` gives a tensor of booleans. A type implements one family or the other, never both.
 - **Several indices** form a tuple: `m[i, j]` calls `get((i, j))`. Ranges are valid indices, so `t[0..<3, .., 2]` is a slice.
 - There are no user-defined operator symbols, and precedence is fixed.
@@ -2701,7 +2727,7 @@ lazy let config = loadConfig()   // top-level: computed once, on first use
 - The word is required because run-time global initialization is where hidden costs and hidden order live: the first request that touches `config` pays for loading it, and a failure in `loadConfig` surfaces wherever that first use happens to be. `lazy` puts that fact at the declaration, with the same meaning it has on a field ([4.1](https://dovy.cc/spec/04-type-members.md#body-fields)). A failure in the initializer fails the first use, and every later use fails with the same message; it is never retried.
 - There is no top-level `var`. Global mutable state is a `shared class` instance or an `Atomic<T>` held in a top-level `lazy let`, so every access is synchronized by construction.
 - Fibers that read a `lazy let` while another computes it wait for it. An initializer that reads its own binding, directly or through another `lazy let`, fails at run time naming it. Values still held when `main` returns are released then, so their `close()` runs.
-- Status: `const` and `lazy let` are implemented. A cycle between `lazy let`s is found at run time, not yet at compile time; reading one while holding an object's lock is not yet counted as a possible park by the lock proofs of 11.6.
+- Status: `const` and `lazy let` are implemented. Two `lazy let`s whose values each need the other, through any functions, are a compile error, as two locks taken in both orders are (11.6, `errors/lazy_order.dovy`); one that is read while it is computed fails at run time.
 
 ## 3.3 Functions
 
@@ -4778,7 +4804,7 @@ urls.parMap { url ->
 
 Dovy compiles the whole program, so the compiler knows every method that takes an object lock and everything each one calls. It uses that to turn the two classic failures of monitors from run-time surprises into compile errors.
 
-**1. No parking while holding a lock.** The compiler infers, for every function, whether it may park: whether it can reach I/O, `sleep`, `await`, the end of a block that started a task, a channel, a `waitUntil` made while another object's lock is held, or a foreign call marked as blocking. Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through `any Trait` may park if any implementation may; a call through a function value, made here or by a function the value is given to, may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it, and `any Event` only for itself; a lambda written in the call of a method runs under the lock of that method when the method may call it, and not when it only keeps it). A method or a property of a `shared class` that holds the object's lock and may park is a compile error, with the call path that parks:
+**1. No parking while holding a lock.** The compiler infers, for every function, whether it may park: whether it can reach I/O, `sleep`, `await`, the end of a block that started a task, a channel, a `waitUntil` made while another object's lock is held, or a foreign call marked as blocking. Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through `any Trait` may park if any implementation may; a call through a function value, made here or by a function the value is given to, may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it, and `any Event` only for itself; a lambda written in the call of a method runs under the lock of that method when the method may call it, and not when it only keeps it). One case is not followed: a function value that a locked method puts in a collection and whose elements it gives to another function value, as in `[f].forEach(h)`. If it parks there, the object's lock stays held until it is done, and the other fibers that need the lock wait. A method or a property of a `shared class` that holds the object's lock and may park is a compile error, with the call path that parks:
 
 ```kotlin dovy
 shared class Cache(client: HttpClient) {

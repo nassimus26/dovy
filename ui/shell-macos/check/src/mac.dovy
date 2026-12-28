@@ -28,7 +28,20 @@ internal const OPTION: u64 = 0x80000
 internal const SHIFT: u64 = 0x20000
 internal const CONTROL: u64 = 0x40000
 
-internal type MouseEvent = @Convention(C) (Id, Id, u64, u64, i64, Id, i64, i64, f64, f64, f64, f32) -> Id
+internal type MouseEvent = @Convention(C) (
+    Id,
+    Id,
+    u64,
+    u64,
+    i64,
+    Id,
+    i64,
+    i64,
+    f64,
+    f64,
+    f64,
+    f32
+) -> Id
 internal type KeyEvent = @Convention(C) (Ptr<Unit>?, u32, u8) -> Id
 internal type KeyText = @Convention(C) (Id, u64, Ptr<u8>?) -> Unit
 internal type KeyFlags = @Convention(C) (Id, u64) -> Unit
@@ -47,6 +60,10 @@ internal type Register = @Convention(C) (Id) -> Unit
 internal type AxApp = @Convention(C) (c.Int) -> Id
 internal type AxGet = @Convention(C) (Id, Id, Ptr<u8>) -> i32
 internal type AxNames = @Convention(C) (Id, Ptr<u8>) -> i32
+internal type WindowPicture = @Convention(C) (f64, f64, f64, f64, u32, u32, u32) -> Id
+internal type PictureSide = @Convention(C) (Id) -> u64
+internal type MakeCanvas = @Convention(C) (Ptr<u8>, u64, u64, u64, u64, Id, u32) -> Id
+internal type DrawPicture = @Convention(C) (Id, f64, f64, f64, f64, Id) -> Unit
 internal type ImpO = @Convention(C) (Id, Id) -> Id
 internal type ImpPair = @Convention(C) (Id, Id) -> Pair
 internal type ImpWord = @Convention(C) (Id, Id) -> u64
@@ -122,7 +139,22 @@ internal class Mac(internal let rt: Objc) {
     internal fun mouse(win: Id, kind: u64, x: f64, y: f64, flags: u64 = 0): Id = unsafe {
         let call = msg.cast<MouseEvent>().read()
         let n = i64(rt.getU(win, "windowNumber"))
-        call(rt.cls("NSEvent"), rt.sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), kind, flags, n, null, 0, 1, x, y, 0, 1)
+        call(
+            rt.cls("NSEvent"),
+            rt.sel(
+                "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+            ),
+            kind,
+            flags,
+            n,
+            null,
+            0,
+            1,
+            x,
+            y,
+            0,
+            1,
+        )
     }
 
     // A press of the key `code` that types `text`, with `flags`; made, not
@@ -311,6 +343,35 @@ internal class Mac(internal let rt: Objc) {
         let get = loaded("AXUIElementCopyActionNames").cast<AxNames>().read()
         let _ = get(el, out)
         self.items(out.cast<Ptr<Unit>?>().read()).map { rt.text(it) }
+    }
+
+    // What the window server shows of this window, title bar included, at
+    // the density of its screen: its width and height in pixels, and red,
+    // green, blue and alpha in sRGB. A program needs no permission for its
+    // own windows.
+    internal fun shown(win: Id): (Int, Int, List<u8>)? {
+        let space = (rt.colorSpace ?? return null)
+        return unsafe {
+            let take = loaded("CGWindowListCreateImage").cast<WindowPicture>().read()
+            // CGRectNull, this window alone, without its shadow.
+            let far = 1.0 / 0.0
+            let picture = take(far, far, 0, 0, 8, u32(rt.getU(win, "windowNumber")), 1) ?? return null
+            let across = loaded("CGImageGetWidth").cast<PictureSide>().read()
+            let width = across(picture)
+            let down = loaded("CGImageGetHeight").cast<PictureSide>().read()
+            let height = down(picture)
+            let size = Int(width * height * 4)
+            let pixels = calloc(u64(size), 1) ?? fail("out of memory")
+            let make = loaded("CGBitmapContextCreate").cast<MakeCanvas>().read()
+            let canvas = make(pixels, width, height, 8, width * 4, space(rt.srgbName), 1)
+            let draw = loaded("CGContextDrawImage").cast<DrawPicture>().read()
+            draw(canvas, 0, 0, f64(width), f64(height), picture)
+            var out: List<u8> = []
+            for i in 0..<size {
+                out.add(pixels.offset(i).read())
+            }
+            (Int(width), Int(height), out)
+        }
     }
 
     // Answers the next modal dialog as `how` says, once it has been up for

@@ -348,6 +348,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var memberVis: Map<Int, Map<String, Vis>> = [:]
     // The clauses to read once every type has its fields, and whether each
     // has.
+    // What each condition of the program is made of: what its alias writes
+    // after `where`, after those of the alias it names.
+    internal var condParts: Map<Int, List<CondPart>> = [:]
     internal var unreadClauses: List<UnreadClauses> = []
     internal var unreadConds: List<UnreadCond> = []
     var fieldsKnown: Bool = false
@@ -496,6 +499,18 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal fun preludeTrait(name: String): Int {
         let found = prelude.items[name] ?? return -1
         return if found.kind == TRAIT then found.id else -1
+    }
+
+    // `Ord`, whose `compare` has a body for numbers and text only: a type
+    // that names the trait writes its own.
+    fun isOrd(t: Int): Bool = t == preludeTrait("Ord")
+
+    fun orderHelp(t: Int, me: Type, before: String): String {
+        if not isOrd(t) {
+            return ""
+        }
+        let shown = program.types.show(me, program.names())
+        return "write `${before}fun compare(other: $shown): Int`; where the fields give the order, `@Derive(Ord)` replaces `: Ord`"
     }
 
     // The prelude's type of that name, which the compiler knows, or -1.
@@ -2163,7 +2178,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     funcs.add(mine.id)
                     continue
                 }
-                if member.required {
+                if member.required or isOrd(tr.id) {
                     missing.add("`${member.name}`")
                 } else if mine == null {
                     names[member.name] = Member(defaultKind(member), member.func)
@@ -2172,7 +2187,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
             if missing.count > 0 {
                 let s = if missing.count == 1 then "" else "s"
-                problem(file, tree, named, "`${def.name}` does not implement the member$s ${missing.join(", ")} that `${program.traits[tr.id].name}` requires")
+                problem(file, tree, named, "`${def.name}` does not implement the member$s ${missing.join(", ")} that `${program.traits[tr.id].name}` requires", orderHelp(tr.id, selfOf(id), ""))
             }
             impls.add(Impl(tr, funcs, conds))
         }
@@ -4351,7 +4366,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         f.known = true
                     }
                     funcs.add(imp)
-                } else if member.required {
+                } else if member.required or (isOrd(tr.id) and not defaults.contains(member.name)) {
                     missing.add(member.name)
                     funcs.add(member.func)
                 } else {
@@ -4376,7 +4391,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     list.add("`$m`")
                 }
                 let s = if missing.count == 1 then "" else "s"
-                problem(file, tree, at, "`${def.name}` does not implement the member$s ${list.join(", ")} that `${t.name}` requires")
+                problem(file, tree, at, "`${def.name}` does not implement the member$s ${list.join(", ")} that `${t.name}` requires", orderHelp(tr.id, me, "override "))
             }
             var first = true
             for s in withSupers(tr, me) {

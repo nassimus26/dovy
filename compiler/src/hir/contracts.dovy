@@ -95,7 +95,7 @@ internal value FieldFound(
 )
 
 // A name of a clause, or a field reached from one.
-value ReachedPart(param: Int, path: List<Int>, ty: Type, name: String)
+internal value ReachedPart(param: Int, path: List<Int>, ty: Type, name: String)
 
 // What a clause gives a predicate: a parameter, by its position, the
 // result, -1, or `number`, -2.
@@ -113,6 +113,9 @@ pub class ClauseCall(
 ) {
     pub var file = -1
     pub var func = -1
+    // The type a clause asks for, `xs is Sorted`, whose condition calls it,
+    // or "".
+    pub var of = ""
     // Whether `func` was looked for.
     internal var isRead = false
 }
@@ -212,15 +215,18 @@ internal const COUNTED: List<String> = ["List", "Map", "Set"]
 // the types of `COUNTED`, `adtOf` gives the declaration of a type, and
 // `fieldOf` its field of a name; without it, no type has a field to read.
 internal class ClauseReader(
-    tree: Tree,
-    params: List<Param>,
-    counted: List<Int>,
-    adtOf: (Type) -> Int,
-    fieldOf: (Type, String) -> FieldFound = { t: Type, _: String -> FieldFound(-1, t) },
-    kindAt: (Type, Int) -> KindFound = { _: Type, _: Int -> KindFound(-1, UNIT, "a clause cannot ask this here") },
-    enumOf: (Type) -> Int = { _: Type -> -1 },
-    ownEq: (Int) -> Bool = { _: Int -> false },
-    nameOf: (Int, Int) -> (String, Bool) = { _: Int, _: Int -> ("", false) },
+    internal tree: Tree,
+    internal params: List<Param>,
+    internal counted: List<Int>,
+    internal adtOf: (Type) -> Int,
+    internal fieldOf: (Type, String) -> FieldFound = { t: Type, _: String -> FieldFound(-1, t) },
+    internal kindAt: (Type, Int, Bool) -> KindFound = { _: Type, _: Int, _: Bool -> KindFound(-1, UNIT, "a clause cannot ask this here") },
+    internal enumOf: (Type) -> Int = { _: Type -> -1 },
+    internal ownEq: (Int) -> Bool = { _: Int -> false },
+    internal nameOf: (Int, Int) -> (String, Bool) = { _: Int, _: Int -> ("", false) },
+    // What reads a part of the condition of a type, which sees what its file
+    // does.
+    internal readerFor: (CondPart) -> ClauseReader? = { _: CondPart -> null },
 ) {
     // Why the clause is refused, and where: the first reason found.
     pub var at = -1
@@ -235,7 +241,14 @@ internal class ClauseReader(
     // An `inout` parameter is what it held on entry, with no `old`.
     internal var entry = false
     // Inside `old(...)`.
-    var isOld = false
+    internal var isOld = false
+    // While the condition of a type is read, what `it` stands for, with the
+    // type and its file.
+    internal var it: ReachedPart? = null
+    internal var itOf = ""
+    internal var itFile = -1
+    // The conditions of types being read, each inside the one before.
+    internal var asking: List<Int> = []
     let numbers: CondReader = CondReader(tree)
 
     // The clause `node`. `ret` is the function's result type, when it is
@@ -343,7 +356,7 @@ internal class ClauseReader(
                 return notSaid(node, "this is not a condition")
             }
             let said = kindAsked(parts[0], parts[1], false) ?? return null
-            return if ops.contains(Kind.NOT_KW) then ClauseSaid.Not(said) else said
+            return if ops.contains(Kind.NOT_KW) then contrary(node, said) else said
         }
         if kind != Kind.BIN_EXPR {
             if isPath(node) and reached(node, node) == null {
@@ -416,7 +429,7 @@ internal class ClauseReader(
         if not isPlain or parts.count > 2 {
             return notCalled(node, "`${written(node)}` is not a call of a function by its name")
         }
-        if words.count == 2 and (words[0] == "result" or params.any({ p -> p.name == words[0] })) {
+        if words.count == 2 and it == null and (words[0] == "result" or params.any({ p -> p.name == words[0] })) {
             return notCalled(node, "`$name` is a member of a value, and a clause calls a function")
         }
         var given: List<ClauseArg> = []
@@ -429,6 +442,10 @@ internal class ClauseReader(
             let n = numbers.number(e)
             if n != null {
                 given.add(ClauseArg(-2, n))
+                continue
+            }
+            if it != null {
+                given.add(self.givenIt(e) ?? return null)
                 continue
             }
             let word = tree.textOf(e)
@@ -449,7 +466,10 @@ internal class ClauseReader(
             }
             given.add(ClauseArg(at))
         }
-        calls.add(ClauseCall(name, node, tree.starts[node], tree.ends[node], given))
+        let call = ClauseCall(name, node, tree.starts[node], tree.ends[node], given)
+        call.file = itFile
+        call.of = itOf
+        calls.add(call)
         return ClauseSaid.Call(calls.count - 1)
     }
 
@@ -514,31 +534,34 @@ internal class ClauseReader(
         return enumOf(ty) >= 0
     }
 
-    // Whether `it` is the variant or of the type that `what` names, after
+    // Whether `of` is the variant or of the type that `what` names, after
     // `is` or, with `equals`, after `==`.
-    fun kindAsked(it: Int, what: Int, equals: Bool): ClauseSaid? {
-        let ty = (if isNamed(it) then typeOf(it) else null) ?? {
-            yesOrNo(it, Asks.Flag)
+    fun kindAsked(of: Int, what: Int, equals: Bool): ClauseSaid? {
+        let ty = (if isNamed(of) then typeOf(of) else null) ?? {
+            yesOrNo(of, Asks.Flag)
             return null
         }
         if ty.kind == TypeKind.Error {
-            return yes(yesOrNo(it, Asks.Flag))
+            return yes(yesOrNo(of, Asks.Flag))
         }
-        let name = written(it)
+        let name = written(of)
         if ty.kind == TypeKind.Nullable and enumOf(ty) >= 0 {
-            refuse(it, "`$name` may be null", "a clause asks for the variant of a value that is never null")
+            refuse(of, "`$name` may be null", "a clause asks for the variant of a value that is never null")
             return null
         }
         if equals and isNamed(what) and typeOf(what) != null {
-            return notSaid(it, "a clause compares a value of an enum with one of its variants, not with another value")
+            return notSaid(of, "a clause compares a value of an enum with one of its variants, not with another value")
         }
-        let found = kindAt(ty, what)
+        let found = kindAt(ty, what, equals)
         if found.why != "" {
             refuse(what, found.why, if found.help == "" then CLAUSE_HELP else found.help)
             return null
         }
+        if not found.parts.isEmpty {
+            return self.meets(of, what, found)
+        }
         if found.variant < 0 {
-            return yes(yesOrNo(it, if found.ty.kind == TypeKind.Error then Asks.Flag else Asks.Is(found.ty)))
+            return yes(yesOrNo(of, if found.ty.kind == TypeKind.Error then Asks.Flag else Asks.Is(found.ty)))
         }
         let adt = enumOf(ty)
         let (variant, isAlone) = nameOf(adt, found.variant)
@@ -546,7 +569,7 @@ internal class ClauseReader(
             refuse(what, "a clause does not call the `==` of an enum", "write `$name is $variant`")
             return null
         }
-        let at = yesOrNo(it, Asks.Variant)
+        let at = yesOrNo(of, Asks.Variant)
         return if at < 0 then null else ClauseSaid.Case(at, adt, found.variant)
     }
 
@@ -596,6 +619,10 @@ internal class ClauseReader(
             return if countNamed(of) != "" or found.index < 0 then null else found.ty
         }
         let name = tree.textOf(node)
+        let of = it
+        if of != null {
+            return if name == "it" then of.ty else null
+        }
         for p in params {
             if p.name == name {
                 return if p.isLazy then null else p.ty
@@ -760,7 +787,7 @@ internal class ClauseReader(
     }
 
     // Whether `node`, which is `old(inner)`, says something here.
-    fun mayBeOld(node: Int, inner: Int): Bool {
+    internal fun mayBeOld(node: Int, inner: Int): Bool {
         if not ensures {
             refuse(node, "a `requires` is read on entry, where `old` says nothing more", "write `${written(inner)}`")
             return false
@@ -924,7 +951,7 @@ internal class ClauseReader(
         )
     }
 
-    fun notReached(node: Int, what: String, how: String): ReachedPart? {
+    internal fun notReached(node: Int, what: String, how: String): ReachedPart? {
         refuse(node, what, how)
         return null
     }
@@ -961,7 +988,7 @@ internal class ClauseReader(
 
     // The parameter or the result `node` names, or the field it reads, in
     // `whole`.
-    fun reached(node: Int, whole: Int): ReachedPart? {
+    internal fun reached(node: Int, whole: Int): ReachedPart? {
         let base = tree.firstNode(node)
         if tree.kinds[node] == Kind.FIELD_EXPR and base >= 0 {
             let of = reached(base, whole) ?? return null
@@ -984,6 +1011,10 @@ internal class ClauseReader(
             return ReachedPart(of.param, path, found.ty, name)
         }
         let name = tree.textOf(node)
+        let of = it
+        if of != null {
+            return if name == "it" then of else notReached(whole, "`$name` is not `it`", CLAUSE_HELP)
+        }
         for i in 0..<params.count {
             let p = params[i]
             if p.name != name {
@@ -1059,16 +1090,21 @@ extend Collector {
             let it = Param("it", cond.ty, -1, false, false, false)
             let within = UnreadClauses(0, u.file, u.tree, u.expr, true, null, -1)
             let reader = readerOf(within, [it])
+            reader.asking = [u.at]
             let clause = reader.readCondition(u.expr)
             if u.first >= 0 {
                 cond.sums = program.conds[u.first].sums
             }
             if clause != null and clause.named.isEmpty {
                 problem(u.file, u.tree, u.expr, "this condition names no field of `it`", FIELDS_UNREAD)
+            } else if clause != null and not clause.calls.isEmpty {
+                problem(u.file, u.tree, u.expr, "this condition calls the predicate of another type", FIELDS_UNREAD)
             } else if clause != null {
                 cond.sums.add(clause)
             } else {
                 problem(u.file, u.tree, reader.at, reader.why, if reader.help == CLAUSE_HELP then FIELDS_UNREAD else reader.help)
+                // Said once, not again by each clause that asks for it.
+                condParts[u.at] = []
             }
         }
     }
@@ -1087,7 +1123,11 @@ extend Collector {
             if me != null {
                 params.add(me)
             }
+            // A type a clause names sees the type parameters of the function.
+            let outer = scope
+            scope = program.funcs[u.func].generics
             let clauses = self.contractOf(u, params)
+            scope = outer
             if not clauses.isEmpty {
                 program.contracts[u.func] = clauses
             }
@@ -1233,13 +1273,14 @@ extend Collector {
             countedTypes(),
             { t: Type -> types.adtOf(t) },
             { t: Type, name: String -> self.clauseField(u, t, name) },
-            { t: Type, at: Int -> self.kindAt(u, t, at) },
+            { t: Type, at: Int, equals: Bool -> self.kindAt(u, t, at, equals) },
             { t: Type -> self.enumOf(types.inner(t) ?? t) },
             { adt: Int -> self.ownEq(adt) },
             { adt: Int, n: Int ->
                 let v = program.adts[adt].variants[n]
                 (v.name, v.fields.isEmpty)
             },
+            { p: CondPart -> self.readerOf(UnreadClauses(0, p.file, p.tree, p.node, true, null, -1), params) },
         )
     }
 
@@ -1289,7 +1330,9 @@ extend Collector {
             let clause = reader.read(node, ensures, u.ret)
             if clause != null {
                 for c in clause.calls {
-                    c.file = file
+                    if c.file < 0 {
+                        c.file = file
+                    }
                 }
                 out.add(clause)
             } else {

@@ -242,8 +242,17 @@ extend Collector {
         if set.intersect(reach).isEmpty() {
             problem(a.file, a.tree, expr, "no value meets the condition of `${a.name}`", "a type nothing can have is not useful; check the bounds")
         }
-        program.conds.add(TypeCond(a.name, text, subject, set, form, t, bounds, opaque, sums))
-        return program.conds.count - 1
+        return addCond(TypeCond(a.name, text, subject, set, form, t, bounds, opaque, sums), a, expr, inherited)
+    }
+
+    // Adds `cond`, which `expr` writes over the condition `inherited`.
+    fun addCond(cond: TypeCond, a: AliasDecl, expr: Int, inherited: Int): Int {
+        let id = program.conds.count
+        program.conds.add(cond)
+        var parts = condParts[inherited] ?? []
+        parts.add(CondPart(a.file, a.tree, expr))
+        condParts[id] = parts
+        return id
     }
 
     // The condition `expr` of the alias `a` on a value, read once its type
@@ -255,9 +264,9 @@ extend Collector {
             text = "${program.conds[first].text} and $text"
             opaque = program.conds[first].opaque
         }
-        program.conds.add(TypeCond(a.name, text, OF_FIELDS, allNumbers(), Form.All([]), t, null, opaque))
-        unreadConds.add(UnreadCond(program.conds.count - 1, first, a.file, a.tree, expr))
-        return program.conds.count - 1
+        let id = addCond(TypeCond(a.name, text, OF_FIELDS, allNumbers(), Form.All([]), t, null, opaque), a, expr, first)
+        unreadConds.add(UnreadCond(id, first, a.file, a.tree, expr))
+        return id
     }
 
     // What a condition on a `t` speaks of.
@@ -332,8 +341,7 @@ extend Collector {
             opaque = first.opaque
         }
         opaque.add(clause)
-        program.conds.add(TypeCond(a.name, text, subjectOf(t), set, form, t, bounds, opaque, sums))
-        return program.conds.count - 1
+        return addCond(TypeCond(a.name, text, subjectOf(t), set, form, t, bounds, opaque, sums), a, expr, inherited)
     }
 
     // The type written at `node`. `selfAdt` is what `Self` means, or -1.

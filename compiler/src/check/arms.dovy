@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An arm of a `match` that names a type with a condition (chapter 32.8),
+// `Sorted ->`, `is Full<Int> ->` or `Some(Name) ->`: the test that the value
+// meets the condition is a guard of the arm. The ranges of an integer,
+// `Port ->`, are a pattern of their own (`pattern.dovy`). It follows
+// crates/dovy_hir/src/check/arms.rs of the compiler written in Rust.
+
+import types.{BOOL, Type}
+import syntax.{Kind}
+import hir.{ITEM_ALIAS}
+
+// A test that a pattern leaves to the guard of its arm: `local` holds the
+// value.
+internal value ArmTest(internal local: Int, internal cond: Int, internal start: Int, internal end: Int)
+
+extend BodyCk {
+    // The pattern of `node`, a value of the type `t` that meets the
+    // condition `c` of the type `to`, held by `bound` or by a name of its
+    // own. -1 where no guard can test it, beside `|` or after `is`.
+    internal fun armCondition(node: Int, t: Type, to: Type, c: Int, bound: Int, start: Int, end: Int): Int {
+        if not readsArm {
+            return -1
+        }
+        if not self.conditionFits(t, to, c, start, end) {
+            return self.simplePat(P_WILD, t, node)
+        }
+        let local = if bound >= 0 then bound else self.temp(t)
+        armTests.add(ArmTest(local, c, start, end))
+        let p = self.allocPat(P_BIND, t, tree.starts[node], tree.ends[node])
+        p.a = local
+        return self.patId()
+    }
+
+    // `is Sorted ->` or `ys is Sorted ->`, a condition `c` of the type `to`,
+    // in the arm of a value of the type `t`.
+    internal fun conditionArm(node: Int, t: Type, to: Type, c: Int, binds: Binds): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let inner = types.inner(t)
+        if inner != null {
+            let sub = conditionArm(node, inner, to, c, binds)
+            let some = self.allocPat(P_SOME, t, start, end)
+            some.a = sub
+            return self.patId()
+        }
+        var bound = -1
+        let n = self.nameNode(node)
+        if n >= 0 {
+            bound = self.bind(tree.textOf(n), to, tree.starts[n], binds)
+            if bound < 0 {
+                return self.simplePat(P_WILD, t, node)
+            }
+        } else {
+            let ranges = self.conditionPattern(c, to, t, node, start, end)
+            if ranges >= 0 {
+                return ranges
+            }
+        }
+        let p = armCondition(node, t, to, c, bound, start, end)
+        return if p >= 0 then p else self.simplePat(P_WILD, t, node)
+    }
+
+    // The condition of the alias `name`, when it has one and no type
+    // parameters, or -1.
+    internal fun conditionOf(name: String): Int {
+        let found = ck.cx.lookup(file, name) ?? return -1
+        if found.kind != ITEM_ALIAS {
+            return -1
+        }
+        ck.cx.aliasType(found.id)
+        return if ck.cx.aliasIsGeneric(found.id) then -1 else ck.cx.aliasCond(found.id)
+    }
+
+    // The guard of the arm whose pattern is `p`: its `tests`, then the one
+    // `written`, or -1. A test of the whole subject reads the variable
+    // `subject`, so that the body knows it of that variable.
+    internal fun armGuard(tests: List<ArmTest>, p: Int, subject: Int, written: Int): Int {
+        var guard = -1
+        for t in tests {
+            var from = t.local
+            if subject >= 0 and body.pats[p].kind == P_BIND and body.pats[p].a == t.local {
+                let all = body.pats[p]
+                all.kind = P_WILD
+                all.a = -1
+                from = subject
+            }
+            let read = self.alloc(E_LOCAL, body.locals[t.local].ty, t.start, t.end)
+            read.a = from
+            let test = self.meetsTest(body.exprs.count - 1, t.cond, t.start, t.end)
+            guard = both(guard, test)
+        }
+        return both(guard, written)
+    }
+
+    fun both(a: Int, b: Int): Int {
+        if a < 0 or b < 0 {
+            return if a < 0 then b else a
+        }
+        let e = self.alloc(E_LOGIC, BOOL, body.exprs[a].start, body.exprs[b].end)
+        e.a = a
+        e.b = b
+        e.c = 0
+        return body.exprs.count - 1
+    }
+}
