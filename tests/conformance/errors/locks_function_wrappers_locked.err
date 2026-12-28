@@ -1,0 +1,10 @@
+error: lock-order cycle: `Shelf` → `Store` → `Shelf`
+  --> locks_function_wrappers_locked.dovy:33:5
+   |
+33 |     g({ _ = store.hit() })
+   |     ^
+   |
+help: main holds Shelf and calls Store.hit
+Store.fill holds Store and calls Shelf.hit
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+error: could not compile `locks_function_wrappers_locked`: 1 error

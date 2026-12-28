@@ -100,9 +100,11 @@ sh bench/ai/gpu/run.sh
 
 It builds what it needs and prints one table; `PYTHON` names a Python with
 torch. The losses Dovy prints on the GPU and on the CPU must agree: both
-start from the same parameters. It has not been run on a real GPU yet.
+start from the same parameters. On a Mac, `gpu/compare.py` runs each model in
+a process of its own beside PyTorch, in `f32` and in mixed precision, with the
+peak memory, and `gpu/mixed.dovy` times single products in both.
 
-The CPU was the first target; the GPU's numbers follow when a machine with one has run it.
+The CPU was the first target; Metal's numbers are in `bench/results/2026-12-28-gpu-mixed-macos-arm64.md`, and CUDA's follow when a machine with one has run it.
 The results are published with the cases Dovy loses.
 
 ---

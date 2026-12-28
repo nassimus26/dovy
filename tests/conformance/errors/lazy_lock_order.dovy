@@ -1,0 +1,23 @@
+// A `lazy let` computed with the lock of an object, and read by a method that
+// holds that lock: each fiber would wait for the other (chapter 11.6).
+shared class Prices {
+    var n: Int = 0
+
+    pub fun load(): Int {
+        n += 1
+        return n
+    }
+
+    pub fun total(): Int {
+        n += 1
+        return n + base
+    }
+}
+
+lazy let prices: Prices = Prices()
+lazy let base: Int = prices.load() * 10
+
+fun main() {
+    async { print(base) }
+    async { print(prices.total()) }
+}
