@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// What a field of a type with a condition refuses (32.2), and where such a
-// type is not checked yet: as a part of the type of a field (32.16).
+// What a field of a type with a condition refuses (32.2), and types with a
+// condition inside the type of a field.
 type Port = Int where 1 <= it and it <= 65535
 type NonEmpty = List<Int> where it.count > 0
 

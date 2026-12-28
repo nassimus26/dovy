@@ -88,6 +88,9 @@ extend BodyCk {
     // or a field of this type, a call that ensures it.
     internal fun meetsAlready(e: Int, c: Int): Bool {
         let x = body.exprs[e]
+        if knownOf[e] == c {
+            return true
+        }
         if x.kind == E_LOCAL {
             return met.any { m -> m.local == x.a and m.cond == c }
         }

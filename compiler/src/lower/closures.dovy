@@ -73,6 +73,9 @@ internal fun lambdaOfLocals(body: Body): List<Int> {
             k += 1
         }
     }
+    for (l, id) in body.lateLocals {
+        out[l] = id
+    }
     return out
 }
 

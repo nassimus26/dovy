@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Conditions inside types (chapter 32.2): the elements of a `List<Port>`,
+// the value of a `Port?`, what a `(Port) -> Int` takes and an
+// `(Int) -> Port` gives, in parameters, results, fields and variables.
+
+type Port = Int where it >= 1 and it <= 65535
+type Low = Int where it >= 1 and it <= 1023
+
+enum Bad { NotOne(text: String) }
+
+class Server(pub let ports: List<Port>, pub var main: Port?)
+value Pair<A, B>(a: A, b: B)
+
+trait Source {
+    fun ports(): List<Port>
+    fun use(f: (Port) -> Int): Int
+}
+
+class Fixed(let one: Port) : Source {
+    fun ports(): List<Port> = [one]
+    fun use(f: (Port) -> Int): Int = f(one)
+}
+
+fun number(p: Port): Int = p
+
+fun parse(text: String): Result<Port, Bad> {
+    let n = text.toInt()
+    if n != null and n >= 1 and n <= 65535 {
+        return Ok(n)
+    }
+    return Err(Bad.NotOne(text))
+}
+
+fun both(a: String, b: String): Result<Int, Bad> {
+    let x = parse(a)?
+    let y = parse(b)?
+    return Ok(number(x) + number(y))
+}
+
+fun plus(n: Int): (Port) -> Port = { p -> if p + n <= 65535 and p + n >= 1 { p + n } else { p } }
+
+fun main() {
+    match parse("80") {
+        Ok(p) -> print(number(p))
+        Err(e) -> print("bad")
+    }
+    print(both("80", "443").ok() ?? 0)
+    print(both("80", "0").ok() ?? 0)
+    let s = Server([80, 443], null)
+    for p in s.ports { print(number(p)) }
+    s.main = s.ports.first
+    if s.main != null { print("some") }
+    let named: Map<String, Port> = ["http": 80, "https": 443]
+    let h = named["http"]
+    if h != null { print(number(h)) }
+    for (k, v) in named { print("$k ${number(v)}") }
+    let f: any Source = Fixed(22)
+    print(f.ports())
+    print(f.use({ it * 2 }))
+    let g: (Port) -> Int = number
+    print(g(5))
+    print(plus(3)(80))
+    let low: List<Low> = [1, 2]
+    let ports: List<Port> = low
+    print(ports)
+    let sorted = ports.sorted()
+    print(sorted)
+    let big = ports.filter { it > 1 }
+    for p in big { print(number(p)) }
+    let checked: List<Port> = [3, 4].map { Port(it) }
+    print(checked)
+    let deferred: List<Port>
+    if checked.count > 1 { deferred = checked } else { deferred = [] }
+    print(deferred.count)
+    let one = checked.find { it > 3 } ?? 9
+    print(number(one))
+}
