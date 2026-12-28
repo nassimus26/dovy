@@ -31,10 +31,16 @@ subprocess.run(['python3',f'{D}/addcues.py','preview.srt','99999','0',
  cue('gone','less','less',g,'Fewer tests at run time means faster execution.')],check=True)
 x=96.2+T["meet"]["frames"]/30-13.7+L-172/30     # "Modern ideas. One language." stays 1.4 s longer
 subprocess.run(['python3',f'{D}/addcues.py','preview.srt',str(x-0.1),'1.4'],check=True)
-y=x-96.2+1.4+175.3; d=T["tools"]["frames"]/30-176/30     # the sentence on the tools, said again with "and many others"
+z=x-96.2+1.4+146.2; o=T["locks"]["frames"]/30-192/30     # "Beyond type checks."
+subprocess.run(['python3',f'{D}/replacecue.py','preview.srt',str(z),str(z+192/30),str(T["locks"]["frames"]/30),
+ cue('locks','trace','trace',z,'The compiler even traces how your code\ntakes its locks.')],check=True)
+subprocess.run(['python3',f'{D}/addcues.py','preview.srt','99999','0',
+ cue('locks','cycle','cycle',z,'Two methods that take the same locks in opposite\norders can freeze your program.'),
+ cue('locks','stop','stop',z,'Dovy refuses to compile that, shows the cycle,\nand tells you how to fix it.')],check=True)
+y=o+x-96.2+1.4+175.3; d=T["tools"]["frames"]/30-176/30     # the sentence on the tools, said again with "and many others"
 subprocess.run(['python3',f'{D}/replacecue.py','preview.srt',str(y),str(y+176/30),str(T["tools"]["frames"]/30),
  cue('tools','keep','keep',y,'And because you keep your tools: NumPy, pandas,\nSciPy, matplotlib, Jupyter, and many others.')],check=True)
-e=d+1.4+594.333333+T["meet"]["frames"]/30-13.7+L-172/30
+e=o+d+1.4+594.333333+T["meet"]["frames"]/30-13.7+L-172/30
 subprocess.run(['python3',f'{D}/addcues.py','preview.srt','99999','0',
  cue('close','read','smart',e,'Readable code. Smart compiler.'),
  cue('close','speed','eco',e,'Native speed. Large ecosystem.'),

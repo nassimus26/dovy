@@ -466,6 +466,9 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   "Debuggable annotations" the breakpoint on an annotation, shown a little later (the owner found that almost no other
   language offers it). "Tests see private fields" and "Compile-checked SQL" are
   the owner's. The owner refused "Databases kept in sync": the list is for language features.
+- "Beyond type checks." is a new scene (389 frames in place of 146.200-152.600; the owner found the circle with three dots
+  empty): two `shared class` methods that call each other's class, the cycle drawn between the two locks, and the error
+  that `dovy check` prints for them (its two lines of help that name the calls are left out).
 - "Why Dovy for math and data?" ends on "Jupyter, and many others." with one more chip, "… others" (the owner: the list
   must not feel limited). The whole last sentence is voiced again: 190 frames in place of 175.300-181.167.
 - The closing slide gains "Smart compiler." (the owner's request) and is drawn again: 223 frames in place of
@@ -481,10 +484,10 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   ```bash
   python make_smart.py MODELS WORK 1.0837
   python plate_smart.py Dovy-Presentation.mp4 WORK/plate_smart.png
-  node film_smart.mjs WORK meet          # then proof, needs, gone, ideas, tools, close
+  node film_smart.mjs WORK meet          # then proof, needs, gone, ideas, locks, tools, close
   python clip_smart.py WORK/meet clip-meet.mov Dovy-Presentation.mp4 GAPS WORK/smart-meet.wav 0.5
   python cutmulti.py Dovy-Presentation.mp4 OUT.mp4 13.4-27.1=clip-meet.mov 83.033333-96.2=clip-smart.mov \
-    175.3-181.166667=clip-tools.mov 594.333333-599.766667=clip-close.mov
+    146.2-152.6=clip-locks.mov 175.3-181.166667=clip-tools.mov 594.333333-599.766667=clip-close.mov
   (cd WORK && python SCENES/subs_smart.py)      # writes preview.srt
   ```
 
@@ -492,10 +495,10 @@ compiler and keeps every earlier idea. Desktop first; the mobile video waits for
   [197.95,199.05],[207.7,208.8],[462.5,463.6]]`. `clip-smart.mov` is proof, needs, gone and ideas joined with ffmpeg's concat.
   `ideas_smart.py VIDEO WORK plate` before filming `ideas` writes its background, and `ideas_smart.py VIDEO WORK` after
   it makes `WORK/ideas-all`, the frames of `clip-ideas.mov`: the title of the published slide is 10 px higher from the
-  slide's first frame. `plate_tools.png` and `plate_tools_end.png` are the published frames at 175.3 and 180.7 s (`tools` has its voice at 0.2, not 0.5); the sound of `clip-ideas.mov` has no VOICE and
+  slide's first frame. `plate_tools.png` and `plate_tools_end.png` are the published frames at 175.3 and 180.7 s (`tools` has its voice at 0.2 and `locks` at 0.25, not 0.5); the sound of `clip-ideas.mov` has no VOICE and
   `[88.766667,96.15,1]` as its first gap.
 - The scenes are cut into the published file, already at its final speed, so the voice is played 1.0837 times faster
-  and the pictures are drawn at that pace. The video is 10 min 57 s.
+  and the pictures are drawn at that pace. The video is 11 min 3 s.
 - The model picks its tone by the length of the text: "Meet Dovy." voiced alone was brighter, higher and 2 dB louder
   than the narration, and the owner heard "not the same voice". `make_smart.py` voices such short lines inside a longer
   text and cuts them out (`greeting`, `pair`). Compared with a speaker-recognition model (sherpa-onnx, wespeaker
