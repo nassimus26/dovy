@@ -1746,6 +1746,137 @@ pub value Rel<T>(items: List<T> = []) {
 
 pub fun loaded<T>(value: T): Rel<T> = Rel([value])
 
+// What a method written by hand gives in place of a method of a
+// `@Repository` trait (24.6), which promises relations: the compiler puts
+// these around its results where it does not know that they are loaded.
+
+// `got`, whose rows have the relations at `paths`, those of the `@Load` of
+// the method replaced.
+pub fun withLoaded<V>(got: V, paths: List<String>, method: String): V {
+    for path in paths {
+        require(hasLoaded(got, path), "`$method` gives a row whose `$path` is not loaded, and the method it replaces loads it: call `load`, or give the rows with `sql.loaded`")
+    }
+    return got
+}
+
+// `got`, the row or the rows that an `insert`, a `save` or a `load` gives
+// for `given`: they have the relations of `given`, and the one at `path`
+// for `load(given, path)`. `T` is the type of the rows.
+pub fun withRelations<V, G, T>(got: V, given: G, path: String, method: String): V {
+    var before: List<T> = []
+    addRows(given, &before)
+    var after: List<T> = []
+    addRows(got, &after)
+    if path != "" {
+        for x in after {
+            require(hasLoaded(x, path), "`$method` gives a row whose `$path` is not loaded")
+        }
+    }
+    require(keepsLoaded(before, after, path.split(".")[0]), "`$method` gives a row without a relation that is loaded in the one it was given: give that one, or a copy of it")
+    return got
+}
+
+fun hasLoaded<V>(v: V, path: String): Bool {
+    comptime if V.kind == Nullable {
+        let x = v ?? return true
+        return hasLoaded(x, path)
+    } else if V.name == "Result" {
+        match v {
+            Ok(x) -> return hasLoaded(x, path)
+            Err(_) -> return true
+        }
+    } else if V.name == "List" {
+        for x in v {
+            if not hasLoaded(x, path) {
+                return false
+            }
+        }
+        return true
+    } else if V.fields.count > 0 {
+        let parts = path.split(".")
+        let rest = parts.drop(1).join(".")
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                if f.name == parts[0] {
+                    let rel = v.get(f)
+                    return rel.isLoaded and (rest == "" or hasLoaded(rel.value, rest))
+                }
+            } else if f.type.name == "List" {
+                // A page holds its rows in a list.
+                if not hasLoaded(v.get(f), path) {
+                    return false
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
+
+// The rows that `v` holds, added to `out`.
+fun addRows<V, T>(v: V, out: inout List<T>) {
+    comptime if V.kind == Nullable {
+        let x = v ?? return
+        addRows(x, &out)
+    } else if V.name == "Result" {
+        match v {
+            Ok(x) -> addRows(x, &out)
+            Err(_) -> {}
+        }
+    } else if V.name == "List" {
+        for x in v {
+            addRows(x, &out)
+        }
+    } else {
+        out.add(v)
+    }
+}
+
+// Whether each relation loaded in all of `given` is in all of `got`, and
+// in the rows below, but for the relation `but`.
+fun keepsLoaded<V>(given: List<V>, got: List<V>, but: String): Bool {
+    if got.isEmpty {
+        return true
+    }
+    if given.isEmpty {
+        return false
+    }
+    comptime if V.kind == Nullable {
+        var before: List<V.inner> = []
+        addRows(given, &before)
+        var after: List<V.inner> = []
+        addRows(got, &after)
+        return keepsLoaded(before, after, but)
+    } else if V.name == "List" {
+        var before: V = []
+        var after: V = []
+        for xs in given {
+            before.addAll(xs)
+        }
+        for xs in got {
+            after.addAll(xs)
+        }
+        return keepsLoaded(before, after, but)
+    } else if V.fields.count > 0 {
+        comptime for f in V.fields {
+            comptime if f.type.name == "Rel" {
+                if f.name != but and given.all({ x -> x.get(f).isLoaded }) {
+                    if not got.all({ x -> x.get(f).isLoaded }) {
+                        return false
+                    }
+                    if not keepsLoaded(given.map { x -> x.get(f).value }, got.map { x -> x.get(f).value }, "") {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    } else {
+        return true
+    }
+}
+
 // A typed query in groups (`Query.groupBy`): each aggregate gives a map
 // from the text of each group's key to its value.
 pub value Grouped<T>(query: Query<T>, key: Column<T>) {
