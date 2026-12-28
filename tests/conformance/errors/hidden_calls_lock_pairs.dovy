@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chapter 11.6: two objects of one class are a cycle in a call that is not
+// written too. While one is locked, `show()`, a `lazy let` or `close()`
+// takes the lock of another.
+shared class Account(let name: String, var sum: Int = 0) : Show {
+    override fun show(): String = "$name: $sum"
+
+    pub fun pay(to: Account): String {
+        sum -= 1
+        return "paid to $to"
+    }
+}
+
+// Through a function, and what a field holds.
+shared class Node(let name: String, var seen: Int = 0, var next: Node? = null) : Show {
+    override fun show(): String = "$name $seen"
+
+    pub fun after(): String {
+        seen += 1
+        let n = next
+        return quoted(n)
+    }
+}
+
+fun quoted(n: Node?): String = "'$n'"
+
+// In a list.
+shared class Row(var cells: Int = 0) : Show {
+    override fun show(): String = "$cells"
+
+    pub fun all(rows: List<Row>): String {
+        cells += 1
+        return "$rows"
+    }
+}
+
+// The first read of `TOTAL` takes the lock of `MAIN`.
+shared class Hub(var size: Int = 0) {
+    pub fun fill() {
+        size = TOTAL
+    }
+
+    pub fun count(): Int = size
+}
+
+lazy let MAIN: Hub = Hub(4)
+lazy let TOTAL: Int = MAIN.count()
+
+// Closing one shows the one it was in.
+shared class Part(let whole: Part?, var open: Int = 0, var last: Part? = null) : Show, Closeable {
+    override fun show(): String = "$open"
+
+    pub fun keep(p: Part) {
+        last = p
+    }
+
+    pub fun close() {
+        open = "$whole".byteCount
+    }
+}
+
+// A lambda that runs under the lock of `x` shows `y`.
+shared class Box(let name: String, var uses: Int = 0) : Show {
+    override fun show(): String = "$name $uses"
+
+    pub fun update<R>(run: () -> R): R {
+        uses += 1
+        return run()
+    }
+}
+
+fun main() {
+    let (a, b) = (Account("a"), Account("b"))
+    print(a.pay(b))
+    print(Node("n").after())
+    print(Row().all([Row()]))
+    Hub().fill()
+    Part(null).keep(Part(null))
+    let (x, y) = (Box("x"), Box("y"))
+    print(x.update { "with $y" })
+}

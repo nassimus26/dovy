@@ -343,6 +343,9 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var noSuspend: Held? = null
     pub var parks: String = ""
     pub var lockOf: String = ""
+    // The classes of the two objects whose locks `locked` holds while it
+    // runs its third parameter, or -1.
+    pub var both: List<Int> = []
     pub var parksLocked: Bool = false
     pub var object: Int = -1
     pub var lambda: Int = -1

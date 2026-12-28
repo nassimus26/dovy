@@ -1814,7 +1814,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             optimize: l.hir.has_builtin(hir::Annotated::Func(id), "Optimize"),
             inline: l.inline_hint(id),
             hot: l.hir.has_builtin(hir::Annotated::Func(id), "Hot"),
-            marks: l.marks_of(id),
+            marks: crate::effects::Marks { both: l.both_of(id, &subst), ..l.marks_of(id) },
             fields: Default::default(),
             vcalls: Default::default(),
             field_at: Default::default(),
