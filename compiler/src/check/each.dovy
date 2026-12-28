@@ -219,10 +219,11 @@ extend BodyCk {
         }
         let inner = types.inner(t)
         if inner != null {
+            let read = self.localExpr(v, start, end)
             let some = alloc(E_IS_NULL, BOOL, start, end)
             some.flag = true
+            some.a = read
             let someId = body.exprs.count - 1
-            some.a = self.localExpr(v, start, end)
             let of = self.localExpr(v, start, end)
             let held = alloc(E_NON_NULL, inner, start, end)
             held.a = of
