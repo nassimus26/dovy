@@ -288,14 +288,13 @@ fun built(request: BuildRequest, scratch: String, program: List<String>): Int {
             kept.keep(exe)
         }
     }
-    // A program a signal ended has no exit status.
-    let status = started(exe, program, [:]) ?? return 1
-    return if status < 0 then 1 else status
+    return started(exe, program, [:]) ?? 1
 }
 
 // Run the program at `exe` with `more` added to its environment: its exit
-// status, minus the signal that ended it, or null when it did not start,
-// which is printed.
+// status, or null when it did not start, which is printed. When a signal
+// ended it, that is said, and the status is 128 and the signal's number,
+// as a shell gives it.
 internal fun started(exe: String, program: List<String>, more: Map<String, String?>): Int? {
     // `dovy run` runs in the `dev` profile unless one is chosen (24.3).
     var env = more
@@ -309,7 +308,29 @@ internal fun started(exe: String, program: List<String>, more: Map<String, Strin
             return null
         }
     }
-    return child.wait().ok() ?? -1
+    let status = child.wait().ok() ?? return 1
+    if status < 0 {
+        printError("error: the program was stopped by ${signalName(-status)}")
+        return 128 - status
+    }
+    return status
+}
+
+// The signal `n` as a message names it: `SIGSEGV (segmentation fault)`.
+fun signalName(n: Int): String = match n {
+    1    -> "SIGHUP (its terminal closed)"
+    2    -> "SIGINT (interrupted)"
+    3    -> "SIGQUIT (asked to quit)"
+    4    -> "SIGILL (illegal instruction)"
+    5    -> "SIGTRAP (breakpoint)"
+    6    -> "SIGABRT (aborted)"
+    8    -> "SIGFPE (arithmetic error)"
+    9    -> "SIGKILL (killed)"
+    11   -> "SIGSEGV (segmentation fault)"
+    13   -> "SIGPIPE (its output was closed)"
+    15   -> "SIGTERM (asked to end)"
+    24   -> "SIGXCPU (out of processor time)"
+    else -> if n == (if os.target().contains("apple") then 10 else 7) then "SIGBUS (bus error)" else "signal $n"
 }
 
 // How long a program asked to end has before it is ended by force.
@@ -400,7 +421,7 @@ fun watchedRun(request: BuildRequest, scratch: String, program: List<String>): I
         if not ended and child != null {
             let status = child.status().ok() ?? null
             if status != null {
-                let how = if status < 0 then "a signal" else "status $status"
+                let how = if status < 0 then signalName(-status) else "status $status"
                 printError("[$name] ended with $how; waiting for a change")
                 ended = true
             }

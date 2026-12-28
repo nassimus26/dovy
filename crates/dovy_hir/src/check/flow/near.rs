@@ -9,11 +9,15 @@
 //! costs far more than this look, and most bodies have no such group. The
 //! compiler written in Dovy does the same (`compiler/src/check/near.dovy`).
 
+use std::collections::HashSet;
+
 use super::inferred::infers;
-use super::stated::{Counted, counted_after, is_bound, is_counted};
+use super::stated::{Counted, counted_after, is_bound, is_counted, keeps_count};
 use super::{BodyCk, field_of, is_list, keeps_floats};
+use crate::check::opaque::written_at;
+use crate::contracts::kinds::own_eq;
 use crate::effects::children;
-use crate::{Arm, BinOp, Builtin, ExprId, ExprKind, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
+use crate::{AdtKind, Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
 
 pub(super) struct Near {
     /// The groups: a local leads to another one of its group, or is itself.
@@ -23,6 +27,15 @@ pub(super) struct Near {
     /// A test names no local, and what a function says of its result could
     /// settle it.
     whole: bool,
+    /// A local of each test of what a text or an enum is.
+    same: Vec<LocalId>,
+    /// With the operations, those that are read whatever they name.
+    read: Vec<ExprId>,
+    /// The parts of their sums, read where they are: `[1, 2].count` names
+    /// no local, and is known.
+    sums: Vec<ExprId>,
+    /// The values given to locals, read where the local is followed.
+    gives: Vec<(LocalId, ExprId)>,
 }
 
 impl Near {
@@ -63,12 +76,35 @@ impl Near {
         (0..self.leads.len()).any(|l| self.leads[l] == l && self.asked[l] && self.said[l] > 1)
     }
 
+    /// Whether a test of what a text or an enum is could be settled.
+    pub fn has_same(&self) -> bool {
+        self.same.iter().any(|l| self.has(*l))
+    }
+
+    /// Something is asked of what `of` are.
+    fn asks_what(&mut self, of: &[LocalId]) {
+        self.same.extend(of.first());
+        self.test(of, false, false);
+    }
+
     /// The groups of the body, or none where a call says something of its
     /// result, which is then followed whole.
     pub fn of(ck: &BodyCk) -> Option<Near> {
         let count = ck.body.locals.len();
-        let mut near =
-            Near { leads: (0..count).collect(), said: vec![0; count], asked: vec![false; count], whole: false };
+        let mut near = Near {
+            leads: (0..count).collect(),
+            said: vec![0; count],
+            asked: vec![false; count],
+            whole: false,
+            same: Vec::new(),
+            read: Vec::new(),
+            sums: Vec::new(),
+            gives: Vec::new(),
+        };
+        // What a type says of sums is followed wherever it goes.
+        if ck.cx.hir.conds.iter().any(|c| !c.sums.is_empty()) {
+            return None;
+        }
         for m in &ck.met {
             near.say(&[m.0], false, 1);
         }
@@ -138,6 +174,12 @@ impl Near {
                     }
                 }
                 ExprKind::Match { scrutinee, arms } => near.matched(ck, *scrutinee, arms),
+                ExprKind::Matches { value, .. } if is_same_asked(ck, *value) => {
+                    let mut of = Vec::new();
+                    if holds(ck, *value, &mut of) {
+                        near.asks_what(&of);
+                    }
+                }
                 _ => {}
             }
         }
@@ -198,6 +240,12 @@ impl Near {
     }
 
     fn compared(&mut self, ck: &BodyCk, op: BinOp, a: ExprId, b: ExprId) {
+        if is_same_asked(ck, a) {
+            if matches!(op, BinOp::Eq | BinOp::Ne) {
+                self.same(ck, a, b);
+            }
+            return;
+        }
         let least = match ck.ty(a) {
             Ty::Int(t) => t.min(),
             Ty::Float(_) if keeps_floats(ck) => i64::MIN.into(),
@@ -215,6 +263,20 @@ impl Near {
         self.test(&of, tells(ck, a) || tells(ck, b), enough);
     }
 
+    /// `a == b`, of texts or of enums. Whether a text is `""` is asked of
+    /// its length.
+    fn same(&mut self, ck: &BodyCk, a: ExprId, b: ExprId) {
+        let mut of = Vec::new();
+        let is_empty = |e: ExprId| matches!(ck.kind(e), ExprKind::Lit(Lit::Str(s)) if s.is_empty());
+        if is_empty(a) || is_empty(b) {
+            if reads(ck, a, &mut of) && reads(ck, b, &mut of) {
+                self.test(&of, false, false);
+            }
+        } else if holds(ck, a, &mut of) && holds(ck, b, &mut of) {
+            self.asks_what(&of);
+        }
+    }
+
     /// A test of `of`. What a function `told` of its result, or `enough`
     /// that a type says, can settle it alone.
     fn test(&mut self, of: &[LocalId], told: bool, enough: bool) {
@@ -227,6 +289,12 @@ impl Near {
             self.flag(ck, g);
         }
         let mut of = Vec::new();
+        if let Some(s) = subject.filter(|s| is_same_asked(ck, *s)) {
+            if holds(ck, s, &mut of) {
+                self.asks_what(&of);
+            }
+            return;
+        }
         let Some(s) = subject.filter(|s| ck.ty(*s) != Ty::Str && reads(ck, *s, &mut of)) else { return };
         of.extend(arms.iter().filter_map(|a| match ck.body.pat(a.pat?).kind {
             PatKind::Bind(l) => Some(l),
@@ -248,8 +316,196 @@ impl Near {
     /// to settle, or end the code around them: the others change nothing.
     pub fn matters(&self, ck: &BodyCk, root: ExprId) -> Vec<bool> {
         let mut found = vec![false; ck.body.exprs.len()];
+        for e in &self.read {
+            found[e.0 as usize] = true;
+        }
         self.name(ck, root, &|l| self.has(l), &mut found);
+        let mut todo = self.sums.clone();
+        todo.extend(self.gives.iter().filter(|g| self.has(g.0)).map(|g| g.1));
+        while let Some(e) = todo.pop() {
+            if !matches!(ck.kind(e), ExprKind::Lit(_) | ExprKind::Local(_))
+                && !std::mem::replace(&mut found[e.0 as usize], true)
+            {
+                todo.extend(children(&ck.body, e));
+            }
+        }
         found
+    }
+
+    /// Whether an operation could be proved not to fail, or a test settled.
+    pub fn has_work(&self) -> bool {
+        !self.read.is_empty() || self.has_any()
+    }
+
+    /// The tests are not to be settled, and only say what they say.
+    pub fn leave_tests(&mut self) {
+        self.asked.fill(false);
+    }
+
+    /// Notes the values the locals of the body are given, and puts what the
+    /// parts of a condition name in one group.
+    fn note_given(&mut self, ck: &BodyCk) {
+        for x in &ck.body.exprs {
+            match &x.kind {
+                ExprKind::Block { stmts, .. } => {
+                    for s in stmts {
+                        let (l, value) = match *s {
+                            Stmt::Let { local, init: Some(e) } => (Some(local), e),
+                            Stmt::Assign { target, value } | Stmt::CompoundAssign { target, value, .. } => {
+                                let l = match *ck.kind(target) {
+                                    ExprKind::Local(l) => Some(l),
+                                    _ => field_of(ck, target).map(|f| f.0),
+                                };
+                                (l, value)
+                            }
+                            _ => continue,
+                        };
+                        self.gives.extend(l.map(|l| (l, value)));
+                    }
+                }
+                // `a > 0 and n != m` that is false says one thing of all.
+                ExprKind::Logic(_, a, b) => {
+                    let mut of = Vec::new();
+                    asks(ck, *a, &mut of);
+                    asks(ck, *b, &mut of);
+                    self.say(&of, false, 0);
+                }
+                ExprKind::ForRange { var, start, end, .. } => self.gives.extend([(*var, *start), (*var, *end)]),
+                ExprKind::ForEach { var, list, .. } => self.gives.push((*var, *list)),
+                ExprKind::Match { scrutinee: Some(s), arms } => {
+                    let bound = arms.iter().filter_map(|a| match ck.body.pat(a.pat?).kind {
+                        PatKind::Bind(l) => Some((l, *s)),
+                        _ => None,
+                    });
+                    self.gives.extend(bound);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Asks the same of the calls of `asking`.
+    pub fn ask_calls(&mut self, ck: &BodyCk, asking: &HashSet<FuncId>) {
+        self.note_given(ck);
+        for (at, x) in ck.body.exprs.iter().enumerate() {
+            let ExprKind::Call { func, args, .. } = &x.kind else { continue };
+            if asking.contains(func) {
+                self.read.push(ExprId(at as u32));
+                for a in args {
+                    let mut of = Vec::new();
+                    if reads(ck, a.1, &mut of) {
+                        self.sums.push(a.1);
+                        self.say(&of, true, 2);
+                    } else {
+                        self.held(ck, ExprId(at as u32), &[a.1]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Asks the same of the operations of the body that can fail: one is
+    /// proved by its own numbers, by the type of what it names, or by what
+    /// else is said of that.
+    pub fn ask_operations(&mut self, ck: &BodyCk) {
+        self.note_given(ck);
+        let own = super::callers::asks_callers(ck.cx, ck.func);
+        for (at, x) in ck.body.exprs.iter().enumerate() {
+            let e = ExprId(at as u32);
+            let int = matches!(x.ty, Ty::Int(_));
+            match &x.kind {
+                ExprKind::Call { func, receiver: Some(r), args, .. }
+                    if matches!(ck.cx.hir.func(*func).name.as_str(), "List.get" | "List.set") && !args.is_empty() =>
+                {
+                    // It says one thing itself, once it is done.
+                    self.operation(ck, e, &[*r, args[0].1], (0, matches!(ck.kind(*r), ExprKind::ListLit(_))), own);
+                }
+                ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) if int => {
+                    self.operation(ck, e, &[*a, *b], (1, small(ck, *a) || small(ck, *b)), own);
+                }
+                ExprKind::Binary(BinOp::Div | BinOp::Rem, a, b) if int => self.division(ck, e, *a, *b, own),
+                ExprKind::Unary(UnOp::Neg, a) if int => self.operation(ck, e, &[*a], (1, small(ck, *a)), own),
+                ExprKind::Builtin(Builtin::Convert, args) if int && args.len() == 1 => {
+                    self.operation(ck, e, &[args[0]], (0, small(ck, args[0])), own);
+                }
+                ExprKind::Block { stmts, .. } => {
+                    for s in stmts {
+                        let Stmt::CompoundAssign { target, op, value } = *s else { continue };
+                        if !matches!(ck.ty(target), Ty::Int(_)) {
+                            continue;
+                        }
+                        match op {
+                            BinOp::Div | BinOp::Rem => self.division(ck, e, target, value, own),
+                            _ => self.operation(ck, e, &[target, value], (1, small(ck, value)), own),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The operation `e` on `parts` can be proved when each is a sum: with
+    /// something else said of what they name, or by the types when that can
+    /// be `enough`. It says nothing itself but `times` things.
+    fn operation(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId], (times, enough): (u32, bool), own: bool) {
+        let mut of = Vec::new();
+        if !parts.iter().all(|p| reads(ck, *p, &mut of)) {
+            return self.held(ck, e, parts);
+        }
+        self.sums.extend(parts);
+        let twice = (1..of.len()).any(|i| of[..i].contains(&of[i]));
+        let by_type = |l: &LocalId| match ck.body.locals[l.0 as usize].ty {
+            Ty::Int(t) => i128::from(i64::MIN) != t.min() || own && ck.body.params.contains(l),
+            _ => true,
+        };
+        let enough = enough || twice || of.iter().any(by_type) || parts.iter().any(|p| tells(ck, *p));
+        if of.is_empty() || enough {
+            self.read.push(e);
+        }
+        self.say(&of, true, if enough { 2 } else { times });
+    }
+
+    /// `parts` are no sums. The operation `e` is read all the same when one
+    /// has a field whose type has a condition, which is known wherever the
+    /// field is read.
+    fn held(&mut self, ck: &BodyCk, e: ExprId, parts: &[ExprId]) {
+        if !ck.cx.hir.field_conds {
+            return;
+        }
+        let (mut todo, mut of, mut held) = (parts.to_vec(), Vec::new(), false);
+        while let Some(p) = todo.pop() {
+            match ck.kind(p) {
+                ExprKind::Local(l) => of.push(*l),
+                ExprKind::Field { .. } => held |= ck.assigned_cond(p).is_some(),
+                _ => {}
+            }
+            todo.extend(children(&ck.body, p));
+        }
+        if held {
+            self.read.push(e);
+            self.sums.extend(parts);
+            self.say(&of, true, 2);
+        }
+    }
+
+    /// The same of a division of `a` by `b`, which only `b` can make fail,
+    /// but for the least number by `-1`.
+    fn division(&mut self, ck: &BodyCk, e: ExprId, a: ExprId, b: ExprId, own: bool) {
+        let mut of = Vec::new();
+        if reads(ck, b, &mut of) {
+            if reads(ck, a, &mut of) {
+                self.sums.push(a);
+            }
+            self.sums.push(b);
+            let enough = of.is_empty() || matches!(ck.kind(b), ExprKind::Lit(_)) || own || tells(ck, b);
+            if enough {
+                self.read.push(e);
+            }
+            self.say(&of, true, if enough { 2 } else { 1 });
+        } else {
+            self.held(ck, e, &[a, b]);
+        }
     }
 
     /// Notes in `found` the expressions of `root` that name a local `is`
@@ -267,13 +523,58 @@ impl Near {
                     }
                     _ => false,
                 };
-                found[e.0 as usize] = own || ck.ty(e) == Ty::Never;
+                found[e.0 as usize] |= own || ck.ty(e) == Ty::Never;
                 todo.push((e, parent, true));
                 todo.extend(children(&ck.body, e).into_iter().map(|c| (c, Some(e), false)));
             } else if let Some(p) = parent.filter(|_| found[e.0 as usize]) {
                 found[p.0 as usize] = true;
             }
         }
+    }
+}
+
+/// Whether `==` of `a` and another value is one the facts keep: of two
+/// texts, or of two enums without an `==` of their own.
+pub(super) fn is_same_asked(ck: &BodyCk, a: ExprId) -> bool {
+    let ty = ck.ty(a);
+    let is_enum = |a| ck.cx.hir.adt(a).kind == AdtKind::Enum && !own_eq(&ck.cx.hir, a);
+    ty == Ty::Str || ck.cx.hir.adt_of(ty).is_some_and(|(a, _)| is_enum(a))
+}
+
+/// Whether two tests of the body or more ask what a text or an enum is, so
+/// that one may settle another.
+pub(super) fn asks_same(ck: &BodyCk) -> bool {
+    let asks = |x: &&crate::Expr| match x.kind {
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, _) => is_same_asked(ck, a),
+        ExprKind::Match { scrutinee: Some(s), .. } | ExprKind::Matches { value: s, .. } => is_same_asked(ck, s),
+        _ => false,
+    };
+    ck.body.exprs.iter().filter(asks).nth(1).is_some()
+}
+
+/// Whether `e` is a variable, or a field of one, which is added, or a value
+/// written in the source.
+fn holds(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
+    match *ck.kind(e) {
+        ExprKind::Local(l) => out.push(l),
+        ExprKind::Field { .. } => match field_of(ck, e) {
+            Some((l, _)) => out.push(l),
+            None => return false,
+        },
+        _ => return written_at(ck, e).is_some(),
+    }
+    true
+}
+
+/// Whether the sum `e` may be a small number by itself: a literal that
+/// changes nothing, a sum of its own, or the result of an operation that
+/// says something of it.
+fn small(ck: &BodyCk, e: ExprId) -> bool {
+    match ck.kind(e) {
+        ExprKind::Lit(Lit::Int(n)) => (-1..=0).contains(n),
+        ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::NonNull(_) => false,
+        ExprKind::Binary(BinOp::Add | BinOp::Sub, a, b) => small(ck, *a) || small(ck, *b),
+        _ => true,
     }
 }
 
@@ -301,6 +602,30 @@ fn reads_call(ck: &BodyCk, call: &ExprKind, out: &mut Vec<LocalId>) {
         if !reads(ck, a.1, out) {
             out.truncate(had);
         }
+    }
+}
+
+/// Adds the locals that the condition `e` asks something of.
+fn asks(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) {
+    match ck.kind(e) {
+        ExprKind::Local(l) => out.push(*l),
+        ExprKind::Unary(UnOp::Not, a) | ExprKind::Block { tail: Some(a), .. } | ExprKind::IsNull { value: a, .. } => {
+            asks(ck, *a, out);
+        }
+        ExprKind::Logic(_, a, b) => {
+            asks(ck, *a, out);
+            asks(ck, *b, out);
+        }
+        ExprKind::Binary(op, a, b) if op.is_comparison() => {
+            let had = out.len();
+            if !reads(ck, *a, out) || !reads(ck, *b, out) {
+                out.truncate(had);
+            }
+        }
+        ExprKind::Call { receiver: Some(r), .. } if has_count(ck, ck.ty(*r)) => {
+            reads(ck, *r, out);
+        }
+        _ => {}
     }
 }
 
@@ -334,6 +659,13 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
             }
             _ => false,
         },
+        ExprKind::Call { .. } if measured && ck.field_read(e).is_some() => match field_of(ck, e) {
+            Some((l, _)) => {
+                out.push(l);
+                true
+            }
+            None => false,
+        },
         ExprKind::Unary(UnOp::Neg, a) => reads(ck, *a, out),
         ExprKind::Binary(_, a, b) => int && reads(ck, *a, out) && reads(ck, *b, out),
         ExprKind::Call { func, .. } if is_bound(ck, *func) => {
@@ -343,6 +675,9 @@ fn reads(ck: &BodyCk, e: ExprId, out: &mut Vec<LocalId>) -> bool {
         ExprKind::Call { func, .. } if (int || is_counted(ck, ty)) && infers(ck.cx, *func) => {
             reads_call(ck, ck.kind(e), out);
             true
+        }
+        ExprKind::Call { func, receiver: Some(r), .. } if is_list(ck, ck.ty(*r)) && keeps_count(ck, *func) => {
+            reads(ck, *r, out)
         }
         ExprKind::Call { func, receiver: Some(r), args, .. } => {
             args.is_empty()

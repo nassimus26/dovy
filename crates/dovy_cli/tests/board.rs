@@ -507,6 +507,20 @@ fn a_program_needs_no_heap_and_no_tasks() {
     assert!(bytes < 3 << 10, "tests/board/lamp.dovy fills {bytes} bytes");
 }
 
+/// The text of a failure needs no heap: a condition says what the values
+/// were.
+#[test]
+fn a_condition_says_its_values_with_no_heap() {
+    let Some(dir) = ready("board-condition") else { return };
+    let want = std::fs::read_to_string(root().join("tests/board/condition.out")).unwrap();
+    for release in [false, true] {
+        let (got, err, status) = emulate(&bare(&dir, "condition", "mps2-an386", release));
+        assert!(got == want && status == Some(70), "release {release}: {status:?}\n{got}{err}");
+        let text = "failure: `half` requires `on and n > 0 and x < 1.0`: on is true, n is -70, x is 0.5\n  at ";
+        assert!(err.starts_with(text), "release {release}: {err}");
+    }
+}
+
 /// One program runs on every Cortex-M, and a stack that overflows is said.
 #[test]
 fn every_cortex_runs_the_same_program() {

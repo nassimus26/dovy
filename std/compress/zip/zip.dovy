@@ -123,14 +123,32 @@ pub class ZipReader(internal bytes: Bytes, internal file: fs.File?, internal len
     }
 }
 
+// What the files of an archive may still hold.
+class Room(limit: Int?) {
+    var left = limit ?? 0
+
+    internal fun read(zip: ZipReader, e: ZipEntry): Result<Bytes, CompressError> {
+        if limit != null {
+            if e.size > left {
+                return Err(CompressError("zip: the files hold more than $limit bytes"))
+            }
+            left -= e.size
+        }
+        return zip.read(e)
+    }
+}
+
 // Every file of an archive held in memory, by name; directories are left
 // out. For a small archive: `ZipReader` reads a large one entry by entry.
-pub fun unzip(bytes: Bytes): Result<Map<String, Bytes>, CompressError> {
+// `limit` is the most bytes the files may hold together, for an archive
+// from outside: a few bytes may stand for gigabytes.
+pub fun unzip(bytes: Bytes, limit: Int? = null): Result<Map<String, Bytes>, CompressError> {
     let zip = ZipReader.of(bytes)?
+    let room = Room(limit)
     var out: Map<String, Bytes> = [:]
     for e in zip.entries {
         if not e.isDirectory {
-            out[e.name] = zip.read(e)?
+            out[e.name] = room.read(zip, e)?
         }
     }
     return Ok(out)
@@ -139,20 +157,23 @@ pub fun unzip(bytes: Bytes): Result<Map<String, Bytes>, CompressError> {
 // Write the entries of an archive under the directory `dest`, with the
 // rules of `archive.unpack`: nothing is written outside `dest`, links
 // that lead out are refused, permission bits are kept. `strip` drops
-// that many leading parts of every name. The number of entries written.
-pub fun unpackZip(bytes: Bytes, dest: String, strip: Int = 0): Result<Int, any Error> {
+// that many leading parts of every name, and `limit` is the most bytes the
+// files may hold together: past it nothing is written. The number of
+// entries written.
+pub fun unpackZip(bytes: Bytes, dest: String, strip: Int = 0, limit: Int? = null): Result<Int, any Error> {
     let zip = ZipReader.of(bytes)?
+    let room = Room(limit)
     var entries: List<TarEntry> = []
     for e in zip.entries {
         let mode = if e.mode == 0 then (if e.isDirectory then 0o755 else 0o644) else e.mode & 0o7777
         if e.isDirectory {
             entries.add(TarEntry(e.name, TarKind.Directory, mode = mode, modified = e.modified))
         } else if e.isLink {
-            let link = zip.read(e)?
+            let link = room.read(zip, e)?
             let target = nameOf(link, true)
             entries.add(TarEntry(e.name, TarKind.Link, linkTarget = target, modified = e.modified))
         } else {
-            entries.add(TarEntry(e.name, data = zip.read(e)?, mode = mode, modified = e.modified))
+            entries.add(TarEntry(e.name, data = room.read(zip, e)?, mode = mode, modified = e.modified))
         }
     }
     return Ok(archive.unpack(entries, dest, strip)?)

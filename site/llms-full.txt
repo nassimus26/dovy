@@ -900,6 +900,34 @@ fun main() {
 7
 ```
 
+A trait states a clause once, for every type that implements it. It may name the fields in the trait's header:
+
+```kotlin dovy
+trait Stock(pub count: Int) {
+    fun take(n: Int): Int
+        requires 0 < n and n <= count
+        ensures result >= 0
+}
+
+value Shelf(count: Int) : Stock(count) {
+    fun take(n: Int): Int = count - n
+}
+
+fun halve(s: any Stock): Int
+    requires s.count > 1
+{
+    return s.take(s.count / 2)
+}
+
+fun main() {
+    print(halve(Shelf(9)))
+}
+```
+
+```text
+5
+```
+
 A clause can also ask whether a `Bool` is true, or whether a value is `null`:
 
 ```kotlin dovy
@@ -1009,6 +1037,36 @@ fun main() {
 
 The compiler never runs `isOrdered` behind your back. Calling `find` without the test is an error, so the cost of the test is always in your code.
 
+A function that puts a list in order can promise it, and then the caller needs no test:
+
+```kotlin dovy
+fun isOrdered(xs: List<Int>): Bool = xs == xs.sorted()
+
+fun order(xs: inout List<Int>)
+    ensures isOrdered(xs)
+{
+    xs.sort()
+}
+
+fun least(xs: List<Int>): Int?
+    requires isOrdered(xs)
+{
+    return xs.first
+}
+
+fun main() {
+    var ages = [47, 18, 31]
+    order(&ages)
+    print(least(ages))
+}
+```
+
+```text
+18
+```
+
+The promise is tested once, where `order` ends.
+
 ### A step that must come first
 
 A **named fact** says that something was done to a value. Here, only `pay` gives `Paid`, and `ship` asks for it:
@@ -1016,7 +1074,7 @@ A **named fact** says that something was done to a value. Here, only `pay` gives
 ```kotlin dovy
 value Order(id: Int, total: Int, note: String = "")
 
-fact Paid on Order depends total
+fact Paid on Order depends id, total
 
 @Gives
 fun pay(o: Order, amount: Int): Order[Paid]? = if amount >= o.total then o else null
@@ -1038,7 +1096,7 @@ order 1 is on its way
 order 1 is on its way
 ```
 
-`ship(order)` does not compile. The copy is still paid, because `Paid` depends on `total` and only `note` changed. Facts exist only in the compiler: they cost nothing when the program runs. `dovy audit` lists them, with the functions that give them.
+`ship(order)` does not compile. The copy is still paid, because `Paid` depends on `id` and `total`, and only `note` changed. A fact depends on every field that says which thing it is about: without `id`, a copy with the number of another order would be paid too. Facts exist only in the compiler: they cost nothing when the program runs. `dovy audit` lists them, with the functions that give them.
 
 `dovy check --facts` shows what was proved and what stays a check: see [the dovy command](https://dovy.cc/docs/06-the-dovy-command.md#what-the-compiler-knows). Read more: [conditions and facts](https://dovy.cc/spec/32-facts.md), [named facts](https://dovy.cc/spec/13-annotations-and-comptime.md#136-annotations-that-act).
 
@@ -4562,7 +4620,7 @@ urls.parMap { url ->
 
 Dovy compiles the whole program, so the compiler knows every method that takes an object lock and everything each one calls. It uses that to turn the two classic failures of monitors from run-time surprises into compile errors.
 
-**1. No parking while holding a lock.** The compiler infers, for every function, whether it may park: whether it can reach I/O, `sleep`, `await`, the end of a block that started a task, a channel, a `waitUntil` made while another object's lock is held, or a foreign call marked as blocking. Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through `any Trait` may park if any implementation may; a call through a function value, made here or by a function the value is given to, may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it). A method or a property of a `shared class` that holds the object's lock and may park is a compile error, with the call path that parks:
+**1. No parking while holding a lock.** The compiler infers, for every function, whether it may park: whether it can reach I/O, `sleep`, `await`, the end of a block that started a task, a channel, a `waitUntil` made while another object's lock is held, or a foreign call marked as blocking. Taking another object's lock is not parking in this sense: the wait is short, and the second proof below is what covers it. Nothing is annotated; the fact is computed from the call graph, through trait implementations and closures (a call through `any Trait` may park if any implementation may; a call through a function value, made here or by a function the value is given to, may park if a lambda of a type it may hold may, where a type parameter of a generic body stands for each type the program gives it, and `any Event` only for itself; a lambda written in the call of a method runs under the lock of that method when the method may call it, and not when it only keeps it). A method or a property of a `shared class` that holds the object's lock and may park is a compile error, with the call path that parks:
 
 ```kotlin dovy
 shared class Cache(client: HttpClient) {
@@ -4588,7 +4646,7 @@ error: lock-order cycle: `Ledger` → `Account` → `Ledger`
   Account.apply holds Account and calls Ledger.audit (account.dovy:31)
 ```
 
-Two instances of the same class form a cycle with themselves (`a.transferTo(b)` taking `a`'s lock, then `b`'s). Code that needs both takes them together, `locked(a, b) { ... }`, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders. A lock taken by a call that is not written, such as `show()` in a string, reading a `lazy let` or `close()` when an object is let go of, is in the graph too; there, one class that takes its own lock again is not reported.
+Two instances of the same class form a cycle with themselves (`a.transferTo(b)` taking `a`'s lock, then `b`'s). Code that needs both takes them together, `locked(a, b) { ... }`, which acquires them in a fixed order by identity, so no two fibers can take them in opposite orders: two objects of one class by address, and objects of two classes in the order the rest of the program takes the locks of those classes, whichever is written first. An object of a subclass has one lock: what a method takes as the lock of a `Shelf` may be that of a `LockedShelf`, and the graph counts it as both. When a program takes two classes in both orders, `locked` on them is part of the cycle that is reported. A lock taken by a call that is not written, such as `show()` in a string, reading a `lazy let` or `close()` when an object is let go of, is in the graph too: `"paid to $to"` in a method of `Account` that holds its lock, where `to` is another `Account`, is a cycle, and `"${self}"` is not, since a fiber that takes again the lock it holds waits for nothing. A lambda runs under the lock of what calls it, also when a function in between hands it on, under `locked(a, b)`, and when its type is marked `@NoSuspend`: taking a lock is not parking. The same holds for one given to a collection that runs it as one step under a lock of its own, such as `getOrPut`, `compute`, `merge` and `removeIf` of a `ConcurrentMap`: it may read any map, and changes none (`errors/locks_collections.dovy`, `errors/locks_map_two_keys.dovy`). One case is not reported between two objects of one class: a lambda read from an object that keeps it, when nothing the locked method calls made it.
 
 **Hidden calls count.** The call graph the proofs read includes every call the language makes for the program, not only those written: releasing the last reference to an object runs its `close()` and drop ([10.12](https://dovy.cc/spec/10-memory.md#1012-owners-the-cycle-collector-and-destruction)), so assigning a field, ending a scope or a last use under a lock is a call to the `close()` of every `Closeable` type the released value can hold; reading a `lazy let` may run its initializer or wait for another fiber running it; a failed constructor runs the cleanup of the fields already built; a block that started tasks joins them at its end; and annotation wrappers (`@Cached`, `@Transactional`) are calls of their own. The optimizer may move a release earlier only within the same lock region: it never moves one from outside a locked method to inside it, or across a lock taken or freed. A type whose `close()` the compiler cannot see (it comes through `any Closeable`, a plugin or a foreign callback) counts as parking and as taking an unknown lock.
 
@@ -4620,7 +4678,7 @@ An unknown call is an error under an object lock, with the same message as a cal
 
 **`@NoAlloc` and `@NoFail`.** Marked `@NoAlloc`, a function must not allocate on Dovy's heap, through any call it may make. Marked `@NoFail`, it must not fail. Both are proved on the lowered program, after the compiler's own proofs.
 
-- An allocation is a new string, instance, closure or block, a list growing, or a new task. The text of a failure (`fail("$n is odd")`, the check of a condition) does not count: it is made once the function has failed. In a `freestanding` program, which has no heap to make it in, it does.
+- An allocation is a new string, instance, closure or block, a list growing, or a new task. The text of a failure (`fail("$n is odd")`, the check of a condition) does not count: it is made once the function has failed. A `freestanding` program, which has no heap, makes it in a place of 512 bytes that it keeps for that: numbers, `Bool`, `Char` and constant texts joined together, and what does not fit is left out. A part that needs more, such as the `show()` of a class, counts there.
 - A failure is `fail`, `require`, `assert`, a checked operation that can fail (overflow, division by zero, a lossy conversion, an index not proved in range), or a failure from a call.
 - A loop counter's step after its test, a division by a constant other than 0 and -1, and wrapping arithmetic do not count.
 - A call of a function a parameter gives counts for what is given: `change { it + 1 }` does what that lambda does. A lambda that captures is a new block. A call through a method table counts for what each method the program has there does, unless the trait's or the `open` method is marked. Any other call through a function value counts for both, unless its type has the mark ([chapter 34](https://dovy.cc/spec/34-effects.md)). A C function counts for neither.
@@ -5813,7 +5871,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `events` | In-process events with `@On`; [chapter 24](https://dovy.cc/spec/24-conveniences.md#249-events) |
 | `grpc` | gRPC clients and servers, generated from `import proto`; [chapter 24](https://dovy.cc/spec/24-conveniences.md#grpc) |
 | `graphql` | GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; [chapter 24](https://dovy.cc/spec/24-conveniences.md#graphql) |
-| `mail` | SMTP sending, MIME messages |
+| `mail` | SMTP sending, MIME messages. An address with a line break, `<` or `>` is an error; a line break in a header becomes a space; each answer of the server has a time limit (`Smtp.timeout`, 5 minutes) |
 | `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
 | `parquet` | Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
 | `avro` | Apache Avro: the schema of any type by reflection (`avro.schemaOf<T>`), its values written and read directly (`avro.encode`, `avro.decode<T>`), schemas read from JSON, data of any shape as `AvroValue`, a reader's schema resolved against the writer's (`avro.decodeAs<T>`: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding; messages framed with a schema id for Kafka (`avro.serialize`, `avro.deserialize<T>`) through `avro.registry.SchemaRegistry`, a client of the Confluent Schema Registry API. Not yet: logical types (read as the types under them), object container files |
@@ -5967,14 +6025,14 @@ fun main(): Result<Unit> {
 Server:
 
 - `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
-- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy` and `run/http_slow_client.dovy`.
+- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Of the bodies that arrive together on one connection it keeps about twice `maxBody`: the client waits to send the others. It prepares about 16 MB of large answers ahead of a client that has yet to take them. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy`, `run/http2_many_bodies.dovy`, `run/http2_large_answers.dovy` and `run/http_slow_client.dovy`.
 - `Router.use(m)` adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling `next` refuses it. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies, over HTTP/2 and HTTP/1.1; `Exchange.abort` breaks a response off.
 - `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC, with bodies of `maxBody` bytes at most.
 
 Client:
 
-- `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`.
-- `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection.
+- `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`. `Url.parse` refuses a space, a control character and a host that can be read in two ways (`http://a@b@c/`). Tested by `run/outside_input.dovy`.
+- `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection. When a kept connection had been closed, only a request that may be sent twice is sent again: a `POST` gives the error.
 - `http.Pool` shares HTTP/1.1 connections between fibers: `send` for whole messages, `open` for streamed ones. A request that may be sent twice is sent again when a kept connection had been closed.
 - `http.tunnel` passes a WebSocket on to another server. Tested by `run/http_shared_pool.dovy` and `run/http_shared_pool_tls.dovy`. Not yet: HTTP/2 in a `Pool`, and a tunnel over TLS 1.2.
 - `WebSocket.connect`, `EventSource.open` and `Client.stream`.
@@ -6530,7 +6588,7 @@ Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the po
 
 `archive` reads and writes tar archives itself: no `tar` program is needed, so the same code works on every target. With `compress.gunzip` it covers `.tar.gz`.
 
-A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd` and `brotli.decode` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
+A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
 
 ```kotlin dovy
 import archive

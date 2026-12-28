@@ -5,7 +5,8 @@
 //! for one: which variant of an enum it is, a number among those of its
 //! variants, and whether it is of a type, a yes or a no.
 
-use super::{Flow, Form, Ineq, Linear, Stamps, compared};
+use super::{Flow, Form, Ineq, Linear, Stamps, compared, near};
+use crate::check::opaque::{Arg, Written};
 use crate::contracts::Asks;
 use crate::contracts::kinds::{enum_of, own_eq};
 use crate::{AdtId, AdtKind, BinOp, ExprId, ExprKind, FuncKind, Lit, PatId, PatKind, Ty};
@@ -20,6 +21,8 @@ pub(super) struct Subject {
     number: Option<Held>,
     null: Option<Held>,
     kinds: Vec<(Ty, Held)>,
+    /// The text or the enum it is, where a clause asks for no variant.
+    value: Option<Arg>,
 }
 
 impl Flow<'_, '_> {
@@ -106,7 +109,8 @@ impl Flow<'_, '_> {
         let held = |f: &Self, v: Linear| (v.clone(), f.stamps_of(&v));
         let ty = self.ck.ty(e);
         if !self.flags || matches!(ty, Ty::Int(_)) {
-            return Subject { number: v.map(|v| held(self, v)), ..Subject::default() };
+            let value = if self.asks_same(e) { self.opaque.given.get(&e).copied() } else { None };
+            return Subject { number: v.map(|v| held(self, v)), value, ..Subject::default() };
         }
         let mut out = Subject::default();
         if matches!(ty, Ty::Nullable(_)) {
@@ -125,9 +129,30 @@ impl Flow<'_, '_> {
         out
     }
 
+    /// Whether what the text or the enum `e` is the same as is kept: which
+    /// variant it is is a number where a clause asks for one.
+    pub(super) fn asks_same(&self, e: ExprId) -> bool {
+        near::is_same_asked(self.ck, e) && (!self.flags || self.ck.ty(e) == Ty::Str)
+    }
+
     /// What `v` meets when it matches `p`, and whether that is all the
     /// pattern asks.
-    pub(super) fn pattern(&self, p: PatId, v: &Subject) -> (Option<Form>, bool) {
+    pub(super) fn pattern(&mut self, p: PatId, v: &Subject) -> (Option<Form>, bool) {
+        let kind = self.ck.body.pat(p).kind.clone();
+        if let PatKind::Or(parts) = &kind {
+            let all: Vec<(Option<Form>, bool)> = parts.iter().map(|p| self.pattern(*p, v)).collect();
+            let forms = all.iter().map(|a| a.0.clone()).collect::<Option<Vec<_>>>();
+            return (forms.map(Form::Any), all.iter().all(|a| a.1));
+        }
+        let written = match kind {
+            PatKind::Lit(Lit::Str(s)) => Some(Written::Text(s.to_string())),
+            PatKind::Variant { adt, variant, fields } if fields.is_empty() => Some(Written::Variant(adt, variant)),
+            _ => None,
+        };
+        if let Some((w, value)) = written.zip(v.value) {
+            let w = self.written(w);
+            return (Some(self.is_written_as(value, w)), true);
+        }
         let ty = self.ck.body.pat(p).ty;
         let now = |h: &Held| self.still(&h.0, &h.1).then(|| h.0.clone());
         let number = v.number.as_ref().and_then(now);
@@ -147,11 +172,6 @@ impl Flow<'_, '_> {
             PatKind::Range { lo, hi, inclusive } => {
                 let ends = int(lo).zip(int(hi));
                 (ends.and_then(|(lo, hi)| within(lo, if *inclusive { hi } else { hi - 1 })), true)
-            }
-            PatKind::Or(parts) => {
-                let all: Vec<(Option<Form>, bool)> = parts.iter().map(|p| self.pattern(*p, v)).collect();
-                let whole = all.iter().all(|a| a.1);
-                (all.into_iter().map(|a| a.0).collect::<Option<Vec<_>>>().map(Form::Any), whole)
             }
             PatKind::Variant { variant, fields, .. } if self.flags => {
                 (within(*variant as i128, *variant as i128), fields.iter().all(|f| takes_all(&f.1)))
@@ -229,7 +249,8 @@ pub(super) fn tested_for(hir: &crate::Hir) -> Vec<Ty> {
     let mut funcs: Vec<_> = hir.contracts.iter().collect();
     funcs.sort_unstable_by_key(|f| f.0.0);
     let mut out = Vec::new();
-    for n in funcs.into_iter().flat_map(|f| f.1).flat_map(|c| &c.named) {
+    let of_types = hir.conds.iter().flat_map(|c| &c.sums);
+    for n in funcs.into_iter().flat_map(|f| f.1).chain(of_types).flat_map(|c| &c.named) {
         if let Asks::Is(t) = n.asks
             && !out.contains(&t)
         {

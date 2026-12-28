@@ -87,6 +87,14 @@ pub(super) fn counted_after(ck: &BodyCk, func: FuncId) -> Option<Counted> {
     if Some(adt) == ck.cx.hir.list { of_list(member) } else { of_keyed(member) }
 }
 
+/// Whether the member `func` of a list gives a list with as many elements.
+pub(super) fn keeps_count(ck: &BodyCk, func: FuncId) -> bool {
+    let def = &ck.cx.hir.funcs[func.0 as usize];
+    let member = def.name.rsplit('.').next().unwrap_or(&def.name);
+    def.span.file == ck.cx.hir.prelude_file
+        && matches!(member, "map" | "indexed" | "reversed" | "sorted" | "sortedDescending" | "sortedWith" | "sortedBy")
+}
+
 /// Whether `func` is `min`, `max` or `clamp` of the prelude.
 pub(super) fn is_bound(ck: &BodyCk, func: FuncId) -> bool {
     let def = &ck.cx.hir.funcs[func.0 as usize];
@@ -102,11 +110,23 @@ impl Flow<'_, '_> {
 
     /// The collection `e`, at `path` of `l`, was changed by an operation
     /// that says `how` its count moved.
-    pub(super) fn recount(&mut self, e: ExprId, at: (LocalId, &[usize]), how: &Counted, more: Option<&Linear>) {
+    /// Of an element of the list `at`, `element` is its count.
+    pub(super) fn recount(
+        &mut self,
+        e: ExprId,
+        at: (LocalId, &[usize]),
+        element: Option<usize>,
+        how: &Counted,
+        more: Option<&Linear>,
+    ) {
+        let moved = |flow: &mut Self, by| match element {
+            Some(_) => flow.changed_inside(at, element, by),
+            None => flow.changed(at, by),
+        };
         if let Counted::By(n) = how {
-            return self.changed(at, Some(*n));
+            return moved(self, Some(*n));
         }
-        let Some(now) = self.count_of(e) else { return self.changed(at, None) };
+        let Some(now) = self.count_of(e) else { return moved(self, None) };
         let old = self.kept_as_old(at.0, &parts::whole(Asks::Count), Some(&now));
         // `xs.addAll(xs)`: the argument is what `xs` was.
         let place = now.terms[0].0;
@@ -115,7 +135,7 @@ impl Flow<'_, '_> {
             let by = v.terms.iter().find(|t| t.0 == place).map_or(0, |t| t.1);
             if by == 0 { Some(v.clone()) } else { v.plus(&old.minus(&now)?.times(by.into())?) }
         });
-        self.changed(at, None);
+        moved(self, None);
         if let Some(new) = self.count_of(e)
             && let Some(f) = how.says(&new, &old, more.as_ref())
         {

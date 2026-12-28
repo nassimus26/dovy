@@ -1,0 +1,21 @@
+port 5
+port 6
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+port 65535
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 65536
+2
+this is not a `Few`, which meets `it.count < 3`: its count is 3
+port 80
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+port 81
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0
+this is not a `Few`, which meets `it.count < 3`: its count is 4
+null ssh false null
+false true false [2]
+this is not a `Port`, which meets `1 <= it and it <= 65535`: it is 0

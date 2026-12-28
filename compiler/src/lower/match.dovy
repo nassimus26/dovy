@@ -354,14 +354,15 @@ extend FnLower {
     // The object that `base` reads from a weak field or from an entry of a
     // map, counted for the one method that `access` calls on it: a count
     // that `mir/lent.dovy` takes out again where nothing can let go of the
-    // object meanwhile.
+    // object meanwhile. What was made to reach the object is let go of
+    // before a method that may change it (chapter 25.5).
     fun peekHeld(base: Int, tmp: Int, access: Int): Val? {
         let x = body.exprs[access]
         if x.kind != E_CALL or x.b < 0 {
             return null
         }
         let kind = l.hir.funcs[x.a].kind
-        if kind != FuncKind.Method and kind != FuncKind.MutMethod {
+        if not [FuncKind.Method, FuncKind.MutMethod, FuncKind.Extension, FuncKind.Getter].contains(kind) {
             return null
         }
         var on = body.exprs[x.b]
@@ -371,21 +372,28 @@ extend FnLower {
         if on.kind != E_LOCAL or on.a != tmp {
             return null
         }
-        for a in x.items {
-            if a >= 0 and mayWrite(a) {
-                return null
-            }
-        }
         let t = ty(base)
         if l.shareable(t) {
             return null
         }
-        let v = peek(base) ?? return null
-        let p = placeOf(v) ?? return null
-        func.peeked.add(p.local)
+        openTemps()
+        let v = peek(base) ?? {
+            closeTemps()
+            return null
+        }
+        let p = placeOf(v)
+        if p != null {
+            func.peeked.add(p.local)
+        }
         noteOrigin(v, base)
         retain(v, t)
-        return own(v, t)
+        let held = own(v, t)
+        if mayWrite(access) {
+            return settle(held, t)
+        }
+        // They stay, for the statement to let go of.
+        tempScopes.removeLast()
+        return held
     }
 
     // `base?.access`.
@@ -399,7 +407,15 @@ extend FnLower {
         let direct = read.kind == E_FIELD and body.exprs[read.a].kind == E_LOCAL and body.exprs[read.a].a == tmp
         let one = direct and (l.isWeak(ty(read.a), read.b) or not l.managed(ty(access)))
         let seen = if one then peek(base) else peekHeld(base, tmp, access)
-        let v = seen ?? subject(base, access)
+        var v = seen ?? subject(base, access)
+        if seen == null {
+            // What the access runs may empty the place `base` was read from:
+            // the value stays held, as the receiver of a call is.
+            let writes = if inHeap(v) then mayWrite(access) else argsWrite(access)
+            if writes and loose(v, base, true) {
+                v = hold(v, base)
+            }
+        }
         let some = someFlag(v, bt)
         let yes = newBlock()
         let no = newBlock()
@@ -816,8 +832,7 @@ extend FnLower {
         // instance's method table (5.6).
         let slot = l.dispatchSlot(adt, f)
         if slot >= 0 {
-            let objp = temp(MTy.Ptr)
-            assign(objp, Rvalue.Use(op(v, MTy.Ptr)))
+            let objp = localPlace(objectLocal(op(v, MTy.Ptr)), MTy.Ptr)
             let info = temp(MTy.Ptr)
             assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
             let at = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + slot), MTy.Ptr)

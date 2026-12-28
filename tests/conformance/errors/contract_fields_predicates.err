@@ -11,12 +11,12 @@ error: `width` requires `isOrdered(xs) and s.lo <= s.hi`, which is not known her
 26 |         return width(xs, s)
    |                ^^^^^^^^^^^^
    |
-help: keep each argument in a `let`, and test `isOrdered(xs) and s.lo <= s.hi` on them before the call
+help: keep each argument in a variable, and test `isOrdered(xs) and s.lo <= s.hi` on them before the call
 error: `width` requires `isOrdered(xs) and s.lo <= s.hi`, which is not known here
   --> contract_fields_predicates.dovy:33:16
    |
 33 |         return width(xs, s)
    |                ^^^^^^^^^^^^
    |
-help: keep each argument in a `let`, and test `isOrdered(xs) and s.lo <= s.hi` on them before the call
+help: keep each argument in a variable, and test `isOrdered(xs) and s.lo <= s.hi` on them before the call
 error: could not compile `contract_fields_predicates`: 3 errors

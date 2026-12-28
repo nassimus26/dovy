@@ -23,6 +23,9 @@ use crate::{
     TraitId, Ty,
 };
 
+/// Added to what gives a fact, where a `var` is asked for it.
+const IN_VAR: &str = "; a `var` does not keep it, since it can change: keep the value in a `let`";
+
 /// The facts found for the type parameters of a call.
 #[derive(Default)]
 struct Solved(Vec<(ParamId, Tags)>);
@@ -137,6 +140,24 @@ impl BodyCk<'_> {
         }
     }
 
+    /// `let l: T`, which is given its value further on.
+    pub(super) fn tag_later(&mut self, l: LocalId) {
+        if self.facts_on() {
+            self.tagged.insert(l, Tags::never());
+        }
+    }
+
+    /// One of the places that give `l` its value: it has the facts that all
+    /// those read so far give.
+    pub(super) fn tag_given(&mut self, l: LocalId, e: ExprId) {
+        if !self.facts_on() {
+            return;
+        }
+        let t = self.tags_of(e);
+        let all = self.tagged.remove(&l).unwrap_or_default().join(t);
+        self.tag(l, all);
+    }
+
     /// `l` is given what `e` gives.
     pub(super) fn tag_from(&mut self, l: LocalId, e: ExprId) {
         if self.facts_on() {
@@ -247,11 +268,19 @@ impl BodyCk<'_> {
         if let Some(t) = self.repository_loads(func, args) {
             return on_rows(&self.cx.hir, def.ret, &t);
         }
+        if let Some(t) = self.query_loads(&def, receiver, args) {
+            return on_rows(&self.cx.hir, def.ret, &t);
+        }
         let mut solved = self.receiver_facts(func, receiver);
         for (i, a) in args {
             let Some(p) = def.params.get(*i) else { continue };
             // A type parameter that only appears elsewhere takes nothing.
             if !def.generics.iter().any(|g| mentions(&self.cx.hir, p.ty, *g)) {
+                continue;
+            }
+            // A condition on the rows of a query is not a row.
+            let of = self.cx.hir.adt_of(p.ty).map(|(a, _)| a);
+            if of.is_some_and(|a| self.is_sql_type(a, "Where") || self.is_sql_type(a, "Column")) {
                 continue;
             }
             match self.cx.hir.fn_of(p.ty).map(|(_, r)| r) {
@@ -584,6 +613,7 @@ impl BodyCk<'_> {
                 }
             }
         }
+        self.settle_replaced();
         let Some(need) = self.cx.hir.ret_facts.get(&self.func).cloned() else { return };
         // The package that declares a fact answers for what it gives.
         let need = if self.cx.hir.givers.contains(&self.func) {
@@ -595,15 +625,21 @@ impl BodyCk<'_> {
         };
         let vouched = self.cx.hir.vouched.get(&self.func).cloned().unwrap_or_default();
         let need = need.map(&|f| (!vouched.iter().any(|v| v.0 == f.fact)).then(|| f.clone()));
+        for e in self.ends_of_body() {
+            self.hold_given(e, &need);
+        }
+    }
+
+    /// What the body gives: its last expression, and what each `return`
+    /// gives.
+    fn ends_of_body(&self) -> Vec<ExprId> {
         let mut ends: Vec<ExprId> = self.body.root.into_iter().collect();
-        for r in self.returns.clone() {
-            if let ExprKind::Return(Some(v)) = *self.kind(r) {
+        for r in &self.returns {
+            if let ExprKind::Return(Some(v)) = *self.kind(*r) {
                 ends.push(v);
             }
         }
-        for e in ends {
-            self.hold_given(e, &need);
-        }
+        ends
     }
 
     fn hold_facts(&mut self, func: FuncId, receiver: Option<ExprId>, args: &[(usize, ExprId)]) {
@@ -629,7 +665,10 @@ impl BodyCk<'_> {
             let own: Vec<String> = self.own_names();
             let shown = self.cx.hir.show_fact(&fact, &own);
             let what = format!("`{name}` needs `{shown}` on {place}, which is not known here");
-            let help = self.how_to_have(&fact);
+            let mut help = self.how_to_have(&fact);
+            if self.in_var(e) {
+                help.push_str(IN_VAR);
+            }
             self.error_once(e, what, help);
         }
     }
@@ -777,6 +816,11 @@ impl BodyCk<'_> {
         }
     }
 
+    /// Whether `e` is a `var`, which has no fact.
+    fn in_var(&self, e: ExprId) -> bool {
+        matches!(*self.kind(e), ExprKind::Local(l) if self.body.locals[l.0 as usize].mutable)
+    }
+
     /// Reports at `e`, once for code that is checked twice.
     fn error_once(&mut self, e: ExprId, what: String, help: String) {
         let (range, file) = (self.range(e), self.file);
@@ -794,9 +838,7 @@ impl BodyCk<'_> {
 
     /// Whether `t` is the `sql` package's `Rel<T>`.
     fn is_relation(&self, t: Ty) -> bool {
-        let Some((adt, _)) = self.cx.hir.adt_of(t) else { return false };
-        let Some(pkg) = self.cx.pkgs.names.iter().position(|n| n == "std.sql") else { return false };
-        self.cx.hir.adt(adt).name == "Rel" && self.cx.adt_pkg.get(adt.0 as usize) == Some(&pkg)
+        self.cx.hir.adt_of(t).is_some_and(|(adt, _)| self.is_sql_type(adt, "Rel"))
     }
 
     fn is_loaded(&self, t: &Tags, path: &str) -> bool {
@@ -807,7 +849,16 @@ impl BodyCk<'_> {
     /// `base.name` read as `field`: when it is a relation loaded on
     /// `base`, its rows, which carry the paths loaded below it.
     pub(super) fn relation_read(&mut self, base: ExprId, field: ExprId, name: &str, range: TextRange) -> ExprId {
-        if !self.facts_on() || !self.is_relation(self.ty(field)) {
+        if !self.is_relation(self.ty(field)) {
+            return field;
+        }
+        // A typed query asks the database, which has them all.
+        if self.query_rows.is_some_and(|first| self.reads_row(base, first)) {
+            let rows = self.member_of(field, "value", range, range);
+            self.unwrapped.insert(rows, name.to_string());
+            return rows;
+        }
+        if !self.facts_on() {
             return field;
         }
         let t = self.tags_of(base);
@@ -833,17 +884,36 @@ impl BodyCk<'_> {
         rows
     }
 
-    /// `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
-    /// or knows it is, so that `x.rel` already is the rows: reported.
-    pub(super) fn unloaded_relation(&mut self, base: ExprId) -> bool {
-        if let Some(name) = self.unwrapped.get(&base).cloned() {
-            self.error_help(
-                self.range(base),
-                format!("`{name}` is loaded here, so this already is its rows"),
-                "drop `.value`",
-            );
-            return true;
+    /// In a typed query, the relation whose rows `e` reads, or `e`: only
+    /// the relation knows whether it is loaded, which no query can ask.
+    pub(super) fn relation_of(&self, e: ExprId) -> ExprId {
+        match *self.kind(e) {
+            _ if self.query_rows.is_none() || !self.unwrapped.contains_key(&e) => e,
+            ExprKind::Field { base, .. } | ExprKind::Call { receiver: Some(base), .. } => base,
+            _ => e,
         }
+    }
+
+    /// Whether `base`, read as `base.value` at `range`, already is the rows
+    /// of a loaded relation. `.value` is of no use there, which is a warning
+    /// on it.
+    pub(super) fn already_rows(&mut self, base: ExprId, range: TextRange) -> bool {
+        let Some(name) = self.unwrapped.get(&base).cloned() else { return false };
+        let (file, range) = (self.file, TextRange::new(self.range(base).end(), range.end()));
+        if !self.cx.hir.warnings.iter().any(|w| w.file == file && w.range == range) {
+            self.cx.hir.warnings.push(crate::Diagnostic {
+                file,
+                range,
+                message: format!("`{name}` is loaded here, so this already is its rows"),
+                help: Some("drop `.value`".into()),
+            });
+        }
+        true
+    }
+
+    /// `x.rel.value` where the compiler knows `rel` is not loaded on `x`:
+    /// reported.
+    pub(super) fn unloaded_relation(&mut self, base: ExprId) -> bool {
         let ExprKind::Field { base: owner, index } = self.body.exprs[base.0 as usize].kind else { return false };
         if !self.is_relation(self.ty(base)) {
             return false;
@@ -864,18 +934,64 @@ impl BodyCk<'_> {
         true
     }
 
+    /// A member of the rows read on `base`, a relation that is not known to
+    /// be loaded: reported.
+    pub(super) fn unread_rows(&mut self, base: ExprId) -> bool {
+        let ExprKind::Field { base: owner, index } = *self.kind(base) else { return false };
+        if !self.is_relation(self.ty(base)) || self.query_rows.is_some() {
+            return false;
+        }
+        if self.unloaded_relation(base) {
+            return true;
+        }
+        let Some((adt, _)) = self.cx.hir.adt_of(self.ty(owner)) else { return false };
+        let name = self.cx.hir.adt(adt).fields[index].name.clone();
+        let mut help = format!(
+            "add `@Load(\"{name}\")` to the repository method that read it, call `repo.load(x, \"{name}\")`, or mark the parameter `@Loaded(\"{name}\")`; `.value` reads the rows, and fails where they are not loaded"
+        );
+        if self.in_var(owner) {
+            help.push_str(IN_VAR);
+        }
+        self.error_help(self.range(base), format!("`{name}` is not known to be loaded here"), help);
+        true
+    }
+
+    /// What `query.load(path)` loads on the rows of the query, beside what
+    /// it loaded before. `None` for any other call.
+    fn query_loads(
+        &mut self,
+        def: &crate::FuncDef,
+        receiver: Option<ExprId>,
+        args: &[(usize, ExprId)],
+    ) -> Option<Tags> {
+        let fact = self.cx.hir.loaded_fact?;
+        let FuncKind::Method { adt, .. } = def.kind else { return None };
+        if def.name.rsplit('.').next() != Some("load") || !self.is_sql_type(adt, "Query") {
+            return None;
+        }
+        let had = self.tags_of(receiver?).arg(0);
+        match args.first().map(|(_, e)| self.kind(*e)) {
+            Some(ExprKind::Lit(Lit::Str(path))) => Some(loaded_too(fact, had, path.clone())),
+            // Which relation it loads is not known.
+            _ => Some(Tags::default()),
+        }
+    }
+
+    /// Whether `adt` is the type `name` of the package `sql`.
+    fn is_sql_type(&self, adt: AdtId, name: &str) -> bool {
+        let Some(pkg) = self.cx.pkgs.names.iter().position(|n| n == "std.sql") else { return false };
+        self.cx.hir.adt(adt).name == name && self.cx.adt_pkg.get(adt.0 as usize) == Some(&pkg)
+    }
+
     /// What a call of a `@Repository` trait's method loads on its rows:
-    /// the paths of its `@Load`; for `load(x, path)`, those of `x` and
-    /// `path`; for `insert(x)` and `save(x)`, those of `x`. `None` for any other call.
+    /// the paths of its `@Load`; for `load(x, path)`, `path` and those of
+    /// `x` that it does not read again; for `insert(x)` and `save(x)`, those of `x`. `None` for any other call.
     fn repository_loads(&mut self, func: FuncId, args: &[(usize, ExprId)]) -> Option<Tags> {
         let fact = self.cx.hir.loaded_fact?;
         let def = &self.cx.hir.funcs[func.0 as usize];
         let FuncKind::Trait { trait_, .. } = def.kind else { return None };
         let last = def.name.rsplit('.').next().unwrap_or_default().to_string();
-        let repository = self.cx.hir.annotations.iter().any(|u| {
-            u.owner == Annotated::Trait(trait_) && self.cx.hir.annotation_defs[u.ann.0 as usize].name == "Repository"
-        });
-        if !repository {
+        if !self.is_repository(trait_) {
             return None;
         }
         if last == "load" {
@@ -885,11 +1001,8 @@ impl BodyCk<'_> {
                 Some(ExprKind::Lit(Lit::Str(p))) => p.clone(),
                 _ => return Some(Tags::default()),
             };
-            let new = loaded(fact, &[path], Known::Whole);
-            return Some(match had {
-                Some((ty, t)) => innermost(&self.cx.hir, ty, &t).also(&new),
-                None => new,
-            });
+            let had = had.map(|(ty, t)| innermost(&self.cx.hir, ty, &t)).unwrap_or_default();
+            return Some(loaded_too(fact, had, path));
         }
         // The row given back has the relations of the one given.
         if matches!(last.as_str(), "insert" | "save" | "insertAll") && args.len() == 1 {
@@ -897,13 +1010,157 @@ impl BodyCk<'_> {
             let t = self.tags_of(x);
             return Some(innermost(&self.cx.hir, self.ty(x), &t));
         }
+        Some(loaded(fact, &self.load_paths(func), Known::Whole))
+    }
+
+    /// The paths of the `@Load` of a method.
+    fn load_paths(&self, func: FuncId) -> Vec<String> {
         let node = match self.cx.sources.get(func.0 as usize) {
             Some(crate::collect::Source::Fun { node, .. }) => Some(node.clone()),
             _ => None,
         };
-        let paths =
-            node.and_then(|n| crate::web::annotation_named(&n, "Load")).map(|a| strings(&a)).unwrap_or_default();
-        Some(loaded(fact, &paths, Known::Whole))
+        node.and_then(|n| crate::web::annotation_named(&n, "Load")).map(|a| strings(&a)).unwrap_or_default()
+    }
+
+    /// The method of a `@Repository` trait that this function, written by
+    /// hand, is called for.
+    fn replaced(&self) -> Option<FuncId> {
+        let FuncKind::Method { mut adt, .. } = self.cx.hir.funcs[self.func.0 as usize].kind else { return None };
+        if self.cx.in_generated_code
+            || !matches!(self.cx.sources[self.func.0 as usize], crate::collect::Source::Fun { .. })
+        {
+            return None;
+        }
+        // The method of the class that names the trait, or one that
+        // replaces it in a class made from that one.
+        let mut mine = self.func;
+        loop {
+            for i in &self.cx.hir.adt(adt).impls {
+                let t = &self.cx.hir.traits[i.trait_ref.trait_.0 as usize];
+                let member = i.funcs.iter().zip(&t.members).find(|(f, m)| **f == mine && m.func != mine);
+                if let Some((_, m)) = member
+                    && self.is_repository(i.trait_ref.trait_)
+                {
+                    return Some(m.func);
+                }
+            }
+            mine = *self.cx.hir.overrides.get(&mine)?;
+            let FuncKind::Method { adt: above, .. } = self.cx.hir.funcs[mine.0 as usize].kind else { return None };
+            adt = above;
+        }
+    }
+
+    fn is_repository(&self, t: crate::TraitId) -> bool {
+        self.cx.hir.annotations.iter().any(|u| {
+            u.owner == Annotated::Trait(t) && self.cx.hir.annotation_defs[u.ann.0 as usize].name == "Repository"
+        })
+    }
+
+    /// A method written by hand in place of one of a `@Repository` trait
+    /// gives the relations that one does (24.6): callers know the trait.
+    /// Where it is not known here, it is tested as the method returns.
+    fn settle_replaced(&mut self) {
+        let Some(fact) = self.cx.hir.loaded_fact else { return };
+        let Some(of) = self.replaced() else { return };
+        let def = self.cx.hir.funcs[of.0 as usize].clone();
+        let last = def.name.rsplit('.').next().unwrap_or_default().to_string();
+        let ret = self.cx.hir.funcs[self.func.0 as usize].ret;
+        let params: Vec<LocalId> = self.own_params();
+        let row = innermost_type(&self.cx.hir, ret);
+        let kept = matches!(last.as_str(), "insert" | "save" | "insertAll") && params.len() == 1;
+        let load = last == "load" && params.len() == 2;
+        if kept || load {
+            let given = self.body.locals[params[0].0 as usize].ty;
+            if innermost_type(&self.cx.hir, given) != row {
+                return;
+            }
+            for e in self.ends_of_body() {
+                if self.ty(e) != ret {
+                    continue;
+                }
+                let range = self.range(e);
+                let x = self.alloc(ExprKind::Local(params[0]), given, range);
+                let path = if load { ExprKind::Local(params[1]) } else { ExprKind::Lit(Lit::Str(String::new())) };
+                let path = self.alloc(path, Ty::Str, range);
+                self.hold_replaced(e, "withRelations", vec![ret, given, row], vec![x, path]);
+            }
+            return;
+        }
+        let paths = self.load_paths(of);
+        if paths.is_empty() {
+            return;
+        }
+        let need = on_rows(&self.cx.hir, ret, &loaded(fact, &paths, Known::No));
+        for e in self.ends_of_body() {
+            if self.ty(e) != ret || self.tags_of(e).missing(&need).is_none() {
+                continue;
+            }
+            if !self.rows_in_reach(ret) {
+                self.hold_given(e, &need);
+                continue;
+            }
+            let range = self.range(e);
+            let items = paths.iter().map(|p| self.alloc(ExprKind::Lit(Lit::Str(p.clone())), Ty::Str, range)).collect();
+            let Some(list) = self.cx.hir.list else { return };
+            let list = self.cx.hir.app(list, vec![Ty::Str]);
+            let paths = self.alloc(ExprKind::ListLit(items), list, range);
+            self.hold_replaced(e, "withLoaded", vec![ret], vec![paths]);
+        }
+    }
+
+    /// Whether a test can go to the rows that a `ty` holds: not to those
+    /// read one by one later.
+    fn rows_in_reach(&self, ty: Ty) -> bool {
+        if let Some(inner) = self.cx.hir.inner(ty) {
+            return self.rows_in_reach(inner);
+        }
+        match self.cx.hir.adt_of(ty) {
+            Some((adt, args)) if !args.is_empty() => {
+                let def = self.cx.hir.adt(adt);
+                (Some(adt) == self.cx.hir.list || Some(adt) == self.cx.hir.result || def.kind == AdtKind::Value)
+                    && self.rows_in_reach(args[0])
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Puts the function `name` of the package `sql` around `e`, whose type
+    /// it keeps: `name(e, ...more, "Method.name")`.
+    fn hold_replaced(&mut self, e: ExprId, name: &str, targs: Vec<Ty>, more: Vec<ExprId>) {
+        let Some(pkg) = self.cx.pkgs.names.iter().position(|n| n == "std.sql") else { return };
+        let Some(crate::collect::Item::Func(f)) = self.cx.pkgs.items[pkg].get(name).copied() else { return };
+        let range = self.range(e);
+        let Some(Some(x)) = self.expand(f, &targs, range) else { return };
+        let method = self.cx.hir.funcs[self.func.0 as usize].name.clone();
+        let method = self.alloc(ExprKind::Lit(Lit::Str(method)), Ty::Str, range);
+        let old = self.body.exprs[e.0 as usize].clone();
+        let (ty, span) = (old.ty, old.span);
+        let moved = ExprId(self.body.exprs.len() as u32);
+        self.body.exprs.push(old);
+        let args = std::iter::once(moved).chain(more).chain([method]).enumerate().collect();
+        let call = ExprKind::Call { func: x, receiver: None, args, defaults: Vec::new(), targs: Vec::new() };
+        self.body.exprs[e.0 as usize] = crate::Expr { kind: call, ty, span };
+    }
+}
+
+/// The facts of a row that has those of `had`, once `path` is loaded: the
+/// rows of its first relation are read again, without what was loaded below
+/// them.
+fn loaded_too(fact: u32, mut had: Tags, path: String) -> Tags {
+    let below = format!("{}.", path.split('.').next().unwrap_or_default());
+    had.own.retain(|f| f.fact != fact || !matches!(f.args.as_slice(), [Value::Text(p)] if p.starts_with(&below)));
+    had.also(&loaded(fact, &[path], Known::Whole))
+}
+
+/// The type of the rows a `ty` holds.
+fn innermost_type(hir: &Hir, ty: Ty) -> Ty {
+    if let Some(inner) = hir.inner(ty) {
+        return innermost_type(hir, inner);
+    }
+    match hir.adt_of(ty) {
+        Some((_, args)) if !args.is_empty() => innermost_type(hir, args[0]),
+        _ => ty,
     }
 }
 

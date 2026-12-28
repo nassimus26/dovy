@@ -28,7 +28,7 @@ pub value Address(pub email: String, pub name: String = "") {
         if name == "" {
             return "<$email>"
         }
-        if isAscii(name) {
+        if not needsEncoding(name) {
             let plain = name.chars().toList().all { c -> (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == ' ' }
             return if plain { "$name <$email>" } else { "\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\" <$email>" }
         }
@@ -51,7 +51,8 @@ pub value Message(
     pub bcc: List<Address> = [],
     pub replyTo: Address? = null,
     pub attachments: List<Attachment> = [],
-    // More header fields, written as given.
+    // More header fields, written as given: `send` refuses a name that is
+    // not made of visible ASCII characters, or holds a `:`.
     pub headers: List<(String, String)> = [],
 )
 
@@ -75,6 +76,9 @@ pub value Smtp(
     // The name this machine gives in EHLO.
     pub helo: String = "localhost",
     pub tls: TlsConfig = TlsConfig(),
+    // The longest wait for the connection, and for each answer of the
+    // server: the time RFC 5321 gives it.
+    pub timeout: Duration = 5min,
 )
 
 /// What went wrong: the server's reply code when it refused (0 when it
@@ -84,7 +88,11 @@ pub value MailError(pub code: Int, pub detail: String) : Error {
 }
 
 /// Sends `message` through the server: to every address of `to`, `cc`
-/// and `bcc`.
+/// and `bcc`. An address that holds a line break, another control
+/// character, a `<` or a `>` is an error, and nothing is sent: the server
+/// would read what follows it as a command of its own. So is a header field
+/// without a proper name, and one with a word of more than 998 characters,
+/// the most a line can have.
 pub fun send(server: Smtp, message: Message): Result<Unit, MailError> {
     var all: List<Address> = []
     all.addAll(message.to)
@@ -93,13 +101,75 @@ pub fun send(server: Smtp, message: Message): Result<Unit, MailError> {
     if all.isEmpty {
         return Err(MailError(0, "the message has no recipient"))
     }
-    let c = connect(server)?
-    let result = session(c, server, message, all)
-    c.close()
-    return result
+    let why = refused(server, message, all)
+    if why != null {
+        return Err(MailError(0, why))
+    }
+    let text = mime(message)
+    let lines = text.split("\r\n")
+    if lines.any({ it.byteCount > 998 }) {
+        return Err(MailError(0, "a header field has a word of more than 998 characters"))
+    }
+    use c = connect(server)?
+    return session(c, server, message, all, lines)
 }
 
-fun session(c: Line, server: Smtp, message: Message, all: List<Address>): Result<Unit, MailError> {
+// Why the message cannot be sent as it is, or null.
+fun refused(server: Smtp, message: Message, all: List<Address>): String? {
+    var addresses = [message.from]
+    addresses.addAll(all)
+    let reply = message.replyTo
+    if reply != null {
+        addresses.add(reply)
+    }
+    for a in addresses {
+        // A space only where a quoted name may have one: `"ann lee"@x.com`.
+        let spaced = a.email.contains(" ") and not a.email.startsWith("\"")
+        if a.email == "" or spaced or hasControl(a.email) or a.email.contains("<") or a.email.contains(">") {
+            return "`${plainLine(a.email)}` is not an address"
+        }
+    }
+    if server.helo == "" or server.helo.contains(" ") or hasControl(server.helo) {
+        return "`${plainLine(server.helo)}` cannot name this machine"
+    }
+    for (name, _) in message.headers {
+        if name == "" or not name.bytes().toList().all({ b -> Int(b) > 32 and Int(b) < 127 and Int(b) != 58 }) {
+            return "`${plainLine(name)}` cannot name a header field"
+        }
+    }
+    if server.username.contains("\0") or server.password.contains("\0") {
+        return "the user name or the password holds a zero byte"
+    }
+    return null
+}
+
+fun hasControl(s: String): Bool = s.bytes().toList().any { b -> Int(b) < 32 or Int(b) == 127 }
+
+// `s` on one line: each line break, with the spaces after it, and each
+// other control character becomes one space.
+fun plainLine(s: String): String {
+    if not hasControl(s) {
+        return s
+    }
+    let out = StringBuilder()
+    var broke = false
+    for c in s.chars() {
+        if c == '\r' or c == '\n' {
+            if not broke {
+                out.append(" ")
+            }
+            broke = true
+        } else if broke and (c == ' ' or c == '\t') {
+            continue
+        } else {
+            broke = false
+            out.appendChar(if c < ' ' or c == '\u{7F}' { ' ' } else { c })
+        }
+    }
+    return out.build()
+}
+
+fun session(c: Line, server: Smtp, message: Message, all: List<Address>, lines: List<String>): Result<Unit, MailError> {
     _ = c.reply([220])?
     var offered = ehlo(c, server)?
     if server.security == Security.StartTls {
@@ -135,9 +205,8 @@ fun session(c: Line, server: Smtp, message: Message, all: List<Address>): Result
     }
     c.send("DATA")?
     _ = c.reply([354])?
-    let text = mime(message)
     let out = StringBuilder()
-    for line in text.split("\r\n") {
+    for line in lines {
         if line.startsWith(".") {
             out.append(".")
         }
@@ -159,24 +228,36 @@ fun ehlo(c: Line, server: Smtp): Result<List<String>, MailError> {
 }
 
 fun connect(server: Smtp): Result<Line, MailError> {
-    let tcp = match TcpStream.connect(server.host, server.port) {
+    let made = timeout(server.timeout) { TcpStream.connect(server.host, server.port) } ?? return Err(
+        MailError(0, "no connection to ${server.host}:${server.port} within ${server.timeout}"),
+    )
+    let tcp = match made {
         Ok(t) -> t
         Err(e) -> return Err(MailError(0, "cannot reach ${server.host}:${server.port}: ${e.message}"))
     }
-    let c = Line(tcp)
+    let c = Line(tcp, server.timeout)
     if server.security == Security.Tls {
-        c.upgrade(server)?
+        let secured = c.upgrade(server)
+        if secured is Err {
+            c.close()
+        }
+        secured?
     }
     return Ok(c)
 }
 
-// The connection, plain or TLS, read by lines.
-class Line(tcp: TcpStream) {
+// The most a reply may take, over all its lines.
+const MAX_REPLY = 65536
+
+// The connection, plain or TLS, read by lines. Each step takes `limit` at
+// most.
+class Line(tcp: TcpStream, limit: Duration) : Closeable {
     internal var tls: TlsStream? = null
     internal var buffer = ByteBuffer()
 
     internal fun upgrade(server: Smtp): Result<Unit, MailError> {
-        tls = match TlsStream.over(tcp, server.host, server.tls) {
+        let made = timeout(limit) { TlsStream.over(tcp, server.host, server.tls) } ?? return late()
+        tls = match made {
             Ok(t) -> t
             Err(e) -> return Err(MailError(0, "TLS with ${server.host}: ${e.message}"))
         }
@@ -184,10 +265,12 @@ class Line(tcp: TcpStream) {
         return Ok(Unit)
     }
 
+    fun late<T>(): Result<T, MailError> = Err(MailError(0, "no answer from the server within $limit"))
+
     internal fun send(text: String): Result<Unit, MailError> {
         let data = "$text\r\n".bytes()
         let t = tls
-        let sent = if t != null { t.write(data).ok() != null } else { tcp.write(data).ok() != null }
+        let sent = timeout(limit) { if t != null { t.write(data).ok() != null } else { tcp.write(data).ok() != null } } ?? return late()
         return if sent { Ok(Unit) } else { Err(MailError(0, "the connection closed")) }
     }
 
@@ -208,6 +291,9 @@ class Line(tcp: TcpStream) {
             if got.count == 0 {
                 return Err(MailError(0, "the connection closed"))
             }
+            if buffer.count + got.count > MAX_REPLY {
+                return Err(MailError(0, "a reply of more than $MAX_REPLY bytes"))
+            }
             buffer.addBytes(got)
         }
         return Err(MailError(0, "no reply"))
@@ -215,8 +301,12 @@ class Line(tcp: TcpStream) {
 
     // A reply, all its lines without their codes, checked to be one of
     // `expected`.
-    internal fun reply(expected: List<Int>): Result<List<String>, MailError> {
+    internal fun reply(expected: List<Int>): Result<List<String>, MailError> =
+        timeout(limit) { answer(expected) } ?? late()
+
+    fun answer(expected: List<Int>): Result<List<String>, MailError> {
         var lines: List<String> = []
+        var size = 0
         while true {
             let l = line()?
             if l.byteCount < 3 {
@@ -224,6 +314,10 @@ class Line(tcp: TcpStream) {
             }
             let code = l.take(3).toInt() ?? return Err(MailError(0, "a reply that is not SMTP: `$l`"))
             lines.add(l.drop(4))
+            size += l.byteCount
+            if size > MAX_REPLY {
+                return Err(MailError(0, "a reply of more than $MAX_REPLY bytes"))
+            }
             if l.byteCount == 3 or l.drop(3).take(1) != "-" {
                 if not expected.contains(code) {
                     return Err(MailError(code, lines.join(" ")))
@@ -234,7 +328,7 @@ class Line(tcp: TcpStream) {
         return Ok(lines)
     }
 
-    internal fun close() {
+    pub fun close() {
         let t = tls
         if t != null {
             t.close()
@@ -263,7 +357,7 @@ pub fun mime(message: Message, date: Instant = Instant.now()): String {
     if reply != null {
         header(out, "Reply-To", reply.show())
     }
-    header(out, "Subject", if isAscii(message.subject) { message.subject } else { encodedWord(message.subject) })
+    header(out, "Subject", if needsEncoding(message.subject) { encodedWord(message.subject) } else { message.subject })
     header(out, "Date", rfc5322Date(date))
     header(out, "Message-ID", "<$id@$domain>")
     for (name, value) in message.headers {
@@ -325,7 +419,9 @@ fun alternatives(out: StringBuilder, text: String, html: String, boundary: Strin
 fun textPart(out: StringBuilder, type: String, text: String) {
     header(out, "Content-Type", "$type; charset=utf-8")
     let lines = text.replace("\r\n", "\n").split("\n")
-    let simple = isAscii(text) and lines.all { it.byteCount <= 76 and not it.endsWith(" ") }
+    // A `\r` alone, or a zero byte, is written in quoted-printable: some
+    // servers take the first for the end of a line.
+    let simple = isAscii(text) and not hasControl(text.replace("\r\n", "").replace("\n", "").replace("\t", "")) and lines.all { it.byteCount <= 76 and not it.endsWith(" ") }
     if simple {
         header(out, "Content-Transfer-Encoding", "7bit")
         out.append("\r\n")
@@ -340,8 +436,11 @@ fun textPart(out: StringBuilder, type: String, text: String) {
 }
 
 fun attachment(out: StringBuilder, a: Attachment) {
-    let name = if isAscii(a.filename) { "filename=\"${a.filename.replace("\"", "")}\"" } else { "filename*=UTF-8''${percent(a.filename)}" }
-    header(out, "Content-Type", if isAscii(a.filename) { "${a.contentType}; name=\"${a.filename.replace("\"", "")}\"" } else { a.contentType })
+    // Between quotes, programs do not agree on what a quote or a backslash
+    // says.
+    let plain = not needsEncoding(a.filename) and not a.filename.contains("\"") and not a.filename.contains("\\")
+    let name = if plain { "filename=\"${a.filename}\"" } else { "filename*=UTF-8''${percent(a.filename)}" }
+    header(out, "Content-Type", if plain { "${a.contentType}; name=\"${a.filename}\"" } else { a.contentType })
     header(out, "Content-Transfer-Encoding", "base64")
     header(out, "Content-Disposition", "${if a.inline { "inline" } else { "attachment" }}; $name")
     if a.contentId != "" {
@@ -362,7 +461,8 @@ fun header(out: StringBuilder, name: String, value: String) {
     // "Subject:" is legal yet a spam filter's fingerprint, and Gmail drops
     // such mail silently. The first word of the value stays on the name's
     // line even when that line passes 78 (the hard limit is 998).
-    let line = "$name: $value"
+    // A line break in a value would start another field, or the body.
+    let line = plainLine("$name: $value")
     if line.byteCount <= 78 {
         out.append(line).append("\r\n")
         return
@@ -387,6 +487,11 @@ fun header(out: StringBuilder, name: String, value: String) {
 }
 
 fun isAscii(s: String): Bool = s.bytes().toList().all { b -> Int(b) < 128 }
+
+// Whether a text cannot be written as it is in a header: it is not ASCII,
+// it would be read as an encoded word, or it has a word too long for a line.
+fun needsEncoding(s: String): Bool =
+    not isAscii(s) or s.contains("=?") or (s.byteCount > 900 and s.split(" ").any({ w -> w.byteCount > 900 }))
 
 // An RFC 2047 encoded word, in pieces short enough for a header line.
 fun encodedWord(s: String): String {

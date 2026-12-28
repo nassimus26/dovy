@@ -314,7 +314,8 @@ quick: @NoSuspend, never parks, may allocate, never fails</code></pre></div>
 <tr><td><code>@NoSuspend</code> by the rule of 34.1, on functions, trait methods and <code>open</code> methods</td><td>Built</td><td>Built, with the same messages</td></tr>
 <tr><td><code>@NoSuspend</code> in function types</td><td>Built</td><td>The same</td></tr>
 <tr><td><code>@NoAlloc</code> and <code>@NoFail</code> by the same rule, on functions, trait methods and <code>open</code> methods, and in function types</td><td>Built, on the lowered program</td><td>The same</td></tr>
-<tr><td>Calls that are not written (<a href="11-concurrency.html#116-shared-class">11.6</a>): <code>show()</code> in a string, reading a <code>lazy let</code>, <code>close()</code> when an object, or a lambda that holds one, is let go of</td><td>Count for <code>@NoSuspend</code>, <code>@NoAlloc</code>, the proof that nothing parks under a lock and the order in which locks are taken (<code>run/hidden_calls.dovy</code>, <code>errors/hidden_calls_locks.dovy</code><details class="more"><summary>Read more</summary><ul><li><code>errors/hidden_calls_no_suspend.dovy</code>, <code>errors/hidden_calls_no_alloc.dovy</code>, <code>errors/hidden_calls_lock_order.dovy</code>, <code>run/hidden_calls_lambdas.dovy</code>, <code>errors/hidden_calls_lambdas.dovy</code>, <code>errors/hidden_calls_lambdas_followed.dovy</code>, <code>run/hidden_calls_lambdas_collections.dovy</code>, <code>errors/hidden_calls_lambdas_collections.dovy</code>, <code>errors/hidden_calls_lambdas_places.dovy</code>, <code>errors/hidden_calls_lambdas_locks.dovy</code>)</li></ul></details></td><td>The same</td></tr>
+<tr><td>Calls that are not written (<a href="11-concurrency.html#116-shared-class">11.6</a>): <code>show()</code> in a string, reading a <code>lazy let</code>, <code>close()</code> when an object, or a lambda that holds one, is let go of</td><td>Count for <code>@NoSuspend</code>, <code>@NoAlloc</code>, the proof that nothing parks under a lock and the order in which locks are taken (<code>run/hidden_calls.dovy</code>, <code>errors/hidden_calls_locks.dovy</code><details class="more"><summary>Read more</summary><ul><li><code>errors/hidden_calls_no_suspend.dovy</code>, <code>errors/hidden_calls_no_alloc.dovy</code>, <code>errors/hidden_calls_lock_order.dovy</code>, <code>errors/hidden_calls_lock_pairs.dovy</code>, <code>errors/hidden_calls_lock_lambdas.dovy</code>, <code>run/hidden_calls_lock_pairs.dovy</code>, <code>errors/locks_subclass.dovy</code>, <code>errors/locked_no_order.dovy</code>, <code>run/locked_classes.dovy</code>, <code>run/hidden_calls_lambdas.dovy</code>, <code>errors/hidden_calls_lambdas.dovy</code>, <code>errors/hidden_calls_lambdas_followed.dovy</code>, <code>run/hidden_calls_lambdas_collections.dovy</code>, <code>errors/hidden_calls_lambdas_collections.dovy</code>, <code>errors/hidden_calls_lambdas_places.dovy</code>, <code>run/hidden_calls_lambdas_moved.dovy</code>, <code>errors/hidden_calls_lambdas_inout.dovy</code>, <code>errors/hidden_calls_lambdas_locks.dovy</code>)</li></ul></details></td><td>The same</td></tr>
+<tr><td>A function given to a collection of the standard library that runs it under its own lock: <code>getOrPut</code>, <code>compute</code>, <code>merge</code> and <code>removeIf</code> of a <code>ConcurrentMap</code>, <code>getOrPut</code> of a <code>Cache</code> (<a href="11-concurrency.html#116-shared-class">11.6</a>)</td><td>What it takes is in the order of the locks, also when other functions give it on</td><td>The same</td></tr>
 <tr><td>A trait's method called on a type parameter (<code>a &gt; b</code> with <code>T : Ord</code>)</td><td>Counts for the type <code>T</code> stands for in each use</td><td>The same</td></tr>
 <tr><td><code>dovy check --effects</code></td><td>Built, by name and for the whole project, with those calls</td><td>The same</td></tr>
 </table></div>
@@ -348,6 +349,27 @@ fun read(line: Line): Int {
         all.clear()     // refused if the program gives `on` a lambda that holds a `Line`
     }
 }</code></pre></div>
+<p>A function that only reads or moves lambdas ends none of them.</p>
+<p>So these can promise that they do not park, whatever the lambdas hold: calling, copying and passing on a parameter, going through a list or a map that was given, <code>insert</code>, <code>add</code>, <code>swap</code>, <code>sort</code> and <code>sortWith</code> on a list, and two elements or two fields swapped by hand:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+@NoSuspend
+fun swapFirst(xs: inout List&lt;() -&gt; Int&gt;) {
+    let t = xs[0]
+    xs[0] = xs[1]     // `t` holds what was there
+    xs[1] = t         // and `xs[0]` this
+}
+
+@NoSuspend
+fun stopFirst(xs: inout List&lt;() -&gt; Int&gt;) {
+    xs[0] = { 0 }     // refused if a caller's list has a lambda that holds a `Line`
+}</code></pre></div>
+<p>The compiler sees that the swap ends nothing when the reads and the writes follow each other with no other call and no loop between them.</p>
+<p>A new list made from the lambdas of a field or of an <code>inout</code> parameter, as <code>xs.filter(…)</code> and <code>xs.indexed()</code> make one, still counts as letting go of them, since the field may hold others by then.</p>
 </details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

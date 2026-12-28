@@ -78,9 +78,10 @@ internal fun floorDiv(a: Int, b: Int): Int {
 
 internal fun floorMod(a: Int, b: Int): Int = a - floorDiv(a, b) * b
 
-// The decimal digits of bytes `start..<end`, or null if any is not one.
+// The decimal digits of bytes `start..<end`, or null if any is not one or
+// there are more than an `Int` holds.
 internal fun digitsAt(text: String, start: Int, end: Int): Int? {
-    if start >= end or end > text.byteCount {
+    if start >= end or end > text.byteCount or end - start > 18 {
         return null
     }
     var value = 0

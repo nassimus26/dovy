@@ -17,10 +17,29 @@ use std::collections::HashMap;
 use super::BodyCk;
 use super::known::{Ask, article};
 use crate::collect::Source;
+use crate::conds::{RECEIVER, Subject};
 use crate::within::{self, Bindings, Within, fits, fits_whole, only_read, parts_of, with};
 use crate::{
-    Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind, Stmt, Ty,
+    AdtKind, Builtin, ExprId, ExprKind, FuncDef, FuncId, FuncKind, InterpPart, Lit, LocalId, ParamId, PatId, PatKind,
+    Stmt, Ty,
 };
+
+/// The members of collections that compare what they are given with what
+/// they hold, and keep none of it. One that keeps it, a channel's `send`,
+/// asks for what the collection holds.
+const LOOKS: [&str; 11] = [
+    "contains",
+    "indexOf",
+    "lastIndexOf",
+    "lowerBound",
+    "binarySearch",
+    "containsKey",
+    "containsValue",
+    "get",
+    "peek",
+    "remove",
+    "invalidate",
+];
 
 struct Walk<'c, 'a> {
     ck: &'c mut BodyCk<'a>,
@@ -29,12 +48,16 @@ struct Walk<'c, 'a> {
     around: Vec<(ExprId, Within)>,
     /// What the function must give.
     ret: Within,
+    /// The copies of an element that the compiler makes to change it and
+    /// store it back, with the condition of the element.
+    copies: HashMap<LocalId, u32>,
 }
 
 /// Follows the conditions inside the types of the body, where the program
 /// writes some.
 pub(super) fn follow(ck: &mut BodyCk) {
-    if !(ck.cx.hir.parts || ck.written.iter().any(|(_, w)| !w.is_none()) || !ck.gives_written.is_empty()) {
+    let written = ck.written.iter().any(|(_, w)| !w.is_none());
+    if !(ck.cx.hir.parts || written || !ck.gives_written.is_empty() || !ck.targs_written.is_empty()) {
         return;
     }
     let source = ck.cx.sources[ck.func.0 as usize].clone();
@@ -51,8 +74,11 @@ pub(super) fn follow(ck: &mut BodyCk) {
             locals.insert(l, w.clone());
         }
     }
+    if let (Some(l), Some(w)) = (ck.self_local, ck.cx.hir.param_parts.get(&(ck.func, RECEIVER))) {
+        locals.insert(l, w.clone());
+    }
     let ret = ck.cx.hir.ret_parts.get(&ck.func).cloned().unwrap_or_default();
-    let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone() };
+    let mut walk = Walk { ck, locals, around: Vec::new(), ret: ret.clone(), copies: HashMap::new() };
     let want = if walk.ck.ty(root) == def.ret { ret } else { Within::open() };
     walk.visit(root, &want);
 }
@@ -150,10 +176,43 @@ impl Walk<'_, '_> {
         {
             self.ask(e, c);
         }
+        let got = self.or_null(e, ty, got, want);
         if !fits(&self.ck.cx.hir, ty, &got, want) {
             self.mismatch(e, ty, &got, want);
         }
         Within { own: want.own.or(got.own), ..filled(want, &got) }
+    }
+
+    /// `let p: Port? = "80".toInt()`: a value that may be null is tested
+    /// where it is one, as any other is, `{ let v = e; if v != null { v };
+    /// v }`. What `e` has then.
+    fn or_null(&mut self, e: ExprId, ty: Ty, got: Within, want: &Within) -> Within {
+        let Some(inner) = self.ck.cx.hir.inner(ty) else { return got };
+        let (had, asked) = (got.part(0), want.part(0));
+        let Some(c) = asked.own.filter(|c| !had.own.is_some_and(|g| self.implied(g, *c))) else { return got };
+        let tested = Within::of(None, vec![Within { own: Some(c), ..had }]);
+        if !fits(&self.ck.cx.hir, ty, &tested, want) {
+            return got;
+        }
+        let (range, v) = (self.ck.range(e), self.ck.temp(ty));
+        if let Some((lambda, _)) = self.around.last() {
+            self.ck.body.late_locals.push((v, *lambda));
+        }
+        let read = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let held = self.ck.alloc(ExprKind::NonNull(read), inner, range);
+        let read = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let some = self.ck.alloc(ExprKind::IsNull { value: read, negated: true }, Ty::Bool, range);
+        let then = self.ck.alloc(ExprKind::Block { stmts: vec![Stmt::Expr(held)], tail: None }, Ty::Unit, range);
+        let test = self.ck.alloc(ExprKind::If { cond: some, then, els: None }, Ty::Unit, range);
+        let tail = self.ck.alloc(ExprKind::Local(v), ty, range);
+        let old = self.ck.body.exprs[e.0 as usize].clone();
+        let moved = ExprId(self.ck.body.exprs.len() as u32);
+        self.ck.body.exprs.push(old);
+        let stmts = vec![Stmt::Let { local: v, init: Some(moved) }, Stmt::Expr(test)];
+        self.ck.body.exprs[e.0 as usize].kind = ExprKind::Block { stmts, tail: Some(tail) };
+        self.ck.moved(e, moved);
+        self.ask(held, c);
+        tested
     }
 
     fn implied(&self, a: u32, b: u32) -> bool {
@@ -244,6 +303,15 @@ impl Walk<'_, '_> {
                 }
                 let def = &self.ck.body.locals[local.0 as usize];
                 let (mutable, ty) = (def.mutable, def.ty);
+                // `xs[i].v = e` and `f(&xs[i])` change a copy, which goes
+                // back where it came from.
+                if mutable && def.name.starts_with('<') {
+                    if let Some(c) = got.own {
+                        self.copies.insert(local, c);
+                    }
+                    self.locals.insert(local, got.without_own());
+                    return;
+                }
                 // A `var` without a type is of the base type, where it is
                 // a value of its own.
                 let plain = Within::default();
@@ -266,18 +334,42 @@ impl Walk<'_, '_> {
                 self.infer(close);
             }
             Stmt::Assign { target, value } => {
+                self.changes_part(target);
                 let to = self.infer(target).closed();
                 // That of a variable or a field was asked already.
                 let declared = self.ck.assigned_cond(target).is_some();
                 self.visit(value, &if declared { to.without_own() } else { to });
             }
             Stmt::CompoundAssign { target, value, .. } => {
+                self.changes_part(target);
                 let to = self.infer(target);
                 if let Some(c) = to.own.filter(|_| self.ck.assigned_cond(target).is_none()) {
                     self.ck.not_checked(target, c);
                 }
                 self.infer(value);
             }
+        }
+    }
+
+    /// `place` is changed: an element, `spans[0].lo`, whose type has a
+    /// condition on its fields is not checked.
+    fn changes_part(&mut self, place: ExprId) {
+        if !self.ck.cx.hir.conds.iter().any(|c| c.subject == Subject::Fields) {
+            return;
+        }
+        let mut at = place;
+        while let ExprKind::Field { base, .. } = *self.ck.kind(at) {
+            let adt = self.ck.cx.hir.adt_of(self.ty(base)).map(|(a, _)| a);
+            if adt.is_none_or(|a| self.ck.cx.hir.adt(a).kind != AdtKind::Value) {
+                return;
+            }
+            if self.ck.assigned_cond(base).is_none()
+                && let Some(c) = self.infer(base).closed().own
+                && self.ck.cx.hir.conds[c as usize].subject == Subject::Fields
+            {
+                return self.ck.not_checked(place, c);
+            }
+            at = base;
         }
     }
 
@@ -337,7 +429,7 @@ impl Walk<'_, '_> {
                     let back = parts_of(&self.ck.cx.hir, t).get(1).copied();
                     let (g, w) = (got.part(1), must.part(1));
                     if let Some(back) = back.filter(|b| !fits_whole(&self.ck.cx.hir, *b, &g, &w)) {
-                        let shown = within::show(&self.ck.cx, back, &w);
+                        let shown = within::show(self.ck.cx, back, &w);
                         self.ck.error_help(
                             self.ck.range(*x),
                             format!("the error that `?` gives back here is not known to be a `{shown}`"),
@@ -379,8 +471,9 @@ impl Walk<'_, '_> {
                 Within::default()
             }
             ExprKind::ListLit(items) => {
+                // Its elements can be anything, and its count is known.
                 if items.is_empty() {
-                    return Within::open();
+                    return Within { own: None, parts: vec![Within::open()], open: false };
                 }
                 let ask = want.part(0);
                 let gives: Vec<Within> = items.iter().map(|x| self.visit(*x, &ask)).collect();
@@ -466,8 +559,17 @@ impl Walk<'_, '_> {
                 }
                 Within::default()
             }
+            // `Ports : Source<Port>` seen as the trait gives ports.
+            ExprKind::ToDyn(x) => {
+                self.plain(*x);
+                let of = self.ck.cx.hir.dyn_of(ty).map(|t| t.trait_);
+                let from = self.ty(*x);
+                let conds = of.map(|t| within::implemented(&self.ck.cx.hir, from, t)).unwrap_or_default();
+                let got = Within::of(None, conds);
+                if want.open || fits(&self.ck.cx.hir, ty, &got, want) { got } else { Within::default() }
+            }
             // Seen as another type, it could be changed through it.
-            ExprKind::Upcast(x) | ExprKind::ToDyn(x) | ExprKind::Downcast(x) | ExprKind::Cast { value: x, .. } => {
+            ExprKind::Upcast(x) | ExprKind::Downcast(x) | ExprKind::Cast { value: x, .. } => {
                 self.plain(*x);
                 Within::default()
             }
@@ -519,12 +621,17 @@ impl Walk<'_, '_> {
         let def = self.ck.cx.hir.funcs[func.0 as usize].clone();
         let mut bound: Bindings = Vec::new();
         if let Some(r) = receiver {
-            let (got, t) = (self.infer(r).closed(), self.ty(r));
+            if self.ck.changes_receiver(func) {
+                self.changes_part(r);
+            }
+            // `extend List<Port>` asks what its parameters would.
+            let asked = self.ck.cx.hir.param_parts.get(&(func, RECEIVER)).cloned();
+            let (got, t) = (self.visit(r, &asked.unwrap_or_else(Within::open)).closed(), self.ty(r));
             if let Some(c) = got.own
                 && self.ck.changes_receiver(func)
                 && self.ck.assigned_cond(r).is_none()
-                // What a call without an argument gives is a value of its own.
-                && !matches!(self.ck.kind(r), ExprKind::Call { args, .. } if args.is_empty())
+                // Any other place is known by its type, and is followed.
+                && matches!(self.ck.kind(r), ExprKind::Local(_))
             {
                 self.ck.not_checked(r, c);
             }
@@ -544,31 +651,51 @@ impl Walk<'_, '_> {
             let of = asked.iter().find(|a| a.0 == *p && !a.1.has_open()).map(|a| a.1.clone());
             bound.push((*p, of.filter(|w| !w.is_none()).unwrap_or_else(Within::open)));
         }
+        // `emit<Port>(n)`: what it stands for is written.
+        if let Some(written) = self.ck.targs_written.get(&(self.ck.range(e), func)).cloned() {
+            for (p, w) in def.generics.iter().zip(written) {
+                if fixed.contains(p) && !w.is_none() {
+                    self.ck.targs_not_checked(self.ck.range(e));
+                } else if let Some(b) = bound.iter_mut().find(|b| b.0 == *p) {
+                    b.1 = w;
+                }
+            }
+        }
         let parts = |i: usize| self.ck.cx.hir.param_parts.get(&(func, i)).cloned().unwrap_or_default();
         let mut to: Vec<(Ty, Within)> = def.params.iter().enumerate().map(|(i, p)| (p.ty, parts(i))).collect();
         for (p, t) in def.params.iter().zip(&mut to) {
             // `print(box)`: the prelude only reads what it is given whole.
             let shown = expanded && matches!(p.ty, Ty::Param(_)) && self.ck.cx.hir.std_files.contains(&def.span.file);
-            if !shown && !self.only_looks(func, &def, p.ty) {
+            if !shown && !self.only_looks(&def, p.ty) {
                 continue;
             }
             // Any value can be looked for in a list of ports.
             *t = (p.ty, Within::open());
         }
         let inout: Vec<usize> = (0..def.params.len()).filter(|i| def.params[*i].inout).collect();
+        for (i, a) in args.iter().filter(|(i, _)| inout.contains(i)) {
+            // The copy of an element that the function keeps to the
+            // element's condition has it at every moment.
+            if let ExprKind::Local(l) = *self.ck.kind(*a)
+                && let Some(c) = self.copies.get(&l).copied()
+                && self.ck.cx.hir.param_conds.get(&(func, *i)) == Some(&c)
+            {
+                self.holds(l, c);
+            }
+            self.changes_part(*a);
+        }
         let bound = self.arguments(&to, args, bound, &free, &inout);
         let hir = &self.ck.cx.hir;
         let whole = hir.ret_parts.get(&func).cloned().unwrap_or_default();
         let got = with(hir, def.ret, &whole, &bound);
         let own = hir.ret_conds.get(&func).copied().or(got.own);
-        let _ = e;
         Within { own, ..got.closed() }
     }
 
-    /// Whether the member `func` of the prelude compares what it is given
+    /// Whether the member `def` of the prelude compares what it is given
     /// for a parameter of the type `ty` and keeps none of it:
     /// `ports.contains(n)`.
-    fn only_looks(&self, func: FuncId, def: &FuncDef, ty: Ty) -> bool {
+    fn only_looks(&self, def: &FuncDef, ty: Ty) -> bool {
         let hir = &self.ck.cx.hir;
         let Ty::Param(p) = ty else { return false };
         let names = |t: Ty| {
@@ -578,7 +705,7 @@ impl Walk<'_, '_> {
         };
         hir.std_files.contains(&def.span.file)
             && matches!(def.kind, FuncKind::Method { .. } | FuncKind::Extension { .. })
-            && !self.ck.changes_receiver(func)
+            && LOOKS.contains(&def.name.rsplit('.').next().unwrap_or_default())
             && !names(def.ret)
             && !def.params.iter().any(|q| q.ty != ty && names(q.ty))
     }
@@ -612,10 +739,15 @@ impl Walk<'_, '_> {
                     let of = impls.iter().find(|i| i.trait_ref.trait_ == trait_);
                     let generics = &hir.traits[trait_.0 as usize].generics;
                     let args = of.map(|i| i.trait_ref.args.as_slice()).unwrap_or_default();
+                    let conds = within::implemented(hir, t, trait_);
                     let all: Bindings = generics
                         .iter()
                         .zip(args)
-                        .map(|(p, x)| (*p, with(hir, *x, &Within::default(), &bound)))
+                        .enumerate()
+                        .map(|(k, (p, x))| {
+                            let w = conds.get(k).filter(|_| only_read(hir, *p)).cloned().unwrap_or_default();
+                            (*p, with(hir, *x, &w, &bound))
+                        })
                         .collect();
                     bound = all;
                 }
@@ -678,9 +810,9 @@ impl Walk<'_, '_> {
                 if let Some(c) = ask.own.filter(|c| !got.open && !got.own.is_some_and(|g| self.implied(g, *c))) {
                     self.ask(a, c);
                 }
-                if !fits(&self.ck.cx.hir, t, &got, &ask) {
-                    self.mismatch(a, t, &got, &ask);
-                } else if inout.contains(&i) && !fits(&self.ck.cx.hir, t, &ask, &got) {
+                if !fits(&self.ck.cx.hir, t, &got, &ask)
+                    || (inout.contains(&i) && !fits(&self.ck.cx.hir, t, &ask, &got))
+                {
                     self.mismatch(a, t, &got, &ask);
                 }
             }

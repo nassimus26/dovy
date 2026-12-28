@@ -355,6 +355,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
         }
     }
     incr.effects = collected;
+    let kin = kin(hir);
+    add_kin(&mut edges, &kin);
     cycles(hir, &edges, diags);
     for f in &hir.parks_locked {
         if lock_of(hir, *f).is_none() {
@@ -420,7 +422,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, own: &dyn Fn(usize) -> bool, dia
             });
         }
     }
-    let locks = locks_found(&pass, &edges);
+    let mut locks = locks_found(&pass, &edges);
+    locks.kin = kin.into_iter().map(|(a, all)| (a.0, all.into_iter().map(|b| b.0).collect())).collect();
     Parking { facts: pass.facts, any: pass.any.into_keys().collect(), wide: std::cell::OnceCell::new(), locks }
 }
 
@@ -436,6 +439,34 @@ pub struct Locks {
     pub takes: BTreeMap<u32, Vec<(u32, String)>>,
     /// While the first is held the second is taken, and where that is said.
     pub edges: BTreeMap<(u32, u32), String>,
+    /// The classes an object of each may be of too, by inheritance, with
+    /// the one lock it has.
+    pub kin: BTreeMap<u32, Vec<u32>>,
+}
+
+/// The classes with a lock above or below `adt`: an object of one may be of
+/// the other. Two subclasses of one class have no object in common.
+fn kin(hir: &Hir) -> BTreeMap<AdtId, Vec<AdtId>> {
+    let mut out: BTreeMap<AdtId, Vec<AdtId>> = BTreeMap::new();
+    for i in 0..hir.adts.len() as u32 {
+        let mut above = hir.adts[i as usize].parent;
+        while let Some((a, _)) = above.and_then(|p| hir.adt_of(p))
+            && locks(hir, a)
+        {
+            out.entry(AdtId(i)).or_default().push(a);
+            out.entry(a).or_default().push(AdtId(i));
+            above = hir.adts[a.0 as usize].parent;
+        }
+    }
+    out
+}
+
+/// A lock taken as that of a `Base` may be that of a `Derived`: what is
+/// taken after the one is taken after the other.
+fn add_kin(edges: &mut Vec<Edge>, kin: &BTreeMap<AdtId, Vec<AdtId>>) {
+    let more: Vec<Edge> =
+        edges.iter().flat_map(|e| kin.get(&e.to).into_iter().flatten().map(|a| Edge { to: *a, ..e.clone() })).collect();
+    edges.extend(more);
 }
 
 fn locks_found(pass: &Pass, edges: &[Edge]) -> Locks {
@@ -445,10 +476,6 @@ fn locks_found(pass: &Pass, edges: &[Edge]) -> Locks {
         if locks(hir, AdtId(i as u32)) && hir.funcs[a.ctor.0 as usize].span.file != hir.prelude_file {
             out.names.insert(i as u32, a.name.clone());
         }
-    }
-    // One class alone is in no order.
-    if out.names.len() < 2 {
-        return out;
     }
     for (n, t) in &pass.takes {
         let Node::Func(f) = n else { continue };
@@ -896,13 +923,15 @@ impl Pass<'_> {
     }
 
     /// The receiver `e` of a call in `func`. One that holds no lock calls
-    /// its own object as anything else does.
+    /// its own object as anything else does. For an inherited method it is
+    /// the same object, as one of the superclass.
     fn recv(&self, func: FuncId, body: &Body, e: Option<ExprId>) -> Recv {
         let Some(e) = e else { return Recv::None };
         match body.expr(e).kind {
             ExprKind::Local(l) if body.local(l).is_self && self.hir.unlocked.contains(&func) => Recv::Other,
             ExprKind::Local(l) if body.local(l).is_self => Recv::SelfObj,
             ExprKind::Local(l) => Recv::Local(l),
+            ExprKind::Upcast(x) => self.recv(func, body, Some(x)),
             _ => Recv::Other,
         }
     }
@@ -971,6 +1000,10 @@ impl Pass<'_> {
             }
             ExprKind::Builtin(b, args) => {
                 facts.self_wait |= *b == Builtin::WaitUntil;
+                // What the compiler writes itself may call what it is given.
+                if *b == Builtin::Intrinsic {
+                    facts.param_calls.extend(self.places.functions(self.hir, body));
+                }
                 for a in args {
                     let mut values = Vec::new();
                     self.places.values(self.hir, body, *a, 0, &mut values);
@@ -1015,9 +1048,18 @@ impl Pass<'_> {
                     }
                 }
             }
-            ExprKind::CallValue { callee, .. } => {
+            ExprKind::CallValue { callee, args } => {
                 let param = matches!(body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
                 facts.param_calls.extend(self.places.param(body, *callee));
+                // What a function value is given it may call.
+                for a in args {
+                    let mut values = Vec::new();
+                    self.places.values(self.hir, body, *a, 0, &mut values);
+                    facts.param_calls.extend(values.iter().filter_map(|v| match v {
+                        Handed::Param(k) => Some(*k),
+                        Handed::Held(_) => None,
+                    }));
+                }
                 // A value of a type marked `@NoSuspend` never parks (34.1).
                 if !param && !self.hir.fn_marks(body.expr(*callee).ty).no_suspend {
                     facts.value_calls.push(body.expr(*callee).ty);
@@ -1396,12 +1438,35 @@ impl Walk<'_, '_> {
                         }
                     }
                 }
-                // A lambda given to a method that holds a lock runs under it.
+                // One given to a method that calls it while it holds a lock.
+                if held.is_empty()
+                    && let Some(g) = to
+                        .iter()
+                        .copied()
+                        .find(|g| lock_of(self.hir(), *g).is_some() && !self.hir().parks_locked.contains(g))
+                    && let Some(adt) = lock_of(self.hir(), g)
+                {
+                    for (k, v) in self.places.given(self.hir(), self.body, *receiver, args) {
+                        if let Handed::Held(t) = v
+                            && self.pass.called.contains(&(g, k))
+                        {
+                            let outer = self.under.replace((g, adt));
+                            self.value(&[(adt, Recv::Other)], span, t, format!("a function value given to `{name}`"));
+                            self.under = outer;
+                        }
+                    }
+                }
+                // A lambda given to a method that holds a lock and calls it
+                // runs under it. One that is only kept runs where a value of
+                // its type is called.
                 if let Some(adt) = lock_of(self.hir(), f) {
                     let mut inner = held.to_vec();
                     inner.push((adt, Recv::Other));
-                    for (_, a) in args {
-                        if let ExprKind::Lambda { body, .. } = &self.body.expr(*a).kind {
+                    for (k, a) in args {
+                        if let ExprKind::Lambda { body, .. } = &self.body.expr(*a).kind
+                            && (self.hir().fn_marks(self.body.expr(*a).ty).no_suspend
+                                || to.iter().any(|g| self.pass.called.contains(&(*g, *k))))
+                        {
                             let body = *body;
                             let outer = self.under.replace((f, adt));
                             self.expr(body, &inner);
@@ -1686,7 +1751,17 @@ impl Shapes {
                     None => false,
                 }
             }
-            (Ty::Error | Ty::Never | Ty::Dyn(_), _) | (_, Ty::Error | Ty::Never | Ty::Dyn(_)) => true,
+            (Ty::Error | Ty::Never, _) | (_, Ty::Error | Ty::Never) => true,
+            // A function that takes an `any Event` is never one that takes a
+            // `Paid`: a function value keeps its own types where it goes.
+            (Ty::Dyn(_), Ty::Dyn(_)) => match (hir.dyn_of(called), hir.dyn_of(lambda)) {
+                (Some(a), Some(b)) => {
+                    a.trait_ == b.trait_
+                        && a.args.len() == b.args.len()
+                        && a.args.iter().zip(&b.args).all(|(x, y)| self.may_be(hir, *x, *y, depth))
+                }
+                _ => true,
+            },
             (Ty::Nullable(_), Ty::Nullable(_)) => match (hir.inner(called), hir.inner(lambda)) {
                 (Some(a), Some(b)) => self.may_be(hir, a, b, depth),
                 _ => true,

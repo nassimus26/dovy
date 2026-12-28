@@ -146,6 +146,8 @@ pub class Clause(
     pub said: ClauseSaid,
     pub form: Form,
     pub calls: List<ClauseCall>,
+    // The sums it divides, whose places come after those.
+    pub sums: List<DividedSum>,
 )
 
 // What `a op b` says.
@@ -194,7 +196,7 @@ fun hasBound(said: ClauseSaid): Bool = match said {
 }
 
 // A sum, and the size its coefficients have before any cancels another.
-value SizedSum(sum: Linear, size: Int)
+internal value SizedSum(sum: Linear, size: Int)
 
 fun zeroSum(): Linear = constantSum(exact(0))
 
@@ -228,6 +230,7 @@ internal class ClauseReader(
     internal var result: Type? = null
     internal var named: List<ClauseName> = []
     internal var calls: List<ClauseCall> = []
+    internal var sums: List<DividedSum> = []
     internal var ensures = false
     // An `inout` parameter is what it held on entry, with no `old`.
     internal var entry = false
@@ -255,13 +258,15 @@ internal class ClauseReader(
     internal fun readCondition(cond: Int): Clause? {
         named = []
         calls = []
-        let said = condition(cond) ?? return null
+        sums = []
+        let read = condition(cond) ?? return null
         // A float counts for two.
-        if named.count + named.filter({ n -> n.float >= 0 }).count > MOST_PLACES {
+        if named.count + named.filter({ n -> n.float >= 0 }).count + sums.count > MOST_PLACES {
             return none(cond, "a clause names at most $MOST_PLACES places")
         }
+        let said = placedSaid(read, named.count)
         let form = clauseForm(said, named.count) ?? return none(cond, "a number of this clause is too large")
-        return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], tree.ends[cond], named, said, form, calls)
+        return Clause(ensures, oneLine(tree.textOf(cond)), tree.starts[cond], tree.ends[cond], named, said, form, calls, sums.map { s -> DividedSum(placedSum(s.sum, named.count), s.by, s.isRest) })
     }
 
     fun none(node: Int, what: String): Clause? {
@@ -269,7 +274,7 @@ internal class ClauseReader(
         return null
     }
 
-    fun refuse(node: Int, what: String, how: String = CLAUSE_HELP) {
+    internal fun refuse(node: Int, what: String, how: String = CLAUSE_HELP) {
         if at < 0 {
             at = node
             why = what
@@ -433,14 +438,8 @@ internal class ClauseReader(
                     at = i
                 }
             }
-            if at >= 0 and word == "self" {
-                return notCalled(e, "a clause does not call a predicate on the object of a method yet")
-            }
             if at >= 0 and params[at].isLazy {
                 return notCalled(e, "`$word` is `lazy`: a clause that names it would evaluate it")
-            }
-            if at >= 0 and params[at].isInout {
-                return notCalled(e, "a clause does not call a predicate on an `inout` parameter yet, and `$word` is one")
             }
             if at < 0 and word == "result" and result == null {
                 return notCalled(e, "`result` is what the function gives, which a `requires` cannot name")
@@ -719,13 +718,12 @@ internal class ClauseReader(
             let (q, r) = quotientOf(of.k, by.k)
             return SizedSum(constantSum(if isRest then r else q), 0)
         }
-        if of.coeffs != [1] or of.k != exact(0) {
-            return notSum(node, "a clause divides one name, and this is a sum")
+        let p = if of.coeffs == [1] and of.k == exact(0) then of.places[0] else named.count
+        if p >= named.count or named[p].by > 0 {
+            let k = small(by.k) ?? return tooLarge(node)
+            return if k < 2147483648 then self.divideSum(node, of, k, isRest) else tooLarge(node)
         }
-        let base = named[of.places[0]]
-        if base.by > 0 {
-            return notSum(node, "a clause divides a name once")
-        }
+        let base = named[p]
         // The divisor is a number of the type it divides.
         let t = base.ty
         let k = small(by.k) ?? return tooLarge(node)
@@ -1013,7 +1011,7 @@ internal class ClauseReader(
             return own
         }
         let what = match {
-            name == "self"  -> "`self` is named in a clause of a method or an extension, not yet of a member of a trait"
+            name == "self"  -> "`self` is named in a clause of a method, an extension or a member of a trait"
             receiver() >= 0 -> "a clause names the function's parameters and the fields of its object, not `$name`"
             else            -> "a clause names the function's parameters, and `$name` is not one"
         }
@@ -1036,12 +1034,51 @@ internal value UnreadClauses(
     internal within: Int,
 )
 
+// The condition of an alias on a value, which names its fields (32.2): where
+// it is in the conditions of the program, and that of the alias it is
+// written on, or -1.
+internal value UnreadCond(
+    internal at: Int,
+    internal first: Int,
+    internal file: Int,
+    internal tree: Tree,
+    internal expr: Int,
+)
+
+// What a condition on a value that this stage does not read is told.
+const FIELDS_UNREAD: String =
+    "for now a condition on a value compares sums of its integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a field is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)"
+
 extend Collector {
+    // Reads the conditions that wait for the fields of the types.
+    fun readConds() {
+        let all = unreadConds
+        unreadConds = []
+        for u in all {
+            let cond = program.conds[u.at]
+            let it = Param("it", cond.ty, -1, false, false, false)
+            let within = UnreadClauses(0, u.file, u.tree, u.expr, true, null, -1)
+            let reader = readerOf(within, [it])
+            let clause = reader.readCondition(u.expr)
+            if u.first >= 0 {
+                cond.sums = program.conds[u.first].sums
+            }
+            if clause != null and clause.named.isEmpty {
+                problem(u.file, u.tree, u.expr, "this condition names no field of `it`", FIELDS_UNREAD)
+            } else if clause != null {
+                cond.sums.add(clause)
+            } else {
+                problem(u.file, u.tree, reader.at, reader.why, if reader.help == CLAUSE_HELP then FIELDS_UNREAD else reader.help)
+            }
+        }
+    }
+
     // The types whose count a condition can name.
     internal fun countedTypes(): List<Int> = COUNTED.map { name -> preludeAdt(name) }
 
     // Reads the clauses that wait for the fields of the types.
     internal fun readClauses() {
+        self.readConds()
         let all = unreadClauses
         unreadClauses = []
         for u in all {
@@ -1058,14 +1095,23 @@ extend Collector {
     }
 
     // The object of the method, which a clause names as a parameter: `self`.
-    fun receiverOf(def: FuncDef): Param? {
+    internal fun receiverOf(def: FuncDef): Param? {
         let ty = match def.kind {
             FuncKind.Method    -> self.selfOf(def.owner)
             FuncKind.MutMethod -> self.selfOf(def.owner)
             FuncKind.Extension -> def.recv
+            FuncKind.Member     -> Type(TypeKind.Param, program.traits[def.owner].selfParam)
             else               -> return null
         }
-        return Param("self", ty, -1, def.kind == FuncKind.MutMethod, false, false)
+        var changes = def.kind == FuncKind.MutMethod
+        if def.kind == FuncKind.Member {
+            let all = program.traits[def.owner].members
+            if def.index >= all.count or all[def.index].isStatic {
+                return null
+            }
+            changes = all[def.index].mutates
+        }
+        return Param("self", ty, -1, changes, false, false)
     }
 
     // The field `name` of `t`, or why a clause of `u` cannot read it.
@@ -1073,7 +1119,7 @@ extend Collector {
         let refuse = { why: String, help: String -> FieldFound(-1, t, why, help) }
         let adt = program.types.adtOf(t)
         if adt < 0 {
-            return refuse("is not a sum a clause can state", "")
+            return traitField(u, t, name)
         }
         let def = program.adts[adt]
         let m = members[adt][name] ?? return refuse("$NO_SUCH: `${def.name}` has no field of that name", "")
@@ -1090,13 +1136,48 @@ extend Collector {
         if def.kind != AdtKind.Value and field.mutable {
             return refuse("is a `var` field of a class, which code out of sight can change", "a clause names a `let` field, or a field of a value (32.5)")
         }
-        if field.ty.kind == TypeKind.Error {
-            return refuse("has no written type", "write the type of the field")
+        return typedField(m.id, field.ty)
+    }
+
+    fun typedField(index: Int, t: Type): FieldFound = match t.kind {
+        TypeKind.Error -> FieldFound(-1, t, "has no written type", "write the type of the field")
+        TypeKind.Param -> FieldFound(-1, t, "has a type its value chooses, and a clause compares integers", "")
+        else           -> FieldFound(index, t)
+    }
+
+    // The field `name` in the header of a trait of `t`: a type parameter
+    // with that bound, `Self`, or `any Entity`.
+    fun traitField(u: UnreadClauses, t: Type, name: String): FieldFound {
+        let refuse = { why: String, help: String -> FieldFound(-1, t, why, help) }
+        let boxed = program.types.dynOf(t)
+        if t.kind != TypeKind.Param and boxed == null {
+            return refuse("is not a sum a clause can state", "")
         }
-        if field.ty.kind == TypeKind.Param {
-            return refuse("has a type its value chooses, and a clause compares integers", "")
+        let of = stateOf(program, t)
+        if of == null {
+            let shown = if boxed == null then program.params[t.id].name else "any ${program.traits[boxed.id].name}"
+            return refuse("$NO_SUCH: `$shown` has no field of that name", "")
         }
-        return FieldFound(m.id, field.ty)
+        let def = program.traits[of.id]
+        for (i, field) in def.fields.indexed() {
+            if field.name != name {
+                continue
+            }
+            let f = program.funcs[u.func]
+            let isWithin = f.kind == FuncKind.Member and f.owner == of.id
+            let v = traitFieldVis["${of.id}.$name"]
+            if not isWithin and (v == Vis.Private or v == Vis.Protected) {
+                return refuse("is private to `${def.name}`", "mark it `pub` or `internal` to use it outside `${def.name}`")
+            }
+            if field.mutable {
+                return refuse("is a `var` field of a trait, which code out of sight can change", "a clause names a `let` field, or a field of a value (32.5)")
+            }
+            return typedField(i, givenFor(field.ty, def.generics, of.args))
+        }
+        if def.members.any({ m -> m.name == name and m.getter }) {
+            return refuse("is computed at each read, and a clause reads a field", "name the fields it is made from")
+        }
+        return refuse("$NO_SUCH: `${def.name}` has no field of that name", "")
     }
 
     // Whether the function sees the member `name` of `adt`, as its body
@@ -1143,6 +1224,38 @@ extend Collector {
         return false
     }
 
+    // What reads the clauses of `u`, which name `params`.
+    fun readerOf(u: UnreadClauses, params: List<Param>): ClauseReader {
+        let types = program.types
+        return ClauseReader(
+            u.tree,
+            params,
+            countedTypes(),
+            { t: Type -> types.adtOf(t) },
+            { t: Type, name: String -> self.clauseField(u, t, name) },
+            { t: Type, at: Int -> self.kindAt(u, t, at) },
+            { t: Type -> self.enumOf(types.inner(t) ?? t) },
+            { adt: Int -> self.ownEq(adt) },
+            { adt: Int, n: Int ->
+                let v = program.adts[adt].variants[n]
+                (v.name, v.fields.isEmpty)
+            },
+        )
+    }
+
+    // Whether the function is the `show()` of a type or of a trait, which
+    // `print`, `"${x}"`, lists and formats call where nothing names it.
+    fun showsItself(u: UnreadClauses): Bool {
+        let def = program.funcs[u.func]
+        let isMember = match def.kind {
+            FuncKind.Method    -> true
+            FuncKind.MutMethod -> true
+            FuncKind.Member    -> not program.traits[def.owner].members[def.index].isStatic
+            else               -> false
+        }
+        return isMember and def.params.isEmpty and u.ret == STR and def.name.split(".").last == "show"
+    }
+
     // The `requires` and `ensures` written after the signature of `u`.
     fun contractOf(u: UnreadClauses, params: List<Param>): List<Clause> {
         let file = u.file
@@ -1155,7 +1268,13 @@ extend Collector {
             let ensures = tree.token(node, Kind.ENSURES_KW) >= 0
             if not u.checked {
                 let word = if ensures then "ensures" else "requires"
-                problem(file, tree, node, "`$word` is checked for now only on a function with a body and no annotation", "write `require(...)` in the body (32.16)")
+                let a = changesCalls(tree, u.decl)
+                let what = if a >= 0 then "`$word` is not checked yet on a function with `@${annotationName(tree, a)}`" else "`$word` is checked for now only on a function with a body that the program calls"
+                problem(file, tree, node, what, "write `require(...)` in the body (32.16)")
+                return []
+            }
+            if not ensures and showsItself(u) {
+                problem(file, tree, node, "`show()` cannot have a `requires`: `print` and text call it with no test before", "give the method another name, or write what it needs in its body: `require(...)`")
                 return []
             }
             if ensures {
@@ -1166,21 +1285,7 @@ extend Collector {
                     }
                 }
             }
-            let types = program.types
-            let reader = ClauseReader(
-                tree,
-                params,
-                countedTypes(),
-                { t: Type -> types.adtOf(t) },
-                { t: Type, name: String -> self.clauseField(u, t, name) },
-                { t: Type, at: Int -> self.kindAt(u, t, at) },
-                { t: Type -> self.enumOf(types.inner(t) ?? t) },
-                { adt: Int -> self.ownEq(adt) },
-                { adt: Int, n: Int ->
-                    let v = program.adts[adt].variants[n]
-                    (v.name, v.fields.isEmpty)
-                },
-            )
+            let reader = readerOf(u, params)
             let clause = reader.read(node, ensures, u.ret)
             if clause != null {
                 for c in clause.calls {
@@ -1339,7 +1444,7 @@ fun sameClause(a: Clause, b: Clause): Bool {
             return false
         }
     }
-    if a.calls.count != b.calls.count {
+    if a.calls.count != b.calls.count or a.sums != b.sums {
         return false
     }
     for (i, c) in a.calls.indexed() {

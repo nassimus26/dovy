@@ -331,16 +331,16 @@ fun main(): Result&lt;Unit&gt; {
     // customers with an order over the limit, and those whose orders all
     // stay under it (no orders at all included).
     let small = 15
-    let big = customers.query().filter { it.orders.value.any { o -&gt; o.total &gt; small } }
+    let big = customers.query().filter { it.orders.any { o -&gt; o.total &gt; small } }
     print(big.text())
     print((big.list()?).map { it.name })
-    let modest = customers.query().filter { it.orders.value.all { o -&gt; o.total &lt;= small } and it.credit &gt; 60 }.orderBy { it.id }
+    let modest = customers.query().filter { it.orders.all { o -&gt; o.total &lt;= small } and it.credit &gt; 60 }.orderBy { it.id }
     print((modest.list()?).map { it.name })
 
     // Relations named by `load` are read for every row at once.
     let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?
     for c in withOrders {
-        print("${c.name}: ${c.orders.value.map { it.total }}")
+        print("${c.name}: ${c.orders.map { it.total }}")
     }
     return Ok(())
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
@@ -813,8 +813,15 @@ call first</div></div>
 <p>A mapper is a component: <code>wire</code> provides its generated class wherever the trait is asked for, so a service takes <code>any OrderMapper</code> and never names <code>OrderMapperImpl</code>.</p>
 <h2 id="transactions">Transactions</h2>
 <p><code>@Transactional</code> on a method commits when it returns <code>Ok</code> and rolls back on <code>Err</code>. A transactional method called inside another joins it; <code>Propagation.Nested</code> makes a savepoint, <code>readOnly = true</code> refuses writes, and <code>Propagation.Mandatory</code> requires a transaction around it.</p>
-<p><code>isolation</code> asks for a level: <code>@Transactional(isolation = Isolation.Serializable)</code>. The method runs at that level or a stronger one, or the call is an error: a database that lacks the level refuses it, and so does a transaction already open at a weaker one, since a level is chosen when a transaction begins. Put it on the method that starts the transaction, and add <code>@Retry</code>, because a serializable transaction may be asked to run again.</p>
+<p>When a method that joined fails, the whole transaction is rolled back, even if its caller handles the error and returns <code>Ok</code>: the caller then gets an error that says why, and half of the failed method's work is never kept. When the caller should go on without that part, give the method <code>Propagation.Nested</code>: only what it did is undone.</p>
 <details class="deep"><summary>Read more</summary>
+<p><code>Propagation.RequiresNew</code> and <code>Propagation.NotSupported</code> go the other way: the method runs outside its caller's transaction, <code>RequiresNew</code> in a transaction of its own and <code>NotSupported</code> in none, so an audit line stays though the caller is rolled back.</p>
+<p>The method runs on a second connection and does not see what its caller has not committed. Give the pool a <code>size</code> larger than the callers that may run together, since each uses two connections.</p>
+<p>When no second connection comes within 5 seconds (the pool's <code>patience</code>), or when the method needs a row its caller has changed, the call is an error, never a wait without end.</p>
+<p>SQLite has one writer at a time, so there call such a method before the caller writes, or use <code>Nested</code>.</p>
+<p><code>isolation</code> asks for a level: <code>@Transactional(isolation = Isolation.Serializable)</code>.</p>
+<p>The method runs at that level or a stronger one, or the call is an error: a database that lacks the level refuses it, and so does a transaction already open at a weaker one, since a level is chosen when a transaction begins.</p>
+<p>Put it on the method that starts the transaction, and add <code>@Retry</code>, because a serializable transaction may be asked to run again.</p>
 <p><code>timeout</code> limits the time of the method: with <code>@Transactional(timeout = 5s)</code>, once five seconds have passed the running statement is stopped, everything is rolled back, and the call gives an error of the kind <code>TimedOut</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
 import sql.{Migration, DbError, DbErrorKind}

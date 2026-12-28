@@ -1,41 +1,369 @@
 a pool
   server 1: set transaction isolation level repeatable read
   server 1: begin
-  server 1: work
+  server 1: set work
   server 1: commit
 steady: Ok(())
   server 1: begin
-  server 1: work
+  server 1: set work
   server 1: commit
 usual: Ok(())
   server 1: begin
   server 1: rollback
 steadyInside: Err(a method that needs `RepeatableRead` was called in a transaction at `ReadUncommitted`, the level known of it: ask for `RepeatableRead` where the transaction starts)
   server 1: begin
-  server 1: slow
+  server 1: set work
+  server 1: set deadlock
+  dropped: Err(Deadlock found when trying to get lock [1213 40001])
+  then: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 1: rollback
+drops: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 1: begin
+  server 1: set work
+  server 1: set locked
+  server 1: do 0
+  dropped: Err(Lock wait timeout exceeded [1205 HY000])
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: savepoint dovy_sp1
+  server 1: set deadlock
+  inside: Err(Deadlock found when trying to get lock [1213 40001])
+  server 1: rollback
+around: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 1: begin
+  server 1: set work
+  server 1: create table t
+  server 1: do 0
+  dropped: Err(Table 't' already exists [1050 42S01])
+  then: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 1: rollback
+drops: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 1: begin
+  server 1: savepoint dovy_sp1
+  server 1: create table t
+  server 1: do 0
+  inside: Err(Table 't' already exists [1050 42S01])
+  server 1: rollback
+around: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 1: begin
+  server 1: set work
+  server 1: savepoint dovy_guard
+  server 1: call restarts
+  server 1: release savepoint dovy_guard
+  server 1: rollback
+  dropped: Ok(())
+  then: Err(the transaction cannot go on: `call restarts` ended it)
+  server 1: rollback
+drops: Err(the transaction cannot go on: `call restarts` ended it)
+  server 1: begin
+  server 1: set work
+  server 1: savepoint dovy_guard
+  server 1: call plain
+  server 1: release savepoint dovy_guard
+  dropped: Ok(())
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
+  server 1: savepoint dovy_guard
+  server 1: begin not atomic work; end
+  server 1: release savepoint dovy_guard
+  dropped: Ok(())
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
+  dropped: Err(`# a
+begin` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`)
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
+  dropped: Err(`/*!50000 commit */` inside a transaction: it commits when its method returns `Ok`)
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
+  dropped: Err(`/*M!100100 begin */` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`)
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
+  dropped: Err(`/*!99999 x */ commit` inside a transaction: it commits when its method returns `Ok`)
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
+  dropped: Err(`/* a /* b */ commit` inside a transaction: it commits when its method returns `Ok`)
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set work
+  dropped: Err(`rollback and chain` inside a transaction, which it would replace by another: it rolls back when its method returns `Err`)
+  server 1: set work
+  then: Ok(())
+  server 1: commit
+drops: Ok(())
+  server 1: begin
+  server 1: set slow
   server: kill query 1
+  server 1: do 0
   server 1: rollback
 slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
   server 1: begin
-  server 1: work
+  server 1: set work
   server 1: commit
 usual: Ok(())
 open 1, idle 1
-one connection
-  server 3: set transaction isolation level repeatable read
+  server 1: set leave
+leaves: true
   server 3: begin
-  server 3: work
+  server 3: set work
   server 3: commit
-steady: Ok(())
-  server 3: begin
-  server 3: work
-  server 3: commit
+usual, at once: Ok(())
+  server 3: set leave
+leaves: true
+alone, at once: false
+  server 4: set work
+alone, again: true
+  server 4: set leave
+leaves: true
+  server 5: set work
+alone, after a rest: true
+  server 5: begin
+  server 5: set work
+  server 5: set leave
+  dropped: Ok(())
+  then: Err(the server closed the connection)
+in a transaction: false
+  server 6: begin
+  server 6: set work
+  server 6: commit
 usual: Ok(())
-  server 3: begin
-  server 3: rollback
+open 1, idle 1, in a transaction: false
+one connection
+  server 7: set transaction isolation level repeatable read
+  server 7: begin
+  server 7: set work
+  server 7: commit
+steady: Ok(())
+  server 7: begin
+  server 7: set work
+  server 7: commit
+usual: Ok(())
+  server 7: begin
+  server 7: rollback
 steadyInside: Err(a method that needs `RepeatableRead` was called in a transaction at `ReadUncommitted`, the level known of it: ask for `RepeatableRead` where the transaction starts)
-  server 3: begin
-  server 3: slow
-  server: kill 3
+  server 7: begin
+  server 7: set work
+  server 7: set deadlock
+  dropped: Err(Deadlock found when trying to get lock [1213 40001])
+  then: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 7: rollback
+drops: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 7: begin
+  server 7: set work
+  server 7: set locked
+  server 7: do 0
+  dropped: Err(Lock wait timeout exceeded [1205 HY000])
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: savepoint dovy_sp1
+  server 7: set deadlock
+  inside: Err(Deadlock found when trying to get lock [1213 40001])
+  server 7: rollback
+around: Err(the database ended the transaction when a statement failed: Deadlock found when trying to get lock [1213 40001])
+  server 7: begin
+  server 7: set work
+  server 7: create table t
+  server 7: do 0
+  dropped: Err(Table 't' already exists [1050 42S01])
+  then: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 7: rollback
+drops: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 7: begin
+  server 7: savepoint dovy_sp1
+  server 7: create table t
+  server 7: do 0
+  inside: Err(Table 't' already exists [1050 42S01])
+  server 7: rollback
+around: Err(the database ended the transaction when a statement failed: Table 't' already exists [1050 42S01])
+  server 7: begin
+  server 7: set work
+  server 7: savepoint dovy_guard
+  server 7: call restarts
+  server 7: release savepoint dovy_guard
+  server 7: rollback
+  dropped: Ok(())
+  then: Err(the transaction cannot go on: `call restarts` ended it)
+  server 7: rollback
+drops: Err(the transaction cannot go on: `call restarts` ended it)
+  server 7: begin
+  server 7: set work
+  server 7: savepoint dovy_guard
+  server 7: call plain
+  server 7: release savepoint dovy_guard
+  dropped: Ok(())
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  server 7: savepoint dovy_guard
+  server 7: begin not atomic work; end
+  server 7: release savepoint dovy_guard
+  dropped: Ok(())
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  dropped: Err(`# a
+begin` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`)
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  dropped: Err(`/*!50000 commit */` inside a transaction: it commits when its method returns `Ok`)
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  dropped: Err(`/*M!100100 begin */` inside a transaction: for a part that is rolled back alone, call a method with `Propagation.Nested`)
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  dropped: Err(`/*!99999 x */ commit` inside a transaction: it commits when its method returns `Ok`)
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  dropped: Err(`/* a /* b */ commit` inside a transaction: it commits when its method returns `Ok`)
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set work
+  dropped: Err(`rollback and chain` inside a transaction, which it would replace by another: it rolls back when its method returns `Err`)
+  server 7: set work
+  then: Ok(())
+  server 7: commit
+drops: Ok(())
+  server 7: begin
+  server 7: set slow
+  server: kill 7
 slow: Err(the transaction ran past its timeout of PT0.2S and was rolled back)
 usual: Err(the connection is closed)
+outside, a pool of two
+  server 9: begin
+  server 9: set first
+  server 10: set innodb_lock_wait_timeout = 1
+  server 10: set lock_wait_timeout = 1
+  server 10: begin
+  server 10: set record
+  server 10: commit
+  server 10: set innodb_lock_wait_timeout = default
+  server 10: set lock_wait_timeout = default
+  record: Ok(())
+  server 10: set innodb_lock_wait_timeout = 1
+  server 10: set lock_wait_timeout = 1
+  server 10: set note
+  server 10: set innodb_lock_wait_timeout = default
+  server 10: set lock_wait_timeout = default
+  note: Ok(())
+  server 9: set last
+  server 9: commit
+both: Ok(())
+  server 9: begin
+  server 9: set first
+  server 10: set innodb_lock_wait_timeout = 1
+  server 10: set lock_wait_timeout = 1
+  server 10: begin
+  server 10: set deeper
+  server 10: rollback
+  server 10: set innodb_lock_wait_timeout = default
+  server 10: set lock_wait_timeout = default
+  deeper: Err(a method that runs outside the open transaction needs a second connection: the pool's 2 connections were all in use for PT0.1S)
+  server 9: set last
+  server 9: commit
+deep: Ok(())
+open 2, idle 2
+outside, a pool of one
+  server 11: begin
+  server 11: set first
+  record: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  note: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  server 11: set last
+  server 11: commit
+both: Ok(())
+  server 11: begin
+  server 11: set first
+  deeper: Err(a method that runs outside the open transaction needs a second connection: the pool has one connection, which that transaction keeps: give it a `size` of 2 or more)
+  server 11: set last
+  server 11: commit
+deep: Ok(())
+open 1, idle 1
+outside, one connection
+  server 12: begin
+  server 12: set first
+  server 13: set innodb_lock_wait_timeout = 5
+  server 13: set lock_wait_timeout = 5
+  server 13: begin
+  server 13: set record
+  server 13: commit
+  record: Ok(())
+  server 14: set innodb_lock_wait_timeout = 5
+  server 14: set lock_wait_timeout = 5
+  server 14: set note
+  note: Ok(())
+  server 12: set last
+  server 12: commit
+both: Ok(())
+  server 12: begin
+  server 12: set first
+  server 15: set innodb_lock_wait_timeout = 5
+  server 15: set lock_wait_timeout = 5
+  server 15: begin
+  server 15: set deeper
+  server 16: set innodb_lock_wait_timeout = 5
+  server 16: set lock_wait_timeout = 5
+  server 16: begin
+  server 16: set record
+  server 16: commit
+  server 15: commit
+  deeper: Ok(())
+  server 12: set last
+  server 12: commit
+deep: Ok(())

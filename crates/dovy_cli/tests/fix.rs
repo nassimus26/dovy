@@ -98,6 +98,26 @@ fn fix_removes_the_tests_whose_answer_is_known() {
     assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
 }
 
+/// `.value` on a relation that is loaded gives its rows, with a warning
+/// whose fix drops it (24.6). The program prints the same after it.
+#[test]
+fn fix_drops_the_value_of_a_loaded_relation() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(from.join("loaded.dovy"), dir.path().join("main.dovy")).unwrap();
+    let before = dovy(dir.path(), &["run", "main.dovy"]);
+    let said = String::from_utf8_lossy(&before.stderr).into_owned();
+    assert!(before.status.success(), "{said}");
+    assert_eq!(said.matches("is loaded here, so this already is its rows").count(), 3, "{said}");
+    let out = dovy(dir.path(), &["fix", "main.dovy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let fixed = std::fs::read_to_string(dir.path().join("main.dovy")).unwrap();
+    assert!(!fixed.contains("orders.value"), "{fixed}");
+    let after = dovy(dir.path(), &["run", "main.dovy"]);
+    assert_eq!(String::from_utf8_lossy(&after.stdout), String::from_utf8_lossy(&before.stdout));
+    assert!(!String::from_utf8_lossy(&after.stderr).contains("warning"));
+}
+
 /// A project whose `dovy.toml` asks for the lint `unproved-condition`.
 fn unproved(dir: &Path) {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fix/unproved.dovy");

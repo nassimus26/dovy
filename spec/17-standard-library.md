@@ -50,7 +50,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `events` | In-process events with `@On`; [chapter 24](24-conveniences.md#249-events) |
 | `grpc` | gRPC clients and servers, generated from `import proto`; [chapter 24](24-conveniences.md#grpc) |
 | `graphql` | GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; [chapter 24](24-conveniences.md#graphql) |
-| `mail` | SMTP sending, MIME messages |
+| `mail` | SMTP sending, MIME messages. An address with a line break, `<` or `>` is an error; a line break in a header becomes a space; each answer of the server has a time limit (`Smtp.timeout`, 5 minutes) |
 | `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
 | `parquet` | Apache Parquet files read and written in memory: columns, groups (structs), lists and maps nested to any depth (through their definition and repetition levels), the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
 | `avro` | Apache Avro: the schema of any type by reflection (`avro.schemaOf<T>`), its values written and read directly (`avro.encode`, `avro.decode<T>`), schemas read from JSON, data of any shape as `AvroValue`, a reader's schema resolved against the writer's (`avro.decodeAs<T>`: fields by name or alias, defaults, promoted numbers), canonical form and fingerprint, the single-object encoding; messages framed with a schema id for Kafka (`avro.serialize`, `avro.deserialize<T>`) through `avro.registry.SchemaRegistry`, a client of the Confluent Schema Registry API. Not yet: logical types (read as the types under them), object container files |
@@ -204,14 +204,14 @@ fun main(): Result<Unit> {
 Server:
 
 - `Router` matches methods and paths with `{name}` and `{name...}` segments, answers `HEAD` from `GET`, and gives 404 and 405.
-- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy` and `run/http_slow_client.dovy`.
+- `Server(host, port, workers).bind().serve(router)` serves each connection on a worker fiber, with keep-alive, chunked bodies and a body limit. `close()` lets the requests in flight finish. A client has `requestTimeout` (60 s unless told otherwise) to send a request, with a second more for each KiB of its body, and the same time to read each part of its answer; on a route that streams its body, to send each piece of it. A request whose body could end in two places (two lengths, a length beside `Transfer-Encoding`, a length that is not plain digits, a space before a header's colon) is answered with 400. HTTP/2 allows 100 streams at once and 256 KiB of decoded headers. Of the bodies that arrive together on one connection it keeps about twice `maxBody`: the client waits to send the others. It prepares about 16 MB of large answers ahead of a client that has yet to take them. Tested by `run/http_framing.dovy`, `run/http2_limits.dovy`, `run/http2_many_bodies.dovy`, `run/http2_large_answers.dovy` and `run/http_slow_client.dovy`.
 - `Router.use(m)` adds middleware, which runs for every route, before the upgrade of a WebSocket and the first byte of an event stream or a streamed response: one that answers without calling `next` refuses it. `Router.websocket` upgrades to a WebSocket. `Router.events` streams server-sent events. `Router.stream` streams request and response bodies, over HTTP/2 and HTTP/1.1; `Exchange.abort` breaks a response off.
 - `Server(tls = ...)` serves HTTPS. HTTP/2 is offered by default over TLS. `http.serveHttp3(router, tls)` serves HTTP/3 over QUIC, with bodies of `maxBody` bytes at most.
 
 Client:
 
-- `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`.
-- `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection.
+- `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`. `Url.parse` refuses a space, a control character and a host that can be read in two ways (`http://a@b@c/`). Tested by `run/outside_input.dovy`.
+- `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection. When a kept connection had been closed, only a request that may be sent twice is sent again: a `POST` gives the error.
 - `http.Pool` shares HTTP/1.1 connections between fibers: `send` for whole messages, `open` for streamed ones. A request that may be sent twice is sent again when a kept connection had been closed.
 - `http.tunnel` passes a WebSocket on to another server. Tested by `run/http_shared_pool.dovy` and `run/http_shared_pool_tls.dovy`. Not yet: HTTP/2 in a `Pool`, and a tunnel over TLS 1.2.
 - `WebSocket.connect`, `EventSource.open` and `Client.stream`.
@@ -767,7 +767,7 @@ Not yet: `os.run` giving bytes instead of text, resource limits, pipes on the po
 
 `archive` reads and writes tar archives itself: no `tar` program is needed, so the same code works on every target. With `compress.gunzip` it covers `.tar.gz`.
 
-A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd` and `brotli.decode` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
+A few bytes may unpack to thousands of times as many. `compress.gunzip`, `inflate`, `unzlib`, `unzstd`, `brotli.decode`, `zip.unzip` and `zip.unpackZip` take a `limit`, the most bytes they may give: `compress.gunzip(body, limit = 10_000_000)?` is an error past it, before the memory is taken. Give it for data that comes from outside. `zip`, `parquet` and the PNG reader pass the size the file states.
 
 ```kotlin dovy
 import archive

@@ -13,10 +13,18 @@
 // a pass over the value, which the program writes. It follows
 // crates/dovy_hir/src/check/inside.rs.
 
-import types.{Type, TypeKind, NEVER, UNIT, ERROR}
-import hir.{AdtKind, FuncDef, FuncKind, SOURCE_LAZY_GETTER, article}
-import hir.{partsOf, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
+import types.{Type, TypeKind, NEVER, UNIT, ERROR, BOOL}
+import hir.{AdtKind, RECEIVER_AT, FuncDef, FuncKind, OF_FIELDS, SOURCE_LAZY_GETTER, article, lastOfPath}
+import hir.{partsOf, implementedConds, useOf, withBound, bindWithin, impliedCond, fitsWithin, fitsWhole, onlyRead, bindingsOf}
 import hir.{Within, WithinBind, WithinFound, within, boundOf, OPEN_WITHIN, USE_GIVEN}
+
+// The members of collections that compare what they are given with what they
+// hold, and keep none of it. One that keeps it, a channel's `send`, asks for
+// what the collection holds.
+const LOOKS: List<String> = [
+    "contains", "indexOf", "lastIndexOf", "lowerBound", "binarySearch", "containsKey", "containsValue", "get", "peek",
+    "remove", "invalidate",
+]
 
 // The type of a parameter or of a field, with its conditions.
 value AskedType(ty: Type, what: Within)
@@ -31,7 +39,7 @@ extend BodyCk {
     // Follows the conditions inside the types of the body, where the
     // program writes some.
     internal fun followParts() {
-        if not program.parts and givesWritten.isEmpty and not writtenOn.values.any({ w -> not w.isNone }) {
+        if not program.parts and givesWritten.isEmpty and targsWritten.isEmpty and not writtenOn.values.any({ w -> not w.isNone }) {
             return
         }
         // The value of a `lazy let` was checked where it was computed.
@@ -50,6 +58,10 @@ extend BodyCk {
                 walk.locals[body.params[before + i]] = w
             }
         }
+        let on = program.paramParts[func * 4096 + RECEIVER_AT]
+        if on != null and selfLocal >= 0 {
+            walk.locals[selfLocal] = on
+        }
         walk.ret = program.retParts[func] ?? Within()
         walk.visit(body.root, if ty(body.root) == def.ret then walk.ret else OPEN_WITHIN)
     }
@@ -61,6 +73,9 @@ class InsideWalk(ck: BodyCk) {
     var around: List<AroundLambda> = []
     // What the function must give.
     internal var ret: Within = Within()
+    // The copies of an element that the compiler makes to change it and
+    // store it back, with the condition of the element.
+    var copies: Map<Int, Int> = [:]
 
     fun ty(e: Int): Type = ck.body.exprs[e].ty
 
@@ -151,10 +166,53 @@ class InsideWalk(ck: BodyCk) {
         if want.own >= 0 and not self.implied(got.own, want.own) {
             self.ask(e, want.own)
         }
-        if not ck.program.fitsWithin(t, got, want) {
-            self.mismatch(e, t, got, want)
+        let has = self.orNull(e, t, got, want)
+        if not ck.program.fitsWithin(t, has, want) {
+            self.mismatch(e, t, has, want)
         }
-        return filledWithin(want, got).owning(if want.own >= 0 then want.own else got.own)
+        return filledWithin(want, has).owning(if want.own >= 0 then want.own else got.own)
+    }
+
+    // `let p: Port? = "80".toInt()`: a value that may be null is tested
+    // where it is one, as any other is, `{ let v = e; if v != null { v }; v }`.
+    // What `e` has then.
+    fun orNull(e: Int, t: Type, got: Within, want: Within): Within {
+        let inner = ck.types.inner(t) ?? return got
+        let c = want.part(0).own
+        if c < 0 or self.implied(got.part(0).own, c) {
+            return got
+        }
+        let tested = within(-1, [got.part(0).owning(c)])
+        if not ck.program.fitsWithin(t, tested, want) {
+            return got
+        }
+        let old = ck.body.exprs[e]
+        let (start, end) = (old.start, old.end)
+        let v = ck.temp(t)
+        let last = around.last
+        if last != null {
+            ck.body.lateLocals[v] = last.e
+        }
+        let value = ck.localExpr(v, start, end)
+        let held = ck.alloc(E_NON_NULL, inner, start, end)
+        let heldId = ck.body.exprs.count - 1
+        held.a = value
+        let read = ck.localExpr(v, start, end)
+        let some = ck.alloc(E_IS_NULL, BOOL, start, end)
+        let someId = ck.body.exprs.count - 1
+        some.flag = true
+        some.a = read
+        let test = ck.whenDone(someId, [exprStmt(heldId)], start, end)
+        let tail = ck.localExpr(v, start, end)
+        let moved = ck.body.exprs.count
+        ck.body.exprs.add(old)
+        let whole = Expr(E_BLOCK, t, start, end)
+        whole.stmts = [Stmt(S_LET, v, moved, -1), test]
+        whole.a = tail
+        ck.body.exprs[e] = whole
+        ck.moved(e, moved)
+        self.ask(heldId, c)
+        return tested
     }
 
     fun implied(a: Int, b: Int): Bool = a >= 0 and ck.program.impliedCond(a, b)
@@ -253,10 +311,12 @@ class InsideWalk(ck: BodyCk) {
             locals[s.a] = got.withoutOwn()
             self.infer(s.c)
         } else if s.kind == S_ASSIGN {
+            changesPart(s.a)
             let to = self.infer(s.a).closed()
             // That of a variable or a field was asked already.
             self.visit(s.b, if ck.assignedCond(s.a) >= 0 then to.withoutOwn() else to)
         } else {
+            changesPart(s.a)
             let to = self.infer(s.a)
             if to.own >= 0 and ck.assignedCond(s.a) < 0 {
                 ck.notChecked(s.a, to.own)
@@ -280,6 +340,15 @@ class InsideWalk(ck: BodyCk) {
             return
         }
         let def = ck.body.locals[local]
+        // `xs[i].v = e` and `f(&xs[i])` change a copy, which goes back where
+        // it came from.
+        if def.mutable and def.name.startsWith("<") {
+            if got.own >= 0 {
+                copies[local] = got.own
+            }
+            locals[local] = got.withoutOwn()
+            return
+        }
         // A `var` without a type is of the base type, where it is a value
         // of its own.
         if def.mutable and ck.program.fitsWithin(def.ty, got, Within()) {
@@ -431,7 +500,14 @@ class InsideWalk(ck: BodyCk) {
             return Within()
         }
         // Seen as another type, it could be changed through it.
-        if k == E_UPCAST or k == E_TO_DYN or k == E_DOWNCAST or k == E_CAST {
+        if k == E_TO_DYN {
+            // `Ports : Source<Port>` seen as the trait gives ports.
+            self.plain(x.a)
+            let of = ck.types.dynOf(x.ty) ?? return Within()
+            let got = within(-1, ck.program.implementedConds(ck.ty(x.a), of.id))
+            return if want.open or ck.program.fitsWithin(x.ty, got, want) then got else Within()
+        }
+        if k == E_UPCAST or k == E_DOWNCAST or k == E_CAST {
             self.plain(x.a)
         } else if k == E_CALL_C {
             self.plain(x.a)
@@ -465,8 +541,9 @@ class InsideWalk(ck: BodyCk) {
     }
 
     fun listed(x: Expr, want: Within): Within {
+        // Its elements can be anything, and its count is known.
         if x.items.isEmpty {
-            return OPEN_WITHIN
+            return Within(-1, [OPEN_WITHIN])
         }
         let ask = want.part(0)
         var gives: List<Within> = []
@@ -536,11 +613,14 @@ class InsideWalk(ck: BodyCk) {
         let def = program.funcs[func]
         var bound: List<WithinBind> = []
         if x.b >= 0 {
-            let got = self.infer(x.b).closed()
+            // `extend List<Port>` asks what its parameters would.
+            let got = self.visit(x.b, program.paramParts[func * 4096 + RECEIVER_AT] ?? OPEN_WITHIN).closed()
             let r = ck.body.exprs[x.b]
-            // What a call without an argument gives is a value of its own.
-            let own = r.kind == E_CALL and r.items.isEmpty
-            if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and not own {
+            if ck.changesReceiver(func) {
+                changesPart(x.b)
+            }
+            // Any other place is known by its type, and is followed.
+            if got.own >= 0 and ck.changesReceiver(func) and ck.assignedCond(x.b) < 0 and r.kind == E_LOCAL {
                 ck.notChecked(x.b, got.own)
             }
             bound = self.received(def, r.ty, got)
@@ -556,10 +636,18 @@ class InsideWalk(ck: BodyCk) {
         // What is asked of the result says what the others stand for.
         var asked: List<WithinFound> = []
         program.bindWithin(def.ret, want, &asked, true)
+        let written = ck.targsWritten[(x.start, x.end, func)]
         for p in free {
             var what = OPEN_WITHIN
+            // `emit<Port>(n)`: what it stands for is written.
+            let given = written?[def.generics.indexOf(p) ?? -1]
             if expanded or not (def.kind == FuncKind.Ctor or program.onlyRead(p)) {
+                if given != null and not given.isNone {
+                    ck.targsNotChecked(x.start, x.end)
+                }
                 what = Within()
+            } else if given != null {
+                what = given
             } else {
                 for a in asked {
                     if a.param == p and not a.what.hasOpen() {
@@ -577,10 +665,22 @@ class InsideWalk(ck: BodyCk) {
             // `print(box)`: the prelude only reads what it is given whole.
             // Any value can be looked for in a list of ports.
             let shown = expanded and isStd and p.ty.kind == TypeKind.Param
-            let isAny = shown or (isStd and self.onlyLooks(func, def, p.ty))
+            let isAny = shown or (isStd and self.onlyLooks(def, p.ty))
             to.add(AskedType(p.ty, if isAny then OPEN_WITHIN else program.paramParts[func * 4096 + i] ?? Within()))
             if p.isInout {
                 changed.add(i)
+            }
+        }
+        for (i, a) in x.items.indexed() {
+            if changed.contains(x.places[i]) {
+                changesPart(a)
+            }
+            // The copy of an element that the function keeps to the element's
+            // condition has it at every moment.
+            let r = ck.body.exprs[a]
+            let c = if r.kind == E_LOCAL and changed.contains(x.places[i]) then copies[r.a] else null
+            if c != null and program.paramConds[func * 4096 + x.places[i]] == c {
+                self.holds(r.a, c)
             }
         }
         let known = self.arguments(to, x.places, x.items, bound, free, changed)
@@ -588,14 +688,38 @@ class InsideWalk(ck: BodyCk) {
         return got.closed().owning(program.retConds[func] ?? got.own)
     }
 
-    // Whether the member `func` of the prelude compares what it is given
+    // `place` is changed: an element, `spans[0].lo`, whose type has a
+    // condition on its fields is not checked.
+    fun changesPart(place: Int) {
+        if not ck.program.conds.any({ c -> c.subject == OF_FIELDS }) {
+            return
+        }
+        var at = place
+        while ck.body.exprs[at].kind == E_FIELD {
+            let base = ck.body.exprs[at].a
+            let adt = ck.types.adtOf(ck.body.exprs[base].ty)
+            if adt < 0 or ck.program.adts[adt].kind != AdtKind.Value {
+                return
+            }
+            if ck.assignedCond(base) < 0 {
+                let c = self.infer(base).closed().own
+                if c >= 0 and ck.program.conds[c].subject == OF_FIELDS {
+                    ck.notChecked(place, c)
+                    return
+                }
+            }
+            at = base
+        }
+    }
+
+    // Whether the member `def` of the prelude compares what it is given
     // for a parameter of the type `t` and keeps none of it:
     // `ports.contains(n)`.
-    fun onlyLooks(func: Int, def: FuncDef, t: Type): Bool {
-        if t.kind != TypeKind.Param or ck.changesReceiver(func) {
+    fun onlyLooks(def: FuncDef, t: Type): Bool {
+        if t.kind != TypeKind.Param or not LOOKS.contains(lastOfPath(def.name)) {
             return false
         }
-        if def.kind != FuncKind.Method and def.kind != FuncKind.Extension and def.kind != FuncKind.Getter {
+        if def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod and def.kind != FuncKind.Extension and def.kind != FuncKind.Getter {
             return false
         }
         return not self.names(def.ret, t.id) and not def.params.any { q -> q.ty != t and self.names(q.ty, t.id) }
@@ -637,13 +761,15 @@ class InsideWalk(ck: BodyCk) {
         let adt = ck.types.adtOf(of)
         if adt >= 0 {
             var all: List<WithinBind> = []
+            let conds = program.implementedConds(of, def.owner)
             for i in program.adts[adt].impls {
                 if i.traitRef.id != def.owner {
                     continue
                 }
                 for (k, p) in trait_.generics.indexed() {
                     if k < i.traitRef.args.count {
-                        all.add(WithinBind(p, program.withBound(i.traitRef.args[k], Within(), bound)))
+                        let w = if k < conds.count and program.onlyRead(p) then conds[k] else Within()
+                        all.add(WithinBind(p, program.withBound(i.traitRef.args[k], w, bound)))
                     }
                 }
                 break

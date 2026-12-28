@@ -1,0 +1,13 @@
+HTTP/1.1, two answers at once: one, two, 2 connections
+HTTP/1.1, one more later: one, two, 2 connections
+HTTP/2, a stream not open: one, two, 2 connections
+HTTP/2, the same later: one, two, 2 connections
+HTTP/2, the server leaves: one, two, 2 connections
+HTTP/2, 10 bytes of 50: error, two, 2 connections
+stream 1 reset, stream 3 answered
+[one, two]
+Err(line 1: `0xfffffffffffffffff` is too large for an integer)
+Err(line 1: `0b1000000000000000000000000000000000000000000000000000000000000000` is too large for an integer)
+Err(line 1: `0o7777777777777777777777` is too large for an integer)
+Err(line 1: `0x` is not a number)
+Ok({"a":9223372036854775807})

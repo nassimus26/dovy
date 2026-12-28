@@ -129,12 +129,20 @@ types of function values and of the methods called through a table
 two (`complete_report`). `handed.rs` and `handed.dovy` give the lock proof of
 11.6 the function values a call hands to a function that calls them. Nothing
 is left of the design.
+A lambda given to a locked method counts under its lock only when the method may
+call it (`Pass::called`, `LockPass.called`); `Step::Value` opens what is given to
+a function value not known. One gap is left: a parameter put in a list whose
+elements the method gives to another function value (`[f].forEach(h)`) is not
+followed, since a rule by type would refuse the methods that only keep it.
 Calls that are not written (`show()`, a `lazy let`, `close()` of what is let
 go of) are found on the lowered program: `Effect::Park` in both `effects`
 files, for `@NoSuspend` and for locks (`under_locks`), beside the proof on the
 checked program, which keeps its messages. `letgo.rs` and `letgo.dovy` say
 which releases may end an object: not one of a reference something else holds,
-nor of what a method takes out of a field and gives back. Locks of the
+nor of what a method takes out of a field and gives back. `held.rs`
+and `held.dovy` find those that are safe because the function holds another
+reference still, as in a swap by hand, and name the local that then ends the
+object instead. Locks of the
 prelude's own classes and of the generic classes of `std` are not reported on.
 A real wait under a lock is marked `@ParksLocked`; closing a socket is
 `__fsNow`, which never counts as waiting. A trait's method called on a type
@@ -142,7 +150,19 @@ parameter is left to that proof too (`Pass::bound`, `LockPass.bound`): the
 checked program would count every type's method. The checked program's
 lock-order graph is handed to the lowered one (`Hir.locks`, `LocksFound`), and
 `lockorder.rs` / `lockorder.dovy` add the edges of these calls and report the
-cycles that need one. A failing `close()` on release never fails the function, so
+cycles that need one. They read the program a third time (`Effect::Lock`): what
+is promised not to park takes locks all the same. A lock is known by whose it
+is (`Whose`: a parameter or local of a function, any object, one that is let go
+of), so two objects of one class are a cycle and the same one is not. A lambda
+known only by its type says nothing of two objects of one class, unless a call
+of the function made it (`Origins`): else every `() -> Unit` of the program
+would count. `Under` is the parameters a function runs under locks, `locked`'s
+third included (`Marks.both`). `locked(a, b)` of two classes takes them in the
+order `Order::choose` finds in the whole graph (`dovy_rt_monitor_enter_order`,
+put in place by `settle` once the proof is done); by address, a program that
+passed the proof could deadlock. An object of a subclass has one lock under two
+names: `kin` (`Locks.kin`, `lockKin`) adds the edges of the one to the other.
+A failing `close()` on release never fails the function, so
 `@NoFail` rightly ignores it. What a lambda holds is followed by value in
 `lambdas.rs` / `lambdas.dovy` (taking every lambda of the same type refused 49
 correct programs of `run/`; this refuses none). A collection counts for every
@@ -181,12 +201,21 @@ tests of a value, `dovy check --facts` with `--json`, and the checks a proof rem
 `run/type_condition*`, `errors/type_condition*`, `tests/facts`. The proofs are in
 `check/prove.rs` and `check/flow.rs` (`hir/prove.dovy`, `check/flow.dovy`). `dovy check`
 leaves the proofs of arithmetic out (`facts_report::only_check`) unless a program says
-`@NoFail`. Not built: a condition on
+`@NoFail`. A condition that is no set of numbers is `Cond::sums`, clauses over `it`
+(`summed_cond` in `collect.rs`, `summedCond` in `hir/resolve.dovy`); one on the fields of a
+value (`Subject::Fields`, `OF_FIELDS`) is read by `contracts/fields.rs` (`readConds` in
+`hir/contracts.dovy`) once the fields have their types, and `assign_held` (`assignHeld`)
+makes `s.lo = 9` an assignment of the whole. Not built: a condition on
 the type an extension is on, in a function an annotation wraps, and a change in place of
 an element, `rows[0].add(2)` on a `List<Few>`. Conditions inside a type (`List<Port>`, `Port?`,
 `(Port) -> Int`) are beside it, in `Within` (`within.rs`, `hir/within.dovy`), and followed
 over the checked body by `check/inside.rs` (`check/inside.dovy`), only in a program that
-writes one; `check/each.rs` (`check/each.dovy`) makes the tests of a decoder. A change in place is proved from what the operation says of the count
+writes one; `check/each.rs` (`check/each.dovy`) makes the tests of a decoder.
+A member of the library that keeps what it is given (`send`, `emit`, `store`) asks for the
+condition; the few that only compare it are listed in `LOOKS`. A route's parameters are tested
+by the constructor of a type made for them (`given` in `web.rs`, `givenOf` in `web.dovy`), and
+`PLAIN` (`annotations.rs`, `PASSIVE` in Dovy) lists the annotations that leave a function's
+calls as they are. A change in place is proved from what the operation says of the count
 (`stated.rs`, `check/stated.dovy`). Parameters and results of methods,
 properties, extensions and members of traits are built: `conds::inherit` (`conds.rs`,
 `inheritConds` in `hir/conds.dovy`) holds an implementation or an override to what it
@@ -5777,7 +5806,10 @@ weak symbol of the vector table. `dovy bind svd` is `svd.rs` and
 `compiler/src/driver/svd.dovy`, which write the same text (`tests/svd.rs`, and
 `dovyc_binds_a_chip_as_dovy_does`). `runtime = "freestanding"`
 (`facts::bare_main`, `dovy_board_bare`, the `__wrap_` functions of
-`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB. `cortex.rs` and `riscv.rs` hold what depends on
+`dovy_runtime_web`'s `board.rs`) has no heap and no tasks: a light takes 1.3 KB.
+The text of a failure is made in 512 static bytes there (`brief.rs`, tested by
+`dovy_cli`'s `tests/brief.rs`; the proof's list is `brief` in `effects.rs` and
+`BRIEF` in `effects.dovy`). `cortex.rs` and `riscv.rs` hold what depends on
 the processor, and `cfg(cortex)` of `dovy_runtime_web/build.rs` tells the
 Cortex-M apart. `dovy run` and `dovy test`
 start a chip's program with `board::runner`; `probe-rs` was never tried. Next:

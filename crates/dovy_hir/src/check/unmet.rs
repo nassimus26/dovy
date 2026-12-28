@@ -14,14 +14,14 @@ use crate::within::Within;
 /// What a decoder says of a value that does not meet `cond`, in the words
 /// of the constraints of 24.1.
 fn must(cond: &Cond) -> String {
-    if !cond.opaque.is_empty() {
+    if !cond.opaque.is_empty() || !cond.sums.is_empty() {
         return format!("must meet `{}`", cond.text);
     }
     let what = match cond.subject {
         Subject::It => "",
         Subject::Count => "count ",
         Subject::Bytes => "byteCount ",
-        Subject::Float => return format!("must meet `{}`", cond.text),
+        Subject::Float | Subject::Fields => return format!("must meet `{}`", cond.text),
     };
     match cond.set.0[..] {
         [(1, hi)] if !what.is_empty() && hi >= MOST => "must not be empty".to_string(),
@@ -249,18 +249,39 @@ impl BodyCk<'_> {
     }
 
     /// Whether `e` is a constructor's call that asks the condition of a
-    /// field, of its own or of a value made in its arguments.
+    /// field, or of what is in a list, a map or a tuple of one, of its own
+    /// or of a value made in its arguments.
     fn tells(&self, e: ExprId) -> bool {
         match self.kind(self.unlifted(e)) {
             ExprKind::Call { func, receiver: None, args, .. } if self.made_by(*func).is_some() => {
-                args.iter().any(|a| {
-                    self.asks.iter().any(|k| k.value == a.1)
-                        || self.tells(a.1)
-                        || self.cx.hir.field_conds && self.holds_made(a.1) && self.asks_inside(self.ty(a.1))
-                })
+                self.asks_elements(*func)
+                    || args.iter().any(|a| {
+                        self.asks.iter().any(|k| k.value == a.1)
+                            || self.tells(a.1)
+                            || self.cx.hir.field_conds && self.holds_made(a.1) && self.asks_inside(self.ty(a.1))
+                    })
             }
             _ => false,
         }
+    }
+
+    /// Whether a parameter of `func` asks something of what its value
+    /// holds, and each that does can be tested value by value.
+    fn asks_elements(&self, func: FuncId) -> bool {
+        fn tested(hir: &crate::Hir, ty: Ty, w: &Within) -> bool {
+            let holds = hir.inner(ty).is_some()
+                || hir.tuple_arity(ty).is_some()
+                || hir.adt_of(ty).is_some_and(|(a, _)| Some(a) == hir.list || Some(a) == hir.map);
+            let of = crate::within::parts_of(hir, ty);
+            w.parts.is_empty() || holds && of.into_iter().enumerate().all(|(i, t)| tested(hir, t, &w.part(i)))
+        }
+        let hir = &self.cx.hir;
+        let params = hir.funcs[func.0 as usize].params.iter().enumerate();
+        let asked: Vec<_> = params
+            .filter_map(|(i, p)| Some((p.ty, hir.param_parts.get(&(func, i))?)))
+            .filter(|(_, w)| !w.parts.is_empty())
+            .collect();
+        !asked.is_empty() && asked.into_iter().all(|(ty, w)| tested(hir, ty, w))
     }
 
     /// Whether `e` calls a function that gives a value of a type with a

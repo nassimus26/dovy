@@ -549,14 +549,14 @@ extend BodyCk {
 
     // Report a write to `place` that changes alone a field that a rule of
     // `init` reads: the rule would no longer be known to hold.
-    fun refuseRuled(place: Int) {
+    internal fun refuseRuled(place: Int, until: Int = -1): Bool {
         var at = place
-        while true {
+        while at != until {
             let e = self.body.exprs[at]
             if e.kind == E_FIELD {
                 let adt = self.types.adtOf(self.ty(e.a))
                 if adt < 0 {
-                    return
+                    return false
                 }
                 let def = self.program.adts[adt]
                 if self.ck.ruled(adt).contains(e.b) {
@@ -565,10 +565,10 @@ extend BodyCk {
                     let help = if def.kind == AdtKind.Class and not data then "make a new `${def.name}`, whose constructor checks the rule" else "make a new one, which checks the rule: `x.copy($field = ...)`"
                     let p = self.body.exprs[place]
                     self.error(p.start, "`$field` cannot change on its own: a rule of `${def.name}`'s `init` reads it", p.end, help)
-                    return
+                    return true
                 }
                 if def.kind == AdtKind.Class {
-                    return
+                    return false
                 }
                 at = e.a
             } else if e.kind == E_NON_NULL {
@@ -576,9 +576,10 @@ extend BodyCk {
             } else if e.kind == E_CALL and e.b >= 0 and self.rowOfRows(at) {
                 at = e.b
             } else {
-                return
+                return false
             }
         }
+        return false
     }
 
     // `target op= value` on a constrained field: the result is computed,

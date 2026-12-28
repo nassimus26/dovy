@@ -923,7 +923,7 @@ score: must be at least 0
 Err($.age: must be at most 130)
 Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
 Err(line 3, `zip`: must match `[0-9]{5}`)
-Err(/Address.zip: must match `[0-9]{5}`)
+Err(/Address/zip: must match `[0-9]{5}`)
 Err(b: length must be at most 1)
 true false true false</div></div>
 <p><a href="11-application-services.html#every-constraint">Every constraint</a> lists them all, from <code>@Range</code> on numbers, <code>Decimal</code> and <code>Duration</code> to <code>@Uuid</code>, <code>@OneOf</code> and <code>@Past</code>. <code>@Url</code> accepts <code>http</code> and <code>https</code> only.</p>

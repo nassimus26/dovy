@@ -170,7 +170,8 @@ Dovy is nearest to Nim here. What it takes from Koka is the inference for functi
 | `@NoSuspend` by the rule of 34.1, on functions, trait methods and `open` methods | Built (`errors/function_effects.dovy`) | Built, with the same messages |
 | `@NoSuspend` in function types | Built (`run/function_effects.dovy`, `errors/function_effects_lambdas.dovy`, `errors/function_effect_types.dovy`) | The same |
 | `@NoAlloc` and `@NoFail` by the same rule, on functions, trait methods and `open` methods, and in function types | Built, on the lowered program (`run/function_effects_alloc_fail.dovy`, `errors/function_effects_alloc_fail.dovy`) | The same |
-| Calls that are not written ([11.6](11-concurrency.md#116-shared-class)): `show()` in a string, reading a `lazy let`, `close()` when an object, or a lambda that holds one, is let go of | Count for `@NoSuspend`, `@NoAlloc`, the proof that nothing parks under a lock and the order in which locks are taken (`run/hidden_calls.dovy`, `errors/hidden_calls_locks.dovy`, `errors/hidden_calls_no_suspend.dovy`, `errors/hidden_calls_no_alloc.dovy`, `errors/hidden_calls_lock_order.dovy`, `run/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas_followed.dovy`, `run/hidden_calls_lambdas_collections.dovy`, `errors/hidden_calls_lambdas_collections.dovy`, `errors/hidden_calls_lambdas_places.dovy`, `errors/hidden_calls_lambdas_locks.dovy`) | The same |
+| Calls that are not written ([11.6](11-concurrency.md#116-shared-class)): `show()` in a string, reading a `lazy let`, `close()` when an object, or a lambda that holds one, is let go of | Count for `@NoSuspend`, `@NoAlloc`, the proof that nothing parks under a lock and the order in which locks are taken (`run/hidden_calls.dovy`, `errors/hidden_calls_locks.dovy`, `errors/hidden_calls_no_suspend.dovy`, `errors/hidden_calls_no_alloc.dovy`, `errors/hidden_calls_lock_order.dovy`, `errors/hidden_calls_lock_pairs.dovy`, `errors/hidden_calls_lock_lambdas.dovy`, `run/hidden_calls_lock_pairs.dovy`, `errors/locks_subclass.dovy`, `errors/locked_no_order.dovy`, `run/locked_classes.dovy`, `run/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas.dovy`, `errors/hidden_calls_lambdas_followed.dovy`, `run/hidden_calls_lambdas_collections.dovy`, `errors/hidden_calls_lambdas_collections.dovy`, `errors/hidden_calls_lambdas_places.dovy`, `run/hidden_calls_lambdas_moved.dovy`, `errors/hidden_calls_lambdas_inout.dovy`, `errors/hidden_calls_lambdas_locks.dovy`) | The same |
+| A function given to a collection of the standard library that runs it under its own lock: `getOrPut`, `compute`, `merge` and `removeIf` of a `ConcurrentMap`, `getOrPut` of a `Cache` ([11.6](11-concurrency.md#116-shared-class)) | What it takes is in the order of the locks, also when other functions give it on (`errors/locks_collections.dovy`, `errors/locks_map_merge.dovy`, `errors/locks_map_remove_if.dovy`, `errors/locks_map_two_keys.dovy`, `errors/locks_cache_through.dovy`, `run/locks_collections.dovy`) | The same |
 | A trait's method called on a type parameter (`a > b` with `T : Ord`) | Counts for the type `T` stands for in each use (`run/waiting_compare.dovy`, `errors/hidden_calls_generic.dovy`) | The same |
 | `dovy check --effects` | Built, by name and for the whole project, with those calls | The same |
 
@@ -210,6 +211,30 @@ class Handlers {
     }
 }
 ```
+
+A function that only reads or moves lambdas ends none of them. So these can promise that they do not park, whatever the lambdas hold: calling, copying and passing on a parameter, going through a list or a map that was given, `insert`, `add`, `swap`, `sort` and `sortWith` on a list, and two elements or two fields swapped by hand (`run/hidden_calls_lambdas_moved.dovy`):
+
+```dovy
+class Line(pub let n: Int) : Closeable {
+    pub fun close() {
+        sleep(1ms)
+    }
+}
+
+@NoSuspend
+fun swapFirst(xs: inout List<() -> Int>) {
+    let t = xs[0]
+    xs[0] = xs[1]     // `t` holds what was there
+    xs[1] = t         // and `xs[0]` this
+}
+
+@NoSuspend
+fun stopFirst(xs: inout List<() -> Int>) {
+    xs[0] = { 0 }     // refused if a caller's list has a lambda that holds a `Line`
+}
+```
+
+The compiler sees that the swap ends nothing when the reads and the writes follow each other with no other call and no loop between them. A new list made from the lambdas of a field or of an `inout` parameter, as `xs.filter(…)` and `xs.indexed()` make one, still counts as letting go of them, since the field may hold others by then.
 
 ---
 

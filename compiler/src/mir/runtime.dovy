@@ -104,6 +104,7 @@ pub enum RuntimeFn {
     MonitorWait
     MonitorRewait
     MonitorEnterPair
+    MonitorEnterOrder
     MonitorExitPair
     Rethrow
     TaskFailure
@@ -266,6 +267,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.MonitorWait -> "dovy_rt_monitor_wait"
     RuntimeFn.MonitorRewait -> "dovy_rt_monitor_rewait"
     RuntimeFn.MonitorEnterPair -> "dovy_rt_monitor_enter_pair"
+    RuntimeFn.MonitorEnterOrder -> "dovy_rt_monitor_enter_order"
     RuntimeFn.MonitorExitPair -> "dovy_rt_monitor_exit_pair"
     RuntimeFn.Rethrow -> "dovy_rt_rethrow"
     RuntimeFn.TaskFailure -> "dovy_rt_task_failure"
@@ -426,6 +428,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_monitor_wait"] = RuntimeFn.MonitorWait
     out["dovy_rt_monitor_rewait"] = RuntimeFn.MonitorRewait
     out["dovy_rt_monitor_enter_pair"] = RuntimeFn.MonitorEnterPair
+    out["dovy_rt_monitor_enter_order"] = RuntimeFn.MonitorEnterOrder
     out["dovy_rt_monitor_exit_pair"] = RuntimeFn.MonitorExitPair
     out["dovy_rt_rethrow"] = RuntimeFn.Rethrow
     out["dovy_rt_task_failure"] = RuntimeFn.TaskFailure
@@ -595,6 +598,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_monitor_wait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_rewait"] = signature([MTy.Ptr, MTy.I64], null)
     out["dovy_rt_monitor_enter_pair"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_monitor_enter_order"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_monitor_exit_pair"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_rethrow"] = signature([MTy.Ptr], null)
     out["dovy_rt_task_failure"] = signature([MTy.Ptr], MTy.Ptr)

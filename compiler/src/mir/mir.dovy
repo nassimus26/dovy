@@ -321,6 +321,12 @@ pub value ValueAt(pub deref: Bool, pub local: Int, pub offset: Int)
 // function value, and the class the field is written in.
 pub value ObjectAt(pub local: Int, pub offset: Int, pub class_: Int)
 
+// What an operation of the prelude's `List` does with the elements: gives
+// the one at an index, which the list keeps; puts one at an index, in place
+// of another; adds some, and holds all it held; or changes their order only,
+// where what it is given to compare them with is not one of them.
+pub enum ListOp { Other, Get, Set, Moves, Sorts }
+
 pub class Function(pub name: String, pub symbol: String) {
     pub var abi: Abi = Abi.Dovy
     pub var inline: Inline = Inline.Default
@@ -343,6 +349,10 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var noSuspend: Held? = null
     pub var parks: String = ""
     pub var lockOf: String = ""
+    // The classes of the two objects whose locks `locked` holds while it
+    // runs its third parameter, or -1. What it calls to take them and to
+    // give them back has them too.
+    pub var both: List<Int> = []
     pub var parksLocked: Bool = false
     pub var object: Int = -1
     pub var lambda: Int = -1
@@ -351,6 +361,7 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var objects: List<ObjectAt> = []
     pub var known: List<Known> = []
     pub var loose: List<Int> = []
+    pub var list: ListOp = ListOp.Other
     // `@NoCount` (chapter 10.15): proved with them.
     pub var noCount: Bool = false
     // `@NoCopy` (chapter 33.1): the checker proved that it copies the
@@ -425,6 +436,11 @@ pub class Program(pub var ptrBytes: Int) {
     pub var lockNames: Map<Int, String> = [:]
     pub var lockTakes: Map<Int, List<(Int, String)>> = [:]
     pub var lockEdges: Map<(Int, Int), String> = [:]
+    // The classes an object of each may be of too, with the one lock it has.
+    pub var lockKin: Map<Int, List<Int>> = [:]
+    // Two classes whose locks `locked` takes, the first one first, as
+    // `lockCycles` last chose them.
+    pub var lockFirsts: Set<(Int, Int)> = Set()
     // Whether it is a library that a process holding the runtime loads: a
     // cell of a notebook (chapter 18.7).
     pub var hosted: Bool = false

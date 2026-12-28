@@ -24,6 +24,10 @@ value EachAct(met: Int, path: List<PlaceStep>, part: FieldPart?) {
     }
 }
 
+// What is inside a type that no decoder can test, as it is shown, and what
+// to write instead.
+value Untested(shown: String, help: String)
+
 // A list held in a local, with its type and that of its elements.
 value HeldList(local: Int, ty: Type, elem: Type)
 
@@ -31,6 +35,16 @@ extend BodyCk {
     // `{ var met = true; for x in v { ... met = false }; met }`, which
     // fails where no decoder is told; -1 when it cannot be made.
     internal fun eachMeets(v: Int, t: Type, w: Within, start: Int, end: Int): Int {
+        let refused = self.untested(t, w, [])
+        if refused != null {
+            error(
+                start,
+                "a decoder cannot test what is inside a `${refused.shown}`",
+                end,
+                refused.help,
+            )
+            return -1
+        }
         let collects = ck.validationFunc("__collects")
         let c = w.anyCond()
         if collects < 0 or c < 0 {
@@ -75,8 +89,80 @@ extend BodyCk {
         w: Within,
         start: Int,
         end: Int,
-    ): List<Stmt> =
-        self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part), start, end)
+    ): List<Stmt> {
+        // Said where the value is made.
+        if self.untested(t, w, []) != null {
+            return []
+        }
+        return self.each(v, t, w, EachAct(-1, [PlaceStep(part.name)], part), start, end)
+    }
+
+    // What is inside `t` that no decoder can test; `around` are the types it
+    // is inside of.
+    fun untested(t: Type, w: Within, around: List<Type>): Untested? {
+        if w.parts.isEmpty {
+            return null
+        }
+        let inner = types.inner(t)
+        if inner != null {
+            return self.untested(inner, w.part(0), around)
+        }
+        let shown = ck.cx.shownWithin(t, w.withoutOwn())
+        let other =
+            "it tests what is in a list, a map, a tuple, a value, a class or a nullable type: write the base type here"
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return Untested(shown, other)
+        }
+        if adt == program.collections[0] or adt == program.collections[1] {
+            for (i, p) in program.partsOf(t).indexed() {
+                let found = self.untested(p, w.part(i), around)
+                if found != null {
+                    return found
+                }
+            }
+            return null
+        }
+        let def = program.adts[adt]
+        let isClass = def.kind == AdtKind.Class
+        if def.kind == AdtKind.Enum
+            or isClass
+            and isStdPkg(ck.cx, ck.cx.pkgOf(ck.cx.source(def.ctor).file)) {
+                return Untested(shown, other)
+            }
+        if isClass and def.open {
+            return Untested(
+                shown,
+                "`${def.name}` is an `open class`, and a class that extends it may hold more: write the base type here",
+            )
+        }
+        // One that holds a longer type of itself has no end either.
+        if around.contains(t) or around.count > 32 {
+            return Untested(shown, "a `${def.name}` holds others like it: write the base type here")
+        }
+        var inside = around
+        inside.add(t)
+        let bound = program.bindingsOf(t, w)
+        for f in def.fields {
+            let asked = program.withBound(f.ty, Within(), bound)
+            if asked.isNone {
+                continue
+            }
+            // Another variable may hold the same object as one of the base
+            // type, and change the field after the test.
+            if isClass and f.mutable {
+                return Untested(
+                    shown,
+                    "its field `${f.name}` can change after the test: make it a `let`, or write the base type here",
+                )
+            }
+            let found = self.untested(types.subst(f.ty, self.adtSubst(t)), asked, inside)
+            if found != null {
+                return found
+            }
+        }
+        return null
+    }
 
     fun each(v: Int, t: Type, w: Within, act: EachAct, start: Int, end: Int): List<Stmt> {
         var out: List<Stmt> = []
@@ -116,7 +202,7 @@ extend BodyCk {
             let keys = self.memberOf(self.localExpr(v, start, end), "keys", start, start, end)
             let all = HeldList(temp(ty(keys)), ty(keys), of[0])
             out.add(Stmt(S_LET, all.local, keys, -1))
-            for s in self.eachElement(all, w.part(0), null, act, start, end) {
+            for s in self.eachElement(all, w.part(0), all, act.inside(PlaceStep(".keys")), start, end) {
                 out.add(s)
             }
             if not w.part(1).isNone {
@@ -130,7 +216,18 @@ extend BodyCk {
             }
             return out
         }
-        if adt >= 0 and program.adts[adt].kind == AdtKind.Value {
+        if adt >= 0 and adt == program.collections[2] {
+            let held = self.memberOf(self.localExpr(v, start, end), "map", start, start, end)
+            let elems = self.memberOf(held, "keys", start, start, end)
+            let all = HeldList(temp(ty(elems)), ty(elems), of[0])
+            out.add(Stmt(S_LET, all.local, elems, -1))
+            for s in self.eachElement(all, w.part(0), null, act, start, end) {
+                out.add(s)
+            }
+            return out
+        }
+        // What is left is a value or a class: `untested` refused the rest.
+        if adt >= 0 {
             let bound = program.bindingsOf(t, w)
             for (i, f) in program.adts[adt].fields.indexed() {
                 // What the field asks for itself holds since it was made.
@@ -159,16 +256,6 @@ extend BodyCk {
             }
             return out
         }
-        // Said once, where the value is tested.
-        if act.met < 0 {
-            return out
-        }
-        error(
-            start,
-            "a decoder cannot test what is inside a `${ck.cx.shownWithin(t, w)}`",
-            end,
-            "it tests what is in a list, a map, a tuple, a value or a nullable type: write the base type here",
-        )
         return out
     }
 
@@ -178,7 +265,7 @@ extend BodyCk {
     }
 
     // `if cond { stmts }`.
-    fun whenDone(cond: Int, stmts: List<Stmt>, start: Int, end: Int): Stmt {
+    internal fun whenDone(cond: Int, stmts: List<Stmt>, start: Int, end: Int): Stmt {
         let block = alloc(E_BLOCK, UNIT, start, end)
         block.stmts = stmts
         block.a = -1

@@ -55,6 +55,18 @@ internal class Places(internal program: Program, internal f: Int, internal body:
         }
     }
 
+    // The places of the function's own parameters that are functions.
+    internal fun functions(): List<Int> {
+        var out: List<Int> = []
+        for (l, k) in params {
+            let t = body.locals[l].ty
+            if types.isFunction(types.inner(t) ?? t) {
+                out.add(k)
+            }
+        }
+        return out.sorted()
+    }
+
     // The place of the parameter `e` is, or -1.
     internal fun param(e: Int): Int {
         let x = body.exprs[e]
@@ -172,12 +184,9 @@ extend LockPass {
     }
 
     // Whether one of the functions given `h` may call it.
-    internal fun mayCall(h: HandFact): Bool {
-        for g in h.to {
-            if called.contains(calledKey(g, h.at)) {
-                return true
-            }
-        }
-        return false
-    }
+    internal fun mayCall(h: HandFact): Bool = mayCallAt(h.to, h.at)
+
+    // Whether one of the functions `to` may call what it is given at `at`.
+    internal fun mayCallAt(to: List<Int>, at: Int): Bool =
+        to.any { g -> called.contains(calledKey(g, at)) }
 }

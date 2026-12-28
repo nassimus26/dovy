@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `/` and `%` of a sum by a positive constant in a clause (chapter 32.1),
+// `(a + b) % 2 == 0`: a number of its own, which is made from the names of
+// the clause in exact integers. It follows
+// crates/dovy_hir/src/contracts/sums.rs of the compiler written in Rust.
+
+import types.{INT, Type, TypeKind, intBits, intSigned}
+
+// What a sum is divided by, or whose remainder it is when `isRest`: the sum
+// is over the places of its clause, the ones before it.
+pub value DividedSum(pub sum: Linear, pub by: Int, pub isRest: Bool)
+
+// The place of the first of them while a clause is read, when what it names
+// is not all known.
+const WHILE_READ = 1048576
+
+// The place of the first of them in a clause that names `count` places,
+// each with a second one for the rank from below of a float.
+pub fun firstSum(count: Int): Int = 2 * count
+
+// `sum`, once the clause is known to name `count` places.
+internal fun placedSum(sum: Linear, count: Int): Linear =
+    Linear(sum.places.map { p -> if p < WHILE_READ then p else p - WHILE_READ + firstSum(count) }, sum.coeffs, sum.k)
+
+internal fun placedSaid(said: ClauseSaid, count: Int): ClauseSaid = match said {
+    ClauseSaid.All(a, b)         -> ClauseSaid.All(placedSaid(a, count), placedSaid(b, count))
+    ClauseSaid.Any(a, b)         -> ClauseSaid.Any(placedSaid(a, count), placedSaid(b, count))
+    ClauseSaid.Not(a)            -> ClauseSaid.Not(placedSaid(a, count))
+    ClauseSaid.Compare(op, a, b) -> ClauseSaid.Compare(op, placedSum(a, count), placedSum(b, count))
+    else                         -> said
+}
+
+pub fun typeLeast(t: Type): Exact {
+    if not intSigned(t.id) {
+        return exact(0)
+    }
+    return if intBits(t.id) == 64 then exact(
+        -9223372036854775807,
+    ).plus(exact(-1)) else exact(leastOf(t))
+}
+
+pub fun typeMost(t: Type): Exact {
+    if intBits(t.id) < 64 {
+        return exact(mostOf(t))
+    }
+    return if intSigned(t.id) then exact(9223372036854775807) else Exact(
+        0,
+        0,
+        4294967295,
+        4294967295,
+    )
+}
+
+extend ClauseReader {
+    internal fun divideSum(node: Int, sum: Linear, by: Int, isRest: Bool): SizedSum? {
+        let (low, high) = ends(sum)
+        let isWhole = typeLeast(INT).atMost(quotientOf(low, exact(by)).0) and quotientOf(high, exact(by)).0.atMost(typeMost(INT))
+        if not isRest and not isWhole {
+            refuse(node, "the result of this division may not fit an `Int`")
+            return null
+        }
+        let one = DividedSum(sum, by, isRest)
+        var at = -1
+        for (i, s) in sums.indexed() {
+            if at < 0 and s == one {
+                at = i
+            }
+        }
+        if at < 0 {
+            at = sums.count
+            sums.add(one)
+        }
+        return SizedSum(placeSum(WHILE_READ + at), 1)
+    }
+
+    // The least and the greatest value the types allow `sum`.
+    fun ends(sum: Linear): (Exact, Exact) {
+        var low = sum.k
+        var high = sum.k
+        for (i, p) in sum.places.indexed() {
+            var least = typeLeast(INT)
+            var most = typeMost(INT)
+            if p >= WHILE_READ {
+                let s = sums[p - WHILE_READ]
+                if s.isRest {
+                    least = exact(1 - s.by)
+                    most = exact(s.by - 1)
+                }
+            } else if named[p].asks == Asks.Count {
+                least = exact(0)
+            } else if named[p].ty.kind == TypeKind.Int {
+                least = typeLeast(named[p].ty)
+                most = typeMost(named[p].ty)
+            }
+            let c = sum.coeffs[i]
+            low = low.plus(sized(if c > 0 then least else most, c))
+            high = high.plus(sized(if c > 0 then most else least, c))
+        }
+        return (low, high)
+    }
+
+    // By a coefficient of a clause, which is small.
+    fun sized(k: Exact, c: Int): Exact = if c < 0 then k.negated().times(-c) else k.times(c)
+}

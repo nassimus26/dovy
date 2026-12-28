@@ -828,8 +828,8 @@ compress/zip/ZipReader.of	pub static fun of ( bytes : Bytes ) : Result < ZipRead
 compress/zip/ZipReader.open	pub static fun open ( path : String ) : Result < ZipReader , any Error >
 compress/zip/ZipReader.read	pub fun read ( entry : ZipEntry ) : Result < Bytes , CompressError >
 compress/zip/ZipReader.readFile	pub fun readFile ( name : String ) : Result < Bytes , CompressError >
-compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip : Int = 0 ) : Result < Int , any Error >
-compress/zip/unzip	pub fun unzip ( bytes : Bytes ) : Result < Map < String , Bytes > , CompressError >
+compress/zip/unpackZip	pub fun unpackZip ( bytes : Bytes , dest : String , strip : Int = 0 , limit : Int ? = null ) : Result < Int , any Error >
+compress/zip/unzip	pub fun unzip ( bytes : Bytes , limit : Int ? = null ) : Result < Map < String , Bytes > , CompressError >
 compress/zip/writeZip	pub fun writeZip ( files : List < ( String , Bytes ) > , modified : Int = 315532800 ) : Bytes
 compress/zlib	pub fun zlib ( data : Bytes ) : Bytes
 compress/zstd	pub fun zstd ( data : Bytes , checksum : Bool = true ) : Bytes
@@ -2407,7 +2407,9 @@ encoding/isStringTag	pub fun isStringTag ( tag : Int ) : Bool
 encoding/mediaType	pub fun mediaType ( format : Format ) : String
 encoding/wireId	pub fun wireId ( name : String ) : Int
 events/Held	pub shared class Held ( )
+events/Held.checks	pub get checks : Int
 events/Held.count	pub get count : Int
+events/Held.forget	pub fun forget ( waiting : Int , before : Int )
 events/On	pub annotation On ( phase : Phase = Phase . AfterCommit ) on Function
 events/Phase	pub enum Phase
 events/Phase.AfterCommit	AfterCommit
@@ -2431,6 +2433,7 @@ events/beforeCommit	pub fun beforeCommit ( held : Held ) : Failure ?
 events/deliverHeld	pub fun deliverHeld ( held : Held )
 events/dropHeld	pub fun dropHeld ( held : Held )
 events/holding	pub fun holding < R > ( held : Held , body : ( ) -> R ) : R
+events/notHolding	pub fun notHolding < R > ( body : ( ) -> R ) : R
 events/publish	pub fun publish < T > ( event : T )
 events/publishAndWait	pub fun publishAndWait < T > ( event : T ) : Result < Unit , Failure >
 events/publishNow	pub fun publishNow < T > ( event : T )
@@ -2824,7 +2827,7 @@ http/Url.target	pub get target : String
 http/WebSocket	pub class WebSocket ( internal conn : Connection , internal wire : Wire , internal client : Bool , pub request : Request ) : Closeable
 http/WebSocket.close	pub fun close ( )
 http/WebSocket.closeCode	pub var closeCode : Int ?
-http/WebSocket.closeWith	@ Consumes pub fun closeWith ( code : Int )
+http/WebSocket.closeWith	@ Consumes pub fun closeWith ( code : Int , within : Duration = 5s )
 http/WebSocket.connect	pub static fun connect ( url : String , tls : TlsConfig = TlsConfig ( ) , maxMessage : Int = 16777216 , protocols : List < String > = [ ] , proxy : Proxy = Proxy . fromEnvironment ( ) , headers : Headers = Headers ( ) ) : Result < WebSocket , HttpError >
 http/WebSocket.ping	@ Live pub fun ping ( data : Bytes = Bytes . empty ( ) ) : Result < Unit , HttpError >
 http/WebSocket.protocol	pub var protocol : String ?
@@ -3051,7 +3054,7 @@ mail/Security	pub enum Security
 mail/Security.None	None
 mail/Security.StartTls	StartTls
 mail/Security.Tls	Tls
-mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , )
+mail/Smtp	pub value Smtp ( pub host : String , pub port : Int = 587 , pub security : Security = Security . StartTls , pub username : String = " " , @ Hidden pub password : String = " " , pub helo : String = " localhost " , pub tls : TlsConfig = TlsConfig ( ) , pub timeout : Duration = 5min , )
 mail/base64	pub fun base64 ( data : Bytes ) : String
 mail/mime	pub fun mime ( message : Message , date : Instant = Instant . now ( ) ) : String
 mail/quotedPrintable	pub fun quotedPrintable ( text : String ) : String
@@ -3614,10 +3617,10 @@ otel/Exporter.exportSpans	pub fun exportSpans ( spans : List < SpanRecord > ) : 
 otel/OtlpError	pub value OtlpError ( pub signal : String , pub detail : String ) : Error
 otel/OtlpError.message	pub get message : String
 otel/OtlpError.show	pub fun show ( ) : String
-otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , exportProfiles : Bool , limit : Int , )
+otel/Pipeline	pub shared class Pipeline ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > , headers : List < ( String , String ) > , exportMetrics : Bool , limit : Int , exportProfiles : Bool = false , )
 otel/Pipeline.dropped	pub get dropped : Int
 otel/Pipeline.flush	pub fun flush ( ) : Result < Unit , OtlpError >
-otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , profiles : Bool = false , limit : Int = 10000 , scope : TaskScope = TaskScope . current , ) : Pipeline
+otel/install	pub fun install ( endpoint : String , serviceName : String , attributes : List < ( String , String ) > = [ ] , headers : List < ( String , String ) > = [ ] , interval : Duration = 10s , logs : Bool = false , exportMetrics : Bool = true , limit : Int = 10000 , scope : TaskScope = TaskScope . current , profiles : Bool = false , ) : Pipeline
 otel/logsJson	pub fun logsJson ( records : List < Record > , resource : List < ( String , String ) > ) : String
 otel/metricsJson	pub fun metricsJson ( points : List < MetricSnapshot > , resource : List < ( String , String ) > , start : Int , now : Int ) : String
 otel/tracesJson	pub fun tracesJson ( spans : List < SpanRecord > , resource : List < ( String , String ) > ) : String
@@ -4192,13 +4195,16 @@ sql/DbErrorKind.Syntax	Syntax
 sql/DbErrorKind.TimedOut	TimedOut
 sql/Done	pub value Done ( pub changed : Int , pub rows : Rows )
 sql/Driver	pub trait Driver
+sql/Driver.another	fun another ( ) : Result < any Driver , DbError >
 sql/Driver.begin	fun begin ( isolation : Isolation ) : Result < Isolation , DbError >
 sql/Driver.dialect	fun dialect ( ) : String
 sql/Driver.execute	fun execute ( text : String , params : List < SqlValue > ) : Result < Exec , DbError >
 sql/Driver.keepsVersions	fun keepsVersions ( ) : Bool
+sql/Driver.letGo	fun letGo ( )
 sql/Driver.pipeline	fun pipeline ( statements : List < Statement > ) : Result < List < Done > , DbError >
 sql/Driver.query	fun query ( text : String , params : List < SqlValue > ) : Result < Rows , DbError >
 sql/Driver.returnsKeys	fun returnsKeys ( ) : Bool
+sql/Driver.transactionOpen	fun transactionOpen ( ) : Bool
 sql/Exec	pub value Exec ( pub rows : Int , pub lastId : Int ? = null )
 sql/Grouped	pub value Grouped < T > ( query : Query < T > , key : Column < T > )
 sql/Grouped.avg	pub fun avg ( c : Column < T > ) : Result < Map < String , f64 > >
@@ -4268,6 +4274,7 @@ sql/exactlyOne	pub fun exactlyOne < T > ( db : Database , text : String , params
 sql/exists	pub fun exists ( db : Database , text : String , params : List < SqlValue > ) : Result < Bool , DbError >
 sql/fromValue	pub fun fromValue < T > ( v : SqlValue , column : String ) : Result < T , DbError >
 sql/inserted	pub fun inserted ( db : Database , text : String , params : List < SqlValue > , key : String = " id " ) : Result < Int , DbError >
+sql/leadingWords	pub fun leadingWords ( text : String , most : Int , dialect : ( ) -> String ) : List < String >
 sql/levelText	pub fun levelText ( isolation : Isolation ) : String
 sql/list	pub fun list < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < T > , DbError >
 sql/loaded	pub fun loaded < T > ( value : T ) : Rel < T >
@@ -4283,12 +4290,14 @@ sql/sealed	pub fun sealed ( v : SqlValue , deterministic : Bool ) : SqlValue
 sql/sealedIf	pub fun sealedIf ( v : SqlValue , deterministic : Bool ? ) : SqlValue
 sql/slice	pub fun slice < T > ( db : Database , text : String , params : List < SqlValue > , page : Page ) : Result < Slice < T > , DbError >
 sql/sorted	pub fun sorted < T > ( text : String , sort : Sort ) : Result < String , DbError >
-sql/statements	pub fun statements ( text : String ) : List < String >
+sql/statements	pub fun statements ( text : String , dialect : String = " " ) : List < String >
 sql/stream	pub fun stream < T > ( db : Database , text : String , params : List < SqlValue > ) : RowStream < T >
 sql/toValue	pub fun toValue < T > ( x : T ) : SqlValue
 sql/upSection	pub fun upSection ( text : String ) : String
 sql/values	pub fun values < T > ( x : T ) : List < SqlValue >
 sql/versions	pub fun versions < T > ( db : Database , text : String , params : List < SqlValue > ) : Result < List < Version < T > > , DbError >
+sql/withLoaded	pub fun withLoaded < V > ( got : V , paths : List < String > , method : String ) : V
+sql/withRelations	pub fun withRelations < V , G , T > ( got : V , given : G , path : String , method : String ) : V
 sync/Atomic	pub shared class Atomic < T > ( initial : T ) : Closeable
 sync/Atomic.close	pub fun close ( )
 sync/Atomic.getAndUpdate	pub fun getAndUpdate ( change : ( T ) -> T ) : T
@@ -4759,6 +4768,7 @@ validation/Violation	pub value Violation ( pub path : String , pub message : Str
 validation/Violation.messageIn	pub fun messageIn ( locale : Locale ) : String
 validation/Violation.show	pub fun show ( ) : String
 validation/Violation.showIn	pub fun showIn ( locale : Locale ) : String
+validation/attempted	pub fun attempted < T > ( body : ( ) -> T ) : ( T ? , List < Violation > )
 validation/checked	pub fun checked < T > ( groups : List < Group > , body : ( ) -> T ) : Result < T , ValidationErrors >
 validation/collecting	pub fun collecting < R > ( body : ( ) -> R ) : R
 validation/decode	pub fun decode < T , E > ( refused : ( List < Violation > ) -> E , body : ( ) -> Result < T , E > ) : Result < T , E >

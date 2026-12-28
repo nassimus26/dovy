@@ -535,6 +535,7 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         let receiver = receiverFor(func, recv)
+        self.holdObject(func, receiver)
         let call = alloc(E_CALL, ret, start, end)
         call.a = func
         call.b = receiver

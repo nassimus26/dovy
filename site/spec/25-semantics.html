@@ -226,6 +226,10 @@
 <ul>
 <li><strong>Expressions</strong> evaluate left to right, operands before the operator, arguments in the order written (named arguments in the order written, not the order of the parameters), then the call (<a href="07-expressions.html#715-evaluation-order">chapter 7</a>).</li>
 <li><strong>Assignment</strong> evaluates the target's sub-expressions (the receiver, the index) before the right-hand side, and stores last. In <code>a[i] += f()</code>, <code>a</code> and <code>i</code> are evaluated once.</li>
+<li><strong>What is in use is held.</strong> The object that a method is called on, whose text is made, or that is stored into lives until that is done, even when an argument, the right-hand side or the method itself gives the place it was read from another value.<details class="more"><summary>Read more</summary>
+<p><code>item.count = next()</code> stores into the object that <code>item</code> held before <code>next</code> ran, and <code>kid?.leave()</code> may empty <code>kid</code>. The parts of an interpolation are read in order too: <code>"$name ${rename()}"</code> has the name from before the call.</p>
+<p>Status: implemented.</p>
+</details></li>
 <li><strong>Default arguments</strong> are evaluated at the call, after the explicit arguments, in parameter order.</li>
 <li><strong>Construction</strong> follows <a href="04-type-members.html#order-of-construction">chapter 4</a>.</li>
 <li><strong>Destruction.</strong> When the last reference to an object goes, its <code>close()</code> runs if it is <code>Closeable</code> (a <code>Finish</code> is abandoned, never finished, <a href="09-errors.html#97-deterministic-cleanup">9.7</a>), then its fields are released in reverse order of declaration.<details class="more"><summary>Read more</summary>

@@ -1,0 +1,92 @@
+error: `it.low` does not exist: `Span` has no field of that name
+  --> type_condition_values.dovy:17:27
+   |
+17 | type Missing = Span where it.low <= it.hi
+   |                           ^^^^^^
+   |
+help: for now a condition on a value compares sums of its integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a field is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `it.box.m` is a `var` field of a class, which code out of sight can change
+  --> type_condition_values.dovy:18:28
+   |
+18 | type Changed = Holds where it.box.m == 0
+   |                            ^^^^^^^^
+   |
+help: a clause names a `let` field, or a field of a value (32.5)
+error: `it.size` is computed at each read, and a clause reads a field
+  --> type_condition_values.dovy:19:28
+   |
+19 | type Computed = Span where it.size > 0
+   |                            ^^^^^^^
+   |
+help: name the fields it is made from
+error: `it.box.n` is private to `Box`
+  --> type_condition_values.dovy:20:25
+   |
+20 | type Deep = Holds where it.box.n > 0
+   |                         ^^^^^^^^
+   |
+help: mark it `pub` or `internal` to use it outside `Box`
+error: `it` is not an integer
+  --> type_condition_values.dovy:21:25
+   |
+21 | type Whole = Span where it == it
+   |                         ^^
+   |
+help: for now a condition on a value compares sums of its integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a field is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: `it.lo * it.hi` multiplies two places
+  --> type_condition_values.dovy:22:27
+   |
+22 | type Product = Span where it.lo * it.hi > 0
+   |                           ^^^^^^^^^^^^^
+   |
+help: for now a condition on a value compares sums of its integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a field is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: this part of the condition of `Boxed` is not read yet
+  --> type_condition_values.dovy:23:24
+   |
+23 | type Boxed = Box where it.n > 0
+   |                        ^^^^
+   |
+help: for now a type's condition compares `it`, a number, `it.count`, of a collection, or `it.byteCount`, of a `String`, or a sum of it with a constant factor, or its `/` or `%` by a constant, with constants, and calls predicates, `isOrdered(it)`, joined by `and`, `or` and `not` (32.16)
+error: this condition names no field of `it`
+  --> type_condition_values.dovy:24:27
+   |
+24 | type Nothing = Span where 1 <= 2
+   |                           ^^^^^^
+   |
+help: for now a condition on a value compares sums of its integers, of the counts of its collections and of the `byteCount` of its strings, or a float with a constant, or asks whether a `Bool` is true, whether a field is null, and which variant or type it is, joined by `and`, `or` and `not` (32.16)
+error: this is never an `Ordered`: what is known here about its fields rules it out
+  --> type_condition_values.dovy:31:16
+   |
+31 |     print(size(Span(3, 1)))
+   |                ^^^^^^^^^^
+   |
+help: an `Ordered` meets `it.lo <= it.hi`
+error: this is never an `Ordered`: what is known here about its fields rules it out
+  --> type_condition_values.dovy:33:5
+   |
+33 |     s.lo = 9
+   |     ^^^^^^^^
+   |
+help: an `Ordered` meets `it.lo <= it.hi`
+error: `zero` could leave in `s.hi` what is not an `Ordered`
+  --> type_condition_values.dovy:34:5
+   |
+34 |     zero(&s.hi)
+   |     ^^^^^^^^^^^
+   |
+help: an `Ordered` meets `it.lo <= it.hi`: change a copy and assign it back
+error: `shift` could leave in `s` what is not an `Ordered`
+  --> type_condition_values.dovy:35:5
+   |
+35 |     s.shift(3)
+   |     ^^^^^^^^^^
+   |
+help: an `Ordered` meets `it.lo <= it.hi`: change a copy and assign it back
+error: this change of an `Ordered` is not checked yet
+  --> type_condition_values.dovy:37:5
+   |
+37 |     held.v.lo = 5
+   |     ^^^^^^^^^
+   |
+help: assign the whole value with `=`
+error: could not compile `type_condition_values`: 13 errors

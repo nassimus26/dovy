@@ -15,8 +15,8 @@
 // `.value`, which fails at run time when the rows were not read
 // (check/named.rs of the compiler written in Rust).
 
-import types.{Type, TypeKind, NULL, NEVER, UNIT, paramType}
-import hir.{Program, FuncKind, AdtKind, SOURCE_FUN, annotationNamed, annotationStrings}
+import types.{Type, TypeKind, NULL, NEVER, UNIT, STR, paramType}
+import hir.{FuncDef, Program, FuncKind, AdtKind, SOURCE_FUN, annotationNamed, annotationStrings}
 import hir.{Tags, NamedFact, FactArg, NEVER_IS, RECEIVER_FACTS, KNOWN_NO, KNOWN_HERE, KNOWN_WHOLE, loadedFacts, positionOf}
 import hir.{GIVEN_TEXT, GIVEN_NUMBER, GIVEN_FLAG, GIVEN_PARAM}
 
@@ -113,6 +113,9 @@ fun madeByBounds(program: Program, p: Int): Bool {
     return false
 }
 
+// Added to what gives a fact, where a `var` is asked for it.
+const IN_VAR: String = "; a `var` does not keep it, since it can change: keep the value in a `let`"
+
 extend BodyCk {
     // Whether a value can have a fact here at all.
     fun factsOn(): Bool = not program.namedFacts.isEmpty
@@ -121,6 +124,23 @@ extend BodyCk {
     internal fun tag(l: Int, t: Tags) {
         if not t.isPlain() and not body.locals[l].mutable {
             tagged[l] = t
+        }
+    }
+
+    // `let l: T`, which is given its value further on.
+    internal fun tagLater(l: Int) {
+        if self.factsOn() {
+            tagged[l] = NEVER_IS
+        }
+    }
+
+    // One of the places that give `l` its value: it has the facts that all
+    // those read so far give.
+    internal fun tagGiven(l: Int, e: Int) {
+        if self.factsOn() {
+            let all = (tagged[l] ?? Tags()).join(self.tagsOf(e))
+            tagged.remove(l)
+            self.tag(l, all)
         }
     }
 
@@ -243,6 +263,10 @@ extend BodyCk {
         if loads != null {
             return program.onRows(fd.ret, loads)
         }
+        let queried = self.queryLoads(fd, x)
+        if queried != null {
+            return program.onRows(fd.ret, queried)
+        }
         let solved = self.receiverFacts(f, x.b)
         for (i, a) in x.items.indexed() {
             let at = x.places[i]
@@ -251,6 +275,11 @@ extend BodyCk {
                 continue
             }
             let pt = fd.params[at].ty
+            // A condition on the rows of a query is not a row.
+            let of = types.adtOf(pt)
+            if of >= 0 and (self.isSql(of, "Where") or self.isSql(of, "Column")) {
+                continue
+            }
             if types.isFunction(pt) {
                 solved.unify(types.resultOf(pt) ?? UNIT, self.lambdaGives(a))
             } else {
@@ -585,6 +614,7 @@ extend BodyCk {
                 }
             }
         }
+        self.settleReplaced()
         var need = program.retFacts[func] ?? return
         // The package that declares a fact answers for what it gives.
         if program.givers.contains(func) {
@@ -621,7 +651,7 @@ extend BodyCk {
         let names = program.parameterNames(call.a)
         let place_ = if place >= names.count then "what it is called on" else if within then "what `${names[place]}` holds" else "`${names[place]}`"
         let shown = program.showFact(fact, program.parameterNames(func))
-        self.errorOnce(e, "`${self.shortName(call.a)}` needs `$shown` on ${place_}, which is not known here", self.howToHave(fact))
+        self.errorOnce(e, "`${self.shortName(call.a)}` needs `$shown` on ${place_}, which is not known here", self.howToHave(fact) + (if self.inVar(e) then IN_VAR else ""))
     }
 
     // The lines of `dovy check --facts` (32.12) for the facts `need`, that
@@ -757,11 +787,11 @@ extend BodyCk {
     // Whether `t` is the `sql` package's `Rel<T>`.
     fun isRelation(t: Type): Bool {
         let adt = types.adtOf(t)
-        if adt < 0 or program.adts[adt].name != "Rel" {
-            return false
-        }
-        return ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.sql"
+        return adt >= 0 and self.isSql(adt, "Rel")
     }
+
+    // Whether `adt` is the type `name` of the package `sql`.
+    fun isSql(adt: Int, name: String): Bool = program.adts[adt].name == name and ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.sql"
 
     // The paths loaded on a value with the facts `t`.
     fun loadedPathsOf(t: Tags): List<String> {
@@ -777,7 +807,16 @@ extend BodyCk {
     // `base.name` read as `field`: when it is a relation loaded on `base`,
     // its rows, which carry the paths loaded below it.
     internal fun relationRead(base: Int, field: Int, name: String, start: Int, end: Int): Int {
-        if not self.factsOn() or not self.isRelation(ty(field)) {
+        if not self.isRelation(ty(field)) {
+            return field
+        }
+        // A typed query asks the database, which has them all.
+        if queryRows >= 0 and self.readsRow(base, queryRows) {
+            let rows = memberOf(field, "value", start, start, end)
+            unwrapped[rows] = name
+            return rows
+        }
+        if not self.factsOn() {
             return field
         }
         let t = self.tagsOf(base)
@@ -794,14 +833,31 @@ extend BodyCk {
         return rows
     }
 
-    // `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
-    // or knows it is, so that `x.rel` already is the rows: reported.
-    internal fun unloadedRelation(base: Int): Bool {
-        let name = unwrapped[base]
-        if name != null {
-            error(body.exprs[base].start, "`$name` is loaded here, so this already is its rows", body.exprs[base].end, "drop `.value`")
-            return true
+    // In a typed query, the relation whose rows `e` reads, or `e`: only the
+    // relation knows whether it is loaded, which no query can ask.
+    internal fun relationOf(e: Int): Int {
+        if queryRows < 0 or not self.isRowsOf(e) {
+            return e
         }
+        let x = body.exprs[e]
+        return if x.kind == E_FIELD then x.a else if x.kind == E_CALL and x.b >= 0 then x.b else e
+    }
+
+    // Whether `e` is a relation read as its rows.
+    internal fun isRowsOf(e: Int): Bool = unwrapped.containsKey(e)
+
+    // Whether `base`, read as `base.value` up to `end`, already is the rows
+    // of a loaded relation. `.value` is of no use there, which is a warning
+    // on it.
+    internal fun alreadyRows(base: Int, end: Int): Bool {
+        let name = unwrapped[base] ?? return false
+        ck.cx.warnOnce(file, body.exprs[base].end, end, "`$name` is loaded here, so this already is its rows", "drop `.value`")
+        return true
+    }
+
+    // `x.rel.value` where the compiler knows `rel` is not loaded on `x`:
+    // reported.
+    internal fun unloadedRelation(base: Int): Bool {
         let x = body.exprs[base]
         if x.kind != E_FIELD or not self.isRelation(ty(base)) {
             return false
@@ -819,8 +875,60 @@ extend BodyCk {
         return true
     }
 
+    // Whether `e` is a `var`, which has no fact.
+    fun inVar(e: Int): Bool = body.exprs[e].kind == E_LOCAL and body.locals[body.exprs[e].a].mutable
+
+    // A member of the rows read on `base`, a relation that is not known to
+    // be loaded: reported.
+    internal fun unreadRows(base: Int): Bool {
+        let x = body.exprs[base]
+        if x.kind != E_FIELD or not self.isRelation(ty(base)) or queryRows >= 0 {
+            return false
+        }
+        if self.unloadedRelation(base) {
+            return true
+        }
+        let adt = types.adtOf(ty(x.a))
+        if adt < 0 {
+            return false
+        }
+        let field = program.adts[adt].fields[x.b].name
+        let help = "add `@Load(\"$field\")` to the repository method that read it, call `repo.load(x, \"$field\")`, or mark the parameter `@Loaded(\"$field\")`; `.value` reads the rows, and fails where they are not loaded"
+        error(x.start, "`$field` is not known to be loaded here", x.end, help + (if self.inVar(x.a) then IN_VAR else ""))
+        return true
+    }
+
+    // The facts of a row that has those of `had`, once `path` is loaded: the
+    // rows of its first relation are read again, without what was loaded
+    // below them.
+    fun loadedToo(had: Tags, path: String): Tags {
+        let fact = program.loadedFact
+        let below = "${path.split(".")[0]}."
+        let kept = had.own.filter { f -> not (f.fact == fact and f.args.count == 1 and f.args[0].kind == GIVEN_TEXT and f.args[0].text.startsWith(below)) }
+        return had.copy(own = kept).also(loadedFacts(fact, [path], KNOWN_WHOLE))
+    }
+
+    // What `query.load(path)` loads on the rows of the query, beside what it
+    // loaded before. Null for any other call.
+    fun queryLoads(def: FuncDef, x: Expr): Tags? {
+        if program.loadedFact < 0 or x.b < 0 or def.kind != FuncKind.Method or def.name.split(".").last != "load" {
+            return null
+        }
+        let adt = types.adtOf(ty(x.b))
+        if adt < 0 or not self.isSql(adt, "Query") or x.items.isEmpty {
+            return null
+        }
+        let path = body.exprs[x.items[0]]
+        // Which relation it loads is not known.
+        if path.kind != E_LIT or path.lit.kind != L_STR {
+            return Tags()
+        }
+        return self.loadedToo(self.tagsOf(x.b).arg(0), path.lit.text)
+    }
+
     // What a call of a `@Repository` trait's method loads on its rows: the
-    // paths of its `@Load`; for `load(x, path)`, those of `x` and `path`;
+    // paths of its `@Load`; for `load(x, path)`, `path` and those of `x` that
+    // it does not read again;
     // for `insert(x)` and `save(x)`, those of `x`. Null for any other call.
     fun repositoryLoads(f: Int, items: List<Int>, places: List<Int>): Tags? {
         let fact = program.loadedFact
@@ -836,17 +944,162 @@ extend BodyCk {
             if path.kind != E_LIT or path.lit.kind != L_STR {
                 return Tags()
             }
-            let new = loadedFacts(fact, [path.lit.text], KNOWN_WHOLE)
-            let x = positionOf(places, 0) ?? return new
-            return self.innermost(ty(items[x]), self.tagsOf(items[x])).also(new)
+            let x = positionOf(places, 0)
+            let had = if x == null { Tags() } else { self.innermost(ty(items[x]), self.tagsOf(items[x])) }
+            return self.loadedToo(had, path.lit.text)
         }
         // The row given back has the relations of the one given.
         if (last == "insert" or last == "save" or last == "insertAll") and items.count == 1 {
             return self.innermost(ty(items[0]), self.tagsOf(items[0]))
         }
+        return loadedFacts(fact, self.loadPaths(f), KNOWN_WHOLE)
+    }
+
+    // The paths of the `@Load` of a method.
+    fun loadPaths(f: Int): List<String> {
         let src = ck.cx.source(f)
         let a = if src.kind == SOURCE_FUN then annotationNamed(src.tree, src.node, "Load") else -1
-        return loadedFacts(fact, if a >= 0 then annotationStrings(src.tree, a) else [], KNOWN_WHOLE)
+        return if a >= 0 then annotationStrings(src.tree, a) else []
+    }
+
+    // The method of a `@Repository` trait that this function, written by
+    // hand, is called for, or -1.
+    fun replaced(): Int {
+        let me = program.funcs[func]
+        if (me.kind != FuncKind.Method and me.kind != FuncKind.MutMethod) or me.owner < 0 or ck.cx.inGeneratedCode or ck.cx.source(func).kind != SOURCE_FUN {
+            return -1
+        }
+        // The method of the class that names the trait, or one that
+        // replaces it in a class made from that one.
+        var mine = func
+        while mine >= 0 {
+            for i in program.adts[program.funcs[mine].owner].impls {
+                for (k, m) in program.traits[i.traitRef.id].members.indexed() {
+                    if k < i.funcs.count and i.funcs[k] == mine and m.func != mine and ck.cx.traitAnnotated(i.traitRef.id, "Repository") {
+                        return m.func
+                    }
+                }
+            }
+            mine = program.overrides[mine] ?? -1
+        }
+        return -1
+    }
+
+    // A method written by hand in place of one of a `@Repository` trait
+    // gives the relations that one does (24.6): callers know the trait.
+    // Where it is not known here, it is tested as the method returns.
+    fun settleReplaced() {
+        if program.loadedFact < 0 {
+            return
+        }
+        let of = self.replaced()
+        if of < 0 {
+            return
+        }
+        let last = program.funcs[of].name.split(".").last
+        let given = program.funcs[func].ret
+        let params = self.ownParams()
+        let row = self.innermostType(given)
+        var ends: List<Int> = if body.root >= 0 then [body.root] else []
+        for r in returns {
+            if body.exprs[r].a >= 0 {
+                ends.add(body.exprs[r].a)
+            }
+        }
+        let kept = (last == "insert" or last == "save" or last == "insertAll") and params.count == 1
+        let load = last == "load" and params.count == 2
+        if kept or load {
+            let from = body.locals[params[0]].ty
+            if self.innermostType(from) != row {
+                return
+            }
+            for e in ends {
+                if ty(e) == given {
+                    let x = body.exprs[e]
+                    let (start, end) = (x.start, x.end)
+                    alloc(E_LOCAL, from, start, end).a = params[0]
+                    let of_ = body.exprs.count - 1
+                    if load {
+                        alloc(E_LOCAL, STR, start, end).a = params[1]
+                    } else {
+                        alloc(E_LIT, STR, start, end).lit = Lit(L_STR, 0, "")
+                    }
+                    self.holdReplaced(e, "withRelations", [given, from, row], [of_, body.exprs.count - 1])
+                }
+            }
+            return
+        }
+        let paths = self.loadPaths(of)
+        if paths.isEmpty {
+            return
+        }
+        let need = program.onRows(given, loadedFacts(program.loadedFact, paths, KNOWN_NO))
+        for e in ends {
+            if ty(e) != given or self.tagsOf(e).missing(need) == null {
+                continue
+            }
+            if not self.rowsInReach(given) {
+                self.holdGiven(e, need)
+                continue
+            }
+            let x = body.exprs[e]
+            let (start, end) = (x.start, x.end)
+            var items: List<Int> = []
+            for p in paths {
+                alloc(E_LIT, STR, start, end).lit = Lit(L_STR, 0, p)
+                items.add(body.exprs.count - 1)
+            }
+            alloc(E_LIST_LIT, types.app(self.preludeAdt("List"), [STR]), start, end).items = items
+            self.holdReplaced(e, "withLoaded", [given], [body.exprs.count - 1])
+        }
+    }
+
+    // Whether a test can go to the rows that a `t` holds: not to those read
+    // one by one later.
+    fun rowsInReach(t: Type): Bool {
+        let inner = types.inner(t)
+        if inner != null {
+            return self.rowsInReach(inner)
+        }
+        let adt = types.adtOf(t)
+        let args = types.argsOf(t)
+        if adt < 0 or args.isEmpty {
+            return adt >= 0
+        }
+        return (adt == self.preludeAdt("List") or adt == program.result or program.adts[adt].kind == AdtKind.Value) and self.rowsInReach(args[0])
+    }
+
+    // Puts the function `name` of the package `sql` around `e`, whose type
+    // it keeps: `name(e, ...more, "Method.name")`.
+    fun holdReplaced(e: Int, name: String, targs: List<Type>, more: List<Int>) {
+        let item = ck.cx.pkgItem("std.sql", name) ?? return
+        let old = body.exprs[e]
+        let f = self.expandFor(item.id, targs, old.start, old.end)
+        if f < 0 {
+            return
+        }
+        alloc(E_LIT, STR, old.start, old.end).lit = Lit(L_STR, 0, program.funcs[func].name)
+        let method = body.exprs.count - 1
+        let moved = body.exprs.count
+        body.exprs.add(old)
+        let call = Expr(E_CALL, old.ty, old.start, old.end)
+        call.a = f
+        var items = [moved]
+        items.addAll(more)
+        items.add(method)
+        call.items = items
+        call.places = items.indexed().map { it.0 }
+        body.exprs[e] = call
+    }
+
+    // The type of the rows a `t` holds.
+    fun innermostType(t: Type): Type {
+        let inner = types.inner(t)
+        if inner != null {
+            return self.innermostType(inner)
+        }
+        let args = types.argsOf(t)
+        return if args.isEmpty then t else self.innermostType(args[0])
     }
 
     // The facts of the rows a `t` holds, from those of the whole.

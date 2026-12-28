@@ -31,6 +31,13 @@ pub const ON_EXTEND: Int = 7
 internal fun wrapKey(on: Int, id: Int, index: Int, ann: Int): String =
     if on == ON_EXTEND then "extend $index:$id:$ann" else "$id:$ann"
 
+// The built-in annotations that leave the calls of their function as they
+// are, `allPlain`.
+const PASSIVE: List<String> = [
+    "Get", "Post", "Put", "Patch", "Delete", "Produces", "Deprecated", "Experimental", "MustUse", "Suppress",
+    "Inline", "NoInline", "Cold", "Hot", "NoSuspend", "NoAlloc", "NoCopy", "NoCount", "NoFail",
+]
+
 // The built-in annotations, besides constraints and those of
 // serialization, that a composed one can list: the compiler finds them by
 // the declaration they are on, never by the text written there.
@@ -363,6 +370,28 @@ extend Collector {
             return BROUGHT.contains(def.name)
         }
         return applies.any { a -> a.ann == ann } or not def.std
+    }
+
+    // Whether every annotation written on the function `decl` leaves its
+    // calls as they are: what is written there is checked at each (32.2).
+    // A route is called by the code of its controller, which tests what a
+    // request gives first.
+    internal fun allPlain(file: Int, tree: Tree, decl: Int): Bool {
+        for n in tree.nodes(decl) {
+            if tree.kinds[n] != Kind.ANNOTATION {
+                continue
+            }
+            let ann = self.partOf(file, tree, n)
+            if ann < 0 {
+                return false
+            }
+            let def = program.annotationDefs[ann]
+            let isRule = def.std and ["Auth", "Public", "Allow"].contains(def.name)
+            if not isRule and not (def.builtin and PASSIVE.contains(def.name)) {
+                return false
+            }
+        }
+        return true
     }
 
     // Whether the serialization annotation `ann` is there more than once,

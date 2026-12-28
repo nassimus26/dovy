@@ -12,8 +12,10 @@ import dovydb.{Datum, packedText, Catalog, Tables}
 import dovydb_sql.{Session, SqlError, ResultSet}
 import migrate.{Dialect, LockRow}
 
-// The statements of `session`, the session of an embedded database.
-pub class EmbeddedDriver(pub session: Session) : Driver {
+// The statements of `session`, the session of an embedded database. A
+// method that runs outside the transaction of its caller waits for a row
+// that transaction holds no longer than `patience`.
+pub class EmbeddedDriver(pub session: Session, patience: Duration = 5s) : Driver {
     pub fun execute(text: String, params: List<SqlValue>): Result<Exec, DbError> {
         let r = run(text, params)?
         return Ok(Exec(affected(r.tag)))
@@ -40,6 +42,20 @@ pub class EmbeddedDriver(pub session: Session) : Driver {
         }
         execute("begin isolation level ${levelText(isolation)}", [])?
         return Ok(if isolation == Isolation.ReadUncommitted { Isolation.ReadCommitted } else { isolation })
+    }
+
+    // A session of its own on the same database.
+    override fun another(): Result<any Driver, DbError> {
+        let s = Session(session.db, isolation = session.isolation, functions = session.functions, extensions = session.extensions)
+        let d = EmbeddedDriver(s, patience)
+        d.execute("set lock_timeout = '${max(patience.millis, 1)}ms'", [])?
+        return Ok(d)
+    }
+
+    override fun letGo() {
+        if session.status != "I" {
+            _ = execute("rollback", [])
+        }
     }
 
     fun run(text: String, params: List<SqlValue>): Result<ResultSet, DbError> {
@@ -110,7 +126,7 @@ pub fun errorOf(e: SqlError): DbError {
         e.code.startsWith("42") -> DbErrorKind.Schema
         e.code == "23505" -> DbErrorKind.NotUnique
         e.code.startsWith("23") -> DbErrorKind.Constraint
-        e.code.startsWith("40") -> DbErrorKind.Conflict
+        e.code.startsWith("40") or e.code == "55P03" -> DbErrorKind.Conflict
         else -> DbErrorKind.Driver
     }
     return DbError(kind, "${e.detail} [${e.code}]")

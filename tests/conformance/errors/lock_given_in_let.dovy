@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A lambda kept in a `let` runs under the lock of the method it is given to
+// (11.6), when that method gives it to another function value.
+
+shared class Box {
+    var n = 0
+    var kept: (shared () -> Unit)? = null
+
+    pub fun pass(f: () -> Unit, h: (() -> Unit) -> Unit) {
+        n += 1
+        h(f)
+    }
+
+    pub fun on(f: shared () -> Unit) {
+        kept = f
+    }
+}
+
+fun main() {
+    let slow: shared () -> Unit = {
+        sleep(1ms)
+    }
+    let b = Box()
+    b.on(slow)
+    b.pass(slow) { g -> g() }
+}

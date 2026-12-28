@@ -52,7 +52,33 @@ pub(super) struct Tests {
     written: HashSet<u32>,
 }
 
+/// What was found of the tests read since some point.
+pub(super) struct Found {
+    found: Vec<Tested>,
+    answers: HashMap<ExprId, Verdict>,
+    arms: HashMap<PatId, Verdict>,
+}
+
 impl Tests {
+    /// Gives what was found so far, and starts again without it.
+    pub fn set_aside(&mut self) -> Found {
+        Found {
+            found: std::mem::take(&mut self.found),
+            answers: std::mem::take(&mut self.answers),
+            arms: std::mem::take(&mut self.arms),
+        }
+    }
+
+    pub fn take_back(&mut self, before: Found) {
+        (self.found, self.answers, self.arms) = (before.found, before.answers, before.arms);
+    }
+
+    pub fn add(&mut self, since: Found) {
+        self.found.extend(since.found);
+        since.answers.into_iter().for_each(|(e, v)| answered(&mut self.answers, e, v));
+        since.arms.into_iter().for_each(|(p, v)| answered(&mut self.arms, p, v));
+    }
+
     /// Only the code of the project checked is read for its tests, as it
     /// was written: not what an annotation or a type made of it.
     pub fn of(ck: &BodyCk) -> Tests {
@@ -97,6 +123,13 @@ impl Tests {
 /// `of` was found to give `v`: code read twice must give it both times.
 fn answered<T: Eq + std::hash::Hash>(all: &mut HashMap<T, Verdict>, of: T, v: Verdict) {
     all.entry(of).and_modify(|was| *was = if *was == v { v } else { Verdict::Open }).or_insert(v);
+}
+
+/// The text of a value without a name is not kept.
+fn leave_nameless(facts: &mut [(String, u32)]) {
+    let nameless =
+        |f: &str| f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(");
+    facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
 }
 
 impl Flow<'_, '_> {
@@ -185,6 +218,7 @@ impl Flow<'_, '_> {
             let not = f.contrary();
             if is_opaque(f) {
                 (verdict, facts) = self.said_before(f, &not, exact);
+                leave_nameless(&mut facts);
                 self.st = here;
                 self.tests.found.push(Tested { range, kind, verdict, facts, written });
                 return verdict;
@@ -201,11 +235,7 @@ impl Flow<'_, '_> {
                 let used = proof.used.iter().map(|&n| self.st.facts.list[n].at).filter(|&at| at != BY_TYPE);
                 written = used.into_iter().any(|at| self.tests.written.contains(&at));
                 facts = self.reasons(Some(goal)).1;
-                // The text of a value without a name is not kept.
-                let nameless = |f: &str| {
-                    f.contains('\u{1}') || f.contains("the start") || f.contains("the end") || f.contains("old(")
-                };
-                facts.iter_mut().filter(|f| nameless(&f.0)).for_each(|f| f.0.clear());
+                leave_nameless(&mut facts);
             }
         }
         self.st = here;
@@ -243,7 +273,7 @@ impl Flow<'_, '_> {
     /// The place that says whether `key`'s local is null, or true.
     fn yes_or_no_of(&mut self, l: LocalId, key: Key) -> Option<Linear> {
         let mutable = self.ck.body.locals[l.0 as usize].mutable;
-        if !self.tests.follows(l)
+        if !self.is_followed(l)
             || is_temp(self.ck, l)
             || self.ck.lazy_locals.contains(&l)
             || self.shared.contains(&l)
@@ -399,6 +429,9 @@ impl Flow<'_, '_> {
 
     /// The local that the place `p` is about.
     pub(super) fn local_of(&self, p: usize) -> Option<LocalId> {
+        if let Key::Element(l, ..) = self.places[p].key {
+            return Some(l);
+        }
         self.places[p].key.path().map(|(l, _)| l)
     }
 

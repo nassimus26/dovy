@@ -121,8 +121,13 @@ extend Collector {
     internal fun resolvePredicates() {
         for f in program.contracts.keys.sorted() {
             let def = program.funcs[f]
+            var params = def.params
+            let me = receiverOf(def)
+            if me != null {
+                params.add(me)
+            }
             for c in program.contracts[f] ?? [] {
-                resolveCalls(c, Naming(f, def.params, def.ret))
+                resolveCalls(c, Naming(f, params, def.ret))
             }
         }
         for cond in program.conds {
@@ -172,7 +177,7 @@ extend Collector {
         if def.params.any({ p -> p.isInout or p.isLazy or p.variadic }) {
             return refused(call, "`$name` has an `inout`, `lazy` or variadic parameter, so a clause cannot call it", PURE_HELP)
         }
-        var asks = func == whole.func or program.contracts[func] != null
+        var asks = func == whole.func or program.contracts[func] != null or program.paramConds[func * 4096 + RECEIVER_AT] != null
         for i in 0..<def.params.count {
             asks = asks or program.paramConds[func * 4096 + i] != null
         }
