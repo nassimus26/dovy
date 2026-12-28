@@ -278,7 +278,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
     let flags = tests.near.is_none() && keeps_flags(ck);
     // Every value to hold to a condition says something of what it names.
     // The groups say nothing of what is kept of a `Bool` or of null.
-    let groups = if !flags && tests.near.is_none() && only_operations && ck.body.exprs.iter().any(|e| is_loop(&e.kind)) {
+    let groups = if !flags && tests.near.is_none() && only_operations && ck.body.exprs.iter().any(|e| is_loop(&e.kind))
+    {
         near::Near::of(ck)
     } else {
         None
