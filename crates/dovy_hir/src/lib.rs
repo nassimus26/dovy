@@ -1099,7 +1099,11 @@ impl Hir {
                 let (id, args) = tys.adt_of(ty).unwrap();
                 let args = args.to_vec();
                 let def = self.adt(id);
-                if def.open || def.trusted || [self.task, self.provider, self.cfn].contains(&Some(id)) || self.closes(id) {
+                if def.open
+                    || def.trusted
+                    || [self.task, self.provider, self.cfn].contains(&Some(id))
+                    || self.closes(id)
+                {
                     return true;
                 }
                 // The type arguments too: a class may keep what it is given

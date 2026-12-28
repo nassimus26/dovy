@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The collections with a lock of their own let go of a value once no lock is
 // held (chapter 11.6): its `close()` may take a lock whose holder is waiting
 // for the collection. Caches, a channel and the handlers of a topic.

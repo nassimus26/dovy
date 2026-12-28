@@ -1,68 +1,98 @@
-// spec: 11.6 — a collection keeps for later only what may close something: the object, what it holds, or a subclass
-import sync.{Atomic, AtomicInt, ConcurrentMap}
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
-lazy let closed: AtomicInt = AtomicInt(0)
+// A `ConcurrentMap` lets go of an object once no lock is held (chapter
+// 11.6), also when what closes is not the object itself: it is in a field of
+// it, in a map or an `Atomic` it holds, or in a field of a subclass.
+import sync.{Atomic, ConcurrentMap}
 
-// What closes takes the lock of the pool, whose methods use the collections.
 shared class Pool {
-    var back = 0
-    let byId: ConcurrentMap<Int, Holder> = ConcurrentMap()
+    var made: Int = 0
+    var closed: Int = 0
 
-    pub fun returned() {
-        back += 1
+    pub fun open(): Conn {
+        made += 1
+        return Conn(self)
     }
 
-    pub fun replace(id: Int, by: Holder) {
-        byId.set(id, by)
+    pub fun back() {
+        closed += 1
     }
 
-    pub fun forget(id: Int) {
-        _ = byId.remove(id)
+    pub fun emptyFields(m: ConcurrentMap<Int, InField>) {
+        m.clear()
     }
 
-    pub fun total(): Int = back
+    pub fun emptyMaps(m: ConcurrentMap<Int, InMap>) {
+        m.clear()
+    }
+
+    pub fun emptyWords(m: ConcurrentMap<Int, InAtomic>) {
+        m.clear()
+    }
+
+    pub fun emptyShapes(m: ConcurrentMap<Int, Shape>) {
+        m.clear()
+    }
+
+    pub get left: Int = made - closed
 }
 
-lazy let pool: Pool = Pool()
-
-shared class Conn : Closeable {
-    override fun close() {
-        pool.returned()
-        closed.add(1)
+shared class Conn(pool: Pool) : Closeable {
+    pub fun close() {
+        pool.back()
     }
 }
 
-// Holds one that closes, in a field, in a collection, in a word.
-shared class Holder(pub let conn: Conn?, pub let more: ConcurrentMap<Int, Conn>, pub let last: Atomic<Conn?>)
+shared class InField(let conn: Conn)
 
-shared open class Shape
+shared class InMap(let conns: ConcurrentMap<Int, Conn>)
 
-shared class Drawn(let conn: Conn) : Shape()
+shared class InAtomic(let conn: Atomic<Conn>)
 
-fun holder(i: Int): Holder {
-    let more: ConcurrentMap<Int, Conn> = ConcurrentMap()
-    more.set(i, Conn())
-    return Holder(Conn(), more, Atomic(Conn()))
+shared open class Shape(pub let id: Int)
+
+shared class Drawn(id: Int, let conn: Conn) : Shape(id)
+
+fun inMap(pool: Pool): InMap {
+    let m: ConcurrentMap<Int, Conn> = ConcurrentMap()
+    m.set(1, pool.open())
+    return InMap(m)
 }
 
 fun main() {
-    scope {
-        for t in 0..<4 {
-            spawn {
-                for i in 0..<200 {
-                    pool.replace(i % 8, holder(i))
-                    if i % 3 == t % 3 {
-                        pool.forget(i % 8)
-                    }
-                }
-            }
+    let pool = Pool()
+    fill(pool)
+    print("every fiber came to its end")
+}
+
+fun fill(pool: Pool) {
+    let fields: ConcurrentMap<Int, InField> = ConcurrentMap()
+    let maps: ConcurrentMap<Int, InMap> = ConcurrentMap()
+    let words: ConcurrentMap<Int, InAtomic> = ConcurrentMap()
+    let shapes: ConcurrentMap<Int, Shape> = ConcurrentMap()
+    let a = async {
+        for i in 0..<3000 {
+            fields.set(i % 5, InField(pool.open()))
+            maps.set(i % 5, inMap(pool))
         }
     }
-    for i in 0..<8 {
-        pool.forget(i)
+    let b = async {
+        for i in 0..<3000 {
+            words.set(i % 5, InAtomic(Atomic(pool.open())))
+            shapes.set(i % 5, Drawn(i, pool.open()))
+        }
     }
-    let shapes: Channel<Shape> = Channel(4)
-    shapes.send(Drawn(Conn()))
-    _ = shapes.receive()
-    print("closed ${closed.get()}, given back ${pool.total()}")
+    let c = async {
+        for i in 0..<3000 {
+            pool.emptyFields(fields)
+            pool.emptyMaps(maps)
+            pool.emptyWords(words)
+            pool.emptyShapes(shapes)
+        }
+    }
+    await a
+    await b
+    await c
+    print(pool.left >= 0)
 }

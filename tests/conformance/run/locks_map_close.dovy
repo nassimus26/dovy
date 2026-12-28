@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A `ConcurrentMap` lets go of what was taken out of it once no lock is held
 // (chapter 11.6): a `close()` may take any lock, also one that a method of
 // the program holds while it changes the map.
