@@ -1,0 +1,19 @@
+// 4.4, 33.1: a change of a guarded list copies the whole list. The report of
+// the costs of `join` does not say it.
+class Team(pub var names: List<String> = []) {
+    set names(x) {
+        field = x
+    }
+}
+
+fun join(team: Team, name: String) {
+    team.names.add(name)
+}
+
+fun main() {
+    let team = Team()
+    for i in 0..<3 {
+        join(team, "n$i")
+    }
+    print(team.names)
+}
