@@ -3152,7 +3152,7 @@ p.age = 37                // runs the guard
 
 The guard runs on every write, including the value passed to the constructor. Callers still write `p.age = 37`, so a guard can be added later without changing them.
 
-A write is an assignment, alone or in one that takes a tuple apart (`(p.age, n) = (38, 1)`), a change by a function that takes the field `inout` (`birthday(&p.age)`), and a change of a part of the field: `c.pair.0 = 9`, `c.point.x += 1`, `c.list.add(1)`, `c.map["a"] = 1`. For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole. A guard that fails leaves the field as it was.
+A write is an assignment, alone or in one that takes a tuple apart (`(p.age, n) = (38, 1)`), a change by a function that takes the field `inout` (`birthday(&p.age)`), a write by reflection (`x.set(field, 37)`, `reflect(p).set("age", 37)`), and a change of a part of the field: `c.pair.0 = 9`, `c.point.x += 1`, `c.list.add(1)`, `c.map["a"] = 1`. For the last three, the change is made in a copy of the field's value, and the guard is then given the new value whole. A guard that fails leaves the field as it was.
 
 This has a cost for a collection: each change of a guarded `List`, `Map` or `Set` copies it. To make many changes, make them in a `var` and assign it once:
 
