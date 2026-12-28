@@ -114,6 +114,35 @@ fun given(n: Int?, k: Int?): Int {
     return m + j
 }
 
+fun labelled(n: Int) {
+    let s = "$n items"
+    if s.isEmpty { print("never") } // warned
+}
+
+// The body of a loop runs for an element.
+fun each(xs: List<Int>) {
+    for x in xs {
+        if xs.isEmpty { print(x) } // warned
+    }
+    if xs.isEmpty { print("maybe") }
+}
+
+// The same in a function whose result is followed for its callers.
+fun followed(xs: List<Int>, m: Map<String, Int>, k: String, n: Int): Int {
+    var sum = 0
+    for x in xs {
+        if xs.isEmpty { print("never") } // warned
+        sum += x
+    }
+    if xs.isEmpty { print("maybe") }
+    let s = "$n items"
+    if s.isEmpty { print("never") } // warned
+    if m.containsKey(k) {
+        if m.containsKey(k) { print("again") } // warned
+    }
+    return sum
+}
+
 // A yes of `contains` or `startsWith` stays one while nothing changes.
 fun members(m: Map<String, Int>, xs: List<Int>, s: String, k: String, x: Int) {
     if m.containsKey(k) {

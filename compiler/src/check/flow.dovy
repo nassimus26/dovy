@@ -1386,7 +1386,7 @@ internal class FactFlow(internal ck: BodyCk) {
             let t = TestSplit(at.knowing(whole), at.knowing(other), whole, fails)
             return if x.c == B_EQ then t else t.turned()
         }
-        if tests.alone {
+        if tests.wanted {
             let held = ck.heldTest(e)
             if held != null {
                 return self.heldTest(e, held)
@@ -1655,7 +1655,7 @@ internal class FactFlow(internal ck: BodyCk) {
             }
             return called(e, x)
         }
-        if k == E_INTERP and tests.alone {
+        if k == E_INTERP and tests.wanted {
             return self.interpolated(e, x)
         }
         if k == E_LIST_LIT {
@@ -1743,7 +1743,7 @@ internal class FactFlow(internal ck: BodyCk) {
         if onList and ck.keepsCount(x.a) {
             return kept[0]
         }
-        if onList and tests.alone and ck.keepsSome(x.a) {
+        if onList and tests.wanted and ck.keepsSome(x.a) {
             return self.keptSome(e, x, kept)
         }
         let counted = x.b >= 0 and isCounted(body.exprs[x.b].ty)
@@ -1796,7 +1796,7 @@ internal class FactFlow(internal ck: BodyCk) {
             valueOf(x.a)
             var without = st
             // The other value of `n ?? other` is computed for a null `n`.
-            if tests.alone and k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL {
+            if tests.wanted and k == E_ELVIS and body.exprs[x.a].kind == E_LOCAL {
                 let at = self.yesOrNoAt(PlaceKey(K_NULL, body.exprs[x.a].a))
                 if at != null {
                     here(x.start)
@@ -1813,7 +1813,7 @@ internal class FactFlow(internal ck: BodyCk) {
             goTo(turns(e, x, [x.a, x.b], []))
         } else if k == E_FOR_EACH {
             let over = valueOf(x.a)
-            goTo(turns(e, x, [x.b], [], if over != null and tests.alone then stamped(over) else null))
+            goTo(turns(e, x, [x.b], [], if over != null and tests.wanted then stamped(over) else null))
         } else if k == E_FOR_RANGE {
             let ends = values([x.a, x.b])
             // The ends are places of their own: the body may change what

@@ -300,7 +300,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
     // The groups also tell what a loop that is tried has to read. Every
     // value to hold to a condition says something of what it names, and
     // they say nothing of what is kept of a `Bool` or of null.
-    let grouped = tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
+    let grouped =
+        tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
     let near = if grouped { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
     let narrow = plain && near.is_some();
@@ -1269,7 +1270,7 @@ impl Flow<'_, '_> {
                 };
                 if op == BinOp::Eq { t } else { Test { yes: t.no, no: t.yes, holds: t.fails, fails: t.holds } }
             }
-            _ if self.tests.near.is_some()
+            _ if self.tests.wanted
                 && let Some(held) = near::held(self.ck, e) =>
             {
                 self.held_test(e, held)
@@ -1479,7 +1480,7 @@ impl Flow<'_, '_> {
                 }
                 self.arithmetic(e, op, a, b, ty)
             }
-            ExprKind::Interp(parts) if self.tests.near.is_some() => self.interpolated(e, &parts),
+            ExprKind::Interp(parts) if self.tests.wanted => self.interpolated(e, &parts),
             ExprKind::ListLit(items) => {
                 self.values(&items);
                 self.is_list(ty).then(|| Linear::constant(items.len() as i128))
@@ -1510,7 +1511,7 @@ impl Flow<'_, '_> {
                 let mut without = self.st.clone();
                 // The other value of `n ?? other` is computed for a null `n`.
                 if let ExprKind::Local(l) = *self.ck.kind(a)
-                    && self.tests.near.is_some()
+                    && self.tests.wanted
                     && matches!(self.ck.kind(e), ExprKind::Elvis { .. })
                     && let Some(at) = self.yes_or_no_of(l, Key::Null(l, Vec::new()))
                 {
@@ -1539,7 +1540,7 @@ impl Flow<'_, '_> {
                 None
             }
             ExprKind::ForEach { var, list, body } => {
-                let over = self.value(list).filter(|_| self.tests.near.is_some());
+                let over = self.value(list).filter(|_| self.tests.wanted);
                 let stamps = over.as_ref().map(|v| self.stamps_of(v));
                 let from = self.ck.body.expr(list).span;
                 let exit = self.turns(&[body], |f| {
@@ -1686,7 +1687,7 @@ impl Flow<'_, '_> {
             let at = stamps[0].as_ref();
             return v.swap_remove(0).filter(|v| at.is_some_and(|s| self.still(v, s)));
         }
-        if on_list && self.tests.near.is_some() && stated::keeps_some(self.ck, func) {
+        if on_list && self.tests.wanted && stated::keeps_some(self.ck, func) {
             return self.kept_some(e, func, &v, &stamps);
         }
         let counted = receiver.is_some_and(|r| self.is_counted(self.ck.ty(r)));

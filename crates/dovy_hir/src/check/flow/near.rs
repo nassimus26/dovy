@@ -17,7 +17,9 @@ use super::{BodyCk, field_of, is_list, keeps_floats};
 use crate::check::opaque::written_at;
 use crate::contracts::kinds::{enum_of, own_eq};
 use crate::effects::children;
-use crate::{AdtKind, Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, PatKind, Stmt, Ty, UnOp};
+use crate::{
+    AdtKind, Arm, BinOp, Builtin, ExprId, ExprKind, FuncId, InterpPart, Lit, LocalId, PatKind, Stmt, Ty, UnOp,
+};
 
 pub(super) struct Near {
     /// The groups: a local leads to another one of its group, or is itself.
@@ -165,6 +167,8 @@ impl Near {
                 ExprKind::Builtin(Builtin::Convert, args) if args.len() == 1 => {
                     near.say_of(ck, args[0], Vec::new());
                 }
+                // Its body runs for an element that the list has.
+                ExprKind::ForEach { list, .. } => near.say_of(ck, *list, Vec::new()),
                 ExprKind::ForRange { var, start, end, .. } => {
                     near.say(&[*var], false, 1);
                     near.say_of(ck, *start, vec![*var]);

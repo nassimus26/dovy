@@ -158,6 +158,9 @@ extend BodyCk {
                 self.calledNear(x, near)
             } else if k == E_BINARY and isComparison(x.c) {
                 self.comparedNear(x, near)
+            } else if k == E_FOR_EACH {
+                // Its body runs for an element that the list has.
+                self.sayOf(x.a, [], near)
             } else if k == E_IS_NULL {
                 if body.exprs[x.a].kind == E_LOCAL {
                     near.say([body.exprs[x.a].a], true)

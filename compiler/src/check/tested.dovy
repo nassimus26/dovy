@@ -345,7 +345,7 @@ extend FactFlow {
     internal fun mayBeNumber(e: Int): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or (k == E_BUILTIN and (x.a == BI_CONVERT or x.a == BI_BYTE_COUNT)) or (
+        return k == E_LIT or k == E_UNARY or k == E_BINARY or k == E_LIST_LIT or k == E_INTERP or (k == E_BUILTIN and (x.a == BI_CONVERT or x.a == BI_BYTE_COUNT)) or (
             k == E_BLOCK and x.stmts.isEmpty
         ) or (k == E_CALL and ck.isTelling(x.a))
     }

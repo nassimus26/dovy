@@ -322,6 +322,7 @@ impl Flow<'_, '_> {
             | ExprKind::Unary(..)
             | ExprKind::Binary(..)
             | ExprKind::ListLit(_)
+            | ExprKind::Interp(_)
             | ExprKind::Builtin(Builtin::Convert | Builtin::ByteCount, _) => true,
             _ => false,
         }
