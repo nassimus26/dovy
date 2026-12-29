@@ -16,6 +16,7 @@
 
 mod annotations;
 mod bodies;
+mod brought;
 mod check;
 pub use check::secret::hidden_options;
 pub use check::{PythonUsed, request_python_used, take_python_used};
@@ -2200,12 +2201,14 @@ pub fn schema_diff(
     dialect: &str,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let schema = schema::build(migrations)?;
-    Ok(repo::diff(files, &schema, dialect))
+    let brought = brought::with_brought(files, &[]);
+    Ok(repo::diff(brought.as_deref().unwrap_or(files), &schema, dialect))
 }
 
 /// Every `@Repository` of `files`, with each method and the SQL it runs.
 pub fn repository_queries(files: &[Parse]) -> Vec<(String, Vec<(String, Vec<String>)>)> {
-    repo::queries(files)
+    let brought = brought::with_brought(files, &[]);
+    repo::queries(brought.as_deref().unwrap_or(files))
 }
 
 /// Check a package. Its files are followed by the prelude, which has the
@@ -2536,6 +2539,7 @@ pub fn expanded(files: &[Parse]) -> String {
     all.push(prelude());
     let (declared, _, _) = crate::declared::with_declared(&all);
     let all: Vec<Parse> = declared.unwrap_or(all);
+    let all: Vec<Parse> = crate::brought::with_brought(&all, &[]).unwrap_or(all);
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
     let all = match crate::diff::with_derivatives(&all) {

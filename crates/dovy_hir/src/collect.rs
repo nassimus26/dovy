@@ -340,6 +340,8 @@ pub(crate) struct Cx {
     /// The length of each file as written: what lies after it was
     /// generated, and draws no style lints.
     pub written: Vec<usize>,
+    /// What `brought` writes after each file, with the use it is for.
+    pub brought: Vec<Vec<(TextRange, TextRange)>>,
     /// The entry points made for remote tasks (chapter 29.4): the key a
     /// task is sent under and the function that runs it.
     pub remote_tasks: Vec<(String, crate::FuncId)>,
@@ -467,6 +469,9 @@ pub(crate) struct Extension {
 
 impl Cx {
     pub fn error(&mut self, file: usize, range: TextRange, message: impl Into<String>, help: Option<String>) {
+        // What a composed annotation brings is reported where it is used.
+        let places = self.brought.get(file).into_iter().flatten();
+        let range = places.into_iter().find(|(at, _)| at.contains_range(range)).map_or(range, |(_, used)| *used);
         self.diags.push(Diagnostic { file, range, message: message.into(), help });
     }
 
@@ -2143,10 +2148,8 @@ fn annotation_range(decl: &SyntaxNode, name: &str) -> Option<TextRange> {
     if !crate::GENERATED_FILE.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    decl.children()
-        .filter(|n| n.kind() == ANNOTATION)
-        .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == name))
-        .map(|a| a.text_range())
+    let written = crate::web::written_annotation(decl, name).map(|a| a.text_range());
+    written.or_else(|| crate::brought::annotation(decl, name).map(|(_, used)| used))
 }
 
 impl Cx {
@@ -2201,6 +2204,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     // The types and declarations annotations generate (chapter 13.9).
     let (made, made_errors, declared) = crate::declared::with_declared(files);
     let files: &[Parse] = made.as_deref().unwrap_or(files);
+    // What composed annotations bring that is read from the text.
+    let brought = crate::brought::with_brought(files, layout.packages);
+    let files: &[Parse] = brought.as_deref().unwrap_or(files);
     let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
     generated_errors.splice(0..0, when_errors.into_iter().chain(made_errors));
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
@@ -2275,6 +2281,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         in_generated_body: false,
         in_generated_code: false,
         written,
+        brought: files.iter().map(crate::brought::places).collect(),
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
         meta_types: Vec::new(),
@@ -2597,6 +2604,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 }
                 CONST_DECL => {
                     let Some((name, range)) = name_of(&decl) else { continue };
+                    if crate::brought::is_place(&name) {
+                        continue;
+                    }
                     if !declare(&mut cx, file, &name, range) {
                         continue;
                     }

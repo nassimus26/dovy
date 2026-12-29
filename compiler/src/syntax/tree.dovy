@@ -28,6 +28,35 @@ pub class Tree(pub text: String) {
     pub var afters: List<Int> = []
     pub var errors: List<SyntaxError> = []
 
+    // The constants that hold what composed annotations bring (13.6), each
+    // by where the annotation starts; null until asked for.
+    var brought: Map<Int, Int>? = null
+
+    // Whether the text has some.
+    pub fun hasBrought(): Bool = not broughtPlaces().isEmpty
+
+    // The constant for the annotation at `start`, or -1.
+    pub fun broughtAt(start: Int): Int = broughtPlaces()[start] ?? -1
+
+    fun broughtPlaces(): Map<Int, Int> {
+        let known = brought
+        if known != null {
+            return known
+        }
+        var out: Map<Int, Int> = [:]
+        if text.contains("\nconst __brought_") {
+            for d in nodes(0) {
+                let at = if kinds[d] == Kind.CONST_DECL then child(d, Kind.NAME) else -1
+                let name = if at >= 0 then textOf(at) else ""
+                if name.startsWith("__brought_") {
+                    out[name.drop(10).split("_")[0].toInt() ?? -1] = d
+                }
+            }
+        }
+        brought = out
+        return out
+    }
+
     // How many nodes and tokens the tree holds.
     pub get count: Int = kinds.count
 

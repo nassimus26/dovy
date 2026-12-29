@@ -82,15 +82,7 @@ pub value Builder(pub at: Int, pub text: String, pub refused: String)
 // `@Builder`: a value holding each header field, required ones as `T?`
 // until set, with one method per field and `build()`.
 pub fun builderOf(tree: Tree, decl: Int): Builder? {
-    var marked = -1
-    for a in tree.nodes(decl) {
-        if marked < 0 and tree.kinds[a] == Kind.ANNOTATION {
-            let path = tree.child(a, Kind.PATH)
-            if path >= 0 and tree.textOf(path) == "Builder" {
-                marked = a
-            }
-        }
-    }
+    let marked = annotationNamed(tree, decl, "Builder")
     if marked < 0 {
         return null
     }
@@ -186,15 +178,7 @@ pub value Soa(pub at: Int, pub text: String, pub refused: String, pub help: Stri
 // growable list of `Name` kept as one list per field, each a public
 // column, read and written as a list of `Name` is.
 pub fun soaOf(tree: Tree, decl: Int, isValue: Bool): Soa? {
-    var marked = -1
-    for a in tree.nodes(decl) {
-        if marked < 0 and tree.kinds[a] == Kind.ANNOTATION {
-            let path = tree.child(a, Kind.PATH)
-            if path >= 0 and tree.textOf(path) == "Soa" {
-                marked = a
-            }
-        }
-    }
+    let marked = annotationNamed(tree, decl, "Soa")
     if marked < 0 {
         return null
     }

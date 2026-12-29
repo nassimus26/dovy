@@ -446,9 +446,7 @@ pub(crate) const UNCHECKED: &str = "for now a type with a condition is not check
 /// Whether the fields of the type are kept in the columns of a `@Soa`,
 /// public lists where any code can write an element (32.2).
 pub(crate) fn columns(decl: &SyntaxNode) -> bool {
-    decl.children()
-        .filter(|n| n.kind() == ANNOTATION)
-        .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Soa"))
+    crate::web::annotation_named(decl, "Soa").is_some()
 }
 
 /// The type `ty`, as written, with the type its alias stands for, for what

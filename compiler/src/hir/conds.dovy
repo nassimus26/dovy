@@ -261,8 +261,7 @@ pub const UNCHECKED: String = "for now a type with a condition is not checked as
 
 // Whether the fields of the type are kept in the columns of a `@Soa`,
 // public lists where any code can write an element (32.2).
-internal fun inColumns(tree: Tree, decl: Int): Bool =
-    tree.nodes(decl).any { a -> tree.kinds[a] == Kind.ANNOTATION and textIn(tree, tree.child(a, Kind.PATH)) == "Soa" }
+internal fun inColumns(tree: Tree, decl: Int): Bool = annotationNamed(tree, decl, "Soa") >= 0
 
 fun textIn(tree: Tree, node: Int): String = if node < 0 then "" else tree.textOf(node)
 

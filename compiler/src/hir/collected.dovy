@@ -2388,7 +2388,7 @@ pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collect
 // checks keeps every type's id (incremental checking, chapter 21.3).
 pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
     let kept = withoutExcluded(files, buildOf(layout))
-    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations))
+    let g = withGeneratedFor(kept.files, schemaOf(layout.migrations), layout.packages)
     let c = Collector(g.files, layout)
     c.written = writtenLengths(files)
     if types != null {
@@ -2402,7 +2402,7 @@ pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Col
     var i = 0
     while i < g.errors.count {
         let e = g.errors[i]
-        c.program.problems.add(Problem(g.errorFiles[i], e.start, e.end, e.message))
+        c.problemAt(g.errorFiles[i], e.start, e.end, e.message, "")
         i += 1
     }
     c.run()

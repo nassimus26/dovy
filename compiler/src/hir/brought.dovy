@@ -1,0 +1,308 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What composed annotations bring that the compiler reads from the text of
+// a declaration (chapter 13.6): `@Repository`, `@Query`, `@Table` and the
+// others of `READ`, which say what to generate before anything is
+// declared. For each use of a composed annotation that lists one, those it
+// brings are written after the file, with the arguments of the use put in,
+// on a constant named after the place of the use, where `annotationNamed`
+// finds them. It follows crates/dovy_hir/src/brought.rs of the compiler
+// written in Rust, and writes the same text.
+
+import syntax.{Tree, Kind, parse, parseSnippet}
+
+// The built-in annotations read from the text of what they are on.
+internal const READ: List<String> = [
+    "Repository", "Query", "Load", "Table", "Document", "SoftDelete", "History", "Filter", "CachedRows",
+    "BeforeInsert", "BeforeUpdate", "BeforeWrite", "Id", "HasMany", "HasOne", "BelongsTo", "ManyToMany",
+    "Embedded", "Renamed", "Version", "CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt",
+    "TenantId", "AsJson", "Separated", "Encrypted", "NaturalId", "HttpClient", "Get", "Post", "Put", "Patch",
+    "Delete", "Body", "GraphQLClient", "Operation", "Mapper", "Map", "Ignore", "IgnoreSource", "InverseOf",
+    "Target", "Loaded", "Owned", "Builder", "Soa",
+]
+
+// How the constants are named: this, then where the use starts and ends.
+const PLACE: String = "__brought_"
+
+// A composed annotation, as written; a default of "" is none.
+class WrittenComposed(pub file: Int, pub tree: Tree, pub name: String, pub params: List<String>, pub defaults: List<String>, pub parts: List<Int>)
+
+// An argument as written, with its name or "".
+value WrittenArg(name: String, text: String)
+
+class ComposedFound(packages: List<String>, files: List<Tree>) {
+    pub var composed: List<WrittenComposed> = []
+    // The annotations the program declares, by name, with their files.
+    pub var ownNames: List<String> = []
+    pub var ownFiles: List<Int> = []
+    // What each file imports, in words, once asked for.
+    var imports: Map<Int, List<List<String>>> = [:]
+
+    fun importsOf(file: Int): List<List<String>> {
+        let known = imports[file]
+        if known != null {
+            return known
+        }
+        var out: List<List<String>> = []
+        let tree = files[file]
+        for d in tree.nodes(0) {
+            if tree.kinds[d] == Kind.IMPORT {
+                out.add(wordsOf(tree.textOf(d)))
+            }
+        }
+        imports[file] = out
+        return out
+    }
+
+    fun packageOf(file: Int): String = if file < packages.count then packages[file] else ""
+
+    // Whether what `of` declares is what `name` means in `file`: it is in
+    // the file's package, or in one that the file imports.
+    fun sees(file: Int, of: Int, name: String): Bool {
+        if file == of or packageOf(file) == packageOf(of) {
+            return true
+        }
+        let last = packageOf(of).split(".").last ?? ""
+        for words in importsOf(file) {
+            if words.contains(last) and (not words.contains("{") or words.contains(name)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The composed annotation that `a`, written in `file`, uses.
+    fun of(file: Int, tree: Tree, a: Int): WrittenComposed? {
+        let name = annotationLast(tree, a)
+        for c in composed {
+            if c.name == name and sees(file, c.file, name) {
+                return c
+            }
+        }
+        return null
+    }
+
+    fun isOwn(file: Int, name: String): Bool {
+        for (i, n) in ownNames.indexed() {
+            if n == name and sees(file, ownFiles[i], name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Each annotation of `READ` that the use `a` in `file` brings, as
+    // text. `outer` are the arguments of the composed one it is part of.
+    pub fun bring(file: Int, tree: Tree, a: Int, outer: List<WrittenArg>, depth: Int, out: inout List<String>) {
+        let c = of(file, tree, a) ?? return
+        // One that lists itself is reported elsewhere.
+        if depth >= 8 {
+            return
+        }
+        let given = writtenArgs(tree, a, outer)
+        var args: List<WrittenArg> = []
+        for (i, p) in c.params.indexed() {
+            var found: String? = null
+            for g in given {
+                if found == null and g.name == p {
+                    found = g.text
+                }
+            }
+            if found == null and i < given.count and given[i].name == "" {
+                found = given[i].text
+            }
+            let text = found ?? c.defaults[i]
+            if text != "" {
+                args.add(WrittenArg(p, text))
+            }
+        }
+        for part in c.parts {
+            let name = annotationLast(c.tree, part)
+            if of(c.file, c.tree, part) != null {
+                bring(c.file, c.tree, part, args, depth + 1, &out)
+            } else if READ.contains(name) and not isOwn(c.file, name) {
+                let list = writtenArgs(c.tree, part, args).map { g -> if g.name == "" then g.text else "${g.name} = ${g.text}" }
+                out.add(if list.isEmpty then "@$name" else "@$name(${list.join(", ")})")
+            }
+        }
+    }
+}
+
+// The names in `text`, and its first brace.
+fun wordsOf(text: String): List<String> {
+    var out: List<String> = []
+    var word = StringBuilder()
+    for c in text.chars() {
+        if c.isAlphanumeric or c == '_' {
+            word.appendChar(c)
+            continue
+        }
+        let w = word.build()
+        if w != "" {
+            out.add(w)
+        }
+        word = StringBuilder()
+        if c == '{' {
+            out.add("{")
+        }
+    }
+    let w = word.build()
+    if w != "" {
+        out.add(w)
+    }
+    return out
+}
+
+// The name an annotation is written with, without its package, or "".
+fun annotationLast(tree: Tree, a: Int): String {
+    let path = tree.child(a, Kind.PATH)
+    return if path < 0 then "" else (tree.textOf(path).trim().split(".").last ?? "").trim()
+}
+
+// The arguments of the annotation `a`; one that names a parameter of
+// `outer` is what it stands for.
+fun writtenArgs(tree: Tree, a: Int, outer: List<WrittenArg>): List<WrittenArg> {
+    var out: List<WrittenArg> = []
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return out
+    }
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] != Kind.ARG {
+            continue
+        }
+        var expr = -1
+        for n in tree.nodes(arg) {
+            if tree.kinds[n] != Kind.NAME {
+                expr = n
+            }
+        }
+        if expr < 0 {
+            continue
+        }
+        var text = tree.textOf(expr).trim()
+        if tree.kinds[expr] == Kind.PATH_EXPR {
+            for o in outer {
+                if o.name == text {
+                    text = o.text
+                    break
+                }
+            }
+        }
+        out.add(WrittenArg((nameOf(tree, arg) ?? "").trim(), text))
+    }
+    return out
+}
+
+// The composed annotations of `files` that list one of `READ`, itself or
+// through others.
+fun composedIn(files: List<Tree>, packages: List<String>): ComposedFound {
+    let out = ComposedFound(packages, files)
+    var all: List<WrittenComposed> = []
+    for (file, tree) in files.indexed() {
+        // The prelude has none.
+        if not tree.text.contains("annotation ") or tree.text.contains("\npub annotation Deprecated(") {
+            continue
+        }
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] != Kind.ANNOTATION_DECL {
+                continue
+            }
+            let name = nameOf(tree, decl) ?? continue
+            // `@Owned` is known by its name, as the built-in ones are.
+            if name != "Owned" {
+                out.ownNames.add(name)
+                out.ownFiles.add(file)
+            }
+            let list = tree.child(decl, Kind.LIST_EXPR)
+            if list < 0 {
+                continue
+            }
+            var params: List<String> = []
+            var defaults: List<String> = []
+            let header = tree.child(decl, Kind.HEADER)
+            if header >= 0 {
+                for f in tree.nodes(header) {
+                    if tree.kinds[f] == Kind.FIELD {
+                        params.add(nameOf(tree, f) ?? continue)
+                        let d = initializer(tree, f)
+                        defaults.add(if d >= 0 then tree.textOf(d) else "")
+                    }
+                }
+            }
+            all.add(WrittenComposed(file, tree, name, params, defaults, tree.nodes(list).filter { n -> tree.kinds[n] == Kind.ANNOTATION }))
+        }
+    }
+    if all.isEmpty {
+        return out
+    }
+    var reach = READ.toSet()
+    var before = 0
+    while reach.count != before {
+        before = reach.count
+        for c in all {
+            if c.parts.any({ p -> reach.contains(annotationLast(c.tree, p)) }) {
+                reach.add(c.name)
+            }
+        }
+    }
+    out.composed = all.filter { c -> c.parts.any { p -> reach.contains(annotationLast(c.tree, p)) } }
+    return out
+}
+
+// The files with what their composed annotations bring written after them.
+// `packages` has the package of each file.
+internal fun withBrought(files: List<Tree>, packages: List<String>): List<Tree> {
+    let found = composedIn(files, packages)
+    if found.composed.isEmpty {
+        return files
+    }
+    var made: List<Tree> = []
+    for (file, tree) in files.indexed() {
+        var extra = StringBuilder()
+        if found.composed.any({ c -> tree.text.contains(c.name) }) {
+            for a in 0..<tree.count {
+                // A part of a composed annotation is reached from its uses.
+                if tree.isToken(a) or tree.kinds[a] != Kind.ANNOTATION or tree.kinds[tree.parents[a]] == Kind.LIST_EXPR {
+                    continue
+                }
+                var texts: List<String> = []
+                found.bring(file, tree, a, [], 0, &texts)
+                if not texts.isEmpty {
+                    extra.append("\n${texts.join("\n")}\nconst $PLACE${tree.starts[a]}_${tree.ends[a]}: Int = 0\n")
+                }
+            }
+        }
+        let more = extra.build()
+        if more == "" {
+            made.add(tree)
+        } else {
+            let text = "${tree.text}\n$more"
+            let full = parse(text)
+            made.add(if full.errors.count == 0 then full else parseSnippet(text))
+        }
+    }
+    return made
+}
+
+// Whether `name` is that of a constant written here.
+internal fun isBroughtPlace(name: String): Bool = name.startsWith(PLACE)
+
+// The annotation `name` that a composed one brings to `node`, or -1.
+internal fun broughtNamed(tree: Tree, node: Int, name: String): Int {
+    if not tree.hasBrought() {
+        return -1
+    }
+    for a in tree.nodes(node) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let place = tree.broughtAt(tree.starts[a])
+        let found = if place >= 0 then writtenAnnotation(tree, place, name) else -1
+        if found >= 0 {
+            return found
+        }
+    }
+    return -1
+}

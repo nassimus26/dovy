@@ -14,8 +14,15 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 const VERB_NAMES: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
 const VERB_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
-// The annotation `@name` written directly on `node`, or -1.
+// The annotation `@name` on `node`, written there or brought by a composed
+// one, or -1.
 pub fun annotationNamed(tree: Tree, node: Int, name: String): Int {
+    let written = writtenAnnotation(tree, node, name)
+    return if written >= 0 then written else broughtNamed(tree, node, name)
+}
+
+// The annotation `@name` written directly on `node`, or -1.
+internal fun writtenAnnotation(tree: Tree, node: Int, name: String): Int {
     for a in tree.nodes(node) {
         if tree.kinds[a] != Kind.ANNOTATION {
             continue
@@ -343,14 +350,16 @@ internal class GeneratedFiles {
     internal var declared: List<MadeDecl> = []
 }
 
-internal fun withGenerated(files: List<Tree>): GeneratedFiles = withGeneratedFor(files, Schema())
+internal fun withGenerated(files: List<Tree>): GeneratedFiles = withGeneratedFor(files, Schema(), [])
 
-// The same, checking repositories against `schema` when it is given.
-internal fun withGeneratedFor(written: List<Tree>, schema: Schema): GeneratedFiles {
+// The same, checking repositories against `schema` when it is given, with
+// the package of each file.
+internal fun withGeneratedFor(written: List<Tree>, schema: Schema, packages: List<String>): GeneratedFiles {
     let out = GeneratedFiles()
     // The types and declarations annotations generate (chapter 13.9).
     let made = withDeclared(written)
-    let files = made.files
+    // What composed annotations bring that is read from the text.
+    let files = withBrought(made.files, packages)
     out.declared = made.declared
     for e in made.errors {
         out.errors.add(e)

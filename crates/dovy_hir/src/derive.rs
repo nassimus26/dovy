@@ -548,10 +548,7 @@ pub(crate) fn defaults(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
 /// (chapter 4.8): a value holding each header field, required ones as
 /// `T?` until set, with one method per field and `build()`.
 pub(crate) fn builder_decl(cx: &mut Cx, file: usize, decl: &SyntaxNode) -> Option<SyntaxNode> {
-    let marked = decl
-        .children()
-        .filter(|n| n.kind() == ANNOTATION)
-        .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Builder"))?;
+    let marked = crate::web::annotation_named(decl, "Builder")?;
     let name = decl.children().find(|n| n.kind() == NAME)?.text().to_string();
     if crate::collect::vis_of(decl) == crate::collect::Vis::PubRead {
         cx.not_yet(file, marked.text_range(), "`@Builder` on a `pub(read)` type");
@@ -637,10 +634,7 @@ pub(crate) fn soa_decl(
     decl: &SyntaxNode,
     kind: crate::AdtKind,
 ) -> Option<Result<SyntaxNode, (TextRange, String, String)>> {
-    let marked = decl
-        .children()
-        .filter(|n| n.kind() == ANNOTATION)
-        .find(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Soa"))?;
+    let marked = crate::web::annotation_named(decl, "Soa")?;
     let refuse = |why: &str, help: &str| Some(Err((marked.text_range(), why.to_string(), help.to_string())));
     if kind != crate::AdtKind::Value {
         return refuse(

@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What composed annotations bring is held to the rules of what they list,
+// and reported where they are used (chapter 13.6).
+
+import sql
+import sql.{Crud}
+
+annotation Entity(table: String) = [Table(table), Derive(Json)]
+annotation Asks(text: String) = [Query(text)]
+annotation Store = [Repository]
+annotation Given = [Body]
+
+// Written on the function itself, since it says how it is compiled.
+annotation Fast = [Kernel]
+annotation Linux = [When(os = "linux")]
+
+@Entity("todos")
+@Derive(Json)
+value Todo(@Id id: Int, title: String)
+
+@Store
+trait Todos : Crud<Todo, Int> {
+    @Asks("select * from todos where titel = :title")
+    fun byTitle(name: String): Result<List<Todo>>
+
+    @Asks("select * from todos")
+    @Query("select * from todos")
+    fun both(): Result<List<Todo>>
+}
+
+@Entity("nothing")
+fun table() {}
+
+fun result(): @Given Int = 1
+
+fun main() {}

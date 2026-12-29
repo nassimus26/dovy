@@ -1843,7 +1843,7 @@ fun ownedAnnotation(tree: Tree, decl: Int): Int {
             return a
         }
     }
-    return -1
+    return annotationNamed(tree, decl, "Owned")
 }
 
 // Whether the type `row` is `@Owned`.
@@ -3544,7 +3544,8 @@ pub value RepoQueries(pub name: String, pub methods: List<RepoMethod>)
 // Every `@Repository` of `files`, with each method of its generated
 // class and the SQL that method runs (`dovy db queries`; `queries` of
 // crates/dovy_hir/src/repo.rs).
-pub fun repositoryQueries(files: List<Tree>, migrations: List<Migration>): List<RepoQueries> {
+pub fun repositoryQueries(written: List<Tree>, migrations: List<Migration>): List<RepoQueries> {
+    let files = withBrought(written, [])
     let schema = schemaOf(migrations)
     var out: List<RepoQueries> = []
     for tree in files {
