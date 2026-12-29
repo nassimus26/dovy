@@ -511,10 +511,39 @@ fun main() {}</code></pre></div>
 </ul>
 </details>
 <h3 id="hosting-webassembly-from-dovy">Hosting WebAssembly from Dovy</h3>
-<p>The <code>wasm</code> module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions.</p>
-<details class="more"><summary>Read more</summary>
-<p>It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language.</p>
-<p>Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts (<a href="31-scripting.html">chapter 31</a>), which run under the same kind of grants.</p>
+<p>The package <code>wasm</code> runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants of memory, time and functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts (<a href="31-scripting.html">chapter 31</a>), which run under the same kind of grants.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import wasm.{Component, Host, Limits, Value}
+
+let host = Host()
+host.define("demo:plugin/log", "write") { args -&gt;
+    print("plugin: ${args[0].asString() ?? ""}")
+    null
+}
+let plugin = Component.open("plugin.wasm")?
+use p = plugin.start(host, limits = Limits(time = 50ms, memory = 16_000_000))?
+let answer = p.call("greet", [Value.String("Ada")])?
+print(answer?.asString() ?? "")</code></pre></div>
+<ul>
+<li><strong>Loading.</strong> <code>Component.open(path)</code> and <code>Component.load(bytes)</code> check a component and compile it to machine code. <code>imports</code> and <code>exports</code> list its functions, each with its interface, its name and the types of its parameters and result.</li>
+<li><strong>Values.</strong> <code>Value</code> has a case for each type of WIT: numbers, <code>String</code>, <code>List</code>, <code>Record</code>, <code>Variant</code>, <code>Option</code>, <code>Result</code> and the others. A value that does not have the type a function takes is an <code>Err</code> before anything runs. Resources of the host's own can't be given to a component yet.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>The host's functions.</strong> <code>host.define(interface, name)</code> lends a function, which gets the arguments and gives the result. It may wait, as any Dovy function does. What a component imports and no one lends makes <code>start</code> an <code>Err</code> that names it, or, with <code>trapMissing = true</code>, stops the component when it calls it.</li>
+<li><strong>Limits.</strong> <code>Limits</code> holds the time of one call, a second by default, and the memory of the instance, 64 MB by default.<details class="more"><summary>Read more</summary>
+<p>The depth of the calls, <code>stack</code>, is given when the component is loaded, since it is part of the machine code. A component that does not come back is stopped, and gives way to other fibers meanwhile.</p>
+</details></li>
+<li><strong>Failures.</strong> Whatever a component does is an <code>Err(WasmError)</code>, whose <code>problem</code> says what happened: <code>Time</code>, <code>Memory</code>, <code>Stack</code>, <code>Trap</code>, <code>Exit</code>, <code>Missing</code>, <code>Mismatch</code> or <code>Invalid</code>. The host goes on.<details class="more"><summary>Read more</summary>
+<p>After one of the first five, the instance takes no more calls; another is made with <code>start</code>, in less than a millisecond. A failure of the host's own function goes through to the caller.</p>
+</details></li>
+<li><strong>The system.</strong> A component reaches nothing of the computer unless <code>start</code> is given <code>wasi = Wasi(...)</code>: arguments, environment, what it reads and where its output goes, and <code>Folder</code>s, each to read only or to write.<details class="more"><summary>Read more</summary>
+<p>Links in a folder are not followed, and <code>..</code> does not leave it. Clocks and random numbers come with <code>Wasi</code>; sockets do not.</p>
+</details></li>
+<li><strong>Instances</strong> have their own memory. One runs one call at a time, and any number run in parallel.</li>
+<li><strong>Compiled code.</strong> <code>component.compiled()</code> gives the machine code, to keep in a file, and <code>Component.restore(code)</code> loads it in milliseconds. <code>restore</code> is <code>unsafe</code>: it runs what it is given, so the file must be one that only you can write.</li>
+</ul>
+<p>Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it.</p>
+<p>It has the native systems of tiers 1 and 2; Windows on Arm and macOS are not tested yet.</p>
 </details>
 <h3 id="what-is-not-available-on-webassembly">What is not available on WebAssembly</h3>
 <p>Threads that share memory, Python and Java libraries, and raw sockets in a browser. The compiler tells you when your code uses one of them.</p>

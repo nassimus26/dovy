@@ -2375,6 +2375,15 @@ that compares their dumps.
      `java.rs`. Tests: `java_import.rs` (JDK 24 or newer, `DOVY_JAVA_HOME`; the
      Native Image one with `--ignored` and a GraalVM). GraalVM's and
      Temurin's archives and checksums are at the top of both `javaimport`s.
+     `packages/wasm` hosts components over Wasmtime's static C library
+     (`[c-dependencies]` with `build = "none"`). Its callbacks run on the
+     guest's stack, which must end at a multiple of 8 MB (`newStack`), since
+     compiled code tells from the low bits how much stack is left. The C
+     API's own async WASI needs a tokio runtime and aborts, so
+     `src/system.dovy` is WASI. `rust_eh_personality` in the runtime is weak
+     because that library brings its own. A function given to another
+     component calls nothing outside once `wit.keep` ran (no clock, so no
+     poll). Test: `--test wasm_host`, `dovy test` in the package.
      Known not to pass on wasm: `catch_failure` (the trace has only the
      raise's place), `float_math` (no `lgamma`), `fs_lock` (no files). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw

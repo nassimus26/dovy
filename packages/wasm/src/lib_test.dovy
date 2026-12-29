@@ -1,0 +1,326 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import time
+
+// Components written as text, which the engine reads as well as binary ones.
+
+// Numbers, loops, memory and stack, with nothing imported.
+const PLAIN = r"""
+(component
+  (core module $m
+    (memory (export "memory") 1)
+    (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+    (func (export "spin") (loop (br 0)))
+    (func $deep (export "deep") (param i32) (result i32)
+      (i32.add (i32.const 1) (call $deep (i32.add (local.get 0) (i32.const 1)))))
+    (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+    (func (export "need") (param i32)
+      (if (i32.eq (memory.grow (local.get 0)) (i32.const -1)) (then (unreachable))))
+    (func $divide (export "divide") (param i32 i32) (result i32) (i32.div_s (local.get 0) (local.get 1)))
+    (func (export "count") (param i64) (result i64) (local i64)
+      (loop
+        (local.set 1 (i64.add (local.get 1) (i64.const 1)))
+        (br_if 0 (i64.lt_u (local.get 1) (local.get 0))))
+      (local.get 1)))
+  (core instance $i (instantiate $m))
+  (func (export "add") (param "a" s32) (param "b" s32) (result s32) (canon lift (core func $i "add")))
+  (func (export "spin") (canon lift (core func $i "spin")))
+  (func (export "deep") (param "n" u32) (result u32) (canon lift (core func $i "deep")))
+  (func (export "grow") (param "pages" u32) (result s32) (canon lift (core func $i "grow")))
+  (func (export "need") (param "pages" u32) (canon lift (core func $i "need")))
+  (func $divide (export "divide") (param "a" s32) (param "b" s32) (result s32) (canon lift (core func $i "divide")))
+  (func (export "count") (param "to" u64) (result u64) (canon lift (core func $i "count"))))
+"""
+
+// `echo` gives back what it is given, and `ask` what the host's `pass` makes
+// of it: every type there is, once in a record.
+const EVERY = r"""
+(component
+  (import "demo:host/api@1.0.0" (instance $h
+    (type $point (record (field "x" s32) (field "y" f64)))
+    (export "point" (type $p (eq $point)))
+    (type $color (enum "red" "green"))
+    (export "color" (type $c (eq $color)))
+    (type $access (flags "read" "write"))
+    (export "access" (type $a (eq $access)))
+    (type $shape (variant (case "none") (case "circle" f32) (case "named" string)))
+    (export "shape" (type $s (eq $shape)))
+    (type $all (record
+      (field "a" bool) (field "b" s8) (field "c" u8) (field "d" s16) (field "e" u16) (field "f" u32)
+      (field "g" s64) (field "h" u64) (field "i" f32) (field "j" char) (field "k" string) (field "l" (list u8))
+      (field "m" (tuple u32 string)) (field "n" (option string)) (field "o" (result u32 (error string)))
+      (field "p" $p) (field "q" $c) (field "r" $a) (field "s" $s) (field "t" (list (option (option u8))))))
+    (export "all" (type $l (eq $all)))
+    (export "pass" (func (param "xs" (list $l)) (result (list $l))))))
+  (alias export $h "all" (type $l))
+  (alias export $h "pass" (func $pass))
+  (core module $memory
+    (memory (export "memory") 1)
+    (global $top (mut i32) (i32.const 1024))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (global.set $top (i32.and (i32.add (global.get $top) (i32.sub (local.get 2) (i32.const 1))) (i32.sub (i32.const 0) (local.get 2))))
+      (global.get $top)
+      (global.set $top (i32.add (global.get $top) (local.get 3)))))
+  (core instance $m (instantiate $memory))
+  (core func $lowered (canon lower (func $pass) (memory (core memory $m "memory")) (realloc (core func $m "realloc"))))
+  (core module $main
+    (import "host" "pass" (func $pass (param i32 i32 i32)))
+    (import "m" "memory" (memory 1))
+    (func (export "echo") (param i32 i32) (result i32)
+      (i32.store (i32.const 8) (local.get 0))
+      (i32.store (i32.const 12) (local.get 1))
+      (i32.const 8))
+    (func (export "ask") (param i32 i32) (result i32)
+      (call $pass (local.get 0) (local.get 1) (i32.const 8))
+      (i32.const 8)))
+  (core instance $i (instantiate $main
+    (with "host" (instance (export "pass" (func $lowered))))
+    (with "m" (instance $m))))
+  (func (export "echo") (param "xs" (list $l)) (result (list $l))
+    (canon lift (core func $i "echo") (memory (core memory $m "memory")) (realloc (core func $m "realloc"))))
+  (func (export "ask") (param "xs" (list $l)) (result (list $l))
+    (canon lift (core func $i "ask") (memory (core memory $m "memory")) (realloc (core func $m "realloc")))))
+"""
+
+// What it asks of WASI: random bytes, and a wait of 30 milliseconds.
+const SYSTEM = r"""
+(component
+  (import "wasi:io/poll@0.2.0" (instance $poll
+    (export "pollable" (type $p (sub resource)))
+    (export "[method]pollable.block" (func (param "self" (borrow $p))))))
+  (alias export $poll "pollable" (type $p))
+  (import "wasi:clocks/monotonic-clock@0.2.0" (instance $clock
+    (alias outer 1 $p (type $p1))
+    (export "pollable" (type $p (eq $p1)))
+    (export "subscribe-duration" (func (param "when" u64) (result (own $p))))))
+  (import "wasi:random/random@0.2.0" (instance $random
+    (export "get-random-u64" (func (result u64)))))
+  (core func $block (canon lower (func $poll "[method]pollable.block")))
+  (core func $subscribe (canon lower (func $clock "subscribe-duration")))
+  (core func $draw (canon lower (func $random "get-random-u64")))
+  (core module $m
+    (import "" "block" (func $block (param i32)))
+    (import "" "subscribe" (func $subscribe (param i64) (result i32)))
+    (import "" "random" (func $random (result i64)))
+    (func (export "wait") (call $block (call $subscribe (i64.const 30_000_000))))
+    (func (export "draw") (result i64) (call $random)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "block" (func $block)) (export "subscribe" (func $subscribe)) (export "random" (func $draw))))))
+  (func (export "wait") (canon lift (core func $i "wait")))
+  (func (export "draw") (result u64) (canon lift (core func $i "draw"))))
+"""
+
+fun Result<T, WasmError>.must<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.problem}: ${e.text}")
+}
+
+fun Result<T, WasmError>.problem<T>(): String = match self {
+    Ok(_) -> "none"
+    Err(e) -> "${e.problem}: ${e.text}"
+}
+
+fun plain(limits: Limits = Limits()): Instance = Component.load(PLAIN.bytes()).must().start(limits = limits).must()
+
+
+fun every(host: Host): Instance = Component.load(EVERY.bytes()).must().start(host).must()
+
+fun all(n: Int): Value {
+    let odd = n % 2 == 1
+    return Value.Record([
+        ("a", Value.Bool(odd)),
+        ("b", Value.Int(-128 + n)),
+        ("c", Value.Int(255 - n)),
+        ("d", Value.Int(-32768 + n)),
+        ("e", Value.Int(65535 - n)),
+        ("f", Value.Int(4294967295 - n)),
+        ("g", Value.Int(-LARGEST - 1 + n)),
+        ("h", Value.U64(u64(LARGEST) * 2 + 1)),
+        ("i", Value.Float(0.5 * f64(n))),
+        ("j", Value.Char('é')),
+        ("k", Value.String("né ${"ab".repeat(n)}")),
+        ("l", Value.Bytes("x${"yz".repeat(n)}".bytes())),
+        ("m", Value.Tuple([Value.Int(n), Value.String("")])),
+        ("n", Value.Option(if odd { Value.String("there") } else { null })),
+        ("o", if odd { Value.Ok(Value.Int(n)) } else { Value.Err(Value.String("no")) }),
+        ("p", Value.Record([("x", Value.Int(-n)), ("y", Value.Float(1.25))])),
+        ("q", Value.Enum(if odd then "red" else "green")),
+        ("r", Value.Flags(if odd { ["read", "write"] } else { [] })),
+        ("s", if odd { Value.Variant("named", Value.String("s$n")) } else { Value.Variant("circle", Value.Float(2.5)) }),
+        ("t", Value.List([Value.Option(null), Value.Option(Value.Option(null)), Value.Option(Value.Option(Value.Int(7)))])),
+    ])
+}
+
+test "numbers go in and out" {
+    use i = plain()
+    assert i.call("add", [Value.Int(2), Value.Int(40)]).must() == Value.Int(42)
+    assert i.call("count", [Value.Int(10_000_000)]).must() == Value.U64(u64(10_000_000))
+}
+
+test "a component says what it imports and exports" {
+    let c = Component.load(PLAIN.bytes()).must()
+    assert c.imports.isEmpty
+    assert c.exports.map { f -> f.show() }.take(3) == ["add: func(a: s32, b: s32) -> s32", "spin: func()", "deep: func(n: u32) -> u32"]
+    let e = Component.load(EVERY.bytes()).must()
+    assert e.imports[0].fullName == "demo:host/api@1.0.0#pass"
+    let l = "list<record { a: bool, b: s8, c: u8, d: s16, e: u16, f: u32, g: s64, h: u64, i: f32, j: char, k: string, l: list<u8>, m: tuple<u32, string>, n: option<string>, o: result<u32, string>, p: record { x: s32, y: f64 }, q: enum { red, green }, r: flags { read, write }, s: variant { none, circle(f32), named(string) }, t: list<option<option<u8>>> }>"
+    assert e.exports[0].show() == "echo: func(xs: $l) -> $l"
+}
+
+test "values of every type go in and out, and through the host" {
+    let host = Host()
+    var seen: List<Int> = []
+    host.define("demo:host/api", "pass") { args ->
+        let xs = args[0].asList() ?? []
+        seen.add(xs.count)
+        Value.List(xs.reversed())
+    }
+    use i = every(host)
+    let three = [all(1), all(2), all(3)]
+    assert i.call("echo", [Value.List(three)]).must() == Value.List(three)
+    assert i.call("ask", [Value.List(three)]).must() == Value.List([all(3), all(2), all(1)])
+    assert i.call("ask", [Value.List([])]).must() == Value.List([])
+    assert seen == [3, 0]
+}
+
+test "a value that does not fit is refused before the call" {
+    use i = plain()
+    assert i.call("add", [Value.Int(1)]).problem() == "Mismatch: `add` takes 2 values, not 1: add: func(a: s32, b: s32) -> s32"
+    assert i.call("add", [Value.Int(1), Value.String("2")]).problem() == "Mismatch: `add`, `b`: expected s32, found a String"
+    assert i.call("add", [Value.Int(1), Value.Int(1 << 31)]).problem() == "Mismatch: `add`, `b`: 2147483648 does not fit in s32"
+    assert i.call("sub").problem() == "Mismatch: the component exports no `sub`"
+    let host = Host()
+    host.define("demo:host/api@1.0.0", "pass") { args -> args[0] }
+    use j = every(host)
+    let short = Value.Record((all(1).fields()).take(19))
+    assert j.call("echo", [Value.List([all(2), short])]).problem() == "Mismatch: `echo`, `xs`: [1]: the record has no `t`"
+    assert i.call("add", [Value.Int(1), Value.Int(2)]).must() == Value.Int(3)
+}
+
+fun Value.fields(): List<(String, Value)> = match self {
+    Value.Record(f) -> f
+    _ -> []
+}
+
+value Ending(name: String, args: List<Value>, problem: String, text: String)
+
+test "each limit ends the call with its own problem, and the instance" {
+    let small = Limits(memory = 1 << 20, time = 50ms)
+    let ends = [
+        Ending("spin", [], "Time", "the component ran for longer than 50 ms"),
+        Ending("deep", [Value.Int(1)], "Stack", "the component's calls went too deep"),
+        Ending("need", [Value.Int(16)], "Memory", "the component asked for more than 1048576 bytes of memory"),
+        Ending("divide", [Value.Int(1), Value.Int(0)], "Trap", "integer divide by zero"),
+    ]
+    for e in ends {
+        use i = plain(small)
+        assert i.call(e.name, e.args).problem() == "${e.problem}: ${e.text}"
+        let after = i.call("add", [Value.Int(2), Value.Int(40)]).problem()
+        assert after == "Trap: the component takes no more calls: ${e.text.replace("the component ran", "it ran")}"
+    }
+    use i = plain(small)
+    assert i.call("divide", [Value.Int(1), Value.Int(0)]).err()?.trace?.contains("divide") == true
+    // The stack is the component's own to choose, when it is loaded.
+    let shallow = Component.load(PLAIN.bytes(), stack = 64 * 1024).must()
+    let deep = Component.load(PLAIN.bytes(), stack = 6 * 1024 * 1024).must()
+    for c in [shallow, deep] {
+        use j = c.start().must()
+        assert j.call("deep", [Value.Int(1)]).problem().startsWith("Stack")
+    }
+    assert Component.load(PLAIN.bytes(), stack = 0).problem() == "Invalid: a stack of 0 bytes: it is 4096 at least, and 6 MB at most"
+}
+
+test "memory grows up to the limit" {
+    use i = plain(Limits(memory = 1 << 20))
+    assert i.call("grow", [Value.Int(15)]).must() == Value.Int(1)
+    assert i.call("grow", [Value.Int(1)]).must() == Value.Int(-1)
+    assert i.call("grow", [Value.Int(0)]).must() == Value.Int(16)
+    assert Component.load(PLAIN.bytes()).must().start(limits = Limits(memory = 1000)).problem() == "Memory: the component asked for more than 1000 bytes of memory"
+}
+
+test "what is no component is an Err" {
+    assert Component.load("(module)".bytes()).problem() == "Invalid: failed to parse WebAssembly module: attempted to parse a wasm module with a component parser"
+    assert Component.load("hello".bytes()).problem().startsWith("Invalid: expected `(`")
+    assert Component.load(Bytes.of([])).problem().startsWith("Invalid: ")
+    assert Component.open("nowhere.wasm").err()?.message == "nowhere.wasm: no such file or directory"
+}
+
+test "the compiled code is kept and loaded again" {
+    let code = Component.load(PLAIN.bytes()).must().compiled().must()
+    let c = unsafe { Component.restore(code) }.must()
+    assert c.exports.count == 7
+    use i = c.start().must()
+    assert i.call("add", [Value.Int(2), Value.Int(40)]).must() == Value.Int(42)
+    assert unsafe { Component.restore(PLAIN.bytes()) }.problem().startsWith("Invalid: ")
+}
+
+test "an import that nobody lends is an Err, or ends the call" {
+    let c = Component.load(EVERY.bytes()).must()
+    assert c.start().problem().startsWith("Missing: the component needs `demo:host/api@1.0.0#pass: func(xs: list<")
+    use i = c.start(trapMissing = true).must()
+    assert i.call("echo", [Value.List([])]).must() == Value.List([])
+    assert i.call("ask", [Value.List([])]).problem() == "Trap: unknown import: `demo:host/api@1.0.0#pass` has not been defined"
+}
+
+test "a function of the host may wait, and its failure goes through" {
+    let host = Host()
+    var n = 0
+    host.define("demo:host/api", "pass") { args ->
+        n += 1
+        sleep(5ms)
+        if n == 2 {
+            fail("the host's own")
+        }
+        args[0]
+    }
+    use i = every(host)
+    assert i.call("ask", [Value.List([all(1)])]).must() == Value.List([all(1)])
+    assert failing { i.call("ask", [Value.List([all(1)])]) }.contains("the host's own")
+    assert i.call("echo", [Value.List([])]).problem() == "Trap: the component takes no more calls: it was stopped in the middle of a call"
+    let wrong = Host()
+    wrong.define("demo:host/api", "pass") { _ -> Value.Int(1) }
+    use j = every(wrong)
+    assert failing { j.call("ask", [Value.List([])]) }.startsWith("the host's `demo:host/api@1.0.0#pass` gave a wrong result: expected list<")
+}
+
+fun failing(call: () -> Result<Value?, WasmError>): String = match catchFailure(call) {
+    Ok(_) -> "none"
+    Err(e) -> e.message
+}
+
+test "instances of one component run side by side, and leave room for others" {
+    let c = Component.load(PLAIN.bytes()).must()
+    let ticks = async {
+        var n = 0
+        while n < 20 {
+            sleep(1ms)
+            n += 1
+        }
+        n
+    }
+    let sums = (1..16).toList().parMap(limit = 16) { k ->
+        use i = c.start().must()
+        _ = i.call("grow", [Value.Int(k)])
+        i.call("count", [Value.Int(k * 1_000_000)]).must()?.asInt() ?? 0
+    }
+    assert sums == (1..16).toList().map { k -> k * 1_000_000 }
+    assert await ticks == 20
+}
+
+test "a cancelled fiber leaves a component that never ends" {
+    use i = plain(Limits(time = null))
+    let r = timeout(30ms) { i.call("spin") }
+    assert r == null
+    assert i.call("spin").problem() == "Trap: the component takes no more calls: it was stopped in the middle of a call"
+}
+
+test "a component has nothing of the system until it is granted" {
+    let c = Component.load(SYSTEM.bytes()).must()
+    assert c.start().problem().startsWith("Missing: the component needs `wasi:")
+    use i = c.start(wasi = Wasi()).must()
+    assert i.call("draw").must() != i.call("draw").must()
+    let from = time.Instant.now()
+    assert i.call("wait").must() == null
+    assert from.elapsed() >= 30ms
+}

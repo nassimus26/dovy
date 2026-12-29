@@ -330,7 +330,32 @@ fun main() {}
 
 ### Hosting WebAssembly from Dovy
 
-The `wasm` module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts ([chapter 31](31-scripting.md)), which run under the same kind of grants.
+The package `wasm` runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants of memory, time and functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts ([chapter 31](31-scripting.md)), which run under the same kind of grants.
+
+```kotlin
+import wasm.{Component, Host, Limits, Value}
+
+let host = Host()
+host.define("demo:plugin/log", "write") { args ->
+    print("plugin: ${args[0].asString() ?? ""}")
+    null
+}
+let plugin = Component.open("plugin.wasm")?
+use p = plugin.start(host, limits = Limits(time = 50ms, memory = 16_000_000))?
+let answer = p.call("greet", [Value.String("Ada")])?
+print(answer?.asString() ?? "")
+```
+
+- **Loading.** `Component.open(path)` and `Component.load(bytes)` check a component and compile it to machine code. `imports` and `exports` list its functions, each with its interface, its name and the types of its parameters and result.
+- **Values.** `Value` has a case for each type of WIT: numbers, `String`, `List`, `Record`, `Variant`, `Option`, `Result` and the others. A value that does not have the type a function takes is an `Err` before anything runs. Resources of the host's own can't be given to a component yet.
+- **The host's functions.** `host.define(interface, name)` lends a function, which gets the arguments and gives the result. It may wait, as any Dovy function does. What a component imports and no one lends makes `start` an `Err` that names it, or, with `trapMissing = true`, stops the component when it calls it.
+- **Limits.** `Limits` holds the time of one call, a second by default, and the memory of the instance, 64 MB by default. The depth of the calls, `stack`, is given when the component is loaded, since it is part of the machine code. A component that does not come back is stopped, and gives way to other fibers meanwhile.
+- **Failures.** Whatever a component does is an `Err(WasmError)`, whose `problem` says what happened: `Time`, `Memory`, `Stack`, `Trap`, `Exit`, `Missing`, `Mismatch` or `Invalid`. The host goes on. After one of the first five, the instance takes no more calls; another is made with `start`, in less than a millisecond. A failure of the host's own function goes through to the caller.
+- **The system.** A component reaches nothing of the computer unless `start` is given `wasi = Wasi(...)`: arguments, environment, what it reads and where its output goes, and `Folder`s, each to read only or to write. Links in a folder are not followed, and `..` does not leave it. Clocks and random numbers come with `Wasi`; sockets do not.
+- **Instances** have their own memory. One runs one call at a time, and any number run in parallel.
+- **Compiled code.** `component.compiled()` gives the machine code, to keep in a file, and `Component.restore(code)` loads it in milliseconds. `restore` is `unsafe`: it runs what it is given, so the file must be one that only you can write.
+
+Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it. It has the native systems of tiers 1 and 2; Windows on Arm and macOS are not tested yet.
 
 ### What is not available on WebAssembly
 

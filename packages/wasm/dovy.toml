@@ -1,0 +1,22 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# WebAssembly components inside a native Dovy program (chapter 23.5), over
+# the C library of Wasmtime.
+[package]
+name = "wasm"
+version = "0.1.0"
+description = "Run WebAssembly components in a sandbox, with limits of memory, time and stack"
+keywords = ["wasm", "webassembly", "plugins", "sandbox"]
+license = "MIT OR Apache-2.0"
+
+# Wasmtime as its project builds it for each system.
+[c-dependencies]
+wasmtime-linux-x64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux-c-api.tar.xz", sha256 = "515694e57d8b376f536280a7343a69b976e83d1ce6fb57bdb87c658b18b356d3", build = "none", libs = ["wasmtime"], targets = ["linux-x64"] }
+wasmtime-linux-arm64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-linux-c-api.tar.xz", sha256 = "d18377afebb814a356119bb1b4de6b9aac7fec3151bf3d7ba112532c58b1506c", build = "none", libs = ["wasmtime"], targets = ["linux-arm64"] }
+wasmtime-linux-x64-musl = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-musl-c-api.tar.xz", sha256 = "fcadb408593d3eaa4cd750613a461b57f52ca37ed55e223d77cde367bdce25ba", build = "none", libs = ["wasmtime"], targets = ["linux-x64-musl"] }
+wasmtime-linux-arm64-musl = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-musl-c-api.tar.xz", sha256 = "93738de97b46226a5a3eec4c3f6a6c22371335494fffff517544278eb94622b8", build = "none", libs = ["wasmtime"], targets = ["linux-arm64-musl"] }
+wasmtime-macos-x64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-macos-c-api.tar.xz", sha256 = "76bee3c784e37a69b6bc5502846bab05ffdae2a2931f5741c98caa2a2961eb48", build = "none", libs = ["wasmtime"], targets = ["macos-x64"] }
+wasmtime-macos-arm64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-macos-c-api.tar.xz", sha256 = "2965f060948d38c635580a4a36b58947069d07109c82fcc871a3dc9abf542438", build = "none", libs = ["wasmtime"], targets = ["macos-arm64"] }
+wasmtime-windows-x64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-windows-c-api.zip", sha256 = "223aa083396c4501783e0013237620bc62afb37e0c695f7deea727123d649e2c", build = "none", libs = ["wasmtime"], targets = ["windows-x64"] }
+wasmtime-windows-arm64 = { url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-aarch64-windows-c-api.zip", sha256 = "ba7a010baf6777d67fead51e221b3817bb54a0e31edbd02dd9d8072776c0d1e0", build = "none", libs = ["wasmtime"], targets = ["windows-arm64"] }

@@ -127,3 +127,10 @@ source   = "path+ui/shell-macos"
 [[package]]
 name     = "uivulkan"
 source   = "path+ui/vulkan"
+
+[[foreign]]
+kind     = "c"
+name     = "wasmtime-linux-x64"
+source   = "archive+https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux-c-api.tar.xz"
+member   = "packages/wasm"
+sha256   = "sha256:515694e57d8b376f536280a7343a69b976e83d1ce6fb57bdb87c658b18b356d3"

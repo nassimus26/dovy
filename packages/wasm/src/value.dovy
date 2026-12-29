@@ -1,0 +1,662 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+internal const LARGEST = 9_223_372_036_854_775_807
+
+/// A type of WIT, the language in which components say what they import and
+/// export. `show()` gives it as WIT writes it: `list<tuple<string, u32>>`.
+pub enum Type {
+    Bool
+    S8
+    U8
+    S16
+    U16
+    S32
+    U32
+    S64
+    U64
+    F32
+    F64
+    Char
+    String
+    List(item: Type)
+    Record(fields: List<Field>)
+    Tuple(items: List<Type>)
+    Variant(cases: List<Case>)
+    Enum(names: List<String>)
+    Option(item: Type)
+    Result(ok: Type?, err: Type?)
+    Flags(names: List<String>)
+    /// A resource, handed over or lent. Only the functions of WASI take and
+    /// give them.
+    Own
+    Borrow
+    /// What this package has no value for, such as a stream or a future.
+    Other(name: String)
+
+    pub fun show(): String = match self {
+        Type.Bool -> "bool"
+        Type.S8 -> "s8"
+        Type.U8 -> "u8"
+        Type.S16 -> "s16"
+        Type.U16 -> "u16"
+        Type.S32 -> "s32"
+        Type.U32 -> "u32"
+        Type.S64 -> "s64"
+        Type.U64 -> "u64"
+        Type.F32 -> "f32"
+        Type.F64 -> "f64"
+        Type.Char -> "char"
+        Type.String -> "string"
+        Type.List(item) -> "list<${item.show()}>"
+        Type.Record(fields) -> "record { ${fields.map { f -> f.show() }.join(", ")} }"
+        Type.Tuple(items) -> "tuple<${items.map { t -> t.show() }.join(", ")}>"
+        Type.Variant(cases) -> "variant { ${cases.map { x -> x.show() }.join(", ")} }"
+        Type.Enum(names) -> "enum { ${names.join(", ")} }"
+        Type.Option(item) -> "option<${item.show()}>"
+        Type.Result(ok, err) -> resultText(ok, err)
+        Type.Flags(names) -> "flags { ${names.join(", ")} }"
+        Type.Own -> "own<resource>"
+        Type.Borrow -> "borrow<resource>"
+        Type.Other(name) -> name
+    }
+}
+
+fun resultText(ok: Type?, err: Type?): String {
+    if ok != null {
+        return if err != null { "result<${ok.show()}, ${err.show()}>" } else { "result<${ok.show()}>" }
+    }
+    return if err != null { "result<_, ${err.show()}>" } else { "result" }
+}
+
+/// A field of a record, or a parameter of a function.
+pub value Field(pub name: String, pub type: Type) {
+    pub fun show(): String = "$name: ${type.show()}"
+}
+
+/// A case of a variant, and what it carries, if anything.
+pub value Case(pub name: String, pub type: Type?) {
+    pub fun show(): String {
+        let t = type ?? return name
+        return "$name(${t.show()})"
+    }
+}
+
+/// A function that a component imports or exports. `interface` is the
+/// interface it is in, such as `demo:plugin/log@1.0.0`, or empty for one
+/// that stands in the component's world itself.
+pub value Function(pub interface: String, pub name: String, pub params: List<Field>, pub result: Type?) {
+    /// `demo:plugin/log@1.0.0#write`, or the name alone.
+    pub get fullName: String = if interface == "" then name else "$interface#$name"
+
+    pub fun show(): String {
+        let head = "$fullName: func(${params.map { p -> p.show() }.join(", ")})"
+        let r = result ?? return head
+        return "$head -> ${r.show()}"
+    }
+}
+
+/// A value that goes into a component or comes out of it.
+pub enum Value {
+    Bool(value: Bool)
+    /// Any whole number but a `u64`, which may be too large for an `Int`.
+    Int(value: Int)
+    U64(value: u64)
+    /// An `f64` or an `f32`.
+    Float(value: f64)
+    Char(value: Char)
+    String(value: String)
+    /// A `list<u8>`; one may also be given as a `List` of `Int`.
+    Bytes(value: Bytes)
+    List(items: List<Value>)
+    /// The fields by name. Those given may stand in any order.
+    Record(fields: List<(String, Value)>)
+    Tuple(items: List<Value>)
+    /// The name of the case, and what it carries.
+    Variant(name: String, value: Value?)
+    Enum(name: String)
+    /// An `option`: what is there, or null.
+    Option(value: Value?)
+    /// A `result` that went well, and one that did not.
+    Ok(value: Value?)
+    Err(value: Value?)
+    Flags(names: List<String>)
+    // A resource of the host's: its type, and its number.
+    Handle(type: Int, id: Int)
+
+    /// The whole number, if it is one.
+    pub fun asInt(): Int? = match self {
+        Value.Int(v) -> v
+        Value.U64(v) -> ifSmall(v)
+        _ -> null
+    }
+
+    pub fun asString(): String? = match self {
+        Value.String(v) -> v
+        _ -> null
+    }
+
+    pub fun asFloat(): f64? = match self {
+        Value.Float(v) -> v
+        _ -> null
+    }
+
+    pub fun asBool(): Bool? = match self {
+        Value.Bool(v) -> v
+        _ -> null
+    }
+
+    pub fun asBytes(): Bytes? = match self {
+        Value.Bytes(v) -> v
+        _ -> null
+    }
+
+    pub fun asList(): List<Value>? = match self {
+        Value.List(v) -> v
+        Value.Tuple(v) -> v
+        _ -> null
+    }
+
+    /// The field `name` of a record.
+    pub fun get(name: String): Value? {
+        match self {
+            Value.Record(fields) -> {
+                for (n, v) in fields {
+                    if n == name {
+                        return v
+                    }
+                }
+            }
+            _ -> {}
+        }
+        return null
+    }
+
+    internal fun kind(): String = match self {
+        Value.Bool(_) -> "a Bool"
+        Value.Int(v) -> "the Int $v"
+        Value.U64(v) -> "the U64 $v"
+        Value.Float(_) -> "a Float"
+        Value.Char(_) -> "a Char"
+        Value.String(_) -> "a String"
+        Value.Bytes(_) -> "Bytes"
+        Value.List(_) -> "a List"
+        Value.Record(_) -> "a Record"
+        Value.Tuple(v) -> "a Tuple of ${v.count}"
+        Value.Variant(name, _) -> "the Variant `$name`"
+        Value.Enum(name) -> "the Enum `$name`"
+        Value.Option(_) -> "an Option"
+        Value.Ok(_) -> "an Ok"
+        Value.Err(_) -> "an Err"
+        Value.Flags(_) -> "Flags"
+        Value.Handle(_, _) -> "a Handle"
+    }
+}
+
+// ------------------------------------------- does a value fit its type?
+
+// Why `v` is not a `t`, or null when it is one.
+internal fun misfit(v: Value, t: Type): String? {
+    match t {
+        Type.S8 -> return whole(v, t, -128, 127)
+        Type.U8 -> return whole(v, t, 0, 255)
+        Type.S16 -> return whole(v, t, -32768, 32767)
+        Type.U16 -> return whole(v, t, 0, 65535)
+        Type.S32 -> return whole(v, t, -2147483648, 2147483647)
+        Type.U32 -> return whole(v, t, 0, 4294967295)
+        Type.S64 -> return whole(v, t, -LARGEST - 1, LARGEST)
+        Type.U64 -> return match v {
+            Value.U64(_) -> null
+            _ -> whole(v, t, 0, LARGEST)
+        }
+        _ -> {}
+    }
+    match (t, v) {
+        (Type.Bool, Value.Bool(_)) -> return null
+        (Type.F32, Value.Float(_)) -> return null
+        (Type.F64, Value.Float(_)) -> return null
+        (Type.Char, Value.Char(_)) -> return null
+        (Type.String, Value.String(_)) -> return null
+        (Type.List(item), Value.Bytes(_)) -> return if item == Type.U8 { null } else { wrong(v, t) }
+        (Type.List(item), Value.List(vs)) -> {
+            for i in 0..<vs.count {
+                let e = misfit(vs[i], item) ?? continue
+                return "[$i]: $e"
+            }
+            return null
+        }
+        (Type.Tuple(types), Value.Tuple(vs)) -> {
+            if types.count != vs.count {
+                return wrong(v, t)
+            }
+            for i in 0..<vs.count {
+                let e = misfit(vs[i], types[i]) ?? continue
+                return ".$i: $e"
+            }
+            return null
+        }
+        (Type.Record(fields), Value.Record(given)) -> {
+            for f in fields {
+                let x = v.get(f.name) ?? return "the record has no `${f.name}`"
+                let e = misfit(x, f.type) ?? continue
+                return ".${f.name}: $e"
+            }
+            if given.count != fields.count {
+                for (n, _) in given {
+                    if fields.find({ f -> f.name == n }) == null {
+                        return "the record has no field `$n`"
+                    }
+                }
+                return "the record has a field twice"
+            }
+            return null
+        }
+        (Type.Variant(cases), Value.Variant(name, x)) -> {
+            let c = cases.find { c -> c.name == name } ?? return "the variant has no case `$name`"
+            return inside(x, c.type, name)
+        }
+        // A case that carries nothing may be written as one of an enum.
+        (Type.Variant(cases), Value.Enum(name)) -> {
+            let c = cases.find { c -> c.name == name } ?? return "the variant has no case `$name`"
+            return inside(null, c.type, name)
+        }
+        (Type.Enum(names), Value.Enum(name)) -> return if name in names { null } else { "the enum has no `$name`" }
+        (Type.Option(item), Value.Option(x)) -> {
+            let y = x ?? return null
+            return misfit(y, item)
+        }
+        (Type.Result(ok, _), Value.Ok(x)) -> return inside(x, ok, "Ok")
+        (Type.Result(_, err), Value.Err(x)) -> return inside(x, err, "Err")
+        (Type.Flags(names), Value.Flags(given)) -> {
+            for n in given {
+                if n not in names {
+                    return "there is no flag `$n`"
+                }
+            }
+            return null
+        }
+        (Type.Own, Value.Handle(_, _)) -> return null
+        _ -> return wrong(v, t)
+    }
+}
+
+fun wrong(v: Value, t: Type): String = "expected ${t.show()}, found ${v.kind()}"
+
+fun whole(v: Value, t: Type, low: Int, high: Int): String? = match v {
+    Value.Int(n) -> if low <= n and n <= high { null } else { "$n does not fit in ${t.show()}" }
+    _ -> wrong(v, t)
+}
+
+fun inside(v: Value?, t: Type?, name: String): String? {
+    if t == null {
+        return if v == null { null } else { "`$name` carries no value" }
+    }
+    let x = v ?? return "`$name` carries ${t.show()}, and none is given"
+    return misfit(x, t)
+}
+
+// --------------------------------------------------------- into C and back
+
+internal const valueSize = 32
+const entrySize = 48
+
+unsafe fun kindOf(p: Ptr<u8>, kind: Int) {
+    unsafe { p.write(u8(kind)) }
+}
+
+// A copy of `v` in memory of the engine's, which it frees itself.
+unsafe fun boxed(v: Value?, t: Type?): Ptr<u8>? {
+    let x = v ?? return null
+    let y = t ?? return null
+    return withBlock(valueSize) { p ->
+        unsafe {
+            writeValue(p, x, y)
+            wasmtime_component_val_new(p)
+        }
+    }
+}
+
+// Writes `v`, which fits `t`, at `p`.
+internal unsafe fun writeValue(p: Ptr<u8>, v: Value, t: Type) {
+    unsafe {
+        let of = p.offset(8)
+        let number = match v {
+            Value.Int(n) -> n
+            _ -> 0
+        }
+        match t {
+            Type.S8 -> return writeInt(p, 1, number)
+            Type.U8 -> return writeInt(p, 2, number)
+            Type.S16 -> return writeInt(p, 3, number)
+            Type.U16 -> return writeInt(p, 4, number)
+            Type.S32 -> return writeInt(p, 5, number)
+            Type.U32 -> return writeInt(p, 6, number)
+            Type.S64 -> return writeInt(p, 7, number)
+            _ -> {}
+        }
+        match (t, v) {
+            (Type.U64, Value.U64(n)) -> {
+                kindOf(p, 8)
+                of.cast<u64>().write(n)
+            }
+            (Type.U64, _) -> writeInt(p, 8, number)
+            (Type.Bool, Value.Bool(b)) -> writeInt(p, 0, if b then 1 else 0)
+            (Type.F32, Value.Float(x)) -> {
+                kindOf(p, 9)
+                of.cast<f32>().write(f32(x))
+            }
+            (Type.F64, Value.Float(x)) -> {
+                kindOf(p, 10)
+                of.cast<f64>().write(x)
+            }
+            (Type.Char, Value.Char(c)) -> writeInt(p, 11, Int(c))
+            (Type.String, Value.String(s)) -> {
+                kindOf(p, 12)
+                writeName(of, s)
+            }
+            (Type.List(_), Value.Bytes(b)) -> {
+                kindOf(p, 13)
+                wasmtime_component_vallist_new_uninit(of, c.Size(b.count))
+                let data = pointerAt(of, 8) ?? return
+                var i = 0
+                for x in b {
+                    writeInt(data.offset(i * valueSize), 2, Int(x))
+                    i += 1
+                }
+            }
+            (Type.List(item), Value.List(vs)) -> {
+                kindOf(p, 13)
+                wasmtime_component_vallist_new_uninit(of, c.Size(vs.count))
+                let data = pointerAt(of, 8) ?? return
+                for i in 0..<vs.count {
+                    writeValue(data.offset(i * valueSize), vs[i], item)
+                }
+            }
+            (Type.Record(fields), _) -> {
+                kindOf(p, 14)
+                wasmtime_component_valrecord_new_uninit(of, c.Size(fields.count))
+                let data = pointerAt(of, 8) ?? return
+                for i in 0..<fields.count {
+                    let f = fields[i]
+                    writeName(data.offset(i * entrySize), f.name)
+                    writeValue(data.offset(i * entrySize + 16), v.get(f.name) ?? fail("no `${f.name}`"), f.type)
+                }
+            }
+            (Type.Tuple(types), Value.Tuple(vs)) -> {
+                kindOf(p, 15)
+                wasmtime_component_valtuple_new_uninit(of, c.Size(vs.count))
+                let data = pointerAt(of, 8) ?? return
+                for i in 0..<vs.count {
+                    writeValue(data.offset(i * valueSize), vs[i], types[i])
+                }
+            }
+            (Type.Variant(cases), _) -> {
+                kindOf(p, 16)
+                let (name, x) = match v {
+                    Value.Variant(name, x) -> (name, x)
+                    Value.Enum(name) -> (name, null)
+                    _ -> ("", null)
+                }
+                let c = cases.find { c -> c.name == name }
+                writeName(of, name)
+                setPointer(of, 16, boxed(x, c?.type))
+            }
+            (Type.Enum(_), Value.Enum(name)) -> {
+                kindOf(p, 17)
+                writeName(of, name)
+            }
+            (Type.Option(item), Value.Option(x)) -> {
+                kindOf(p, 18)
+                setPointer(of, 0, boxed(x, item))
+            }
+            (Type.Result(ok, _), Value.Ok(x)) -> {
+                writeInt(p, 19, 1)
+                setPointer(of, 8, boxed(x, ok))
+            }
+            (Type.Result(_, err), Value.Err(x)) -> {
+                writeInt(p, 19, 0)
+                setPointer(of, 8, boxed(x, err))
+            }
+            (Type.Flags(_), Value.Flags(names)) -> {
+                kindOf(p, 20)
+                wasmtime_component_valflags_new_uninit(of, c.Size(names.count))
+                let data = pointerAt(of, 8) ?? return
+                for i in 0..<names.count {
+                    writeName(data.offset(i * 16), names[i])
+                }
+            }
+            (Type.Own, Value.Handle(kind, id)) -> {
+                kindOf(p, 21)
+                let h = wasmtime_component_resource_host_new(true, u32(id), u32(kind))
+                check(wasmtime_component_resource_host_to_any(running.require().context, h, of.cast<Ptr<Unit>?>()))
+                wasmtime_component_resource_host_delete(h)
+            }
+            _ -> fail("a value that does not fit ${t.show()}")
+        }
+    }
+}
+
+unsafe fun writeInt(p: Ptr<u8>, kind: Int, n: Int) {
+    unsafe {
+        kindOf(p, kind)
+        setWord(p, 8, n)
+    }
+}
+
+// The value of type `t` at `p`, which stays the engine's.
+internal unsafe fun readValue(p: Ptr<u8>, t: Type): Value {
+    unsafe {
+        let of = p.offset(8)
+        match t {
+            Type.Bool -> return Value.Bool(of.read() != 0)
+            Type.S8 -> return Value.Int(Int(of.cast<i8>().read()))
+            Type.U8 -> return Value.Int(Int(of.read()))
+            Type.S16 -> return Value.Int(Int(of.cast<i16>().read()))
+            Type.U16 -> return Value.Int(Int(of.cast<u16>().read()))
+            Type.S32 -> return Value.Int(Int(of.cast<i32>().read()))
+            Type.U32 -> return Value.Int(Int(of.cast<u32>().read()))
+            Type.S64 -> return Value.Int(of.cast<Int>().read())
+            Type.U64 -> return Value.U64(of.cast<u64>().read())
+            Type.F32 -> return Value.Float(f64(of.cast<f32>().read()))
+            Type.F64 -> return Value.Float(of.cast<f64>().read())
+            Type.Char -> return Value.Char(Char(of.cast<u32>().read()))
+            Type.String -> return Value.String(nameAt(of))
+            Type.List(item) -> {
+                if item == Type.U8 {
+                    var out: List<u8> = []
+                    let data = pointerAt(of, 8) ?? return Value.Bytes(Bytes.of(out))
+                    for i in 0..<wordAt(of, 0) {
+                        out.add(data.offset(i * valueSize + 8).read())
+                    }
+                    return Value.Bytes(Bytes.of(out))
+                }
+                var out: List<Value> = []
+                let data = pointerAt(of, 8) ?? return Value.List(out)
+                for i in 0..<wordAt(of, 0) {
+                    out.add(readValue(data.offset(i * valueSize), item))
+                }
+                return Value.List(out)
+            }
+            Type.Record(fields) -> {
+                var out: List<(String, Value)> = []
+                let data = pointerAt(of, 8) ?? return Value.Record(out)
+                for i in 0..<fields.count {
+                    out.add((fields[i].name, readValue(data.offset(i * entrySize + 16), fields[i].type)))
+                }
+                return Value.Record(out)
+            }
+            Type.Tuple(types) -> {
+                var out: List<Value> = []
+                let data = pointerAt(of, 8) ?? return Value.Tuple(out)
+                for i in 0..<types.count {
+                    out.add(readValue(data.offset(i * valueSize), types[i]))
+                }
+                return Value.Tuple(out)
+            }
+            Type.Variant(cases) -> {
+                let name = nameAt(of)
+                return Value.Variant(name, readBoxed(of, 16, cases.find { c -> c.name == name }?.type))
+            }
+            Type.Enum(_) -> return Value.Enum(nameAt(of))
+            Type.Option(item) -> return Value.Option(readBoxed(of, 0, item))
+            Type.Result(ok, err) -> return if of.read() != 0 { Value.Ok(readBoxed(of, 8, ok)) } else { Value.Err(readBoxed(of, 8, err)) }
+            Type.Flags(_) -> {
+                var names: List<String> = []
+                let data = pointerAt(of, 8) ?? return Value.Flags(names)
+                for i in 0..<wordAt(of, 0) {
+                    names.add(nameAt(data.offset(i * 16)))
+                }
+                return Value.Flags(names)
+            }
+            Type.Own -> return readHandle(of)
+            Type.Borrow -> return readHandle(of)
+            Type.Other(name) -> fail("a value of type $name")
+        }
+    }
+}
+
+unsafe fun readHandle(of: Ptr<u8>): Value =
+    withBlock(8) { b ->
+        unsafe {
+            let out = b.cast<Ptr<Unit>?>()
+            check(wasmtime_component_resource_any_to_host(running.require().context, of.cast<Ptr<Unit>?>().read(), out))
+            let h = out.read()
+            let v = Value.Handle(Int(wasmtime_component_resource_host_type(h)), Int(wasmtime_component_resource_host_rep(h)))
+            wasmtime_component_resource_host_delete(h)
+            v
+        }
+    }
+
+unsafe fun nameAt(p: Ptr<u8>): String = unsafe { textAt(pointerAt(p, 8), wordAt(p, 0)) }
+
+unsafe fun readBoxed(p: Ptr<u8>, at: Int, t: Type?): Value? {
+    unsafe {
+        let q = pointerAt(p, at) ?? return null
+        return readValue(q, t ?? return null)
+    }
+}
+
+// ------------------------------------------------------- reading the types
+
+// The type at `p`, whose memory is freed.
+internal unsafe fun takeType(p: Ptr<u8>): Type {
+    unsafe {
+        let t = readType(Int(p.read()), p.offset(8).cast<Ptr<Unit>?>().read())
+        wasmtime_component_valtype_delete(p)
+        return t
+    }
+}
+
+unsafe fun readType(kind: Int, of: Ptr<Unit>?): Type {
+    let plain = [Type.Bool, Type.S8, Type.S16, Type.S32, Type.S64, Type.U8, Type.U16, Type.U32, Type.U64, Type.F32, Type.F64, Type.Char, Type.String]
+    if kind < plain.count {
+        return plain[kind]
+    }
+    // A name's address and length, whether there is a type, and the type.
+    return withBlock(48) { b ->
+        unsafe {
+            let name = b.cast<Ptr<u8>?>()
+            let size = b.offset(8).cast<u64>()
+            let has = b.offset(16).cast<Bool>()
+            let type = b.offset(24)
+            match kind {
+                13 -> {
+                    wasmtime_component_list_type_element(of, type)
+                    Type.List(takeType(type))
+                }
+                14 -> {
+                    var fields: List<Field> = []
+                    for i in 0..<Int(wasmtime_component_record_type_field_count(of)) {
+                        _ = wasmtime_component_record_type_field_nth(of, c.Size(i), name, size, type)
+                        fields.add(Field(textAt(name.read(), Int(size.read())), takeType(type)))
+                    }
+                    Type.Record(fields)
+                }
+                15 -> {
+                    var items: List<Type> = []
+                    for i in 0..<Int(wasmtime_component_tuple_type_types_count(of)) {
+                        _ = wasmtime_component_tuple_type_types_nth(of, c.Size(i), type)
+                        items.add(takeType(type))
+                    }
+                    Type.Tuple(items)
+                }
+                16 -> {
+                    var cases: List<Case> = []
+                    for i in 0..<Int(wasmtime_component_variant_type_case_count(of)) {
+                        _ = wasmtime_component_variant_type_case_nth(of, c.Size(i), name, size, has, type)
+                        let n = textAt(name.read(), Int(size.read()))
+                        cases.add(Case(n, if has.read() { takeType(type) } else { null }))
+                    }
+                    Type.Variant(cases)
+                }
+                17 -> {
+                    var names: List<String> = []
+                    for i in 0..<Int(wasmtime_component_enum_type_names_count(of)) {
+                        _ = wasmtime_component_enum_type_names_nth(of, c.Size(i), name, size)
+                        names.add(textAt(name.read(), Int(size.read())))
+                    }
+                    Type.Enum(names)
+                }
+                18 -> {
+                    wasmtime_component_option_type_ty(of, type)
+                    Type.Option(takeType(type))
+                }
+                19 -> {
+                    let ok = if wasmtime_component_result_type_ok(of, type) { takeType(type) } else { null }
+                    let err = if wasmtime_component_result_type_err(of, type) { takeType(type) } else { null }
+                    Type.Result(ok, err)
+                }
+                20 -> {
+                    var names: List<String> = []
+                    for i in 0..<Int(wasmtime_component_flags_type_names_count(of)) {
+                        _ = wasmtime_component_flags_type_names_nth(of, c.Size(i), name, size)
+                        names.add(textAt(name.read(), Int(size.read())))
+                    }
+                    Type.Flags(names)
+                }
+                21 -> Type.Own
+                22 -> Type.Borrow
+                23 -> Type.Other("future")
+                24 -> Type.Other("stream")
+                25 -> Type.Other("error-context")
+                _ -> Type.Other("map")
+            }
+        }
+    }
+}
+
+// The function type `of`, under its interface and name.
+internal unsafe fun readFunction(interface: String, name: String, of: Ptr<Unit>?): Function =
+    withBlock(40) { b ->
+        unsafe {
+            let text = b.cast<Ptr<u8>?>()
+            let size = b.offset(8).cast<u64>()
+            let type = b.offset(16)
+            var params: List<Field> = []
+            for i in 0..<Int(wasmtime_component_func_type_param_count(of)) {
+                _ = wasmtime_component_func_type_param_nth(of, c.Size(i), text, size, type)
+                params.add(Field(textAt(text.read(), Int(size.read())), takeType(type)))
+            }
+            let result = if wasmtime_component_func_type_result(of, type) { takeType(type) } else { null }
+            Function(interface, name, params, result)
+        }
+    }
+
+// Whether this package has values of `t`.
+internal fun known(t: Type?): Bool {
+    let x = t ?? return true
+    return match x {
+        Type.List(item) -> known(item)
+        Type.Option(item) -> known(item)
+        Type.Tuple(items) -> items.all { i -> known(i) }
+        Type.Record(fields) -> fields.all { f -> known(f.type) }
+        Type.Variant(cases) -> cases.all { c -> known(c.type) }
+        Type.Result(ok, err) -> known(ok) and known(err)
+        Type.Own -> false
+        Type.Borrow -> false
+        Type.Other(_) -> false
+        _ -> true
+    }
+}
+
+fun ifSmall(v: u64): Int? = if v > u64(LARGEST) { null } else { Int(v) }
