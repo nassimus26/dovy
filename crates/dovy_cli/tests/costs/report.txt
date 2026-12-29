@@ -221,9 +221,9 @@ counted (report.dovy:229)
                              allocation if it is copied or the buffer is full
   total: 4 allocations if, 4 buffer copies if, 1 check always; nothing in a loop
 $ dovy check report.dovy --costs List.map --counts
-List.map (<prelude>:446)
-  448  out.reserve(count)     allocation if the buffer is full, grows with out.count
-  450  out.add(transform(e))  dynamic call always: the function value `transform`, unknown here
+List.map (<prelude>)
+   +2  out.reserve(count)     allocation if the buffer is full, grows with out.count
+   +4  out.add(transform(e))  dynamic call always: the function value `transform`, unknown here
                               allocation if the buffer is full, grows with out.count
-  total: 1 allocation if; in the loop of line 449: 1 allocation if, 1 dynamic call always
+  total: 1 allocation if; in the loop of line +3: 1 allocation if, 1 dynamic call always
   counts and large copies left by this compiler: none
