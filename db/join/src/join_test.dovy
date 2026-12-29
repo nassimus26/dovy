@@ -37,7 +37,7 @@ shared class Stock() : Joins {
     pub fun finish(transaction: String, commit: Bool): Result<Unit, Refused> {
         if deaf > 0 {
             deaf -= 1
-            return Err(Refused("not now"))
+            return Err(Refused("not now", again = true))
         }
         if liar and commit {
             return Err(Refused("stock below zero"))
@@ -288,6 +288,23 @@ test "a participant that breaks its promise is shown, and the transaction can be
     // Said once, however often it was asked.
     said.close()
     assert said.receive() == null
+    joining.close()
+    a.close()
+    db.close()
+}
+
+test "an abort nobody answered is asked for again soon" {
+    let db = Database.open(folder("abort")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let s = Session(db)
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    ok(s, "begin")
+    let id = ok(s, "select * from join_transaction('a')")[0]
+    _ = a.stock.prepare(id, [])
+    a.stock.ignore(3)
+    ok(s, "rollback")
+    soon("a dropped its part") { a.stock.all() == (0, 0) }
     joining.close()
     a.close()
     db.close()

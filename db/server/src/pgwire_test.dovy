@@ -120,6 +120,19 @@ test "a PostgreSQL driver runs typed statements" {
     db.close()
 }
 
+test "a driver can let go of its prepared statements" {
+    let (db, server) = serverFor("deallocate")
+    let raw = rawClient(server)
+    assert simpleQuery(raw, "deallocate all") == "CZ"
+    assert simpleQuery(raw, "DEALLOCATE PREPARE \"_pg3_0\"").startsWith("E")
+    let c = client(server)
+    assert refused(c, "deallocate nothing").contains("[26000]")
+    assert refused(c, "deallocate all") == "ok"
+    _ = raw.close()
+    server.close()
+    db.close()
+}
+
 test "errors carry their SQLSTATE and the connection goes on" {
     let (db, server) = serverFor("errors")
     let c = client(server)

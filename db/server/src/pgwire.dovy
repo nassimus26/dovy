@@ -496,6 +496,10 @@ internal fun binaryParam(raw: Bytes, type: ColumnType?): Datum {
     return Datum.S(raw.decodeUtf8() ?? "")
 }
 
+fun wordsOf(text: String): List<String> = text.replace("\n", " ").replace("\t", " ").replace(";", " ").split(" ").filter({ not it.isEmpty })
+
+fun isDeallocate(text: String): Bool = text.byteCount < 200 and (wordsOf(text).first ?? "").lower() == "deallocate"
+
 // Split a simple query into its statements, at `;` outside quotes.
 pub fun splitStatements(text: String): List<String> {
     var out = List<String>()
@@ -625,6 +629,28 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         wire.send(67, b.toBytes())
     }
 
+    // `deallocate [prepare] name | all`: drivers that keep many statements
+    // prepared send it.
+    fun deallocate(text: String): Result<String, SqlError> {
+        var words = wordsOf(text).drop(1)
+        if words.count > 1 and words[0].lower() == "prepare" {
+            words = words.drop(1)
+        }
+        if words.count != 1 {
+            return Err(SqlError("deallocate takes the name of a prepared statement, or all", "42601"))
+        }
+        let name = words[0]
+        if name.lower() == "all" {
+            statements = Map()
+            return Ok("DEALLOCATE ALL")
+        }
+        let exact = if name.startsWith("\"") and name.endsWith("\"") and name.byteCount > 1 { name.drop(1).dropLast(1) } else { name.lower() }
+        if statements.remove(exact) == null {
+            return Err(SqlError("prepared statement \"$exact\" does not exist", "26000"))
+        }
+        return Ok("DEALLOCATE")
+    }
+
     // `Q`: each statement in turn, until one fails.
     internal fun simple(text: String) {
         let pieces = splitStatements(text)
@@ -633,6 +659,19 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         }
         var failed = false
         for piece in pieces {
+            if isDeallocate(piece) {
+                match deallocate(piece) {
+                    Ok(tag) -> complete(tag)
+                    Err(e)  -> {
+                        fail(e)
+                        failed = true
+                    }
+                }
+                if failed {
+                    break
+                }
+                continue
+            }
             let answered = match cannedAnswer(piece) {
                 Ok(v) -> v
                 Err(e) -> {
@@ -993,7 +1032,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             }
             // A catalog query is answered at `Execute`, with its values.
             let probe = withParams(text, (0..<paramCount(text)).toList().map { _ -> Datum.S("") })
-            if catalog != null and not pieces.isEmpty and cannedAnswer(probe)? != null {
+            if isDeallocate(text) or catalog != null and not pieces.isEmpty and cannedAnswer(probe)? != null {
                 statements[name] = Prepared(null, given, text, true)
                 wire.send(49, Bytes.empty())
                 return Ok(Unit)
@@ -1092,6 +1131,10 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             // Execute: every row (a row limit is not kept between calls).
             let name = r.cstring()
             let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
+            if isDeallocate(portal.prepared.text) {
+                complete(deallocate(portal.prepared.text)?)
+                return Ok(Unit)
+            }
             if portal.prepared.canned {
                 sendRows(portalAnswer(portal)?, portal.formats)
                 return Ok(Unit)
