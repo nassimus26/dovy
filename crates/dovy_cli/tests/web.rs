@@ -104,7 +104,7 @@ const WAIT: [&str; 26] = [
     // A task that computes without a pause lets the page end the program.
     "lazy_scope_ends_first",
 ];
-const PLAIN: [&str; 24] = [
+const PLAIN: [&str; 26] = [
     "float_text",
     "append_parts",
     "string_append",
@@ -123,6 +123,8 @@ const PLAIN: [&str; 24] = [
     "collections_weak_cache",
     "close_failure",
     "cast_failure",
+    "stack_trace",
+    "optimize",
     "json",
     "regex",
     "tensor_half",
@@ -193,6 +195,14 @@ fn check(dir: &Path, name: &str, parks: bool, wrong: &mut Vec<String>) {
         let o = node("run.mjs", &[out.with_extension("js").to_str().unwrap()], parks);
         let (got, err) = (text(&o.stdout), text(&o.stderr));
         let failed = run.join(format!("{name}.fail")).exists();
+        if failed {
+            // The message and the trace.
+            let want = std::fs::read_to_string(run.join(format!("{name}.fail"))).unwrap();
+            let err = err.replace(&format!("{}/", run.display()), "");
+            if !err.starts_with(&want) {
+                wrong.push(format!("{name} (parks: {parks}): not the trace\n{want}but\n{err}"));
+            }
+        }
         if got != want || (!failed && o.status.code() != Some(status)) {
             wrong.push(format!("{name} (parks: {parks}): {:?}\n{got}{err}", o.status.code()));
         } else if o.status.success() && !err.ends_with("leaked 0\n") {

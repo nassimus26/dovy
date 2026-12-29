@@ -63,7 +63,7 @@ fn run(dir: &Path, program: &Path, args: &[&str], input: Option<&Path>) -> Outpu
 }
 
 /// Programs of `tests/conformance/run`, one for each part of the runtime.
-const PROGRAMS: [&str; 27] = [
+const PROGRAMS: [&str; 28] = [
     "strings",
     "string_api",
     "sort_strings",
@@ -75,6 +75,7 @@ const PROGRAMS: [&str; 27] = [
     "cycles",
     "close_failure",
     "cast_failure",
+    "stack_trace",
     "json",
     "regex",
     "sort_radix",
@@ -154,6 +155,14 @@ fn check(dir: &Path, programs: &[&str]) {
         let o = run(dir, &out, &[], input.is_file().then_some(&input));
         let got = text(&o.stdout);
         let failed = suite.join(format!("{name}.fail")).exists();
+        if failed {
+            // The message and the trace.
+            let want = std::fs::read_to_string(suite.join(format!("{name}.fail"))).unwrap();
+            let err = text(&o.stderr).replace(&format!("{}/", suite.display()), "");
+            if !err.starts_with(&want) {
+                wrong.push(format!("{name}: not the trace\n{want}but\n{err}"));
+            }
+        }
         if got != want || (!failed && o.status.code() != Some(status)) {
             wrong.push(format!("{name}: {:?}\n{got}{}", o.status.code(), text(&o.stderr)));
         }

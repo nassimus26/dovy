@@ -1507,6 +1507,7 @@ pub extern "C" fn dovy_rt_once_failed(o: W) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_once_failure(o: W) -> W {
     rc::dovy_rt_retain(once(o).value);
+    crate::fail::seal(once(o).value);
     once(o).value
 }
 

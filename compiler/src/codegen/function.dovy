@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, PROVED, localPlace, textOf, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -212,6 +212,8 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
     var next: Int = 0
     // The handler of failures the statement being generated raises.
     var unwind: Int? = null
+    // The place in the source of the statement being generated.
+    var at: Loc = func.loc
     // The hidden parameter an aggregate result is written through.
     var sret: String? = null
     // The label of the block being generated.
@@ -297,6 +299,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if loc.line != 0 {
             let scope = if loc.file == func.loc.file then sp else m.fileScope(sp, loc.file)
             dbg = m.loc(scope, loc.line, loc.col)
+            at = loc
         }
     }
 
@@ -784,14 +787,36 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let ok = label()
         termLine("br i1 $failed, label %$bad, label %$ok, !prof !${m.unlikely}")
         start(bad)
+        passed(failure)
         raise(failure)
         start(ok)
+    }
+
+    // WebAssembly has no stack to walk: a failure collects its trace (20.4)
+    // on its way out, each function it passes through adding where it
+    // called. The prelude's code and glue add nothing.
+    fun passed(failure: String) {
+        if m.arch != Arch.Wasm32 or func.abi != Abi.Dovy or at.file >= m.program.files.count {
+            return
+        }
+        let display = m.program.files[at.file].display
+        if textOf(display) == "<prelude>" {
+            return
+        }
+        let path = m.text(".file${at.file}", display)
+        let name = m.text(".name$index", func.name)
+        m.runtime("dovy_rt_passed", ["ptr", "ptr", "ptr", "i32"], null, true)
+        emit("call void @dovy_rt_passed(ptr $failure, ptr $name, ptr $path, i32 ${at.line}) #2")
     }
 
     // What the runtime needs to make a failure: the site, then this
     // frame's frame pointer and this function's index, for the trace.
     fun siteArgs(site: Int): String {
         let len = (m.program.data[site].byteCount - 1) / 2
+        if m.arch == Arch.Wasm32 {
+            // No frame to start from, but the name of the function.
+            return "ptr ${m.dataName(site)}, i64 $len, ptr ${m.text(".name$index", func.name)}, i32 0"
+        }
         let fp = ins("call ptr @llvm.frameaddress.p0(i32 0)")
         // A quick part the build cache keeps reads the index from the
         // table object, where the function is today.

@@ -201,6 +201,9 @@ fn sym(s: &str) -> String {
     out
 }
 
+/// The file name of the prelude (`dovy_hir::PRELUDE`).
+const PRELUDE: &str = "<prelude>";
+
 /// Bytes as an LLVM string constant.
 fn bytes_const(bytes: &[u8]) -> String {
     let mut out = String::from("c\"");
@@ -530,6 +533,14 @@ impl<'p> Module<'p> {
         let id = self.md(format!("!DILocation(line: {line}, column: {col}, scope: !{sp})"));
         self.locs.insert((sp, line, col), id);
         id
+    }
+
+    /// The C string `text`, as the constant `name`.
+    fn text(&mut self, name: &str, text: &str) -> String {
+        let bytes = [text.as_bytes(), &[0]].concat();
+        let line = format!("@{name} = private unnamed_addr constant [{} x i8] {}", bytes.len(), bytes_const(&bytes));
+        self.declare(name, line);
+        format!("@{name}")
     }
 
     fn declare(&mut self, symbol: &str, line: String) {
@@ -1166,6 +1177,8 @@ struct FnGen<'m, 'p> {
     sp: usize,
     /// The handler of failures the statement being generated raises.
     unwind: Option<BlockId>,
+    /// The place in the source of the statement being written.
+    at: Loc,
     /// The hidden parameter an aggregate result is written through.
     sret: Option<String>,
     c_plan: Option<cabi::Plan>,
@@ -1305,6 +1318,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             dbg,
             sp,
             unwind: None,
+            at: func.loc,
             sret: None,
             c_plan,
             cur: String::new(),
@@ -1369,6 +1383,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn set_loc(&mut self, loc: Loc) {
         if loc.line != 0 {
+            self.at = loc;
             let scope = if loc.file == self.func.loc.file { self.sp } else { self.m.file_scope(self.sp, loc.file) };
             self.dbg = self.m.loc(scope, loc.line, loc.col);
         }
@@ -1867,14 +1882,41 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let (bad, ok) = (self.label(), self.label());
         self.term_line(format!("br i1 {failed}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
         self.start(&bad);
+        self.passed(failure);
         self.raise(failure);
         self.start(&ok);
+    }
+
+    /// WebAssembly has no stack to walk: a failure collects its trace (20.4)
+    /// on its way out, each function it passes through adding where it
+    /// called. The prelude's code and glue add nothing.
+    fn passed(&mut self, failure: &str) {
+        if self.m.arch != cabi::Arch::Wasm32 || self.func.abi != Abi::Dovy {
+            return;
+        }
+        let Some(file) = self.m.program.files.get(self.at.file as usize) else { return };
+        if file.display == PRELUDE {
+            return;
+        }
+        let path = self.m.text(&format!(".file{}", self.at.file), &file.display);
+        let name = self.name_text();
+        self.m.runtime("dovy_rt_passed", &["ptr", "ptr", "ptr", "i32"], None, true);
+        self.emit(format!("call void @dovy_rt_passed(ptr {failure}, ptr {name}, ptr {path}, i32 {}) #2", self.at.line));
+    }
+
+    /// This function's name, as a C string.
+    fn name_text(&mut self) -> String {
+        self.m.text(&format!(".name{}", self.index), &self.func.name)
     }
 
     /// What the runtime needs to make a failure: the site, then this
     /// frame's frame pointer and this function's index, for the trace.
     fn site_args(&mut self, site: Site) -> String {
         let len = self.m.program.data[site.0 as usize].len();
+        if self.m.arch == cabi::Arch::Wasm32 {
+            // No frame to start from, but the name of the function.
+            return format!("ptr @.d{}, i64 {len}, ptr {}, i32 0", site.0, self.name_text());
+        }
         let fp = self.ins("call ptr @llvm.frameaddress.p0(i32 0)".into());
         format!("ptr @.d{}, i64 {len}, ptr {fp}, i32 {}", site.0, self.index)
     }

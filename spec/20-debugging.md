@@ -56,6 +56,8 @@ failure: index 12 out of range for list of 10 elements
 
 A failure prints the stack of its fiber followed by the stack where the task was started. Traces are symbolized from the debug file, so release binaries shipped without symbols can still be decoded afterwards.
 
+A WebAssembly program, which cannot read its engine's stack, prints the same trace, in a release too: a failure collects it on its way out, one place for each function it leaves. So the trace of a failure that `catchFailure` gives ends where it was caught.
+
 ## 20.5 REPL and hot reload
 
 - `dovy repl` can attach to a paused program and evaluate expressions in the current frame.

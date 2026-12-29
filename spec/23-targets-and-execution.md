@@ -161,7 +161,7 @@ This lets a team write validation, models and business rules once and run them o
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
-- Not yet: typed bindings to browser APIs, `import js`, stack traces (a failure gives the place it was raised), workers.
+- Not yet: typed bindings to browser APIs, `import js`, workers.
 
 ### On the server and at the edge
 
@@ -178,7 +178,7 @@ This lets a team write validation, models and business rules once and run them o
 - C code for WebAssembly needs wasi-libc: `apt install wasi-libc` on Debian and Ubuntu, or the `sysroot` of wasi-sdk, in `~/.dovy/toolchains/wasm32-wasi/sysroot` or where `DOVY_SYSROOT_WASM32_WASI` says. A program with no C needs none.
 - `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
 - Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
-- Not yet: components and `import wit`, tasks that take turns, sockets and HTTP, `crypto`, stack traces. File permissions are not in preview 1.
+- Not yet: components and `import wit`, tasks that take turns, sockets and HTTP, `crypto`. File permissions are not in preview 1.
 
 ### Hosting WebAssembly from Dovy
 

@@ -249,6 +249,14 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         return id
     }
 
+    // The text whose UTF-8 is `word`, as the constant C string `name`.
+    pub fun text(name: String, word: String): String {
+        var bytes = bytesOfHex(word)
+        bytes.add(0)
+        declare(name, "@$name = private unnamed_addr constant [${bytes.count} x i8] ${bytesConst(bytes)}")
+        return "@$name"
+    }
+
     pub fun declare(symbol: String, line: String) {
         if not decls.containsKey(symbol) {
             decls[symbol] = line
