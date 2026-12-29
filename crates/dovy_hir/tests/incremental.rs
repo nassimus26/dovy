@@ -42,6 +42,30 @@ fn programs() -> Vec<(String, String)> {
     out
 }
 
+/// A component whose `expose { }` block, in its body, declares members of
+/// its type (30.2), and a body that uses them.
+const EXPOSED: &str = r#"annotation View on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        call.proceed()
+    }
+}
+
+@View
+fun Clock(n: Int): Unit {
+    expose {
+        fun twice(n: Int): Int = n * 2
+        let now: Int = n
+    }
+    print(n)
+}
+
+fun sum(c: Clock): Int = c.now + c.twice(1)
+
+fun main() {
+    Clock(1)
+}
+"#;
+
 /// A program whose bodies read many facts other bodies infer: result
 /// types, constants and the field types a constructor infers.
 const INFERRED: &str = r#"const limit = 10
@@ -715,6 +739,14 @@ fn a_member_used_without_its_name_checks_its_users_again() {
             "trait Sink {\n    fun put(x: Int)\n}\n\nfun feed(s: any Sink) {\n    s.put(1)\n}\n\nfun main() {\n    feed { print(it + 1) }\n}\n",
             "put(x: Int)",
             "put(x: String)",
+        ),
+        ("a member an `expose` block declares", EXPOSED, "let now: Int", "let then: Int"),
+        ("the type of a member an `expose` block declares", EXPOSED, "let now: Int", "let now: Int?"),
+        (
+            "the result of a function an `expose` block declares",
+            EXPOSED,
+            "fun twice(n: Int): Int",
+            "fun twice(n: Int): Int?",
         ),
         (
             "`==` of values",

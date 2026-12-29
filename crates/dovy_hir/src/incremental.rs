@@ -886,12 +886,14 @@ fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
     (shape.finish(), headers)
 }
 
-/// What the first pass reads of a body: whether there is one, and whether
-/// its result type is inferred.
-fn body_shape(n: &SyntaxNode) -> (bool, Option<bool>) {
+/// What the first pass reads of a body: whether there is one, whether its
+/// result type is inferred, and what an `expose { }` block at its top
+/// declares, which are members of a type (30.2).
+fn body_shape(n: &SyntaxNode) -> (bool, Option<bool>, Option<String>) {
     let eq = n.children_with_tokens().any(|t| t.kind() == EQ);
     let first = n.children().next().map(|c| c.kind() == BLOCK);
-    (eq, first)
+    let exposed = n.parent().and_then(|f| crate::collect::exposed_of(&f)).map(|e| format!("{:?}", e.members));
+    (eq, first, exposed)
 }
 
 /// The text of a clause as the messages of its callers show it, spaces
@@ -989,11 +991,7 @@ fn items_fingerprint(files: &[Parse]) -> u64 {
                     walk.skip_subtree();
                 }
                 NodeOrToken::Node(n) if is_body(&n) => {
-                    // What the first pass reads of a body: whether there is
-                    // one, and whether its result type is inferred.
-                    let eq = n.children_with_tokens().any(|t| t.kind() == EQ);
-                    let first = n.children().next().map(|c| c.kind() == BLOCK);
-                    (eq, first).hash(&mut h);
+                    body_shape(&n).hash(&mut h);
                     walk.skip_subtree();
                 }
                 // The tree's shape too: the same tokens can parse into other

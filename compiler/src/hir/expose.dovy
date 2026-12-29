@@ -111,6 +111,17 @@ internal fun exposedOf(tree: Tree, decl: Int): ExposeBlock? {
     return null
 }
 
+// What the `expose { }` block of `decl` declares, as one text, or none:
+// what the first pass reads of its body.
+pub fun exposedText(tree: Tree, decl: Int): String {
+    let e = exposedOf(tree, decl) ?? return ""
+    var out = " expose ${e.problem}"
+    for m in e.members {
+        out = "$out|${m.fn} ${m.name}(${m.paramNames.join(",")}:${m.paramTypes.join(",")}):${m.ty}"
+    }
+    return out
+}
+
 // The text of the handle type of the component `name`: a class with a
 // field for each exposed member and a method for each exposed function.
 internal fun viewTypeText(name: String, members: List<ExposedMember>): String {

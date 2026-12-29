@@ -26,7 +26,7 @@
 
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, ERROR}
-import hir.{Within, Form, sameForm, Collected, Program, AdtDef, TraitDef, Layout, Problem, FieldDef, collectedWith, isDifferentiable, oneLine, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
+import hir.{Within, Form, sameForm, Collected, Program, AdtDef, TraitDef, Layout, Problem, FieldDef, collectedWith, isDifferentiable, exposedText, oneLine, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_TEST, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_SETTER, SOURCE_LAZY_FIELD, FuncKind}
 
 // What checking one function produced, and what it read to produce it.
 internal class Cached(internal key: String, internal start: Int, internal body: Body) {
@@ -569,12 +569,13 @@ fun isFunBody(tree: Tree, n: Int): Bool {
     return p >= 0 and (tree.kinds[p] == Kind.FUN_DECL or tree.kinds[p] == Kind.PROPERTY)
 }
 
-// What the first pass reads of a body: whether there is one, and whether
-// its result type is inferred.
+// What the first pass reads of a body: whether there is one, whether its
+// result type is inferred, and what an `expose { }` block at its top
+// declares, which are members of a type (30.2).
 fun bodyShape(tree: Tree, n: Int): String {
     let first = tree.firstNode(n)
     let eq = tree.token(n, Kind.EQ) >= 0
-    return "B${if eq then 1 else 0}${if first < 0 then 2 else if tree.kinds[first] == Kind.BLOCK then 1 else 0} "
+    return "B${if eq then 1 else 0}${if first < 0 then 2 else if tree.kinds[first] == Kind.BLOCK then 1 else 0}${exposedText(tree, tree.parents[n])} "
 }
 
 fun nameAt(tree: Tree, n: Int): String {
@@ -810,10 +811,7 @@ internal fun itemsFingerprint(files: List<Tree>, layout: Layout): String {
                 if tree.kinds[parent] == Kind.FUN_DECL and isDifferentiable(tree, parent) {
                     out.append("D:${tree.textOf(at)} ")
                 } else {
-                    let first = tree.firstNode(at)
-                    let eq = tree.token(at, Kind.EQ) >= 0
-                    let block = first >= 0 and tree.kinds[first] == Kind.BLOCK
-                    out.append("B${if eq then 1 else 0}${if first < 0 then 2 else if block then 1 else 0} ")
+                    out.append(bodyShape(tree, at))
                 }
                 at = tree.afters[at]
                 continue
