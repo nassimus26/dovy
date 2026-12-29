@@ -1593,11 +1593,23 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // Delete the row `id`; whether it was there.
     pub fun delete(kv: any Kv, id: Int): Result<Bool, DbError> {
         if storage == Storage.Rows {
-            let key = keyOf("", id)
-            if kv.kvGet(key)? == null {
+            let at = keyOf("", id)
+            if key < 0 {
+                if kv.kvGet(at)? == null {
+                    return Ok(false)
+                }
+                kv.kvDelete(at)?
+                return Ok(true)
+            }
+            let found = kv.kvGetAll([at, movedKey(id)])?
+            if found[0] == null {
                 return Ok(false)
             }
-            kv.kvDelete(key)?
+            kv.kvDelete(at)?
+            // Where an earlier row with this id went is not where this one is.
+            if found[1] != null {
+                kv.kvDelete(movedKey(id))?
+            }
             return Ok(true)
         }
         let delta = keyOf("d/", id)
@@ -1641,6 +1653,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 }
                 kv.kvDelete(at)?
                 kv.kvPut(movedKey(id), beKey(now))?
+                // A row is where it came to, wherever one with that id went.
+                if kv.kvGet(movedKey(now))? != null {
+                    kv.kvDelete(movedKey(now))?
+                }
             }
             kv.kvPut(keyOf("", now), row)?
             return Ok(now)

@@ -1237,6 +1237,16 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun runNow(statement: Statement, params: List<Datum>, ready: Ready?): Result<ResultSet, SqlError> {
         match statement {
+            Statement.Begin(_) | Statement.Savepoint(_) | Statement.Release(_) -> {
+                // A savepoint made here would keep what the statement that
+                // failed had written.
+                if failed {
+                    return Err(ABORTED)
+                }
+            }
+            else -> {}
+        }
+        match statement {
             Statement.Query(select) -> {
                 if ready != null {
                     let found = self.byKey(ready, select, params)
@@ -1819,6 +1829,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
 
     internal fun inTxn(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         forgetViews()
+        // What an `insert` that failed had taken is given to nobody.
+        self.ahead = Map()
+        self.rowsLeft = 0
         let done = permitted(t, statement, params)?
         match statement {
             // A role may take its own rights away, which is checked there.
@@ -2208,7 +2221,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 continue
             }
             validateRow(t, name, tbl, checked, values)?
-            let clash = if together { held.clash(checked, at) } else { clashOf(t, name, checked, values, null)? }
+            let clash = if together { held.clash(checked, at, conflict?.columns ?? []) } else { clashOf(t, name, checked, values, null, wanted = conflict?.columns ?? [])? }
             if clash != null {
                 let (key, existing) = clash
                 let c = conflict ?? return Err(SqlError("duplicate key value violates unique constraint \"${key.name}\"", "23505"))
@@ -3605,6 +3618,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                         else -> return Err(SqlError("setval takes an integer", "22023"))
                     }
                     let (start, step) = sequenceOf(t, seq)?
+                    self.ahead.remove(seq)
                     holdSequence(t, seq)?
                     _ = lift(catalog.redefine(t, seq, sequenceDefinition(start, step)))?
                     lift(t.kvPut("N/$seq".bytes(), "$v".bytes()))?
@@ -3692,7 +3706,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let raw = lift(t.kvGet(key))?
         var next = start
         if raw != null {
-            next = ((raw.decodeUtf8() ?? "").toInt() ?? (start - step)) + step
+            let last = (raw.decodeUtf8() ?? "").toInt() ?? (start - step)
+            next = last.checkedAdd(step) ?? {
+                let end = if step > 0 { "maximum" } else { "minimum" }
+                return Err(SqlError("nextval: reached $end value of sequence \"$name\" ($last)", "2200H"))
+            }
         }
         lift(t.kvPut(key, "$next".bytes()))?
         currvals[name] = next
@@ -3753,7 +3771,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 let before = want.next - want.step
                 let last = if raw == null { before } else { (raw.decodeUtf8() ?? "").toInt() ?? before }
                 if (f64(last) + f64(want.step) * f64(count)).abs() > 9.2e18 {
-                    return Err(DbError(DbErrorKind.Schema, "nextval: \"$name\" has reached its last value", "2200H"))
+                    // The last ones are taken one at a time, by `nextval`.
+                    return Ok(Unit)
                 }
                 kv.kvPut(key, "${last + want.step * count}".bytes())?
                 out.set(last + want.step)
@@ -4318,7 +4337,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     // The unique key of `values` that another row holds, with that row's id.
-    internal fun clashOf(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>, own: Int?, before: List<Datum>? = null): Result<(UniqueKey, Int)?, SqlError> {
+    internal fun clashOf(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>, own: Int?, before: List<Datum>? = null, wanted: List<String> = []): Result<(UniqueKey, Int)?, SqlError> {
+        var other: (UniqueKey, Int)? = null
         for (k, cols) in checked.keys {
             let key = checked.entryOf(k, pick(values, cols)) ?? continue
             // A key that the row `own`, which is locked, keeps is its own:
@@ -4333,10 +4353,14 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             let at = lift(t.kvGet(key.key))? ?? continue
             let id = key.holder(at)
             if id != own {
-                return Ok((k, id))
+                // The key that `on conflict` names counts before the others.
+                if wanted.isEmpty or sameNames(k.columns, wanted) {
+                    return Ok((k, id))
+                }
+                other = other ?? (k, id)
             }
         }
-        return Ok(null)
+        return Ok(other)
     }
 
     internal fun putKeys(t: any Kv, name: String, checked: Checked, values: List<Datum>, id: Int, before: List<Datum>? = null): Result<Unit, SqlError> {
@@ -4697,6 +4721,8 @@ internal fun both<T>(a: List<T>, b: List<T>): List<T> {
     out.addAll(b)
     return out
 }
+
+lazy let ABORTED = SqlError("current transaction is aborted, commands ignored until end of transaction block", "25P02")
 
 // How many rows are read by the ids an index names rather than all by a scan.
 const NAMED_ROWS: Int = 1000

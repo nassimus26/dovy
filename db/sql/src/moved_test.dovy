@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rows kept by their key whose key changes and comes back, sequences at
+// their end, and the key that `on conflict` names.
+
+import dovydb.*
+
+test "a row whose key left and came back is deleted for good" {
+    let db = open("moved_back")
+    let s = Session(db)
+    ok(s, "create table a (id bigint primary key, n int)")
+    ok(s, "insert into a values (1, 1), (5, 5)")
+    ok(s, "update a set id = 2 where id = 1")
+    ok(s, "update a set id = 1 where id = 2")
+    assert q(s, "select id, n from a order by id") == ["1|1", "5|5"]
+    ok(s, "delete from a where id = 1")
+    // Finds nothing, and ends.
+    assert timeout(20s) { s.execute("update a set n = 9 where id = 1") }?.ok()?.tag == "UPDATE 0"
+    ok(s, "insert into a values (1, 7)")
+    ok(s, "update a set n = n + 1 where id = 1")
+    assert q(s, "select id, n from a order by id") == ["1|8", "5|5"]
+    ok(s, "update a set id = 5 where id = 1 and false")
+    assert code(s, "update a set id = 5 where id = 1") == "23505"
+    assert s.checkIntegrity().ok() == []
+    db.close()
+}
+
+test "a sequence gives its last numbers, then says that it is at its end" {
+    let db = open("sequence_end")
+    let s = Session(db)
+    ok(s, "create sequence q")
+    assert q(s, "select nextval('q')") == ["1"]
+    ok(s, "select setval('q', 9223372036854775804)")
+    assert q(s, "select nextval('q')") == ["9223372036854775805"]
+    assert q(s, "select nextval('q')") == ["9223372036854775806"]
+    assert q(s, "select nextval('q')") == ["9223372036854775807"]
+    assert code(s, "select nextval('q')") == "2200H"
+    // Back to a lower one, also after numbers were taken ahead.
+    ok(s, "select setval('q', 10)")
+    assert q(s, "select nextval('q')") == ["11"]
+    ok(s, "select setval('q', 3)")
+    assert q(s, "select nextval('q')") == ["4"]
+    db.close()
+}
+
+test "on conflict acts on the row of the key it names" {
+    let db = open("conflict_named")
+    let s = Session(db)
+    ok(s, "create table a (id bigint primary key, u int unique, n int)")
+    ok(s, "insert into a values (1, 10, 0), (2, 20, 0)")
+    ok(s, "insert into a values (1, 20, 5) on conflict (u) do update set n = excluded.n")
+    assert q(s, "select id, n from a order by id") == ["1|0", "2|5"]
+    ok(s, "insert into a values (1, 20, 6) on conflict (id) do update set n = excluded.n")
+    assert q(s, "select id, n from a order by id") == ["1|6", "2|5"]
+    ok(s, "insert into a values (3, 30, 1), (1, 20, 7) on conflict (u) do update set n = excluded.n")
+    assert q(s, "select id, n from a order by id") == ["1|6", "2|7", "3|1"]
+    assert code(s, "insert into a values (1, 40, 5) on conflict (u) do nothing") == "23505"
+    db.close()
+}
