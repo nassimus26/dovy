@@ -562,6 +562,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     let word = program.ptr_bytes as usize;
     for (vt, id) in program.vtables.iter().zip(&cx.vtables).take(if primary { usize::MAX } else { 0 }) {
         let mut desc = DataDescription::new();
+        desc.set_align(word as u64);
         let first = VTABLE_HEADER_WORDS as usize;
         let mut bytes = vec![0u8; word * (first + vt.funcs.len())];
         let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
@@ -582,6 +583,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     }
     for (info, id) in program.type_infos.iter().zip(&cx.type_infos).take(if primary { usize::MAX } else { 0 }) {
         let mut desc = DataDescription::new();
+        desc.set_align(word as u64);
         // Drop, trace, flags, close, parent: the runtime's `TypeInfo`; then
         // the method table of a class in a hierarchy.
         let first = dovy_mir::TYPE_INFO_WORDS as usize;

@@ -42,6 +42,8 @@ mod record;
 mod sampler;
 mod seal;
 mod search;
+#[cfg(windows)]
+mod stacks_windows;
 mod stats;
 mod sys;
 mod unwind;
@@ -2997,7 +2999,7 @@ mod trace {
 
     /// Whether the return address `ret` is in Dovy code.
     #[cfg(windows)]
-    fn is_dovy(ret: usize) -> bool {
+    pub fn is_dovy(ret: usize) -> bool {
         tables().any(|t| t.function_at(ret.wrapping_sub(1)).is_some())
     }
 

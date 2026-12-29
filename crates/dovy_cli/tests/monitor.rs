@@ -5,8 +5,9 @@
 //! that runs: its figures, its fibers' stacks, and the three profilers,
 //! which must find where the program spends its time, waits and allocates.
 
-#![cfg(any(target_os = "macos", target_os = "linux"))]
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
+use std::env::consts::EXE_SUFFIX;
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -75,7 +76,7 @@ fn dovy() -> Command {
 }
 
 fn build(source: &Path, name: &str) -> PathBuf {
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}{EXE_SUFFIX}"));
     let built = dovy().arg("build").arg(source).arg("-o").arg(&out).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     out
@@ -376,6 +377,7 @@ fun main(args: List<String>) {
 #[test]
 fn the_flight_recorder_follows_the_manifest() {
     let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorder-settings");
+    let looked = format!("looked{EXE_SUFFIX}");
     let _ = std::fs::remove_dir_all(&app);
     std::fs::create_dir_all(app.join("src")).unwrap();
     std::fs::write(
@@ -394,9 +396,9 @@ fn the_flight_recorder_follows_the_manifest() {
             format!("[package]\nname = \"looked\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
         )
         .unwrap();
-        let built = dovy().args(["build", "-o", "looked"]).current_dir(&app).output().unwrap();
+        let built = dovy().args(["build", "-o", &looked]).current_dir(&app).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        let mut c = Command::new(app.join("looked"));
+        let mut c = Command::new(app.join(&looked));
         c.env_remove("DOVY_FLIGHT_RECORDER").stdout(Stdio::piped());
         if let Some(v) = env {
             c.env("DOVY_FLIGHT_RECORDER", v);
@@ -444,6 +446,7 @@ fn the_flight_recorder_follows_the_manifest() {
 #[test]
 fn a_program_is_built_without_the_monitor_when_asked() {
     let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("monitor-setting");
+    let quiet = format!("quiet{EXE_SUFFIX}");
     let _ = std::fs::remove_dir_all(&app);
     std::fs::create_dir_all(app.join("src")).unwrap();
     std::fs::write(app.join("src/main.dovy"), "fun main() {\n    print(\"started\")\n    sleep(60s)\n}\n").unwrap();
@@ -456,10 +459,10 @@ fn a_program_is_built_without_the_monitor_when_asked() {
             format!("[package]\nname = \"quiet\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
         )
         .unwrap();
-        let built = dovy().args(["build", "--release", "-o", "quiet"]).current_dir(&app).output().unwrap();
+        let built = dovy().args(["build", "--release", "-o", &quiet]).current_dir(&app).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        let size = std::fs::metadata(app.join("quiet")).unwrap().len();
-        let mut c = Command::new(app.join("quiet"));
+        let size = std::fs::metadata(app.join(&quiet)).unwrap().len();
+        let mut c = Command::new(app.join(&quiet));
         c.env_remove("DOVY_DIAGNOSTICS").stdout(Stdio::piped());
         let mut child = Running(c.spawn().unwrap());
         let mut line = String::new();

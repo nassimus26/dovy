@@ -30,7 +30,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Memory straight from the system: where the walk runs in the program
 /// itself, its other threads stand still and may hold the allocator's lock.
-mod pages {
+pub(crate) mod pages {
     #[cfg(unix)]
     pub fn get(bytes: usize) -> *mut u8 {
         use core::ffi::{c_int, c_void};
@@ -554,16 +554,28 @@ impl Walk {
         let start = self.step(0, Kind::Said(Label::Start));
         self.from = start;
         self.words(s.record.0, s.record.1, true);
+        #[cfg(windows)]
+        let s = &match running.iter().find(|r| s.sp == 0 && r.fiber as u64 == s.id && r.high > r.sp) {
+            // It runs: its stack is its thread's.
+            Some(r) => fiber::Stack { low: r.sp, high: r.high, ..*s },
+            None => *s,
+        };
         if s.high <= s.low {
             return;
         }
-        let (mut sp, mut fp) = (s.sp, s.fp);
+        let mut sp = s.sp;
+        #[cfg(not(windows))]
+        let mut fp = s.fp;
         let mut now = None;
         if sp == 0 {
             // It runs: where it was a moment ago.
             now = running.iter().find(|r| r.fiber as u64 == s.id && r.sp >= s.low && r.sp < s.high);
             if let Some(at) = now {
-                (sp, fp) = (at.sp, at.fp);
+                sp = at.sp;
+                #[cfg(not(windows))]
+                {
+                    fp = at.fp;
+                }
             }
         }
         // The stack above the first page from the top that is not there.
@@ -573,6 +585,30 @@ impl Walk {
         }
         let low = low.max(s.low);
         let mut frames = Grow::new();
+        #[cfg(windows)]
+        if sp >= low && sp != 0 {
+            let mut r = s.registers;
+            if let Some(at) = now {
+                (r.pc, r.sp, r.general) = (at.pc - 1, at.sp, at.registers);
+            }
+            // In a copy with room after it: the unwinder reads what a
+            // function saved without a look at where the stack ends.
+            let bytes = s.high - r.sp;
+            let copy = pages::get(bytes + 4096);
+            if !copy.is_null() {
+                // SAFETY: the words from `low` on can be read, and stay as
+                // they are while the carriers stand.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(r.sp as *const u8, copy, bytes);
+                    crate::stacks_windows::unwind(&r, s.high, copy as usize, &mut |at, ret| {
+                        frames.push((at, ret));
+                        true
+                    });
+                    pages::put(copy, bytes + 4096);
+                }
+            }
+        }
+        #[cfg(not(windows))]
         if sp >= low && sp != 0 {
             // SAFETY: the words from `low` on can be read.
             unsafe {
@@ -794,6 +830,18 @@ impl Walk {
         }
     }
 
+    /// Give back the marks; the rest gives itself back.
+    #[cfg(windows)]
+    fn done(&mut self) {
+        let bytes = (self.known.len * MARKS).max(1);
+        for marks in [self.free, self.reached] {
+            if !marks.is_null() {
+                // SAFETY: from `pages::get`, and no longer used.
+                unsafe { pages::put(marks, bytes) };
+            }
+        }
+    }
+
     fn new() -> Walk {
         Walk {
             chunks: Table::new(),
@@ -883,7 +931,31 @@ fn globals(f: &mut dyn FnMut(usize, usize)) {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn globals(f: &mut dyn FnMut(usize, usize)) {
+    unsafe extern "C" {
+        #[link_name = "__ImageBase"]
+        static IMAGE: u8;
+    }
+    // SAFETY: the headers of this executable, which every image starts with.
+    unsafe {
+        let base = &raw const IMAGE as usize;
+        let word = |at: usize| (at as *const u32).read_unaligned() as usize;
+        let headers = base + word(base + 0x3c);
+        let count = word(headers + 4) >> 16;
+        let sections = headers + 24 + (word(headers + 20) & 0xffff);
+        for i in 0..count {
+            let at = sections + i * 40;
+            // IMAGE_SCN_MEM_WRITE.
+            if word(at + 36) >> 31 != 0 {
+                let low = base + word(at + 12);
+                f(low, low + word(at + 8));
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn globals(_: &mut dyn FnMut(usize, usize)) {}
 
 /// Answer the request `heap` of the tool at the descriptor `fd`, from a copy
@@ -913,7 +985,7 @@ pub(crate) fn answer(fd: core::ffi::c_int, out: &mut Text) -> bool {
         unsafe { syscall(CLONE, 17usize, 0usize, 0usize, 0usize, 0usize) as c_int }
     }
     crate::trace::find_code();
-    let mut places = [const { Place { fiber: 0, sp: 0, fp: 0, pc: 0, registers: [0; 31] } }; 64];
+    let mut places = [const { Place { fiber: 0, sp: 0, fp: 0, high: 0, pc: 0, registers: [0; 31] } }; 64];
     let mut copied = |last: bool| {
         // SAFETY: the copy's only thread is this one. It takes no lock that
         // another may have held and uses only memory of its own
@@ -968,6 +1040,22 @@ pub(crate) fn answer(fd: core::ffi::c_int, out: &mut Text) -> bool {
     }
     out.push(b"!no copy of the process can be made to look at its heap (too little memory, or too many processes)\n");
     false
+}
+
+/// Answer the request `heap` of a tool. The system makes no copy of a
+/// process here: the walk runs in the program itself, whose carriers stand
+/// still until it is done.
+#[cfg(windows)]
+pub(crate) fn answer(out: &mut Text) {
+    crate::trace::find_code();
+    let mut places = [const { Place { fiber: 0, sp: 0, fp: 0, high: 0, pc: 0, registers: [0; 31] } }; 64];
+    let mut walk = Walk::new();
+    let (whole, pause) = crate::sampler::still(&mut places, |running, since| {
+        let whole = walk.all(running);
+        (whole, sys::now().saturating_sub(since))
+    });
+    walk.write(pause, whole, out);
+    walk.done();
 }
 
 /// Whether this process is the copy made to look at the heap: a thread the

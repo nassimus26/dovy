@@ -46,6 +46,8 @@ pub(crate) struct Place {
     pub fiber: usize,
     pub sp: usize,
     pub fp: usize,
+    /// Where its stack ends, on Windows; 0 elsewhere.
+    pub high: usize,
     /// The place of its code, as a return address.
     pub pc: usize,
     pub registers: [usize; REGISTERS],
@@ -82,10 +84,16 @@ impl Sample {
         pcs[0] = pc + 1;
         // SAFETY: guaranteed by the caller.
         let n = unsafe { walk(sp, fp, high, &mut pcs, 1) };
-        for (to, from) in self.stack.iter().zip(&pcs[..n]) {
+        self.keep(&pcs[..n], sp, fp, fiber, registers);
+    }
+
+    /// Keep the stack `pcs` of the fiber `fiber`, which [`Sample::ask`]
+    /// asked for.
+    pub(crate) fn keep(&self, pcs: &[usize], sp: usize, fp: usize, fiber: u64, registers: &[usize]) {
+        for (to, from) in self.stack.iter().zip(pcs) {
             to.store(*from, Ordering::Relaxed);
         }
-        self.count.store(n, Ordering::Relaxed);
+        self.count.store(pcs.len(), Ordering::Relaxed);
         self.fiber.store(fiber as usize, Ordering::Relaxed);
         self.sp.store(sp, Ordering::Relaxed);
         self.fp.store(fp, Ordering::Relaxed);
@@ -128,6 +136,7 @@ impl Sample {
             fiber: word(&self.fiber),
             sp: word(&self.sp),
             fp: word(&self.fp),
+            high: 0,
             pc: word(&self.stack[0]),
             registers: core::array::from_fn(|i| word(&self.registers[i])),
         };
@@ -378,6 +387,11 @@ pub(crate) fn request(line: &[u8], out: &mut Text) {
     let mut words = line.split(|b| *b == b' ').filter(|w| !w.is_empty());
     match (words.next().unwrap_or(b""), words.next().unwrap_or(b"")) {
         (b"stats", _) => crate::fs::stats_text(&mut |b| out.push(b)),
+        (b"program", _) => {
+            let mut path = [0; 4096];
+            let n = sys::exe_path(&mut path);
+            out.push(&path[..n]);
+        }
         (b"stacks", _) => stacks(out),
         (b"tasks", _) => tasks(out),
         (b"cpu", b"start") => {
@@ -517,6 +531,7 @@ const GATHER: u64 = 100_000_000;
 const ATTEMPTS: u64 = 20;
 
 /// Called by the handler, on the carrier: stand still when [`still`] asks.
+#[cfg(not(windows))]
 pub(crate) fn stand() {
     let mut now = STILL.load(Ordering::Acquire);
     let attempt = now >> 32;
@@ -548,10 +563,47 @@ pub(crate) fn went_on() -> bool {
 const COLLECTIONS: u64 = 3_000_000_000;
 
 /// Call `f` while the carriers stand still, none of them collecting cycles
+/// if that can be, with where each of them is in `places` and since when they
+/// stand. `f` takes no lock and uses no memory but its own: a carrier may
+/// hold what they need.
+#[cfg(windows)]
+pub(crate) fn still<R>(places: &mut [Place], f: impl FnOnce(&[Place], u64) -> R) -> R {
+    use crate::stacks_windows::Stopped;
+    let mut carriers = [core::ptr::null(); 256];
+    let count = fiber::carrier_list(&mut carriers);
+    let since = sys::now();
+    let collects = || crate::cycles::at_work() && sys::now() - since < COLLECTIONS;
+    loop {
+        while collects() {
+            sys::pause(200_000);
+        }
+        let mut stopped = [const { None }; 256];
+        let at = sys::now();
+        let mut n = 0;
+        for (to, w) in stopped.iter_mut().zip(&carriers[..count]) {
+            // SAFETY: workers live as long as the program.
+            let w = unsafe { &**w };
+            if let Some((thread, r)) = Stopped::thread(fiber::thread_of(w)) {
+                *to = Some(thread);
+                if n < places.len() {
+                    places[n] = fiber::stopped_place(w, r);
+                    n += 1;
+                }
+            }
+        }
+        if collects() {
+            continue;
+        }
+        return f(&places[..n], at);
+    }
+}
+
+/// Call `f` while the carriers stand still, none of them collecting cycles
 /// if that can be, with where each of them is in
 /// `places`: its fiber's stack and registers, and since when they stand. The last attempt goes on
 /// without those that did not answer. `f` takes no lock and uses no memory of
 /// the C library: a carrier may hold what they need.
+#[cfg(not(windows))]
 pub(crate) fn still<R>(places: &mut [Place], f: impl FnOnce(&[Place], u64) -> R) -> R {
     let mut carriers = [core::ptr::null(); 256];
     let count = if sys::handle_profile(fiber::on_profile) { fiber::carrier_list(&mut carriers) } else { 0 };

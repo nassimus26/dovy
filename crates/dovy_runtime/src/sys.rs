@@ -1435,31 +1435,33 @@ mod imp {
         if ok == 0 { 0 } else { n as usize }
     }
 
+    /// The diagnostics thread looks at the others itself here
+    /// (`crate::stacks_windows`): there is no signal to handle.
     pub fn handle_profile(_: unsafe extern "C" fn(i32, *const u8, *const u8)) -> bool {
-        false
+        true
     }
 
-    /// # Safety
-    /// None: there is nothing to read here.
-    pub unsafe fn registers(_: *const u8) -> (usize, usize, usize) {
-        (0, 0, 0)
-    }
-
-    /// # Safety
-    /// None: there is nothing to read here.
-    pub unsafe fn general_registers<'a>(_: *const u8) -> &'a [usize] {
-        &[]
-    }
-
+    /// The number of this thread.
     pub fn thread_id() -> usize {
-        0
+        unsafe extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        // SAFETY: always safe to call.
+        unsafe { GetCurrentThreadId() as usize }
     }
 
-    pub fn interrupt(_: usize) -> bool {
-        false
+    /// Wait about `nanos`, for the diagnostics thread: the system counts
+    /// milliseconds, and what is left of them is spent giving way.
+    pub fn pause(nanos: u64) {
+        let until = now() + nanos;
+        if nanos >= 2_000_000 {
+            // SAFETY: always safe to call.
+            unsafe { Sleep((nanos / 1_000_000) as u32 - 1) };
+        }
+        while now() < until {
+            yield_thread();
+        }
     }
-
-    pub fn pause(_: u64) {}
 
     pub fn write_stderr(bytes: &[u8]) {
         write_handle(STD_ERROR_HANDLE, bytes)
@@ -1473,6 +1475,7 @@ mod imp {
     pub fn exit(code: i32) -> ! {
         crate::record::ended(code, false);
         crate::stats::report();
+        crate::diag::closed();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { ExitProcess(code as u32) }
     }

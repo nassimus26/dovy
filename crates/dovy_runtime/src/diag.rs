@@ -68,7 +68,7 @@ impl Text {
     /// # Safety
     /// `ptr` is writable for `cap` bytes as long as the text lives, and
     /// `fd` is open.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     unsafe fn to_file(ptr: *mut u8, cap: usize, fd: i32) -> Text {
         Text { ptr, len: 0, cap, fd }
     }
@@ -82,6 +82,15 @@ impl Text {
             }
             // SAFETY: `len` bytes at `ptr` were written.
             unsafe { write(self.fd, self.ptr.cast(), self.len) };
+        }
+        #[cfg(windows)]
+        {
+            unsafe extern "system" {
+                fn WriteFile(h: isize, buf: *const u8, n: u32, wrote: *mut u32, overlapped: *mut u8) -> i32;
+            }
+            let mut n = 0;
+            // SAFETY: `len` bytes at `ptr` were written; `fd` is a handle.
+            unsafe { WriteFile(self.fd as isize, self.ptr, self.len as u32, &mut n, core::ptr::null_mut()) };
         }
         self.len = 0;
     }
@@ -136,6 +145,7 @@ pub(crate) unsafe fn walk(sp: usize, fp: usize, high: usize, out: &mut [usize; D
 #[cfg(not(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
 )))]
 mod os {
     pub fn init() {}
@@ -155,12 +165,16 @@ mod os {
     pub fn file(_: &[u8], _: fn(&mut super::Text)) {}
 }
 
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "diag_windows.rs"]
+mod os;
+
 #[cfg(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
 ))]
 mod os {
-    use super::Text;
+    use super::{Line, Next, Text};
     use crate::{fiber, sys};
     use core::ffi::{c_char, c_int, c_void};
     use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
@@ -505,7 +519,7 @@ mod os {
     extern "C" fn serve(_: *mut c_void) -> *mut c_void {
         const CLIENTS: usize = 8;
         let mut fds = [PollFd { fd: -1, events: POLLIN, revents: 0 }; CLIENTS + 2];
-        let mut lines = [const { Line { bytes: [0; 256], len: 0 } }; CLIENTS];
+        let mut lines = [const { Line::new() }; CLIENTS];
         fds[0].fd = WAKE[0].load(Ordering::SeqCst);
         loop {
             // SAFETY: `fds` holds the descriptors counted; one of -1 is
@@ -542,7 +556,7 @@ mod os {
                         unsafe { fcntl(c, 2, 1 as c_int) };
                         no_sigpipe(c);
                         fds[i + 2] = PollFd { fd: c, events: POLLIN, revents: 0 };
-                        lines[i].len = 0;
+                        lines[i] = Line::new();
                     }
                     _ => {
                         if c >= 0 {
@@ -583,8 +597,20 @@ mod os {
     #[cfg(target_os = "linux")]
     fn no_sigpipe(_: c_int) {}
 
+    /// A tool's connection.
+    pub type Client = c_int;
+
+    /// Read what a tool sent: how much, 0 when it left; none to try again.
+    pub fn receive(fd: Client, to: &mut [u8]) -> Option<usize> {
+        // SAFETY: `to` is writable; errno is thread-local and always readable.
+        unsafe {
+            let n = read(fd, to.as_mut_ptr().cast(), to.len());
+            if n < 0 && *sys::errno_location() == 4 { None } else { Some(n.max(0) as usize) }
+        }
+    }
+
     /// Write all of `bytes` to a tool; false when it left.
-    fn send(fd: c_int, bytes: &[u8]) -> bool {
+    pub fn send(fd: c_int, bytes: &[u8]) -> bool {
         let mut at = 0;
         while at < bytes.len() {
             #[cfg(target_os = "linux")]
@@ -608,61 +634,6 @@ mod os {
             at += n as usize;
         }
         true
-    }
-
-    /// What becomes of a tool's connection.
-    #[derive(PartialEq)]
-    enum Next {
-        Stays,
-        /// It left, or sent a line too long.
-        Left,
-        /// Another process answers it.
-        HandedOn,
-    }
-
-    /// What a tool sent of its next request.
-    struct Line {
-        bytes: [u8; 256],
-        len: usize,
-    }
-
-    impl Line {
-        /// Read what came and answer each whole line.
-        fn answer(&mut self, fd: c_int) -> Next {
-            // SAFETY: the rest of `bytes` is writable.
-            let n = unsafe { read(fd, self.bytes.as_mut_ptr().add(self.len).cast(), self.bytes.len() - self.len) };
-            if n <= 0 {
-                // SAFETY: errno is thread-local and always readable.
-                return if n < 0 && unsafe { *sys::errno_location() } == 4 { Next::Stays } else { Next::Left };
-            }
-            self.len += n as usize;
-            while let Some(end) = self.bytes[..self.len].iter().position(|b| *b == b'\n') {
-                let mut out = Text::new();
-                if &self.bytes[..end] == b"heap" {
-                    if crate::heap::answer(fd, &mut out) {
-                        // The copy of the process answers, and has the
-                        // connection.
-                        return Next::HandedOn;
-                    }
-                } else {
-                    crate::sampler::request(&self.bytes[..end], &mut out);
-                }
-                if !send_answer(fd, &out) {
-                    return Next::Left;
-                }
-                self.bytes.copy_within(end + 1..self.len, 0);
-                self.len -= end + 1;
-            }
-            if self.len < self.bytes.len() { Next::Stays } else { Next::Left }
-        }
-    }
-
-    /// Send a tool its answer, the length first; false when it left.
-    pub fn send_answer(fd: c_int, out: &Text) -> bool {
-        let mut head = Text::new();
-        head.int(out.bytes().len() as u64);
-        head.push(b"\n");
-        send(fd, head.bytes()) && send(fd, out.bytes())
     }
 
     /// This process is a copy made to look at the heap, with no file of the
@@ -729,4 +700,82 @@ mod os {
     }
 }
 
+/// The requests of the tools attached.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod line {
+    use super::Text;
+    use super::os::{Client, receive, send};
+
+    /// What becomes of a tool's connection.
+    #[derive(PartialEq)]
+    pub enum Next {
+        Stays,
+        /// It left, or sent a line too long.
+        Left,
+        /// Another process answers it.
+        #[cfg(unix)]
+        HandedOn,
+    }
+
+    /// What a tool sent of its next request.
+    pub struct Line {
+        bytes: [u8; 256],
+        len: usize,
+    }
+
+    impl Line {
+        pub const fn new() -> Line {
+            Line { bytes: [0; 256], len: 0 }
+        }
+
+        /// Read what came and answer each whole line.
+        pub fn answer(&mut self, tool: Client) -> Next {
+            match receive(tool, &mut self.bytes[self.len..]) {
+                None => return Next::Stays,
+                Some(0) => return Next::Left,
+                Some(n) => self.len += n,
+            }
+            while let Some(end) = self.bytes[..self.len].iter().position(|b| *b == b'\n') {
+                let mut out = Text::new();
+                if &self.bytes[..end] == b"heap" {
+                    #[cfg(unix)]
+                    if crate::heap::answer(tool, &mut out) {
+                        // The copy of the process answers, and has the
+                        // connection.
+                        return Next::HandedOn;
+                    }
+                    #[cfg(windows)]
+                    crate::heap::answer(&mut out);
+                } else {
+                    crate::sampler::request(&self.bytes[..end], &mut out);
+                }
+                if !send_answer(tool, &out) {
+                    return Next::Left;
+                }
+                self.bytes.copy_within(end + 1..self.len, 0);
+                self.len -= end + 1;
+            }
+            if self.len < self.bytes.len() { Next::Stays } else { Next::Left }
+        }
+    }
+
+    /// Send a tool its answer, the length first; false when it left.
+    pub fn send_answer(tool: Client, out: &Text) -> bool {
+        let mut head = Text::new();
+        head.int(out.bytes().len() as u64);
+        head.push(b"\n");
+        send(tool, head.bytes()) && send(tool, out.bytes())
+    }
+}
+
+#[cfg(all(any(target_os = "linux", target_os = "macos"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) use line::send_answer;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use line::{Line, Next};
 pub(crate) use os::*;

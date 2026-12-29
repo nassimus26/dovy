@@ -22,8 +22,37 @@ fun output(program: String, args: List<String>): String? {
 
 fun userId(): String = (output("id", ["-u"]) ?? "").trim()
 
+fun onWindows(): Bool = os.target().contains("windows")
+
+// Where the programs of this user have their sockets. On Windows each makes
+// one as it runs, and the directory lists them.
+fun directory(): String =
+    if onWindows() { "${os.env("LOCALAPPDATA") ?? ""}\\dovy" } else { "/tmp/dovy-${userId()}" }
+
+fun listening(): List<Running> {
+    let dir = directory()
+    var out: List<Running> = []
+    for name in fs.list(dir).ok() ?? [] {
+        let pid =
+            if name.endsWith(".sock") { name.dropLast(5).toInt() ?? continue } else { continue }
+        let stream = TcpStream.connectUnix("$dir\\$name").ok()
+        if stream == null {
+            // Of a program that was killed.
+            let _ = fs.remove("$dir\\$name")
+            continue
+        }
+        let program = Attached(Target(pid), Line.Near(Local(stream)))
+        out.add(Running(pid, program.ask("program").ok() ?? ""))
+        program.close()
+    }
+    return out.sortedBy { it.pid }
+}
+
 // The Dovy programs of this user.
 pub fun running(): List<Running> {
+    if onWindows() {
+        return listening()
+    }
     let me = userId()
     let linux = os.target().contains("linux")
     var known: Map<String, Bool> = Map()
@@ -199,7 +228,23 @@ fun sweep(dir: String) {
 // and sends it `SIGURG`, which a program that is not a Dovy one ignores.
 fun attachTo(target: Target): Result<Attached, any Error> {
     let pid = target.pid
-    let dir = "/tmp/dovy-${userId()}"
+    let dir = directory()
+    if onWindows() {
+        // It listens once it has run for half a second or, when it never
+        // waits, for a second.
+        for _ in 0..<30 {
+            let stream = TcpStream.connectUnix("$dir\\$pid.sock").ok()
+            if stream != null {
+                return Ok(Attached(target, Line.Near(Local(stream))))
+            }
+            sleep(50ms)
+        }
+        return Err(
+            ToolError(
+                "process $pid does not answer: it does not run, is not a Dovy program of yours, was built before Dovy had a diagnostics socket on Windows, runs with DOVY_DIAGNOSTICS=off or was built with `[profile] monitor = false`",
+            ),
+        )
+    }
     let socket = "$dir/$pid.sock"
     if output("mkdir", ["-p", "-m", "700", dir]) == null or output("test", ["-O", dir]) == null {
         return Err(ToolError("$dir is not a directory of yours"))
