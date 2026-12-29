@@ -4097,7 +4097,19 @@ that compares their dumps.
      from traces: the runtime reads a block's type there. Same in dovyc.
    - Tool: `tools/monitor` -> `dovy-monitor`, run by `dovy monitor` and
      `dovy profile` (and dovyc's) from beside the program, or
-     `DOVY_MONITOR`; release archives of macOS and Linux, not the deb/rpm.
+     `DOVY_MONITOR`; in the release archives, not the deb/rpm.
+   - Windows (29 Dec): `diag_windows.rs` (the program listens by itself on
+     `%LOCALAPPDATA%\dovy\PID.sock` after half a second) and
+     `stacks_windows.rs` (a carrier is suspended, its registers and stack
+     copied, the copy unwound with the system's tables). `heap` walks in the
+     program itself while the carriers stand still, so nothing it calls may
+     take a lock: not the scheduler's, nor one of the C library (`_msize` does). A program
+     that ends stops all looks first (`no_more_looks`): the system ends the
+     other threads, and one ended while it had `main` stand left it so. Dev
+     builds have no unwind tables there, so a crash is reported by the
+     vectored handler (`trace::search_ends`). Under Wine 9 there is no
+     `AF_UNIX`, and it cannot unwind a crash in Dovy code: prove those with a
+     `windows-x64` probe.
      Test `cargo test -p dovy_cli --test monitor`.
    - `profile wall` is the tool's own (it asks `stacks` again and again);
      `waits` also records `carrier` (ready to running) and `holder`.

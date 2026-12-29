@@ -198,11 +198,47 @@ fn end_of_stack() -> usize {
 /// A thread that stands still until this is dropped.
 pub(crate) struct Stopped(Handle);
 
+/// The thread that has others stand, 0 for none; [`ENDS`] once the program
+/// ends.
+static LOOKS: AtomicUsize = AtomicUsize::new(0);
+const ENDS: usize = usize::MAX;
+
+/// The right to stop threads.
+pub(crate) struct Look(());
+
+impl Look {
+    /// None once the program ends.
+    pub fn begin() -> Option<Look> {
+        LOOKS.compare_exchange(0, crate::sys::thread_id(), Ordering::Acquire, Ordering::Relaxed).ok().map(|_| Look(()))
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        LOOKS.store(0, Ordering::Release);
+    }
+}
+
+/// The program ends, on this thread: no thread is stopped from now on. The
+/// system ends every other thread first, and one that was ended while this one
+/// stood would leave it so.
+pub(crate) fn no_more_looks() {
+    let me = crate::sys::thread_id();
+    loop {
+        match LOOKS.compare_exchange_weak(0, ENDS, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) | Err(ENDS) => return,
+            // It fails while it looks.
+            Err(by) if by == me => return,
+            Err(_) => core::hint::spin_loop(),
+        }
+    }
+}
+
 impl Stopped {
     /// Suspend the thread with this number: where it is, or none when it has
     /// ended. Until it goes on, nothing may be asked for that another thread
     /// may hold: no lock, no memory of C's.
-    pub fn thread(id: usize) -> Option<(Stopped, Registers)> {
+    pub fn thread(_: &Look, id: usize) -> Option<(Stopped, Registers)> {
         // SAFETY: a handle that is closed when this is dropped; the context
         // is writable, aligned as asked, and says what is wanted.
         unsafe {

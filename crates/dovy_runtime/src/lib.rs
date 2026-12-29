@@ -3034,7 +3034,9 @@ mod trace {
                 // frame record at its frame pointer. Other code without
                 // any starts a fiber: nothing called it.
                 let fits = fp >= sp && fp.is_multiple_of(8) && fp.checked_add(16).is_some_and(|end| end <= high);
-                if !fits || !super::is_dovy(pc) {
+                // What failed may be a function's first instruction, which a
+                // return address never is just behind.
+                if !fits || !(super::is_dovy(pc) || super::is_dovy(pc + 1)) {
                     return None;
                 }
                 // SAFETY: two words of this stack.

@@ -247,7 +247,10 @@ pub(crate) fn each_free(registers: &[usize], f: &mut dyn FnMut(usize, usize) -> 
             }
         }
     };
-    crate::fiber::each_pool(|p| pool(p.cast_mut(), f));
+    // Without the locks of the lists: a thread that stands still may hold
+    // them.
+    // SAFETY: no thread of the program runs.
+    unsafe { crate::fiber::each_still_pool(|p| pool(p.cast_mut(), f)) };
     pool(&raw mut SHARED, f);
     for (class, all) in BATCHES.iter().enumerate() {
         let mut batch = all.first.load(Ordering::Relaxed);
@@ -261,7 +264,7 @@ pub(crate) fn each_free(registers: &[usize], f: &mut dyn FnMut(usize, usize) -> 
         }
     }
     if crate::counts_live() {
-        crate::freed::each_kept(|b| {
+        crate::freed::each_still_kept(|b| {
             if let Some(class) = class_of(b) {
                 f(b as usize, class);
             }
@@ -291,7 +294,8 @@ pub(crate) fn each_large_free(f: &mut dyn FnMut(usize)) {
 
 /// The bytes of the large block at `p`, or `None` when none can be there:
 /// `word` reads a word where there is memory. The two words before a large
-/// block say that it is one (see `mark_large`).
+/// block say that it is one (see `mark_large`). No thread of the program may
+/// run.
 pub(crate) fn large_at(p: usize, word: &mut dyn FnMut(usize) -> Option<usize>) -> Option<usize> {
     if !p.is_multiple_of(16) || p < 1 << 16 || p as u64 >> ADDRESS_BITS != 0 {
         return None;
@@ -307,6 +311,10 @@ pub(crate) fn large_at(p: usize, word: &mut dyn FnMut(usize) -> Option<usize>) -
     }
     // SAFETY: the mark says that `malloc` gave the memory from `raw` on, and
     // that it is not freed.
+    #[cfg(windows)]
+    return unsafe { sys::usable_size_alone(raw as *mut u8) }.checked_sub(p - raw);
+    // SAFETY: as above.
+    #[cfg(not(windows))]
     unsafe { sys::usable_size(raw as *mut u8) }.checked_sub(p - raw)
 }
 

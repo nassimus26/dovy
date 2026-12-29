@@ -152,6 +152,10 @@ fn begin() {
     }
     BEGAN.store(sys::now(), Ordering::Relaxed);
     TAKEN.store(true, Ordering::Relaxed);
+    // Not when the thread starts: the program may be ending by then, past the
+    // functions it calls at its end.
+    // SAFETY: a function that takes and returns nothing.
+    unsafe { atexit(ends) };
     crate::flight::init();
     // For a program that computes and never waits. The system starts the
     // thread that runs this when it is due.
@@ -300,12 +304,14 @@ fn make_directory() {
     }
 }
 
-extern "C" fn remove_socket() {
+extern "C" fn ends() {
     closed();
 }
 
-/// The program ends: its socket's file goes.
+/// The program ends: no thread is stopped any more, and its socket's file
+/// goes.
 pub fn closed() {
+    crate::stacks_windows::no_more_looks();
     if OPENED.swap(false, Ordering::SeqCst) {
         let mut wide = [0; PATH];
         if path(b".sock", &mut wide) != 0 {
@@ -344,7 +350,6 @@ fn open_socket() -> usize {
             return NONE;
         }
         OPENED.store(true, Ordering::SeqCst);
-        atexit(remove_socket);
         s
     }
 }

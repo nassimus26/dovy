@@ -6661,7 +6661,18 @@ fn each_worker(mut f: impl FnMut(*mut Worker)) {
         return;
     }
     lock();
-    // SAFETY: `LOCK` is held; the workers live as long as the program.
+    // SAFETY: `LOCK` is held.
+    unsafe { visit_workers(&mut f) };
+    unlock();
+}
+
+/// Call `f` on every worker.
+///
+/// # Safety
+/// The list does not change meanwhile: `LOCK` is held, or no carrier runs.
+unsafe fn visit_workers(f: &mut dyn FnMut(*mut Worker)) {
+    // SAFETY: guaranteed by the caller; the workers live as long as the
+    // program.
     unsafe {
         if !WORKERS.is_null() {
             for i in 0..COUNT {
@@ -6669,7 +6680,9 @@ fn each_worker(mut f: impl FnMut(*mut Worker)) {
             }
         }
         for i in 0..SPARE_COUNT {
-            f(SPARES[i]);
+            if !SPARES[i].is_null() {
+                f(SPARES[i]);
+            }
         }
         let mut p = PINNED;
         while !p.is_null() {
@@ -6677,7 +6690,6 @@ fn each_worker(mut f: impl FnMut(*mut Worker)) {
             p = (*p).next_pinned;
         }
     }
-    unlock();
 }
 
 /// Call `f` on every worker, without `LOCK`: for what a worker keeps in
@@ -6755,11 +6767,13 @@ fn take_look(_: &Worker, thread: usize) -> bool {
 /// long as a copy of it takes.
 #[cfg(windows)]
 fn take_look(w: &Worker, thread: usize) -> bool {
-    use crate::stacks_windows::{Stopped, copied_frames, copy};
-    let Some((stopped, mut r)) = Stopped::thread(thread) else { return false };
+    use crate::stacks_windows::{Look, Stopped, copied_frames, copy};
+    let Some(look) = Look::begin() else { return false };
+    let Some((stopped, mut r)) = Stopped::thread(&look, thread) else { return false };
     let fiber = stopped_fiber(w, &mut r);
     let n = copy(&r);
     drop(stopped);
+    drop(look);
     let mut pcs = [0; crate::diag::DEPTH];
     // As a return address is, one past the instruction it stands for.
     pcs[0] = r.pc + 1;
@@ -7269,6 +7283,18 @@ const SAVED_WORDS: usize = if cfg!(target_arch = "aarch64") { arch::FRAME_WORDS 
 pub(crate) fn each_pool(mut f: impl FnMut(*const crate::pool::Pool)) {
     // SAFETY: a live worker.
     each_worker(|w| f(unsafe { &raw const (*w).pool }));
+}
+
+/// As [`each_pool`] while every carrier stands still: one of them may hold
+/// `LOCK`, so it is not taken.
+///
+/// # Safety
+/// No carrier runs.
+pub(crate) unsafe fn each_still_pool(mut f: impl FnMut(*const crate::pool::Pool)) {
+    if INIT.load(Ordering::Acquire) != 0 {
+        // SAFETY: guaranteed by the caller; a live worker.
+        unsafe { visit_workers(&mut |w| f(&raw const (*w).pool)) };
+    }
 }
 
 /// Call `f` on the counters of every worker.
