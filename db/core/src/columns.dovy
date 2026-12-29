@@ -158,8 +158,35 @@ pub fun beyondFloat(text: String, f: f64): Bool {
 }
 
 // A float as PostgreSQL writes it: `Infinity`, not `inf`, which clients read
-// as no number.
-pub fun floatText(f: f64): String = if f.isInfinite { if f > 0.0 { "Infinity" } else { "-Infinity" } } else { "$f" }
+// as no number, and a power of ten from 1e15 up and below 0.0001.
+pub fun floatText(f: f64): String {
+    let size = f.abs()
+    if size < 1e15 and size >= 0.0001 or f == 0.0 or f != f {
+        return "$f"
+    }
+    let sign = if f < 0.0 { "-" } else { "" }
+    if f.isInfinite {
+        return "${sign}Infinity"
+    }
+    // All the digits, and where the point stands in them.
+    let parts = "$size".split(".")
+    let all = parts.join("").bytes()
+    var first = 0
+    while all[first] == 48 {
+        first += 1
+    }
+    var last = all.count
+    while all[last - 1] == 48 {
+        last -= 1
+    }
+    let power = parts[0].byteCount - 1 - first
+    var text = "$sign${all[first] - 48}"
+    for i in first + 1..<last {
+        text += if i == first + 1 { ".${all[i] - 48}" } else { "${all[i] - 48}" }
+    }
+    let tens = if power < 0 { -power } else { power }
+    return "${text}e${if power < 0 { "-" } else { "+" }}${if tens < 10 { "0" } else { "" }}$tens"
+}
 
 // The operations of a transaction that tables need, from the engine's
 // own transactions (`Txn`) and from those of a shared `Database`.

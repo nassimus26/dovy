@@ -92,13 +92,18 @@ test "rows written while indexes are made are in them" {
     let scope = TaskScope()
     let end = StopFlag()
     let wrote = Tally()
+    // Those a busy machine left with an unknown outcome: there or not.
+    let unknown = Tally()
     for (i, db) in r.dbs.indexed() {
         scope.spawn {
             let s = Session(db)
             var n = i
             while not end.isStopped() {
-                if code(s, "insert into t (n, v) values ($n, ${n % 7})") == "ok" {
+                let done = code(s, "insert into t (n, v) values ($n, ${n % 7})")
+                if done == "ok" {
                     wrote.add()
+                } else if done == "08007" {
+                    unknown.add()
                 }
                 n += 3
                 // An index is made over rows that hold still for a moment.
@@ -117,8 +122,8 @@ test "rows written while indexes are made are in them" {
     end.stop()
     scope.join()
     scope.close()
-    let all = q(a, "select count(*) from t")
-    assert all == ["${wrote.get()}"]
+    let all = q(a, "select count(*) from t")[0].toInt() ?? 0
+    assert all >= wrote.get() and all <= wrote.get() + unknown.get()
     assert wrote.get() > 10
     var found = 0
     for v in 0..6 {

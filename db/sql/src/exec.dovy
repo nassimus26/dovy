@@ -580,7 +580,7 @@ internal fun jsonMember(doc: Datum, key: Datum, asText: Bool): Result<Datum, Sql
 }
 
 // Why `text` is no `double precision`: too large or too small, or no number.
-fun notFloat(text: String): SqlError {
+internal fun notFloat(text: String): SqlError {
     if not text.contains("_") and text.trim().toFloat() != null {
         return SqlError("\"$text\" is out of range for type double precision", "22003")
     }
@@ -2245,6 +2245,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         // locked and looked up together, in one trip to the engine.
         var made = List<List<Datum>>()
         var held = HeldKeys([], Map())
+        let renewed = if conflict == null or checked == null { null } else { renewal(name, tbl, checked, conflict, params)? }
         let together = checked != null and not checked.keys.isEmpty and rows.count > 1 and (conflict == null or conflict.sets == null)
         self.ahead = Map()
         self.rowsLeft = 0
@@ -2280,30 +2281,18 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 if not c.columns.isEmpty and not sameNames(c.columns, key.columns) {
                     return Err(SqlError("duplicate key value violates unique constraint \"${key.name}\"", "23505"))
                 }
-                let sets = c.sets ?? continue
+                let again = renewed ?? continue
                 // `do update`: the row that holds the key, changed with
                 // `excluded` naming the row that was proposed.
                 let (holder, current) = lockLatest(t, tbl, existing, RowLock.NoKeyUpdate)? ?? continue
-                var names = List<(String, String)>()
-                for col in tbl.columns {
-                    names.add((name, col.name))
-                }
-                for col in tbl.columns {
-                    names.add(("excluded", col.name))
-                }
-                let scope = Scope(names)
-                let kinds = names.map({ n -> checked.declared(n.1) ?? columnTypeName(tbl.columns[columnAt(tbl.columns, n.1)].type) })
-                let both2 = self.binderOver(names, kinds, params)
                 var both = current
                 both.addAll(values)
-                let filter = if c.filter == null { null } else { both2.expression(c.filter ?? Expr.Lit(Datum.Null))? }
-                if filter != null and not truth(eval(filter, both, scope, params)?) {
+                if again.filter != null and not truth(eval(again.filter ?? Expr.Lit(Datum.Null), both, again.scope, params)?) {
                     continue
                 }
                 var next = current
-                for (col, e) in sets {
-                    let at = scope.find(name, col)?
-                    next[at] = stored(checked, tbl.columns[at], evalPacked(bind(t, both2.expression(e)?, params)?, both, scope, params)?)?
+                for (at, e) in again.sets {
+                    next[at] = stored(checked, tbl.columns[at], evalPacked(bind(t, e, params)?, both, again.scope, params)?)?
                 }
                 next = generate(checked, tbl, rowScope, next)?
                 _ = writeRow(t, name, tbl, indexes, checked, holder, current, next, changes)?
@@ -2330,6 +2319,36 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         }
         changes.flush(t)?
         return returned(t, tbl, name, returning, written, params, "INSERT 0 $count")
+    }
+
+    // What `on conflict do update` does to the row that holds the key, its
+    // names checked before any row meets one; null for `do nothing`.
+    internal fun renewal(name: String, tbl: Table, checked: Checked, conflict: OnConflict, params: List<Datum>): Result<Renewal?, SqlError> {
+        let sets = conflict.sets ?? return Ok(null)
+        var names = List<(String, String)>()
+        for col in tbl.columns {
+            names.add((name, col.name))
+        }
+        for col in tbl.columns {
+            names.add(("excluded", col.name))
+        }
+        let scope = Scope(names)
+        let kinds = names.map({ n -> checked.declared(n.1) ?? columnTypeName(tbl.columns[columnAt(tbl.columns, n.1)].type) })
+        let binder = self.binderOver(names, kinds, params)
+        var filter: Expr? = null
+        let given = conflict.filter
+        if given != null {
+            let e = binder.expression(given)?
+            resolve(e, scope)?
+            filter = e
+        }
+        var made = List<(Int, Expr)>()
+        for (col, plain) in sets {
+            let e = binder.expression(plain)?
+            resolve(e, scope)?
+            made.add((scope.find(name, col)?, e))
+        }
+        return Ok(Renewal(scope, filter, made))
     }
 
     // The values of a row to insert: what `exprs` gives the columns at
@@ -2658,7 +2677,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let scope = scopeOf(tbl, name)
         let changes = RowChanges(others, scope)
         let binder = self.tableBinder(t, name, tbl, params)?
-        let filter = if given == null { null } else { reckon(binder.expression(given)?, params) }
+        let asked = if given == null { null } else { binder.expression(given)? }
+        if asked != null {
+            resolve(asked, scope)?
+        }
+        let filter = if asked == null { null } else { reckon(asked, params) }
         var targets = List<(Int, Expr)>()
         for (c, e) in sets {
             let at = scope.find("", c)?
@@ -2668,7 +2691,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             if checked != null and checked.generated.any({ it.0 == at }) {
                 return Err(SqlError("column \"$c\" can only be updated to DEFAULT: it is a generated column", "428C9"))
             }
-            targets.add((at, binder.expression(e)?))
+            let value = binder.expression(e)?
+            resolve(value, scope)?
+            targets.add((at, value))
         }
         let views = self.boundViewChecks(t, name, tbl, checks, params)?
         var count = 0
@@ -2727,7 +2752,11 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         let tbl = tableFor(t, name, TableLock.RowExclusive)?
         let (indexes, others) = self.allIndexes(t, name, true)?
         let changes = RowChanges(others, scopeOf(tbl, name))
-        let filter = if given == null { null } else { reckon((self.tableBinder(t, name, tbl, params)?).expression(given)?, params) }
+        let asked = if given == null { null } else { (self.tableBinder(t, name, tbl, params)?).expression(given)? }
+        if asked != null {
+            resolve(asked, scopeOf(tbl, name))?
+        }
+        let filter = if asked == null { null } else { reckon(asked, params) }
         let checked = checkedFor(t, name, tbl)?
         let refs = if checked == null { List<(String, ForeignKey)>() } else { referencing(t, name)? }
         let scope = scopeOf(tbl, name)
@@ -3097,6 +3126,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 types.add(c.type)
             }
             let scope = Scope(joinedNames)
+            resolve(j.on, scope)?
             var out = List<List<Datum>>()
             var outIds = List<Int>()
             // A hash join on `left = right` column equality, else a nested
@@ -3169,6 +3199,13 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             if e != null {
                 resolve(e, scope)?
             }
+        }
+        let groupBy = s.groupBy.map({ grouping(it, s.items, scope) })
+        for g in groupBy {
+            resolve(g, scope)?
+        }
+        for o in s.orderBy {
+            resolveLabel(o.expr, s.items, scope)?
         }
         if filter != null {
             var kept = List<List<Datum>>()
@@ -3255,7 +3292,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             var buckets = Map<String, List<Int>>()
             for r in rows {
                 var key = List<Datum>()
-                for g in s.groupBy {
+                for g in groupBy {
                     key.add(eval(g, r, scope, params)?)
                 }
                 let h = keyHash(key)
@@ -4582,6 +4619,10 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         var out = List<List<Datum>>()
         let items = self.boundItems(t, name, tbl, given, params)?
         for item in items {
+            let named = item.expr
+            if named != null {
+                resolve(named, scope)?
+            }
             if item.star != null {
                 for c in tbl.columns {
                     labels.add(c.name)
@@ -4829,6 +4870,10 @@ internal fun giveBack(db: any Store, schema: Schema) {
 // more are being taken now.
 internal value Taking(size: Int, at: Int, now: Bool)
 
+// `on conflict do update`, bound to the row that is there and the one that
+// was proposed: what it needs, and what it sets.
+internal value Renewal(scope: Scope, filter: Expr?, sets: List<(Int, Expr)>)
+
 // Whether a default is evaluated for each row, not once for a statement.
 internal fun varies(e: Expr): Bool = match e {
     Expr.Call(name, args, _) -> name == "nextval" or name == "setval" or name == "currval" or name == "counter_add" or name == "counter_get" or name == "clock_timestamp" or args.any({ varies(it) })
@@ -4837,7 +4882,8 @@ internal fun varies(e: Expr): Bool = match e {
     else -> false
 }
 
-// Fail on a column no table in scope has, before any row is read.
+// Fail on a column no table in scope has, and on a function there is not,
+// before any row is read: a wrong name is wrong with no rows too.
 internal fun resolve(e: Expr, scope: Scope): Result<Unit, SqlError> {
     match e {
         Expr.Col(t, n) -> {
@@ -4848,7 +4894,19 @@ internal fun resolve(e: Expr, scope: Scope): Result<Unit, SqlError> {
                 resolve(a, scope)?
             }
         }
-        Expr.Call(_, args, _) | Expr.Ext(_, args) -> {
+        Expr.Call(name, args, _) -> {
+            for a in args {
+                resolve(a, scope)?
+            }
+            // What the session answers itself is no name of `call`.
+            if not varies(e) and not isPure(name) and not AGGREGATES.contains(name) {
+                let missing = call(name, args.map({ _ -> Datum.S("") })).err()
+                if missing != null and missing.code == "42883" {
+                    return Err(missing)
+                }
+            }
+        }
+        Expr.Ext(_, args) -> {
             for a in args {
                 resolve(a, scope)?
             }
@@ -4856,6 +4914,43 @@ internal fun resolve(e: Expr, scope: Scope): Result<Unit, SqlError> {
         else -> {}
     }
     return Ok(Unit)
+}
+
+// What `group by` names: a column, else a column of the result by its label
+// or its number, as in PostgreSQL.
+fun grouping(e: Expr, items: List<SelectItem>, scope: Scope): Expr {
+    match e {
+        Expr.Col(t, n) -> {
+            if t == "" and scope.find(t, n).ok() == null {
+                for item in items {
+                    if item.star == null and label(item) == n {
+                        return item.expr ?? e
+                    }
+                }
+            }
+        }
+        Expr.Lit(Datum.I(n)) -> {
+            if n >= 1 and n <= items.count and items[n - 1].star == null {
+                return items[n - 1].expr ?? e
+            }
+        }
+        else -> {}
+    }
+    return e
+}
+
+// The same for what `order by` names, which may be the label of a column of
+// the result.
+fun resolveLabel(e: Expr, items: List<SelectItem>, scope: Scope): Result<Unit, SqlError> {
+    match e {
+        Expr.Col(t, n) -> {
+            if t == "" and items.any({ it.star == null and label(it) == n }) {
+                return Ok(Unit)
+            }
+        }
+        else -> {}
+    }
+    return resolve(e, scope)
 }
 
 internal fun nulls(n: Int): List<Datum> {
