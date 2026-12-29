@@ -1,0 +1,16 @@
+// 11.7: without a capacity, "each `send` waits for a `receive`". One that a
+// `timeout` or a cancellation stops leaves its value in the channel: the sender
+// was told that nothing was sent, sends again, and the value comes twice.
+fun main() {
+    let jobs = Channel<String>()
+    let sent = timeout(5ms) {
+        jobs.send("pay")
+        true
+    }
+    print("sent: ${sent ?? false}")
+    let again = async { jobs.send("pay") }
+    print(jobs.receive())
+    print(timeout(50ms) { jobs.receive() })
+    jobs.close()
+    await again
+}
