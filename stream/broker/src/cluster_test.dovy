@@ -1055,3 +1055,24 @@ test "a copy that starts anew takes entries from its first on, or from a snapsho
     s.reached(7, 60)
     assert s.begin(7, 61)
 }
+
+test "a copy without its first batches takes its start from the log, not from the batches it has" {
+    let dir = ".dovy-build/stream-start-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok() ?? fail("db")
+    // A snapshot of 0 to 99, whose first 40 records no replica had in its
+    // own log any more when this one asked for them.
+    let late = [Entry(40, 99, 5, 100)]
+    let tiered = Partition(db, "t", 0)
+    tiered.restore(late, (0, 100), Map())
+    assert tiered.logStart == 0 and tiered.localStart == 40 and tiered.logEnd == 100
+    // They went to tiered storage...
+    assert tiered.recordTiered(Segment(0, 39, 5, 100, 0), [])
+    assert tiered.logStart == 0 and tiered.tieredTo == 40
+    // ... or to retention.
+    let trimmed = Partition(db, "t", 1)
+    trimmed.restore(late, (0, 100), Map())
+    assert not trimmed.trimTo(40).isEmpty
+    assert trimmed.logStart == 40 and trimmed.localStart == 40
+    db.close()
+}
