@@ -11,9 +11,9 @@ To run a program again: `cargo build --release -p dovy_cli --bin dovy`, then
 `dovyc build bughunt/NAME.dovy -o out` with `DOVY_STD`, `DOVY_PRELUDE` and
 `DOVY_RUNTIME_DIR` set as `compiler/README.md` says.
 
-Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 06:42), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
+Last run of the open bugs, and of the one fixed since 18:12: 2026-12-28, 19:15 Paris time, on `63beba8c1` (main at `1d5d42fcf`, still the newest on 29 December at 07:43), with both compilers; of every other program: 14:40, on `a14047768`. The commits named are those on which each bug was seen.
 
-The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `inside.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
+The random programs are made by `fuzz.py`, `effects.py`, `parks.py`, `copies.py`, `live.py`, `stops.py`, `objects.py`, `handoffs.py`, `inside.py`, `strings.py`, `integers.py`, `transactions.py`, `predicates.py`, `rebuilds.py`, `constants.py`, `floats.py`, `replays.py` and `edits.py` in `bughunt/tools/`, and the renames and the completion of an editor are asked by `bughunt/tools/rename.py` and `bughunt/tools/complete.py`; each says at its top how to run it.
 
 # Still there
 
@@ -2610,10 +2610,15 @@ fun main() {
   - `bughunt/tools/inside.py`: random types that hold a `Port`, or a list that is never empty (`FULL=1`), inside lists, maps, tuples, classes and values, and random ways to put any value there. 136 programs, about 3,690 statements accepted: no value out of its condition was ever read, in the four builds that ran, and in the 125 programs given to both compilers they refused the same statements.
   - 18 ways to give a lambda or a function that takes a `Port` where one that takes an `Int` is asked for: no wrong number got in; one missing error, above.
   - New seeds: 8 programs of `handoffs.py`, 12 of `effects.py`.
+- On 29 December at 07:43, on `63beba8c1` again, no new bug:
+  - `bughunt/tools/strings.py`: what is known of the size of a string after it is joined, cut, trimmed, put in capitals, replaced or built, with letters that take 1 to 4 bytes or change size in capitals. 100 programs of 6 functions, each called with 80 pairs of strings, against the same programs with the strings hidden from the compiler: the same output in the four builds.
+  - Named facts (13.6, 32.7): 64 ways to give a fact to a value that has none, through copies, lists, maps, channels, tasks, lambdas, generic functions, `inout`, variants and traits. None was accepted, and what must be accepted was.
+  - Types with a condition that come from another package; and conditions deep inside a class that is read from JSON, YAML, TOML, XML, CSV and binary data, whose every byte was changed.
+  - New seeds: 35 programs of `inside.py`, 10 of `predicates.py`.
 
 ## Next
 
-- `inside.py` with strings, enums and decoders; conditions on types of a package.
+- The loaded relations of `sql` (24.6), which are named facts too.
 - `--compatibility`, rename and completion again, once their bugs are gone.
 - The lock proof across fibers, once the open bug is gone.
 - `transactions.py` with methods stopped from outside, once the first bug is gone.
