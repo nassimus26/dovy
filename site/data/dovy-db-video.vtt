@@ -209,137 +209,161 @@ Losing every node should almost never happen. If it does,
 a transaction that sends a message fails, and everything in it is rolled back.
 
 53
-00:03:12.057 --> 00:03:16.316
-Or choose to commit anyway, and the message is delivered when the nodes are back.
+00:03:12.057 --> 00:03:15.640
+Or choose to commit anyway. The message is saved in the database,
 
 54
-00:03:18.467 --> 00:03:20.234
-Who changed this price, and when?
+00:03:15.640 --> 00:03:17.885
+and delivered when the nodes are back.
 
 55
-00:03:20.484 --> 00:03:24.314
-Turn history on, and every version is kept, with the name of who wrote it.
+00:03:20.033 --> 00:03:24.601
+And transactions will not stop at our own products. The protocol will be public,
 
 56
-00:03:24.614 --> 00:03:26.980
-You can read the table as it was at any moment.
+00:03:24.601 --> 00:03:29.603
+so that databases such as PostgreSQL, other products, and your own services can join.
 
 57
-00:03:28.533 --> 00:03:33.996
-Start small. Dovy-DB is a library inside your program, with no server to install.
+00:03:29.953 --> 00:03:32.032
+First, everyone is asked to get ready.
 
 58
-00:03:34.296 --> 00:03:37.207
-When you need a server, it speaks the PostgreSQL protocol,
+00:03:32.032 --> 00:03:34.698
+When all of them say yes, everything is saved.
 
 59
-00:03:37.207 --> 00:03:39.163
-so the tools you know connect to it.
+00:03:35.148 --> 00:03:38.113
+If a single one says no, nothing is saved anywhere.
 
 60
-00:03:39.463 --> 00:03:41.802
-And when one machine is not enough, add more.
+00:03:40.267 --> 00:03:42.034
+Who changed this price, and when?
 
 61
-00:03:43.267 --> 00:03:46.830
-The data spreads by itself, with as many copies as you choose.
+00:03:42.284 --> 00:03:46.114
+Turn history on, and every version is kept, with the name of who wrote it.
 
 62
-00:03:47.130 --> 00:03:50.947
-Lose a machine, and the others go on, and make the missing copies again.
+00:03:46.414 --> 00:03:48.780
+You can read the table as it was at any moment.
 
 63
-00:03:51.246 --> 00:03:53.208
-And there is no shard key to choose.
+00:03:50.333 --> 00:03:55.796
+Start small. Dovy-DB is a library inside your program, with no server to install.
 
 64
-00:03:54.867 --> 00:03:58.007
-In Dovy, the queries are checked before the program runs.
+00:03:56.096 --> 00:03:59.007
+When you need a server, it speaks the PostgreSQL protocol,
 
 65
-00:03:58.257 --> 00:04:00.677
-Misspell a field, and it does not compile.
+00:03:59.007 --> 00:04:00.963
+so the tools you know connect to it.
 
 66
-00:04:00.877 --> 00:04:03.329
-The compiler even tells you which name you meant.
+00:04:01.263 --> 00:04:03.602
+And when one machine is not enough, add more.
 
 67
-00:04:04.867 --> 00:04:08.133
-Services can share a table without sharing a database.
+00:04:05.067 --> 00:04:08.630
+The data spreads by itself, with as many copies as you choose.
 
 68
-00:04:08.383 --> 00:04:11.849
-The owner says who may copy it, and each service says what it keeps.
+00:04:08.930 --> 00:04:12.747
+Lose a machine, and the others go on, and make the missing copies again.
 
 69
-00:04:12.149 --> 00:04:15.039
-Then every change arrives in order, and only once.
+00:04:13.046 --> 00:04:15.008
+And there is no shard key to choose.
 
 70
-00:04:16.600 --> 00:04:20.058
-Encrypt the whole database, one table, or a single column.
+00:04:16.667 --> 00:04:19.807
+In Dovy, the queries are checked before the program runs.
 
 71
-00:04:20.358 --> 00:04:22.631
-Drop the table, and its key is destroyed:
+00:04:20.057 --> 00:04:22.477
+Misspell a field, and it does not compile.
 
 72
-00:04:22.631 --> 00:04:25.387
-what is left in the files cannot be read again.
+00:04:22.677 --> 00:04:25.129
+The compiler even tells you which name you meant.
 
 73
-00:04:27.033 --> 00:04:30.319
-Back up while the database is running, without stopping anyone.
+00:04:26.667 --> 00:04:29.933
+Services can share a table without sharing a database.
 
 74
-00:04:30.619 --> 00:04:32.157
-Then go back to any second,
+00:04:30.183 --> 00:04:33.649
+The owner says who may copy it, and each service says what it keeps.
 
 75
-00:04:32.157 --> 00:04:35.610
-or restore one single table while the database stays live.
+00:04:33.949 --> 00:04:36.839
+Then every change arrives in order, and only once.
 
 76
-00:04:37.167 --> 00:04:38.540
-And we do our best to break it.
+00:04:38.400 --> 00:04:41.858
+Encrypt the whole database, one table, or a single column.
 
 77
-00:04:38.740 --> 00:04:42.909
-Machines killed, networks cut, and the power lost in the middle of a write.
+00:04:42.158 --> 00:04:44.431
+Drop the table, and its key is destroyed:
 
 78
-00:04:43.209 --> 00:04:47.577
-Two hundred and sixty thousand transactions were checked, and not one was lost.
+00:04:44.431 --> 00:04:47.187
+what is left in the files cannot be read again.
 
 79
-00:04:49.433 --> 00:04:51.205
-Dovy-DB does not come alone.
+00:04:48.833 --> 00:04:52.119
+Back up while the database is running, without stopping anyone.
 
 80
-00:04:51.205 --> 00:04:55.151
-It is part of a whole ecosystem, built on the Dovy language.
+00:04:52.419 --> 00:04:53.957
+Then go back to any second,
 
 81
-00:04:55.451 --> 00:04:58.260
-Dovy-Stream, the messaging part of Dovy-DB,
+00:04:53.957 --> 00:04:57.410
+or restore one single table while the database stays live.
 
 82
-00:04:58.260 --> 00:05:02.329
-answers Kafka clients, and Dovy-Cache answers Redis clients.
+00:04:58.967 --> 00:05:00.340
+And we do our best to break it.
 
 83
-00:05:02.629 --> 00:05:06.624
-Dovy-AI trains the models, and Dovy-UI draws the screens.
+00:05:00.540 --> 00:05:04.709
+Machines killed, networks cut, and the power lost in the middle of a write.
 
 84
-00:05:06.974 --> 00:05:10.190
-One single language, from the screen all the way to the data.
+00:05:05.009 --> 00:05:09.377
+Two hundred and sixty thousand transactions were checked, and not one was lost.
 
 85
-00:05:11.933 --> 00:05:15.291
-Dovy-DB. Every kind of data, in one database.
+00:05:11.233 --> 00:05:13.005
+Dovy-DB does not come alone.
 
 86
-00:05:15.541 --> 00:05:17.828
+00:05:13.005 --> 00:05:16.951
+It is part of a whole ecosystem, built on the Dovy language.
+
+87
+00:05:17.251 --> 00:05:20.060
+Dovy-Stream, the messaging part of Dovy-DB,
+
+88
+00:05:20.060 --> 00:05:24.129
+answers Kafka clients, and Dovy-Cache answers Redis clients.
+
+89
+00:05:24.429 --> 00:05:28.424
+Dovy-AI trains the models, and Dovy-UI draws the screens.
+
+90
+00:05:28.774 --> 00:05:31.990
+One single language, from the screen all the way to the data.
+
+91
+00:05:33.733 --> 00:05:37.091
+Dovy-DB. Every kind of data, in one database.
+
+92
+00:05:37.341 --> 00:05:39.628
 Try it today, at dovy.cc.
