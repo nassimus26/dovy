@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `LinkedList` cleared after some elements were removed takes new
+// elements like an empty one: each free slot is given out once (28.3).
+
+import collections.{LinkedList}
+
+fun main() {
+    var list: LinkedList<Int> = LinkedList<Int>()
+    for i in 0..<4 {
+        list.addLast(i)
+    }
+    let old = list.firstLink
+    _ = list.removeFirst()
+    _ = list.removeLast()
+    list.clear()
+    list.clear()
+    print("${list.count} ${list.toList()}")
+    for i in 10..<17 {
+        list.addLast(i)
+    }
+    print("${list.count} ${list.toList()}")
+    print(list.toReversedList())
+    print(if old != null and list.isLive(old) then "an old link still works" else "old links are gone")
+}
