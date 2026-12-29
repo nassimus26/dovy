@@ -970,7 +970,7 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
     writeln!(s, "\nconst __watched: Bool = {}", !bench).unwrap();
     for k in to_run {
         let f = test_fn_name(*k);
-        let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
+        let call = if tests[*k].softly { format!("(__softTest {{ {f}() }})") } else { format!("{f}()") };
         let call = match places.get(tests[*k].file) {
             Some((dir, stem)) => {
                 format!("__snapshotTest({}, {}, {}, {{ {call} }})", quoted(dir), quoted(stem), quoted(&tests[*k].name))

@@ -980,7 +980,7 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
     // Benchmarks take the time they take: only tests are watched.
     s.append("\nconst __watched: Bool = ${not bench}\n")
     for k in toRun {
-        var call = if tests[k].softly then "__softTest { ${testFnName(k)}() }" else "${testFnName(k)}()"
+        var call = if tests[k].softly then "(__softTest { ${testFnName(k)}() })" else "${testFnName(k)}()"
         if tests[k].file < places.count {
             let (dir, stem) = places[tests[k].file]
             call = "__snapshotTest(${quotedText(dir)}, ${quotedText(stem)}, ${quotedText(tests[k].name)}, { $call })"

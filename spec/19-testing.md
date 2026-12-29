@@ -79,7 +79,7 @@ A failing `==` between two large values also prints a diff: line by line for str
 | Form | Checks |
 |---|---|
 | `assert cond` | Any condition, with the values of its parts |
-| `assertNear(a, b, tolerance)` | Floats and tensors within a tolerance |
+| `assertNear(a, b, tolerance)` | Floats within a tolerance; for tensors, `assertThat(a).isCloseTo(b, within = tolerance)` |
 | `assertFails { ... }` | That a block fails; returns the failure, so `assert assertFails { f() }.message.contains("range")` |
 | `assert r is Err(NotFound(_))` | A specific error, with a pattern |
 | `assertSnapshot(value)` | Against a stored snapshot (19.10) |
@@ -153,7 +153,7 @@ softly {
 - **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(ByteSize.kib(16))` and `allocatesNothing()`, imported from `perf`, which count what the block allocated in all, freed since or not; and `completesWithin(200us)`. Each gives the subject of what the block gave.
 - **Migration:** tests migrated from Java ([19.13](#1913-migrated-tests)) keep their AssertJ, Hamcrest and Truth checks, translated call for call into `assertThat`.
 
-**Status:** in progress, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a `Result` or a list; `run/assert_values.dovy`), the diffs, `assertFails` and `assertNear` for floats (`run/assert_fails.dovy`) are done; `assertSnapshot` (19.10) is done too; `assertNear` for tensors is not yet. Done in both compilers, in the prelude's `assertions.dovy`: `assertThat` and `Subject<T>`, its checks as extensions by type (`Eq` and `Ord` values, `Int`, `f64`, `Bool`, `String`, nullable values, `List`, `Map`, `Result`, and blocks: `assertThat { ... }` runs the block in `fails`, `failsWith` and `succeeds`), `extracting`, `filteredOn`, `first`, `element`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `satisfies`, `matches`, `describedAs`; `usingRecursiveComparison()` over nested values, classes, tuples, lists, sets, maps and nullable fields, of one type or of two whose fields are matched by name, with `ignoringFields`, `ignoringFieldsMatching(Regex)`, `ignoringFieldsOfType<X>()`, `ignoringFieldsOfTypes(names)`, `comparingOnlyFields`, `ignoringCollectionOrder`, `strictTypeChecking`, `withTolerance(x)`, `withTimeTolerance(d)`, `withComparator`, `withComparatorForFields` and `isNotEqualTo`, its failure listing each differing path and never the value of a `@Hidden` field; `isEqualToIgnoring`; subjects for sets, times (`Instant` and the other dates), files (`std/fs`), JSON (`std/json`) and tensors (`std/tensor`); `failsAs<E>()` and `completesWithin`; `softly { }`, per fiber, and `@Softly` on a test; custom checks as extensions of `Subject<T>` (`run/assert_that.dovy`, `run/assert_more.dovy`, `run/assert_that_more.dovy`, `run/assert_packages.dovy`), and of what a block allocates (`std/perf`, `run/assert_allocations.dovy`). The defaults of `dovy.toml` (`selfhost_test`). Not yet: AssertJ, Hamcrest and Truth translated in migrated tests.
+**Status:** done (roadmap Phase 7, fluent assertions). `assert` with the values of its parts (both sides of a comparison of numbers, strings, characters, booleans and values such as a `Result` or a list; `run/assert_values.dovy`), the diffs, `assertFails` and `assertNear` for floats (`run/assert_fails.dovy`) are done; `assertSnapshot` (19.10) is done too. Done in both compilers, in the prelude's `assertions.dovy`: `assertThat` and `Subject<T>`, its checks as extensions by type (`Eq` and `Ord` values, `Int`, `f64`, `Bool`, `String`, nullable values, `List`, `Map`, `Result`, and blocks: `assertThat { ... }` runs the block in `fails`, `failsWith` and `succeeds`), `extracting`, `filteredOn`, `first`, `element`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `satisfies`, `matches`, `describedAs`; `usingRecursiveComparison()` over nested values, classes, tuples, lists, sets, maps and nullable fields, of one type or of two whose fields are matched by name, with `ignoringFields`, `ignoringFieldsMatching(Regex)`, `ignoringFieldsOfType<X>()`, `ignoringFieldsOfTypes(names)`, `comparingOnlyFields`, `ignoringCollectionOrder`, `strictTypeChecking`, `withTolerance(x)`, `withTimeTolerance(d)`, `withComparator`, `withComparatorForFields` and `isNotEqualTo`, its failure listing each differing path and never the value of a `@Hidden` field; `isEqualToIgnoring`; subjects for sets, times (`Instant` and the other dates), files (`std/fs`), JSON (`std/json`) and tensors (`std/tensor`); `failsAs<E>()` and `completesWithin`; `softly { }`, per fiber, and `@Softly` on a test; custom checks as extensions of `Subject<T>` (`run/assert_that.dovy`, `run/assert_more.dovy`, `run/assert_that_more.dovy`, `run/assert_packages.dovy`), and of what a block allocates (`std/perf`, `run/assert_allocations.dovy`). The defaults of `dovy.toml` (`selfhost_test`). The checks of Java's libraries are translated by `dovy migrate checks` ([19.13](#1913-migrated-tests)).
 
 ## 19.4 Fallible tests
 
@@ -414,6 +414,18 @@ bench "parsing a large document" {
 ## 19.13 Migrated tests
 
 `dovy migrate` translates JUnit, pytest and PHPUnit tests into `test` blocks: `@Test` methods become tests, `@BeforeEach` becomes a setup function, parameterized tests become table tests, and Mockito and `unittest.mock` usage becomes `mock<T>()`, `spy` and `stub`. Tests that reached private members through reflection become plain accesses, since test code sees every member. The original tests, run unchanged against the migrated program, decide whether a migration is accepted ([16.1](16-migration.md#161-the-promise)); the translated tests must agree with them, and are the project's tests from then on.
+
+The checks need no model, since each has one form. `dovy migrate checks CartTest.java --out src/cart_test.dovy` writes the checks of JUnit 4 and 5, AssertJ, Hamcrest and Truth in Dovy, call for call:
+
+| Java | Dovy |
+|---|---|
+| `assertEquals(150, cart.getTotal())` | `assert cart.total == 150` |
+| `assertThrows(NotFound.class, () -> repo.find(9))` | `assertThat { repo.find(9) }.failsAs<NotFound>()` |
+| `assertThat(lines).extracting("sku", "qty").contains(tuple("A-1", 2))` | `assertThat(lines).extracting { (it.sku, it.qty) }.contains(("A-1", 2))` |
+| `assertThat(total, is(greaterThan(100)))` | `assertThat(total).isGreaterThan(100)` |
+| `assertThat(ratio).isWithin(0.01).of(0.33)` | `assertThat(ratio).isCloseTo(0.33, within = 0.01)` |
+
+Each test method becomes a `test` block, `@DisplayName` its name, `@Tag` and `@Disabled` their annotations, and a `SoftAssertions` variable `@Softly`. The variables, the calls, `if` and `for` over a collection around the checks are written in Dovy as well. An exception of Java's own library, such as `IllegalArgumentException`, is a failure in Dovy, so its check becomes `fails()` and its message. What has no plain form stays in the file as a comment with its line, and the command ends with the count: `48 of 48 checks translated; 0 other statements left in comments`.
 
 ## 19.14 Performance and profiling tests
 

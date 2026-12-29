@@ -430,6 +430,8 @@ softly {
 - `softly { }` reports every failed check of its block at once, and `@Softly` on a test does so for the whole test; a message starts with the expression you check, `[order.total] expected ...`, and `.describedAs("the invoice of $id")` puts a name of yours there. Your own checks can do the same with a parameter `@ArgumentText expression: String = ""`.
 - A project adds its own checks as extensions: `extend Subject<Invoice> { pub fun isPaid(): Subject<Invoice> { if not actual.paid { failWith("expected $actual to be paid") }; return self } }`.
 
+**Coming from Java:** `dovy migrate checks CartTest.java --out src/cart_test.dovy` writes the checks of JUnit, AssertJ, Hamcrest and Truth in Dovy, one for one, and leaves what has no plain form as a comment with its line ([spec 19.13](../spec/19-testing.md#1913-migrated-tests)).
+
 ## Turning an annotation off in a test
 
 A test sometimes needs the plain function under `@Cached`, `@Retry` or a wrapping annotation of yours. `disabling` runs a block without it, and `replacing` puts another annotation in its place ([spec 13.6](../spec/13-annotations-and-comptime.md#changing-what-an-annotation-does)):

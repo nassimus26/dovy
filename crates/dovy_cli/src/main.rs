@@ -36,6 +36,7 @@ mod fused;
 mod gobridge;
 mod hot;
 mod java;
+mod javachecks;
 mod jupyter;
 mod jupyter_live;
 mod kernels;

@@ -3834,6 +3834,28 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
     assert_eq!(by_dovy[1], "the program does not compile; see the errors in the output");
 }
 
+/// `dovyc migrate checks` (19.13) writes the checks of Java tests as `dovy`
+/// does.
+#[test]
+fn dovyc_translates_the_checks_of_java_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let run = |exe: &Path, args: &[&str]| {
+        let args = [&["migrate", "checks"], args].concat();
+        let out = Command::new(exe).args(args).current_dir(root().join("tests/porting/java")).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    for files in [["CartTest.java", "TruthTest.java"], ["LeftTest.java", "OddTest.java"]] {
+        assert_eq!(run(&exe, &files), run(&rust, &files));
+    }
+    let out = base.join("out.dovy");
+    let (_, text, _) = run(&exe, &["CartTest.java"]);
+    assert_eq!(run(&exe, &["CartTest.java", "--out", out.to_str().unwrap()]).1, "");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
+}
+
 /// `dovyc migrate` (chapter 16) does what `dovy migrate` does: the same
 /// porting kit, the same signatures and recorded tests from a profiled
 /// run, and the same translation, with its retries, its departures from
@@ -5311,7 +5333,7 @@ fn dovyc_runs_scripts_with_dependencies_as_dovy_does() {
 /// are copies of the ones `dovy` carries: a change goes to both.
 #[test]
 fn the_scripts_dovyc_carries_are_those_of_dovy() {
-    for name in ["jupyter_kernel.py", "dap_fibers.py", "py_profile.py", "py_units.py"] {
+    for name in ["jupyter_kernel.py", "dap_fibers.py", "py_profile.py", "py_units.py", "java_checks.txt"] {
         let read = |dir: &str| std::fs::read_to_string(root().join(dir).join(name)).unwrap().replace("\r\n", "\n");
         assert_eq!(
             read("crates/dovy_cli/src"),
