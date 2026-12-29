@@ -231,6 +231,34 @@ test "each limit ends the call with its own problem, and the instance" {
     assert Component.parse(PLAIN, stack = 0).problem() == "Invalid: a stack of 0 bytes: it is 4096 at least, and 6 MB at most"
 }
 
+test "a component that fills memory again and again is stopped in time too" {
+    // One fill takes about 5 ms, and none of these comes to the start of a
+    // loop or a function between two of them, but the first.
+    let fill = "(memory.fill (i32.const 0) (i32.const 1) (i32.const 50000000))"
+    let bodies = [
+        "(loop $fill (br 0))",
+        fill.repeat(2000),
+        "(call \$back (i32.const 2000))",
+    ]
+    for body in bodies {
+        let c = Component.parse("""
+            (component
+              (core module \$m
+                (memory 800)
+                (func \$back (param i32)
+                  (if (local.get 0) (then (call \$back (i32.sub (local.get 0) (i32.const 1)))))
+                  $fill)
+                (func (export "run") $body))
+              (core instance \$i (instantiate \$m))
+              (func (export "run") (canon lift (core func \$i "run"))))
+            """).must()
+        use i = c.start(limits = Limits(time = 50ms)).must()
+        let begun = time.Instant.now()
+        assert i.call("run").problem() == "Time: the component ran for longer than 50 ms"
+        assert begun.elapsed() < 1s
+    }
+}
+
 test "memory grows up to the limit" {
     use i = plain(Limits(memory = 1 << 20))
     assert i.call("grow", [Value.Int(15)]).must() == Value.Int(1)

@@ -10,6 +10,12 @@
 //
 // Wasmtime checks everything again: what is read here is only counted. What
 // is not known here is refused, so nothing passes uncounted.
+//
+// The code is changed in one way. It looks at the time limit where a function
+// or a loop begins, and nowhere else, so one that fills 60 MB a thousand
+// times in a row would run on. An empty loop, `loop end`, is such a look, and
+// does nothing else: one goes before each instruction that works on many
+// bytes or elements, and one after every few thousand others.
 
 value Refusal(text: String)
 
@@ -33,6 +39,69 @@ value Arity(takes: Int, gives: Int) {
 value Open(base: Int, arity: Arity, label: Int)
 
 // Reads `data` up to `end`. A read past the end marks it as broken.
+// `loop end`, and after how many instructions one is put.
+lazy let LOOK: List<u8> = [0x03, 0x40, 0x0b]
+const LOOK_EVERY: Int = 4096
+
+// A part of what is written: bytes of the file, new ones, or an inner part.
+value Part(from: Int, to: Int, bytes: List<u8>?, inner: Out?)
+
+// The file as it is compiled, in parts.
+class Out(let data: Bytes) {
+    var parts: List<Part> = []
+    var size: Int = 0
+    internal var changed: Bool = false
+
+    internal fun keep(from: Int, to: Int) {
+        if to > from {
+            parts.add(Part(from, to, null, null))
+            size += to - from
+        }
+    }
+
+    internal fun put(bytes: List<u8>) {
+        parts.add(Part(0, 0, bytes, null))
+        size += bytes.count
+        changed = true
+    }
+
+    // What `inner` holds, with its size before it, and `id` before that.
+    internal fun section(id: Int?, inner: Out) {
+        var head: List<u8> = []
+        if id != null {
+            head.add(u8(id))
+        }
+        var n = inner.size
+        while n >= 128 {
+            head.add(u8(n & 127 | 128))
+            n = n >> 7
+        }
+        head.add(u8(n))
+        parts.add(Part(0, 0, head, null))
+        parts.add(Part(0, 0, null, inner))
+        size += head.count + inner.size
+        changed = changed or inner.changed
+    }
+
+    internal fun bytes(): Bytes {
+        let all = ByteBuffer(size)
+        write(all)
+        return all.toBytes()
+    }
+
+    fun write(all: ByteBuffer) {
+        for p in parts {
+            for b in p.bytes ?? [] {
+                all.add(b)
+            }
+            p.inner?.write(all)
+            if p.to > p.from {
+                all.addBytes(data.slice(p.from, p.to))
+            }
+        }
+    }
+}
+
 class Reader(internal let data: Bytes, internal var at: Int, internal let end: Int) {
     internal var broken: Bool = false
 
@@ -147,20 +216,16 @@ internal class Scan(let data: Bytes, let most: Int) {
     // alias says only the name.
     var named: Map<String, Int> = [:]
 
-    // Why the component is refused, or null.
-    internal static fun refusal(data: Bytes, most: Int): String? {
-        let s = Scan(data, most)
+    // The component as it is to be compiled, or why it is refused.
+    internal static fun checked(data: Bytes, most: Int): Result<Bytes, Refusal> {
         // Anything else than a component is for Wasmtime to refuse.
         if data.count < 8 or data[4] != 13 or data[6] != 1 {
-            return null
+            return Ok(data)
         }
-        return match s.component(Reader(data, 0, data.count), null) {
-            Ok(cost) -> match s.spend(cost) {
-                Ok(_) -> null
-                Err(r) -> r.text
-            }
-            Err(r) -> r.text
-        }
+        let s = Scan(data, most)
+        let out = Out(data)
+        s.spend(s.component(Reader(data, 0, data.count), null, out)?)?
+        return Ok(if out.changed { out.bytes() } else { data })
     }
 
     internal fun spend(n: Int): Result<Unit, Refusal> {
@@ -171,10 +236,13 @@ internal class Scan(let data: Bytes, let most: Int) {
     internal fun unknown(r: Reader, what: String): Refusal = Refusal("$what at byte ${r.at} cannot be read")
 
     // Counts a component, and gives what starting it costs.
-    fun component(r: Reader, above: Level?): Result<Int, Refusal> {
+    fun component(r: Reader, above: Level?, out: Out): Result<Int, Refusal> {
         let level = inside(above)?
+        let head = r.at
         r.skip(8)
+        out.keep(head, r.at)
         while r.more {
+            let begin = r.at
             let id = r.byte()
             let size = r.number()
             let from = r.at
@@ -184,11 +252,22 @@ internal class Scan(let data: Bytes, let most: Int) {
             }
             let part = Reader(data, from, from + size)
             spend(size)?
-            if id == 1 {
-                module(part)?
-            } else if id == 4 {
-                level.add(4, component(part, level)?)
-            } else if id != 0 {
+            if id == 1 or id == 4 {
+                let inner = Out(data)
+                if id == 1 {
+                    module(part, inner)?
+                } else {
+                    level.add(4, component(part, level, inner)?)
+                }
+                if inner.changed {
+                    out.section(id, inner)
+                } else {
+                    out.keep(begin, r.at)
+                }
+                continue
+            }
+            out.keep(begin, r.at)
+            if id != 0 {
                 level.charge(size * 4)
                 if id >= 5 and id != 9 {
                     let count = part.number()
@@ -475,8 +554,10 @@ internal class Scan(let data: Bytes, let most: Int) {
 
     // ------------------------------------------------------ core modules
 
-    internal fun module(r: Reader): Result<Unit, Refusal> {
+    internal fun module(r: Reader, out: Out): Result<Unit, Refusal> {
+        let head = r.at
         r.skip(8)
+        out.keep(head, r.at)
         var types: List<Arity> = []
         // The type of each function, those that are imported first, and of
         // each tag.
@@ -484,6 +565,7 @@ internal class Scan(let data: Bytes, let most: Int) {
         var tags: List<Int> = []
         var imported = 0
         while r.more {
+            let begin = r.at
             let id = r.byte()
             let size = r.number()
             let from = r.at
@@ -492,10 +574,20 @@ internal class Scan(let data: Bytes, let most: Int) {
                 return Err(unknown(r, "a section"))
             }
             let part = Reader(data, from, from + size)
-            if id < 1 or id > 10 and id != 13 or id == 5 or id == 6 or id == 7 or id == 8 or id == 9 {
+            if id == 0 and part.text().startsWith("metadata.code.") {
+                // Hints, about places in the code that move.
+                out.changed = true
+                continue
+            }
+            if id != 10 {
+                out.keep(begin, r.at)
+            }
+            if id < 1 or id > 4 and id != 10 and id != 13 {
                 continue
             }
             let count = part.number()
+            let code = Out(data)
+            code.keep(from, part.at)
             for i in 0..<count {
                 if not part.more {
                     break
@@ -545,12 +637,19 @@ internal class Scan(let data: Bytes, let most: Int) {
                         }
                         let f = functions.getOrNull(imported + i) ?? return Err(unknown(part, "a function"))
                         let arity = types.getOrNull(f) ?? return Err(unknown(part, "a function"))
-                        Body(self, Reader(data, start, start + length), types, functions, tags).count(arity)?
+                        let body = Out(data)
+                        Body(self, Reader(data, start, start + length), types, functions, tags, body).count(arity)?
+                        code.section(null, body)
                     }
                 }
             }
             if part.broken {
                 return Err(unknown(part, "a section"))
+            }
+            if id == 10 {
+                // What is left over is for Wasmtime to refuse.
+                code.keep(part.at, part.end)
+                out.section(id, code)
             }
         }
         return Ok(())
@@ -605,12 +704,16 @@ const NOT_SIMPLE = "it uses what only the optimizing compiler takes: load it wit
 // number of operands on the stack: a call moves its arguments and results, a
 // branch what its block gives, and many instructions look at every operand
 // that waits.
-class Body(let scan: Scan, let r: Reader, let types: List<Arity>, let functions: List<Int>, let tags: List<Int>) {
+class Body(let scan: Scan, let r: Reader, let types: List<Arity>, let functions: List<Int>, let tags: List<Int>, let out: Out) {
     var blocks: List<Open> = []
     var depth: Int = 0
     var base: Int = 0
     var work: Int = FUNCTION
     var deepest: Int = 0
+    // How far the code is in `out`, and how many instructions came since the
+    // last look at the time.
+    var kept: Int = r.at
+    var straight: Int = 0
 
     internal fun count(arity: Arity): Result<Unit, Refusal> {
         for _ in 0..<r.number() {
@@ -623,6 +726,10 @@ class Body(let scan: Scan, let r: Reader, let types: List<Arity>, let functions:
         blocks.add(Open(0, arity, arity.gives))
         work += arity.all
         while r.more {
+            if straight >= LOOK_EVERY {
+                look(r.at)
+            }
+            straight += 1
             let op = r.byte()
             work += 1 + (depth >> 6)
             if op >= 0x45 and op <= 0xc4 {
@@ -642,7 +749,18 @@ class Body(let scan: Scan, let r: Reader, let types: List<Arity>, let functions:
         if r.broken {
             return Err(scan.unknown(r, "an instruction"))
         }
+        out.keep(kept, r.at)
         return scan.spend(work)
+    }
+
+    // Puts a look at the time before the instruction at `at`.
+    fun look(at: Int) {
+        out.keep(kept, at)
+        out.put(LOOK)
+        kept = at
+        straight = 0
+        // The compiler saves what the function holds before each loop.
+        work += BLOCK + depth
     }
 
     internal fun step(op: Int): Result<Unit, Refusal> {
@@ -842,7 +960,11 @@ class Body(let scan: Scan, let r: Reader, let types: List<Arity>, let functions:
     }
 
     internal fun bulk(): Result<Unit, Refusal> {
+        let at = r.at - 1
         let op = r.number()
+        if op >= 8 and op <= 17 {
+            look(at)
+        }
         match op {
             0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 21 | 22 -> {}
             8 | 10 | 12 | 14 -> {

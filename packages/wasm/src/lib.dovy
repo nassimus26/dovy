@@ -16,6 +16,7 @@
 //! Wasmtime runs the components, compiled to machine code.
 
 import fs
+import runtime
 
 /// What went wrong with a component.
 pub enum Problem {
@@ -109,9 +110,87 @@ shared class Engines {
         made[(stack, optimized)] = e
         return e
     }
+
+    internal fun tick() {
+        for e in made.values {
+            unsafe { wasmtime_engine_increment_epoch(e.at) }
+        }
+    }
 }
 
 lazy let engines: Engines = Engines()
+
+// A guest gives way when its engine's clock ticks, once in a millisecond
+// while a component runs: then other fibers run, and the end of its time is
+// seen.
+shared class Clock {
+    var calls: Int = 0
+    var ticking: Bool = false
+
+    // Whether the clock has to be started.
+    internal fun begin(): Bool {
+        calls += 1
+        let start = not ticking
+        ticking = true
+        return start
+    }
+
+    internal fun end() {
+        calls -= 1
+    }
+
+    internal fun running(): Bool = calls > 0
+
+    // Whether it goes on, after `idle` ticks without a call.
+    internal fun goesOn(idle: Int): Bool {
+        ticking = calls > 0 or idle < 100
+        return ticking
+    }
+}
+
+lazy let clock: Clock = Clock()
+
+fun tick() {
+    var idle = 0
+    while clock.goesOn(idle) {
+        sleep(1ms)
+        if clock.running() {
+            idle = 0
+            engines.tick()
+        } else {
+            idle += 1
+        }
+    }
+}
+
+// Keeps the clock ticking for a call.
+class Ticks : Closeable {
+    init {
+        if clock.begin() {
+            TaskScope.root.spawn { tick() }
+        }
+    }
+
+    pub fun close() {
+        clock.end()
+    }
+}
+
+// The guests that run at the same moment. Each holds a thread of the
+// runtime's, which starts at most 64 others in their place: some must be left
+// for the clock.
+shared class Turns(var free: Int) {
+    internal fun take() {
+        waitUntil { free > 0 }
+        free -= 1
+    }
+
+    internal fun give() {
+        free += 1
+    }
+}
+
+lazy let turns: Turns = Turns(runtime.stats().scheduler.carriers + 32)
 
 // Wasmtime's compilers: one that optimizes, and one that takes a time in
 // proportion to the code.
@@ -123,7 +202,7 @@ unsafe fun engineWith(stack: Int, optimized: Bool): Ptr<Unit> {
     unsafe {
         let config = wasm_config_new()
         wasmtime_config_strategy_set(config, if optimized { CRANELIFT } else { WINCH })
-        wasmtime_config_consume_fuel_set(config, true)
+        wasmtime_config_epoch_interruption_set(config, true)
         wasmtime_config_concurrency_support_set(config, false)
         wasmtime_config_max_wasm_stack_set(config, c.Size(stack))
         // With room for what the host runs on the same stack.
@@ -446,13 +525,14 @@ pub shared class Component(
         if data.count < 4 or data[0] != 0 or data[1] != 97 {
             return Err(WasmError(Problem.Invalid, "it does not begin as WebAssembly does; `Component.parse` takes one that is written as text"))
         }
+        var code = data
         if not optimized {
-            let why = Scan.refusal(data, most)
-            if why != null {
-                return Err(WasmError(Problem.Invalid, why))
+            code = match Scan.checked(data, most) {
+                Ok(c) -> c
+                Err(r) -> return Err(WasmError(Problem.Invalid, r.text))
             }
         }
-        return made(data, stack, optimized) { engine, bytes, size, out ->
+        return made(code, stack, optimized) { engine, bytes, size, out ->
             unsafe { wasmtime_component_new(engine, bytes, size, out) }
         }
     }
@@ -654,7 +734,6 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
             }
             use error = Block(8)
             let slot = error.at.cast<Ptr<Unit>?>()
-            fuel()
             return run(slot) { wasmtime_component_linker_instantiate_async(linker.at, context, component.at, place.at, slot) }
         }
     }
@@ -708,14 +787,6 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
         }
     }
 
-    // A guest gives way after this many steps, about a millisecond's.
-    unsafe fun fuel() {
-        unsafe {
-            check(wasmtime_context_set_fuel(context, u64(9_223_372_036_854_775_807)))
-            check(wasmtime_context_fuel_async_yield_interval(context, u64(1_000_000)))
-        }
-    }
-
     // Runs what `begin` starts to its end, within the limits.
     unsafe fun run(error: Ptr<Ptr<Unit>?>, begin: () -> Ptr<Unit>?): Result<Unit, WasmError> {
         busy = true
@@ -723,6 +794,11 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
         account.refused = false
         account.system?.beginCall()
         use free = Free(self)
+        use ticks = Ticks()
+        unsafe {
+            wasmtime_context_set_epoch_deadline(context, u64(1))
+            wasmtime_context_epoch_deadline_async_yield_and_update(context, u64(1))
+        }
         let done = running.with(account) {
             use future = Future(begin() ?? fail("no call"))
             let time = limits.time
@@ -770,31 +846,23 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
     // fibers may run, a cancellation or the end of the time ends the call,
     // and what the guest asks of the host is done.
     fun drive(future: Future) {
-        use left = Block(8)
-        unsafe {
-            let now = left.at.cast<u64>()
-            var before = u64(0)
-            while not wasmtime_call_future_poll(future.at) {
-                let s = account.asked
-                if s != null {
-                    account.asked = null
-                    answer(s)
-                    account.answered = true
-                    if account.system?.exited != null or account.system?.stopped != null {
-                        return
-                    }
-                    // A guest that only calls the host takes few steps.
-                    checkCancelled()
-                    continue
-                }
-                checkCancelled()
-                check(wasmtime_context_get_fuel(context, now))
-                if now.read() == before {
-                    // It waits, for a clock or a file of WASI's.
-                    sleep(500us)
-                }
-                before = now.read()
+        while true {
+            turns.take()
+            let over = unsafe { wasmtime_call_future_poll(future.at) }
+            turns.give()
+            if over {
+                return
             }
+            let s = account.asked
+            if s != null {
+                account.asked = null
+                answer(s)
+                account.answered = true
+                if account.system?.exited != null or account.system?.stopped != null {
+                    return
+                }
+            }
+            checkCancelled()
         }
     }
 
@@ -848,7 +916,6 @@ pub class Instance(let component: Component, let served: List<Served>, let limit
             use got = Slots(count)
             use error = Block(8)
             let slot = error.at.cast<Ptr<Unit>?>()
-            fuel()
             run(slot) { wasmtime_component_func_call_async(target, context, given.at, c.Size(args.count), got.at, c.Size(count), slot) }?
             let t = f.result ?? return Ok(null)
             return Ok(readValue(got.at, t))
