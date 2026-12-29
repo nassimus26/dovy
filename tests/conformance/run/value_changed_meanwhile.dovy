@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A `mut fun` changes a value where it is. When the value is in a field of
 // an object, a function the method calls, or a `close()` it runs, may
 // change that field meanwhile. What was known before is not so any more:

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The `close()` of a map's key or value uses the same map, also while the
 // map lets removed entries go or is emptied: it finds a whole map.
 class Shelf {
