@@ -324,3 +324,33 @@ test "a component has nothing of the system until it is granted" {
     assert i.call("wait").must() == null
     assert from.elapsed() >= 30ms
 }
+
+// Calls the host for ever, with hardly a step of its own.
+const ASKS = r"""
+(component
+  (import "ask" (func $ask))
+  (core func $a (canon lower (func $ask)))
+  (core module $m (import "h" "ask" (func $ask)) (func (export "f") (loop (call $ask) (br 0))))
+  (core instance $i (instantiate $m (with "h" (instance (export "ask" (func $a))))))
+  (func (export "f") (canon lift (core func $i "f"))))
+"""
+
+test "the time limit holds for a component that only calls the host" {
+    let host = Host()
+    host.define("", "ask") { _ ->
+        var n = 0
+        for i in 0..<20_000 {
+            n = (n * 31 + i) % 1_000_003
+        }
+        if n < 0 then Value.Int(n) else null
+    }
+    use i = Component.load(ASKS.bytes()).must().start(host, Limits(time = 50ms)).must()
+    let from = time.Instant.now()
+    assert i.call("f").problem().startsWith("Time: ")
+    assert from.elapsed() < 2s
+}
+
+test "tables have a limit too" {
+    let c = Component.load(r"(component (core module $m (table 8000000 funcref)) (core instance (instantiate $m)))".bytes()).must()
+    assert c.start().problem().startsWith("Trap: table minimum size of 8000000 elements exceeds")
+}
