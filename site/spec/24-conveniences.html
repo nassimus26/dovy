@@ -1199,6 +1199,46 @@ hypermedia.resource(order, [
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status: written in Dovy, in <code>packages/hypermedia</code>.</p>
 </details>
+<h3 id="tools-for-ai-agents">Tools for AI agents</h3>
+<p>The <code>mcp</code> package lets an AI agent call the methods of a service marked <code>@Tool</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import mcp.{About, McpServer, Tool, ToolError}
+
+@Controller("/items")
+shared class Stock(items: Items) {
+    @Get("/{item}/stock")
+    @Tool("Get the number of units of an item in stock", readOnly = true)
+    pub fun unitsOf(@About("The item's name") item: String): Int = items.count(item)
+}
+
+let agents = McpServer("shop").offer(stock)
+Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.router()))   // agents at /mcp</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<p>An agent that works for someone calls tools: functions it is told the name, the purpose and the parameters of. The <code>mcp</code> package offers the methods of a service as tools, over the Model Context Protocol, beside the routes the same service may have:</p>
+<ul>
+<li><strong>What the agent is told</strong> is the method's name (or <code>name = "..."</code>), the description, and JSON Schemas of the parameters and of the result, made from their types (24.1).<details class="more"><summary>Read more</summary>
+<p>A nullable parameter may be left out; one with a default that is not nullable is a compile error. A type with a condition goes in a field of a parameter, where JSON checks it.</p>
+</details></li>
+<li><strong>Hints</strong>: <code>readOnly</code>, <code>destructive</code> and <code>idempotent</code> are for the program the agent runs in, which may ask its user first. Nothing checks them.</li>
+<li><strong>Errors.</strong> The agent reads what it can correct: a missing argument, a constraint that does not hold, the message of a <code>ToolError</code>, and what a route would tell with a status under 500.<details class="more"><summary>Read more</summary>
+<p>Any other error (the text of a <code>Result&lt;T, String&gt;</code> too), or a failure, is "the tool failed", and goes to the log with the tool's name.</p>
+</details></li>
+<li><strong>Who may call.</strong> Everyone who can reach the server, unless a rule says otherwise.<details class="more"><summary>Read more</summary>
+<p><code>Routes().with(agents, Rule.signedIn())</code> asks for a caller who has signed in, and <code>@Auth</code> on a method that a tool calls is checked against that caller.</p>
+<p><code>@Allow</code> is checked on a route only: <code>@Tool</code> beside it is a compile error, and a tool must not call a method that relies on it.</p>
+<p>A parameter that holds a <code>Principal</code> or a <code>Request</code>, at any depth, is a compile error, since the agent would say who calls: read <code>Principal.current()</code>.</p>
+<p>A web page of another site may call the server only when its origin is in <code>origins</code>, and reads the answer only when <code>Defences(cors = ...)</code> allows it.</p>
+</details></li>
+<li><strong>A route that is a tool.</strong> <code>@Body</code>, <code>@Validated</code> and <code>@RequestHeader</code> beside <code>@Tool</code> are compile errors: the checks of a route (a group of constraints, a <code>Check</code> component) do not run for an agent.</li>
+<li><strong>Started by the agent.</strong> <code>agents.serveStdio()</code> answers on the standard input and output, one call at a time. The program must print nothing else there.</li>
+<li><strong>Versions.</strong> It speaks the revision 2026-07-28 of the protocol, where each request stands alone, and 2025-11-25 and 2025-06-18. The protocol's prompts and resources are not offered.</li>
+</ul>
+<p>The protocol is young and changes, so it is in a package with versions of its own and nothing of it is in the language.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>Status: written in Dovy, in <code>packages/mcp</code>.</p>
+<p>With Dovy 0.5.4, a method that another annotation wraps (<code>@Auth</code>, <code>@Transactional</code>, <code>@Retry</code>...) is not offered, and nothing says so but <code>agents.toolNames</code>, which a test should compare with the list expected, and the log: put <code>@Tool</code> on a method that calls it.</p>
+<p>Later versions offer it, with what is around it (13.5, <code>run/reflect_wrapped.dovy</code>).</p>
+</details>
 <h3 id="what-a-service-speaks">What a service speaks</h3>
 <p>One program can offer REST, GraphQL, gRPC and WebSocket at the same time, from the same components.</p>
 <details class="deep"><summary>Read more</summary>

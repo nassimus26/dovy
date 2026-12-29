@@ -1033,6 +1033,59 @@ fun show(order: Order): Response = hypermedia.resource(order, [
 fun page(orders: List&lt;Order&gt;, n: Int, total: Int): Response =
     hypermedia.collection("orders", orders, hypermedia.pageLinks("/orders", n, 20, total), { o -&gt; [Link("self", "/orders/${o.id}")] })</code></pre></div>
 <p>The body is HAL: the order's own fields, and its links in <code>_links</code>. To keep the body as it is, put <code>hypermedia.linkHeader(links)</code> in a <code>Link</code> header.</p>
+<h2 id="tools-for-ai-agents">Tools for AI agents</h2>
+<p>The <code>mcp</code> package (<code>packages/mcp</code>) lets AI agents call the methods of a service. Mark a method with <code>@Tool</code> and say what it does; the same method can also be a route:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server}
+import mcp.{About, McpServer, Tool, ToolError}
+import web
+
+@Controller("/items")
+shared class Stock() {
+    var units: Map&lt;String, Int&gt; = ["plumbus": 5]
+
+    @Get("/{item}/stock")
+    @Tool("Get the number of units of an item in stock", readOnly = true)
+    pub fun unitsOf(@About("The item's name") item: String): Int = units[item] ?? 0
+
+    @Tool("Take units of an item out of the stock")
+    pub fun reserve(item: String, @Positive count: Int): Result&lt;Int&gt; {
+        let left = units[item] ?? return Err(ToolError("there is no `$item`"))
+        if left &lt; count {
+            return Err(ToolError("only $left left"))
+        }
+        units[item] = left - count
+        return Ok(left - count)
+    }
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let stock = Stock()
+    let agents = McpServer("shop").offer(stock)
+    Server(host = "127.0.0.1", port = 8080).serve(stock.router().include(agents.router()))?
+    return Ok(())
+}</code></pre></div>
+<p><code>GET /items/plumbus/stock</code> answers a browser, and agents find both tools at <code>/mcp</code>. The names, the parameters and the result are described from the types.</p>
+<p><strong>Who can call the tools.</strong> Everyone who can reach the server: this example asks for no sign-in, and <code>host = "127.0.0.1"</code> keeps it to your own computer. Without <code>host</code>, the whole network can call them. Before you open it, ask for a sign-in:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">let app = Security([bearer(tokens)]).protect(Routes().add(stock).with(agents, Rule.signedIn()))
+Server(port = 8080).serve(app)?</code></pre></div>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li>Each route of the service then says who may call it, with <code>@Auth</code> or <code>@Public</code>. A controller that does so keeps what changes, such as <code>units</code>, in a <code>shared class</code> of its own.</li>
+<li><code>@Auth</code> on a method that a tool calls is then checked for the agent's caller.</li>
+<li><code>@Allow</code> is checked on routes only, so a tool must not call a method that relies on it.</li>
+<li>The agent never says who calls: a parameter that holds a <code>Principal</code> or a <code>Request</code>, at any depth, does not compile. Read <code>Principal.current()</code> in the method.</li>
+<li>A web page on another site needs its address in <code>McpServer("shop", origins = ["https://app.example.com"])</code>, and in <code>Security(..., defences = Defences(cors = Cors(["https://app.example.com"])))</code>.</li>
+</ul>
+<p><strong>What the agent reads.</strong> The message of a <code>ToolError</code>, a constraint that does not hold, and what a route would answer with a status under 500. Any other error, a text in <code>Err("...")</code> included, is only "the tool failed", and the details go to your log.</p>
+<p>A result is written as a route writes it: <code>@Hidden</code> fields are in it, and <code>@Skip</code> leaves a field out.</p>
+<p><strong>A route that is a tool too.</strong> <code>@Body</code>, <code>@Validated</code> and <code>@RequestHeader</code> do not go on a method marked <code>@Tool</code>, since the route's own checks would not run for an agent. Give the tool a method of its own.</p>
+<p>For an agent that starts your program itself, call <code>agents.serveStdio()</code> instead of serving, and print nothing else.</p>
+<p><strong>Test which tools are offered.</strong> With Dovy 0.5.4, a method that has both <code>@Tool</code> and an annotation such as <code>@Auth</code> or <code>@Transactional</code> is not offered, and nothing stops the program.</p>
+<p>Put <code>@Tool</code> on a method that calls the other one, and keep a test with the list you expect:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">test "the tools offered to agents" {
+    assert McpServer("shop").offer(Stock()).toolNames == ["unitsOf", "reserve"]
+}</code></pre></div>
+</details>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>Blocking calls in handlers.</strong> There are none to worry about: I/O parks the fiber. But CPU-heavy work in a handler holds its core; split it with <code>parMap</code> or move it to a worker pool (<a href="21-producer-consumer.html#a-pool-of-workers">Producers and consumers</a>).</li>
@@ -1070,6 +1123,7 @@ fun page(orders: List&lt;Order&gt;, n: Int, total: Int): Response =
 <li><a href="#openapi">OpenAPI</a></li>
 <li><a href="#an-api-gateway">An API gateway</a></li>
 <li><a href="#links-in-responses">Links in responses</a></li>
+<li><a href="#tools-for-ai-agents">Tools for AI agents</a></li>
 <li><a href="#pitfalls">Pitfalls</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
