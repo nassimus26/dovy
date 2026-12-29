@@ -35,6 +35,7 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, Parse, SyntaxNode, TextRange, TextSize, WalkEvent};
 
 use crate::collect::Source;
+use crate::packages::ImportKind;
 use crate::{Body, Diagnostic, FuncId, Hir, TraitId, Ty, TyData, TyTable, effects};
 
 /// What checking one function produced, and what it read to produce it.
@@ -57,6 +58,7 @@ pub(crate) struct Cached {
     /// at those it makes (32.6).
     pub left: Option<Left>,
     pub diags: Vec<Diagnostic>,
+    pub warnings: Vec<Diagnostic>,
     /// The functions whose exports it read, and what they were.
     pub reads: Vec<(FuncId, Vec<Ty>)>,
     /// The names its text mentions (hashed): the free functions whose
@@ -65,6 +67,10 @@ pub(crate) struct Cached {
     /// The traits its body uses as types, checked once all bodies are
     /// (`check_dyn`): replayed when the body is reused.
     pub dyn_uses: Vec<(crate::TraitId, usize, TextRange)>,
+    /// The imports its body uses, each as its file, its kind, and its name
+    /// in the package and in the file: what the warning of an unused one
+    /// needs when the body is reused.
+    pub imports: Vec<(usize, ImportKind, String, String)>,
 }
 
 /// The incremental state the checker sees during one check.
@@ -84,6 +90,7 @@ pub(crate) struct Incr {
     /// done: those of a body checked while another was being checked are
     /// not the other's.
     pub made: Vec<Diagnostic>,
+    pub made_warnings: Vec<Diagnostic>,
     /// The functions that call themselves, by others or not, each with the
     /// first of its cycle to be checked: they say nothing of their results.
     pub cycles: std::collections::HashMap<FuncId, FuncId>,
