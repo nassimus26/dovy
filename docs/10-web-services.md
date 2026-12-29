@@ -1069,7 +1069,7 @@ Server(port = 8080).serve(app)?
 
 For an agent that starts your program itself, call `agents.serveStdio()` instead of serving, and print nothing else.
 
-**Test which tools are offered.** With Dovy 0.5.4, a method that has both `@Tool` and an annotation such as `@Auth` or `@Transactional` is not offered, and nothing stops the program. Put `@Tool` on a method that calls the other one, and keep a test with the list you expect:
+**Test which tools are offered.** With Dovy 0.5.4, a method that has both `@Tool` and an annotation such as `@Auth` or `@Transactional` is not offered, and nothing stops the program; from 0.5.5 it is, with what the annotation does. For 0.5.4, put `@Tool` on a method that calls the other one, and keep a test with the list you expect:
 
 ```kotlin dovy no-run
 test "the tools offered to agents" {
