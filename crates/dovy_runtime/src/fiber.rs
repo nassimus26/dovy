@@ -6203,25 +6203,38 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
 
 /// Whether the object at `obj` is a channel, by the name of its type's
 /// drop function in the trace tables. Found once per type and then kept:
-/// a type information's address, with 1 added for a channel's.
+/// a type information's address, with 1 added for a channel's. Finding it
+/// reads the whole table of names, so two types never share a slot: the
+/// one that comes second takes the next free one.
 ///
 /// # Safety
 /// `obj` must be a live instance of a class.
 unsafe fn on_channel(obj: usize) -> bool {
-    static KNOWN: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
+    static KNOWN: [AtomicUsize; 512] = [const { AtomicUsize::new(0) }; 512];
     // SAFETY: guaranteed by the caller.
     let info = unsafe { (*(obj as *const crate::Header)).info };
     if info.is_null() {
         return false;
     }
-    let slot = &KNOWN[(info as usize >> 3) % KNOWN.len()];
-    let known = slot.load(Ordering::Relaxed);
-    if known & !1 == info as usize {
-        return known & 1 != 0;
+    let first = info as usize >> 3;
+    let mut free = None;
+    for i in 0..KNOWN.len() {
+        let slot = &KNOWN[(first + i) % KNOWN.len()];
+        let known = slot.load(Ordering::Relaxed);
+        if known & !1 == info as usize {
+            return known & 1 != 0;
+        }
+        if known == 0 {
+            free = Some(slot);
+            break;
+        }
     }
     // SAFETY: type information lives as long as the program.
     let is = unsafe { crate::type_name(info) }.starts_with(b"Channel<");
-    slot.store(info as usize | usize::from(is), Ordering::Relaxed);
+    if let Some(slot) = free {
+        // Taken by another type meanwhile: this one is kept the next time.
+        let _ = slot.compare_exchange(0, info as usize | usize::from(is), Ordering::Relaxed, Ordering::Relaxed);
+    }
     is
 }
 
