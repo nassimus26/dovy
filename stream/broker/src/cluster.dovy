@@ -1389,8 +1389,15 @@ internal shared class MemberWatch() {
             }
         }
         var gone = List<String>()
+        // A node that starts again is a new member under the same stream
+        // node id: its earlier self is neither missing nor lost.
+        let running = live.map { streamNodeId(it) ?? 0 }
         for (id, n) in known.entries {
             if here.contains(id) {
+                continue
+            }
+            if running.contains(streamNodeId(n) ?? -1) {
+                gone.add(id)
                 continue
             }
             let since = missing[id]
