@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a real Prometheus scrapes, and a real OpenTelemetry collector gets
+// the profiles of (crates/dovy_cli/tests/monitoring.rs): `main PORT COLLECTOR`.
+
+import http.{Server, Router, Response}
+import otel
+
+class Item(let name: String, let n: Int)
+
+class Ring(pub var next: Ring?)
+
+shared class Box() {
+    var total = 0
+
+    @ParksLocked
+    pub fun hold() {
+        sleep(3ms)
+        total += 1
+    }
+}
+
+fun build(kept: List<Item>): List<Item> {
+    var items = kept
+    for i in 0..<2000 {
+        items.add(Item("item number $i of the list", i))
+    }
+    return if items.count > 20000 { items.drop(items.count - 2000) } else { items }
+}
+
+fun work(box: Box) {
+    var kept: List<Item> = []
+    while true {
+        kept = build(kept)
+        for i in 0..<200 {
+            let a = Ring(null)
+            a.next = Ring(a)
+        }
+        box.hold()
+    }
+}
+
+fun main(args: List<String>) {
+    let box = Box()
+    let _ = otel.install(args[1], serviceName = "trees", interval = 1s, exportMetrics = false, profiles = true)
+    async { work(box) }
+    async { work(box) }
+    async { work(box) }
+    let router = Router().get("/hello") { _ -> Response.text("hello") }
+    match Server(host = "127.0.0.1", port = args[0].toInt() ?? 0, metrics = true).bind() {
+        Ok(s)  -> {
+            print("${s.port}")
+            let _ = s.serve(router)
+        }
+        Err(e) -> printError(e.message)
+    }
+}
