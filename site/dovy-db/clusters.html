@@ -97,6 +97,7 @@
 <li><a href="history.html">History</a></li>
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="user-rights.html">Users and their rights</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
 <li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
@@ -182,6 +183,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?</code><
 <li><strong>A node joins.</strong> Every node learns its address (<code>addNode</code>), and the coordinating node, the live database node with the smallest id, rebalances by <code>by</code> (<code>Balance.Ranges</code> by default), so the new node takes its share of the ranges.</li>
 <li><strong>A node is lost</strong> for <code>grace</code> (10 seconds by default) without coming back.<details class="more"><summary>Read more</summary>
 <p>The coordinating node drains it: each range it held gets a new replica on the live node holding the fewest ranges and drops the lost one, so every range has its replication factor again. A node that restarts, or is cut off for less than <code>grace</code>, moves nothing.</p>
+<p>A node cut off or frozen for more than about a second can stay excluded by the others after it returns: restart it to bring it back.</p>
 </details></li>
 </ul>
 <details class="deep"><summary>Read more</summary>

@@ -7,7 +7,7 @@
 # depending on this package.
 [package]
 name = "postgres"
-version = "0.2.0"
+version = "0.2.1"
 dovy = ">=0.5.4"
 description = "PostgreSQL driver for std/sql, also used for Dovy-DB"
 keywords = ["database", "postgres", "sql", "driver"]

@@ -49,9 +49,9 @@ with tempfile.TemporaryDirectory() as work:
     shutil.copy(site / 'newsletter.php', www)
     shutil.copy(site / 'download-stats.php', www)
     shutil.copy(site / 'download.php', www)
+    shutil.copy(site / 'video-play.php', www)
     shutil.copy(site / 'newsletter-admin.php', www)
     shutil.copytree(site / 'DvAdmin', www / 'DvAdmin')
-    shutil.copytree(site / 'DovyAdmin', www / 'DovyAdmin')
     mail = root / 'outbox'
     capture = root / 'capture.sh'
     capture.write_text('cat >> "' + str(mail) + '"\n')
@@ -87,7 +87,6 @@ with tempfile.TemporaryDirectory() as work:
         assert 'subscribed to' in post(reader,link())
         assert address not in visit(reader,'?admin')
         login_page = '/DvAdmin/'
-        assert 'current-password' in visit(owner, '/DovyAdmin/')
         password = 'local-test-only'
         subprocess.run(['php','-r','file_put_contents($argv[1], password_hash($argv[2], PASSWORD_DEFAULT));',
                         str(root / '.dovy-newsletter/admin.hash'),password],check=True)
@@ -168,6 +167,47 @@ with tempfile.TemporaryDirectory() as work:
         stats = visit(owner,'?admin&downloads')
         assert 'By operating system' in stats and 'By country' in stats and '2 downloads counted' in stats
         assert 'No country list is loaded yet' in stats
+        # Video plays: one counter per day and video, for the site's own pages, shown to the owner only.
+        assert 'None has been counted yet' in stats
+        def play(name, method='POST', **headers):
+            try:
+                return urllib.request.urlopen(urllib.request.Request('http://' + host + '/video-play.php',
+                    b'v=' + name.encode() if method == 'POST' else None, headers, method=method)).status
+            except HTTPError as refused:
+                return refused.code
+        assert [play('dovy-db'), play('dovy-db'), play('dovy')] == [204] * 3
+        assert play('evil') == 404 and play('dovy', 'GET') == 405
+        assert play('dovy', **{'Sec-Fetch-Site': 'cross-site'}) == 403
+        assert play('dovy', **{'User-Agent': 'Somebot/1.0 (bot)'}) == 204  # a robot, not counted
+        plays = sqlite3.connect(root / '.dovy-newsletter/downloads.sqlite').execute(
+            'select name, country, n from video order by name').fetchall()
+        assert plays == [('dovy', '', 1), ('dovy-db', '', 2)], plays
+        assert 'Video plays' not in visit(reader,'?admin&downloads')
+        stats = visit(owner,'?admin&downloads')
+        assert '3 plays on dovy.cc, counted since 20' in stats and '2 (67%)' in stats
+        # Countries: a small list made from the DB-IP file, then a download and a play from known addresses.
+        (root / 'list.csv').write_text('0.0.0.0,0.255.255.255,ZZ\n1.0.0.0,1.0.0.255,AU\n1.0.1.0,1.9.255.255,CN\n'
+            '127.0.0.0,127.255.255.255,FR\n128.0.0.0,255.255.255.255,US\n::,2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff,ZZ\n'
+            '2001::,2001:0:0:1:ffff:ffff:ffff:ffff,SK\n2001:0:0:2::,2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff,CZ\n')
+        def php(code):
+            return subprocess.run(['php', '-r', f"require '{www}/download-stats.php'; {code}"],
+                                  capture_output=True, text=True, check=True).stdout
+        assert php(f"echo loadCountries('{root}/list.csv');") == '8'
+        asked = '0.0.0.1 1.0.0.9 1.0.1.0 1.5.5.5 126.255.255.255 127.0.0.1 200.1.1.1 ::ffff:127.0.0.1 ::1 2001:5::1 2002::1 x'
+        found = php(f"foreach (explode(' ', '{asked}') as $a) echo countryOf($a) ?: '-', ' ';").split()
+        assert found == '- AU CN CN CN FR US FR - CZ CZ -'.split(), found
+        assert play('dovy-db') == 204
+        assert urllib.request.urlopen(count + 'dovy-linux-x64.tar.gz&v=v0.5.0').status == 204
+        stats = visit(owner,'?admin&downloads')
+        assert stats.count('France') == 2 and 'Country list loaded on' in stats and '4 plays on dovy.cc' in stats
+        assert 'No country list is loaded yet' not in stats
+        # Every player of the site names a video that is counted.
+        known = re.findall(r"'([a-z-]+)' => '", re.search(r'DOVY_VIDEOS = \[(.*?)\]', (site / 'download-stats.php').read_text())[1])
+        for page in site.glob('*.html'):
+            players = re.findall(r'<video\b[^>]*>', page.read_text())
+            names = [re.search(r'data-video="([^"]+)"', tag) for tag in players]
+            assert all(n and n[1] in known for n in names), page.name
+            assert not players or 'video-count.js' in page.read_text(), page.name
         assert address not in visit(owner,'?admin&find=other')
         assert 'Check your email' in post(reader,'?unsubscribe',email=address)
         leave = link()

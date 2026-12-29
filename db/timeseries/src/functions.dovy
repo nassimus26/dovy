@@ -18,6 +18,8 @@ pub class SeriesRange() : TableFunction {
     pub fun functionName(): String = "series_range"
     pub fun functionColumns(): List<Column> = pointColumns()
 
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
+
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
         argCount(name, args, 4, 4)?
@@ -29,6 +31,8 @@ pub class SeriesRange() : TableFunction {
 pub class SeriesBuckets() : TableFunction {
     pub fun functionName(): String = "series_buckets"
     pub fun functionColumns(): List<Column> = pointColumns()
+
+    pub override fun functionReads(args: List<Datum>): List<String>? = argObject(args, 0)
 
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()

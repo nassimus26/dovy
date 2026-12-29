@@ -61,6 +61,13 @@ pub class HybridFunction() : TableFunction {
 
     pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text), Column("score", ColumnType.Float), Column("text_rank", ColumnType.Integer), Column("vector_rank", ColumnType.Integer)]
 
+    // The text index and the vector index.
+    pub override fun functionReads(args: List<Datum>): List<String>? {
+        var out = argObject(args, 0)
+        out.addAll(argObject(args, 2))
+        return out
+    }
+
     pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
         let name = functionName()
         argCount(name, args, 5, 7)?

@@ -32,6 +32,8 @@
 //
 //   --tls-cert FILE        serve clients over TLS 1.3 with this PEM chain
 //   --tls-key FILE         and this PKCS#8 PEM key (Kafka's SSL listener)
+//   --user NAME:FILE       an administrator, with the password in FILE (repeatable):
+//                          clients then sign in (--sasl), and NAME has every right
 //   --sasl                 clients authenticate with SASL first (SCRAM-SHA-256,
 //                          SCRAM-SHA-512, PLAIN); ACLs then name them
 //   --sasl-mechanisms LIST the mechanisms offered, comma-separated
@@ -88,6 +90,8 @@ Security and operations:
 
   --tls-cert FILE        serve clients over TLS 1.3 with this PEM chain
   --tls-key FILE         and this PKCS#8 PEM key (Kafka's SSL listener)
+  --user NAME:FILE       an administrator, with the password in FILE (repeatable):
+                         clients then sign in (--sasl), and NAME has every right
   --sasl                 clients authenticate with SASL first (SCRAM-SHA-256,
                          SCRAM-SHA-512, PLAIN); ACLs then name them
   --sasl-mechanisms LIST the mechanisms offered, comma-separated
@@ -104,6 +108,9 @@ Security and operations:
 value UsageError(text: String) : Error {
     get message = text
 }
+
+// Whether only programs of this machine reach `host`.
+fun onLoopback(host: String): Bool = host == "localhost" or host.startsWith("127.")
 
 fun main(args: List<String>): Result<Unit> {
     var host = "127.0.0.1"
@@ -126,6 +133,7 @@ fun main(args: List<String>): Result<Unit> {
     var sasl = false
     var mechanisms = saslMechanisms()
     var superUsers = List<String>()
+    var administrators = List<String>()
     var aclDefault: String? = null
     var scramUsers = List<(String, String)>()
     var metricsAt: (String, Int)? = null
@@ -233,16 +241,20 @@ fun main(args: List<String>): Result<Unit> {
                 aclDefault = next
                 i += 1
             }
-            "--scram-user" -> {
+            "--scram-user" | "--user" -> {
                 let parts = next.split(":")
                 if parts.count != 2 or parts[0].isEmpty {
-                    return Err(UsageError("--scram-user takes NAME:PASSWORD_FILE"))
+                    return Err(UsageError("$a takes NAME:PASSWORD_FILE"))
                 }
                 let password = (fs.readText(parts[1]).ok() ?? return Err(UsageError("cannot read ${parts[1]}"))).trim()
                 if password.isEmpty {
                     return Err(UsageError("${parts[1]} holds no password"))
                 }
                 scramUsers.add((parts[0], password))
+                if a == "--user" {
+                    sasl = true
+                    administrators.add("User:${parts[0]}")
+                }
                 i += 1
             }
             "--metrics" -> {
@@ -281,6 +293,13 @@ fun main(args: List<String>): Result<Unit> {
             Ok(c) -> c
             Err(e) -> return Err(UsageError("TLS: $e"))
         }
+    }
+    superUsers.addAll(administrators)
+    if not sasl and not onLoopback(host) {
+        print("warning: anyone who reaches $host:$port may read and write every topic; --user NAME:PASSWORD_FILE makes clients sign in")
+    }
+    if sasl and nodeId != 0 and not onLoopback(clusterHost) {
+        print("warning: the cluster port $clusterHost:$clusterPort asks for no password: let only the cluster's nodes reach it")
     }
     if sasl and tls == null and mechanisms.contains("PLAIN") {
         print("warning: SASL/PLAIN without --tls-cert sends passwords in the clear")
@@ -343,7 +362,10 @@ fun setUp(server: StreamServer, users: List<(String, String)>, metricsAt: (Strin
     if metricsAt != null {
         let (mhost, mport) = metricsAt
         let s = server
-        let router = Router().get("/metrics", { _ -> Response.text(s.metricsText()) })
+        let router = Router().get("/metrics", { r ->
+            let text = s.metricsFor(r.header("authorization"))
+            if text == null { Response.text("wrong user or password\n", status = 401).withHeader("WWW-Authenticate", "Basic realm=\"dovy-stream\"") } else { Response.text(text) }
+        })
         let listening = match Server(host = mhost, port = mport).bind() {
             Ok(l) -> l
             Err(e) -> return Err(UsageError("could not serve metrics on $mhost:$mport: ${e.message}"))

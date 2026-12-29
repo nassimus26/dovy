@@ -54,6 +54,19 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
 
+## Release 0.5.4 (29 December 2026)
+
+- Released from `main` 6424a095, with 23 downloads. Packages in dovy-index: `migrate`, `postgres`, `mysql`, `sqlite` 0.2.0;
+  `mongo`, `kafka`, `xgboost` 0.1.1; `ui` and its windows 0.3.0 (`tools/release/ui_packages.py`); `kv`, `vector`, `geo`, `graph`,
+  `timeseries`, `mcp` 0.1.0. An entry of the index is never changed: publish a new version. `migrate` goes before the drivers that need it.
+- After a release, start `bump.yml` (homebrew-dovy) and `publish.yml` (dovy-packages) by hand: their hourly schedule runs every few hours only.
+- GitHub often has no free Arm Mac and drops the job ("not acquired by Runner"): `gh run rerun RUN --failed` does that part again.
+- homebrew-dovy's test on an Intel Mac fails before it reaches Dovy: `brew style` builds shellcheck from source there. Run `brew style` and
+  `brew audit` on Linux only, then the Intel test says something.
+- Uploads to dovy.cc from GitHub need the repository variable `OVH_HOST_KEY` (`tools/site/ovh_host_key.sh`): another key stops the job before
+  the password is sent.
+- JetBrains Marketplace: the plugin was not published there; it is attached to the release.
+
 ## The design rule every lane applies (27 Dec)
 
 The owner's positioning is **power without unnecessary complexity**. A
@@ -5634,7 +5647,12 @@ migrate, kafka, xgboost, lightgbm, onnxruntime, keystore_java (`dovycache`
 waits: path dependency on dovylua). To publish a new version of one: bump its
 `dovy.toml`, merge, tag `<dir>/vX.Y.Z`, push the tag, then from its folder
 `dovy publish --index <clone of dovy-index>`, `python3 tools/index.py check`,
-commit and push the index. Checked from an empty project: `dovy search`,
+commit and push the index. Once its `pages` workflow is done, run
+`python3 tools/packages_page.py` here, commit the two pages and deploy: the
+packages on dovy.cc (`ecosystem.html#packages` and the home page) are written
+from the registry, and `python3 tools/test_packages_page.py` fails while a page
+and the registry differ. Give a new package its group, title and guide in
+`GROUPS` of that tool. Checked from an empty project: `dovy search`,
 `dovy add migrate` and `dovy add postgres` resolve and lock; building needs a
 toolchain from main (std/sql members added after 0.3.0). **Version 0.4.0 is
 bumped on main (96c700ac); `gh release create v0.4.0` was refused by the

@@ -859,6 +859,8 @@ false
 
 ## Migrations
 
+New to this? Start with [Database schema versioning](30-database-schema-versioning.md), a short guide with a first migration. This section is the full reference.
+
 Schema changes are SQL files under `migrations/`, applied in order and recorded in a history table. The model is Flyway's: a file is never edited once applied, and the next change is a new file. Like Hibernate, Dovy writes those files from the mapped types, but only for you to review, never straight into a live database. Like Liquibase, it has rollback, preconditions and contexts, written as comments in plain SQL.
 
 | Command | What it does |

@@ -97,6 +97,7 @@
 <li><a href="history.html">History</a></li>
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="user-rights.html">Users and their rights</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
 <li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
@@ -181,6 +182,13 @@ set constraints all | c, ... deferred | immediate
 set [session | local] name = | to value
 set transaction isolation level &lt;level&gt;
 set session characteristics as transaction isolation level &lt;level&gt;
+create | alter role | user | group r [with] [no]superuser | [no]login | [no]replication | password 'p' | null | in role r, ...
+drop role | user | group [if exists] r, ...
+grant right, ... on [table | sequence | queue | counter] o, ... | all tables | sequences in schema public
+  | all queues | counters | schema public to r | public, ...        -- revoke ... from
+grant r, ... to r, ...                                               -- revoke ... from
+alter table | view | sequence o owner to r
+set [local] role r | none
 reset name | all
 show name | all | transaction isolation level
 
@@ -190,6 +198,7 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <details class="deep"><summary>Read more</summary>
 <p>A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.</p>
 <p><code>expire_after</code> and <code>expire_at</code> make the rows of a table expire: see <a href="queues-expiry-counters.html#rows-that-expire">Queues, expiry and counters</a>.</p>
+<p>A role may do what it was granted, and <code>42501</code> answers the rest: the rights, and the views <code>dovy_roles</code> and <code>dovy_grants</code>, are in <a href="user-rights.html">Users and their rights</a>.</p>
 <p><code>create replication</code> keeps a table of another database equal to a query over this one; its options, the <code>dovy_replications</code> view and its guarantees are in <a href="cross-database-replication.html">Replicating between databases</a>.</p>
 <p><code>truncate</code> removes every row of its tables in the statement's transaction (it is a <code>delete</code> without a filter, so it rolls back with the transaction).</p>
 <p><code>vacuum</code> merges the segments of full-text indexes; <code>analyze</code> and <code>checkpoint</code> are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (<code>fillfactor</code>, <code>autovacuum_enabled</code>, ...) are accepted and ignored.</p>
@@ -270,7 +279,8 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 <h2 id="collections">Collections</h2>
 <p>A document collection reads as a relation <code>(id text, doc text)</code>. <code>insert into people (doc) values ('{"_id": "ada", "name": "Ada"}')</code> adds a document; <code>where</code>, <code>order by</code>, joins and aggregates work on it like on a table.</p>
 <h2 id="errors">Errors</h2>
-<p>Errors carry PostgreSQL's SQLSTATE codes: <code>42601</code> syntax error, <code>42P01</code> undefined object, <code>42P07</code> duplicate object, <code>42703</code> undefined column, <code>42883</code> undefined function, <code>22023</code> invalid parameter value, <code>0A000</code> feature not supported, <code>23502</code> not null, <code>23503</code> foreign key, <code>23505</code> unique, <code>23514</code> check, <code>42830</code> invalid foreign key, <code>2BP01</code> dependent objects, <code>428C9</code> generated always, <code>42710</code> duplicate constraint, and the transaction codes listed in <a href="transactions.html#errors">Transactions</a>.</p>
+<p>An expression may nest 200 levels deep and chain 1,000 operators, a tsquery 2,000 words, and a view may read through 64 views: more is refused with <code>54001</code>. Chains of <code>and</code> and <code>or</code>, and lists of values, have no such limit, nor have the views and conditions that an earlier version stored.</p>
+<p>Errors carry PostgreSQL's SQLSTATE codes: <code>42601</code> syntax error, <code>42P01</code> undefined object, <code>42P07</code> duplicate object, <code>42703</code> undefined column, <code>42883</code> undefined function, <code>22023</code> invalid parameter value, <code>42501</code> permission denied, <code>28P01</code> wrong password, <code>28000</code> may not connect, <code>0A000</code> feature not supported, <code>23502</code> not null, <code>23503</code> foreign key, <code>23505</code> unique, <code>23514</code> check, <code>42830</code> invalid foreign key, <code>2BP01</code> dependent objects, <code>428C9</code> generated always, <code>42710</code> duplicate constraint, and the transaction codes listed in <a href="transactions.html#errors">Transactions</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

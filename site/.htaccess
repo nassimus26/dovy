@@ -10,6 +10,9 @@
   RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
   # Keep the original request URI for canonical discussion redirects.
   RewriteRule ^community(?:/[0-9]+(?:-[^/]+)?)?/?$ community.php [L]
+  # dovy.cc/dovy-db, the address given with the video, is the product's page;
+  # without this it is the folder of its documentation (dovy-db/index.html).
+  RewriteRule ^dovy-db$ /dovy-db.html [R=302,L]
   # The GENTA page moved from /dovy-genta.html to /genta.html; old links keep working.
   RewriteRule ^dovy-genta\.html$ /genta.html [R=301,L]
 </IfModule>

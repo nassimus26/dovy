@@ -605,12 +605,15 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
 
     // Compacts the log up to `index`, or further, up to what was applied,
     // until the applied entries kept come to no more than `keepBytes` of
-    // data: a log is bounded by its size as well as by its count.
-    pub fun compactKeeping(index: Int, keepBytes: Int, data: Bytes): Result<Unit, RaftError> {
-        var cut = if index > applied { applied } else { index }
+    // data: a log is bounded by its size as well as by its count. Nothing
+    // after `last` is dropped: a program that applies entries later than it
+    // is given them says how far it is.
+    pub fun compactKeeping(index: Int, keepBytes: Int, data: Bytes, last: Int? = null): Result<Unit, RaftError> {
+        let top = min(last ?? applied, applied)
+        var cut = if index > top { top } else { index }
         let first = store.firstIndex()
         var kept = 0
-        var i = applied
+        var i = top
         while i > cut and i >= first {
             let e = store.entries(i, i + 1)
             if e.count == 0 {

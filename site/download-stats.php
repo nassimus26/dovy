@@ -7,9 +7,12 @@ declare(strict_types=1);
 // system, processor, country and source. No address and no single request is
 // kept: a download only adds one to a counter. The address is used once, in
 // memory, to find the country in a local table (no outside service is asked).
+// The plays of the site's videos are counted the same way, per day, video and country.
 
 const DOVY_REPO = 'nassimus26/dovy';
 const DOVY_ASSET = '/^(?:dovy(?:-(?:db|cache|stream|serve))?-(?:linux|macos|windows)-(?:x64|arm64)(?:-musl)?\.(?:tar\.gz|zip)|dovy\.vsix|dovy-intellij\.zip|SHA256SUMS|dovy[-_][A-Za-z0-9._+~-]{1,60}\.(?:deb|rpm))$/';
+/** The videos whose plays are counted: the data-video of the player => the name in the admin. */
+const DOVY_VIDEOS = ['dovy' => 'Dovy presentation', 'dovy-short' => 'Dovy, fast and readable', 'dovy-db' => 'Dovy-DB'];
 const DOVY_VERSION = '/^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/';
 
 function statsDir(): string {
@@ -36,18 +39,41 @@ function statsDb(): PDO {
         'CREATE TABLE IF NOT EXISTS download(day TEXT NOT NULL, asset TEXT NOT NULL, version TEXT NOT NULL,
             os TEXT NOT NULL, arch TEXT NOT NULL, country TEXT NOT NULL, source TEXT NOT NULL, n INTEGER NOT NULL,
             PRIMARY KEY(day, asset, version, os, arch, country, source)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS video(day TEXT NOT NULL, name TEXT NOT NULL, country TEXT NOT NULL,
+            n INTEGER NOT NULL, PRIMARY KEY(day, name, country)) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS cache(name TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL)');
 }
 
-function geoDb(): PDO {
-    static $db;
-    return $db ??= statsOpen('geo.sqlite',
-        'CREATE TABLE IF NOT EXISTS span(family INTEGER NOT NULL, first BLOB NOT NULL, last BLOB NOT NULL,
-            country TEXT NOT NULL, PRIMARY KEY(family, first)) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS info(name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+// The country list, countries.bin, is made small for a host with little room:
+// the free list in SQLite takes tens of megabytes, this about three.
+//
+//   "DOVYGEO1", the day it was loaded (10 bytes), the number of countries (2
+//   bytes) and their two-letter codes; then for IPv4 and for IPv6:
+//   the number of groups and of ranges (4 bytes each), the groups, the ranges.
+//
+// A range is where a country's addresses begin (they go on to the next range):
+// 2 bytes and the number of the country (1 byte). The bytes before those are the
+// group's: the first 2 of an IPv4 address, the first 4 of an IPv6 one, of which
+// only 6 are kept. A group is its bytes and the number of its first range.
+const GEO_FAMILIES = [4 => 2, 16 => 4];
+
+/** Of $count records from $at, the last whose first bytes are at most $key, or -1. */
+function geoSearch($file, int $at, int $size, int $from, int $to, string $key): int {
+    $found = -1;
+    while ($from < $to) {
+        $middle = intdiv($from + $to, 2);
+        fseek($file, $at + $middle * $size);
+        if (strcmp((string)fread($file, strlen($key)), $key) <= 0) {
+            $found = $middle;
+            $from = $middle + 1;
+        } else {
+            $to = $middle;
+        }
+    }
+    return $found;
 }
 
-/** The two-letter country of an address, or '' when the table does not know it. */
+/** The two-letter country of an address, or '' when the list does not know it. */
 function countryOf(string $address): string {
     $packed = @inet_pton($address);
     if ($packed === false) return '';
@@ -56,17 +82,37 @@ function countryOf(string $address): string {
         $packed = substr($packed, 12);
     }
     try {
-        $q = geoDb()->prepare('SELECT last, country FROM span WHERE family=? AND first<=? ORDER BY first DESC LIMIT 1');
-        $q->bindValue(1, strlen($packed), PDO::PARAM_INT);
-        $q->bindValue(2, $packed, PDO::PARAM_LOB);
-        $q->execute();
-        $row = $q->fetch();
-        if (!$row) return '';
-        $last = is_resource($row['last']) ? stream_get_contents($row['last']) : (string)$row['last'];
-        return strcmp($last, $packed) >= 0 ? $row['country'] : '';
+        $file = @fopen(statsDir() . '/countries.bin', 'rb');
+        if (!$file || fread($file, 8) !== 'DOVYGEO1') return '';
+        fseek($file, 18);
+        $names = unpack('n', fread($file, 2))[1];
+        $codes = fread($file, 2 * $names);
+        foreach (GEO_FAMILIES as $length => $head) {
+            [, $groups, $ranges] = unpack('N2', fread($file, 8));
+            $at = ftell($file);
+            $rangesAt = $at + $groups * ($head + 4);
+            if ($length !== strlen($packed)) {
+                fseek($file, $rangesAt + $ranges * 3);
+                continue;
+            }
+            $group = geoSearch($file, $at, $head + 4, 0, $groups, substr($packed, 0, $head));
+            if ($group < 0) return '';
+            fseek($file, $at + $group * ($head + 4));
+            $prefix = fread($file, $head);
+            $first = unpack('N', fread($file, 4))[1];
+            if ($group + 1 < $groups) fseek($file, $head, SEEK_CUR);
+            $end = $group + 1 < $groups ? unpack('N', fread($file, 4))[1] : $ranges;
+            $range = $prefix === substr($packed, 0, $head)
+                ? geoSearch($file, $rangesAt, 3, $first, $end, substr($packed, $head, 2)) : $end - 1;
+            if ($range < 0) $range = $first - 1;   // the range began in the group before
+            if ($range < 0) return '';
+            fseek($file, $rangesAt + $range * 3 + 2);
+            $country = substr($codes, 2 * ord(fread($file, 1)), 2);
+            return $country === 'ZZ' ? '' : $country;
+        }
     } catch (Throwable) {
-        return '';
     }
+    return '';
 }
 
 /** [operating system, processor] of a download: from the file's name, else from the browser. */
@@ -87,10 +133,54 @@ function platformOf(string $asset, string $agent): array {
     return [$os, $arch];
 }
 
+function isRobot(string $agent): bool {
+    return (bool)preg_match('/bot\b|crawl|spider|slurp|preview|monitor|scan/i', $agent);
+}
+
+/** Adds one to the counter of this video. Never throws. */
+function recordPlay(string $name, string $agent, string $address): void {
+    try {
+        if (isRobot($agent)) return;
+        statsDb()->prepare('INSERT INTO video VALUES (?,?,?,1) ON CONFLICT(day, name, country) DO UPDATE SET n=n+1')
+            ->execute([gmdate('Y-m-d'), $name, countryOf($address)]);
+    } catch (Throwable $failure) {
+        error_log('Dovy videos: ' . get_class($failure));
+    }
+}
+
+/** Plays since $since (a Y-m-d day, or '' for all): by video (0 included), by country (as codes) and by day. */
+function playTotals(string $since): array {
+    $q = statsDb()->prepare('SELECT day, name, country, n FROM video WHERE day>=? ORDER BY day');
+    $q->execute([$since]);
+    $byVideo = array_fill_keys(array_values(DOVY_VIDEOS), 0);
+    $byCountry = $byDay = [];
+    foreach ($q as $row) {
+        $label = DOVY_VIDEOS[$row['name']] ?? $row['name'];
+        $byVideo[$label] = ($byVideo[$label] ?? 0) + (int)$row['n'];
+        $byCountry[$row['country']] = ($byCountry[$row['country']] ?? 0) + (int)$row['n'];
+        $byDay[$row['day']] = ($byDay[$row['day']] ?? 0) + (int)$row['n'];
+    }
+    arsort($byVideo);
+    arsort($byCountry);
+    return [$byVideo, $byCountry, $byDay];
+}
+
+/** The first 25 of these countries, by name instead of code. */
+function namedCountries(array $totals): array {
+    $named = [];
+    foreach ($totals as $code => $total) $named[countryName((string)$code)] = $total;
+    return array_slice($named, 0, 25, true);
+}
+
+/** The first day with a counted play, or ''. */
+function playsBegan(): string {
+    return (string)statsDb()->query('SELECT min(day) FROM video')->fetchColumn();
+}
+
 /** Adds one to the counter of this download. Never throws: a download must not fail because of statistics. */
 function recordDownload(string $asset, string $version, string $source, string $agent, string $address): void {
     try {
-        if (preg_match('/bot\b|crawl|spider|slurp|preview|monitor|scan/i', $agent)) return;
+        if (isRobot($agent)) return;
         [$os, $arch] = platformOf($asset, $agent);
         $q = statsDb()->prepare('INSERT INTO download VALUES (?,?,?,?,?,?,?,1)
             ON CONFLICT(day, asset, version, os, arch, country, source) DO UPDATE SET n=n+1');
@@ -119,18 +209,21 @@ function httpGet(string $url, ?string $toFile = null, int $seconds = 6): string|
 }
 
 /**
- * Replaces the country table with this month's DB-IP Lite country list
+ * Replaces the country list with this month's DB-IP Lite country list
  * (https://db-ip.com, CC BY 4.0: the admin page credits it). Returns the
- * number of ranges loaded. $from names a local .csv or .csv.gz, for tests.
+ * number of ranges read. $from names a local .csv or .csv.gz, for tests.
  */
 function loadCountries(?string $from = null): int {
     @set_time_limit(300);
     $file = $from;
     if ($file === null) {
-        $file = statsDir() . '/countries.csv.gz';
+        // In the system's own temporary folder: the site's host has little room left.
+        $file = tempnam(sys_get_temp_dir(), 'dovy');
+        if ($file === false) throw new RuntimeException('Cannot write the country list');
         $got = false;
         foreach ([time(), strtotime('first day of last month')] as $when) {
             $got = httpGet('https://download.db-ip.com/free/dbip-country-lite-' . gmdate('Y-m', $when) . '.csv.gz', $file, 120);
+            clearstatcache();
             if ($got !== false && filesize($file) > 100000) break;
             $got = false;
         }
@@ -141,45 +234,65 @@ function loadCountries(?string $from = null): int {
     }
     $in = gzopen($file, 'rb');
     if (!$in) throw new RuntimeException('Cannot read the country list');
-    $db = geoDb();
-    $db->exec('BEGIN IMMEDIATE');
-    try {
-        $db->exec('DELETE FROM span');
-        $q = $db->prepare('INSERT OR REPLACE INTO span VALUES (?,?,?,?)');
-        $count = 0;
-        while (($row = fgetcsv($in, 200, ',', '"', '')) !== false) {
-            if (count($row) < 3 || !preg_match('/^[A-Z]{2}$/', $row[2])) continue;
-            $first = @inet_pton($row[0]);
-            $last = @inet_pton($row[1]);
-            if ($first === false || $last === false || strlen($first) !== strlen($last)) continue;
-            $q->bindValue(1, strlen($first), PDO::PARAM_INT);
-            $q->bindValue(2, $first, PDO::PARAM_LOB);
-            $q->bindValue(3, $last, PDO::PARAM_LOB);
-            $q->bindValue(4, $row[2]);
-            $q->execute();
-            $count++;
-        }
-        if ($count < ($from === null ? 100000 : 1)) throw new RuntimeException('The country list is incomplete');
-        $db->prepare('INSERT OR REPLACE INTO info VALUES (?,?)')->execute(['loaded', gmdate('Y-m-d')]);
-        $db->exec('COMMIT');
-    } catch (Throwable $failure) {
-        $db->exec('ROLLBACK');
-        throw $failure;
-    } finally {
-        gzclose($in);
-        if ($from === null) @unlink($file);
+    $codes = ['ZZ' => 0];
+    $made = [];
+    foreach (GEO_FAMILIES as $length => $head) {
+        $made[$length] = ['groups' => '', 'ranges' => '', 'group' => null, 'country' => -1, 'at' => ''];
     }
+    $count = 0;
+    while (($row = fgetcsv($in, 200, ',', '"', '')) !== false) {
+        if (count($row) < 3 || !preg_match('/^[A-Z]{2}$/', $row[2])) continue;
+        $first = @inet_pton($row[0]);
+        if ($first === false) continue;
+        $count++;
+        $country = $codes[$row[2]] ??= count($codes);
+        $length = strlen($first);
+        $head = GEO_FAMILIES[$length];
+        $family = &$made[$length];
+        $at = substr($first, 0, $head + 2);
+        if ($country === $family['country']) continue;   // the same country goes on
+        if ($at === $family['at']) {
+            // Finer than what is kept: the last one there is the one that goes on.
+            $family['ranges'][-1] = chr($country);
+            $family['country'] = $country;
+            continue;
+        }
+        if (strcmp($at, $family['at']) < 0 || $country > 255) throw new RuntimeException('The country list is not as expected');
+        $group = substr($at, 0, $head);
+        if ($group !== $family['group']) {
+            $family['groups'] .= $group . pack('N', intdiv(strlen($family['ranges']), 3));
+            $family['group'] = $group;
+        }
+        $family['ranges'] .= substr($at, $head) . chr($country);
+        $family['country'] = $country;
+        $family['at'] = $at;
+        unset($family);
+    }
+    unset($family);
+    gzclose($in);
+    if ($from === null) @unlink($file);
+    if ($count < ($from === null ? 100000 : 1)) throw new RuntimeException('The country list is incomplete');
+    $out = 'DOVYGEO1' . gmdate('Y-m-d') . pack('n', count($codes)) . implode('', array_keys($codes));
+    foreach (GEO_FAMILIES as $length => $head) {
+        $out .= pack('N2', intdiv(strlen($made[$length]['groups']), $head + 4), intdiv(strlen($made[$length]['ranges']), 3))
+            . $made[$length]['groups'] . $made[$length]['ranges'];
+    }
+    $list = statsDir() . '/countries.bin';
+    umask(0077);
+    if (@file_put_contents($list . '.new', $out) !== strlen($out) || !rename($list . '.new', $list)) {
+        @unlink($list . '.new');
+        throw new RuntimeException('No room for the country list');
+    }
+    @unlink(statsDir() . '/geo.sqlite');   // where the list was kept before
     return $count;
 }
 
-/** [date loaded or '', number of ranges] of the country table. */
+/** [day loaded or '', size in bytes] of the country list. */
 function countriesState(): array {
-    try {
-        $loaded = geoDb()->query("SELECT value FROM info WHERE name='loaded'")->fetchColumn();
-        return [$loaded ?: '', (int)geoDb()->query('SELECT count(*) FROM span')->fetchColumn()];
-    } catch (Throwable) {
-        return ['', 0];
-    }
+    $list = statsDir() . '/countries.bin';
+    if (!is_file($list)) return ['', 0];
+    $start = (string)file_get_contents($list, false, null, 0, 18);
+    return str_starts_with($start, 'DOVYGEO1') ? [substr($start, 8), (int)filesize($list)] : ['', 0];
 }
 
 /**
@@ -226,9 +339,9 @@ function countryName(string $code): string {
 }
 
 /** A horizontal bar chart as SVG, with no inline style (the pages forbid it). $bars is [label => count]. */
-function barChart(array $bars, string $title): string {
+function barChart(array $bars, string $title, string $none = 'No downloads counted in this period.'): string {
     $esc = fn(string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-    if (!$bars) return '<p>No downloads counted in this period.</p>';
+    if (!$bars) return '<p>' . $esc($none) . '</p>';
     $max = max(1, max($bars));
     $sum = array_sum($bars);
     $row = 26;
@@ -237,7 +350,7 @@ function barChart(array $bars, string $title): string {
         . '" width="100%" font-size="13" fill="currentColor">';
     $y = 4;
     foreach ($bars as $label => $count) {
-        $width = max(2, (int)round(380 * $count / $max));
+        $width = $count === 0 ? 0 : max(2, (int)round(380 * $count / $max));
         $share = $sum > 0 ? round(100 * $count / $sum) : 0;
         $svg .= '<text x="212" y="' . ($y + 15) . '" text-anchor="end">' . $esc(mb_strimwidth((string)$label, 0, 30, '…')) . '</text>'
             . '<rect x="222" y="' . ($y + 2) . '" width="' . $width . '" height="18" rx="3" fill="#2f7de1"/>'

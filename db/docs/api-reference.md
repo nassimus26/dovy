@@ -32,7 +32,7 @@ The types and calls a Dovy program uses to work with Dovy-DB, package by package
 
 | Declaration | What it does |
 |---|---|
-| `Session(db)` | A SQL session over any `Store`: a `Database`, a `ReplicatedDatabase` or a `ClusterDatabase`. Its default isolation is `ReadCommitted`, as in PostgreSQL; `begin isolation level serializable` changes it for a block |
+| `Session(db)` | A SQL session over any `Store`: a `Database`, a `ReplicatedDatabase` or a `ClusterDatabase`. Its default isolation is `ReadCommitted`, as in PostgreSQL; `begin isolation level serializable` changes it for a block. `Session(db, role = "ana")` holds it to the rights of a role ([Users and their rights](user-rights.md)) |
 | `s.execute(sql, params = [])` | Runs one statement and returns a `ResultSet` (`columns`, `types`, `rows`, `tag`) or a `SqlError` with its SQLSTATE ([SQL reference](sql-reference.md)) |
 | `s.live(sql, params)` | A live query: its result, then each change as `Added`, `Changed` or `Removed` ([Reactive API](reactive.md)) |
 | `s.liveAggregate(sql, params)` | A live grouped aggregate |

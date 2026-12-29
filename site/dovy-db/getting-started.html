@@ -97,6 +97,7 @@
 <li><a href="history.html">History</a></li>
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
+<li><a href="user-rights.html">Users and their rights</a></li>
 <li><a href="replication.html">Replication and distribution</a></li>
 <li><a href="sharing-tables-between-services.html">Sharing a table between services</a></li>
 <li><a href="cross-database-replication.html">Replicating between databases</a></li>
@@ -167,6 +168,7 @@ let server = PgServer.start(db, host = "0.0.0.0", port = 5432,
     users = [PgUser("app", password)],
     tls = TlsServerConfig(certificateChain, key), requireTls = true)?</code></pre></div>
 <p>With no users, any user name is let in without a password. That suits tests on the loopback interface. With users, each must authenticate with SCRAM-SHA-256. The server keeps only each password's salted keys, and an unknown user goes through the same exchange as a known one, so nobody can learn which user names exist. With <code>requireTls</code>, a connection that does not ask for TLS is refused.</p>
+<p>These users have every right. For one that may only read some tables, or change some, create it in SQL: <a href="user-rights.html">Users and their rights</a>.</p>
 <h2 id="the-dovy-db-command">The <code>dovy-db</code> command</h2>
 <p><code>db/node</code> is that server as a command, and from 0.3.0 an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db

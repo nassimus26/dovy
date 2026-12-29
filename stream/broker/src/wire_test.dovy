@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lengths, counts and times a client writes are not to be trusted: a false
+// one makes the request or the batch malformed, and never stops a task or
+// keeps it running.
+
+import dovydb.{Database}
+import fs
+
+fun bytesOf(write: (Writer) -> Unit): Bytes {
+    let w = Writer()
+    write(w)
+    return w.toBytes()
+}
+
+test "a length past the end of the body is malformed, however large" {
+    for n in [6, 1 << 31, (1 << 62) + 5, LARGEST_INT, SMALLEST_INT, -1] {
+        let r = Reader(bytesOf { w -> w.uvarint(n).raw("abcd".bytes()) }, 0)
+        assert r.compactNullableBytes() == null or r.bad
+        assert r.bad and r.left == 0
+        let t = Reader("abcd".bytes(), 2)
+        assert t.take(n) == Bytes.empty()
+        assert t.bad
+    }
+    // A length of nothing is null, and a true one is read.
+    let r = Reader(bytesOf { w -> w.uvarint(0).uvarint(5).raw("abcd".bytes()) }, 0)
+    assert r.compactNullableBytes() == null
+    assert r.compactNullableBytes() == "abcd".bytes()
+    assert not r.bad and r.left == 0
+}
+
+test "a signed varint keeps the whole range" {
+    for n in [0, -1, 1, LARGEST_INT, SMALLEST_INT] {
+        let r = Reader(bytesOf { w -> w.varint(n) }, 0)
+        assert r.varint() == n
+        assert not r.bad and r.left == 0
+    }
+}
+
+test "a count the body cannot hold is malformed" {
+    for n in [6, LARGEST_INT, SMALLEST_INT] {
+        let r = Reader(bytesOf { w -> w.uvarint(n).raw("abcd".bytes()) }, 0)
+        assert r.arrayCount(compact = true) <= 0
+        assert r.bad
+    }
+}
+
+test "false sizes and counts of tagged fields end the reading" {
+    // SaslAuthenticate, read before anyone signed in: an empty token, then
+    // a count of tagged fields, or one field and its size.
+    for n in [3, 1 << 62, LARGEST_INT, SMALLEST_INT] {
+        let counted = Reader(bytesOf { w -> w.uvarint(1).uvarint(n) }, 0)
+        _ = readSaslAuthenticateRequest(counted, 2)
+        assert counted.bad
+        let sized = Reader(bytesOf { w -> w.uvarint(1).uvarint(1).uvarint(0).uvarint(n) }, 0)
+        _ = readSaslAuthenticateRequest(sized, 2)
+        assert sized.bad
+        let head = Reader(bytesOf { w -> w.uvarint(n) }, 0)
+        head.taggedFields()
+        assert head.bad
+    }
+    // Fields nobody knows are passed over.
+    let r = Reader(bytesOf { w -> w.uvarint(3).raw("ab".bytes()).uvarint(2).uvarint(7).uvarint(3).raw("xyz".bytes()).uvarint(9).uvarint(0) }, 0)
+    assert readSaslAuthenticateRequest(r, 2).authBytes == "ab".bytes()
+    assert not r.bad and r.left == 0
+}
+
+// A batch of one record whose fields are as given, not as they should be.
+fun falseBatch(length: Int?, tsDelta: Int, offsetDelta: Int, keyLength: Int, base: Int = 1000, newest: Int = 1000): Bytes {
+    let body = bytesOf { w -> w.int8(0).varint(tsDelta).varint(offsetDelta).varint(keyLength).raw("k".bytes()).varint(1).raw("v".bytes()).varint(0) }
+    let record = bytesOf { w -> w.varint(length ?? body.count).raw(body) }
+    let tail = bytesOf { w -> w.int16(0).int32(0).int64(base).int64(newest).int64(-1).int16(-1).int32(-1).int32(1).raw(record) }
+    return bytesOf { w -> w.int64(0).int32(tail.count + 9).int32(0).int8(2).int32(tail.crc32c()).raw(tail) }
+}
+
+test "records with false lengths, offsets and times are not read" {
+    let good = falseBatch(null, 5, 0, 1)
+    let one = (recordsOf(good) ?? fail("a good batch"))[0]
+    assert one.offset == 0 and one.timestamp == 1005 and one.key == "k".bytes()
+    assert recordAtTime(good, 1001) == (0, 1005)
+    for bad in [
+        falseBatch(LARGEST_INT, 0, 0, 1), falseBatch(SMALLEST_INT, 0, 0, 1), falseBatch(-9, 0, 0, 1), falseBatch(1, 0, 0, 1),
+        falseBatch(null, 0, LARGEST_INT, 1), falseBatch(null, 0, -1, 1), falseBatch(null, 0, 1, 1), falseBatch(null, 0, 0, LARGEST_INT),
+    ] {
+        let h = readHeader(bad, 0).ok() ?? fail("the header is good")
+        assert rawRecords(bad, h) == null
+        assert recordsOf(bad) == null
+    }
+    for bad in [falseBatch(LARGEST_INT, 0, 0, 1), falseBatch(-9, 0, 0, 1), falseBatch(null, 0, LARGEST_INT, 1)] {
+        assert recordAtTime(bad, 0) == null
+    }
+    // A time past the range stays at its end.
+    assert recordAtTime(falseBatch(null, LARGEST_INT, 0, 1), 2000) == (0, LARGEST_INT)
+    assert recordAtTime(falseBatch(null, SMALLEST_INT, 0, 1, base = -5), 0) == null
+}
+
+test "a Snappy length without an end is an error" {
+    let data = Bytes.of([u8(255), u8(255), u8(255), u8(255), u8(255), u8(255), u8(255), u8(255), u8(255), u8(255), u8(255), u8(1)])
+    assert unsnappyAny(data).ok() == null
+}
+
+test "batches with false times and records leave the cleaner and retention running" {
+    let dir = ".dovy-build/stream-wire-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok() ?? fail("db")
+    let s = match StreamServer.start(db, StreamOptions(listen = false, retentionCheck = 1h, cleanerBackoff = 1h)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    assert s.createTopic("kept", 1, configs = ["cleanup.policy": "compact"]).ok() != null
+    let t = s.broker.topics.get("kept") ?? fail("the topic")
+    let p = t.partitions[0]
+    let good = buildBatch(0, 1000, -1, -1, -1, 0, [("a".bytes(), "1".bytes())])
+    let times = falseBatch(null, 0, 0, 1, base = SMALLEST_INT, newest = SMALLEST_INT)
+    let later = falseBatch(null, 0, 0, 1, base = LARGEST_INT, newest = LARGEST_INT)
+    let records = falseBatch(null, 0, LARGEST_INT, 1)
+    for batch in [good, times, records, times, later, good] {
+        let answer = readProduceResponse(Reader(s.call(API_PRODUCE, 9, bytesOf { w ->
+            writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [ProduceRequestTopicProduceData(name = "kept", partitionData = [ProduceRequestPartitionProduceData(0, batch)])]))
+        }) ?? fail("no answer"), 0), 9)
+        assert answer.responses[0].partitionResponses[0].errorCode >= -1
+    }
+    _ = compactAll(s.broker, force = true)
+    _ = compactAll(s.broker, force = true)
+    let now = __clockWallNanos() / 1000000
+    _ = p.retentionTarget(1000, -1, now)
+    _ = p.localTrim(1000, -1, now)
+    _ = localOffsetForTime(s.broker, "kept", p, 5000)
+    // The newest record of the good key is still there.
+    assert p.cleanView().entries.count >= 2
+    s.close()
+}

@@ -661,11 +661,21 @@ extend TsQuery {
 // Reads a tsquery's operators. With an analyzer, each operand is a text of
 // its own, whose words follow each other; without, a lexeme.
 internal class TsQueryParser(internal let a: Analyzer?, internal let r: LexemeReader, internal let source: String) {
+    internal var deep: Int = 0
+    // The operators so far, which the tree can be as tall as.
+    internal var chained: Int = 0
+
+    internal fun chain(n: Int = 1): Result<Unit, DbError> {
+        chained += n
+        return if chained > MAX_CHAIN { Err(tooComplex()) } else { Ok(Unit) }
+    }
+
     internal fun wrong(): DbError = searchError("syntax error in tsquery: \"$source\"", "42601")
 
     internal fun either(): Result<TsQuery, DbError> {
         var left = every()?
         while eat(124) {
+            chain()?
             left = TsQuery.Or([left, every()?])
         }
         return Ok(left)
@@ -683,6 +693,7 @@ internal class TsQueryParser(internal let a: Analyzer?, internal let r: LexemeRe
     internal fun every(): Result<TsQuery, DbError> {
         var left = near()?
         while eat(38) {
+            chain()?
             left = TsQuery.And([left, near()?])
         }
         return Ok(left)
@@ -691,6 +702,7 @@ internal class TsQueryParser(internal let a: Analyzer?, internal let r: LexemeRe
     internal fun near(): Result<TsQuery, DbError> {
         var left = one()?
         while eat(60) {
+            chain()?
             var distance = 1
             if r.peek() == 45 {
                 r.at += 1
@@ -706,6 +718,16 @@ internal class TsQueryParser(internal let a: Analyzer?, internal let r: LexemeRe
     }
 
     internal fun one(): Result<TsQuery, DbError> {
+        deep += 1
+        if deep > MAX_NESTING {
+            return Err(tooComplex())
+        }
+        let q = oneOf()?
+        deep -= 1
+        return Ok(q)
+    }
+
+    internal fun oneOf(): Result<TsQuery, DbError> {
         if eat(33) {
             return Ok(TsQuery.Not([one()?]))
         }
@@ -745,6 +767,7 @@ internal class TsQueryParser(internal let a: Analyzer?, internal let r: LexemeRe
             }
         }
         let by = a ?? return Ok(TsQuery.Word(word, weights, prefix))
+        chain(max(lexed(by, word).count - 1, 0))?
         return Ok(following(by, word, weights, prefix))
     }
 }
@@ -818,7 +841,8 @@ internal fun operatorQuery(a: Analyzer?, text: String): Result<TsQuery, DbError>
 }
 
 // Every word of `text`, in any order.
-internal fun plainQuery(a: Analyzer, text: String): TsQuery {
+internal fun plainQuery(a: Analyzer, text: String): Result<TsQuery, DbError> {
+    short(a, text)?
     var out: TsQuery? = null
     for w in lexed(a, text) {
         if w.lexeme == "" {
@@ -828,16 +852,28 @@ internal fun plainQuery(a: Analyzer, text: String): TsQuery {
         let before = out
         out = if before == null { one } else { TsQuery.And([before, one]) }
     }
-    return out ?? TsQuery.Gone
+    return Ok(out ?? TsQuery.Gone)
 }
 
+// The words of `text` as a phrase, without stop words.
+internal fun phraseQuery(a: Analyzer, text: String): Result<TsQuery, DbError> {
+    short(a, text)?
+    return Ok(settledQuery(following(a, text)))
+}
+
+// Refuse a text of too many words to be one query.
+internal fun short(a: Analyzer, text: String): Result<Unit, DbError> = if lexed(a, text).count > MAX_CHAIN { Err(tooComplex()) } else { Ok(Unit) }
+
 // What people type in a search box: words, "a phrase", or, -not.
-internal fun webQuery(a: Analyzer, text: String): TsQuery {
+internal fun webQuery(a: Analyzer, text: String): Result<TsQuery, DbError> {
+    short(a, text)?
     let b = text.bytes()
     var alternatives = List<TsQuery>()
     var current: TsQuery? = null
     var i = 0
+    var pieces = 0
     fun add(q: TsQuery) {
+        pieces += 1
         let before = current
         current = if before == null { q } else { TsQuery.And([before, q]) }
     }
@@ -885,13 +921,16 @@ internal fun webQuery(a: Analyzer, text: String): TsQuery {
         alternatives.add(last)
     }
     if alternatives.isEmpty {
-        return TsQuery.Gone
+        return Ok(TsQuery.Gone)
+    }
+    if pieces > MAX_CHAIN {
+        return Err(tooComplex())
     }
     var out = alternatives[0]
     for q in alternatives.drop(1) {
         out = TsQuery.Or([out, q])
     }
-    return settledQuery(out)
+    return Ok(settledQuery(out))
 }
 
 // ------------------------------------------------------------- matching
