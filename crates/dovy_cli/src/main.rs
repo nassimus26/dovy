@@ -1187,7 +1187,8 @@ pub(crate) fn select_target(triple: &str) -> Result<(), Failure> {
     targets::select(triple);
     targets::runtime(triple)?;
     toolchain::current()?;
-    dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
+    dovy_hir::foreign::set_long_is_32(triple.contains("windows") || targets::small(triple));
+    dovy_hir::foreign::set_word_is_32(targets::small(triple));
     dovy_hir::facts::set_target(Some(targets::name_of(triple).to_string()));
     Ok(())
 }
@@ -2597,18 +2598,18 @@ fn emit(
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
+    let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
+    let mut libs = link_libs(unit)?;
     if targets::wasi(targets::current()) {
-        return Ok(timings::time("link", || web::link_wasi(&obj_path, &runtime, exe, program, release))?);
+        return Ok(timings::time("link", || web::link_wasi(&obj_path, &runtime, exe, program, release, &libs))?);
     }
     if targets::board(targets::current()) {
         return timings::time("link", || board::link(&obj_path, &runtime, exe, release))
             .map_err(|e| not_on_a_chip(unit, program, e));
     }
     if targets::web(targets::current()) {
-        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release))?);
+        return Ok(timings::time("link", || web::link(&obj_path, &runtime, exe, &unit.name, program, release, &libs))?);
     }
-    let recording = matches!(extra.profile, dovy_codegen::Profile::Record(_));
-    let mut libs = link_libs(unit)?;
     // A hot program (30.8) gives the patches it loads its symbols.
     if !release && hot::applies(unit) {
         libs.push(if hot::windows() { "-Wl,--export-all-symbols" } else { "-rdynamic" }.into());

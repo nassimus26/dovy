@@ -17,6 +17,7 @@ import time.{Instant}
 const WEB_LOADER: String = embed("web/loader.js")
 const WEB_TYPES: String = embed("web/loader.d.ts")
 const WEB_PAGE: String = embed("web/page.html")
+const WASI_C: String = embed("web/wasi_c.c")
 
 // Bytes of the linker's own stack, which `main` runs on in an engine
 // where fibers cannot park; elsewhere each fiber has its own.
@@ -87,7 +88,7 @@ fun webExports(program: Program): List<String> {
 
 // Link `objects` with `runtime` into `output`, and for a page write what
 // goes beside it (`link`, `link_wasi`).
-pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime: String, output: String, triple: String, release: Bool): Result<Unit, String> {
+pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime: String, output: String, triple: String, release: Bool, libs: List<String>): Result<Unit, String> {
     let wasi = targetOs(triple) == "wasi"
     var args = wasmLinker(triple)?
     if wasi {
@@ -105,6 +106,15 @@ pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime:
         args.addAll(["-O2", "--strip-all"])
     }
     args.addAll(objects)
+    // C's library is there for what a program declares with `@Foreign` too.
+    if not libs.isEmpty or wasi and not program.foreigns.isEmpty and (
+        toolchainFor(triple)?
+    ).wasiLink().isOk() {
+        if wasi {
+            args.add(wasiAtEnd(objects[0], triple)?)
+        }
+        args.addAll(cCode(runtime, triple, libs)?)
+    }
     args.addAll([runtime, "-o", output])
     let out = match os.run(args[0], args.drop(1)) {
         Ok(o)  -> o
@@ -122,6 +132,43 @@ pub fun linkWasm(program: Program, name: String, objects: List<String>, runtime:
     writeWeb("$base.d.ts", webTypes(program))?
     let title = name.replace("&", "&amp;").replace("<", "&lt;")
     return writeWeb("$base.html", WEB_PAGE.replace("__DOVY_TITLE__", title).replace("__DOVY_NAME__", file))
+}
+
+// `wasi_c.c`, compiled beside the program's `object` (`at_end`).
+fun wasiAtEnd(object: String, triple: String): Result<String, String> {
+    let dir = parentOf(object) ?? "."
+    let source = joinPath(dir, "wasi_c.c")
+    let out = joinPath(dir, "wasi_c.o")
+    writeWeb(source, WASI_C)?
+    var args = (toolchainFor(triple)?).targetFlags()
+    args.addAll(["-c", "-O2", source, "-o", out])
+    let done = match os.run(clang(cross = true), args) {
+        Ok(o)  -> o
+        Err(e) -> return Err(noClang(e.message))
+    }
+    return if done.success then Ok(out) else Err("linking failed\n${done.stderr}")
+}
+
+// The C code the program uses, and C's library (`c_code`). The runtime
+// comes first for what both have, such as `malloc`, so that there is one
+// of each.
+fun cCode(runtime: String, triple: String, libs: List<String>): Result<List<String>, String> {
+    let c = (toolchainFor(triple)?).wasiLink()?
+    var out: List<String> = []
+    if targetOs(triple) == "web" {
+        // C's own start and what it still holds of its output, for the
+        // loader. Naming the start keeps the linker from running it at
+        // each call of an export.
+        out = ["--export=__wasm_call_ctors", "--export-if-defined=fflush"]
+    }
+    for l in libs {
+        if l != "-lm" and l != "-lc" and l != "-lpthread" and l != "-ldl" {
+            out.add(l)
+        }
+    }
+    out.add(runtime)
+    out.addAll(c)
+    return Ok(out)
 }
 
 // `output` without its ending.

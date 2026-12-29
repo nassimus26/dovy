@@ -60,19 +60,30 @@ pub class Toolchain(pub triple: String) {
         if not cross {
             return []
         }
-        var flags = ["--target=${clangTriple(triple)}"]
         let s = sysroot
+        var flags = ["--target=${self.clangTarget()}"]
         if s != null {
             flags.add("--sysroot=$s")
         }
         return flags
     }
 
+    // The triple of `clangTriple`, or the one wasi-libc is here for
+    // (`clang_triple`).
+    fun clangTarget(): String {
+        if not triple.startsWith("wasm32") {
+            return clangTriple(triple)
+        }
+        let s = sysroot
+        return if s != null then wasiDir(s) else "wasm32-wasi"
+    }
+
     // The flags that link for the target, after `targetFlags`: `lld`, and
     // for musl a static program with LLVM's builtins standing in for
     // GCC's support library, which a musl sysroot does not have.
     pub fun linkFlags(): List<String> {
-        if not cross {
+        // clang's own choice for WebAssembly is LLVM's.
+        if not cross or triple.startsWith("wasm32") {
             return []
         }
         var flags = ["-fuse-ld=lld"]
@@ -130,6 +141,13 @@ pub class Toolchain(pub triple: String) {
             null -> Err(missingTool(name, targetNameOf(triple)))
             t -> Ok(t)
         }
+    }
+
+    // What links the C library of WebAssembly, after what uses it
+    // (`wasi_link`).
+    pub fun wasiLink(): Result<List<String>, String> {
+        let s = sysroot ?? return Err(noWasiLibc())
+        return Ok(["-L${joinPath(joinPath(s, "lib"), wasiDir(s))}", "-lc"])
     }
 
     // The archiver: `ar` for the host, `llvm-ar` otherwise.
@@ -200,7 +218,7 @@ pub class Toolchain(pub triple: String) {
         if clang == "" {
             return []
         }
-        let t = clangTriple(triple)
+        let t = self.clangTarget()
         var d = [
             "-DCMAKE_SYSTEM_NAME=${systemName(triple)}",
             "-DCMAKE_SYSTEM_PROCESSOR=${archOf(triple)}",
@@ -251,7 +269,7 @@ pub class Toolchain(pub triple: String) {
         if not cross {
             return [:]
         }
-        let multiarch = clangTriple(triple)
+        let multiarch = self.clangTarget()
         let s = sysroot
         if s != null {
             let dirs = [
@@ -304,7 +322,7 @@ pub class Toolchain(pub triple: String) {
     }
 
     // `--host` for a `configure` script, when cross.
-    pub fun configureHost(): String? = if cross then clangTriple(triple) else null
+    pub fun configureHost(): String? = if cross then self.clangTarget() else null
 }
 
 fun quotedList(items: List<String>): String {
@@ -356,8 +374,10 @@ pub fun toolchainFor(triple: String): Result<Toolchain, String> {
     tc.cross = true
     let name = targetNameOf(triple)
     if triple.startsWith("wasm32") {
-        // No C library: LLVM's `clang` and its linker for WebAssembly.
+        // LLVM's `clang` and its linker for WebAssembly; a C library only
+        // for a program with C code.
         tc.clang = llvmTool("clang") ?? return Err(missingTool("clang", name))
+        tc.sysroot = wasiLibc(triple)
         return Ok(tc)
     }
     if isAndroid(triple) {
@@ -412,6 +432,49 @@ fun sysrootOf(triple: String): Result<String?, String> {
     }
     return Err("no sysroot for $name: put the target's C library and headers in $component, or point $variable at them${sysrootHint(triple)}")
 }
+
+// The C library of WebAssembly, wasi-libc, for the pages' target and
+// WASI's (`wasi_libc`): from `DOVY_SYSROOT_<TARGET>`, the toolchain
+// component `wasm32-wasi`, or Debian's package. Its folders are beside
+// this machine's own headers, so a sysroot of two links keeps those out.
+fun wasiLibc(triple: String): String? {
+    let web = if targetOs(triple) == "web" then os.env("DOVY_SYSROOT_WASM32_WEB") else null
+    let given = web ?? os.env("DOVY_SYSROOT_WASM32_WASI")
+    if given != null {
+        return given
+    }
+    let component = joinPath(joinPath(toolchainHome(), "wasm32-wasi"), "sysroot")
+    if fs.isDirectory(component) {
+        return component
+    }
+    if not fs.isDirectory("/usr/include/wasm32-wasi") or not fs.isDirectory("/usr/lib/wasm32-wasi") {
+        return null
+    }
+    return cacheLocked { wasiSysroot(component) }.ok()
+}
+
+// The sysroot of two links, at `component`.
+fun wasiSysroot(component: String): Result<String, String> {
+    for d in ["include", "lib"] {
+        match fs.createDir(joinPath(component, d), parents = true) {
+            Err(e) -> return Err(e.message)
+            else   -> {}
+        }
+        linkDir("/usr/$d/wasm32-wasi", joinPath(joinPath(component, d), "wasm32-wasi"))?
+    }
+    return Ok(component)
+}
+
+// The name of the folders of `sysroot` for WASI's preview 1, which newer
+// releases of wasi-libc spell with its version (`wasi_dir`).
+fun wasiDir(sysroot: String): String {
+    let newer = joinPath(joinPath(joinPath(sysroot, "lib"), "wasm32-wasip1"), "libc.a")
+    return if isFile(newer) then "wasm32-wasip1" else "wasm32-wasi"
+}
+
+// What C for WebAssembly needs and is not here (`no_wasi_libc`).
+fun noWasiLibc(): String =
+    "C code for WebAssembly needs wasi-libc: put the `sysroot` of wasi-sdk in ${joinPath(joinPath(toolchainHome(), "wasm32-wasi"), "sysroot")}, or point DOVY_SYSROOT_WASM32_WASI at it; on Debian and Ubuntu, `apt install wasi-libc` provides one"
 
 // The sysroot of two links, at `component`.
 fun muslSysroot(component: String, include: String, lib: String): Result<String?, String> {

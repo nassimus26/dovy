@@ -244,6 +244,7 @@ pub fn c_arch(triple: &Triple) -> cabi::Arch {
         target_lexicon::Architecture::Aarch64(_) => {
             cabi::Arch::Aapcs64 { apple: triple.operating_system.is_like_darwin() }
         }
+        target_lexicon::Architecture::Wasm32 => cabi::Arch::Wasm32,
         _ if triple.operating_system == target_lexicon::OperatingSystem::Windows => cabi::Arch::Win64,
         _ => cabi::Arch::SysV64,
     }

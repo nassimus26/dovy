@@ -62,9 +62,13 @@ internal fun typeArgs(tree: Tree, node: Int): TypeArgs {
 }
 
 // The Dovy type of the C type `c.name`.
-fun cType(c: Collector, name: String): Type {
-    // C's `long` has 32 bits on Windows.
-    let narrow = c.layout.targetOs == "windows"
+internal fun cType(c: Collector, name: String): Type {
+    // An address, and so `size_t`, has 32 bits on WebAssembly and the
+    // microcontrollers. C's `long` has 32 there and on Windows.
+    let word32 = c.layout.wordIs32()
+    let word = if word32 then I32 else I64
+    let uword = if word32 then U32 else U64
+    let narrow = word32 or c.layout.targetOs == "windows"
     let long = if narrow then I32 else I64
     let ulong = if narrow then U32 else U64
     return match name {
@@ -79,11 +83,11 @@ fun cType(c: Collector, name: String): Type {
         "ULong"     -> Type(TypeKind.Int, ulong)
         "LongLong"  -> Type(TypeKind.Int, I64)
         "ULongLong" -> Type(TypeKind.Int, U64)
-        "Size"      -> Type(TypeKind.Int, U64)
-        "UIntPtr"   -> Type(TypeKind.Int, U64)
-        "SSize"     -> Type(TypeKind.Int, I64)
-        "IntPtr"    -> Type(TypeKind.Int, I64)
-        "PtrDiff"   -> Type(TypeKind.Int, I64)
+        "Size"      -> Type(TypeKind.Int, uword)
+        "UIntPtr"   -> Type(TypeKind.Int, uword)
+        "SSize"     -> Type(TypeKind.Int, word)
+        "IntPtr"    -> Type(TypeKind.Int, word)
+        "PtrDiff"   -> Type(TypeKind.Int, word)
         "Float"     -> Type(TypeKind.Float, F32)
         "Double"    -> Type(TypeKind.Float, F64)
         "Bool"      -> BOOL

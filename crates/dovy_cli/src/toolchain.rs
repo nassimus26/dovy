@@ -47,6 +47,10 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: None, sysroot: None });
     }
     let name = crate::targets::name_of(triple);
+    if crate::targets::wasm(triple) {
+        let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
+        return Ok(Toolchain { triple: triple.to_string(), cross, clang: Some(clang), sysroot: wasi_libc(triple) });
+    }
     if crate::targets::small(triple) {
         let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
         return Ok(Toolchain { triple: triple.to_string(), cross, clang: Some(clang), sysroot: None });
@@ -285,6 +289,46 @@ fn sysroot(triple: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// The C library of WebAssembly, wasi-libc, for the pages' target and
+/// WASI's: only C code needs it, and only once there is some. From
+/// `DOVY_SYSROOT_<TARGET>`, the toolchain component `wasm32-wasi`, or
+/// Debian's package. Its folders are beside this machine's own headers, so
+/// a sysroot of two links keeps those out.
+fn wasi_libc(triple: &str) -> Option<PathBuf> {
+    let own = |t: &str| std::env::var_os(format!("DOVY_SYSROOT_{t}")).map(PathBuf::from);
+    let web = crate::targets::web(triple).then(|| own("WASM32_WEB")).flatten();
+    web.or_else(|| own("WASM32_WASI")).or_else(|| {
+        let component = home().join("wasm32-wasi").join("sysroot");
+        let folders = ["include", "lib"].map(|d| Path::new("/usr").join(d).join("wasm32-wasi"));
+        if !component.is_dir() && folders.iter().all(|f| f.is_dir()) {
+            let _toolchains = crate::cachelock::hold();
+            for (d, f) in ["include", "lib"].iter().zip(&folders) {
+                std::fs::create_dir_all(component.join(d)).ok()?;
+                link_dir(f, &component.join(d).join("wasm32-wasi")).ok()?;
+            }
+        }
+        Some(component).filter(|p| p.is_dir())
+    })
+}
+
+/// The name of the folders of `sysroot` for WASI's preview 1, which newer
+/// releases of wasi-libc spell with its version.
+fn wasi_dir(sysroot: &Path) -> &'static str {
+    ["wasm32-wasip1", "wasm32-wasi"]
+        .into_iter()
+        .find(|d| sysroot.join("lib").join(d).join("libc.a").is_file())
+        .unwrap_or("wasm32-wasi")
+}
+
+/// What C for WebAssembly needs and is not here.
+pub fn no_wasi_libc() -> String {
+    format!(
+        "C code for WebAssembly needs wasi-libc: put the `sysroot` of wasi-sdk in {}, or point DOVY_SYSROOT_WASM32_WASI \
+         at it; on Debian and Ubuntu, `apt install wasi-libc` provides one",
+        home().join("wasm32-wasi").join("sysroot").display()
+    )
+}
+
 #[cfg(unix)]
 fn link_dir(to: &Path, at: &Path) -> Result<(), String> {
     if at.exists() {
@@ -327,6 +371,11 @@ impl Toolchain {
         if !self.cross {
             return Vec::new();
         }
+        if crate::targets::wasm(&self.triple) {
+            let mut flags = vec![format!("--target={}", self.clang_triple())];
+            flags.extend(self.sysroot.as_ref().map(|s| format!("--sysroot={}", s.display())));
+            return flags;
+        }
         let mut flags = vec![format!("--target={}", clang_triple(&self.triple))];
         if let Some(s) = &self.sysroot {
             // Apple's clang takes an SDK as `-isysroot`.
@@ -338,6 +387,15 @@ impl Toolchain {
             }
         }
         flags
+    }
+
+    /// The triple of [`clang_triple`], or the one wasi-libc is here for.
+    fn clang_triple(&self) -> String {
+        match &self.sysroot {
+            _ if !crate::targets::wasm(&self.triple) => clang_triple(&self.triple),
+            Some(s) => wasi_dir(s).into(),
+            None => "wasm32-wasi".into(),
+        }
     }
 
     /// The command that links objects into a program or shared library,
@@ -361,8 +419,9 @@ impl Toolchain {
     /// is what the target is for) with LLVM's builtins standing in for
     /// GCC's support library, which a musl sysroot does not have.
     pub fn link_flags(&self) -> Vec<String> {
-        if !self.cross || self.triple.contains("apple") {
-            // Apple's own linker, from Xcode, links for Apple's systems.
+        if !self.cross || self.triple.contains("apple") || crate::targets::wasm(&self.triple) {
+            // Apple's own linker, from Xcode, links for Apple's systems,
+            // and clang's own choice for WebAssembly is LLVM's.
             return Vec::new();
         }
         let mut flags = vec!["-fuse-ld=lld".to_string()];
@@ -423,6 +482,12 @@ impl Toolchain {
             .ok_or_else(|| missing(name, crate::targets::name_of(&self.triple)))
     }
 
+    /// What links the C library of WebAssembly, after what uses it.
+    pub fn wasi_link(&self) -> Result<Vec<String>, String> {
+        let s = self.sysroot.as_ref().ok_or_else(no_wasi_libc)?;
+        Ok(vec![format!("-L{}", s.join("lib").join(wasi_dir(s)).display()), "-lc".into()])
+    }
+
     /// The archiver: `ar` for the host, `llvm-ar` otherwise.
     pub fn ar(&self) -> PathBuf {
         if let Some(a) = std::env::var_os("DOVY_AR") {
@@ -472,7 +537,7 @@ impl Toolchain {
     /// The CMake definitions that build for the target, when cross.
     pub fn cmake_defines(&self) -> Vec<String> {
         let Some(clang) = &self.clang else { return Vec::new() };
-        let t = clang_triple(&self.triple);
+        let t = self.clang_triple();
         let clangxx = clang.with_file_name(if cfg!(windows) { "clang++.exe" } else { "clang++" });
         let mut d = vec![
             format!("-DCMAKE_SYSTEM_NAME={}", system_name(&self.triple)),
@@ -526,7 +591,7 @@ impl Toolchain {
         if !self.cross {
             return Vec::new();
         }
-        let multiarch = clang_triple(&self.triple);
+        let multiarch = self.clang_triple();
         match &self.sysroot {
             Some(s) => {
                 let dirs = [
@@ -599,7 +664,7 @@ impl Toolchain {
 
     /// `--host` for a `configure` script, when cross.
     pub fn configure_host(&self) -> Option<String> {
-        self.cross.then(|| clang_triple(&self.triple))
+        self.cross.then(|| self.clang_triple())
     }
 }
 
@@ -653,6 +718,10 @@ pub fn report() -> String {
             "ready (this machine)".to_string()
         } else {
             match for_target(triple) {
+                Ok(tc) if crate::targets::wasm(triple) => match &tc.sysroot {
+                    Some(s) => format!("ready (C from {})", s.display()),
+                    None => "ready (without C libraries, which need wasi-libc)".to_string(),
+                },
                 Ok(tc) => match &tc.sysroot {
                     Some(s) => format!("ready (sysroot {})", s.display()),
                     None => "ready (the system's cross packages)".to_string(),

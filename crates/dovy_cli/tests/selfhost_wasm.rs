@@ -16,6 +16,9 @@ use std::process::{Command, Output};
 
 const PROGRAMS: [&str; 7] = ["strings", "maps", "floats", "traits", "json", "fibers", "fs_files"];
 
+/// With C code, which needs wasi-libc.
+const C: [&str; 4] = ["c_structs", "c_pointers", "c_variadic", "c_callbacks"];
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
@@ -89,7 +92,13 @@ fn dovyc_builds_webassembly_as_dovy_does() {
 
     let suite = root().join("tests/conformance/run");
     let mut wrong = Vec::new();
-    for (i, name) in PROGRAMS.iter().enumerate() {
+    let o = dovy(&["--target", "wasm32-wasi"], &suite.join("c_inline.dovy"), &dir.join("dovy/c_inline.wasm"));
+    let c = o.status.success();
+    if !c {
+        assert!(std::env::var_os("DOVY_WEB_REQUIRED").is_none(), "{}", text(&o.stderr));
+        eprintln!("skipped: programs with C code: {}", text(&o.stderr));
+    }
+    for (i, name) in PROGRAMS.iter().chain(C.iter().filter(|_| c)).enumerate() {
         let out = dir.join(format!("dovyc/{name}.wasm"));
         dovyc(1, if i % 2 == 0 { &[] } else { &["--release"] }, &suite.join(format!("{name}.dovy")), &out);
         let o = Command::new("node")

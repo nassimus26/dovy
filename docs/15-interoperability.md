@@ -393,12 +393,12 @@ fun square(x: c.Int): c.Int = x * x
 /// `values` in C memory, sorted by `order`, read back.
 fun sorted(values: List<Int>, order: @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int): List<Int> = unsafe {
     let n = values.count
-    let p = stdlib.calloc(u64(n), 8) ?? return []
+    let p = stdlib.calloc(c.Size(n), 8) ?? return []
     let q = p.cast<i64>()
     for i in 0..<n {
         q.offset(i).write(values[i])
     }
-    stdlib.qsort(p, u64(n), 8, order)
+    stdlib.qsort(p, c.Size(n), 8, order)
     var out: List<Int> = []
     for i in 0..<n {
         out.add(q.offset(i).read())
@@ -467,6 +467,29 @@ $ dovy add --c --git https://github.com/madler/zlib --tag v1.3.1
 `--header` names the header when it is not called after the library, and `dovy remove --c sqlite3` takes the library out again.
 
 C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
+
+### C in WebAssembly
+
+The same program builds for a page (`--target wasm32-web`) and for WASI (`--target wasm32-wasi`), with its C libraries compiled from source and linked in. That needs C's library for WebAssembly, once: `apt install wasi-libc`, or the `sysroot` of wasi-sdk.
+
+An address has 32 bits there, and so has C's `size_t`. Convert with the C type's own name, and the code builds everywhere:
+
+```kotlin dovy
+import c "stdlib.h"
+
+fun main() {
+    let count = 10
+    unsafe {
+        let p = stdlib.calloc(c.Size(count), 8) ?? fail("no memory")
+        print(p.cast<i64>().offset(count - 1).read())
+        stdlib.free(p)
+    }
+}
+```
+
+```text
+0
+```
 
 ## Calling Rust
 

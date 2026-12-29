@@ -38,6 +38,7 @@ pub fn link(
     name: &str,
     program: &Program,
     release: bool,
+    libs: &[String],
 ) -> Result<(), String> {
     let mut cmd = crate::toolchain::wasm_ld()?;
     // Nothing starts the module by itself; what the page does not define
@@ -52,7 +53,11 @@ pub fn link(
         // The names of functions are for whoever reads a trace.
         cmd.args(["-O2", "--strip-all"]);
     }
-    cmd.arg(object).arg(runtime).arg("-o").arg(output);
+    cmd.arg(object);
+    if !libs.is_empty() {
+        c_code(&mut cmd, runtime, libs)?;
+    }
+    cmd.arg(runtime).arg("-o").arg(output);
     run(cmd)?;
     let file = output.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     write(&output.with_extension("js"), &loader(file))?;
@@ -67,7 +72,14 @@ const WASI_STACK: u32 = 8 << 20;
 /// The program for `wasm32-wasi`: `_start` runs it, and the functions it
 /// exports can be called after that. What it declares with `@Foreign` and
 /// the runtime does not have is an error here.
-pub fn link_wasi(object: &Path, runtime: &Path, output: &Path, program: &Program, release: bool) -> Result<(), String> {
+pub fn link_wasi(
+    object: &Path,
+    runtime: &Path,
+    output: &Path,
+    program: &Program,
+    release: bool,
+    libs: &[String],
+) -> Result<(), String> {
     let mut cmd = crate::toolchain::wasm_ld()?;
     cmd.args(["--gc-sections", "--fatal-warnings", "--stack-first", "--export=_start"]);
     cmd.arg("-z").arg(format!("stack-size={WASI_STACK}"));
@@ -75,14 +87,46 @@ pub fn link_wasi(object: &Path, runtime: &Path, output: &Path, program: &Program
     if release {
         cmd.args(["-O2", "--strip-all"]);
     }
-    cmd.arg(object).arg(runtime).arg("-o").arg(output);
+    cmd.arg(object);
+    // C's library is there for what a program declares with `@Foreign`
+    // too.
+    if !libs.is_empty() || !program.foreigns.is_empty() && crate::toolchain::current()?.wasi_link().is_ok() {
+        cmd.arg(at_end(object)?);
+        c_code(&mut cmd, runtime, libs)?;
+    }
+    cmd.arg(runtime).arg("-o").arg(output);
     run(cmd)
 }
 
-/// Run the linker.
+/// `wasi_c.c`, compiled beside the program's `object`.
+fn at_end(object: &Path) -> Result<std::path::PathBuf, String> {
+    let (source, out) = (object.with_file_name("wasi_c.c"), object.with_file_name("wasi_c.o"));
+    write(&source, include_str!("../../dovy_runtime_web/src/wasi_c.c"))?;
+    let mut cc = std::process::Command::new(crate::cimport::clang());
+    cc.args(crate::toolchain::current()?.target_flags()).args(["-c", "-O2"]).arg(&source).arg("-o").arg(&out);
+    run(cc)?;
+    Ok(out)
+}
+
+/// The C code the program uses, and C's library. The runtime comes first
+/// for what both have, such as `malloc`, so that there is one of each.
+fn c_code(cmd: &mut std::process::Command, runtime: &Path, libs: &[String]) -> Result<(), String> {
+    let c = crate::toolchain::current()?.wasi_link()?;
+    if crate::targets::web(crate::targets::current()) {
+        // C's own start and what it still holds of its output, for the
+        // loader. Naming the start keeps the linker from running it at
+        // each call of an export.
+        cmd.args(["--export=__wasm_call_ctors", "--export-if-defined=fflush"]);
+    }
+    cmd.args(libs.iter().filter(|l| !matches!(l.as_str(), "-lm" | "-lc" | "-lpthread" | "-ldl")));
+    cmd.arg(runtime).args(c);
+    Ok(())
+}
+
+/// Run the linker, or the C compiler for it.
 fn run(mut cmd: std::process::Command) -> Result<(), String> {
     let shown = format!("{cmd:?}");
-    let out = cmd.output().map_err(|e| format!("cannot run the WebAssembly linker: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", cmd.get_program().display()))?;
     if !out.status.success() {
         return Err(format!("linking failed\n  command: {shown}\n{}", String::from_utf8_lossy(&out.stderr)));
     }

@@ -2316,7 +2316,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 sym(&c.symbol)
             }
         };
-        let call = format!("call {fn_ty} {target}({})", values.join(", "));
+        // `wasm.rs` gives a C function addresses, and this call names none.
+        let c_call = if self.m.arch == cabi::Arch::Wasm32 && target.starts_with('%') { wasm::C_CALL } else { "" };
+        let call = format!("call {fn_ty} {target}({}){c_call}", values.join(", "));
         if ret_ty == "void" {
             self.emit(call);
             return Ok(());

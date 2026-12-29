@@ -935,7 +935,9 @@ pub extern "C" fn dovy_rt_stripe() -> i64 {
 pub extern "C" fn dovy_rt_ffi_call(thunk: W, data: W) {
     // SAFETY: the compiler passes a function of the call's slots.
     let thunk: extern "C" fn(W) = unsafe { core::mem::transmute(thunk as usize) };
-    thunk(data)
+    fiber::in_c(true);
+    thunk(data);
+    fiber::in_c(false);
 }
 
 /// The page calls a Dovy function: it runs as the fiber the loader made

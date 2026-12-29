@@ -148,7 +148,7 @@ pub extern "C" fn dovy_rt_uncaught(f: W) -> ! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_callback_failed(f: W) -> ! {
-    host::write(2, b"a Dovy function called from the page failed, and a failure cannot return into it\n");
+    host::write(2, b"a Dovy function called from C or the page failed, and a failure cannot return into it\n");
     uncaught(f)
 }
 

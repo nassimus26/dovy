@@ -97,6 +97,9 @@ internal fun cArch(triple: String): Arch {
     if triple.__find("windows", 0) >= 0 {
         return Arch.Win64
     }
+    if isWasm(triple) {
+        return Arch.Wasm32
+    }
     return Arch.SysV64
 }
 

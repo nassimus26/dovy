@@ -224,7 +224,7 @@ jobs:
       - name: Toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm cmake meson ninja-build gcc-aarch64-linux-gnu qemu-user musl-tools mingw-w64 wine64
+          sudo apt-get install -y clang lld llvm cmake meson ninja-build gcc-aarch64-linux-gnu qemu-user musl-tools mingw-w64 wine64 wasi-libc
       - name: Test
         run: cargo test -p dovy_cli --test cross -- --nocapture
       # Node 26 is the first whose fibers park (JavaScript Promise

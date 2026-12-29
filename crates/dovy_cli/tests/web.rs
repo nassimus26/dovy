@@ -131,19 +131,55 @@ const PLAIN: [&str; 24] = [
     "inject_fiber_main",
 ];
 
+/// C code: its functions and what it calls back, structs by value and in
+/// memory, inline functions and C's library, which wasi-libc gives.
+const C: [&str; 8] =
+    ["c_inline", "c_narrow", "c_enums", "c_structs", "c_pointers", "c_variadic", "c_callbacks", "c_callback_lock"];
+
 #[test]
 fn conformance_programs_run_in_node() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-node");
     if !ready(&dir) {
         return;
     }
-    let run = root().join("tests/conformance/run");
     let parks = parks();
     if !parks {
         skipped("programs that wait, as this Node has no JavaScript Promise Integration");
     }
     let mut wrong = Vec::new();
-    let mut check = |name: &str, parks: bool| {
+    for name in PLAIN {
+        check(&dir, name, false, &mut wrong);
+    }
+    if parks {
+        WAIT.iter().for_each(|name| check(&dir, name, true, &mut wrong));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+#[test]
+fn c_code_runs_in_node() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-c");
+    if !ready(&dir) || !parks() {
+        return;
+    }
+    let source = root().join("tests/conformance/run/c_inline.dovy");
+    let out = dir.join("c_inline.wasm");
+    let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
+    let e = text(&o.stderr);
+    if !o.status.success() && e.contains("needs wasi-libc") {
+        skipped(&e);
+        return;
+    }
+    let mut wrong = Vec::new();
+    C.iter().for_each(|name| check(&dir, name, true, &mut wrong));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// Build the program `name` of the conformance suite into `dir`, run it, and
+/// add to `wrong` what is not as it is recorded.
+fn check(dir: &Path, name: &str, parks: bool, wrong: &mut Vec<String>) {
+    let run = root().join("tests/conformance/run");
+    {
         let out = dir.join(format!("{name}.wasm"));
         let source = run.join(format!("{name}.dovy"));
         let o = dovy(&["build", "--target", "wasm32-web", "-o", out.to_str().unwrap(), source.to_str().unwrap()]);
@@ -162,14 +198,7 @@ fn conformance_programs_run_in_node() {
         } else if o.status.success() && !err.ends_with("leaked 0\n") {
             wrong.push(format!("{name} (parks: {parks}) leaks: {err}"));
         }
-    };
-    for name in PLAIN {
-        check(name, false);
     }
-    if parks {
-        WAIT.iter().for_each(|name| check(name, true));
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
 
 /// The package `browser`: the page's values, promises, callbacks, events

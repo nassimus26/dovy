@@ -97,6 +97,8 @@ pub struct Fiber {
     /// How many locks it holds, each counted once, with the `lazy let`s
     /// it computes.
     locks: u32,
+    /// How many C functions it is inside of.
+    in_c: u32,
     /// What a lock-free collection let go of while it held one.
     later: Vec<W>,
     shield: u32,
@@ -144,6 +146,7 @@ impl Fiber {
             queued: 0,
             held: (0, 0),
             locks: 0,
+            in_c: 0,
             later: Vec::new(),
             shield: 0,
             shield_from: 0,
@@ -369,7 +372,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
     // SAFETY: one thread.
     unsafe {
         POLLS = POLLS.wrapping_add(1);
-        if !POLLS.is_multiple_of(1024) || HELD > 0 || CURRENT.is_null() {
+        if !POLLS.is_multiple_of(1024) || HELD > 0 || CURRENT.is_null() || (*CURRENT).in_c > 0 {
             return;
         }
         if !host::can_park() || host::now() < SINCE + if (*CURRENT).locks > 0 { LOCKED_TURN } else { TURN } {
@@ -406,6 +409,23 @@ fn wake(f: *mut Fiber) {
     }
     others_wait();
     host::wake(f as usize, false);
+}
+
+/// The running fiber calls C (`true`) or is back from it: Dovy code that C
+/// calls meanwhile does not give way, for the C function may hold a lock.
+pub fn in_c(on: bool) {
+    // SAFETY: one thread.
+    unsafe {
+        if CURRENT.is_null() {
+            return;
+        }
+        if on {
+            (*CURRENT).in_c += 1;
+        } else {
+            (*CURRENT).in_c -= 1;
+            check_stack(CURRENT);
+        }
+    }
 }
 
 fn check_stack(f: *mut Fiber) {

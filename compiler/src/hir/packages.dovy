@@ -179,6 +179,9 @@ pub class Layout {
     // (chapter 13.4), by `file<TAB>path`: `+` and the bytes in hex, or
     // `-` and why the file could not be read.
     pub var embeds: Map<String, String> = [:]
+
+    // Whether an address of the target has 32 bits (`word_is_32`).
+    pub fun wordIs32(): Bool = targetArch == "wasm32"
 }
 
 // A Python module a file imports: its name, and the `python` package.

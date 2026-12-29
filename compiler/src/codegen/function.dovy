@@ -1286,7 +1286,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 target = symHex(c.symbol)
             }
         }
-        let call = "call $fnTy $target(${joined(values, ", ")})"
+        // `wasm.dovy` gives a C function addresses, and this call names
+        // none.
+        let cCall = if m.arch == Arch.Wasm32 and target.startsWith("%") then C_CALL else ""
+        let call = "call $fnTy $target(${joined(values, ", ")})$cCall"
         if retTy == "void" {
             emit(call)
             return Ok(())

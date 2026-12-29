@@ -95,15 +95,53 @@ const PROGRAMS: [&str; 27] = [
     "fs_stdin",
 ];
 
+/// C code: its functions and what it calls back, structs by value and in
+/// memory, inline functions, and C's library, which wasi-libc gives.
+const C: [&str; 12] = [
+    "c_import",
+    "c_calls",
+    "c_writes",
+    "c_fn_fields",
+    "c_inline",
+    "c_narrow",
+    "c_enums",
+    "c_structs",
+    "c_pointers",
+    "c_variadic",
+    "c_callbacks",
+    "c_callback_lock",
+];
+
 #[test]
 fn conformance_programs_run_under_wasi() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi");
+    if ready(&dir) {
+        check(&dir, &PROGRAMS);
+    }
+}
+
+#[test]
+fn c_code_runs_under_wasi() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wasi-c");
     if !ready(&dir) {
         return;
     }
     let suite = root().join("tests/conformance/run");
+    match build(&suite.join("c_inline.dovy"), &dir.join("c_inline.wasm"), &[]) {
+        Err(e) if e.contains("needs wasi-libc") => return skipped(&e),
+        _ => {}
+    }
+    // What `c_import` reads.
+    std::fs::copy(suite.join("c_import.h"), dir.join("c_import.h")).unwrap();
+    check(&dir, &C);
+}
+
+/// Programs of the conformance suite, built into `dir`, print what is
+/// recorded.
+fn check(dir: &Path, programs: &[&str]) {
+    let suite = root().join("tests/conformance/run");
     let mut wrong = Vec::new();
-    for name in PROGRAMS {
+    for name in programs {
         let out = dir.join(format!("{name}.wasm"));
         if let Err(e) = build(&suite.join(format!("{name}.dovy")), &out, &[]) {
             wrong.push(format!("{name}: {e}"));
@@ -113,7 +151,7 @@ fn conformance_programs_run_under_wasi() {
         let status: i32 = status.map_or(0, |s| s.trim().parse().unwrap());
         let want = std::fs::read_to_string(suite.join(format!("{name}.out"))).unwrap();
         let input = suite.join(format!("{name}.in"));
-        let o = run(&dir, &out, &[], input.is_file().then_some(&input));
+        let o = run(dir, &out, &[], input.is_file().then_some(&input));
         let got = text(&o.stdout);
         let failed = suite.join(format!("{name}.fail")).exists();
         if got != want || (!failed && o.status.code() != Some(status)) {

@@ -157,10 +157,11 @@ This lets a team write validation, models and business rules once and run them o
 - `@Foreign` functions are given by the page: `start({ imports: { name: (x) => … } })`. One that is missing says so when it is called.
 - Tasks, channels, locks, `sleep`, timeouts and cancellation work where the engine has JavaScript Promise Integration (`WebAssembly.Suspending`: Chrome 137, Safari 27, Node 26, and later). A long computation gives way every 2 ms while something else waits, or every 16 ms where it holds a lock. Without it, see the table above; a Dovy-UI application whose handlers do not wait runs there too.
 - `fs`, `os.env`, sockets, processes and `crypto` answer that they are not supported.
+- `import c`, `[c-dependencies]` built from source, C callbacks and function pointers work as in a native program ([15.2](15-interop.md#152-c)), and so do C structs, whose pointers take 4 bytes there. The C code and C's library, wasi-libc, are linked into the program. C's output goes where Dovy's does; a page gives C no files.
 - It needs LLVM's `clang` and `wasm-ld`, found on `PATH`, in Homebrew's `lld`, or in a Rust toolchain; `DOVY_WASM_LD` names another. Releases of `dovy` after 0.5.0 carry the runtime (`crates/dovy_runtime_web`); one built from source does when `DOVY_RUNTIME_TARGETS` lists `wasm32-unknown-unknown`.
 - `--prerender[=WIDTHxHEIGHT]` puts the first frame of a Dovy-UI program in its page (30.7).
 - `size-budget` and `--size-report` count the module compressed with gzip, which is what a visitor downloads.
-- Not yet: typed bindings to browser APIs, `import js`, stack traces (a failure gives the place it was raised), C function pointers in both directions, C libraries, workers.
+- Not yet: typed bindings to browser APIs, `import js`, stack traces (a failure gives the place it was raised), workers.
 
 ### On the server and at the edge
 
@@ -173,9 +174,11 @@ This lets a team write validation, models and business rules once and run them o
 - `dovy build --target wasm32-wasi app.dovy` writes `app.wasm`, a module of WASI preview 1 that starts at `_start`: `wasmtime run --dir=. app.wasm`, or any host of preview 1. A component is not written yet.
 - A program has its arguments, the environment, the standard streams, the clocks, random numbers and `fs`, on the directories its host opens. A failure prints its message and ends with status 70.
 - There is one stack, so tasks run as the table above says for an engine without stack switching. `sleep` waits in the host.
+- C code works as for `wasm32-web`, and a function of C's library can be declared with `@Foreign` alone. C opens the files its host allows.
+- C code for WebAssembly needs wasi-libc: `apt install wasi-libc` on Debian and Ubuntu, or the `sysroot` of wasi-sdk, in `~/.dovy/toolchains/wasm32-wasi/sysroot` or where `DOVY_SYSROOT_WASM32_WASI` says. A program with no C needs none.
 - `dovy test --target wasm32-wasi` runs the tests with `wasmtime` or `wasmer` when one is installed.
 - Built from source, `dovy` carries the runtime when `DOVY_RUNTIME_TARGETS` lists `wasm32-wasip2`.
-- Not yet: components and `import wit`, tasks that take turns, sockets and HTTP, `crypto`, stack traces, C libraries. File permissions are not in preview 1.
+- Not yet: components and `import wit`, tasks that take turns, sockets and HTTP, `crypto`, stack traces. File permissions are not in preview 1.
 
 ### Hosting WebAssembly from Dovy
 
@@ -186,7 +189,7 @@ The `wasm` module runs WebAssembly components inside a native Dovy program, sand
 | Feature | Status |
 |---|---|
 | `Thread`, core affinity, priorities | Not available |
-| C libraries | Only those compiled to WebAssembly and linked statically |
+| C libraries | Built from source and linked in (`[c-dependencies]` from Git or an archive); an installed one is for the machine itself |
 | Python and Java bridges | Not available |
 | Raw sockets in the browser | Not available; use `fetch` and WebSocket |
 | File system in the browser | Only through the browser's storage APIs |

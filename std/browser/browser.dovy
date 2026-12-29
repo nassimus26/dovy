@@ -307,7 +307,7 @@ fun copied(handle: Int, count: Int): Bytes {
         return Bytes.empty()
     }
     unsafe {
-        let p = malloc(u64(count)) ?? fail("no memory for $count bytes")
+        let p = malloc(c.Size(count)) ?? fail("no memory for $count bytes")
         dovy_js_take(i32(handle), p)
         for i in 0..<count {
             out.add(p.offset(i).read())

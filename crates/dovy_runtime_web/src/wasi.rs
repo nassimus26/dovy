@@ -112,6 +112,7 @@ pub fn write(fd: i32, mut text: &[u8]) {
 }
 
 pub fn exit(status: i32) -> ! {
+    end_c();
     // SAFETY: ends the program.
     unsafe { proc_exit(status) }
 }
@@ -663,9 +664,34 @@ unsafe extern "C" {
     fn main(argc: i32, argv: i32) -> i32;
 }
 
+unsafe extern "C" {
+    /// What the program's C code, if it has some, asks to run before
+    /// anything else: the linker writes it.
+    fn __wasm_call_ctors();
+}
+
+/// Writes what C still holds of its output; none without C's library.
+static mut C_END: Option<extern "C" fn()> = None;
+
+/// Run `f` as the program ends (`wasi_c.c`).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_wasi_at_end(f: extern "C" fn()) {
+    // SAFETY: one thread.
+    unsafe { C_END = Some(f) }
+}
+
+fn end_c() {
+    // SAFETY: one thread; once, for C may end the program itself.
+    if let Some(f) = unsafe { (*(&raw mut C_END)).take() } {
+        f()
+    }
+}
+
 /// What the host calls to run the program.
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() {
+    // SAFETY: once, before any other code.
+    unsafe { __wasm_call_ctors() };
     crate::dovy_web_init();
     // SAFETY: compiled code's own start, once.
     let status = unsafe { main(0, 0) };
@@ -682,6 +708,7 @@ pub extern "C" fn _start() {
     if status != 0 {
         exit(status);
     }
+    end_c();
 }
 
 // ------------------------------------------------------------ C's memory

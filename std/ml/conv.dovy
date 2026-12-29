@@ -1531,7 +1531,7 @@ unsafe fun writeRunF32(base: Ptr<u8>, at: Int, part: List<f32>, n: Int) {
     }
     unsafe {
         let src = __bufferHold(part) ?? fail("an empty part")
-        _ = memcpy(base.offset(at * 4), src, u64(n * 4))
+        _ = memcpy(base.offset(at * 4), src, cSize(n * 4))
         __bufferRelease(src)
     }
 }
@@ -3842,7 +3842,7 @@ fun stridedGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: I
         let i1 = n * (t + 1) / fills
         filling.add(async {
             unsafe {
-                _ = memset(base.offset(i0 * xs).cast<u8>(), 0, u64((i1 - i0) * xs * 4))
+                _ = memset(base.offset(i0 * xs).cast<u8>(), 0, cSize((i1 - i0) * xs * 4))
                 for i in i0..<i1 {
                     phaseInto(base, n * xs, i * xs, layout, x, xo, i, h, w)
                 }
