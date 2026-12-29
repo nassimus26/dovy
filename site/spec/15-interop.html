@@ -263,7 +263,8 @@ fun sortDescending(p: Ptr&lt;i64&gt;, count: Int) = unsafe {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Foreign("strlen")
 unsafe fun strlen(s: c.Str): c.Size</code></pre></div>
 <ul>
-<li><code>@Foreign</code> declares a C function without a body. The symbol is the function's name unless the annotation gives one. A C function is <code>unsafe</code> to call.<details class="more"><summary>Read more</summary>
+<li><code>@Foreign</code> declares a C function without a body. The symbol is the function's name unless the annotation gives one.<details class="more"><summary>Read more</summary>
+<p>Two declarations may give one C function other types: each call is by its own. A C function is <code>unsafe</code> to call.</p>
 <p>Its parameters and result are what crosses the C boundary by value (<a href="25-semantics.html#258-layout-at-the-c-boundary">25.8</a>): numbers, <code>Bool</code>, <code>Char</code>, <code>Ptr&lt;T&gt;</code>, <code>c.Str</code>, and <code>Ptr&lt;T&gt;?</code> and <code>c.Str?</code>, which are null pointers when null. Anything else is a compile error at the declaration.</p>
 <p><code>@Foreign(writes = false)</code> says that the C function writes no memory of the program's and calls nothing back, so that a recorded run can hold its result (<a href="33-costs-states-compatibility.html#334-recorded-runs">33.4</a>).</p>
 </details></li>

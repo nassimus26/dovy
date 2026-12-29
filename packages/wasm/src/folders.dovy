@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Files and folders below a folder that is held open. Every step is one name
+// looked up in the folder before it, by its handle and never by its path, and
+// a link is never followed: whatever is renamed or replaced meanwhile, by the
+// component, by another one or by the system, no step leads outside.
+//
+// What each system has for it is in `folders_unix.dovy` and
+// `folders_windows.dovy`, under the same names.
+
+// Why something was refused, as WASI names it.
+internal value Refused(internal code: String)
+
+// What a name stands for.
+internal enum Kind { Folder, File, Link, Other }
+
+internal value About(
+    internal kind: Kind,
+    internal size: Int,
+    internal links: Int,
+    // Nanoseconds since 1970.
+    internal read: Int,
+    internal modified: Int,
+    internal changed: Int,
+    // Which one it is, among all of the computer.
+    internal device: Int,
+    internal number: Int,
+) {
+    internal get which: (Int, Int) = (device, number)
+}
+
+// How a file is opened.
+internal value Opening(internal write: Bool, internal create: Bool, internal exclusive: Bool)
+
+// How many files and folders one instance has open.
+internal class Count(internal var open: Int = 0)
+
+const MOST_OPEN = 256
+
+// An open file or folder, closed with its last reference.
+internal class Held(internal let handle: Int, internal let count: Count) : Closeable {
+    pub fun close() {
+        count.open -= 1
+        closeHandle(handle)
+    }
+}
+
+internal fun held(count: Count, open: () -> Result<Int, Refused>): Result<Held, Refused> {
+    if count.open >= MOST_OPEN {
+        return Err(Refused("insufficient-memory"))
+    }
+    let handle = open()?
+    count.open += 1
+    return Ok(Held(handle, count))
+}
+
+const LONGEST_PATH = 4096
+
+// The names on the way that `path` goes. It never goes above where it
+// starts.
+internal fun partsOf(path: String): Result<List<String>, Refused> {
+    if path.byteCount > LONGEST_PATH {
+        return Err(Refused("name-too-long"))
+    }
+    if path.startsWith("/") {
+        return Err(Refused("not-permitted"))
+    }
+    var parts: List<String> = []
+    for p in path.split("/") {
+        if p == ".." {
+            if parts.isEmpty {
+                return Err(Refused("not-permitted"))
+            }
+            parts.removeLast()
+        } else if p != "" and p != "." {
+            if p.contains("\0") or not plainName(p) {
+                return Err(Refused("not-permitted"))
+            }
+            parts.add(p)
+        }
+    }
+    return Ok(parts)
+}
+
+// The folder that the last name of `parts` is in.
+internal fun parentOf(from: Held, parts: List<String>): Result<Held, Refused> {
+    var at = from
+    for i in 0..<parts.count - 1 {
+        let next = held(at.count, { -> folderIn(at, parts[i]) })?
+        at = next
+    }
+    return Ok(at)
+}
+
+// The folder `name` in `at`.
+internal fun folderIn(at: Held, name: String): Result<Int, Refused> =
+    lookUp(at.handle, name).andThen { a ->
+        match a.kind {
+            Kind.Folder -> openFolder(at.handle, name)
+            Kind.Link -> Err(Refused("not-permitted"))
+            _ -> Err(Refused("not-directory"))
+        }
+    }

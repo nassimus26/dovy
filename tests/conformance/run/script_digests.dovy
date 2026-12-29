@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // The digests scripts have are written in the `script` package, so that a
 // program that runs scripts holds no cryptography library (31.9): the same
 // as the library's, for texts of every length around a block's.

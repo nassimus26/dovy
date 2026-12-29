@@ -94,9 +94,14 @@ fn own() -> *mut Slot {
     if l.is_null() { claim() } else { l }
 }
 
-/// Before the program has a second thread: asked for later, the system
-/// stops the thread that asks for some milliseconds.
-pub fn prepare() {
+/// Asks the system for its barrier. A release build on x86-64 Linux calls
+/// this before `main` in a program that enters an operation: asked for once
+/// there are more threads, the system stops the thread that asks for 10 to
+/// 30 milliseconds. A program that enters none never asks, since from then
+/// on each thread that wakes costs the system more (6% of the time of
+/// `tls-handshake`).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_epoch_prepare() {
     if BARRIER.load(Ordering::Acquire) == 0 {
         BARRIER.store(if sys::barrier_ready() { 2 } else { 1 }, Ordering::Release);
     }
@@ -105,7 +110,7 @@ pub fn prepare() {
 #[cold]
 #[inline(never)]
 fn claim() -> *mut Slot {
-    prepare();
+    dovy_rt_epoch_prepare();
     for i in 0..SLOTS {
         let l = numbered(i);
         // SAFETY: an atomic field of a static.

@@ -1,0 +1,361 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The steps of `folders.dovy` on Linux and macOS.
+
+@When(os != "windows")
+@Foreign
+unsafe fun mkdirat(folder: c.Int, name: c.Str, mode: u32): c.Int
+@When(os != "windows")
+@Foreign
+unsafe fun unlinkat(folder: c.Int, name: c.Str, flags: c.Int): c.Int
+@When(os != "windows")
+@Foreign
+unsafe fun renameat(from: c.Int, name: c.Str, to: c.Int, other: c.Str): c.Int
+@When(os != "windows")
+@Foreign
+unsafe fun pread(file: c.Int, to: Ptr<u8>, size: c.Size, at: i64): i64
+@When(os != "windows")
+@Foreign
+unsafe fun pwrite(file: c.Int, from: Ptr<u8>, size: c.Size, at: i64): i64
+@When(os != "windows")
+@Foreign
+unsafe fun ftruncate(file: c.Int, size: i64): c.Int
+@When(os != "windows")
+@Foreign
+unsafe fun fsync(file: c.Int): c.Int
+@When(os != "windows")
+@Foreign("close")
+unsafe fun closeFile(file: c.Int): c.Int
+
+// The number of the last error.
+@When(os == "linux")
+@Foreign("__errno_location")
+unsafe fun errorPlace(): Ptr<i32>
+@When(os == "macos")
+@Foreign("__error")
+unsafe fun errorPlace(): Ptr<i32>
+
+// `openat` takes the permissions of a new file as an argument whose type C
+// does not say: on a Mac with an Arm processor those are on the stack, behind
+// the eight that registers hold.
+@When(os == "linux" or os == "macos" and arch == "x64")
+@Foreign("openat")
+unsafe fun openIn(folder: c.Int, name: c.Str, flags: c.Int, mode: u32): c.Int
+@When(os == "linux" or os == "macos" and arch == "x64")
+unsafe fun openBelow(folder: Int, name: String, flags: Int): Int = unsafe { Int(openIn(i32(folder), name.toC(), i32(flags), u32(0o666))) }
+@When(os == "macos" and arch == "arm64")
+@Foreign("openat")
+unsafe fun openIn(folder: c.Int, name: c.Str, flags: c.Int, a: i64, b: i64, x: i64, d: i64, e: i64, mode: i64): c.Int
+@When(os == "macos" and arch == "arm64")
+unsafe fun openBelow(folder: Int, name: String, flags: Int): Int = unsafe { Int(openIn(i32(folder), name.toC(), i32(flags), i64(0), i64(0), i64(0), i64(0), i64(0), i64(0o666))) }
+
+// Linux's own numbers for `statx` and `getdents64`, which not every C
+// library has as functions.
+@When(os == "linux" and arch == "x64")
+const STATX = 332
+@When(os == "linux" and arch == "arm64")
+const STATX = 291
+@When(os == "linux" and arch == "x64")
+const ENTRIES = 217
+@When(os == "linux" and arch == "arm64")
+const ENTRIES = 61
+@When(os == "linux")
+@Foreign("syscall")
+unsafe fun callLinux(number: i64, folder: i64, at: Ptr<u8>, n: i64, wanted: i64, out: Ptr<u8>?): i64
+
+@When(os == "macos" and arch == "arm64")
+@Foreign
+unsafe fun fstatat(folder: c.Int, name: c.Str, out: Ptr<u8>, flags: c.Int): c.Int
+@When(os == "macos" and arch == "x64")
+@Foreign("fstatat\$INODE64")
+unsafe fun fstatat(folder: c.Int, name: c.Str, out: Ptr<u8>, flags: c.Int): c.Int
+@When(os == "macos" and arch == "arm64")
+@Foreign
+unsafe fun fstat(file: c.Int, out: Ptr<u8>): c.Int
+@When(os == "macos" and arch == "x64")
+@Foreign("fstat\$INODE64")
+unsafe fun fstat(file: c.Int, out: Ptr<u8>): c.Int
+@When(os == "macos" and arch == "arm64")
+@Foreign
+unsafe fun fdopendir(file: c.Int): Ptr<u8>?
+@When(os == "macos" and arch == "x64")
+@Foreign("fdopendir\$INODE64")
+unsafe fun fdopendir(file: c.Int): Ptr<u8>?
+@When(os == "macos" and arch == "arm64")
+@Foreign
+unsafe fun readdir(all: Ptr<u8>): Ptr<u8>?
+@When(os == "macos" and arch == "x64")
+@Foreign("readdir\$INODE64")
+unsafe fun readdir(all: Ptr<u8>): Ptr<u8>?
+@When(os == "macos")
+@Foreign
+unsafe fun closedir(all: Ptr<u8>): c.Int
+
+@When(os == "linux" and arch == "x64")
+const FOLDER_ONLY = 0x10000
+@When(os == "linux" and arch == "arm64")
+const FOLDER_ONLY = 0x4000
+@When(os == "macos")
+const FOLDER_ONLY = 0x100000
+@When(os == "linux" and arch == "x64")
+const NO_LINK = 0x20000
+@When(os == "linux" and arch == "arm64")
+const NO_LINK = 0x8000
+@When(os == "macos")
+const NO_LINK = 0x100
+// Where the program is, as a folder.
+@When(os == "linux")
+const HERE = -100
+@When(os == "macos")
+const HERE = -2
+// Not for programs that this one starts, and no wait for a pipe's other end.
+@When(os == "linux")
+const ALWAYS = 0x80800
+@When(os == "macos")
+const ALWAYS = 0x1000004
+@When(os == "linux")
+const CREATE = 0x40
+@When(os == "macos")
+const CREATE = 0x200
+@When(os == "linux")
+const EXCLUSIVE = 0x80
+@When(os == "macos")
+const EXCLUSIVE = 0x800
+
+// The code of WASI's for the last error.
+@When(os != "windows")
+fun lastError(): Refused {
+    let e = unsafe { Int(errorPlace().read()) }
+    return Refused(match e {
+        1 -> "not-permitted"
+        2 -> "no-entry"
+        4 -> "interrupted"
+        12 | 23 | 24 -> "insufficient-memory"
+        13 -> "access"
+        16 -> "busy"
+        17 -> "exist"
+        18 -> "cross-device"
+        20 -> "not-directory"
+        21 -> "is-directory"
+        22 -> "invalid"
+        26 -> "text-file-busy"
+        27 -> "file-too-large"
+        28 -> "insufficient-space"
+        30 -> "read-only"
+        31 -> "too-many-links"
+        _ -> ownError(e)
+    })
+}
+
+// The errors whose numbers differ.
+@When(os == "linux")
+fun ownError(e: Int): String = match e {
+    36 -> "name-too-long"
+    39 -> "not-empty"
+    40 -> "not-permitted"
+    95 -> "unsupported"
+    122 -> "quota"
+    _ -> "io"
+}
+@When(os == "macos")
+fun ownError(e: Int): String = match e {
+    45 -> "unsupported"
+    62 -> "not-permitted"
+    63 -> "name-too-long"
+    66 -> "not-empty"
+    69 -> "quota"
+    _ -> "io"
+}
+
+@When(os != "windows")
+fun counted(n: Int): Result<Int, Refused> = if n < 0 { Err(lastError()) } else { Ok(n) }
+
+@When(os != "windows")
+fun worked(n: c.Int): Result<Unit, Refused> = if n < 0 { Err(lastError()) } else { Ok(()) }
+
+@When(os != "windows")
+internal fun plainName(_name: String): Bool = true
+
+// The folder that the program itself names; a link there is its choice.
+@When(os != "windows")
+internal fun openRoot(path: String): Result<Int, Refused> = counted(unsafe { openBelow(HERE, path, FOLDER_ONLY | ALWAYS) })
+
+@When(os != "windows")
+internal fun openFolder(folder: Int, name: String): Result<Int, Refused> = counted(unsafe { openBelow(folder, name, FOLDER_ONLY | NO_LINK | ALWAYS) })
+
+@When(os != "windows")
+internal fun openFile(folder: Int, name: String, how: Opening): Result<Int, Refused> {
+    var flags = NO_LINK | ALWAYS
+    if how.write {
+        flags = flags | 2
+    }
+    if how.create {
+        flags = flags | CREATE
+    }
+    if how.exclusive {
+        flags = flags | EXCLUSIVE
+    }
+    return counted(unsafe { openBelow(folder, name, flags) })
+}
+
+@When(os != "windows")
+internal fun makeFolder(folder: Int, name: String): Result<Unit, Refused> = worked(unsafe { mkdirat(i32(folder), name.toC(), u32(0o777)) })
+
+@When(os == "linux")
+const REMOVE_FOLDER = 0x200
+@When(os == "macos")
+const REMOVE_FOLDER = 0x80
+
+@When(os != "windows")
+internal fun removeName(folder: Int, name: String, isFolder: Bool): Result<Unit, Refused> =
+    worked(unsafe { unlinkat(i32(folder), name.toC(), i32(if isFolder { REMOVE_FOLDER } else { 0 })) })
+
+@When(os != "windows")
+internal fun renameName(folder: Int, name: String, to: Int, other: String): Result<Unit, Refused> =
+    worked(unsafe { renameat(i32(folder), name.toC(), i32(to), other.toC()) })
+
+// Up to `size` bytes at `at`, none at the end of the file.
+@When(os != "windows")
+internal fun readAt(file: Int, at: Int, size: Int): Result<Bytes, Refused> =
+    withBlock(size + 1) { b ->
+        unsafe {
+            let n = counted(Int(pread(i32(file), b, c.Size(size), i64(at))))?
+            Ok(bytesAt(b, n))
+        }
+    }
+
+@When(os != "windows")
+internal fun writeAt(file: Int, at: Int, data: Bytes): Result<Unit, Refused> =
+    withBlock(data.count + 1) { b ->
+        unsafe {
+            putBytes(b, data)
+            var done = 0
+            while done < data.count {
+                done += counted(Int(pwrite(i32(file), b.offset(done), c.Size(data.count - done), i64(at + done))))?
+            }
+            Ok(())
+        }
+    }
+
+@When(os != "windows")
+internal fun emptyFile(file: Int): Result<Unit, Refused> = worked(unsafe { ftruncate(i32(file), i64(0)) })
+
+@When(os != "windows")
+internal fun syncHandle(file: Int): Result<Unit, Refused> = worked(unsafe { fsync(i32(file)) })
+
+@When(os != "windows")
+internal fun closeHandle(handle: Int) {
+    unsafe { _ = closeFile(i32(handle)) }
+}
+
+@When(os != "windows")
+fun kindOfMode(mode: Int): Kind = match mode & 0xf000 {
+    0x4000 -> Kind.Folder
+    0x8000 -> Kind.File
+    0xa000 -> Kind.Link
+    _ -> Kind.Other
+}
+
+@When(os == "linux")
+fun aboutName(folder: Int, name: String, flags: Int): Result<About, Refused> =
+    withBlock(256) { b ->
+        unsafe {
+            _ = counted(Int(callLinux(i64(STATX), i64(folder), name.toC().bytes(), i64(flags), i64(0x7ff), b)))?
+            let time = { at: Int -> unsafe { wordAt(b, at) * 1_000_000_000 + halfAt(b, at + 8) } }
+            Ok(About(
+                kindOfMode(halfAt(b, 28) & 0xffff), wordAt(b, 40), halfAt(b, 16),
+                time(64), time(112), time(96),
+                halfAt(b, 136) << 20 | halfAt(b, 140), wordAt(b, 32),
+            ))
+        }
+    }
+
+@When(os == "linux")
+internal fun lookUp(folder: Int, name: String): Result<About, Refused> = aboutName(folder, name, 0x100)
+@When(os == "linux")
+internal fun aboutHandle(handle: Int): Result<About, Refused> = aboutName(handle, "", 0x1000)
+
+@When(os == "macos")
+internal fun lookUp(folder: Int, name: String): Result<About, Refused> =
+    withBlock(256) { b ->
+        unsafe {
+            worked(fstatat(i32(folder), name.toC(), b, i32(0x20)))?
+            Ok(aboutStat(b))
+        }
+    }
+@When(os == "macos")
+internal fun aboutHandle(handle: Int): Result<About, Refused> =
+    withBlock(256) { b ->
+        unsafe {
+            worked(fstat(i32(handle), b))?
+            Ok(aboutStat(b))
+        }
+    }
+
+@When(os == "macos")
+unsafe fun aboutStat(b: Ptr<u8>): About =
+    unsafe {
+        let time = { at: Int -> unsafe { wordAt(b, at) * 1_000_000_000 + wordAt(b, at + 8) } }
+        About(
+            kindOfMode(halfAt(b, 4) & 0xffff), wordAt(b, 96), halfAt(b, 4) >> 16,
+            time(32), time(48), time(64),
+            halfAt(b, 0), wordAt(b, 8),
+        )
+    }
+
+// The names in a folder; those that are no text are left out.
+@When(os == "linux")
+internal fun namesIn(folder: Int): Result<List<String>, Refused> {
+    // Read through a handle of its own, which stands at the first name.
+    let own = openFolder(folder, ".")?
+    let ended: Result<List<String>, Refused> = withBlock(65536) { b ->
+        var names: List<String> = []
+        unsafe {
+            var n = Int(callLinux(i64(ENTRIES), i64(own), b, i64(65536), i64(0), null))
+            while n > 0 {
+                var at = 0
+                while at < n {
+                    addName(&names, b.offset(at + 19), 256)
+                    at += halfAt(b, at + 16) & 0xffff
+                }
+                n = Int(callLinux(i64(ENTRIES), i64(own), b, i64(65536), i64(0), null))
+            }
+            if n < 0 { Err(lastError()) } else { Ok(names) }
+        }
+    }
+    closeHandle(own)
+    return ended
+}
+@When(os == "macos")
+internal fun namesIn(folder: Int): Result<List<String>, Refused> {
+    let own = openFolder(folder, ".")?
+    var names: List<String> = []
+    unsafe {
+        let all = fdopendir(i32(own)) ?? {
+            let e = lastError()
+            closeHandle(own)
+            return Err(e)
+        }
+        while true {
+            let entry = readdir(all) ?? break
+            addName(&names, entry.offset(21), 1024)
+        }
+        _ = closedir(all)
+    }
+    return Ok(names)
+}
+
+@When(os != "windows")
+unsafe fun addName(names: inout List<String>, at: Ptr<u8>, most: Int) {
+    unsafe {
+        var n = 0
+        while n < most and Int(at.offset(n).read()) != 0 {
+            n += 1
+        }
+        let name = bytesAt(at, n).decodeUtf8() ?? return
+        if name != "." and name != ".." {
+            names.add(name)
+        }
+    }
+}

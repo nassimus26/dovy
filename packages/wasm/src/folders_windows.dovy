@@ -1,0 +1,391 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The steps of `folders.dovy` on Windows. Only its inner functions, `Nt...`,
+// look a name up in an open folder.
+
+@When(os == "windows")
+@Foreign("CreateFileW")
+unsafe fun createFile(path: Ptr<u8>, access: u32, share: u32, security: Ptr<u8>?, how: u32, flags: u32, like: Ptr<u8>?): Int
+@When(os == "windows")
+@Foreign("NtCreateFile")
+unsafe fun ntCreateFile(out: Ptr<Int>, access: u32, what: Ptr<u8>, status: Ptr<u8>, size: Ptr<u8>?, attributes: u32, share: u32, how: u32, options: u32, more: Ptr<u8>?, moreSize: u32): i32
+@When(os == "windows")
+@Foreign("NtSetInformationFile")
+unsafe fun ntSetInformationFile(file: Int, status: Ptr<u8>, data: Ptr<u8>, size: u32, what: i32): i32
+@When(os == "windows")
+@Foreign("GetFileInformationByHandle")
+unsafe fun getInformation(file: Int, out: Ptr<u8>): c.Int
+@When(os == "windows")
+@Foreign("GetFileInformationByHandleEx")
+unsafe fun getNames(file: Int, what: i32, out: Ptr<u8>, size: u32): c.Int
+@When(os == "windows")
+@Foreign("ReadFile")
+unsafe fun readFile(file: Int, to: Ptr<u8>, size: u32, done: Ptr<u32>, at: Ptr<u8>): c.Int
+@When(os == "windows")
+@Foreign("WriteFile")
+unsafe fun writeFile(file: Int, from: Ptr<u8>, size: u32, done: Ptr<u32>, at: Ptr<u8>): c.Int
+@When(os == "windows")
+@Foreign("FlushFileBuffers")
+unsafe fun flushFile(file: Int): c.Int
+@When(os == "windows")
+@Foreign("CloseHandle")
+unsafe fun closeFile(file: Int): c.Int
+@When(os == "windows")
+@Foreign("GetLastError")
+unsafe fun errorNumber(): u32
+
+@When(os == "windows")
+fun lastError(): Refused = Refused(match unsafe { Int(errorNumber()) } {
+    2 | 3 -> "no-entry"
+    4 | 8 | 14 -> "insufficient-memory"
+    5 -> "access"
+    19 -> "read-only"
+    32 | 33 -> "busy"
+    80 | 183 -> "exist"
+    112 -> "insufficient-space"
+    123 | 87 -> "invalid"
+    145 -> "not-empty"
+    206 -> "name-too-long"
+    223 -> "file-too-large"
+    267 -> "not-directory"
+    1295 -> "quota"
+    _ -> "io"
+})
+
+// What the inner functions answer.
+@When(os == "windows")
+fun statusOf(status: i32): Result<Unit, Refused> {
+    if status >= 0 {
+        return Ok(())
+    }
+    return Err(Refused(match Int(status) & 0xffff_ffff {
+        0xc000_000f | 0xc000_0034 | 0xc000_003a | 0xc000_0056 -> "no-entry"
+        0xc000_0022 | 0xc000_0121 -> "access"
+        0xc000_0035 -> "exist"
+        0xc000_0043 -> "busy"
+        0xc000_0033 | 0xc000_000d -> "invalid"
+        0xc000_0044 -> "quota"
+        0xc000_007f -> "insufficient-space"
+        0xc000_00a2 -> "read-only"
+        0xc000_00ba -> "is-directory"
+        0xc000_00d4 -> "cross-device"
+        0xc000_0101 -> "not-empty"
+        0xc000_0103 -> "not-directory"
+        0xc000_0106 -> "name-too-long"
+        0xc000_009a | 0xc000_0017 | 0xc000_011f -> "insufficient-memory"
+        _ -> "io"
+    }))
+}
+
+@When(os == "windows")
+fun worked(done: c.Int): Result<Unit, Refused> = if done == 0 { Err(lastError()) } else { Ok(()) }
+
+// Windows gives some names another meaning: a device, another stream of a
+// file, or the same file without the dot or the space at the end.
+@When(os == "windows")
+internal fun plainName(name: String): Bool {
+    if name.endsWith(".") or name.endsWith(" ") {
+        return false
+    }
+    for ch in name.chars() {
+        if ch < ' ' or "\\/:*?\"<>|".contains("$ch") {
+            return false
+        }
+    }
+    let first = name.split(".")[0].trim().upper()
+    if first in ["CON", "PRN", "AUX", "NUL", "CONIN\$", "CONOUT\$"] {
+        return false
+    }
+    // COM1 to LPT9, and the same with a small 1, 2 or 3 above the line.
+    let port = first.startsWith("COM") or first.startsWith("LPT")
+    let rest = if port { first.replace("COM", "").replace("LPT", "") } else { "" }
+    return rest.charCount() != 1 or not "0123456789\u{b9}\u{b2}\u{b3}".contains(rest)
+}
+
+// `text` as Windows reads it, for `f`, with the count of its bytes.
+@When(os == "windows")
+fun withWide<T>(text: String, f: (Ptr<u8>, Int) -> T): T {
+    var units: List<u16> = []
+    for ch in text.chars() {
+        let n = Int(ch)
+        if n < 0x10000 {
+            units.add(u16(n))
+        } else {
+            units.add(u16(0xd800 + ((n - 0x10000) >> 10)))
+            units.add(u16(0xdc00 + ((n - 0x10000) & 0x3ff)))
+        }
+    }
+    return withBlock(units.count * 2 + 2) { b ->
+        unsafe {
+            for i in 0..<units.count {
+                b.offset(2 * i).cast<u16>().write(units[i])
+            }
+        }
+        f(b, units.count * 2)
+    }
+}
+
+@When(os == "windows")
+const READS = 0x8010_0000
+@When(os == "windows")
+const WRITES = 0x4000_0000
+@When(os == "windows")
+const REMOVES = 0x0001_0000
+@When(os == "windows")
+const ALONE = 0x10_0000 // to wait for what was asked
+@When(os == "windows")
+const A_LINK = 0x400
+
+// Opens `name` in `folder`, as it is and not where it leads. `how` is 1 for
+// what is there, 2 for what is not there yet, 3 for either.
+@When(os == "windows")
+fun openBelow(folder: Int, name: String, access: Int, how: Int, options: Int): Result<Int, Refused> =
+    withWide(name) { text, size ->
+        withBlock(96) { b ->
+            unsafe {
+                // The name: its size, the room it has, and where it is.
+                let what = b.offset(16)
+                what.cast<u16>().write(u16(size))
+                what.offset(2).cast<u16>().write(u16(size))
+                setPointer(what, 8, text)
+                // What is opened: the size of this, the folder, the name, and
+                // that large and small letters are the same.
+                let object = b.offset(32)
+                setWord(object, 0, 48)
+                setWord(object, 8, folder)
+                setPointer(object, 16, what)
+                setWord(object, 24, 0x40)
+                let status = b.offset(80)
+                statusOf(ntCreateFile(b.cast<Int>(), u32(access), object, status, null, u32(0x80), u32(7), u32(how), u32(options | 0x20_0020), null, u32(0)))?
+                Ok(wordAt(b, 0))
+            }
+        }
+    }
+
+@When(os == "windows")
+internal fun openRoot(path: String): Result<Int, Refused> =
+    withWide(path) { text, _size ->
+        unsafe {
+            let h = createFile(text, u32(READS), u32(7), null, u32(3), u32(0x0200_0000), null)
+            if h == -1 {
+                return Err(lastError())
+            }
+            let about = aboutHandle(h)
+            let folder = match about {
+                Ok(a) -> a.kind == Kind.Folder
+                Err(_) -> false
+            }
+            if not folder {
+                closeHandle(h)
+                return Err(Refused("not-directory"))
+            }
+            Ok(h)
+        }
+    }
+
+@When(os == "windows")
+internal fun openFolder(folder: Int, name: String): Result<Int, Refused> = notLink(openBelow(folder, name, READS, 1, 1)?)
+
+@When(os == "windows")
+internal fun openFile(folder: Int, name: String, how: Opening): Result<Int, Refused> {
+    let access = if how.write { READS | WRITES } else { READS }
+    let way = match {
+        how.exclusive -> 2
+        how.create -> 3
+        else -> 1
+    }
+    return notLink(openBelow(folder, name, access, way, 0x40)?)
+}
+
+// Closes what turns out to lead elsewhere.
+@When(os == "windows")
+fun notLink(h: Int): Result<Int, Refused> {
+    let about = aboutHandle(h)
+    match about {
+        Ok(a) -> {
+            if a.kind == Kind.Folder or a.kind == Kind.File {
+                return Ok(h)
+            }
+            closeHandle(h)
+            return Err(Refused("not-permitted"))
+        }
+        Err(e) -> {
+            closeHandle(h)
+            return Err(e)
+        }
+    }
+}
+
+@When(os == "windows")
+internal fun makeFolder(folder: Int, name: String): Result<Unit, Refused> {
+    closeHandle(openBelow(folder, name, READS, 2, 1)?)
+    return Ok(())
+}
+
+@When(os == "windows")
+internal fun removeName(folder: Int, name: String, isFolder: Bool): Result<Unit, Refused> {
+    let h = openBelow(folder, name, REMOVES | ALONE, 1, if isFolder { 1 } else { 0x40 })?
+    let done = withBlock(24) { b ->
+        unsafe {
+            // At once, even while it is open elsewhere; before Windows 10
+            // that is unknown, and it goes when the last one closes it.
+            b.offset(16).cast<u32>().write(u32(0x13))
+            let status = ntSetInformationFile(h, b, b.offset(16), u32(4), i32(64))
+            if status >= 0 or Int(status) & 0xffff_ffff == 0xc000_0101 {
+                statusOf(status)
+            } else {
+                b.offset(16).cast<u32>().write(u32(1))
+                statusOf(ntSetInformationFile(h, b, b.offset(16), u32(1), i32(13)))
+            }
+        }
+    }
+    closeHandle(h)
+    return done
+}
+
+@When(os == "windows")
+internal fun renameName(folder: Int, name: String, to: Int, other: String): Result<Unit, Refused> {
+    let h = openBelow(folder, name, REMOVES | ALONE, 1, 0)?
+    let done = withWide(other) { text, size ->
+        withBlock(48 + size) { b ->
+            unsafe {
+                // In place of what has the name, at once.
+                let how = b.offset(16)
+                setWord(how, 0, 3)
+                setWord(how, 8, to)
+                how.offset(16).cast<u32>().write(u32(size))
+                _ = memcpy(how.offset(20), text, c.Size(size))
+                let status = ntSetInformationFile(h, b, how, u32(24 + size), i32(65))
+                if Int(status) & 0xffff_ffff in [0xc000_0003, 0xc000_000d, 0xc000_00bb] {
+                    // Before Windows 10.
+                    setWord(how, 0, 1)
+                    statusOf(ntSetInformationFile(h, b, how, u32(24 + size), i32(10)))
+                } else {
+                    statusOf(status)
+                }
+            }
+        }
+    }
+    closeHandle(h)
+    return done
+}
+
+@When(os == "windows")
+internal fun readAt(file: Int, at: Int, size: Int): Result<Bytes, Refused> =
+    withBlock(size + 48) { b ->
+        unsafe {
+            setWord(b, 16, at)
+            let done = b.offset(40).cast<u32>()
+            if readFile(file, b.offset(48), u32(size), done, b) == 0 {
+                // 38 is the end of the file.
+                return if Int(errorNumber()) == 38 { Ok(Bytes.of([])) } else { Err(lastError()) }
+            }
+            Ok(bytesAt(b.offset(48), Int(done.read())))
+        }
+    }
+
+@When(os == "windows")
+internal fun writeAt(file: Int, at: Int, data: Bytes): Result<Unit, Refused> =
+    withBlock(data.count + 49) { b ->
+        unsafe {
+            putBytes(b.offset(48), data)
+            let count = b.offset(40).cast<u32>()
+            var done = 0
+            while done < data.count {
+                setWord(b, 0, 0)
+                setWord(b, 8, 0)
+                setWord(b, 16, at + done)
+                worked(writeFile(file, b.offset(48 + done), u32(data.count - done), count, b))?
+                done += Int(count.read())
+            }
+            Ok(())
+        }
+    }
+
+@When(os == "windows")
+internal fun emptyFile(file: Int): Result<Unit, Refused> =
+    withBlock(24) { b -> unsafe { statusOf(ntSetInformationFile(file, b, b.offset(16), u32(8), i32(20))) } }
+
+@When(os == "windows")
+internal fun syncHandle(file: Int): Result<Unit, Refused> = worked(unsafe { flushFile(file) })
+
+@When(os == "windows")
+internal fun closeHandle(handle: Int) {
+    unsafe { _ = closeFile(handle) }
+}
+
+@When(os == "windows")
+internal fun lookUp(folder: Int, name: String): Result<About, Refused> {
+    // Only to ask about it, which a file that others hold allows too.
+    let h = openBelow(folder, name, ALONE | 0x80, 1, 0)?
+    let about = aboutHandle(h)
+    closeHandle(h)
+    return about
+}
+
+@When(os == "windows")
+internal fun aboutHandle(handle: Int): Result<About, Refused> =
+    withBlock(56) { b ->
+        unsafe {
+            worked(getInformation(handle, b))?
+            let kind = match {
+                halfAt(b, 0) & A_LINK != 0 -> Kind.Link
+                halfAt(b, 0) & 0x10 != 0 -> Kind.Folder
+                halfAt(b, 0) & 0x40 != 0 -> Kind.Other
+                else -> Kind.File
+            }
+            // Tenths of microseconds since 1601.
+            let time = { at: Int -> unsafe { ((halfAt(b, at + 4) << 32 | halfAt(b, at)) - 116_444_736_000_000_000) * 100 } }
+            Ok(About(
+                kind, halfAt(b, 32) << 32 | halfAt(b, 36), halfAt(b, 40),
+                time(12), time(20), time(20),
+                halfAt(b, 28), halfAt(b, 44) << 32 | halfAt(b, 48),
+            ))
+        }
+    }
+
+@When(os == "windows")
+internal fun namesIn(folder: Int): Result<List<String>, Refused> {
+    var names: List<String> = []
+    return withBlock(65536) { b ->
+        unsafe {
+            // From the first name, then on.
+            var what = 15
+            while getNames(folder, i32(what), b, u32(65536)) != 0 {
+                what = 14
+                var at = 0
+                while true {
+                    let name = wideAt(b.offset(at + 68), halfAt(b, at + 60) / 2)
+                    if name != "." and name != ".." {
+                        names.add(name)
+                    }
+                    let next = halfAt(b, at)
+                    if next == 0 {
+                        break
+                    }
+                    at += next
+                }
+            }
+            if Int(errorNumber()) == 18 { Ok(names) } else { Err(lastError()) }
+        }
+    }
+}
+
+@When(os == "windows")
+unsafe fun wideAt(p: Ptr<u8>, count: Int): String {
+    let out = StringBuilder()
+    var i = 0
+    while i < count {
+        let n = unsafe { Int(p.offset(2 * i).cast<u16>().read()) }
+        i += 1
+        if n >= 0xd800 and n < 0xdc00 and i < count {
+            let low = unsafe { Int(p.offset(2 * i).cast<u16>().read()) }
+            i += 1
+            out.appendChar(Char(0x10000 + ((n - 0xd800) << 10) + (low & 0x3ff)))
+        } else {
+            out.appendChar(if n >= 0xd800 and n < 0xe000 { '?' } else { Char(n) })
+        }
+    }
+    return out.build()
+}

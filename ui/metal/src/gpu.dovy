@@ -37,18 +37,32 @@ pub class Gpu(pub rt: Objc) {
     /// Whether the pipeline came from the binary archive, so nothing was
     /// compiled for it.
     pub var fromArchive: Bool = false
+    // Where a new archive was written, before it goes to its place.
+    internal var written: String = ""
 
     /// Opens the default device and builds the pipeline, or says why not.
     pub static fun open(): Result<Gpu, MetalError> {
         let rt = loadObjc()?
         let g = Gpu(rt)
-        rt.pool {
-            g.start()
-        }?
+        let source = embedBytes("../shaders/ui.metal").decodeUtf8() ?? ""
+        // What waits for the disk stays outside the pool (`Objc.pool`).
+        let path = archivePath(source)
+        let kept = path != "" and fs.exists(path)
+        let started = rt.pool { g.start(source, path, kept) }
+        if kept and not g.fromArchive {
+            // Stale or damaged: the next run makes it again.
+            let _ = fs.remove(path)
+        }
+        if g.written != "" and (started is Err or fs.rename(g.written, path) is Err) {
+            let _ = fs.remove(g.written)
+        }
+        started?
         return Ok(g)
     }
 
-    internal fun start(): Result<Unit, MetalError> {
+    // `path` is where the archive of the compiled pipeline belongs, `kept`
+    // whether an earlier run left one there.
+    internal fun start(source: String, path: String, kept: Bool): Result<Unit, MetalError> {
         let create = rt.createDevice ?? return Err(MetalError("no Metal framework"))
         device = unsafe { create() }
         if device == null {
@@ -63,7 +77,6 @@ pub class Gpu(pub rt: Objc) {
         if queue == null or event == null {
             return Err(MetalError("no Metal command queue"))
         }
-        let source = embedBytes("../shaders/ui.metal").decodeUtf8() ?? ""
         let err = Raw(8)
         library = unsafe { rt.oooo(device, rt.sel("newLibraryWithSource:options:error:"), rt.string(source), null, err.id) }
         if library == null {
@@ -85,8 +98,7 @@ pub class Gpu(pub rt: Objc) {
         let _ = rt.sendU(color, "setSourceAlphaBlendFactor:", BLEND_ONE)
         let _ = rt.sendU(color, "setDestinationAlphaBlendFactor:", BLEND_ONE_MINUS_SOURCE_ALPHA)
         // The archive of earlier runs, or a new one to fill.
-        let path = archivePath(source)
-        let archive = self.openArchive(path)
+        let archive = self.openArchive(path, kept)
         if archive != null {
             let _ = rt.send1(desc, "setBinaryArchives:", rt.send1(rt.cls("NSArray"), "arrayWithObject:", archive))
         }
@@ -96,20 +108,18 @@ pub class Gpu(pub rt: Objc) {
             err.release()
             return Err(MetalError("the UI pipeline failed: $why"))
         }
-        if archive != null and not fromArchive and path != "" {
+        if archive != null and not fromArchive and not kept and path != "" {
             // Keep the compiled pipeline for the next run; failing to is
             // no reason to stop.
             let added = unsafe { rt.boo(archive, rt.sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, err.id) }
             if added != 0 {
-                // Written beside its place and moved there whole: another
-                // program that starts now may be reading it.
+                // Written beside its place, where `open` moves it whole:
+                // another program that starts now may be reading it.
                 let process = rt.send(rt.cls("NSProcessInfo"), "processInfo")
                 let mine = "$path.${rt.text(rt.send(process, "globallyUniqueString"))}"
                 let url = rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(mine))
-                let written = unsafe { rt.boo(archive, rt.sel("serializeToURL:error:"), url, err.id) }
-                if written == 0 or fs.rename(mine, path) is Err {
-                    let _ = fs.remove(mine)
-                }
+                written = mine
+                let _ = unsafe { rt.boo(archive, rt.sel("serializeToURL:error:"), url, err.id) }
             }
         }
         rt.release(archive)
@@ -120,16 +130,16 @@ pub class Gpu(pub rt: Objc) {
         return Ok(())
     }
 
-    // The binary archive at `path` when one is there and loads, else a new
-    // empty one (or null when the system has none).
-    internal fun openArchive(path: String): Id {
+    // The binary archive at `path` when one is `kept` there and loads, else
+    // a new empty one (or null when the system has none).
+    internal fun openArchive(path: String, kept: Bool): Id {
         // The iOS Simulator's Metal has no GPU architecture to key an
         // archive by (MTLLoader asserts): it compiles every run.
         if rt.cls("MTLBinaryArchiveDescriptor") == null or os.env("SIMULATOR_UDID") != null {
             return null
         }
         let err = Raw(8)
-        if path != "" and fs.exists(path) {
+        if kept {
             let desc = rt.make("MTLBinaryArchiveDescriptor")
             let _ = rt.send1(desc, "setUrl:", rt.send1(rt.cls("NSURL"), "fileURLWithPath:", rt.string(path)))
             let found = unsafe { rt.ooo(device, rt.sel("newBinaryArchiveWithDescriptor:error:"), desc, err.id) }
@@ -139,8 +149,6 @@ pub class Gpu(pub rt: Objc) {
                 err.release()
                 return found
             }
-            // A stale or damaged archive: made again below.
-            let _ = fs.remove(path)
         }
         let desc = rt.make("MTLBinaryArchiveDescriptor")
         let made = unsafe { rt.ooo(device, rt.sel("newBinaryArchiveWithDescriptor:error:"), desc, err.id) }

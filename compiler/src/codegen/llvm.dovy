@@ -358,6 +358,10 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         if entering {
             declare("dovy_rt_epoch", "@\"dovy_rt_epoch\" = external hidden global i64")
             declare("dovy_rt_epoch_barrier", "@\"dovy_rt_epoch_barrier\" = external hidden global i8")
+            // The barrier is asked for before the program has a second
+            // thread, and only by a program that uses it.
+            runtime("dovy_rt_epoch_prepare", [], null, false)
+            declare("llvm.global_ctors", "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @\"dovy_rt_epoch_prepare\", ptr null }]")
         }
         runtime(rt, [], null, false)
         let name = if entering then "@\"dovy.epoch.enter\"" else "@\"dovy.epoch.leave\""

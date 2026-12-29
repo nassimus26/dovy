@@ -151,7 +151,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.9 GPU kernels and automatic differentiation | run/ml_conv_attention.dovy, run/ml_conv_chunks.dovy, run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/ml_norm.dovy, run/ml_tasks.dovy, run/ml_transformer.dovy, run/tensor_gru_gates.dovy |
 | 14.10 The layer library: PyTorch's breadth | run/ml_attention_fused.dovy |
 | 15.1 Overview | none |
-| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_narrow.dovy, run/c_pointers.dovy, run/c_structs.dovy, run/c_variadic.dovy, run/c_writes.dovy, run/contract_export.dovy, run/export_foreign_same.dovy, run/type_condition_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy, errors/report_ranges.dovy |
+| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_fn_fields.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_narrow.dovy, run/c_pointers.dovy, run/c_same_symbol.dovy, run/c_structs.dovy, run/c_variadic.dovy, run/c_writes.dovy, run/contract_export.dovy, run/export_foreign_same.dovy, run/type_condition_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy, errors/report_ranges.dovy |
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | run/javalib_wire.dovy |
@@ -340,7 +340,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.6 Hot reload | run/script_host.dovy |
 | 31.7 Tools for script writers | run/script_complete.dovy |
 | 31.8 Faster scripts built ahead of time | run/script_built.dovy |
-| 31.9 Performance and size targets | none |
+| 31.9 Performance and size targets | run/script_digests.dovy |
 | 31.10 How it is built | run/script_cache.dovy, run/script_compact_code.dovy, run/script_crossing.dovy, run/script_fast.dovy, run/script_full.dovy, run/script_machine.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
 | 32.1 Conditions | run/contract_divided_sum.dovy, run/contract_exact.dovy, run/contract_variants.dovy, run/field_facts.dovy, run/opaque_measured.dovy, run/type_condition_field_floats.dovy, run/type_condition_floats.dovy, run/type_condition_remainders.dovy, run/type_condition_strings.dovy, errors/contract_clause.dovy, errors/contract_floats.dovy, errors/type_condition_floats.dovy, errors/type_condition_remainders.dovy |
@@ -386,4 +386,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.2 Database schema versioning (24.6): 100% | none |
 | 7.3 Monitoring and profiling (20.6, 20.9, 20.10): 97% | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 
-201 of 379 sections named; 216 programs name no section.
+202 of 379 sections named; 215 programs name no section.

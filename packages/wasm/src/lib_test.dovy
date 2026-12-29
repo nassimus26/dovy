@@ -121,10 +121,10 @@ fun Result<T, WasmError>.problem<T>(): String = match self {
     Err(e) -> "${e.problem}: ${e.text}"
 }
 
-fun plain(limits: Limits = Limits()): Instance = Component.load(PLAIN.bytes()).must().start(limits = limits).must()
+fun plain(limits: Limits = Limits()): Instance = Component.parse(PLAIN).must().start(limits = limits).must()
 
 
-fun every(host: Host): Instance = Component.load(EVERY.bytes()).must().start(host).must()
+fun every(host: Host): Instance = Component.parse(EVERY).must().start(host).must()
 
 fun all(n: Int): Value {
     let odd = n % 2 == 1
@@ -159,10 +159,10 @@ test "numbers go in and out" {
 }
 
 test "a component says what it imports and exports" {
-    let c = Component.load(PLAIN.bytes()).must()
+    let c = Component.parse(PLAIN).must()
     assert c.imports.isEmpty
     assert c.exports.map { f -> f.show() }.take(3) == ["add: func(a: s32, b: s32) -> s32", "spin: func()", "deep: func(n: u32) -> u32"]
-    let e = Component.load(EVERY.bytes()).must()
+    let e = Component.parse(EVERY).must()
     assert e.imports[0].fullName == "demo:host/api@1.0.0#pass"
     let l = "list<record { a: bool, b: s8, c: u8, d: s16, e: u16, f: u32, g: s64, h: u64, i: f32, j: char, k: string, l: list<u8>, m: tuple<u32, string>, n: option<string>, o: result<u32, string>, p: record { x: s32, y: f64 }, q: enum { red, green }, r: flags { read, write }, s: variant { none, circle(f32), named(string) }, t: list<option<option<u8>>> }>"
     assert e.exports[0].show() == "echo: func(xs: $l) -> $l"
@@ -171,7 +171,7 @@ test "a component says what it imports and exports" {
 test "values of every type go in and out, and through the host" {
     let host = Host()
     var seen: List<Int> = []
-    host.define("demo:host/api", "pass") { args ->
+    host.define("demo:host/api", "pass", PASS) { args ->
         let xs = args[0].asList() ?? []
         seen.add(xs.count)
         Value.List(xs.reversed())
@@ -191,7 +191,7 @@ test "a value that does not fit is refused before the call" {
     assert i.call("add", [Value.Int(1), Value.Int(1 << 31)]).problem() == "Mismatch: `add`, `b`: 2147483648 does not fit in s32"
     assert i.call("sub").problem() == "Mismatch: the component exports no `sub`"
     let host = Host()
-    host.define("demo:host/api@1.0.0", "pass") { args -> args[0] }
+    host.define("demo:host/api@1.0.0", "pass", PASS) { args -> args[0] }
     use j = every(host)
     let short = Value.Record((all(1).fields()).take(19))
     assert j.call("echo", [Value.List([all(2), short])]).problem() == "Mismatch: `echo`, `xs`: [1]: the record has no `t`"
@@ -222,13 +222,41 @@ test "each limit ends the call with its own problem, and the instance" {
     use i = plain(small)
     assert i.call("divide", [Value.Int(1), Value.Int(0)]).err()?.trace?.contains("divide") == true
     // The stack is the component's own to choose, when it is loaded.
-    let shallow = Component.load(PLAIN.bytes(), stack = 64 * 1024).must()
-    let deep = Component.load(PLAIN.bytes(), stack = 6 * 1024 * 1024).must()
+    let shallow = Component.parse(PLAIN, stack = 64 * 1024).must()
+    let deep = Component.parse(PLAIN, stack = 6 * 1024 * 1024).must()
     for c in [shallow, deep] {
         use j = c.start().must()
         assert j.call("deep", [Value.Int(1)]).problem().startsWith("Stack")
     }
-    assert Component.load(PLAIN.bytes(), stack = 0).problem() == "Invalid: a stack of 0 bytes: it is 4096 at least, and 6 MB at most"
+    assert Component.parse(PLAIN, stack = 0).problem() == "Invalid: a stack of 0 bytes: it is 4096 at least, and 6 MB at most"
+}
+
+test "a component that fills memory again and again is stopped in time too" {
+    // One fill takes about 5 ms, and none of these comes to the start of a
+    // loop or a function between two of them, but the first.
+    let fill = "(memory.fill (i32.const 0) (i32.const 1) (i32.const 50000000))"
+    let bodies = [
+        "(loop $fill (br 0))",
+        fill.repeat(2000),
+        "(call \$back (i32.const 2000))",
+    ]
+    for body in bodies {
+        let c = Component.parse("""
+            (component
+              (core module \$m
+                (memory 800)
+                (func \$back (param i32)
+                  (if (local.get 0) (then (call \$back (i32.sub (local.get 0) (i32.const 1)))))
+                  $fill)
+                (func (export "run") $body))
+              (core instance \$i (instantiate \$m))
+              (func (export "run") (canon lift (core func \$i "run"))))
+            """).must()
+        use i = c.start(limits = Limits(time = 50ms)).must()
+        let begun = time.Instant.now()
+        assert i.call("run").problem() == "Time: the component ran for longer than 50 ms"
+        assert begun.elapsed() < 1s
+    }
 }
 
 test "memory grows up to the limit" {
@@ -236,18 +264,18 @@ test "memory grows up to the limit" {
     assert i.call("grow", [Value.Int(15)]).must() == Value.Int(1)
     assert i.call("grow", [Value.Int(1)]).must() == Value.Int(-1)
     assert i.call("grow", [Value.Int(0)]).must() == Value.Int(16)
-    assert Component.load(PLAIN.bytes()).must().start(limits = Limits(memory = 1000)).problem() == "Memory: the component asked for more than 1000 bytes of memory"
+    assert Component.parse(PLAIN).must().start(limits = Limits(memory = 1000)).problem() == "Memory: the component asked for more than 1000 bytes of memory"
 }
 
 test "what is no component is an Err" {
-    assert Component.load("(module)".bytes()).problem() == "Invalid: failed to parse WebAssembly module: attempted to parse a wasm module with a component parser"
-    assert Component.load("hello".bytes()).problem().startsWith("Invalid: expected `(`")
+    assert Component.parse("(module)").problem() == "Invalid: failed to parse WebAssembly module: attempted to parse a wasm module with a component parser"
+    assert Component.parse("hello").problem().startsWith("Invalid: expected `(`")
     assert Component.load(Bytes.of([])).problem().startsWith("Invalid: ")
     assert Component.open("nowhere.wasm").err()?.message == "nowhere.wasm: no such file or directory"
 }
 
 test "the compiled code is kept and loaded again" {
-    let code = Component.load(PLAIN.bytes()).must().compiled().must()
+    let code = Component.parse(PLAIN).must().compiled().must()
     let c = unsafe { Component.restore(code) }.must()
     assert c.exports.count == 7
     use i = c.start().must()
@@ -256,7 +284,7 @@ test "the compiled code is kept and loaded again" {
 }
 
 test "an import that nobody lends is an Err, or ends the call" {
-    let c = Component.load(EVERY.bytes()).must()
+    let c = Component.parse(EVERY).must()
     assert c.start().problem().startsWith("Missing: the component needs `demo:host/api@1.0.0#pass: func(xs: list<")
     use i = c.start(trapMissing = true).must()
     assert i.call("echo", [Value.List([])]).must() == Value.List([])
@@ -266,7 +294,7 @@ test "an import that nobody lends is an Err, or ends the call" {
 test "a function of the host may wait, and its failure goes through" {
     let host = Host()
     var n = 0
-    host.define("demo:host/api", "pass") { args ->
+    host.define("demo:host/api", "pass", PASS) { args ->
         n += 1
         sleep(5ms)
         if n == 2 {
@@ -279,7 +307,7 @@ test "a function of the host may wait, and its failure goes through" {
     assert failing { i.call("ask", [Value.List([all(1)])]) }.contains("the host's own")
     assert i.call("echo", [Value.List([])]).problem() == "Trap: the component takes no more calls: it was stopped in the middle of a call"
     let wrong = Host()
-    wrong.define("demo:host/api", "pass") { _ -> Value.Int(1) }
+    wrong.define("demo:host/api", "pass", PASS) { _ -> Value.Int(1) }
     use j = every(wrong)
     assert failing { j.call("ask", [Value.List([])]) }.startsWith("the host's `demo:host/api@1.0.0#pass` gave a wrong result: expected list<")
 }
@@ -290,7 +318,7 @@ fun failing(call: () -> Result<Value?, WasmError>): String = match catchFailure(
 }
 
 test "instances of one component run side by side, and leave room for others" {
-    let c = Component.load(PLAIN.bytes()).must()
+    let c = Component.parse(PLAIN).must()
     let ticks = async {
         var n = 0
         while n < 20 {
@@ -316,13 +344,56 @@ test "a cancelled fiber leaves a component that never ends" {
 }
 
 test "a component has nothing of the system until it is granted" {
-    let c = Component.load(SYSTEM.bytes()).must()
+    let c = Component.parse(SYSTEM).must()
     assert c.start().problem().startsWith("Missing: the component needs `wasi:")
     use i = c.start(wasi = Wasi()).must()
     assert i.call("draw").must() != i.call("draw").must()
     let from = time.Instant.now()
     assert i.call("wait").must() == null
     assert from.elapsed() >= 30ms
+}
+
+const ALL = """record {
+    a: bool, b: s8, c: u8, d: s16, e: u16, f: u32, g: s64, h: u64, i: f32, j: char, k: string, l: list<u8>,
+    m: tuple<u32, string>, n: option<string>, o: result<u32, string>, p: record { x: s32, y: f64 },
+    q: enum { red, green }, r: flags { read, write }, s: variant { none, circle(f32), named(string) },
+    t: list<option<option<u8>>>,
+}"""
+const PASS = "func(xs: list<$ALL>) -> list<$ALL>"
+
+test "a component gets a function only with the type that the host lends it with" {
+    let c = Component.parse(ASKS).must()
+    let host = Host()
+    host.define("", "ask", "func(text: string) -> bool") { args -> Value.Bool(args[0].asString() == "") }
+    assert c.start(host).problem() == "Mismatch: the component needs `ask: func()`, which the host lends as `func(text: string) -> bool`"
+    // With the type that the component itself asks for, whatever it is.
+    let any = Host()
+    let f = c.imports[0]
+    any.define(f.interface, f.name, f.type) { _ -> null }
+    assert c.start(any).problem() == "none"
+}
+
+// Asks for random bytes as a number, which WASI does not know.
+const FALSE = r"""
+(component
+  (import "wasi:random/random@0.2.0" (instance $random
+    (export "get-random-bytes" (func (result u32)))
+    (export "get-random-u64" (func (result u64)))))
+  (core func $bytes (canon lower (func $random "get-random-bytes")))
+  (core func $number (canon lower (func $random "get-random-u64")))
+  (core module $m (import "" "bytes" (func $bytes (result i32))) (import "" "number" (func $number (result i64)))
+    (func (export "f") (drop (call $bytes)))
+    (func (export "g") (drop (call $number))))
+  (core instance $i (instantiate $m (with "" (instance (export "bytes" (func $bytes)) (export "number" (func $number))))))
+  (func (export "f") (canon lift (core func $i "f")))
+  (func (export "g") (canon lift (core func $i "g"))))
+"""
+
+test "a function of the system with other types than its own is not there" {
+    use i = Component.parse(FALSE).must().start(wasi = Wasi()).must()
+    assert i.call("g").problem() == "none"
+    assert i.call("f").problem() == "Trap: unknown import: `wasi:random/random@0.2.0#get-random-bytes` has not been defined"
+    assert Component.parse(FALSE).must().start(wasi = Wasi(folders = [Folder("target/nowhere", "/")])).problem() == "Missing: the folder `target/nowhere` can't be lent: no-entry"
 }
 
 // Calls the host for ever, with hardly a step of its own.
@@ -337,20 +408,93 @@ const ASKS = r"""
 
 test "the time limit holds for a component that only calls the host" {
     let host = Host()
-    host.define("", "ask") { _ ->
+    host.define("", "ask", "func()") { _ ->
         var n = 0
         for i in 0..<20_000 {
             n = (n * 31 + i) % 1_000_003
         }
-        if n < 0 then Value.Int(n) else null
+        if n == 7 then Value.Int(n) else null
     }
-    use i = Component.load(ASKS.bytes()).must().start(host, Limits(time = 50ms)).must()
+    use i = Component.parse(ASKS).must().start(host, Limits(time = 50ms)).must()
     let from = time.Instant.now()
     assert i.call("f").problem().startsWith("Time: ")
     assert from.elapsed() < 2s
 }
 
 test "tables have a limit too" {
-    let c = Component.load(r"(component (core module $m (table 8000000 funcref)) (core instance (instantiate $m)))".bytes()).must()
+    let c = Component.parse(r"(component (core module $m (table 8000000 funcref)) (core instance (instantiate $m)))").must()
     assert c.start().problem().startsWith("Trap: table minimum size of 8000000 elements exceeds")
+}
+
+// `%` stands for the `$` of a name.
+fun names(text: String): String = text.replace("%", "\$")
+
+// Components that are small, and stand for a lot of code, memory or work.
+fun hostile(): List<(String, String)> {
+    let body = { types: String, code: String -> "(component (core module $types (func $code)))" }
+    var doubled = "(component %c0 (core module %m) (core instance (instantiate %m)))"
+    for i in 1..30 {
+        doubled += "(component %c$i (alias outer 1 %c${i - 1} (component %x)) (instance (instantiate %x)) (instance (instantiate %x)))"
+    }
+    var shared = "(type %t0 (tuple string u32))"
+    for i in 1..14 {
+        shared += "(type %t$i (tuple %t${i - 1} %t${i - 1}))"
+    }
+    let lowered = "(core func (canon lower (func %f) (memory (core memory %i \"m\")) (realloc (core func %i \"r\"))))"
+    return [
+        ("operands that wait", body("", "${"i64.const 0 ".repeat(20_000)}${"block end ".repeat(20_000)} unreachable")),
+        ("locals", "(component (core module ${"(func (local ${"i64 ".repeat(40_000)}))".repeat(30)}))"),
+        ("calls of many values", body("(type %t (func ${"(param i64)".repeat(500)}${"(result i64)".repeat(500)})) (func %f (type %t) unreachable)", "unreachable ${"call %f ".repeat(1_000)} unreachable")),
+        ("branches with many values", body("(type %t (func ${"(result i64)".repeat(900)})) (func %f (type %t) unreachable)", "block (type %t) call %f (br_table ${"0 ".repeat(2_000)} (i32.const 0)) end unreachable")),
+        ("blocks in blocks", body("", "${"block ".repeat(30_000)}${"end ".repeat(30_000)}")),
+        ("functions", "(component (core module ${"(func)".repeat(3_000)}))"),
+        ("tables", "(component ${"(core module ${"(table 1048576 funcref)".repeat(10)})"})"),
+        ("parts that start each other twice", "(component $doubled (instance (instantiate %c30)))"),
+        ("a large type passed again and again", "(component $shared (import \"f\" (func %f (param \"a\" (list %t14)))) (core module %m (memory (export \"m\") 1) (func (export \"r\") (param i32 i32 i32 i32) (result i32) i32.const 0)) (core instance %i (instantiate %m)) ${lowered.repeat(40)})"),
+    ]
+}
+
+// Components in each other, in Wasmtime's binary form.
+fun nested(depth: Int): Bytes {
+    let head = [u8(0), 97, 115, 109, 13, 0, 1, 0]
+    // From the inside out, each one's bytes the other way round.
+    var out = head.reversed()
+    for _ in 0..<depth {
+        var n = out.count
+        var size: List<u8> = []
+        while n >= 128 {
+            size.add(u8(n & 127 | 128))
+            n = n >> 7
+        }
+        size.add(u8(n))
+        out.addAll(size.reversed())
+        out.add(4)
+        out.addAll(head.reversed())
+    }
+    return Bytes.of(out.reversed())
+}
+
+test "a small file that stands for a lot of work is refused before it is compiled" {
+    for (what, text) in hostile() {
+        assert (what, Component.parse(names(text), most = 1_000_000).problem()) == (what, "Invalid: compiling it takes more than 1000000 steps, the `most` that is allowed")
+    }
+    assert Component.load(nested(99)).problem() == "none"
+    assert Component.load(nested(1000)).problem() == "Invalid: its parts lie in each other more than 100 deep"
+    assert Component.parse("(component (import \"c\" (component %c)) (instance (instantiate %c)))".replace("%", "\$")).problem() == "Invalid: it is given a component to start, whose size is not known"
+    // Long lists of names, which Wasmtime goes through again for each one.
+    let names = (0..<8000).toList().map { i -> "(export \"f$i\" (func))" }.join("")
+    assert Component.parse("(component (import \"a\" (instance $names)))").problem() == "Invalid: it imports and exports too much"
+    // As many steps as are asked for, and no more.
+    assert Component.parse(PLAIN, most = 100).problem().startsWith("Invalid: compiling it takes more than 100 steps")
+}
+
+test "a component is compiled for speed when it is asked for" {
+    let garbage = "(component (core module (type (array (mut i8)))))"
+    assert Component.parse(garbage).problem() == "Invalid: it uses what only the optimizing compiler takes: load it with `optimized`, if you trust its maker"
+    assert Component.parse(garbage, optimized = true).problem() == "none"
+    let c = Component.parse(PLAIN, optimized = true, most = 1).must()
+    let code = c.compiled().must()
+    let again = unsafe { Component.restore(code, optimized = true) }.must()
+    use i = again.start().must()
+    assert i.call("add", [Value.Int(2), Value.Int(40)]).must() == Value.Int(42)
 }

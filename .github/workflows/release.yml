@@ -35,6 +35,10 @@ name: Release
 # download by version: build it with `./gradlew buildPlugin` on a machine
 # with Android Studio and attach it with `editors/release-intellij.sh TAG`.
 #
+# Create the release with `--latest=false`, and make it the latest only when
+# this workflow has attached every file: until then the install command, which
+# reads releases/latest, would find nothing.
+#
 # Runs when a release is published, or by hand for an existing tag to
 # rebuild its assets (they are replaced).
 on:

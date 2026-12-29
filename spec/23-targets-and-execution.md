@@ -336,7 +336,7 @@ The package `wasm` runs WebAssembly components inside a native Dovy program, san
 import wasm.{Component, Host, Limits, Value}
 
 let host = Host()
-host.define("demo:plugin/log", "write") { args ->
+host.define("demo:plugin/log", "write", "func(text: string)") { args ->
     print("plugin: ${args[0].asString() ?? ""}")
     null
 }
@@ -346,15 +346,14 @@ let answer = p.call("greet", [Value.String("Ada")])?
 print(answer?.asString() ?? "")
 ```
 
-- **Loading.** `Component.open(path)` and `Component.load(bytes)` check a component and compile it to machine code. `imports` and `exports` list its functions, each with its interface, its name and the types of its parameters and result.
+- **Loading.** `Component.open(path)`, `Component.load(bytes)` and, for one that is written as text, `Component.parse(text)` check a component and compile it to machine code, in about the time that its size takes: a file of 1.5 MB in 0.1 s. A small file that stands for a lot of code is an `Err` before the compiler sees it: `most` is how many steps it may take, about one for each byte and each instruction. With `optimized = true` its loops run about twice as fast, but compiling takes ten times longer, and a file made for it takes minutes and gigabytes, so it is only for a component whose maker you trust. `imports` and `exports` list its functions, each with its interface, its name and the types of its parameters and result.
 - **Values.** `Value` has a case for each type of WIT: numbers, `String`, `List`, `Record`, `Variant`, `Option`, `Result` and the others. A value that does not have the type a function takes is an `Err` before anything runs. Resources of the host's own can't be given to a component yet.
-- **The host's functions.** `host.define(interface, name)` lends a function, which gets the arguments and gives the result. It may wait, as any Dovy function does. What a component imports and no one lends makes `start` an `Err` that names it, or, with `trapMissing = true`, stops the component when it calls it.
-- **Limits.** `Limits` holds the time of one call, a second by default, and the memory of the instance, 64 MB by default. `output` is how many bytes it may write to its standard streams, any number by default. The depth of the calls, `stack`, is given when the component is loaded, since it is part of the machine code. A component that does not come back is stopped, and gives way to other fibers meanwhile. Loading has no limit: compiling a large component takes time and memory, so look at its size first when you don't know who made it.
+- **The host's functions.** `host.define(interface, name, type)` lends a function, which gets the arguments and gives the result. The type is written as in WIT, `func(text: string) -> bool`, and a component that imports the function with another one is a `Mismatch` when it starts. It may wait, as any Dovy function does. What a component imports and no one lends makes `start` an `Err` that names it, or, with `trapMissing = true`, stops the component when it calls it.
+- **Limits.** `Limits` holds the time of one call, a second by default, and the memory of the instance, 64 MB by default. The depth of the calls, `stack`, is given when the component is loaded, since it is part of the machine code. A component that does not come back is stopped, whatever it does, and gives way to other fibers every millisecond meanwhile. `output` is how many bytes one call may write, to its outputs and folders together, 64 MB by default. A component has 256 files and folders open at most, and 10,000 handles.
 - **Failures.** Whatever a component does is an `Err(WasmError)`, whose `problem` says what happened: `Time`, `Memory`, `Stack`, `Output`, `Trap`, `Exit`, `Missing`, `Mismatch` or `Invalid`. The host goes on. After one of the first six, the instance takes no more calls; another is made with `start`, in less than a millisecond. A failure of the host's own function goes through to the caller.
-- **The system.** A component reaches nothing of the computer unless `start` is given `wasi = Wasi(...)`: arguments, environment, what it reads and where its output goes, and `Folder`s, each to read only or to write. Links in a folder are not followed, and `..` does not leave it. Clocks and random numbers come with `Wasi`; sockets do not.
+- **The system.** A component reaches nothing of the computer unless `start` is given `wasi = Wasi(...)`: arguments, environment, what it reads and where its output goes, and `Folder`s, each to read only or to write. Links in a folder are not followed, and `..` does not leave it, also when another program changes the folder at that moment. Clocks and random numbers come with `Wasi`; sockets do not.
 - **Instances** have their own memory. One runs one call at a time, and any number run in parallel.
 - **Compiled code.** `component.compiled()` gives the machine code, to keep in a file, and `Component.restore(code)` loads it in milliseconds. `restore` is `unsafe`: it runs what it is given, so the file must be one that only you can write.
-
 - **Scripts.** `scripts()` runs the scripts that `dovy build --script FILE --target wasm32-wasi` built ([31.8](31-scripting.md#318-faster-scripts-built-ahead-of-time)): `ScriptHost(wasm = scripts())`.
 
 Wasmtime runs the components: its static library, about 30 MB in the program, is downloaded at the first build, with its checksum in the package. Only programs that use the package carry it. It is there for the native systems of tiers 1 and 2, and tested on Linux x64 and on Windows; macOS, musl and Linux on Arm are not tested yet.

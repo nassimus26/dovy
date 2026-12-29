@@ -35,6 +35,7 @@ import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import encoding.binary
 import crypto
 import dovydb.*
+import sync.{Atomic}
 
 pub value ReadMark(pub key: Bytes, pub version: Int)
 
@@ -721,6 +722,8 @@ pub shared class ClusterDatabase(
     // The catalog (schemas.dovy).
     internal let schemas = Schemas()
     internal let drops = Drops()
+    // An agreed entry waits because it cannot be written here.
+    internal let full = Atomic<Bool>(false)
     internal let copies = Copies()
     let changing = Turns()
     internal let fetches = Fetches()
@@ -2012,6 +2015,8 @@ pub shared class ClusterDatabase(
                 // new range's group holds the rows and runs no group.
                 if st == null {
                     service.open(r.id, r.replicas)
+                } else if st.leader == id and full.load() {
+                    handOver(r)
                 }
                 continue
             }
@@ -2032,17 +2037,22 @@ pub shared class ClusterDatabase(
                 continue
             }
             if st.leader == id {
-                // Another one each time: the last one may be down.
-                let rest = r.replicas.filter { it != id }
-                if not rest.isEmpty {
-                    service.transferLeader(r.id, rest[state.turn() % rest.count])
-                }
+                handOver(r)
             } else {
                 wanted.add(r)
             }
         }
         for r in wanted {
             fetchMissing(r)
+        }
+    }
+
+    // Give the lead of `r` to another replica, another one each time: the
+    // last one may be down.
+    internal fun handOver(r: RangeDef) {
+        let rest = r.replicas.filter { it != id }
+        if not rest.isEmpty {
+            service.transferLeader(r.id, rest[state.turn() % rest.count])
         }
     }
 
@@ -2155,7 +2165,7 @@ pub shared class ClusterDatabase(
 
     internal fun applyOne(c: Committed) {
         let entry = entryIn(c.data)
-        wentBy(c, applyRangeEntry(local, c.group, c.index, entry), entry)
+        wentBy(c, applyRangeEntry(local, c.group, c.index, entry, full), entry)
     }
 
     // The entry whose rows this node's database holds for range `group`.
@@ -3467,7 +3477,8 @@ pub shared class ClusterDatabase(
         must(t.put("Q/L".bytes(), binary.encode(l)))
         match t.commit() {
             Ok(_) -> {}
-            Err(e) -> fail("the layout cannot be kept: ${e.message}")
+            // Kept with the next one: the ranges' own entries say more.
+            Err(e) -> printError("node $id: the layout is not kept: ${e.message}")
         }
     }
 
@@ -4021,13 +4032,28 @@ internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
 // Apply entry `index` of `range`; its vote. Applying is deterministic, so
 // an attempt that loses a lock to the node's other local work (a copy
 // being installed, a range dropped) is run again.
-internal fun applyRangeEntry(db: Database, range: Int, index: Int, entry: RangeEntry?): Bool? {
+// `waits` says so while the disk takes nothing.
+internal fun applyRangeEntry(db: Database, range: Int, index: Int, entry: RangeEntry?, waits: Atomic<Bool>): Bool? {
     var attempt = 0
     while true {
         match applyOnce(db, range, index, entry) {
-            Ok(vote) -> return vote
+            Ok(vote) -> {
+                if waits.load() {
+                    waits.store(false)
+                }
+                return vote
+            }
             Err(e) -> {
                 let retry = e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03"
+                if e.kind == DbErrorKind.Io {
+                    // The disk is full, or fails: the entry is agreed, so
+                    // it waits here until it can be written.
+                    if not waits.swap(true) {
+                        printError("range $range waits to apply an entry: ${e.message}")
+                    }
+                    sleep(100ms)
+                    continue
+                }
                 if not retry or attempt >= 100 {
                     fail("a range cannot apply an agreed entry: ${e.message}")
                 }
@@ -4057,7 +4083,7 @@ internal fun applyBatch(db: Database, entries: List<Committed>, decoded: List<Ra
     match ran {
         Ok(_) -> return out.get()
         Err(e) -> {
-            if e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03" {
+            if e.kind == DbErrorKind.Io or e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03" {
                 return null
             }
             fail("a range cannot apply an agreed entry: ${e.message}")

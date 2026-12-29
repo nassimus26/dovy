@@ -16,7 +16,10 @@ On an Apple Silicon Mac of GitHub's, `list` takes 1.02 times the time of C and `
 
 The references of this table are built with GCC. The gate (`bench-gate`) builds them with Clang, whose programs are faster here, and gives, for the compiler with the change above: `list` 0.99x, `set` 1.44x, `map` 0.57x, `hashmap` 1.33x, `switch` 1.21x. Both C compilers side by side, best and median of 41: `set` 235 and 302 ms against 184 and 218 with GCC (1.28x, 1.38x) and 160 and 200 with Clang (1.47x, 1.51x); 0.5.5 takes 286 and 409. `list` 204 and 234 ms against 191 and 220 with Clang (1.07x, 1.06x).
 
-Through `bench/gate.sh`, all 46 benchmarks against 0.5.5: none slower by its code. `interpreter` was 13% slower, `regex` 7% and `tls-handshake` 4 to 7%, because the build was split into other parts, which moved their code; built in one part, the two compilers are level (580 against 582 ms, 493 against 490 ms, and 0.80x against 0.81x of the reference).
+Through `bench/gate.sh`, all 46 benchmarks against 0.5.5: three were slower, and two changes followed.
+
+- `interpreter` 13% and `regex` 7%: the build was split into other parts, which moved their code. `interpreter` takes 574 ms where its busiest function starts on a multiple of 64 bytes and 645 ms 48 bytes after one. Release builds for x86-64 now start each function on such a multiple, for 1% more machine code. After it, best and median of 50: `interpreter` 584 and 595 ms against 572 and 584 (2% more), `regex` 493 and 502 against 467 and 481 (4 to 5% more; 0.5.5 itself takes 479 to 502 ms by the number of parts, and the processor time differs by 1%).
+- `tls-handshake` 5%: each program asked the system for its barrier (`membarrier`) at the start, after which each thread that wakes costs more. Only a program that uses the lock-free collections asks now. After it, best and median of 50: 375 and 418 ms against 370 and 434.
 
 ## `ConcurrentMap` against `Map`
 

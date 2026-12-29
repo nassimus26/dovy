@@ -420,7 +420,7 @@ pub struct Fiber {
     pins: usize,
     /// Foreign calls of this fiber that have not returned. Dovy code that
     /// runs meanwhile is a callback's: it is not preempted (see
-    /// `dovy_rt_preempt_poll`).
+    /// `dovy_rt_preempt_poll`). Also counts [`stay_enter`].
     foreign: usize,
     /// When it was last made ready, on `sys::now`'s clock.
     ready_at: u64,
@@ -2698,6 +2698,27 @@ pub(crate) fn callback_leave() {
     }
 }
 
+/// The running fiber keeps its thread to itself until [`stay_leave`]: it
+/// stays on its carrier and is not preempted, so no other fiber runs there
+/// unless it waits. Returns false on a thread Dovy did not start.
+pub(crate) fn stay_enter() -> bool {
+    if !callback_enter() {
+        return false;
+    }
+    // SAFETY: this thread's worker and its running fiber.
+    unsafe { (*(*worker()).current).foreign += 1 }
+    true
+}
+
+pub(crate) fn stay_leave() {
+    let w = worker();
+    if !w.is_null() {
+        // SAFETY: this thread's worker and its running fiber.
+        unsafe { (*(*w).current).foreign -= 1 }
+    }
+    callback_leave();
+}
+
 pub(crate) fn ffi_leave() {
     let w = worker();
     if !w.is_null() {
@@ -3953,9 +3974,6 @@ fn worker_main(w: *mut u8) {
 fn start_pool() {
     // SAFETY: `LOCK` is held.
     unsafe {
-        if !LIBRARY {
-            crate::epoch::prepare();
-        }
         while STARTED < COUNT {
             let w = WORKERS.add(STARTED);
             if !sys::thread_spawn(worker_main, w.cast()) {

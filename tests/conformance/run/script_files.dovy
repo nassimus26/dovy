@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // A script of the full engine that imports files of its folder, and what
 // scripts know of `text`, `math`, `time` and `fs` there.
 import fs
