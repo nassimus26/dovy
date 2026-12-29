@@ -2475,7 +2475,7 @@ fun main() {
 `T` never holds null. `T?` may.
 
 - `Point?` is stored inline with a tag and costs no allocation. A nullable class reference uses the null pointer and costs nothing.
-- After a null check the compiler narrows the type, so there is no `!!` operator.
+- After a null check the compiler narrows the type, so there is no `!!` operator. A function that may be null is called like any other after the check: `if done != null { done() }`.
 - Narrowing applies to `let` bindings and parameters. A `var`, and a field of any kind, is copied to a `let` first: a `var` field can change between the check and the use. Narrowing is one kind of fact about a value; [chapter 32](https://dovy.cc/spec/32-facts.md) gives the rules for all of them, and extends them to `var` locals and to fields that cannot change.
 - Testing again a name that an earlier test made a `T` is a warning and not an error: the answer is known (`known-condition`, [32.13](https://dovy.cc/spec/32-facts.md#3213-messages)). `x != null` on a name declared as a `T` is an error, since its type leaves nothing to test.
 - `T?` is a real sum type, so `T??` is representable. `?.` flattens: a call through `?.` to a method returning `U?` gives `U?`.
@@ -6160,7 +6160,7 @@ Methods that return an element return `T?` when the collection may be empty: `li
 
 Properties are O(1) and have no effects; anything else is a method ([4.4](https://dovy.cc/spec/04-type-members.md#44-properties)). So `count` is a property of every `Collection` (28.2), and a `Seq` has none, because counting it runs it to the end and consumes it: `seq.countAll()` says so. `countWhere { ... }` counts matching elements on any `Iterable`.
 
-In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`.
+In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, `removeAt`, `removeWhere`, `clear`, `sort`, `sortBy`, `reverse`. A sort whose comparison or key changes the list being sorted fails, and the list stays as it was changed (`run/sort_changed.dovy`).
 
 **Comparing two values.** `min(a, b)` and `max(a, b)` take any `Ord` and return `a` when the two are equal; `clamp(x, low, high)` brings `x` into `low...high` and fails when `low > high`. On numbers each is a compare and a conditional move, with no branch, so they cost nothing in a hot loop. More than two values: `min(a, min(b, c))`; a collection: `list.min()`. Taken from Zig's `@min`, Rust's `Ord::min` and Kotlin's `minOf` and `coerceIn` (survey in `docs/research/language-survey.md`).
 
