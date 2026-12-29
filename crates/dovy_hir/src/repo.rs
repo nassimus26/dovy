@@ -72,6 +72,7 @@ impl Relation {
     }
 }
 
+#[derive(Clone)]
 struct RowType {
     table: Option<String>,
     /// The columns: every field but the relations.
@@ -1094,29 +1095,20 @@ fn repository(
 "#
             ));
         }
-        // `load(x, path)`: each relation, and each of theirs.
-        let mut arms = String::new();
-        let mut paths: Vec<String> = Vec::new();
-        for r in &rt.rels {
-            paths.push(r.field.clone());
-            if let Some(t) = row_type(files, &r.target()) {
-                paths.extend(t.rels.iter().map(|r2| format!("{}.{}", r.field, r2.field)));
-            }
-        }
-        let mut all_arms = String::new();
-        for path in paths {
-            let f = loaders.node(&row, std::slice::from_ref(&path), files)?;
-            arms.push_str(&format!(
-                "        if path == \"{path}\" {{\n            let all = {f}([x])?\n            return Ok(all[0])\n        }}\n"
-            ));
-            all_arms
-                .push_str(&format!("        if path == \"{path}\" {{\n            return Ok({f}(xs)?)\n        }}\n"));
-        }
+        // `load(x, path)`: each relation, and theirs, however deep.
+        let known = loaders.paths(&row, &rt, files)?;
+        let (one, all) = match &known {
+            Some(f) => (
+                format!("        if __knows(path) {{\n            let all = {f}([x], path.split(\".\"), 0)?\n            return Ok(all[0])\n        }}\n"),
+                format!("        if __knows(path) {{\n            return Ok({f}(xs, path.split(\".\"), 0)?)\n        }}\n"),
+            ),
+            None => Default::default(),
+        };
         methods.push(format!(
-            "    pub fun load(x: {row}, path: String): Result<{row}> {{\n{arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n"
+            "    pub fun load(x: {row}, path: String): Result<{row}> {{\n{one}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n"
         ));
         methods.push(format!(
-            "    fun __loadAll(xs: List<{row}>, path: String): Result<List<{row}>> {{\n{all_arms}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n\n    pub fun query(): sql.Query<{row}> = sql.Query(db, \"{table}\", \"{cols}\", {{ rows -> sql.decodeAll<{row}>(rows) }}, {{ xs, path -> __loadAll(xs, path) }}{})\n",
+            "    fun __loadAll(xs: List<{row}>, path: String): Result<List<{row}>> {{\n{all}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`{row}` has no relation `$path`\"))\n    }}\n\n    pub fun query(): sql.Query<{row}> = sql.Query(db, \"{table}\", \"{cols}\", {{ rows -> sql.decodeAll<{row}>(rows) }}, {{ xs, path -> __loadAll(xs, path) }}{})\n",
             query_args(&rt)
         ));
     }
@@ -2210,7 +2202,12 @@ impl Loaders {
                     format!("`{row}` has no relation `{head}`; its relations are {}", known.join(", "))
                 });
             };
-            let f = self.relation(row, &rt, r, subs, files)?;
+            let deeper = if subs.is_empty() {
+                String::new()
+            } else {
+                format!("        found = {}(found)?\n", self.node(&r.target(), subs, files)?)
+            };
+            let f = self.relation(row, &rt, r, "", &deeper, files)?;
             calls.push_str(&format!("        out = {f}(out)?\n"));
         }
         let name = format!("__load{}", self.functions.len());
@@ -2221,12 +2218,83 @@ impl Loaders {
         Ok(name)
     }
 
+    /// The function loading a path known when the program runs, and those
+    /// it calls, one for each type and relation the paths of `row` reach;
+    /// `None` when it has no relation. `__knows` says which paths there are.
+    fn paths(&mut self, row: &str, rt: &RowType, files: &[Parse]) -> Result<Option<String>, String> {
+        if rt.rels.is_empty() {
+            return Ok(None);
+        }
+        // Each type reached, with its relations; those of `row`, and of
+        // what they name, lead to a type of the program.
+        let mut types: Vec<(String, RowType, usize)> = vec![(row.to_string(), rt.clone(), 0)];
+        let mut steps = String::new();
+        let mut i = 0;
+        while i < types.len() {
+            let (name, mut t, depth) = types[i].clone();
+            t.rels = std::mem::take(&mut t.rels)
+                .into_iter()
+                .filter_map(|r| {
+                    let target = r.target();
+                    match row_type(files, &target) {
+                        Some(to) => {
+                            steps.push_str(&format!("                \"{name}.{}\" -> \"{target}\"\n", r.field));
+                            if !types.iter().any(|(n, ..)| *n == target) {
+                                types.push((target, to, depth + 1));
+                            }
+                            Some(Ok(r))
+                        }
+                        None if depth < 2 => Some(Err(format!("`{target}` is not a value or class of this program"))),
+                        None => None,
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            types[i].1 = t;
+            i += 1;
+        }
+        self.functions.push(format!(
+            r#"    fun __knows(path: String): Bool {{
+        var at = "{row}"
+        for step in path.split(".") {{
+            at = match "$at.$step" {{
+{steps}                _ -> return false
+            }}
+        }}
+        return true
+    }}
+"#
+        ));
+        for (n, (name, t, _)) in types.iter().enumerate().filter(|(_, (_, t, _))| !t.rels.is_empty()) {
+            let mut calls = String::new();
+            for r in &t.rels {
+                let to = types.iter().position(|(n, ..)| *n == r.target()).unwrap_or_default();
+                let deeper = if types[to].1.rels.is_empty() {
+                    String::new()
+                } else {
+                    format!("        found = __path{to}(found, steps, at)?\n")
+                };
+                let f = self.relation(name, t, r, ", steps: List<String>, at: Int", &deeper, files)?;
+                calls.push_str(&format!(
+                    "        if steps[at] == \"{}\" {{\n            return Ok({f}(xs, steps, at + 1)?)\n        }}\n",
+                    r.field
+                ));
+            }
+            self.functions.push(format!(
+                "    fun __path{n}(xs: List<{name}>, steps: List<String>, at: Int): Result<List<{name}>> {{\n        if at == steps.count {{\n            return Ok(xs)\n        }}\n{calls}        return Ok(xs)\n    }}\n"
+            ));
+        }
+        Ok(Some("__path0".into()))
+    }
+
+    /// The function loading the relation `r`: `deeper` loads what is below
+    /// the rows `found`, from what the parameters `more` say.
     fn relation(
         &mut self,
         row: &str,
         rt: &RowType,
         r: &Relation,
-        subs: &[String],
+        more: &str,
+        deeper: &str,
         files: &[Parse],
     ) -> Result<String, String> {
         let target = r.target();
@@ -2234,7 +2302,6 @@ impl Loaders {
             row_type(files, &target).ok_or_else(|| format!("`{target}` is not a value or class of this program"))?;
         let table = t.table.clone().unwrap_or_default();
         let cols = t.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
-        let deeper = if subs.is_empty() { None } else { Some(self.node(&target, subs, files)?) };
         // A relation to many or to one child skips the soft-deleted ones;
         // a parent (`@BelongsTo`) is the row it names, deleted or not.
         let live = t
@@ -2254,10 +2321,9 @@ impl Loaders {
                 .iter()
                 .map(|f| if *f == r.field { format!("{f} = sql.loaded(mine)") } else { format!("{f} = x.{f}") })
                 .collect();
-            let deeper = deeper.map(|d| format!("        found = {d}(found)?\n")).unwrap_or_default();
             let name = format!("__load{}", self.functions.len());
             self.functions.push(format!(
-                r#"    fun {name}(xs: List<{row}>): Result<List<{row}>> {{
+                r#"    fun {name}(xs: List<{row}>{more}): Result<List<{row}>> {{
         if xs.count == 0 {{
             return Ok(xs)
         }}
@@ -2334,10 +2400,9 @@ impl Loaders {
                 .iter()
                 .map(|f| if *f == r.field { format!("{f} = sql.loaded({value})") } else { format!("{f} = x.{f}") })
                 .collect();
-            let deeper = deeper.map(|d| format!("        found = {d}(found)?\n")).unwrap_or_default();
             let name = format!("__load{}", self.functions.len());
             self.functions.push(format!(
-                r#"    fun {name}(xs: List<{row}>): Result<List<{row}>> {{
+                r#"    fun {name}(xs: List<{row}>{more}): Result<List<{row}>> {{
         if xs.count == 0 {{
             return Ok(xs)
         }}
@@ -2392,10 +2457,9 @@ impl Loaders {
             .iter()
             .map(|f| if *f == r.field { format!("{f} = sql.loaded({value})") } else { format!("{f} = x.{f}") })
             .collect();
-        let deeper = deeper.map(|d| format!("        found = {d}(found)?\n")).unwrap_or_default();
         let name = format!("__load{}", self.functions.len());
         self.functions.push(format!(
-            r#"    fun {name}(xs: List<{row}>): Result<List<{row}>> {{
+            r#"    fun {name}(xs: List<{row}>{more}): Result<List<{row}>> {{
         if xs.count == 0 {{
             return Ok(xs)
         }}
