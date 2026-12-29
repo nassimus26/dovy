@@ -20,8 +20,10 @@ import postgres
 import postgres.{Config, Connection}
 import sql.{SqlValue}
 
-// The connections kept, one a worker.
-const WORKERS: Int = 8
+// The connections kept, one a worker. Prepares may wait for the rows of a
+// transaction that a finish ends, so finishes have their own.
+const PREPARES: Int = 24
+const FINISHES: Int = 8
 
 // The outcomes kept, in days.
 const KEPT_DAYS: Int = 7
@@ -37,7 +39,7 @@ enum Todo {
 
 value Errand(todo: Todo, reply: Channel<Result<List<Waiting>, Refused>>)
 
-pub shared class Postgres(line: Channel<Errand>, scope: TaskScope) : Joins, Closeable {
+pub shared class Postgres(prepares: Channel<Errand>, line: Channel<Errand>, scope: TaskScope) : Joins, Closeable {
     // Beside the database of `config`. With `work`, it runs the statements
     // it is sent, as the user of `config`; without, a program prepares its
     // parts itself.
@@ -55,15 +57,23 @@ pub shared class Postgres(line: Channel<Errand>, scope: TaskScope) : Joins, Clos
         done(c, "create table if not exists dovy_joined (id text primary key, committed boolean not null, at timestamptz not null default now())")?
         let line = Channel<Errand>(capacity = 256)
         let scope = TaskScope()
-        for _ in 0..<WORKERS {
+        let prepares = Channel<Errand>(capacity = 256)
+        for _ in 0..<PREPARES {
+            scope.spawn { serve(config, work, prepares) }
+        }
+        for _ in 0..<FINISHES {
             scope.spawn { serve(config, work, line) }
         }
-        return Ok(Postgres(line, scope))
+        return Ok(Postgres(prepares, line, scope))
     }
 
     fun ask(todo: Todo): Result<List<Waiting>, Refused> {
         let reply = Channel<Result<List<Waiting>, Refused>>(capacity = 1)
-        if catchFailure({ line.send(Errand(todo, reply)) }).ok() == null {
+        let on = match todo {
+            Todo.Prepare(_, _) -> prepares
+            else               -> line
+        }
+        if catchFailure({ on.send(Errand(todo, reply)) }).ok() == null {
             return Err(Refused("the adapter is stopping", again = true))
         }
         return reply.receive() ?? Err(Refused("the adapter is stopping", again = true))
@@ -76,6 +86,7 @@ pub shared class Postgres(line: Channel<Errand>, scope: TaskScope) : Joins, Clos
     pub fun waiting(): List<Waiting> = ask(Todo.Look).ok() ?? []
 
     pub fun close() {
+        prepares.close()
         line.close()
         scope.join()
     }

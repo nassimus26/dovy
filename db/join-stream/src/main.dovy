@@ -59,7 +59,7 @@ fun main(args: List<String>): Result<Unit> {
     let streams = Streams.open(to)?
     let on = http.Server(host = at[0], port = port, tls = tls).bind()?
     print("listening on ${at[0]}:${on.port}")
-    let app = join.participant(streams, given["name"] ?? "stream", secret)
+    let app = join.participant(streams, given["name"] ?? "stream", secret, [join.NEVER_WAITS])
     let scope = TaskScope()
     scope.spawn { _ = on.serve(app) }
     _ = os.awaitShutdown()

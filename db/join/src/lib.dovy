@@ -32,33 +32,67 @@ const LEFT_AFTER: Duration = 30s
 
 const CLEANED_EVERY: Duration = 1h
 
-// The calls made at once to one participant.
-const LINES: Int = 8
+// The calls to prepare made at once to one participant, and those to
+// finish. They never wait for each other: a prepare may wait for rows that a
+// finish lets go.
+const PREPARES: Int = 32
+const FINISHES: Int = 16
 
 // A call to make, and where its answer goes: what is wrong, null for
 // nothing.
 value Errand(name: String, id: String, work: List<JsonValue>, reply: Channel<String?>)
 
+// Where the errands for one participant go.
+value Line(p: Participant, prepares: Channel<Errand>, finishes: Channel<Errand>) {
+    internal fun close() {
+        prepares.close()
+        finishes.close()
+    }
+}
+
 // The connections to the participants, by name.
 shared class Lines() {
-    var open = Map<String, (Participant, Channel<Errand>)>()
+    var open = Map<String, Line>()
+    // Those that never let a prepare wait for another transaction, as they
+    // said themselves.
+    var quick = Map<String, (Participant, Bool)>()
 
-    // Where to send for `p`, and the channel to serve when it is new; the
-    // old one ends when the participant changed.
-    internal fun to(p: Participant): (Channel<Errand>, Bool) {
+    // Where to send for `p`, and whether it is new and nobody serves it yet;
+    // the old one ends when the participant changed.
+    internal fun to(p: Participant): (Line, Bool) {
         let there = open[p.name]
+        if there != null and there.p == p {
+            return (there, false)
+        }
+        there?.close()
+        let c = Line(p, Channel<Errand>(capacity = 256), Channel<Errand>(capacity = 256))
+        open[p.name] = c
+        return (c, true)
+    }
+
+    // What `p` said, false until it did; true beside it for the first to
+    // want it, who asks `p`.
+    internal fun isQuick(p: Participant): (Bool, Bool) {
+        let there = quick[p.name]
         if there != null and there.0 == p {
             return (there.1, false)
         }
-        there?.1?.close()
-        let c = Channel<Errand>(capacity = 256)
-        open[p.name] = (p, c)
-        return (c, true)
+        quick[p.name] = (p, false)
+        return (false, true)
+    }
+
+    // Null for no answer: the next one asks again.
+    internal fun said(p: Participant, never: Bool?) {
+        if never == null {
+            quick.remove(p.name)
+        } else {
+            quick[p.name] = (p, never)
+        }
     }
 
     internal fun close() {
         for (_, v) in open {
-            v.1.close()
+            v.close()
         }
         open = Map()
     }
@@ -146,11 +180,15 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         let reply = Channel<String?>(capacity = 1)
         let (line, new) = lines.to(p)
         if new {
-            for _ in 0..<LINES {
-                scope.spawn { run(p, line) }
+            for _ in 0..<PREPARES {
+                scope.spawn { run(p, line.prepares) }
+            }
+            for _ in 0..<FINISHES {
+                scope.spawn { run(p, line.finishes) }
             }
         }
-        if catchFailure({ line.send(Errand(name, id, work, reply)) }).ok() == null {
+        let on = if name == "prepare" { line.prepares } else { line.finishes }
+        if catchFailure({ on.send(Errand(name, id, work, reply)) }).ok() == null {
             reply.send("the server is stopping")
         }
         return reply
@@ -191,16 +229,49 @@ shared class Desk(store: shared () -> any Store, leftAfter: Duration, warn: shar
         return Ok(out)
     }
 
-    // Ask everybody `record` waits for to prepare.
+    // Whether a prepare at `p` never waits for another transaction. Asked
+    // beside the first commits, for which it may.
+    fun neverWaits(p: Participant): Bool {
+        let (known, ask) = lines.isQuick(p)
+        if not ask {
+            return known
+        }
+        scope.spawn {
+            let r = timeout(ANSWER_IN) {
+                use caller = Caller(p.url, p.secret)
+                caller.call<join.Hello, join.HelloReply>("hello", join.Hello("", [join.VERSION]))
+            }
+            let hello = r?.ok()
+            lines.said(p, if hello == null { null } else { hello.options.contains(join.NEVER_WAITS) })
+        }
+        return false
+    }
+
+    // Ask everybody `record` waits for to prepare: one after the other, in
+    // the order of their names. A transaction that waits for rows of another
+    // one is then never waited for by it further on, whichever server of a
+    // cluster runs them. Those that never wait are asked beside them.
     internal fun ready(record: JoinRecord): Result<Unit, DbError> {
-        let parts = record.parts.filter({ not it.later })
+        let parts = record.parts.filter({ not it.later }).sortedBy({ it.participant })
         let known = named(parts.map({ it.participant }))?
+        var inOrder = List<(Participant, JoinPart)>()
         var asked = List<(String, Channel<String?>)>()
         for part in parts {
             let p = known[part.participant] ?? return Err(refused("participant \"${part.participant}\" was dropped"))
-            asked.add((p.name, send(p, "prepare", record.id, workOf(part))))
+            if parts.count > 1 and neverWaits(p) {
+                asked.add((p.name, send(p, "prepare", record.id, workOf(part))))
+            } else {
+                inOrder.add((p, part))
+            }
         }
         var problem: String? = null
+        for (p, part) in inOrder {
+            let no = send(p, "prepare", record.id, workOf(part)).receive() ?? "the server is stopping"
+            if no != null {
+                problem = "${p.name}: $no"
+                break
+            }
+        }
         for (name, reply) in asked {
             let no = reply.receive() ?? "the server is stopping"
             if no != null {

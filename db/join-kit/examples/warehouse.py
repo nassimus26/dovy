@@ -51,7 +51,7 @@ class Warehouse:
             db.close()  # rolls back what was not committed
 
     def hello(self, call):
-        return {"name": "warehouse", "version": 1 if 1 in call["versions"] else 0, "options": ["work"]}
+        return {"name": "warehouse", "version": 1 if 1 in call["versions"] else 0, "options": ["work", "never-waits"]}
 
     def prepare(self, call):
         id, work = call["transaction"], call["work"]

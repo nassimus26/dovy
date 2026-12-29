@@ -11,6 +11,11 @@ Two cases are PostgreSQL alone, for comparison: `pg-plain` is a row in one
 transaction, `pg-2pc` the same with its own `prepare transaction` and `commit
 prepared`, sent by the client.
 
+`hot` is not a speed: every client counts one of `--rows` rows up, the same in
+PostgreSQL and in MySQL, so transactions wait for each other, some in a circle
+over both products. It says how many are committed and refused, and fails when
+the rows do not count what was committed.
+
 Prints for each case the transactions a second, the time of one in ms (middle
 and slowest 1%), and for how long a row in PostgreSQL stays locked. Take the
 middle of several rounds: everything shares one computer.
@@ -24,10 +29,11 @@ ap.add_argument("--with", dest="cases", default="pg-plain,pg-2pc,none,stream,pg,
 ap.add_argument("--clients", default="1,8,64")
 ap.add_argument("--seconds", type=float, default=5)
 ap.add_argument("--rounds", type=int, default=3)
+ap.add_argument("--rows", type=int, default=4)
 ap.add_argument("--processes", type=int, default=4)
 a = ap.parse_args()
 cases = a.cases.split(",")
-need = set(cases) | ({"stream", "pg", "my"} if "all" in cases else set())
+need = set(cases) | ({"stream", "pg", "my"} if "all" in cases else {"pg", "my"} if "hot" in cases else set())
 root = tempfile.mkdtemp(prefix="join-bench-")
 os.chmod(root, 0o755)
 running = []
@@ -64,9 +70,10 @@ def adapter(name, args, dovy):
 
 def client(case, dp, pp, first, count, begun, end, out):
     """`count` clients of one process, in threads."""
-    import threading
+    import random, threading
 
-    took = []
+    took, refused = [], []
+    random.seed(first)
 
     def one(n):
         mine, i = [], n * 10_000_000
@@ -77,7 +84,19 @@ def client(case, dp, pp, first, count, begun, end, out):
         while time.time() < end.value:
             i += 1
             t = time.perf_counter()
-            if case == "pg-plain":
+            if case == "hot":
+                row = random.randrange(a.rows)
+                try:
+                    c.execute("begin")
+                    c.execute("insert into counted values (%s, %s)", (i, row))
+                    for q in ("pg", "my"):
+                        c.execute("select * from join_transaction(%s, %s)", (q, json.dumps({"sql": "update hot set n = n + 1 where id = ?", "params": [row]})))
+                    c.execute("commit")
+                except psycopg.Error as e:
+                    refused.append((time.perf_counter() - t, str(e)))
+                    c.execute("rollback")
+                    continue
+            elif case == "pg-plain":
                 c.execute("insert into sold (id) values (%s)", (i,))
             elif case == "pg-2pc":
                 c.execute("begin")
@@ -103,7 +122,7 @@ def client(case, dp, pp, first, count, begun, end, out):
         t.start()
     for t in ts:
         t.join()
-    out.put(took)
+    out.put((took, refused))
 
 
 try:
@@ -119,7 +138,8 @@ try:
         subprocess.run([f"{pg_bin}/initdb", "-D", f"{root}/pg", "-A", "trust", "-U", "postgres"], check=True, stdout=subprocess.DEVNULL, cwd="/", **as_pg)
         start("postgres", [f"{pg_bin}/postgres", "-D", f"{root}/pg", "-p", str(pp), "-k", "/tmp", "-c", "max_prepared_transactions=1000", "-c", "max_connections=300", "-c", "shared_buffers=512MB", "-c", "track_commit_timestamp=on"], **as_pg)
         ask = lambda: psycopg.connect(host="127.0.0.1", port=pp, user="postgres", dbname="postgres", autocommit=True)
-        wait(ask).execute("create table sold (id bigint primary key, at timestamptz not null default clock_timestamp())")
+        wait(ask).execute("create table sold (id bigint primary key, at timestamptz not null default clock_timestamp()); create table hot (id int primary key, n bigint not null)")
+        ask().execute(f"insert into hot select g, 0 from generate_series(0, {a.rows - 1}) g")
         at["pg"] = adapter("pg-adapter", [f"{a.bin}/dovy-join-postgres", "--database", f"postgres://postgres@127.0.0.1:{pp}/postgres", "--work"], dp)
     if "my" in need:
         import pymysql
@@ -128,10 +148,12 @@ try:
         me = ["--user=root"] if os.getuid() == 0 else []
         os.mkdir(f"{root}/my")
         subprocess.run(["mysqld", "--no-defaults", "--initialize-insecure", f"--datadir={root}/my/data", f"--log-error={root}/my-init.log"] + me, check=True)
-        start("mysql", ["mysqld", "--no-defaults", f"--datadir={root}/my/data", f"--port={mp}", "--bind-address=127.0.0.1", f"--socket={root}/my/s", "--mysqlx=0", f"--pid-file={root}/my/pid", "--skip-log-bin", "--max-connections=300", "--innodb-buffer-pool-size=512M"] + me)
+        start("mysql", ["mysqld", "--no-defaults", f"--datadir={root}/my/data", f"--port={mp}", "--bind-address=127.0.0.1", f"--socket={root}/my/s", "--mysqlx=0", "--secure-file-priv=NULL", f"--pid-file={root}/my/pid", "--skip-log-bin", "--max-connections=300", "--innodb-buffer-pool-size=512M"] + me)
         c = wait(lambda: pymysql.connect(host="127.0.0.1", port=mp, user="root", autocommit=True)).cursor()
         c.execute("create database shop")
         c.execute("create table shop.sold (id bigint primary key)")
+        c.execute("create table shop.hot (id int primary key, n bigint not null)")
+        c.execute("insert into shop.hot values " + ", ".join(f"({i}, 0)" for i in range(a.rows)))
         at["my"] = adapter("my-adapter", [f"{a.bin}/dovy-join-mysql", "--database", f"mysql://root@127.0.0.1:{mp}/shop?ssl-mode=disabled", "--work"], dp)
     if "stream" in need:
         from confluent_kafka.admin import AdminClient, NewTopic
@@ -145,6 +167,7 @@ try:
     start("db", [f"{a.bin}/dovy-db", "--data", f"{root}/d", "--listen", f"127.0.0.1:{dp}"])
     d = wait(lambda: psycopg.connect(host="127.0.0.1", port=dp, user="dovy", dbname="dovy", autocommit=True))
     d.execute("create table orders (id bigint primary key)")
+    d.execute("create table counted (id bigint primary key, row int)")
     for name, where in at.items():
         wait(lambda: d.execute(f"create participant {name} with (url = 'http://127.0.0.1:{where}', secret = 'a secret for the bench test')"))
     first = 1
@@ -166,13 +189,31 @@ try:
                 time.sleep(1)
                 end.value = time.time() + a.seconds
                 begun.set()
-                took = sorted(t for _ in ps for t in out.get())
+                got = [out.get() for _ in ps]
+                took = sorted(t for x in got for t in x[0])
+                no = sorted(t for x in got for t, _ in x[1])
                 for p in ps:
                     p.join()
+                if case == "hot":
+                    want = dict(d.execute("select row, count(*) from counted group by row").fetchall())
+                    k = pymysql.connect(host="127.0.0.1", port=mp, user="root", database="shop", autocommit=True).cursor()
+
+                    def same():
+                        k.execute("select id, n from hot")
+                        there = [dict(ask().execute("select id, n from hot").fetchall()), dict(k.fetchall())]
+                        if any(x[i] != want.get(i, 0) for x in there for i in range(a.rows)):
+                            raise SystemExit(f"FAIL: Dovy-DB committed {want}, but PostgreSQL and MySQL count {there}")
+
+                    time.sleep(1)
+                    same()
+                    print(f"hot       {n:3} clients, {a.rows} rows: {len(took) / a.seconds:6.0f} a second committed, middle {took[len(took) // 2] * 1000 if took else 0:.0f} ms, longest {took[-1] * 1000 if took else 0:.0f} ms; {len(no)} refused" + (f", after {no[0] * 1000:.0f} to {no[-1] * 1000:.0f} ms, first: {got[0][1][0][1][:120] if got[0][1] else ''}" if no else ""), flush=True)
+                    continue
                 locked = None
                 if case in ("pg", "all", "pg-2pc"):
                     locked = ask().execute("select percentile_cont(0.5) within group (order by extract(epoch from pg_xact_commit_timestamp(xmin) - at)) from sold").fetchone()[0]
                 seen.append((len(took) / a.seconds, took[len(took) // 2] * 1000, took[int(len(took) * 0.99)] * 1000, float(locked or 0) * 1000))
+            if not seen:
+                continue
             seen.sort()
             r = seen[len(seen) // 2]
             print(f"{case:9} {n:3} clients: {r[0]:8.0f} a second, {r[1]:7.2f} ms, slowest 1% {r[2]:7.2f} ms" + (f", locked {r[3]:6.2f} ms" if r[3] else "") + f"   ({seen[0][0]:.0f} to {seen[-1][0]:.0f})", flush=True)

@@ -234,6 +234,26 @@ test "work sent later is prepared once, however often its commit is repeated" {
     db.close()
 }
 
+test "participants are asked one after the other, in the order of their names" {
+    let db = Database.open(folder("order")).ok() ?? fail("no database")
+    let joining = Joining.start(db)
+    let a = Shop.open()
+    let b = Shop.open()
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key)")
+    ok(s, "create participant b with (url = 'http://127.0.0.1:${b.port}', secret = '$SECRET')")
+    ok(s, "create participant a with (url = 'http://127.0.0.1:${a.port}', secret = '$SECRET')")
+    // A refuses, so nobody asks B, though the program named it first.
+    assert sell(s, 1, ["b", "a"], "\"none left\"") == "57P03"
+    assert (a.stock.asked(), b.stock.asked()) == (1, 0)
+    assert sell(s, 1, ["b", "a"]) == "ok"
+    assert a.stock.all() == (0, 1) and b.stock.all() == (0, 1)
+    joining.close()
+    a.close()
+    b.close()
+    db.close()
+}
+
 test "what a program prepared itself is dropped when it goes back" {
     let db = Database.open(folder("back")).ok() ?? fail("no database")
     let joining = Joining.start(db, leftAfter = 3s)

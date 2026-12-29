@@ -8,9 +8,11 @@ Any product can take part in a transaction of Dovy-DB: its part is saved togethe
 ## How a commit goes
 
 1. The program works in Dovy-DB and names the participants. All share one transaction id.
-2. At the commit, Dovy-DB sends `prepare` to every participant at once. Each stores its part safely, hidden from readers, and answers `ready`.
+2. At the commit, Dovy-DB sends `prepare` to every participant, one after the other in the order of their names. Each stores its part safely, hidden from readers, and answers `ready`.
 3. When all are ready, Dovy-DB commits its rows together with the record of the transaction. **That commit is the decision.**
 4. Dovy-DB sends `finish` to every participant, and repeats it until each has confirmed.
+
+The order matters: two transactions over the same rows of two products then wait one behind the other, and never for each other. A participant that said `never-waits` is asked beside the others.
 
 If one participant refuses, or gives no answer in 5 seconds, nothing is committed anywhere. The program gets the error `57P03` and can try again.
 
@@ -26,6 +28,7 @@ Each call is a `POST` of a JSON object to `/dovy-join/v1/<name>`, answered with 
 | `list` | Dovy-DB | `{"database": "1f2e3d4c"}` | `{"transactions": [{"transaction": "dovy-...", "seconds": 12}]}` |
 | `outcome` | a participant, to Dovy-DB | `{"transaction": "dovy-..."}` | `{"outcome": "commit"}`, `"abort"` or `"undecided"` |
 
+- **`options`**: `work` means that it takes work. `never-waits` means that its `prepare` never waits for another transaction, as it would for a locked row.
 - **The transaction id** is `dovy-`, the database's own name, `-` and 32 more characters: at most 64, small letters, digits and `-`.
 - **`work`** is a list. Each element is what the program gave, in any shape the participant understands.
 - **An empty `work`** means that the program prepared the part itself, under the transaction id. The participant answers whether it is there.
